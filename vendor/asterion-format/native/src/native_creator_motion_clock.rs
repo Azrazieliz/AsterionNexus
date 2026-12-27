@@ -119,7 +119,7 @@ fn phase_number(raw:&str,dimension:&str)->Option<Ratio>{
         }
     }None
 }
-fn exact_agreed<'a>(record:&Value,key:&str,source:&'a str,graph:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(&'a str,(usize,usize))>>{
+pub(super) fn exact_agreed<'a>(record:&Value,key:&str,source:&'a str,graph:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(&'a str,(usize,usize))>>{
     let Some(value)=record["jointFields"][key].as_str().filter(|v|!v.is_empty())else{return Ok(None)};
     let Some(object)=record["objectPointer"].as_str()else{return Ok(None)};
     let path=format!("{object}/{key}");

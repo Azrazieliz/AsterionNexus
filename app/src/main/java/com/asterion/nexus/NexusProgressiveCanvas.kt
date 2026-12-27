@@ -494,6 +494,7 @@ internal object NexusProgressiveCanvas {
             if(artwork.globalContextFusion&&artwork.candidates>2&&artwork.renderingProtocol=="coverage-native/2")record.put("artworkGlobalFieldProtocol",NexusArtworkGlobalField.SCHEMA)
             if(artwork.relationalContext)record.put("artworkRelationalContextProtocol",NexusArtworkGlobalField.RELATIONAL_CONTEXT)
             if(artwork.relationalContext&&artwork.scopedAppearanceContext)record.put("artworkScopedContextProtocol",NexusArtworkGlobalField.SCOPED_CONTEXT)
+            if(artwork.relationalContext&&artwork.foundationSubjectContext)record.put("artworkFoundationSubjectContextProtocol",NexusArtworkGlobalField.FOUNDATION_SUBJECT_CONTEXT)
             if(artwork.globalContextFusion&&artwork.globalBandVelocity&&artwork.renderingProtocol=="coverage-native/2")
                 record.put("artworkGlobalBandProtocol",NexusArtworkGlobalField.BAND)
             if(artwork.lateGlobalRefinement&&record.has("artworkGlobalFieldProtocol"))record.put("artworkLateGlobalProtocol","asterion.artwork-late-global-field/1")
@@ -1438,7 +1439,20 @@ internal object NexusProgressiveCanvas {
                             require(steps in 1..spec.getInt("artworkMaximumSteps"))
                             val routeKey=activeArtworkRoute?.let{"/specialists/"+p.digest(JSONArray(it.sorted()).toString())}.orEmpty()
                             val relationKey=if(record.has("artworkRelationalContextProtocol")&&spec.optString("artworkRelationalContext")==NexusArtworkGlobalField.RELATIONAL_CONTEXT)"/relational-context/1" else ""
-                            val stateKey=p.digest("$workId/$seed/${spec.getString("artworkHead")}/${g.w}/${g.h}/${g.channels}/$steps$routeKey$relationKey")
+                            // One existing source-free lattice candidate receives exact
+                            // K01/K03 subject placement in the visible output crop.
+                            // Other Foundation candidates retain their original independent
+                            // crop alternatives. No guessed identity or region is allowed.
+                            val subjectCrop=if(relationKey.isNotEmpty()&&record.has("artworkFoundationSubjectContextProtocol")&&
+                                spec.optString("artworkFoundationSubjectContext")==NexusArtworkGlobalField.FOUNDATION_SUBJECT_CONTEXT&&
+                                nativeArtwork?.construction?.let{NexusArtworkIdentityReference.subjects(it)?.isNotEmpty()}==true)
+                                NexusArtworkFraming.candidates(g.frameW,g.frameH,width,height,true).first() else null
+                            val subjectScope=subjectCrop?.let{crop->JSONObject().put("schema",NexusArtworkGlobalField.FOUNDATION_SUBJECT_CONTEXT)
+                                .put("frame",JSONArray(listOf(g.frameW,g.frameH))).put("target",JSONArray(listOf(width,height)))
+                                .put("crop",JSONArray(listOf(crop.x,crop.y,crop.width,crop.height)))}
+                            val scopeKey=subjectScope?.let{"/subject-field/"+p.digest(p.canonical(it))}.orEmpty()
+                            var scopedVelocityCalls=0L;var scopedPages=0L;var activeSubjectApertures=0L
+                            val stateKey=p.digest("$workId/$seed/${spec.getString("artworkHead")}/${g.w}/${g.h}/${g.channels}/$steps$routeKey$relationKey$scopeKey")
                             fun observation(tile:NexusArtworkLattice.Tile,state:FloatArray,kind:String,time:Float?=null):Pair<JSONObject,String>{
                                 val wire=NexusArtworkLattice.wire(state)
                                 val scope=JSONObject().put("schema","asterion.artwork-shared-heun/1").put("kind",kind)
@@ -1449,7 +1463,9 @@ internal object NexusProgressiveCanvas {
                                     .put("knowledge",if(kind=="decode")regional else rules).put("artworkPhase","foundation").put("artworkCompositor","coverage-native/2")
                                     .put("artworkLattice",scope).put("artworkSteps",steps)
                                 nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
-                                if(kind=="velocity")relationalContext(q)
+                                if(kind=="velocity"){
+                                    relationalContext(q);subjectScope?.let{q.put("artworkFoundationSubjectContext",it)}
+                                }
                                 if(kind=="decode")styleFrame?.let{q.put("artworkStyleRankFrame",it)}
                                 // The latent receptive frame may be padded for a portrait crop.
                                 // Its exact dimensions are independently bound, not the final raster.
@@ -1461,6 +1477,16 @@ internal object NexusProgressiveCanvas {
                             fun checked(answer:JSONObject,key:String,kind:String):JSONObject{
                                 require(answer.getString("revision")==pin.revision&&answer.getString("artworkHead")==spec.getString("artworkHead"))
                                 verifyRelationalContext(kind=="velocity"&&relationKey.isNotEmpty()&&(nativeArtwork?.construction?.length()?:0)>0,answer)
+                                if(kind=="velocity"&&subjectScope!=null){
+                                    val scope=answer.getJSONObject("artworkFoundationSubjectContext")
+                                    val global=scope.getLong("globalPages");val local=scope.getLong("scopedPages");val skipped=scope.getLong("noExclusiveSupportPages");val active=scope.getLong("activeApertures")
+                                    require(scope.getString("schema")==NexusArtworkGlobalField.FOUNDATION_SUBJECT_CONTEXT&&p.canonical(scope.getJSONObject("frameBinding"))==p.canonical(subjectScope)&&
+                                        global>0&&local>=0&&skipped>=0&&active in 0L..local&&Math.addExact(global,local)==scope.getLong("actualFlowPages")&&
+                                        Math.addExact(Math.addExact(global,local),skipped)==scope.getLong("sourcePages")&&scope.getLong("sourcePages")==answer.getJSONObject("artworkRelationalContext").getLong("totalPages")&&
+                                        p.canonical(scope.getJSONArray("grid"))==p.canonical(spec.getJSONArray("latent"))&&p.sha.matches(scope.getString("weightsSha256"))&&scope.getBoolean("sourceFreeVelocity")&&
+                                        scope.getBoolean("authoredScopeOnly")&&scope.getBoolean("exclusiveApertureSupport")&&scope.getBoolean("globalRelationsRetained"))
+                                    scopedVelocityCalls=Math.addExact(scopedVelocityCalls,1);scopedPages=Math.addExact(scopedPages,local);activeSubjectApertures=Math.addExact(activeSubjectApertures,active)
+                                }else require(!answer.has("artworkFoundationSubjectContext"))
                                 val receipt=answer.getJSONObject("artworkLattice")
                                 require(receipt.getString("schema")=="asterion.artwork-shared-heun/1"&&receipt.getString("kind")==kind&&
                                     receipt.getString("inputWireSha256")==key&&receipt.getJSONArray("shape").toString()==JSONArray(listOf(1,g.channels,g.th,g.tw)).toString())
@@ -1495,7 +1521,7 @@ internal object NexusProgressiveCanvas {
                             val target=File(dir,"artwork-lattice-foundation.rgba")
                             val trial=File(dir,"artwork-frame-trial.rgba")
                             val alternatives=JSONArray();var selected:NexusArtworkFraming.Crop?=null;var observed:JSONObject?=null
-                            try{for(crop in NexusArtworkFraming.candidates(g.frameW,g.frameH,width,height,true)){
+                            try{for(crop in subjectCrop?.let{listOf(it)}?:NexusArtworkFraming.candidates(g.frameW,g.frameH,width,height,true)){
                                 signal.throwIfCanceled()
                                 trial.writeBytes(crop.bytes(pixels,g.frameW,g.frameH));val candidate=coverLayer(trial,crop.width,crop.height)
                                 val measured=observe(candidate,previous)
@@ -1513,7 +1539,10 @@ internal object NexusProgressiveCanvas {
                                     .put("nativeLatent",JSONArray(listOf(1,g.channels,g.th,g.tw))).put("completedSteps",final.step)
                                     .put("fieldWindows",g.tiles.size).put("decodedWindows",g.tiles.size)
                                     .put("sameStateAndTime",true).put("latentSha256",NexusArtworkLattice.digest(final.values))
-                                    .also{row->styleUse()?.let{row.put("globalStyleRank",it)}}))
+                                    .also{row->styleUse()?.let{row.put("globalStyleRank",it)}
+                                        subjectScope?.let{scope->row.put("authoredSubjectScope",p.copy(scope).put("actualVelocityCallsThisRun",scopedVelocityCalls)
+                                            .put("scopedPageObservationsThisRun",scopedPages).put("activeApertureObservationsThisRun",activeSubjectApertures)
+                                            .put("resumableStateKey",stateKey).put("fixedVisibleCrop",true).put("artisticAcceptance","unreviewed"))}}))
                         }
                         fun analyticFoundation(seed:String,previous:JSONObject):Foundation?{
                             if(artwork?.analyticFoundation!=true||artwork.renderingProtocol!="coverage-native/2"||

@@ -14,6 +14,7 @@ import kotlin.math.roundToInt
 internal object NexusArtworkGlobalField {
     const val AXIS_LAYOUT="asterion.artwork-observed-scene-axis-layout/1"
     const val SCOPED_CONTEXT="asterion.artwork-local-appearance-pages/1"
+    const val FOUNDATION_SUBJECT_CONTEXT="asterion.artwork-foundation-subject-pages/1"
     const val RELATIONAL_CONTEXT="asterion.artwork-typed-relation-pages/1"
     const val BAND="asterion.artwork-coarse-band-velocity/1"
     const val SCHEMA="asterion.artwork-parent-overview/3"

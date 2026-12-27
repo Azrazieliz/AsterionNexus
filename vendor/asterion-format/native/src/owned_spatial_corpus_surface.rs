@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_spatial_corpus_rig_surface.rs"]pub(crate) mod rig;
 #[path="owned_spatial_corpus_morph_surface.rs"]pub(crate) mod morph;
 #[path="owned_spatial_corpus_assembly_surface.rs"]mod assembly;
+#[path="owned_spatial_corpus_hierarchy.rs"]pub(crate) mod hierarchy;
 
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_SHAPE: actual source surface field".into())}
 fn cap(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().ok_or("E_TYPE: signed surface extent")?)?)}
@@ -108,9 +109,9 @@ fn prepare_single(decoded:&Value,selection:&Value,policy:&Value,with_sequence:bo
         // Native surface JSON has a different byte-token budget from event
         // tokens. Conservative per-face accounting is based on actual f64 JSON
         // width; the exact serialization is checked below, never truncated.
-        let max_faces=(t.saturating_sub(1024)/900).max(1);
+        let max_faces=if selection["hierarchyCompletePage"]==true{cap(&patch_policy,"maximumFaces")?}else{(t.saturating_sub(1024)/900).max(1)};
         let mut patch_policy=patch_policy;patch_policy["maximumFaces"]=json!(cap(&patch_policy,"maximumFaces")?.min(max_faces));
-        if selection["role"]=="surface-morph"{patch_policy["maximumSurfaceTokenBytes"]=json!(t);}
+        if selection["role"]=="surface-morph"&&selection["hierarchyCompletePage"]!=true{patch_policy["maximumSurfaceTokenBytes"]=json!(t);}
         let patch=crate::owned_spatial_corpus_patch::extract_with_worlds(decoded,selection,&patch_policy,worlds,b,c)?;
         let vertices=count_mask(&patch,"positionValid")?;let faces=count_mask(&patch,"faceValid")?;
         // Legacy signed recipes remain static-only: a bind accessor is

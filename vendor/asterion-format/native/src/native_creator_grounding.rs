@@ -541,6 +541,19 @@ pub(crate) fn ground_branching_methodology(decoded:&Value,context:&Value,b:&mut 
 pub(crate) fn ground_proportional_methodology(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     ground_policy(decoded,context,true,true,true,false,true,true,true,b,c)
 }
+pub(crate) fn ground_authored_motion(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut out=ground_methodology(decoded,context,b,c)?;
+    let Some(values)=out["values"].as_array_mut()else{return Ok(out)};
+    for row in values{
+        let Ok(mut candidate)=creator_tree::materialize_proposal(&row["value"])else{continue};
+        let receipt=crate::native_program::creator_semantics::enact_authored_motion(&mut candidate,context,b,c)?;
+        if receipt["state"]=="source-derived-owned-finite-operation"{
+            let raw=row["value"].take();let tree=creator_tree::type_proposal(&candidate)?;
+            row["preEnactmentTree"]=raw;row["value"]=tree;
+        }
+        if receipt.is_object(){row["authoredMotionEnactment"]=receipt;}
+    }Ok(out)
+}
 fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bool,methodology_witness:bool,physical_scene:bool,relational_witness:bool,branch_witness:bool,proportional_witness:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let locations=regions(context,b,c)?;
     let audio=acoustic(context,b,c)?;

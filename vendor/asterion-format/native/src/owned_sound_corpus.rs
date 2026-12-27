@@ -11,6 +11,7 @@ use std::{collections::BTreeMap,sync::Arc};
 #[path="sound_production_curriculum.rs"]mod production_curriculum;
 #[path="sound_arrangement_language.rs"]pub(crate) mod arrangement_language;
 #[path="sound_harmonic_language.rs"]pub(crate) mod harmonic_language;
+#[path="sound_whole_form.rs"]pub(crate) mod whole_form;
 #[path="sound_rhythmic_clock.rs"]pub(crate) mod rhythmic_clock;
 #[path="sound_macro_language.rs"]pub(crate) mod macro_language;
 #[path="sound_observation_cache.rs"]mod observation_cache;
@@ -474,17 +475,20 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
         let score_cap=a["source"]["soundProfile"]["token_capacity"].as_u64().ok_or("E_MODEL: Sound score extent")? as usize;
         let causal_production=a["source"]["soundCausalProductionCurriculum"]==production_curriculum::POLICY;
         let arrangement=a["source"]["soundArrangementLanguage"]==arrangement_language::POLICY;
-        let edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v5"|"nexus.sound.concert.v5"|"nexus.sound.symphonic.v5"|"nexus.sound.studio.v6"|"nexus.sound.concert.v6"|"nexus.sound.symphonic.v6"|"nexus.sound.studio.v7"|"nexus.sound.concert.v7"|"nexus.sound.symphonic.v7"|"nexus.sound.orchestral.v7"|"nexus.sound.studio.v8"|"nexus.sound.concert.v8"|"nexus.sound.symphonic.v8"|"nexus.sound.orchestral.v8"));
+        let edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v5"|"nexus.sound.concert.v5"|"nexus.sound.symphonic.v5"|"nexus.sound.studio.v6"|"nexus.sound.concert.v6"|"nexus.sound.symphonic.v6"|"nexus.sound.studio.v7"|"nexus.sound.concert.v7"|"nexus.sound.symphonic.v7"|"nexus.sound.orchestral.v7"|"nexus.sound.studio.v8"|"nexus.sound.concert.v8"|"nexus.sound.symphonic.v8"|"nexus.sound.orchestral.v8"|"nexus.sound.studio.v9"|"nexus.sound.concert.v9"|"nexus.sound.symphonic.v9"|"nexus.sound.orchestral.v9"));
         if arrangement!=edition||a["source"].get("soundArrangementLanguage").is_some()&&!arrangement||arrangement&&(!causal_production||!macro_enabled||!future_enabled){return Err("E_MODEL: exact observed Sound arrangement-language edition".into());}
         let rhythm=a["source"]["soundRhythmicClock"]==rhythmic_clock::POLICY;
-        let rhythm_edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v6"|"nexus.sound.concert.v6"|"nexus.sound.symphonic.v6"|"nexus.sound.studio.v7"|"nexus.sound.concert.v7"|"nexus.sound.symphonic.v7"|"nexus.sound.orchestral.v7"|"nexus.sound.studio.v8"|"nexus.sound.concert.v8"|"nexus.sound.symphonic.v8"|"nexus.sound.orchestral.v8"));
+        let rhythm_edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v6"|"nexus.sound.concert.v6"|"nexus.sound.symphonic.v6"|"nexus.sound.studio.v7"|"nexus.sound.concert.v7"|"nexus.sound.symphonic.v7"|"nexus.sound.orchestral.v7"|"nexus.sound.studio.v8"|"nexus.sound.concert.v8"|"nexus.sound.symphonic.v8"|"nexus.sound.orchestral.v8"|"nexus.sound.studio.v9"|"nexus.sound.concert.v9"|"nexus.sound.symphonic.v9"|"nexus.sound.orchestral.v9"));
         if rhythm!=rhythm_edition||a["source"].get("soundRhythmicClock").is_some()&&!rhythm||rhythm&&!arrangement{return Err("E_MODEL: observed Sound accent clock edition".into())}
         let macro_language=a["source"]["soundObservedMacroLanguage"]==macro_language::POLICY;
-        let language_edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v7"|"nexus.sound.concert.v7"|"nexus.sound.symphonic.v7"|"nexus.sound.orchestral.v7"|"nexus.sound.studio.v8"|"nexus.sound.concert.v8"|"nexus.sound.symphonic.v8"|"nexus.sound.orchestral.v8"));
+        let language_edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v7"|"nexus.sound.concert.v7"|"nexus.sound.symphonic.v7"|"nexus.sound.orchestral.v7"|"nexus.sound.studio.v8"|"nexus.sound.concert.v8"|"nexus.sound.symphonic.v8"|"nexus.sound.orchestral.v8"|"nexus.sound.studio.v9"|"nexus.sound.concert.v9"|"nexus.sound.symphonic.v9"|"nexus.sound.orchestral.v9"));
         if macro_language!=language_edition||a["source"].get("soundObservedMacroLanguage").is_some()&&!macro_language||macro_language&&!rhythm{return Err("E_MODEL: observed Sound macro-language edition".into())}
         let harmonic=a["source"]["soundHarmonicLanguage"]==harmonic_language::POLICY;
-        let harmonic_edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v8"|"nexus.sound.concert.v8"|"nexus.sound.symphonic.v8"|"nexus.sound.orchestral.v8"));
+        let harmonic_edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v8"|"nexus.sound.concert.v8"|"nexus.sound.symphonic.v8"|"nexus.sound.orchestral.v8"|"nexus.sound.studio.v9"|"nexus.sound.concert.v9"|"nexus.sound.symphonic.v9"|"nexus.sound.orchestral.v9"));
         if harmonic!=harmonic_edition||a["source"].get("soundHarmonicLanguage").is_some()&&!harmonic||harmonic&&!macro_language{return Err("E_MODEL: observed harmonic Sound source edition".into())}
+        let global_form=a["source"]["soundWholeForm"]==whole_form::POLICY;
+        let global_edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v9"|"nexus.sound.concert.v9"|"nexus.sound.symphonic.v9"|"nexus.sound.orchestral.v9"));
+        if global_form!=global_edition||a["source"].get("soundWholeForm").is_some()&&!global_form||global_form&&!harmonic{return Err("E_MODEL: exact whole-form Sound source edition".into())}
         let round=cp["step"].as_u64().unwrap_or(0)/(ROLES.len()as u64);
         if causal_production{
             // Every ordinary waveform lesson uses the same class of inputs
@@ -628,6 +632,20 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                 }else{history.map(|form|format!("H:{form}\n{structure}")).unwrap_or_else(||structure.clone())}
             }else{history.map(|form|format!("H:{form}\n{structure}")).unwrap_or_else(||structure.clone())}
         }else{structure.clone()};
+        if global_form&&role!="audio-codec"&&ordinal.wrapping_add(round)%4!=0{
+            if let Some(clock)=whole_form::observed(&source,&projection,&observation,role,rate,prefix)?{
+                let cap=graph["inputs"]["brief_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: whole Sound brief extent")? as usize;
+                let enriched=clock.context(&brief);
+                // Same complete signed tokenizer budget as original generation.
+                // Source metadata may not be silently shortened for the clock.
+                let mut numeric=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
+                let ids=crate::owned_decode::literal_observed_tokens(enriched.as_bytes(),&lex,&mut numeric,b.cancellation())?;
+                b.record_observed(numeric.work,0,false)?;
+                let applied=ids.len()<=cap;
+                if applied{brief=enriched;}
+                observation["wholeFormClock"]=clock.receipt(applied);
+            }
+        }
         let fields=row["fields"].as_object_mut().ok_or("E_MODEL: actual Sound fields")?;fields.clear();
         if role=="audio-codec" {put(fields,"media",rec(&media.shape,media.values.clone()))?;put(fields,"media_valid",rec(&valid.shape,valid.values.clone()))?;}
         else{

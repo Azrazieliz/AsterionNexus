@@ -132,13 +132,76 @@ fn rebase(material:&mut Value,raw:&str,a:usize,z:usize,b:&mut Budget,c:&AtomicBo
     policy["source"]=json!(raw);Ok(true)
 }
 
+/// V7 admits exact cross-boundary rules only where an actual complete
+/// adjacent bridge covered the entire original rule. A bridge is one view
+/// of the same original, never extra independent evidence. The primary
+/// that contains the rule's first byte is always its provenance owner.
+fn bridge_rebase(material:&mut Value,s:&Source,i:usize,a:usize,z:usize,primaries:&[(usize,usize,usize)],b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    if material["derivative"]!="K02"{return Ok(Some(json!([])))}
+    let Some(policy)=material.pointer_mut(WRITTEN_POLICY)else{return Ok(Some(json!([])))};
+    let Some(local)=policy["source"].as_str()else{return Ok(None)};
+    let mut adjacent=Vec::<(usize,usize,usize,usize)>::new();
+    for(j,row)in s.windows.iter().enumerate(){
+        b.charge(1,c)?;
+        if row["scope"]["windowKind"]!="boundary-bridge"||!complete(row){continue}
+        let Some(boundary)=row["scope"]["crossesByteBoundary"].as_u64().and_then(|x|usize::try_from(x).ok()).filter(|x|*x==a||*x==z)else{continue};
+        let Some((x,y))=span(row,s.raw).filter(|(x,y)|*x<boundary&&boundary<*y)else{continue};
+        let Some((_,left,_))=primaries.iter().find(|(_,_,end)|*end==boundary)else{continue};
+        let Some((_,_,right))=primaries.iter().find(|(_,start,_)|*start==boundary)else{continue};
+        if x>=*left&&y<=*right{adjacent.push((j,x,y,boundary));}
+    }
+    // The policy may quote the whole original, the actual primary, or
+    // exactly one actual adjacent bridge literal. A repeated equal snippet
+    // at multiple coordinates does not establish which original was used.
+    let mut origins=BTreeSet::new();
+    if local==s.raw{origins.insert((0,s.raw.len()));}
+    if local==&s.raw[a..z]{origins.insert((a,z));}
+    for(_,x,y,_)in &adjacent{if local==&s.raw[*x..*y]{origins.insert((*x,*y));}}
+    if origins.len()!=1{return Ok(None)}
+    let(start,end)=*origins.first().unwrap();let extent=end-start;
+    let Some(rules)=policy["rules"].as_array_mut()else{return Ok(None)};
+    let mut witnesses=Vec::new();
+    for rule in rules{
+        b.charge(1,c)?;
+        let offset=|k:&str|rule["span"][k].as_u64().and_then(|n|usize::try_from(n).ok());
+        let(Some(x),Some(y))=(offset("startByte"),offset("endByte"))else{return Ok(None)};
+        if x>=y||y>extent{return Ok(None)}
+        let(Some(x),Some(y))=(start.checked_add(x),start.checked_add(y))else{return Ok(None)};
+        let Some(literal)=s.raw.get(x..y).filter(|s|!s.trim().is_empty())else{return Ok(None)};
+        let Some((owner,_,owner_end))=primaries.iter().find(|(_,p,q)|*p<=x&&x<*q)else{return Ok(None)};
+        let bridge=if x>=a&&y<=z{None}else{
+            // An outside-primary rule must actually cross the exact boundary
+            // in a complete bridge. Merely seeing some text from another
+            // primary cannot grant an extra fragment source.
+            let Some(bridge)=adjacent.iter().filter(|(_,p,q,k)|*p<=x&&y<=*q&&x<*k&&*k<y&&*k==*owner_end)
+                .min_by_key(|(j,p,q,_)|(q-p,*j))else{return Ok(None)};
+            Some(json!({"originalWindowIndex":bridge.0,"originalByteSpan":[bridge.1,bridge.2],
+                "crossesByteBoundary":bridge.3,"acquiredOutputSha256":s.windows[bridge.0]["outputSha256"],"independentOriginal":false}))
+        };
+        rule["span"]=json!({"startByte":x,"endByte":y});
+        let digest=crate::operative::digest_metered("creator-authored-original-rule/1",rule,&mut|n|b.charge(n,c))?;
+        let witness=json!({"rule":rule["id"],"ruleDigest":digest,"sourceRoot":s.root,"originalByteSpan":[x,y],
+            "literalSha256":sha(literal),"ownerPrimaryWindowIndex":owner,"producingPrimaryWindowIndex":i,
+            "completeAcquiredBridge":bridge,"independentOriginal":false});
+        b.reserve(crate::native_program::value_bytes(&witness,b.max_bytes,0)?.checked_add(128).ok_or("E_LIMIT: Creator document rule span witness")?)?;
+        witnesses.push(witness);
+    }
+    b.reserve(s.raw.len()as u64)?;policy["source"]=json!(s.raw);
+    Ok(Some(json!(witnesses)))
+}
 pub(super) fn compose_document(fragments:&Value,expected:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    compose_document_policy(fragments,expected,context,false,b,c)
+}
+pub(super) fn compose_document_bridges(fragments:&Value,expected:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    compose_document_policy(fragments,expected,context,true,b,c)
+}
+fn compose_document_policy(fragments:&Value,expected:&Value,context:&Value,bridge_enabled:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let s=source(context,b,c)?.ok_or("E_INTEGRITY: Creator document original")?;
     let spans=primary(&s,b,c)?.ok_or("E_INTEGRITY: Creator document coverage")?;
     let parts=rows(fragments)?;
     if expected!=&json!([s.root])||parts.len()!=spans.len(){return Err("E_INTEGRITY: complete same-original partition roster".into())}
     let mut materials=Vec::new();let mut proofs=Vec::new();
-    for(part,(i,a,z))in parts.iter().zip(spans){
+    for(part,(i,a,z))in parts.iter().zip(spans.iter().copied()){
         b.charge(1,c)?;
         let proof=receipt(&s,i,a,z);
         if part["roots"]!=json!([s.root])||part["partitionReceipt"]!=proof{return Err("E_INTEGRITY: Creator document span receipt".into())}
@@ -150,12 +213,16 @@ pub(super) fn compose_document(fragments:&Value,expected:&Value,context:&Value,b
         let mut value=match creator_tree::materialize_proposal(tree){Ok(v)=>v,Err(_)=>return Ok(miss("invalid-document-window-proposal",proof))};
         let domain=match value["derivative"].as_str(){Some("K01")=>"character",Some("K02")=>"methodology",Some("K03")=>"theme",Some("K04")=>"style",Some("K05")=>"artist",Some("K06")=>"motion",_=>return Ok(miss("unsupported-document-window-derivative",proof))};
         if !value["data"][domain].is_object(){return Ok(miss("invalid-document-window-derivative",proof))}
-        if !rebase(&mut value,s.raw,a,z,b,c)?{
+        let witnesses=if bridge_enabled{bridge_rebase(&mut value,&s,i,a,z,&spans,b,c)?}
+            else if rebase(&mut value,s.raw,a,z,b,c)?{Some(Value::Null)}else{None};
+        let Some(witnesses)=witnesses else{
             return Ok(miss("unresolved-document-window-policy-anchor",json!({"sourceWindow":proof,"actualLocalProposal":value})))
-        }
+        };
         let extent=crate::native_program::value_bytes(&value,b.max_bytes,0)?;b.reserve(extent.checked_add(512).ok_or("E_LIMIT: Creator local document proposal")?)?;
-        proofs.push(json!({"sourceWindow":proof,"typedProposalDigest":crate::operative::digest_metered("creator-source-fragment/1",tree,&mut|n|b.charge(n,c))?,
-            "decodePolicy":decoded["decode_policy"]}));
+        let mut proof=json!({"sourceWindow":proof,"typedProposalDigest":crate::operative::digest_metered("creator-source-fragment/1",tree,&mut|n|b.charge(n,c))?,
+            "decodePolicy":decoded["decode_policy"]});
+        if bridge_enabled{proof["writtenRuleOriginalSpanWitnesses"]=witnesses;}
+        proofs.push(proof);
         materials.push(value);
     }
     let mut result=materials[0].clone();
@@ -186,4 +253,43 @@ pub(super) fn compose_document(fragments:&Value,expected:&Value,context:&Value,b
         "independentlyAccepted":false,"canonicalWrite":false});
     Ok(json!({"complete":true,"values":[{"value":tree,"composition":composition}],
         "decode_policy":"same-original-window-composition/1","bounded_search":{"composition":composition}}))
+}
+
+#[cfg(test)]mod bridge_tests{
+    use super::*;
+    #[test]fn exact_same_original_bridge_preserves_operational_written_rule()->Result<()>{
+        let raw="At least three dialogue lines. Include two speakers.";
+        let cut=raw.find("dialogue").unwrap()+4;
+        let boundary=raw.find(" Include").unwrap();
+        let acquired=|kind:&str,a:usize,z:usize,cross:Value,done:bool|json!({"operation":"interpret/text","complete":done,
+            "outputSha256":"a".repeat(64),"scope":{"windowKind":kind,"startByte":a,"endByte":z,"crossesByteBoundary":cross},
+            "alternatives":[{"searchComplete":done,"independentlyAccepted":false,"value":{"rule":"observed literal"}}]});
+        let mut windows=vec![acquired("primary",0,cut,Value::Null,true),acquired("primary",cut,raw.len(),Value::Null,true),
+            acquired("boundary-bridge",0,boundary,json!(cut),true)];
+        let row=Value::Null;let root=sha(raw);
+        let mut material=json!({"derivative":"K02","data":{"methodology":{"writtenPolicy":{"schema":"asterion.written-method-rules/1",
+            "source":raw,"rules":[{"id":"lines","kind":"constraint","span":{"startByte":0,"endByte":boundary},
+                "condition":{"from":"native","path":"/dialogueLines","op":"ge","value":3}}]}}}});
+        let original=material.clone();
+        let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
+        let source=Source{row:&row,raw,root:&root,windows:&windows};
+        let primaries=primary(&source,&mut b,&c)?.unwrap();
+        assert!(!rebase(&mut material.clone(),raw,0,cut,&mut b,&c)?);
+        let left=bridge_rebase(&mut material,&source,0,0,cut,&primaries,&mut b,&c)?.unwrap();
+        assert_eq!(left[0]["ownerPrimaryWindowIndex"],0);assert_eq!(left[0]["completeAcquiredBridge"]["originalWindowIndex"],2);
+        let mut right=original.clone();right["data"]["methodology"]["writtenPolicy"]["source"]=json!(&raw[..boundary]);
+        let witness=bridge_rebase(&mut right,&source,1,cut,raw.len(),&primaries,&mut b,&c)?.unwrap();
+        assert_eq!(witness[0]["ownerPrimaryWindowIndex"],0);assert_eq!(witness[0]["ruleDigest"],left[0]["ruleDigest"]);
+        assert_eq!(right,material);assert_eq!(original,material);
+        for n in [1,3,7]{
+            let state=json!({"dialogueLines":n});
+            let expected=written_rules::evaluate(original.pointer(WRITTEN_POLICY).unwrap(),&Value::Null,&state,|_|Ok(()))?;
+            assert_eq!(expected,written_rules::evaluate(material.pointer(WRITTEN_POLICY).unwrap(),&Value::Null,&state,|_|Ok(()))?);
+            assert_eq!(expected["constraintsSatisfied"],n>=3);
+        }
+        windows[2]["complete"]=json!(false);
+        let unavailable=Source{row:&row,raw,root:&root,windows:&windows};
+        assert!(bridge_rebase(&mut original.clone(),&unavailable,0,0,cut,&primaries,&mut b,&c)?.is_none());
+        Ok(())
+    }
 }

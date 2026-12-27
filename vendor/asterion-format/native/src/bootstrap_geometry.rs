@@ -12,6 +12,7 @@ mod graphs;
 mod specialist;
 #[path = "bootstrap_geometry_visual_references.rs"]
 mod visual_references;
+#[path="bootstrap_geometry_hierarchy.rs"]mod hierarchy;
 
 pub(super) fn source_bound(request: &Value, work: &Work, b: &mut Budget<'_>) -> Result<bool> {
     if request["profile"] != "E03"
@@ -381,6 +382,14 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
             _=>(graph.clone(),"tensor.program",boundary(&ports("inputs")?,&ports("outputs")?)),
         };
         if matches!(kernel,"tensor.program"|"tensor.flow"){specialist::tensor_boundary(&mut c,&graph)?;}
+        if role=="surface"&&source["nativeHierarchyTraining"]==crate::owned_geometry_hierarchy::MARKER{
+            let (layout,page)=crate::owned_geometry_hierarchy::schemas(&production["schema"])?;
+            for (tag,schema) in [("assembly-layout",layout),("assembly-page",page)]{
+                let name=format!("{prefix}{tag}");let mut decoder=program.clone();decoder["schema"]=schema;
+                let c=contract("e03",&name,&["context_tensor","context_mask"],&["complete","values","decode_policy","bounded_search"]);
+                result.insert(tag.into(),json!({"graph":graph,"program":decoder,"kernel":kernel,"contract":c,"operation":name}));
+            }
+        }
         result.insert(role.into(),json!({"graph":graph,"program":program,"kernel":kernel,"contract":c,"operation":name}));
     }
     Ok(Value::Object(result))
@@ -411,6 +420,11 @@ pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result
             heads.get("reference-correspondence").ok_or("E_MODEL: acquired reference geometry correspondence")?,
             &arch["programs"]["native-surface"],&arch["programs"]["reference-correspondence"],profile)?;
         deps.push("geometry-acquired:geometry-production/reference-correspondence".into());
+    }
+    if source["nativeHierarchyTraining"]==crate::owned_geometry_hierarchy::MARKER{
+        hierarchy::wire(&mut controller,heads.get("surface").ok_or("E_MODEL: actual acquired layout/page head")?,profile)?;
+        deps.push("geometry-acquired:geometry-production/assembly-layout".into());
+        deps.push("geometry-acquired:geometry-production/assembly-page".into());
     }
     // Only this ordinary newly decoded geometry controller proposes local
     // skin stress corrections. The same actual topology preparation then

@@ -898,6 +898,14 @@ pub(crate) fn structure_style_regional(context:Value,b:&mut Budget,c:&AtomicBool
     }Ok(result)
 }
 #[path="native_creator_motion_clock.rs"]mod motion_clock;
+#[path="native_creator_motion_construct.rs"]mod motion_construct;
+pub(crate) fn enact_authored_motion(candidate:&mut Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    motion_construct::enact(candidate,context,b,c)
+}
+pub(crate) fn sample_authored_motion(drivers:&Value,times:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    motion_construct::sample(drivers,times,b,c)
+}
+
 pub(crate) fn structure_motion(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut result=structure_multimodal(context,b,c)?;
     if let Some(task)=result.get_mut("task").and_then(Value::as_object_mut){task.remove("motionClockSynthesis");}

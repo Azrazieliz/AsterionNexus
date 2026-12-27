@@ -179,6 +179,11 @@ pub(crate) fn compose_documents(fragments:&Value,expected:&Value,context:&Value,
         document_windows::compose_document(fragments,expected,context,b,c)
     }else{compose_grounded_frontier(fragments,expected,context,b,c)}
 }
+pub(crate) fn compose_document_bridges(fragments:&Value,expected:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if fragments.as_array().is_some_and(|rows|rows.iter().any(|row|row["partitionReceipt"]["schema"]=="asterion.creator-document-window/1")){
+        document_windows::compose_document_bridges(fragments,expected,context,b,c)
+    }else{compose_grounded_frontier(fragments,expected,context,b,c)}
+}
 fn miss(reason:&str,detail:Value)->Value{
     json!({"complete":false,"values":[],"decode_policy":"source-partitioned-composition/1",
         "bounded_search":{"composition":{"state":"unresolved","reason":reason,"detail":detail,

@@ -136,6 +136,7 @@ fn select_legacy(revision:&str,heads:&BTreeMap<String,(Value,u64)>,working:u64,b
 fn cost_group(name:&str)->&str{match name{
     "flow"|"flow-source"|"flow-continuation"=>"waveform-flow",
     "performance"|"singing-performance"=>"vocal-performance",
+    "context"|"whole-form-context"=>"context",
     "long-form"|"acoustic-form-likelihood"|"acoustic-form-hierarchy-likelihood"|
     "acoustic-transition-forecast"|"acoustic-macro-forecast"|"acoustic-macro-language-forecast"=>"acoustic-form",
     "score-context"|"causal-history-score-context"|"rhythmic-clock-score-context"|"harmonic-goal-score-context"=>"sound-context",

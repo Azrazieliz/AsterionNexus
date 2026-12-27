@@ -12,6 +12,11 @@ pub(crate) const SPATIAL_POLICY:&str=super::reviewed_regions::SPATIAL;
 /// channels, preserving every historical integer limb and old float field.
 /// The exact same numeric projection is used by production context pages.
 pub(crate) const NUMERIC_POLICY:&str="exact-finite-native-numerical-fields/1";
+pub(crate) const SUBJECT_POLICY:&str="exact-authored-subject-field-partition/1";
+pub(crate) fn subject_enabled(profile:&Value)->bool{
+    profile["corpusFlowProjection"]["selfSupervision"]["subjectPartitionFields"]==SUBJECT_POLICY
+}
+
 pub(crate) fn numeric_enabled(profile:&Value)->bool{
     profile["corpusFlowProjection"]["selfSupervision"]["preciseNumericFields"]==NUMERIC_POLICY
 }
@@ -194,6 +199,20 @@ pub(crate) fn exact_numeric_successor(old:&Value,new:&Value,b:&mut Budget<'_>)->
     let expected=construct_numeric(old,b)?.ok_or("E_INCOMPATIBLE: actual numerical Artwork curriculum not applicable")?;
     if expected!=*new{return Err("E_INCOMPATIBLE: numerical Artwork source course changed unrelated graph, source or optimizer".into());}
     Ok(BTreeSet::new())
+}
+pub(crate) fn construct_subject(old:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let a=&old["architecture"];
+    if !matches!(a["profile"].as_str(),Some("E01"|"E02")){return Ok(None);}
+    let p=&a["source"]["imageProfile"];let policy=&p["corpusFlowProjection"]["selfSupervision"];
+    if !numeric_enabled(p)||policy["reviewedSpatialFields"]!=SPATIAL_POLICY||!super::foundation_context::enabled(p)||policy.get("subjectPartitionFields").is_some(){return Ok(None);}
+    crate::native_session::verify_artwork_corpus_heads(a,b)?;
+    let size=crate::native_program::value_bytes(old,b.limits.memory_bytes,0)?;
+    if size.checked_mul(3).and_then(|n|n.checked_add(65536)).is_none_or(|v|v>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: exact Artwork subject partition curriculum".into());}
+    let mut next=old.clone();next["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["subjectPartitionFields"]=json!(SUBJECT_POLICY);Ok(Some(next))
+}
+pub(crate) fn exact_subject_successor(old:&Value,new:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    let expected=construct_subject(old,b)?.ok_or("E_INCOMPATIBLE: actual subject partition course not applicable")?;
+    if expected!=*new{return Err("E_INCOMPATIBLE: actual subject partition changed unrelated graph, source or optimizer".into());}Ok(BTreeSet::new())
 }
 #[cfg(test)]mod tests{
     use super::*;use std::{sync::atomic::AtomicBool,io::Write};

@@ -178,7 +178,7 @@ impl NativeSession{
     fn sound_specialist_plan(&self,layout:&Layout,b:&mut Budget<'_>)->Result<Option<Value>>{
         let mut heads=BTreeMap::new();
         for key in ["context","structure","long-form","score-context","source-audio-context","flow","flow-continuation","decode",
-            "acoustic-form-likelihood","acoustic-form-hierarchy-likelihood","causal-history-score-context","acoustic-transition-forecast","acoustic-macro-forecast","rhythmic-clock-score-context","acoustic-macro-language-forecast","harmonic-goal-score-context"]{
+            "acoustic-form-likelihood","acoustic-form-hierarchy-likelihood","causal-history-score-context","acoustic-transition-forecast","acoustic-macro-forecast","rhythmic-clock-score-context","acoustic-macro-language-forecast","harmonic-goal-score-context","whole-form-context"]{
             let op=format!("owned/{}/{key}",layout.label);
             if !self.source.reader.manifest().manifest.exports.contains_key(&op){continue}
             let graph=self.sound_sequence_program(&op,b)?;
@@ -323,6 +323,9 @@ impl NativeSession{
             if q["describeHarmonicGoals"]==true&&self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/harmonic-goal-score-context",layout.label)){
                 result["harmonicGoalPolicy"]=json!(crate::owned_sound_corpus::harmonic_language::GOAL_POLICY);
             }
+            if q["describeWholeForm"]==true&&self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/whole-form-context",layout.label)){
+                result["wholeFormPolicy"]=json!(crate::owned_sound_corpus::whole_form::POLICY);
+            }
             // The default inspection response participates in existing journal
             // identities. Only the prospective UI asks for these extra fields.
             if q["describePrompt"]==true {
@@ -337,7 +340,37 @@ impl NativeSession{
             b.output(&result)?;return Ok(result)
         }
         let prompt=operative::field(q,"instruction")?;
-        let mut ctx=context(call("context",json!({"text":prompt}),b)?,&layout)?;
+        let whole_clock=if let Some(row)=q.get("wholeForm"){
+            if !self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/whole-form-context",layout.label))||
+                !matches!(q["mode"].as_str(),Some("compose-acoustic-goal"|"continue")){
+                return Err("E_SCOPE: acquired whole Sound form clock unavailable".into())
+            }
+            let expected=if q["mode"]=="continue"{
+                let at=q["stream"]["position"].as_u64().ok_or("E_CLOCK: whole form delivery origin")?;
+                let remaining=q["stream"]["remaining"].as_u64().filter(|n|*n>0).ok_or("E_CLOCK: whole form delivery extent")?;
+                if row["totalFrames"].as_u64().is_none_or(|total|at.checked_add(remaining).is_none_or(|end|end>total)){
+                    return Err("E_CLOCK: Sound delivery beyond complete original form".into())
+                }Some(at)
+            }else{None};
+            Some(crate::owned_sound_corpus::whole_form::Clock::request(row,rate as u64,expected)?)
+        }else{None};
+        let mut whole_applied=false;
+        let mut whole_prompt=None;
+        if let Some(clock)=whole_clock{
+            let proposed=clock.context(prompt);
+            let program=self.sound_sequence_program(&format!("owned/{}/whole-form-context",layout.label),b)?;
+            let (floor,merges)=brief_room(&program,layout.context)?;
+            let fits=if proposed.len()<=floor{true}else if merges{
+                // A real BPE tokenizer may fit more text than its
+                // conservative byte floor. Preserve all authored words.
+                let mut numeric=crate::owned_inference::Budget::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
+                let ids=crate::owned_decode::literal_observed_tokens(proposed.as_bytes(),&program["tokenizer"],&mut numeric,b.cancellation())?;
+                b.record_observed(numeric.work,0,false)?;
+                ids.len()<=floor+2
+            }else{false};
+            if fits{whole_applied=true;whole_prompt=Some(proposed);}
+        }
+        let mut ctx=context(call(if whole_applied{"whole-form-context"}else{"context"},json!({"text":whole_prompt.as_deref().unwrap_or(prompt)}),b)?,&layout)?;
         if q["mode"]=="compose-acoustic-goal"{
             if !self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/acoustic-macro-language-forecast",layout.label)){
                 return Err("E_SCOPE: acquired acoustic goal vocabulary unavailable".into())
@@ -415,6 +448,7 @@ impl NativeSession{
             let response=call("structure",ctx,b)?;
             result["scoreNll"]=json!(evidence(&response["outputs"]["logits"],&tokens.targets,layout.score,0,b)?);
             result["revision"]=json!(self.source.revision());
+            if let Some(clock)=whole_clock{result["wholeFormClock"]=clock.receipt(whole_applied);}
             if !route_receipts.is_empty(){result["specialistRouteReceipts"]=json!(route_receipts);}
             b.output(&result)?;return Ok(result)
         }
@@ -760,6 +794,7 @@ impl NativeSession{
             }
             result["harmonicGoalConditioning"]=proof;
         }
+        if let Some(clock)=whole_clock{result["wholeFormClock"]=clock.receipt(whole_applied);}
         if let Some(receipt)=harmonic_join_receipt{result["harmonicJoin"]=receipt;}
         if let Some(receipt)=headroom_bridge_receipt{result["headroomBridge"]=receipt;}
         if let Some((power,count))=artist_reference{

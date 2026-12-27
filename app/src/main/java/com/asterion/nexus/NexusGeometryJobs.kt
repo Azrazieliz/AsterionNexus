@@ -51,8 +51,8 @@ internal object NexusGeometryJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request)
             .result.get(30,TimeUnit.SECONDS)
     }
-    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal,reviewJob:String?=null):String{
-        require(rows.isNotEmpty()&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
+    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal,reviewJob:String?=null,instruction:String=""):String{
+        require((rows.isNotEmpty()||reviewJob==null&&instruction.isNotBlank())&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
         val producer=if(reviewJob==null)NexusOrdinaryVisualEdition.open(c,"E03",signal) else NexusArtworkPrivateReview.open(c,reviewJob,signal).pin.also{require(it.profile=="E03")}
         val id=UUID.randomUUID().toString()
         val knowledge=JSONArray(rows.map{row->
@@ -63,6 +63,7 @@ internal object NexusGeometryJobs {
         val request=JSONObject().put("id",id).put("producer",NexusPrivateReviewSource.uri(c,producer).toString())
             .put("knowledge",knowledge).put("project",project.orEmpty()).put("seed",UUID.randomUUID().toString())
         reviewJob?.let{request.put("privateReviewJob",it)}
+        if(instruction.isNotBlank()&&reviewJob==null)request.put("instruction",instruction)
         val row=JSONObject().put("schema","nexus.geometry-job/1").put("id",id).put("request",request)
             .put("requestDigest",p.digest(request)).put("generation",1L).put("state","queued")
             .put("message","Queued").put("updated",System.currentTimeMillis())
@@ -180,7 +181,7 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
                     val pin=NexusPrivateReviewSource.parse(c,Uri.parse(q.getString("producer")))
                     val rows=selectedRows()
                     val produced=NexusGeometryProduction.run(c,q.getString("project"),rows,q.getString("seed"),signal,
-                        pin,id,row.getString("requestDigest"),::progress)
+                        pin,id,row.getString("requestDigest"),::progress,q.optString("instruction"))
                     require(NexusGeometryJobs.result(c,row,signal,cleanup=false)==produced)
                     produced
                 }

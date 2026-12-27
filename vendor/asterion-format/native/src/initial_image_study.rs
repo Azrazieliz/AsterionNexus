@@ -283,7 +283,32 @@ pub(crate) fn typed_spatial_selected_page(construction:&Value,profile:&Value,mer
 /// links, exact identity references, and long-field continuation links that
 /// cross the ordinary page boundary now coexist in the actual signed graph
 /// input. No synthetic relationship or guessed semantic label is supplied.
-fn relation_pages(rows:&[Row<'_>],segments:&[(usize,Vec<usize>)],n:usize,available:u64,b:&mut Budget<'_>)->Result<(Vec<Vec<usize>>,u64)>{
+fn subject_field(row:&Row<'_>)->Option<u64>{
+    let path=row.label["path"].as_array()?;
+    if path.first()?.as_str()!=Some("characters"){return None;}
+    let index=path.get(1)?.as_u64()?;
+    // The selected K01 source directly owns these fields. Relationship
+    // objects are not appearance ownership and remain global.
+    if path.len()==2||path.get(2)?.as_str().is_some_and(|p|matches!(p,"id"|"name"|"features"|"appearance"|"localReferenceAppearance"))&&
+        !path.iter().skip(3).any(|p|p.as_str().is_some_and(|s|matches!(s,"relations"|"relationships"|"from"|"to"|"subject"|"target"))){
+        Some(index)
+    }else{None}
+}
+/// Each signed source segment remains once in an ordinary page. Split at
+/// actual single-subject ownership boundaries, not at guessed semantic
+/// labels; cross-scope relationship bridge pages are preserved separately.
+fn subject_partition(rows:&[Row<'_>],segments:&[(usize,Vec<usize>)],n:usize,b:&mut Budget<'_>)->Result<(Vec<std::ops::Range<usize>>,Vec<usize>,u64)>{
+    let bytes=(segments.len()as u64).checked_mul(40).ok_or("E_LIMIT: actual subject page partition")?;
+    if bytes>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: actual subject page partition".into());}
+    let mut ranges=Vec::new();let mut mapping=Vec::with_capacity(segments.len());let mut start=0usize;let mut previous=None;
+    for (i,(row,_)) in segments.iter().enumerate(){
+        b.charge(8,0)?;let owner=subject_field(&rows[*row]);
+        if i>start&&(i-start>=n||owner!=previous){ranges.push(start..i);start=i;}
+        mapping.push(ranges.len());previous=owner;
+    }
+    if start<segments.len(){ranges.push(start..segments.len());}Ok((ranges,mapping,bytes))
+}
+fn relation_pages(rows:&[Row<'_>],segments:&[(usize,Vec<usize>)],n:usize,partition:Option<&[usize]>,available:u64,b:&mut Budget<'_>)->Result<(Vec<Vec<usize>>,u64)>{
     if n<2{return Ok((Vec::new(),0));}
     let plan_base=(rows.len()as u64).checked_mul(128).ok_or("E_LIMIT: actual Artwork relationship index")?;
     if plan_base>available{return Err("E_RESOURCE_EXHAUSTED: actual Artwork relationship index".into());}
@@ -293,7 +318,7 @@ fn relation_pages(rows:&[Row<'_>],segments:&[(usize,Vec<usize>)],n:usize,availab
     let mut used=plan_base;
     let mut add=|a:usize,z:usize,b:&mut Budget<'_>|->Result<()>{
         b.charge(16,0)?;
-        if a/n!=z/n{
+        if partition.map_or(a/n,|p|p[a])!=partition.map_or(z/n,|p|p[z]){
             let edge=(a.min(z),a.max(z));
             if !edge_set.contains(&edge){used=used.checked_add(64).ok_or("E_LIMIT: actual Artwork bridge edge roster")?;
                 if used>available{return Err("E_RESOURCE_EXHAUSTED: exact Artwork relationship edges".into());}
@@ -376,8 +401,13 @@ fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut 
     let empty_ids=literal_ids(&serde_json::to_vec(&empty)?,merges,b)?;
     let padding=if empty_ids.len()+2<=capacity{framed(empty_ids,capacity)?}else{vec![0;capacity]};
     let remaining=b.limits.memory_bytes.saturating_sub(live+stored);
-    let (bridges,bridge_bytes)=if relations{relation_pages(&rows,&segments,n,remaining.saturating_sub(page),b)?}else{(Vec::new(),0)};
-    let base=segments.len().div_ceil(n);
+    let subject_course=relations&&crate::owned_artwork_corpus::typed_observation::subject_enabled(profile);
+    let partition=if subject_course{Some(b.with_memory_cap(remaining.saturating_sub(page),|b|subject_partition(&rows,&segments,n,b))?)}else{None};
+    let partition_bytes=partition.as_ref().map_or(0,|v|v.2);
+    let remaining=remaining.checked_sub(partition_bytes).ok_or("E_RESOURCE_EXHAUSTED: exact Artwork subject partition")?;
+    let (bridges,bridge_bytes)=if relations{relation_pages(&rows,&segments,n,partition.as_ref().map(|v|v.1.as_slice()),remaining.saturating_sub(page),b)?}else{(Vec::new(),0)};
+    let base=partition.as_ref().map_or(segments.len().div_ceil(n),|v|v.0.len());
+    let base_range=|i:usize|partition.as_ref().map_or_else(||i*n..((i+1)*n).min(segments.len()),|p|p.0[i].clone());
     let count=base.checked_add(bridges.len()).ok_or("E_LIMIT: actual Artwork production pages")?;
     if count==0{return Err("E_INVARIANT: empty typed Artwork segmentation".into());}
     let mut targets=Vec::new();
@@ -391,7 +421,7 @@ fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut 
         };
         for i in 0..count{
             b.charge(n as u64+1,0)?;
-            let observed=if i<base{let start=i*n;(start..(start+n).min(segments.len())).any(|index|is_spatial(index))}
+            let observed=if i<base{base_range(i).any(|index|is_spatial(index))}
                 else{bridges[i-base].iter().copied().any(|index|is_spatial(index))};
             if observed{targets.push(i);}
         }
@@ -405,9 +435,9 @@ fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut 
     }else{(0,count)};
     b.with_memory_cap(remaining.saturating_sub(bridge_bytes).saturating_sub(target_bytes),|b|{
         for page_index in begin..end{
-            let offset=page_index.checked_mul(n).ok_or("E_LIMIT: actual Artwork page index")?;
+            let range=if page_index<base{Some(base_range(page_index))}else{None};
             let segment_at=|i:usize|->Option<&(usize,Vec<usize>)>{
-                if page_index<base{segments.get(offset+i)}
+                if let Some(range)=&range{if i<range.len(){segments.get(range.start+i)}else{None}}
                 else{bridges[page_index-base].get(i).and_then(|index|segments.get(*index))}
             };
             b.check()?;
@@ -446,6 +476,18 @@ fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut 
                     single=Some(subject);
                 }
                 if complete{if let Some(subject)=single{fields["appearanceSubjectIndex"]=json!(subject);}}
+                if subject_course{
+                    let mut one=None;let mut complete=true;
+                    for i in 0..n{
+                        let Some((index,_))=segment_at(i)else{continue};
+                        let Some(subject)=subject_field(&rows[*index])else{complete=false;break;};
+                        if one.is_some_and(|old|old!=subject){complete=false;break;}one=Some(subject);
+                    }
+                    // A bridge spanning Character and scene geometry or
+                    // two independent subjects stays GLOBAL. It must not
+                    // be erased by a local identity mask.
+                    if complete{if let Some(subject)=one{fields["subjectScopeIndex"]=json!(subject);}}
+                }
             }
             use_page(fields,b)?;
         }
@@ -684,6 +726,35 @@ mod tests {
         for ordinal in [0u64,1,2,3,total as u64+1]{
             let(page,index,count,actual_bridges,spatial)=typed_spatial_selected_page(&source,&profile,&json!([]),&mut b,ordinal)?;
             assert_eq!((count,actual_bridges),(total,bridges));assert!(spatial>0);assert_eq!(page,serving[index]);
+        }
+        Ok(())
+    }
+    #[test]
+    fn subject_partition_keeps_exact_identity_segments_and_cross_subject_relationships()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let actual=json!({"characters":[{"id":"A","appearance":{"hair":"white","eyes":"green"}},{"id":"B","appearance":{"hair":"blue","eyes":"red"}}],
+            "scene":{"artworkObservation":{"regions":[{"id":"rA","characterIdentity":"A","bounds":[0.,0.,0.4,1.]},{"id":"rB","characterIdentity":"B","bounds":[0.6,0.,1.,1.]}],
+                "relations":[{"kind":"left","from":"rA","to":"rB"}]}}});
+        let mut profile=json!({"construction":{"nodes":4,"label_tokens":256}});
+        profile["corpusFlowProjection"]["selfSupervision"]["subjectPartitionFields"]=json!(crate::owned_artwork_corpus::typed_observation::SUBJECT_POLICY);
+        let mut pages=Vec::new();let (count,bridges)=typed_scoped_relational_pages(&actual,&profile,&json!([]),&mut b,|page,_|{pages.push(page);Ok(())})?;
+        let mut subjects=BTreeSet::new();let mut cross=false;
+        for (i,page) in pages.iter().enumerate(){
+            if let Some(subject)=page["subjectScopeIndex"].as_u64(){subjects.insert(subject);}
+            if i>=count-bridges&&page.get("subjectScopeIndex").is_none(){
+                let mut ids=Vec::new();
+                for row in page["labels"]["values"].as_array().unwrap().chunks_exact(256){
+                    let bytes=row.iter().skip(1).map(|v|v.as_u64().unwrap()).take_while(|v|*v>=8).map(|v|(v-8)as u8).collect::<Vec<_>>();
+                    if let Ok(label)=serde_json::from_slice::<Value>(&bytes){ids.push(label);}
+                }
+                cross|=ids.iter().any(|r|r["path"][0]=="characters")&&ids.iter().any(|r|r["path"][0]=="scene");
+            }
+        }
+        assert_eq!(subjects,BTreeSet::from([0,1]));assert!(cross&&bridges>0);
+        for ordinal in [0u64,1,2,3,count as u64+1]{
+            let(page,index,actual_count,actual_bridges,_)=typed_spatial_selected_page(&actual,&profile,&json!([]),&mut b,ordinal)?;
+            let mut serving=pages[index].clone();serving.as_object_mut().unwrap().remove("appearanceSubjectIndex");serving.as_object_mut().unwrap().remove("subjectScopeIndex");
+            assert_eq!((actual_count,actual_bridges),(count,bridges));assert_eq!(page,serving);
         }
         Ok(())
     }

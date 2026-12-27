@@ -63,6 +63,16 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
     b.with_live_scope(|b|{
         let requested=selection["window"].as_u64().ok_or("E_TYPE: actual original geometry view window")?;
         let requested_kind=selection["kind"].as_str().ok_or("E_TYPE: actual derived geometry study kind")?;
+        if requested_kind=="surface-reference"&&selection.get("hierarchicalSurfaceCurriculum").is_some(){
+            let limit=b.max_work;b.max_work=b.work.saturating_add(limit.saturating_sub(b.work)/2);
+            let result=crate::owned_spatial_corpus_surface::hierarchy::prepare(decoded,selection,policy,b,c);b.max_work=limit;
+            match result{
+                Ok(Some(v))=>return Ok(v),
+                Ok(None)=>{},
+                Err(e)if ["E_LIMIT","E_BUDGET","E_RESOURCE"].iter().any(|v|e.to_string().contains(v))=>{},
+                Err(e)=>return Err(e),
+            }
+        }
         let surface=if matches!(requested_kind,"solid"|"surface-reference"){Some(crate::owned_spatial_corpus_surface::prepare(decoded,selection,&policy["surface"],b,c)?)}else{None};
         let patch=if surface.is_none(){Some(crate::owned_spatial_corpus_patch::extract(decoded,selection,
             &crate::owned_spatial_corpus_events::patch_policy(&policy["events"])?,b,c)?)}else{None};

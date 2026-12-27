@@ -38,6 +38,8 @@ mod geometry_morph_seed;
 mod geometry_assembly_seed;
 #[path = "bootstrap_geometry_brief_seed.rs"]
 mod geometry_brief_seed;
+#[path = "bootstrap_geometry_hierarchy_seed.rs"]
+mod geometry_hierarchy_seed;
 #[path = "bootstrap_geometry.rs"]
 mod geometry;
 #[path = "bootstrap_image_genesis.rs"]
@@ -1457,9 +1459,9 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
         "legacy"=>(Some(include_bytes!("geometry_training_seed.json.gz").as_slice()),8u64<<20),
         "professional"=>(Some(include_bytes!("geometry_training_seed_professional.json.gz").as_slice()),16u64<<20),
         "large"=>(Some(include_bytes!("geometry_training_seed_large.json.gz").as_slice()),32u64<<20),
-        "professional-reference-v1"|"professional-rig-reference-v2"|"professional-pbr-rig-reference-v3"|"professional-unmapped-pbr-rig-v4"|"professional-morph-surface-v5"|"professional-assembly-surface-v6"|"professional-source-brief-v7"=>(None,20u64<<20),
-        "large-reference-v1"|"large-rig-reference-v2"|"large-pbr-rig-reference-v3"|"large-unmapped-pbr-rig-v4"|"large-morph-surface-v5"|"large-assembly-surface-v6"|"large-source-brief-v7"=>(None,32u64<<20),
-        "studio-reference-v1"|"studio-rig-reference-v2"|"studio-pbr-rig-reference-v3"|"studio-unmapped-pbr-rig-v4"|"studio-morph-surface-v5"|"studio-assembly-surface-v6"|"studio-source-brief-v7"=>(None,48u64<<20),
+        "professional-reference-v1"|"professional-rig-reference-v2"|"professional-pbr-rig-reference-v3"|"professional-unmapped-pbr-rig-v4"|"professional-morph-surface-v5"|"professional-assembly-surface-v6"|"professional-source-brief-v7"|"professional-hierarchy-v8"=>(None,20u64<<20),
+        "large-reference-v1"|"large-rig-reference-v2"|"large-pbr-rig-reference-v3"|"large-unmapped-pbr-rig-v4"|"large-morph-surface-v5"|"large-assembly-surface-v6"|"large-source-brief-v7"|"large-hierarchy-v8"=>(None,32u64<<20),
+        "studio-reference-v1"|"studio-rig-reference-v2"|"studio-pbr-rig-reference-v3"|"studio-unmapped-pbr-rig-v4"|"studio-morph-surface-v5"|"studio-assembly-surface-v6"|"studio-source-brief-v7"|"studio-hierarchy-v8"=>(None,48u64<<20),
         _=>return Err("E_TYPE: unknown direct E03 source tier".into())
     };
     let source_memory=b.limits.memory_bytes;
@@ -1470,7 +1472,7 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
         if raw.len()as u64>limit{return Err("E_LIMIT: bundled geometry source definition".into());}
         raw
     }else{
-        let base=match tier{"professional-rig-reference-v2"|"professional-pbr-rig-reference-v3"|"professional-unmapped-pbr-rig-v4"|"professional-morph-surface-v5"|"professional-assembly-surface-v6"|"professional-source-brief-v7"=>"professional-reference-v1", "large-rig-reference-v2"|"large-pbr-rig-reference-v3"|"large-unmapped-pbr-rig-v4"|"large-morph-surface-v5"|"large-assembly-surface-v6"|"large-source-brief-v7"=>"large-reference-v1","studio-rig-reference-v2"|"studio-pbr-rig-reference-v3"|"studio-unmapped-pbr-rig-v4"|"studio-morph-surface-v5"|"studio-assembly-surface-v6"|"studio-source-brief-v7"=>"studio-reference-v1",other=>other};
+        let base=match tier{"professional-rig-reference-v2"|"professional-pbr-rig-reference-v3"|"professional-unmapped-pbr-rig-v4"|"professional-morph-surface-v5"|"professional-assembly-surface-v6"|"professional-source-brief-v7"|"professional-hierarchy-v8"=>"professional-reference-v1", "large-rig-reference-v2"|"large-pbr-rig-reference-v3"|"large-unmapped-pbr-rig-v4"|"large-morph-surface-v5"|"large-assembly-surface-v6"|"large-source-brief-v7"|"large-hierarchy-v8"=>"large-reference-v1","studio-rig-reference-v2"|"studio-pbr-rig-reference-v3"|"studio-unmapped-pbr-rig-v4"|"studio-morph-surface-v5"|"studio-assembly-surface-v6"|"studio-source-brief-v7"|"studio-hierarchy-v8"=>"studio-reference-v1",other=>other};
         geometry_seed_bundle::load(base,limit,b)?
     };
     let mut definition=super::parse(&raw,b)?;
@@ -1497,7 +1499,7 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
         geometry_unmapped_seed::derive(&mut definition,v4,b)?;
         geometry_morph_seed::derive(&mut definition,tier,b)?;
     }
-    if tier.ends_with("-assembly-surface-v6")||tier.ends_with("-source-brief-v7"){
+    if tier.ends_with("-assembly-surface-v6")||tier.ends_with("-source-brief-v7")||tier.ends_with("-hierarchy-v8"){
         let (rig,pbr,v4,v5)=if tier.starts_with("professional-"){("professional-rig-reference-v2","professional-pbr-rig-reference-v3","professional-unmapped-pbr-rig-v4","professional-morph-surface-v5")}
             else if tier.starts_with("studio-"){("studio-rig-reference-v2","studio-pbr-rig-reference-v3","studio-unmapped-pbr-rig-v4","studio-morph-surface-v5")}
             else{("large-rig-reference-v2","large-pbr-rig-reference-v3","large-unmapped-pbr-rig-v4","large-morph-surface-v5")};
@@ -1505,11 +1507,15 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
         geometry_pbr_seed::derive(&mut definition,pbr,b)?;
         geometry_unmapped_seed::derive(&mut definition,v4,b)?;
         geometry_morph_seed::derive(&mut definition,v5,b)?;
-        let assembly=if tier.ends_with("-source-brief-v7"){
+        let assembly=if tier.ends_with("-source-brief-v7")||tier.ends_with("-hierarchy-v8"){
             if tier.starts_with("professional-"){"professional-assembly-surface-v6"}else if tier.starts_with("studio-"){"studio-assembly-surface-v6"}else{"large-assembly-surface-v6"}
         }else{tier};
         geometry_assembly_seed::derive(&mut definition,assembly,b)?;
-        if tier.ends_with("-source-brief-v7"){geometry_brief_seed::derive(&mut definition,tier,b)?;}
+        if tier.ends_with("-source-brief-v7")||tier.ends_with("-hierarchy-v8"){
+            let brief=if tier.ends_with("-hierarchy-v8"){if tier.starts_with("professional-"){"professional-source-brief-v7"}else if tier.starts_with("studio-"){"studio-source-brief-v7"}else{"large-source-brief-v7"}}else{tier};
+            geometry_brief_seed::derive(&mut definition,brief,b)?;
+            if tier.ends_with("-hierarchy-v8"){geometry_hierarchy_seed::derive(&mut definition,tier,b)?;}
+        }
     }
     if definition["profile"]!="E03"{return Err("E_INTEGRITY: bundled geometry source profile".into());}
     let source_tier=definition.get("sourceTier").cloned();
@@ -1760,6 +1766,10 @@ pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
     let tier=q.get("soundCapacityEdition").and_then(Value::as_str);
     let (source,required_storage,required_memory)=match tier{
         None=>(include_bytes!("sound_training_seed.json.gz").as_slice(),0,0),
+        Some("nexus.sound.orchestral.v9")=>(include_bytes!("sound_training_seed_orchestral_v9.json.gz").as_slice(),40u64*9_087_993_602,2u64<<30),
+        Some("nexus.sound.studio.v9")=>(include_bytes!("sound_training_seed_studio_v9.json.gz").as_slice(),0,0),
+        Some("nexus.sound.concert.v9")=>(include_bytes!("sound_training_seed_concert_v9.json.gz").as_slice(),40u64*767_780_610,512u64<<20),
+        Some("nexus.sound.symphonic.v9")=>(include_bytes!("sound_training_seed_symphonic_v9.json.gz").as_slice(),40u64*2_187_258_626,768u64<<20),
         Some("nexus.sound.orchestral.v8")=>(include_bytes!("sound_training_seed_orchestral_v8.json.gz").as_slice(),40u64*9_087_993_602,2u64<<30),
         Some("nexus.sound.studio.v8")=>(include_bytes!("sound_training_seed_studio_v8.json.gz").as_slice(),0,0),
         Some("nexus.sound.concert.v8")=>(include_bytes!("sound_training_seed_concert_v8.json.gz").as_slice(),40u64*767_780_610,512u64<<20),

@@ -123,6 +123,14 @@ fn check_incremental_topology(old:&Value,new:&Value)->Result<()> {
             }
         }result};
     if profile_without_schedule(&a["source"])!=profile_without_schedule(&z["source"])||a["source"]["animationProfile"]!=z["source"]["animationProfile"]||a["source"]["geometryProfile"]!=z["source"]["geometryProfile"]||a["source"]["soundProfile"]!=z["source"]["soundProfile"]{return Err("E_MODEL: Artwork preparation profile changed; explicit migration required".into());}
+    // Sound's authored source curriculum is part of operative semantics.
+    // In particular a pinned v7 provider cannot silently downgrade the
+    // already migrated v8 numerical lineage on the following course.
+    if a["profile"]=="E05"&&["soundCapacityEdition","soundHarmonicLanguage","soundObservedMacroLanguage",
+        "soundArrangementLanguage","soundRhythmicClock","soundCausalProductionCurriculum",
+        "soundAcousticMacroForecast","soundAcousticForecast","soundWholeForm"].iter().any(|key|a["source"].get(*key)!=z["source"].get(*key)){
+        return Err("E_MODEL: Sound curriculum changed; exact native semantic successor required".into());
+    }
     let stage_semantics=|q:&Value|{let mut rows=q["acquisition"]["stages"].clone();
         // A newly authorized ordinary course may redistribute visits to
         // actual specialist roles; input/objective/corpus semantics remain exact.
@@ -179,6 +187,39 @@ fn incremental_base(previous:&Value,provider:&Value,image:bool,b:&mut Budget<'_>
         "reason":"fresh provider tier differs; exact previous topology retained for this incremental course",
         "previousParameters":declared_parameters(previous)?,"candidateParameters":declared_parameters(provider)?});
     Ok((base,Some(receipt),BTreeSet::new()))
+}
+/// Native source semantics can advance without reallocating or forgetting
+/// the actual inherited Sound tensors. The proven v7/v8/v9 editions share
+/// the same four graph families and ledger; retain older signed transitions
+/// but teach both missing languages in one current ordinary course.
+fn sound_curriculum_successor(base:&Value,recorded:Option<&str>,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if !crate::owned_sound_corpus::enabled(&base["architecture"]){return Ok(None);}
+    let source=&base["architecture"]["source"];
+    let Some(edition)=source["soundCapacityEdition"].as_str()else{return Ok(None);};
+    let (family,version)=if let Some(family)=edition.strip_suffix(".v7"){(family,7)}
+        else if let Some(family)=edition.strip_suffix(".v8"){(family,8)}else{return Ok(None);};
+    if !matches!(family,"nexus.sound.studio"|"nexus.sound.concert"|"nexus.sound.symphonic"|"nexus.sound.orchestral"){return Ok(None);}
+    let latest=format!("{family}.v9");let historic=format!("{family}.v8");
+    let next_edition=recorded.unwrap_or(&latest);
+    let whole=next_edition==latest;
+    if !whole&&(version!=7||next_edition!=historic){
+        return Err("E_INTEGRITY: exact forward-only Sound curriculum identity".into());
+    }
+    if source.get("soundWholeForm").is_some()||
+        (if version==7{source.get("soundHarmonicLanguage").is_some()}else{source["soundHarmonicLanguage"]!=crate::owned_sound_corpus::harmonic_language::POLICY})||
+        source["soundObservedMacroLanguage"]!=crate::owned_sound_corpus::macro_language::POLICY||
+        source["soundRhythmicClock"]!=crate::owned_sound_corpus::rhythmic_clock::POLICY||
+        source["soundArrangementLanguage"]!=crate::owned_sound_corpus::arrangement_language::POLICY{
+        return Err("E_INTEGRITY: exact previous Sound macro and harmonic curriculum".into());
+    }
+    let bytes=crate::native_program::value_bytes(base,b.limits.memory_bytes,0)?;
+    if bytes.checked_mul(3).is_none_or(|v|v>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: exact Sound curriculum migration metadata".into());}
+    b.charge(bytes.div_ceil(32)+1,0)?;
+    let mut next=base.clone();
+    next["architecture"]["source"]["soundCapacityEdition"]=json!(next_edition);
+    next["architecture"]["source"]["soundHarmonicLanguage"]=json!(crate::owned_sound_corpus::harmonic_language::POLICY);
+    if whole{next["architecture"]["source"]["soundWholeForm"]=json!(crate::owned_sound_corpus::whole_form::POLICY);}
+    Ok(Some(next))
 }
 /// Retain the already approved visits of the actual new teaching graphs.
 /// Other graphs get one forward observation, not a redundant Library pass.
@@ -1830,6 +1871,35 @@ impl NativeSession{
             let retained=if base!=*provider{Some(base)}else{None};
             return Ok((retained,retention,None,None));
         }
+        // Upgrade existing Sound learning with its actual current shared
+        // graph, not a new seed or another huge set of parameters. A focused
+        // narrow correction cannot teach the complete new language, so
+        // retain its exact historical semantics until an ordinary course.
+        if state["request"]["derivative"]=="E05"&&!sound_replay_focus::validate(&state["request"])?{
+            match sound_curriculum_successor(&base,None,b){
+                Ok(Some(candidate))=>{
+                    let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+                    match self.admit_corpus_proposal(configuration,profile,&enrollment,&candidate,b){
+                        Ok(_)=>{
+                            let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
+                            receipt["soundCurriculumUpgrade"]=json!({"previous":base["architecture"]["source"]["soundCapacityEdition"],
+                                "next":candidate["architecture"]["source"]["soundCapacityEdition"],"allActualParametersAndOptimizerRetained":true,
+                                "ordinaryFullLanguageCourse":true,"qualityVerified":false});
+                            return Ok((Some(candidate),retention,None,None));
+                        }
+                        Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                            return Ok((if base!=*provider{Some(base)}else{None},retention,None,Some(error.to_string())));
+                        }
+                        Err(error)=>return Err(error),
+                    }
+                }
+                Ok(None)=>{},
+                Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                    return Ok((if base!=*provider{Some(base)}else{None},retention,None,Some(error.to_string())));
+                }
+                Err(error)=>return Err(error),
+            }
+        }
         let mut interior_applied=false;let mut interior_deferred=None;
         if image{
             let extension=match crate::owned_artwork_corpus::interior::construct(&base,b){
@@ -2126,6 +2196,35 @@ impl NativeSession{
                 }
             }
         }
+        let mut subject_partition_applied=false;
+        if image{
+            let extension=match crate::owned_artwork_corpus::typed_observation::construct_subject(&base,b){
+                Ok(value)=>value,
+                Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                    interior_deferred=Some(error.to_string());None
+                },
+                Err(error)=>return Err(error),
+            };
+            if let Some(candidate)=extension{
+                let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+                let checked=(||->Result<()>{
+                    if !crate::owned_artwork_corpus::typed_observation::exact_subject_successor(&base,&candidate,b)?.is_empty(){
+                        return Err("E_INTEGRITY: native subject field partition must preserve learned parameters".into());
+                    }
+                    self.admit_corpus_proposal(configuration,profile,&enrollment,&candidate,b)?;Ok(())
+                })();
+                match checked{
+                    Ok(())=>{
+                        let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
+                        receipt["originalSubjectPartitionSupervision"]=json!({"schema":crate::owned_artwork_corpus::typed_observation::SUBJECT_POLICY,
+                            "learnedParametersUnchanged":true,"servingHeadsUnchanged":true,"qualityVerified":false});
+                        base=candidate;subject_partition_applied=true;
+                    }
+                    Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>interior_deferred=Some(error.to_string()),
+                    Err(error)=>return Err(error)
+                }
+            }
+        }
         // A genuine missing 2-D global relation mechanism is an explicit
         // independently teachable branch, not indiscriminate width growth.
         // Its zero terminal preserves the incumbent while the new slots
@@ -2216,7 +2315,7 @@ impl NativeSession{
                     "coarseParentTeacherApplied":refinement_applied,"typedObservationTeacherApplied":typed_observation_applied,
                     "relationalTypedTeacherApplied":relational_typed_applied,"reviewedSpatialTeacherApplied":reviewed_spatial_applied,
                     "radianceTeacherApplied":radiance_applied,"foundationTeacherApplied":foundation_applied,
-                    "foundationNativeContextTeacherApplied":foundation_context_applied,"preciseNumericTeacherApplied":precise_numeric_applied,"plan":plan,"baseProposalDigest":base_digest,
+                    "foundationNativeContextTeacherApplied":foundation_context_applied,"preciseNumericTeacherApplied":precise_numeric_applied,"subjectPartitionTeacherApplied":subject_partition_applied,"plan":plan,"baseProposalDigest":base_digest,
                     "newParameters":combined,"deepParameters":new_slots,"packedParameters":earlier_fresh,
                     "previousDeclaredParameters":current,"actualDeclaredParameters":actual,"target":actual,
                     "branchMasterAndMomentBytes":params.checked_mul(20).ok_or("E_LIMIT: hierarchical numerical storage")?,
@@ -2288,7 +2387,7 @@ impl NativeSession{
         let flow_count=base["architecture"]["programs"].as_object().into_iter().flat_map(|m|m.values())
             .flat_map(|graph|graph["nodes"].as_array().into_iter().flatten()).filter_map(|row|row["attrs"]["optionalSpecialist"].as_str())
             .collect::<BTreeSet<_>>().len().saturating_sub(packed_count);
-        let packed_available=image&&!refinement_applied&&!typed_observation_applied&&!relational_typed_applied&&!reviewed_spatial_applied&&!radiance_applied&&!foundation_applied&&!foundation_context_applied&&!precise_numeric_applied&&packing.get("interiorWeight").is_some();
+        let packed_available=image&&!refinement_applied&&!typed_observation_applied&&!relational_typed_applied&&!reviewed_spatial_applied&&!radiance_applied&&!foundation_applied&&!foundation_context_applied&&!precise_numeric_applied&&!subject_partition_applied&&packing.get("interiorWeight").is_some();
         if demand_packed==Some(true)&&!packed_available{return Ok((retained(),retention,None,Some("The measured packed-detail role retains its existing teacher until its exact packed route is available".into())));}
         let packed_growth=packed_available&&demand_packed.unwrap_or(interior_applied||packed_count<=flow_count);
         let (channels,positions,packed_factor)=if packed_growth{
@@ -2395,6 +2494,7 @@ impl NativeSession{
         if reviewed_spatial_applied{record["reviewedSpatialTeacherApplied"]=json!(true);}
         if foundation_context_applied{record["foundationNativeContextTeacherApplied"]=json!(true);}
         if precise_numeric_applied{record["preciseNumericTeacherApplied"]=json!(true);}
+        if subject_partition_applied{record["subjectPartitionTeacherApplied"]=json!(true);}
         if demand{record["demandDrivenExperiment"]=json!(true);}
         Ok((Some(expanded),retention,Some(record),None))
     }
@@ -2896,6 +2996,15 @@ impl NativeSession{
             if check_incremental_topology(old,z).is_ok(){return Ok(BTreeSet::new());}
             let (mut base,_,fresh)=incremental_base(old,provider,image,b)?;
             if &base==z{return Ok(fresh);}
+            if old["architecture"]["profile"]=="E05"&&state["topologyRetention"]["soundCurriculumUpgrade"].is_object(){
+                let receipt=&state["topologyRetention"]["soundCurriculumUpgrade"];
+                let successor=sound_curriculum_successor(&base,Some(operative::field(receipt,"next")?),b)?.ok_or("E_INTEGRITY: recorded exact Sound curriculum successor unavailable")?;
+                if receipt["previous"]!=base["architecture"]["source"]["soundCapacityEdition"]||
+                    receipt["next"]!=successor["architecture"]["source"]["soundCapacityEdition"]||
+                    receipt["allActualParametersAndOptimizerRetained"]!=true||receipt["ordinaryFullLanguageCourse"]!=true||
+                    &successor!=z{return Err("E_INTEGRITY: Sound curriculum successor or retained parameters changed".into());}
+                return Ok(fresh);
+            }
             if image{
                 // Read the claimed exact markers and reconstruct only those
                 // native migrations that were actually selected. Do not
@@ -2958,6 +3067,12 @@ impl NativeSession{
                     if !crate::owned_artwork_corpus::typed_observation::exact_numeric_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: precise numerical fields changed learned slots".into());}
                     base=teacher;
                 }
+                if wish["subjectPartitionFields"]==crate::owned_artwork_corpus::typed_observation::SUBJECT_POLICY&&
+                    base.pointer(path).and_then(|v|v.get("subjectPartitionFields"))!=Some(&wish["subjectPartitionFields"]){
+                    let teacher=crate::owned_artwork_corpus::typed_observation::construct_subject(&base,b)?.ok_or("E_INTEGRITY: recorded subject partition unavailable")?;
+                    if !crate::owned_artwork_corpus::typed_observation::exact_subject_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: subject partition changed learned slots".into());}
+                    base=teacher;
+                }
                 if &base==z{return Ok(fresh);}
             }
             Err("E_INCOMPATIBLE: retained corpus proposal is not the exact native reconstructed teacher or parameter migration".into())
@@ -2996,9 +3111,12 @@ impl NativeSession{
                 let context=if image&&growth["foundationNativeContextTeacherApplied"]==true{
                     crate::owned_artwork_corpus::foundation_context::construct(&foundation,b)?.ok_or("E_INTEGRITY: recorded native Foundation context extension is unavailable")?
                 }else{foundation};
-                derived=if image&&growth["preciseNumericTeacherApplied"]==true{
+                let numeric=if image&&growth["preciseNumericTeacherApplied"]==true{
                     crate::owned_artwork_corpus::typed_observation::construct_numeric(&context,b)?.ok_or("E_INTEGRITY: recorded precise numeric teacher unavailable")?
                 }else{context};
+                derived=if image&&growth["subjectPartitionTeacherApplied"]==true{
+                    crate::owned_artwork_corpus::typed_observation::construct_subject(&numeric,b)?.ok_or("E_INTEGRITY: recorded subject partition unavailable")?
+                }else{numeric};
                 let digest=operative::digest_metered("native-progressive-image-base-proposal",&derived,&mut |n|b.charge(n,0))?;
                 if growth["baseProposalDigest"]!=digest{return Err("E_INTEGRITY: exact reconstructed image specialist base proposal".into());}
                 &derived

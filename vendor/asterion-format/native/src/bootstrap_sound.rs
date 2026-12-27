@@ -681,6 +681,12 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
         {let g=harmonic["graph"].clone();crate::native_session::sound_sequence::specialists::routed_boundary(&mut harmonic["contract"],&g)?;}
         out.insert("harmonic-goal-score-context".into(),harmonic);
     }
+    if arch["source"]["soundWholeForm"]==crate::owned_sound_corpus::whole_form::POLICY{
+        let mut form=out.get("context").ok_or("E_MODEL: acquired whole-form text context")?.clone();
+        let operation=format!("owned/{label}/whole-form-context");
+        form["operation"]=json!(operation);form["contract"]=contract(&operation,&["text"],&["context","mask","tokenCount"]);
+        out.insert("whole-form-context".into(),form);
+    }
     out.insert("causal-history-score-context".into(),history);
     Ok(Value::Object(out))
 }

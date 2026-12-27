@@ -15,14 +15,14 @@ internal object NexusSpatialSeedTier{
         val retainedRollbackBytes get()=Math.multiplyExact(denseStateBytes,2)
     }
     fun options(profile:String):List<Source> = when(profile){
-        "E03"->listOf(Source("studio-source-brief-v7",10_424_962_616L,768*MIB),Source("large-source-brief-v7",3_864_586_808L,512*MIB),Source("professional-source-brief-v7",627_367_224L,320*MIB))
+        "E03"->listOf(Source("studio-hierarchy-v8",10_424_962_616L,768*MIB),Source("large-hierarchy-v8",3_864_586_808L,512*MIB),Source("professional-hierarchy-v8",627_367_224L,320*MIB))
         "E04"->listOf(Source("studio-appearance-memory-v1",13_243_622_421L,128*MIB),Source("large-appearance-memory-v1",4_944_963_605L,128*MIB),Source("professional-appearance-memory-v1",803_216_405L,128*MIB))
         else->error("Unsupported native spatial source profile")
     }
     /** Exact historical source identifiers are valid only when reopened,
      * never selected by a new E03 initialization. */
     private fun retainedOptions(profile:String):List<Source> = if(profile=="E03")
-        options(profile)+listOf(Source("studio-assembly-surface-v6",10_424_962_616L,768*MIB),Source("large-assembly-surface-v6",3_864_586_808L,512*MIB),Source("professional-assembly-surface-v6",627_367_224L,320*MIB),Source("studio-morph-surface-v5",10_424_962_616L,768*MIB),Source("large-morph-surface-v5",3_864_586_808L,512*MIB),Source("professional-morph-surface-v5",627_367_224L,320*MIB),Source("studio-unmapped-pbr-rig-v4",10_424_962_616L,768*MIB),Source("large-unmapped-pbr-rig-v4",3_864_586_808L,512*MIB),Source("professional-unmapped-pbr-rig-v4",627_367_224L,320*MIB),Source("studio-pbr-rig-reference-v3",10_424_962_616L,768*MIB),Source("large-pbr-rig-reference-v3",3_864_586_808L,512*MIB),Source("professional-pbr-rig-reference-v3",627_367_224L,320*MIB),Source("studio-rig-reference-v2",10_424_962_616L,768*MIB),Source("studio-reference-v1",10_424_962_616L,768*MIB),Source("large-rig-reference-v2",3_864_586_808L,512*MIB),Source("professional-rig-reference-v2",627_367_224L,320*MIB),
+        options(profile)+listOf(Source("studio-source-brief-v7",10_424_962_616L,768*MIB),Source("large-source-brief-v7",3_864_586_808L,512*MIB),Source("professional-source-brief-v7",627_367_224L,320*MIB),Source("studio-assembly-surface-v6",10_424_962_616L,768*MIB),Source("large-assembly-surface-v6",3_864_586_808L,512*MIB),Source("professional-assembly-surface-v6",627_367_224L,320*MIB),Source("studio-morph-surface-v5",10_424_962_616L,768*MIB),Source("large-morph-surface-v5",3_864_586_808L,512*MIB),Source("professional-morph-surface-v5",627_367_224L,320*MIB),Source("studio-unmapped-pbr-rig-v4",10_424_962_616L,768*MIB),Source("large-unmapped-pbr-rig-v4",3_864_586_808L,512*MIB),Source("professional-unmapped-pbr-rig-v4",627_367_224L,320*MIB),Source("studio-pbr-rig-reference-v3",10_424_962_616L,768*MIB),Source("large-pbr-rig-reference-v3",3_864_586_808L,512*MIB),Source("professional-pbr-rig-reference-v3",627_367_224L,320*MIB),Source("studio-rig-reference-v2",10_424_962_616L,768*MIB),Source("studio-reference-v1",10_424_962_616L,768*MIB),Source("large-rig-reference-v2",3_864_586_808L,512*MIB),Source("professional-rig-reference-v2",627_367_224L,320*MIB),
             Source("large-reference-v1",3_864_586_808L,512*MIB),Source("professional-reference-v1",627_367_224L,320*MIB),
             Source("large",3_864_586_808L,512*MIB),Source("professional",627_367_224L,256*MIB))
         else if(profile=="E04")options(profile)+listOf(Source("studio",13_243_622_421L,128*MIB),Source("large",4_944_963_605L,128*MIB),Source("professional",803_216_405L,128*MIB)) else options(profile)
@@ -48,6 +48,8 @@ internal object NexusSpatialSeedTier{
             tier.getString("nativeAssemblySurfaceCurriculum")=="actual-shared-world-source-assembly/6")
         if(expected.endsWith("-source-brief-v7"))require(tier.getString("derivedFromSourceTier")==expected.replace("-source-brief-v7","-assembly-surface-v6")&&
             tier.getString("nativeSourceBriefCurriculum")=="actual-authored-and-measured-surface-brief/7")
+        if(expected.endsWith("-hierarchy-v8"))require(tier.getString("derivedFromSourceTier")==expected.replace("-hierarchy-v8","-source-brief-v7")&&
+            tier.getString("nativeHierarchyCurriculum")=="actual-original-local-surface-hierarchy/8")
         if(expected.endsWith("-appearance-memory-v1"))require(tier.getString("derivedFromSourceTier")==expected.removeSuffix("-appearance-memory-v1")&&
             tier.getString("nativeAppearanceMemoryCurriculum")=="observed-causal-appearance-regions/1")
         require(tier.getString("id")==selected.key&&tier.getLong("declaredTrainableParameters")==selected.parameters&&

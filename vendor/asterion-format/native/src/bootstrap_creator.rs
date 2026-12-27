@@ -426,7 +426,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                     "tokenizer":constant(lex.clone()),"trainedContextSlots":constant(json!(trained))}}],
                     "body":{"op":"if","condition":get(variable("partition"),"/partitioned"),
                         "then":{"op":"let","bindings":[{"name":"fragments","value":fragments},
-                            {"name":"composed","value":{"op":"creator.compose-proposals-v6","fragments":variable("fragments"),"context":input.clone(),
+                            {"name":"composed","value":{"op":"creator.compose-proposals-v7","fragments":variable("fragments"),"context":input.clone(),
                                 "roots":get(variable("partition"),"/sourceRoots")}}],
                             "body":{"op":"if","condition":get(variable("composed"),"/complete"),"then":variable("composed"),"else":fallback}},
                         "else":whole}}})
@@ -436,7 +436,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             // Source grounding is based on actual local raster coordinates;
             // it cannot supply an answer key or turn provisional labels into truth.
             let initial=decoder["body"].take();
-            let grounded=|decoded:Value,context:Value|json!({"op":if profile=="K01"{"creator.ground-proposals-v9"}else if profile=="K03"{"creator.ground-proposals-v5"}else if profile=="K05"{"creator.ground-proposals-v7"}else if profile=="K02"{"creator.ground-proposals-v11"}else{"creator.ground-proposals-v4"},"decoded":decoded,"context":context});
+            let grounded=|decoded:Value,context:Value|json!({"op":if profile=="K01"{"creator.ground-proposals-v9"}else if profile=="K03"{"creator.ground-proposals-v5"}else if profile=="K05"{"creator.ground-proposals-v7"}else if profile=="K02"{"creator.ground-proposals-v11"}else if profile=="K06"{"creator.ground-proposals-v12"}else{"creator.ground-proposals-v4"},"decoded":decoded,"context":context});
             let report=get(variable("grounded"),"/bounded_search/sourceGrounding");
             let correction=creator_grounding_context(input.clone(),report.clone());
             let corrected=grounded(call("decode-one",vec![correction]),input.clone());
@@ -460,7 +460,10 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             // Raw originals and uncertain hypotheses remain distinct.
             let binding=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: Creator context binding")?
                 .iter_mut().find(|row|row["name"]=="captured_context").ok_or("E_MODEL: Creator captured context")?;
-            let context=binding["value"].take();
+            let mut context=binding["value"].take();
+            if profile=="K06"{
+                context=json!({"op":"merge","replace":true,"args":[context,{"op":"record","fields":{"ownerExportPolicy":{"op":"input","path":"/objective/export_policy"}}}]});
+            }
             binding["value"]=json!({"op":if profile=="K01"{"creator.structure-evidence-v15"}else if profile=="K03"{"creator.structure-evidence-v4"}else if profile=="K05"{"creator.structure-evidence-v16"}else if profile=="K04"{"creator.structure-evidence-v18"}else if profile=="K06"{"creator.structure-evidence-v13"}else if profile=="K02"{"creator.structure-evidence-v10"}else{"creator.structure-evidence-v3"},"context":context});
             if profile=="K06"{
                 // Preserve independently computed phase intent in the actual signed K06 data.
@@ -516,6 +519,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             fields.insert("composition".into(),json!({"op":"get","value":variable("choice"),"path":"/composition","default":constant(Value::Null)}));
             fields.insert("sourceGrounding".into(),json!({"op":"get","value":variable("choice"),"path":"/sourceGrounding","default":constant(Value::Null)}));
             fields.insert("authoredMoleculeEnactment".into(),json!({"op":"get","value":variable("choice"),"path":"/authoredMoleculeEnactment","default":constant(Value::Null)}));
+            if profile=="K06"{fields.insert("authoredMotionEnactment".into(),json!({"op":"get","value":variable("choice"),"path":"/authoredMotionEnactment","default":constant(Value::Null)}));}
             if profile=="K03"{fields.insert("authoredPhysicalEnactment".into(),json!({"op":"get","value":variable("choice"),"path":"/authoredPhysicalEnactment","default":constant(Value::Null)}));}
             // Preserve the actual corrected context for subsequent learning.
             // Ordinary and successfully composed candidates keep the full
