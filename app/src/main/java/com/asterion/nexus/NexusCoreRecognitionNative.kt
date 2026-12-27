@@ -554,8 +554,21 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             }
             for(i in 0 until proposals.length()){
                 signal.throwIfCanceled();current()
-                val row=proposals.getJSONObject(i);val term=row.getString("term")
+                val row=p.copy(proposals.getJSONObject(i));val term=row.getString("term")
                 val basis=row.optString("retrievalBasis")
+                if(row.has("attributeFactorialTransferEvidence")){
+                    val factor=row.getJSONObject("attributeFactorialTransferEvidence")
+                    val nuisance=factor.optJSONArray("nuisanceTerms")
+                    val live=row.optString("scope")=="subject"&&nuisance!=null&&nuisance.length()>0&&
+                        (0 until nuisance.length()).all{j->val cue=nuisance.optString(j);cue!=term&&activeName(cue)!=null&&scopes[cue]=="subject"}
+                    if(!live){
+                        // Even an independently supported incumbent route
+                        // must not expose a retired nuisance-law witness.
+                        if(basis=="qualified-factorial-attribute-transfer")continue
+                        row.remove("attributeFactorialTransferEvidence")
+                    }
+                }
+
                 if(basis=="held-reviewed-cue-association"||basis=="held-reviewed-attribute-association"){
                     val cue=row.optString("associationCue")
                     if(activeName(cue)==null)continue
@@ -571,6 +584,8 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                         scopes[first]!="subject"||scopes[second]!="subject")continue
                 }
                 val name=activeName(term)
+                if(row.has("sceneCompositionEvidence")&&(row.optString("scope")!="image"||scopes[term]!="image"))continue
+
                 if(name!=null){
                     if(basis=="held-reviewed-attribute-association"){
                         val scope=row.optString("scope")

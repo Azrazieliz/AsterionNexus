@@ -244,7 +244,8 @@ internal object NexusArtworkTrainingSetup {
         // a deferred resource grant or replay the completed objective.
         if(!prior.curriculumDeferred&&visual?.optString("latentSubpixelDecoder")=="exact-original-latent-subpixel-decoder/1"&&
             (visual.optString("latentDetailEndpoint")!="exact-flow-original-latent-detail-endpoint/1"||
-                visual.optString("independentDetailFlow")!="exact-original-independent-detail-flow/1"))
+                visual.optString("independentDetailFlow")!="exact-original-independent-detail-flow/1"||
+                visual.optString("detailConditionCourse")!="exact-original-detail-coarse-condition-course/1"))
             return NexusTrainingEvidencePriority.targetedReplayCount(c,prior.job,count)
         return NexusTrainingEvidencePriority.automaticReplayCount(c,prior.job,count,!prior.targetedCourse)
     }

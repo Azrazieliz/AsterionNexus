@@ -9,6 +9,9 @@ use std::collections::{BTreeMap,BTreeSet};
 use sha2::{Digest,Sha256};
 pub(crate) const POLICY:&str="exact-original-independent-detail-flow/1";
 pub(crate) const ID:&str="detail-flow";
+pub(crate) const CONDITION_POLICY:&str="exact-original-detail-coarse-condition-course/1";
+pub(crate) const CONDITION_GAIN:&str="detail_condition_gain";
+pub(crate) fn robust(p:&Value)->bool{p["corpusFlowProjection"]["selfSupervision"]["detailConditionCourse"]==CONDITION_POLICY}
 pub(crate) const STATE:&str="detail_flow_state";
 pub(crate) const TIME:&str="detail_flow_time";
 pub(crate) const TARGET:&str="detail_flow_target";
@@ -76,12 +79,60 @@ fn branch(g:Grid,latent:&str,start:usize,b:&mut Budget<'_>)->Result<(Vec<Value>,
     let out=add("conv",vec![z,param("project.weight")],json!(g.state()?),json!({"stride":[1,1],"padding":[0,0]}))?;
     Ok((nodes,out))
 }
+/// Learn robustness to the missing local detail in independently generated
+/// base latent. Exact original encoder state is reduced to disjoint observed
+/// 2x2 means with true partial-edge mass, then mixed back into its own
+/// representation. Only the detail conditioning changes; original high-band
+/// target, support, all codec outputs and original observation remain intact.
+fn condition(g:Grid,latent:&str,start:usize,b:&mut Budget<'_>)->Result<(Vec<Value>,String)>{
+    let mut rows=Vec::new();let mut add=|op:&str,args:Vec<String>,shape:Value,attrs:Value|->Result<String>{
+        b.branch()?;owned_inference::extent(&owned_inference::integers(&shape)?)?;
+        let id=edge(start+rows.len());rows.push(json!({"id":id,"op":op,"inputs":args,"shape":shape,"attrs":attrs}));Ok(id)
+    };
+    let (gh,gw)=(g.lh.div_ceil(2),g.lw.div_ceil(2));let p=gh.checked_mul(gw).and_then(|v|v.checked_mul(g.l)).ok_or("E_LIMIT: coarse detail condition")?;
+    let original=json!([1,g.l,g.lh,g.lw]);let padded=json!([1,g.l,gh*2,gw*2]);let dense=json!([1,g.l,gh,gw]);
+    let x=add("pad",vec![latent.into()],padded.clone(),json!({"shape":padded,"start":[0,0,0,0]}))?;
+    let shape=json!([g.l,gh,2,gw,2]);let x=add("reshape",vec![x],shape.clone(),json!({"shape":shape}))?;
+    let x=add("transpose",vec![x],json!([g.l,gh,gw,2,2]),json!({"permutation":[0,1,3,2,4]}))?;
+    let x=add("reshape",vec![x],json!([p,4,1]),json!({"shape":[p,4,1]}))?;
+    let x=add("adaptive_avg_pool",vec![x],json!([p,1,1]),json!({"length":1}))?;
+    let x=add("reshape",vec![x],dense.clone(),json!({"shape":dense}))?;
+    let mut mass=Vec::with_capacity(gh*gw);
+    for y in 0..gh{for x in 0..gw{mass.push(4./((g.lh-y*2).min(2)*(g.lw-x*2).min(2))as f64);}}
+    let m=add("constant",vec![],json!([1,1,gh,gw]),json!({"shape":[1,1,gh,gw],"values":mass}))?;
+    let m=add("expand",vec![m],dense.clone(),json!({"shape":dense}))?;
+    let x=add("mul",vec![x,m],dense.clone(),json!({}))?;
+    let shape=json!([g.l,gh,gw,1,1]);let x=add("reshape",vec![x],shape.clone(),json!({"shape":shape}))?;
+    let shape=json!([g.l,gh,gw,2,2]);let x=add("expand",vec![x],shape.clone(),json!({"shape":shape}))?;
+    let x=add("transpose",vec![x],json!([g.l,gh,2,gw,2]),json!({"permutation":[0,1,3,2,4]}))?;
+    let x=add("reshape",vec![x],padded.clone(),json!({"shape":padded}))?;
+    let x=add("slice",vec![x],original.clone(),json!({"shape":original,"start":[0,0,0,0]}))?;
+    let x=add("sub",vec![x,latent.into()],original.clone(),json!({}))?;
+    let q=add("reshape",vec![CONDITION_GAIN.into()],json!([1,1,1,1]),json!({"shape":[1,1,1,1]}))?;
+    let q=add("expand",vec![q],original.clone(),json!({"shape":original}))?;
+    let d=add("mul",vec![x,q],original.clone(),json!({}))?;
+    let out=add("add",vec![latent.into(),d],original,json!({}))?;
+    Ok((rows,out))
+}
+fn curriculum_branch(g:Grid,latent:&str,start:usize,use_robust:bool,b:&mut Budget<'_>)->Result<(Vec<Value>,String)>{
+    let(mut rows,conditioned)=if use_robust{condition(g,latent,start,b)?}else{(vec![],latent.to_owned())};
+    let (field,out)=branch(g,&conditioned,start+rows.len(),b)?;rows.extend(field);Ok((rows,out))
+}
+fn gain_input()->Value{json!({"shape":[1],"dtype":"f32le"})}
+/// Deterministically include clean original latent, partial degradation and
+/// full local coarsening. It is a counterfactual conditioning intervention,
+/// not an actual generated output or a teaching original.
+pub(crate) fn conditioning_gain(seed:&Value)->Result<f32>{
+    let mut hash=Sha256::new();hash.update(CONDITION_POLICY.as_bytes());hash.update(serde_json::to_vec(seed)?);let d=hash.finalize();
+    Ok(match d[0]%4{0|1=>0.,2=>0.25+0.5*(d[1]as f32/255.),_=>1.})
+}
 fn objective()->Value{json!({"kind":"mse","output":OUTPUT,"target":TARGET,"validity":VALIDITY,"weight":1.0})}
 pub(crate) fn verify_tail(p:&Value,g:&Value,start:usize,b:&mut Budget<'_>)->Result<()>{
     let rs=rows(g)?;let params=g["parameters"].as_object().ok_or("E_MODEL: actual independent detail roster")?;
-    if !enabled(p){if rs.len()!=start||g["outputs"].get(OUTPUT).is_some()||g["inputs"].get(STATE).is_some()||g["inputs"].get(TIME).is_some()||params.keys().any(|v|v.starts_with(PREFIX)){return Err("E_MODEL: undeclared independent detail flow".into());}return Ok(());}
-    let(layout,latent)=grid(g)?;let (nodes,out)=branch(layout,&latent,start,b)?;let names=declarations(layout)?;
+    if !enabled(p){if rs.len()!=start||g["outputs"].get(OUTPUT).is_some()||g["inputs"].get(STATE).is_some()||g["inputs"].get(TIME).is_some()||g["inputs"].get(CONDITION_GAIN).is_some()||params.keys().any(|v|v.starts_with(PREFIX)){return Err("E_MODEL: undeclared independent detail flow".into());}return Ok(());}
+    let(layout,latent)=grid(g)?;let (nodes,out)=curriculum_branch(layout,&latent,start,robust(p),b)?;let names=declarations(layout)?;
     if rs.get(start..)!=Some(nodes.as_slice())||g["outputs"][OUTPUT]!=out||inputs(layout)?.iter().any(|(k,v)|g["inputs"][k]!=*v)||
+        (if robust(p){g["inputs"][CONDITION_GAIN]!=gain_input()}else{g["inputs"].get(CONDITION_GAIN).is_some()})||
         names.iter().any(|(k,d)|params.get(k)!=Some(&desc(k,d)))||params.keys().any(|v|v.starts_with(PREFIX)&&!names.contains_key(v)){
         return Err("E_MODEL: exact independent acquired detail field".into());
     }Ok(())
@@ -98,18 +149,26 @@ pub(crate) fn verify_objectives(p:&Value,stage:&Value)->Result<()>{
     let count=rows.iter().filter(|r|r["output"]==OUTPUT||r["target"]==format!("/{TARGET}")||r["validity"]==format!("/{VALIDITY}")).count();
     if !enabled(p){if count!=0||stage["inputs"].get(STATE).is_some()||stage["inputs"].get(TIME).is_some(){return Err("E_MODEL: undeclared independent detail teaching".into());}return Ok(());}
     let mut o=objective();o["target"]=json!(format!("/{TARGET}"));o["validity"]=json!(format!("/{VALIDITY}"));
-    if count!=1||!rows.contains(&o)||stage["inputs"][STATE]!=format!("/{STATE}")||stage["inputs"][TIME]!=format!("/{TIME}"){
+    if count!=1||!rows.contains(&o)||stage["inputs"][STATE]!=format!("/{STATE}")||stage["inputs"][TIME]!=format!("/{TIME}")||
+        (if robust(p){stage["inputs"][CONDITION_GAIN]!=format!("/{CONDITION_GAIN}")}else{stage["inputs"].get(CONDITION_GAIN).is_some()}){
         return Err("E_MODEL: exact original independent highband targets".into());}Ok(())
 }
 pub(crate) fn serving_cut(g:&Value)->Result<(usize,usize,String,String)>{
-    let(_,latent)=grid(g)?;let rs=rows(g)?;
+    let(_,original)=grid(g)?;let rs=rows(g)?;
     let start=rs.iter().position(|r|r["op"]=="reshape"&&r["inputs"]==json!([TIME])).ok_or("E_MODEL: exact independent detail clock cut")?;
+    let latent=if g["inputs"].get(CONDITION_GAIN).is_some(){
+        // The exact verified teacher prefix is not published as a serving
+        // operator. Direct generated latent occupies the same condition port.
+        let input=rs.get(start+2).filter(|r|r["op"]=="concat"&&r["inputs"][0]==STATE).and_then(|r|r["inputs"][1].as_str()).ok_or("E_MODEL: exact robustness conditioning cut")?;
+        if start==0||rs[start-1]["id"]!=input{return Err("E_MODEL: exact detached conditional intervention".into())}input.to_owned()
+    }else{original};
     let output=g["outputs"][OUTPUT].as_str().ok_or("E_MODEL: actual independent detail velocity")?.to_owned();
     let end=rs.iter().position(|r|r["id"]==output).ok_or("E_MODEL: exact independent detail output")?+1;
     Ok((start,end,latent,output))
 }
 pub(crate) fn teacher_input(g:&Value,name:&str,d:&Value)->Result<bool>{
-    if !matches!(name,STATE|TIME)||g["outputs"].get(OUTPUT).is_none(){return Ok(false);}
+    if !matches!(name,STATE|TIME|CONDITION_GAIN)||g["outputs"].get(OUTPUT).is_none(){return Ok(false);}
+    if name==CONDITION_GAIN{return Ok(d==&gain_input());}
     let expected=inputs(grid(g)?.0)?;Ok(expected.get(name)==Some(d))
 }
 pub(crate) fn construct(old:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
@@ -153,6 +212,33 @@ pub(crate) fn capacity(old:&Value,b:&mut Budget<'_>)->Result<Value>{
         "largestNewNodeF32Bytes":largest.checked_mul(4).ok_or("E_LIMIT: detail field tensor")?,"newForwardDenseMultiplyAccumulates":u64::try_from(g.lh as u128*g.lw as u128*learned as u128)?,
         "derivedStateTargetSupportBytes":state.checked_mul(24).ok_or("E_LIMIT: exact prepared detail field")?,"fullTrainingWorkspaceMeasured":false,"qualityVerified":false}))
 }
+pub(crate) fn construct_robust(old:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let a=&old["architecture"];let p=&a["source"]["imageProfile"];
+    if !enabled(p)||p["corpusFlowProjection"]["selfSupervision"].get("detailConditionCourse").is_some(){return Ok(None)}
+    verify(a)?;crate::native_session::verify_artwork_corpus_heads(a,b)?;
+    let codec=&a["programs"]["codec"];let(g,latent)=grid(codec)?;let(start,_,_,_)=serving_cut(codec)?;
+    let (nodes,out)=curriculum_branch(g,&latent,start,true,b)?;
+    let mut next=old.clone();let a=&mut next["architecture"];let id=a["profile"].as_str().ok_or("E_MODEL: actual image detail profile")?.to_owned();
+    let codec=&mut a["programs"]["codec"];let rows=codec["nodes"].as_array_mut().ok_or("E_MODEL: actual detail codec")?;
+    rows.truncate(start);rows.extend(nodes);codec["outputs"][OUTPUT]=json!(out);codec["inputs"][CONDITION_GAIN]=gain_input();
+    let mut boundary=a["boundaries"]["codec"]["inputs"]["media"].clone();boundary["semantic_id"]=json!(format!("asterion:{id}/{CONDITION_GAIN}"));a["boundaries"]["codec"]["inputs"][CONDITION_GAIN]=boundary;
+    a["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["detailConditionCourse"]=json!(CONDITION_POLICY);
+    a["limits"]=super::packed_growth::exact_resource_limits(a,&a["source"]["imageProfile"]["architectureLimits"],b)?;
+    let stage=next["acquisition"]["stages"].as_array_mut().and_then(|v|v.iter_mut().find(|r|r["entry"]=="codec")).ok_or("E_MODEL: actual detail course")?;
+    stage["inputs"][CONDITION_GAIN]=json!(CONDITION_GAIN);
+    verify(&next["architecture"])?;crate::native_session::verify_artwork_corpus_heads(&next["architecture"],b)?;Ok(Some(next))
+}
+pub(crate) fn exact_robust_successor(old:&Value,new:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    if construct_robust(old,b)?.as_ref()!=Some(new){return Err("E_INCOMPATIBLE: exact highband condition course migration".into());}Ok(BTreeSet::new())
+}
+pub(crate) fn robust_capacity(old:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let codec=&old["architecture"]["programs"]["codec"];let(g,latent)=grid(codec)?;
+    let(rows,_)=condition(g,&latent,0,b)?;
+    let(mut bytes,mut largest)=(0u64,0u64);for row in rows{let size=(owned_inference::extent(&owned_inference::integers(&row["shape"])?)?as u64).checked_mul(4).ok_or("E_LIMIT: detail condition workspace")?;bytes=bytes.checked_add(size).ok_or("E_LIMIT: coarse condition activations")?;largest=largest.max(size);}
+    Ok(json!({"schema":CONDITION_POLICY,"newParameters":0,"masterAndAdamBytes":0,"retainedAndRollbackBytes":0,"sumOfNewNodeF32Bytes":bytes,"largestNewNodeF32Bytes":largest,
+        "newForwardDenseMultiplyAccumulates":0,"derivedStateTargetSupportBytes":4,"qualityVerified":false}))
+}
+
 /// Same normalized grid for original supervision and serving projection.
 pub(crate) fn geometry(media:&[usize],state:&[usize],latent:&[usize],f:usize,sub:usize)->Result<Grid>{
     let [1,c,h,w]=media else{return Err("E_SHAPE: actual base detail raster".into());};let [1,l,lh,lw]=latent else{return Err("E_SHAPE: actual base detail latent".into());};
@@ -255,6 +341,19 @@ pub(crate) fn apply(g:Grid,base:&Tensor,detail:&Tensor,b:&mut Budget<'_>)->Resul
             assert_eq!(actual["field"]["inputs"]["state"]["shape"],json!([1,192,32,32]));
             assert_eq!(actual["field"]["parameters"].as_object().unwrap().len(),4);
             assert_eq!(capacity(&old,&mut b)?["newParameters"],50240);
+            // Training-only robustness never changes the actual signed
+            // production field or any acquired parameter identity.
+            let robust=construct_robust(&next,&mut b)?.expect("exact condition-only curriculum");
+            assert!(exact_robust_successor(&next,&robust,&mut b)?.is_empty());
+            assert_eq!(next["architecture"]["parameters"],robust["architecture"]["parameters"]);
+            let recovered=crate::native_session::initial_acquisition::artwork_corpus_publication_heads(&robust["architecture"],&mut b)?;
+            assert_eq!(actual,&recovered[ID]["program"]);
+            let retained=&robust["architecture"]["programs"]["codec"];
+            assert_eq!(rows(retained)?.get(..rows(prior)?.len()),Some(rows(prior)?.as_slice()));
+            let mut corrupt=robust.clone();let cut=serving_cut(retained)?;
+            corrupt["architecture"]["programs"]["codec"]["nodes"][cut.0-1]["inputs"][0]=json!("texture_source");
+            assert!(crate::native_session::verify_artwork_corpus_heads(&corrupt["architecture"],&mut b).is_err());
+
             let mut tamper=next.clone();
             tamper["architecture"]["programs"]["codec"]["nodes"][cut.0+2]["inputs"][1]=json!("texture_source");
             assert!(crate::native_session::verify_artwork_corpus_heads(&tamper["architecture"],&mut b).is_err());
@@ -277,6 +376,28 @@ pub(crate) fn apply(g:Grid,base:&Tensor,detail:&Tensor,b:&mut Budget<'_>)->Resul
                 let i=y*7+x;let m=alpha(g,&base,i);old+=m*f64::from(base.values[c*area+i]);new+=m*f64::from(changed.values[c*area+i]);
             }}assert!((old-new).abs()<1e-6);
         }}}
+        Ok(())
+    }
+    #[test]fn condition_course_preserves_odd_original_block_means_without_target_changes()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let grid=geometry(&[1,4,5,9],&[1,12,2,3],&[1,2,2,3],4,2)?;
+        let(rows,out)=condition(grid,"actual",0,&mut b)?;
+        let original=Tensor::new(vec![1,2,2,3],vec![1.,3.,9.,5.,7.,15.,-1.,-3.,-9.,-5.,-7.,-15.])?;
+        let evaluate=|gain:f32|->Result<Tensor>{
+            let mut vals=BTreeMap::from([("actual".to_owned(),original.clone()),(CONDITION_GAIN.to_owned(),Tensor::new(vec![1],vec![gain])?)]);
+            let mut numeric=owned_inference::Budget::new(4<<20,1<<20);
+            for row in &rows{
+                let inputs=row["inputs"].as_array().unwrap().iter().map(|v|&vals[v.as_str().unwrap()]).collect::<Vec<_>>();
+                let tensor=owned_inference::primitive_reference(row["op"].as_str().unwrap(),&inputs,&row["attrs"],&mut numeric,&stop)?;
+                assert_eq!(json!(tensor.shape),row["shape"]);vals.insert(row["id"].as_str().unwrap().to_owned(),tensor);
+            }Ok(vals.remove(&out).unwrap())
+        };
+        assert_eq!(evaluate(0.)?.values,original.values);
+        assert_eq!(evaluate(1.)?.values,vec![4.,4.,12.,4.,4.,12.,-4.,-4.,-12.,-4.,-4.,-12.]);
+        assert_eq!(evaluate(0.5)?.values,vec![2.5,3.5,10.5,4.5,5.5,13.5,-2.5,-3.5,-10.5,-4.5,-5.5,-13.5]);
+        let seed=json!({"source":"original-a","step":13});assert_eq!(conditioning_gain(&seed)?,conditioning_gain(&seed)?);
+        let gains=(0..128).map(|step|conditioning_gain(&json!({"source":"original-a","step":step})).unwrap()).collect::<Vec<_>>();
+        assert!(gains.contains(&0.)&&gains.contains(&1.)&&gains.iter().any(|v|*v>0.&&*v<1.));
         Ok(())
     }
 }

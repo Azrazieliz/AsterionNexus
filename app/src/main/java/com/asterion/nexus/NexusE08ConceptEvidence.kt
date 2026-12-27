@@ -149,9 +149,9 @@ internal object NexusE08ConceptEvidence {
                   snapshot:com.ailm.android.runtime.CoreOwnerArtworkAnalysis.ConceptSnapshot?=null):JSONArray {
         val model=preparedModel?:snapshot?.let{fitSnapshot(native,revision,edition,it)}?:fit(native,revision,edition,requireNotNull(examples))
         val results=JSONArray()
-        data class Query(val scope:String,val embedding:JSONArray,val index:Int?)
+        data class Query(val scope:String,val embedding:JSONArray,val index:Int?,val imageRegions:JSONArray?=null)
         val queries=mutableListOf<Query>()
-        features.optJSONArray("image")?.let{queries.add(Query("image",it,null))}
+        features.optJSONArray("image")?.let{queries.add(Query("image",it,null,com.ailm.android.runtime.CoreE08SceneBag.from(features,requireLearning=false)))}
         val subjects=features.getJSONArray("subjects")
         val ordered=linkedMapOf<Int,JSONArray>()
         for(i in 0 until subjects.length()){
@@ -163,7 +163,8 @@ internal object NexusE08ConceptEvidence {
         fun fields()=JSONObject().put("edition",edition).put("source",source).put("model",model)
         signal.throwIfCanceled()
         val outputs=if(queries.isEmpty())JSONArray() else try{
-            val batch=JSONArray(queries.map{JSONObject().put("scope",it.scope).put("embedding",it.embedding)})
+            val batch=JSONArray(queries.map{q->JSONObject().put("scope",q.scope).put("embedding",q.embedding)
+                .also{payload->q.imageRegions?.let{payload.put("imageRegions",it)}}})
             JSONArray(request(native,revision,"predictBatch",fields().put("queries",batch))).also{
                 require(it.length()==queries.size)
             }
@@ -175,7 +176,7 @@ internal object NexusE08ConceptEvidence {
             val fallback=JSONArray()
             for(q in queries){
                 signal.throwIfCanceled()
-                fallback.put(JSONArray(request(native,revision,"predict",fields().put("scope",q.scope).put("embedding",q.embedding))))
+                fallback.put(JSONArray(request(native,revision,"predict",fields().put("scope",q.scope).put("embedding",q.embedding).also{payload->q.imageRegions?.let{payload.put("imageRegions",it)}})))
             }
             fallback
         }

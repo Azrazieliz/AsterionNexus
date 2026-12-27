@@ -56,7 +56,7 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     }
     if let Some(policy)=value.get("selfSupervision"){
         let schema=if architecture["profile"]=="E02"{"asterion.e02-same-original-interventions/1"}else{"asterion.e01-same-original-interventions/1"};
-        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=21).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"|"foundationNativeContext"|"globalSceneGrid"|"preciseNumericFields"|"hierarchicalCoarseVelocity"|"hierarchicalFineVelocity"|"subjectPartitionFields"|"latentSubpixelDecoder"|"latentDetailEndpoint"|"independentDetailFlow"))) ||
+        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=22).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"|"foundationNativeContext"|"globalSceneGrid"|"preciseNumericFields"|"hierarchicalCoarseVelocity"|"hierarchicalFineVelocity"|"subjectPartitionFields"|"latentSubpixelDecoder"|"latentDetailEndpoint"|"independentDetailFlow"|"detailConditionCourse"))) ||
             policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none()||
             policy.get("localDetail").is_some_and(|v|v!=LOCAL_DETAIL||architecture["source"]["imageProfile"].get("artworkTextureCurriculum").is_none())||
             policy.get("reviewedRegions").is_some_and(|v|v!=reviewed_regions::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
@@ -72,6 +72,7 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
             policy.get("subjectPartitionFields").is_some_and(|v|v!=typed_observation::SUBJECT_POLICY||policy["preciseNumericFields"]!=typed_observation::NUMERIC_POLICY||policy["reviewedSpatialFields"]!=typed_observation::SPATIAL_POLICY||policy["foundationNativeContext"]!=foundation_context::POLICY)||
             policy.get("radiancePyramid").is_some_and(|v|v!=radiance::POLICY||policy["regions"]!=true)||
             policy.get("foundationEndpoint").is_some_and(|v|v!=foundation::POLICY||policy["regions"]!=true)||
+            policy.get("detailConditionCourse").is_some_and(|v|v!=stochastic_detail::CONDITION_POLICY||policy["independentDetailFlow"]!=stochastic_detail::POLICY)||
             policy.get("independentDetailFlow").is_some_and(|v|v!=stochastic_detail::POLICY||policy["latentSubpixelDecoder"]!=latent_detail::POLICY)||
             policy.get("latentDetailEndpoint").is_some_and(|v|v!=flow_detail::POLICY||policy["latentSubpixelDecoder"]!=latent_detail::POLICY||policy["foundationEndpoint"]!=foundation::POLICY||policy["radiancePyramid"]!=radiance::POLICY||policy["refinementSource"]!=refinement::POLICY)||
             policy.get("latentSubpixelDecoder").is_some_and(|v|v!=latent_detail::POLICY||policy["codecRadiance"]!=codec_radiance::POLICY)||
@@ -590,6 +591,12 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
             additions.insert(stochastic_detail::VALIDITY,record(&support.shape,support.values)?);
             row["artworkIndependentDetailObservation"]=json!({"schema":stochastic_detail::POLICY,"originalSha256":hash,
                 "stateIsIndependentOriginalHighbandBridge":true,"allObservedSubcellPixelsUsed":true,"generatedTeacher":false});
+            if stochastic_detail::robust(&architecture["source"]["imageProfile"]){
+                let gain=stochastic_detail::conditioning_gain(&seed)?;
+                additions.insert(stochastic_detail::CONDITION_GAIN,record(&[1],vec![gain])?);
+                row["artworkIndependentDetailObservation"]["conditioningCourse"]=json!({"schema":stochastic_detail::CONDITION_POLICY,
+                    "conditionOnlyCoarseMix":gain,"actualOriginalTargetUnchanged":true,"generatedConditionMeasured":false});
+            }
         }
         if !detail_only{
         additions.insert("media_valid",record(&media.shape,mask.clone())?);

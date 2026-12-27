@@ -38,6 +38,14 @@ internal object CoreOwnerArtworkEvidence {
                 proof TEXT NOT NULL, PRIMARY KEY(edition,authority,source_sha,scope,term)
             )
         """.trimIndent())
+        // Whole-image labels remain distinct from subject labels. Persist
+        // only a proof-bound verified group set when the owner reviews the
+        // image; several labels reuse a single retained representation.
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_image_review_bags (
+            edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,
+            proof TEXT NOT NULL,region_embeddings TEXT NOT NULL,
+            PRIMARY KEY(edition,authority,source_sha,proof)
+        )""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_region_teaching (
             edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,
             aperture TEXT NOT NULL,scope TEXT NOT NULL,term TEXT NOT NULL,embedding TEXT NOT NULL,
@@ -157,9 +165,13 @@ internal object CoreOwnerArtworkEvidence {
                 WHERE edition=? AND authority=? ORDER BY source_sha,location_key""",arrayOf(ref.edition,ref.authority.toString())).use{cursor->
                 CoreE08SourceGroups.group(sequence{while(cursor.moveToNext())yield(cursor.getString(0) to cursor.getString(1))})
             }
-            db.rawQuery("""SELECT source_sha,scope,term,embedding,positive,'sole-observation' AS aperture,'null' AS taxonomy_pin_json FROM fusion_e08_concept_review
-            WHERE edition=? AND authority=? UNION ALL
-            SELECT source_sha,scope,term,embedding,positive,aperture,taxonomy_pin_json FROM fusion_e08_region_teaching
+            val historicalBags=hashMapOf<Pair<String,String>,JSONArray?>()
+            db.rawQuery("""SELECT r.source_sha,r.scope,r.term,r.embedding,r.positive,'sole-observation' AS aperture,'null' AS taxonomy_pin_json,
+            COALESCE(b.region_embeddings,'null') AS image_regions,r.proof AS source_proof FROM fusion_e08_concept_review r
+            LEFT JOIN fusion_e08_image_review_bags b ON r.edition=b.edition AND r.authority=b.authority
+                 AND r.source_sha=b.source_sha AND r.proof=b.proof AND r.scope='image'
+            WHERE r.edition=? AND r.authority=? UNION ALL
+            SELECT source_sha,scope,term,embedding,positive,aperture,taxonomy_pin_json,'null' AS image_regions,proof AS source_proof FROM fusion_e08_region_teaching
             WHERE edition=? AND authority=? ORDER BY source_sha,scope,term,aperture""",
             arrayOf(ref.edition,ref.authority.toString(),ref.edition,ref.authority.toString())).use{cursor->
             while(cursor.moveToNext())rows.put(JSONObject().put("source",cursor.getString(0))
@@ -167,6 +179,13 @@ internal object CoreOwnerArtworkEvidence {
                 .put("embedding",JSONArray(cursor.getString(3))).put("positive",cursor.getInt(4)==1)
                 .put("aperture",cursor.getString(5)).put("qualificationGroup",sourceGroups[cursor.getString(0)]?:cursor.getString(0)).apply{
                     val pin=cursor.getString(6);if(pin!="null")put("taxonomyTermPin",JSONObject(pin))
+                    val bag=cursor.getString(7)
+                    if(bag!="null")put("imageRegions",JSONArray(bag))
+                    else if(cursor.getString(1)=="image"){
+                        val key=cursor.getString(0) to cursor.getString(8)
+                        if(!historicalBags.containsKey(key))historicalBags[key]=historicalImageBag(db,ref,key.first,key.second)
+                        historicalBags[key]?.let{put("imageRegions",it)}
+                    }
                 })
             }
             val raw=rows.toString()
@@ -182,6 +201,33 @@ internal object CoreOwnerArtworkEvidence {
         val value=if(learning.rows=="[]"&&population.length()==0)null else CoreOwnerArtworkAnalysis.ConceptSnapshot(learning.rows,learning.digest,population.toString())
         if(version==epoch())bank=ConceptBank(ref,version,value)
         return value
+    }
+
+    /** Old explicit review labels already retained exact source links. Join
+     * only those reviewed originals and their exact proof; no whole-Library
+     * scan, inference, re-review, or original-media transfer. Reviewed-row
+     * snapshots reuse this projection until a real supervision change. */
+    private fun historicalImageBag(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,source:String,proof:String):JSONArray?{
+        val locations=db.rawQuery("""SELECT location_key FROM fusion_e08_review_source_links
+            WHERE edition=? AND authority=? AND source_sha=?""",arrayOf(ref.edition,ref.authority.toString(),source)).use{cursor->
+            buildList{while(cursor.moveToNext()){
+                val key=cursor.getString(0)
+                if(key.startsWith("core-image:"))key.removePrefix("core-image:").toIntOrNull()?.takeIf{it>0}?.let{imageId->add(imageId)}
+            }}
+        }
+        for(image in locations.distinct()){
+            val retained=db.rawQuery("""SELECT source_revision,evidence FROM fusion_native_recognition_evidence
+                WHERE image_id=? AND edition=? AND authority=? AND proof=? LIMIT 1""",
+                arrayOf(image.toString(),ref.edition,ref.authority.toString(),proof)).use{cursor->
+                if(cursor.moveToFirst())cursor.getString(0) to JSONObject(cursor.getString(1))else null
+            }?:continue
+            val evidence=retained.second
+            if(evidence.optJSONObject("original")?.optString("sha256")!=source||
+                evidence.optString("interpretation")!="grounded-interpretation")continue
+            val features=recoveredFeatures(db,ref,image,retained.first,proof)?:evidence.optJSONObject("learnedFeatures")?:continue
+            CoreE08SceneBag.from(features)?.let{return it}
+        }
+        return null
     }
 
     /** One unlabeled contribution per exact original and scope. A
@@ -321,6 +367,10 @@ internal object CoreOwnerArtworkEvidence {
                 arrayOf(row.first,ref.edition,ref.authority,source,tag))
         }
         upsert(db,"fusion_e08_concept_review",data)
+        if(kind=="image"&&evidence.optString("interpretation")=="grounded-interpretation"){
+            CoreE08SceneBag.from(features)?.let{bag->retainImageReviewBag(db,ref,source,row.first,bag)}
+        }
+
         retainReviewSource(db,ref,source,"core-image:$imageId")
         CoreE08RasterWitness.key(evidence.optJSONObject("decodedRasterWitness"),source)?.let{retainReviewSource(db,ref,source,it)}
         // The next actual native E08 run fits from the updated retained
@@ -328,6 +378,13 @@ internal object CoreOwnerArtworkEvidence {
         db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1,review_revision=review_revision+1 WHERE slot=1")
         bank=null
     }
+
+    private fun retainImageReviewBag(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,source:String,
+                                     proof:String,bag:JSONArray):Boolean=
+        db.insertWithOnConflict("fusion_e08_image_review_bags",null,ContentValues().apply{
+            put("edition",ref.edition);put("authority",ref.authority);put("source_sha",source)
+            put("proof",proof);put("region_embeddings",bag.toString())
+        },SQLiteDatabase.CONFLICT_IGNORE)>=0
 
     /** Human review projection only. Never combine one subject's attributes
      * with another subject or turn a candidate into a canonical tag. */
@@ -495,6 +552,20 @@ internal object CoreOwnerArtworkEvidence {
             put("prior_proof",retained.proof);put("source_sha",source);put("features",features.toString())
         })
         markProjection(db,ref,imageId,revision,retained.proof,source,features)
+        // A prior owner image label may now have a complete exact recovered
+        // subject partition. Reuse that label immediately rather than wait
+        // for another review or advance an unrelated population epoch.
+        if(old.optString("interpretation")=="grounded-interpretation"&&db.rawQuery(
+            """SELECT 1 FROM fusion_e08_concept_review WHERE edition=? AND authority=? AND source_sha=?
+                AND scope='image' AND proof=? LIMIT 1""",arrayOf(ref.edition,ref.authority.toString(),source,retained.proof)
+        ).use{it.moveToFirst()}){
+            val bag=CoreE08SceneBag.from(features)
+            if(bag!=null&&retainImageReviewBag(db,ref,source,retained.proof,bag)){
+                db.execSQL("UPDATE fusion_e08_concept_epoch SET revision=revision+1,review_revision=review_revision+1 WHERE slot=1")
+                bank=null
+            }
+        }
+
         return observePopulation(db,ref,JSONObject().put("original",old.getJSONObject("original")).put("learnedFeatures",features)
             .also{old.optJSONObject("decodedRasterWitness")?.let{witness->it.put("decodedRasterWitness",witness)}})
     }
