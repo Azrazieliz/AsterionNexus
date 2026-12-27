@@ -45,6 +45,56 @@ internal object NexusE08RawApertures{
         val (taxonomy,rows)=signedRows(c,signal)
         return p.same(row.getJSONObject("taxonomy"),stamp(taxonomy))&&row.getString("reviewDigest")==sameRows(rows)
     }
+    /** Exact native fields are immutable with respect to Review corrections.
+     * Each independently emitted page is device-signed, and belongs to the
+     * raw request/checkpoint and original SHA, not to an old label, group
+     * assignment or holdout. The signed current original pin is still
+     * verified before the page is used by a newly signed fitting request. */
+    private fun fieldFile(c:Context,head:JSONObject,sha:String):AtomicFile{
+        val checkpoint=head.getString("checkpointSha256")
+        require(p.sha.matches(checkpoint)&&p.sha.matches(sha))
+        val root=File(c.noBackupFilesDir.canonicalFile,"nexus-e08-raw-fields")
+        require(root.canonicalFile==root.absoluteFile&&(root.isDirectory||root.mkdirs()||root.isDirectory))
+        val folder=File(root,checkpoint)
+        require(folder.canonicalFile==folder.absoluteFile&&(folder.isDirectory||folder.mkdir()||folder.isDirectory))
+        return AtomicFile(File(folder,sha+".json"))
+    }
+    private fun cachedField(c:Context,head:JSONObject,source:StandaloneRuntime.E08SemanticOriginal,extent:JSONArray,signal:CancellationSignal):JSONObject?{
+        signal.throwIfCanceled()
+        val path=fieldFile(c,head,source.sha)
+        val saved=try{NexusPhoneReview.load(path,maximumBytes=NexusJournalWire.request.toLong()+1024)}
+        catch(e:android.os.OperationCanceledException){throw e}
+        catch(_:Exception){null}?:return null
+        require(StandaloneRuntime.e08SemanticOriginalCurrent(source))
+        val page=saved.optJSONObject("fieldPage")?:return null
+        return page.takeIf{saved.optString("rawCheckpointSha256")==head.getString("checkpointSha256")&&
+            saved.optString("rawRequestSha256")==head.getString("requestSha256")&&
+            saved.optBoolean("reviewOnly")&&!saved.optBoolean("calibrated")&&!saved.optBoolean("canonicalWrite")&&
+            !saved.optBoolean("automaticFilingAuthority")&&
+            it.optString("schema")=="asterion.e08-raw-original-field/1"&&it.optString("source")==source.sha&&
+            it.optString("edition")==saved.optString("edition")&&it.optJSONArray("extent")?.toString()==extent.toString()}
+    }
+    private fun acquireField(c:Context,head:JSONObject,source:StandaloneRuntime.E08SemanticOriginal,extent:JSONArray,signal:CancellationSignal,maximum:Long):JSONObject{
+        cachedField(c,head,source,extent,signal)?.let{return it}
+        val bytes=StandaloneRuntime.readE08SemanticOriginal(source,(maximum-8192)/2,signal)
+        val original=JSONObject().put("source",source.sha).put("codec",codec(bytes)).put("extent",extent)
+            .put("recognition",p.hex(bytes))
+        val payload=JSONObject().put("schema","asterion.e08-raw-aperture-extract/1").put("canonicalWrite",false)
+            .put("originals",JSONArray().put(original))
+        val result=NexusCreatorTraining.rawRecognitionApertures(c,head,payload,signal)
+        val page=result.getJSONObject("fieldPage")
+        require(page.getString("source")==source.sha&&page.getString("edition")==result.getString("edition")&&
+            page.getJSONArray("extent").toString()==extent.toString()&&StandaloneRuntime.e08SemanticOriginalCurrent(source))
+        val file=fieldFile(c,head,source.sha)
+        // Do not fill the phone merely to retain an optimization. Current
+        // fit can still use the freshly measured field if caching is unsafe.
+        if(NexusPhoneBudget.spendable(file.baseFile.parentFile!!)>p.utf8(result.toString()).size.toLong()+4096L){
+            try{NexusPhoneReview.save(file,result,maximumBytes=NexusJournalWire.request)}
+            catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:java.io.IOException){signal.throwIfCanceled()} // Optional cache, original measurement remains usable.
+        }
+        return page
+    }
     fun train(c:Context,signal:CancellationSignal):String{
         val head=parent(c)?:return "No raw visual acquisition checkpoint yet."
         val (taxonomy,rows)=signedRows(c,signal)
@@ -52,35 +102,43 @@ internal object NexusE08RawApertures{
         val reviewDigest=sameRows(rows)
         NexusPhoneReview.load(store(c),maximumBytes=NexusJournalWire.request.toLong()+1024)?.takeIf{it.getString("checkpoint")==head.getString("checkpointSha256")&&
             it.getString("reviewDigest")==reviewDigest&&p.same(it.getJSONObject("taxonomy"),stamp(taxonomy))&&
-            it.optJSONObject("result")?.optString("spatialContrastEdition")=="group-modes/1"&&current(c,it,signal)}?.let{return it.getString("message")}
+            it.optJSONObject("result")?.optString("spatialContrastEdition")=="group-modes/1"&&it.optString("fieldAcquisition")=="independent-original-fields/1"&&current(c,it,signal)}?.let{return it.getString("message")}
         val maximum=NexusJournalWire.request.toLong()
         val originals=mutableListOf<JSONObject>()
         val pins=JSONArray()
         val available=rows.groupBy{it.getString("source_sha")}
-        // Actual ABI control envelope is the limit of this private
-        // extraction invocation; deferred larger originals are not erased.
-        var used=4096L
-        for((sha,review) in available.toSortedMap()){
+        // Acquire every reviewed original independently of the fit
+        // transport. A later source or corrected label cannot force another
+        // original download/encoder evaluation for the unchanged edition.
+        // Exact page data, not a purported label-free source proxy, feeds fit.
+        var used=4096L;var retainedOutsideFit=0
+        val sourceKeys=available.mapValues{(_,review)->review.map{it.getString("term") to it.getInt("positive")}.toSet()}
+        val prevalence=mutableMapOf<Pair<String,Int>,Int>()
+        sourceKeys.values.forEach{keys->keys.forEach{key->prevalence[key]=(prevalence[key]?:0)+1}}
+        val ordered=available.entries.sortedWith(compareByDescending<Map.Entry<String,List<JSONObject>>>{(sha,_)->
+            sourceKeys.getValue(sha).sumOf{1.0/checkNotNull(prevalence[it])}
+        }.thenBy{it.key})
+        for((sha,review) in ordered){
             signal.throwIfCanceled()
+            // One corpus frequency pass preserves scarce actual
+            // label/polarity types without a quadratic rescan of Library rows.
             val extent=review.map{it.getJSONObject("source_support_json").getJSONArray("sourceExtent").toString()}.distinct()
             val groups=review.map{it.getString("qualificationGroup")}.distinct()
             if(extent.size!=1||groups.size!=1)continue
-            val metadata=JSONArray(review)
-            val cost=p.utf8(metadata.toString()).size.toLong()+4096
-            val grant=(maximum-used-cost)/2
-            if(grant<=0)break
-            val source=StandaloneRuntime.e08SemanticOriginal(sha,grant)?:continue
-            try{
+            val source=StandaloneRuntime.e08SemanticOriginal(sha,(maximum-8192)/2)?:continue
+            val page=try{
                 NexusVisualLessonVault.enforceBoundaries(c,setOf(sha),emptySet(),signal)
                 NexusCreatorPersonalVault.enforceBoundaries(c,setOf(sha),emptySet(),signal)
+                acquireField(c,head,source,JSONArray(extent.single()),signal,maximum)
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(_:Exception){signal.throwIfCanceled();continue}
-            val bytes=StandaloneRuntime.readE08SemanticOriginal(source,grant,signal)
-            val original=JSONObject().put("source",sha).put("qualificationGroup",groups.single()).put("codec",codec(bytes))
-                .put("extent",JSONArray(extent.single())).put("reviews",metadata).put("recognition",p.hex(bytes)).put("partition","study")
+            val original=JSONObject().put("source",sha).put("qualificationGroup",groups.single())
+                .put("extent",JSONArray(extent.single())).put("reviews",JSONArray(review))
+                .put("cachedField",page).put("partition","study")
             val actual=p.utf8(original.toString()).size+16L
-            if(actual>maximum-used)continue
-            used+=actual;originals.add(original);pins.put(JSONObject().put("imageId",source.imageId).put("sha",source.sha).put("bytes",source.bytes))
+            if(actual>maximum-used){retainedOutsideFit++;continue}
+            used+=actual;originals.add(original)
+            pins.put(JSONObject().put("imageId",source.imageId).put("sha",source.sha).put("bytes",source.bytes))
         }
         if(originals.isEmpty())return "The reviewed originals need a larger exact source transport or an available Library source; no fabricated partial semantic targets were trained."
         // A whole group is withheld only when each of its explicit
@@ -127,10 +185,10 @@ internal object NexusE08RawApertures{
         val model=result.getJSONObject("model")
         val spatial=model.optJSONObject("spatialContrast")?.optJSONArray("terms")
         val localized=spatial?.let{a->(0 until a.length()).count{a.getJSONObject(it).optBoolean("eligibleForTentativeRegions")}}?:0
-        val message="Raw visual aperture concepts: ${model.getJSONArray("concepts").length()} from $study actual study originals; $testing disjoint label-evaluation originals. ${available.size-originals.size} originals deferred by current evidence/source/transport availability. "+
+        val message="Raw visual aperture concepts: ${model.getJSONArray("concepts").length()} from $study actual study originals; $testing disjoint label-evaluation originals. ${available.size-originals.size} originals deferred by current evidence/source/transport availability ($retainedOutsideFit independently extracted but outside this fit envelope). "+
             if(localized>0)"$localized local contrasts improved the matched whole-image control on observed held labels. Region suggestions are Review-only, not calibrated identity." else "No independently improved local contrast yet. Existing whole-image suggestions remain Review-only."
         val record=JSONObject().put("checkpoint",head.getString("checkpointSha256")).put("taxonomy",stamp(taxonomy))
-            .put("reviewDigest",reviewDigest).put("sourcePins",pins).put("message",message).put("result",result)
+            .put("reviewDigest",reviewDigest).put("fieldAcquisition","independent-original-fields/1").put("sourcePins",pins).put("message",message).put("result",result)
         require(current(c,record,signal)){"Reviewed labels, taxonomy or raw checkpoint changed during extraction"}
         NexusPhoneReview.save(store(c),record,maximumBytes=NexusJournalWire.request)
         return message

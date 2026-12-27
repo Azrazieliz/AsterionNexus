@@ -2149,7 +2149,7 @@ internal object NexusCreatorTraining {
             require(actual.getString("requestSha256")==parent.getString("requestSha256")&&
                 actual.getString("checkpointSha256")==parent.getString("checkpointSha256"))
             val journal=Journal(c,id,signal=signal);val request=journal.read(0);val last=journal.read(STEPS)
-            require(observation.optString("schema") in setOf("asterion.e08-raw-aperture-fit/1","asterion.e08-raw-aperture-query/1")&&
+            require(observation.optString("schema") in setOf("asterion.e08-raw-aperture-fit/1","asterion.e08-raw-aperture-query/1","asterion.e08-raw-aperture-extract/1")&&
                 observation.get("canonicalWrite")==false)
             val payload=p.copy(observation).put("rawRequestSha256",actual.getString("requestSha256"))
                 .put("rawCheckpointSha256",actual.getString("checkpointSha256"))

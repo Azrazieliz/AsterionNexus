@@ -21,11 +21,11 @@ fn basis(primary:Vec3,secondary:Vec3)->Option<Basis>{
 fn reexpress(from:Basis,to:Basis,v:Vec3)->Vec3{
     (0..3).fold(ZERO,|sum,i|add(sum,scale(to[i],dot(from[i],v))))
 }
-#[derive(Clone,Copy)]enum Axes{Full(Basis,Basis),Axial(Vec3,Vec3),Same}
+#[derive(Clone,Copy)]enum Axes{Full(Basis,Basis),Axial(Vec3,Vec3),Same,UniformOnly}
 impl Axes{
     fn vector(self,v:Vec3)->Option<Vec3>{
         match self{
-            Self::Full(a,z)=>Some(reexpress(a,z,v)),Self::Same=>Some(v),
+            Self::Full(a,z)=>Some(reexpress(a,z,v)),Self::Same=>Some(v),Self::UniformOnly=>None,
             Self::Axial(a,z)=>{let projection=dot(a,v);let residual=norm(sub(v,scale(a,projection)));
                 (residual<=AXIS_EPS*norm(v)).then(||scale(z,projection))}
         }
@@ -34,7 +34,42 @@ impl Axes{
         let v=self.vector([q[0],q[1],q[2]])?;
         qnormalize([v[0],v[1],v[2],q[3]]).ok()
     }
-    fn label(self)->&'static str{match self{Self::Full(..)=>"observed-rest-frame",Self::Axial(..)=>"observed-axis-only",Self::Same=>"exact-same-source-rest"}}
+    /// Relative local stretch is a second-rank tensor, not a vector. A
+    /// target GLB scale channel may encode it only if its off-diagonal
+    /// terms are below original accessor precision. No silent shear or
+    /// change of rest bind transform.
+    fn stretch(self,ratio:Vec3)->Option<Vec3>{
+        if ratio.iter().any(|v|!v.is_finite()||*v<=0.){return None;}
+        let magnitude=ratio.iter().copied().fold(0.,f64::max);let tolerance=AXIS_EPS*magnitude;
+        let uniform=ratio.iter().all(|v|(*v-ratio[0]).abs()<=tolerance);
+        if matches!(self,Self::Same){return Some(ratio);}
+        if uniform{return Some([ratio.iter().sum::<f64>()/3.;3]);}
+        let mut m=[[0.;3];3];
+        match self{
+            Self::Full(a,z)=>{
+                let columns:[Vec3;3]=std::array::from_fn(|i|{let e=std::array::from_fn(|j|if i==j{1.}else{0.});reexpress(a,z,e)});
+                for r in 0..3{for c in 0..3{m[r][c]=(0..3).map(|k|columns[k][r]*ratio[k]*columns[k][c]).sum();}}
+            },
+            Self::Axial(a,z)=>{
+                let along=(0..3).map(|i|a[i]*a[i]*ratio[i]).sum::<f64>();
+                let transverse=(ratio.iter().sum::<f64>()-along)*0.5;
+                // Unknown twist cannot resolve independent transverse
+                // stretches. The source field itself must be invariant
+                // to that unobserved rotation around the measured axis.
+                for r in 0..3{for c in 0..3{
+                    let predicted=(if r==c{transverse}else{0.})+(along-transverse)*a[r]*a[c];
+                    let actual=if r==c{ratio[r]}else{0.};
+                    if (predicted-actual).abs()>tolerance{return None;}
+                    m[r][c]=(if r==c{transverse}else{0.})+(along-transverse)*z[r]*z[c];
+                }}
+            },
+            Self::UniformOnly|Self::Same=>return None,
+        }
+        if (0..3).any(|r|(0..3).any(|c|r!=c&&m[r][c].abs()>tolerance)){return None;}
+        let result=std::array::from_fn(|i|m[i][i]);
+        result.iter().all(|v|v.is_finite()&&*v>0.).then_some(result)
+    }
+    fn label(self)->&'static str{match self{Self::Full(..)=>"observed-rest-frame",Self::Axial(..)=>"observed-axis-only",Self::Same=>"exact-same-source-rest",Self::UniformOnly=>"orientation-invariant-uniform-stretch"}}
 }
 /// Slots are already ancestors-first in the exact active GLB scene. Shape is
 /// the unordered subtree signature, not a glTF ordinal or English bone name.
@@ -190,11 +225,38 @@ fn channel_axes(a:&Rig,z:&Rig,source:&Topology,target:&Topology,map:&Corresponde
     }
     Ok(Some(Axes::Axial(first,second)))
 }
-enum Samples{Rotation(Vec<[f32;4]>),Translation(Vec<[f32;3]>)}
+enum Samples{Rotation(Vec<[f32;4]>),Translation(Vec<[f32;3]>),Scale(Vec<[f32;3]>)}
 struct Channel{
     source:usize,target:usize,axes:Axes,times:Vec<f32>,scheme:&'static str,samples:Samples,metric:Option<(f64,f64)>,track:Track,
 }
 impl Channel{
+    fn stretch_supported_from_original_keys(&self,from:Local,to:Local,b:&mut Numeric,c:&AtomicBool)->Result<bool>{
+        let Samples::Scale(keys)=&self.samples else{return Ok(true)};
+        // A LINEAR stretch stays in the convex diagonal, positive tensor
+        // cone when its actual two endpoints do. For cubic glTF Hermite
+        // interpolation, verify the equivalent four Bezier controls of
+        // each interval. Positivity/representability of all controls is a
+        // sufficient whole-interval witness, not a claim about a sampled
+        // subset of a potentially singular stretch.
+        let check=|v:Vec3|->bool{
+            let ratio=std::array::from_fn(|i|v[i]/from.scale[i]);
+            self.axes.stretch(ratio).is_some_and(|s|(0..3).all(|i|{
+                let v=(s[i]*to.scale[i])as f32;v.is_finite()&&v!=0.
+            }))
+        };
+        let factor=if self.scheme=="CUBICSPLINE"{3}else{1};
+        for i in 0..self.times.len(){
+            b.charge(96,c)?;let v=keys[i*factor+usize::from(factor==3)].map(f64::from);
+            if !check(v){return Ok(false);}
+            if factor==3&&i+1<self.times.len(){
+                let dt=(f64::from(self.times[i+1])-f64::from(self.times[i]))/3.;
+                let first=add(v,scale(keys[i*3+2].map(f64::from),dt));
+                let next=keys[(i+1)*3+1].map(f64::from);
+                let last=sub(next,scale(keys[(i+1)*3].map(f64::from),dt));
+                if !check(first)||!check(last){return Ok(false);}
+            }
+        }Ok(true)
+    }
     fn value(&self,from:Local,to:Local,time:f64)->Result<Option<Vec<f32>>>{
         match &self.samples{
             Samples::Rotation(keys)=>{
@@ -208,6 +270,14 @@ impl Channel{
                 let source=travel::sample_checked(&self.times,keys,self.scheme,time,if self.scheme=="CUBICSPLINE"{3}else{1})?;
                 let Some(v)=self.axes.vector(scale(sub(source,from.translation),1./sm))else{return Ok(None)};
                 Ok(Some(travel::compose(to.translation,tm,v)?.map(|v|v as f32).to_vec()))
+            },
+            Samples::Scale(keys)=>{
+                let source=travel::sample_checked(&self.times,keys,self.scheme,time,if self.scheme=="CUBICSPLINE"{3}else{1})?;
+                let ratio=std::array::from_fn(|k|source[k]/from.scale[k]);
+                let Some(stretch)=self.axes.stretch(ratio)else{return Ok(None)};
+                let actual=std::array::from_fn::<_,3,_>(|i|(to.scale[i]*stretch[i])as f32);
+                if actual.iter().any(|v|!v.is_finite()||*v==0.){return Ok(None);}
+                Ok(Some(actual.to_vec()))
             }
         }
     }
@@ -288,7 +358,12 @@ fn apply_sample(z:&Rig,posed:&mut Rig,pose:&mut [Quat],ch:&Channel,values:&[f32]
         let q=qnormalize(std::array::from_fn(|k|f64::from(values[k])))?;
         pose[ch.target]=qnormalize(qmul(q,[-to.rotation[0],-to.rotation[1],-to.rotation[2],to.rotation[3]]))?;
     }else{
-        posed.animated[z.joints[ch.target]]=Some(Local{translation:std::array::from_fn(|k|f64::from(values[k])),..to});
+        let mut local=posed.animated[z.joints[ch.target]].unwrap();
+        let vector=std::array::from_fn(|k|f64::from(values[k]));
+        if ch.track.path=="translation"{local.translation=vector;}
+        else if ch.track.path=="scale"{local.scale=vector;}
+        else{return Err("E_TYPE: actual portable joint pose channel".into());}
+        posed.animated[z.joints[ch.target]]=Some(local);
     }Ok(())
 }
 fn continuous_skin(accepted:&[(Channel,Vec<[f32;4]>)],chosen:&[PortableTrack],a:&Rig,z:&Rig,bank:&skin_quality::SkinQuality,lo:f64,hi:f64,frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Result<Option<(usize,usize)>>{
@@ -326,7 +401,7 @@ fn verify_curve_readback(doc:&gltf::Document,bin:&[u8],chosen:&[PortableTrack],b
     for (channel,expected)in animation.channels().zip(chosen){
         b.charge(128,c)?;let track=&expected.track;
         let scheme=match channel.sampler().interpolation(){gltf::animation::Interpolation::Linear=>"LINEAR",gltf::animation::Interpolation::Step=>"STEP",_=>"CUBICSPLINE"};
-        let path=match channel.target().property(){gltf::animation::Property::Rotation=>"rotation",gltf::animation::Property::Translation=>"translation",_=>"unsupported"};
+        let path=match channel.target().property(){gltf::animation::Property::Rotation=>"rotation",gltf::animation::Property::Translation=>"translation",gltf::animation::Property::Scale=>"scale",_=>"unsupported"};
         if scheme!=expected.scheme||channel.target().node().index()!=track.node||path!=track.path{return Err("E_INTEGRITY: exact serialized source curve binding".into());}
         let reader=channel.reader(|v|if v.index()==0{Some(bin)}else{None});
         let times=reader.read_inputs().ok_or("E_INTEGRITY: original emitted curve keys")?;
@@ -337,7 +412,8 @@ fn verify_curve_readback(doc:&gltf::Document,bin:&[u8],chosen:&[PortableTrack],b
         b.charge((track.times.len()+track.values.len())as u64*8,c)?;
         let equivalent=match reader.read_outputs(){
             Some(gltf::animation::util::ReadOutputs::Rotations(v))=>check(&mut v.into_f32().flatten()),
-            Some(gltf::animation::util::ReadOutputs::Translations(v))=>check(&mut v.flatten()),_=>false,
+            Some(gltf::animation::util::ReadOutputs::Translations(v))=>check(&mut v.flatten()),
+            Some(gltf::animation::util::ReadOutputs::Scales(v))=>check(&mut v.flatten()),_=>false,
         };
         if !equivalent{return Err("E_INTEGRITY: serialized source curve values changed".into());}
         // All earlier interior probes and deformed-surface evaluations now
@@ -417,9 +493,12 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
         let omit=|reason:&str|json!({"sourceNode":node,"path":path,"reason":reason});
         let Some(s)=a.joint_index[node]else{omitted.push(omit("not-an-active-skin-joint"));continue};
         let Some(&t)=map.slots.get(&s)else{omitted.push(omit("source-joint-correspondence-unresolved"));continue};
-        if !matches!(path,"rotation"|"translation"){omitted.push(omit("no-independent-transfer-law-for-channel"));continue;}
+        if !matches!(path,"rotation"|"translation"|"scale"){omitted.push(omit("no-independent-transfer-law-for-channel"));continue;}
         if !seen.insert((t,path)){return Err("E_BINDING: duplicate original joint channel".into());}
-        let Some(axes)=channel_axes(&a,&z,&source,&target,&map,s,t,path=="translation",same,b,c)?else{omitted.push(omit("no-corresponding-rest-axes"));continue};
+        let axes=match channel_axes(&a,&z,&source,&target,&map,s,t,path=="translation",same,b,c)?{
+            Some(v)=>v,None if path=="scale"=>Axes::UniformOnly,
+            None=>{omitted.push(omit("no-corresponding-rest-axes"));continue}
+        };
         let scheme=match ch.sampler().interpolation(){gltf::animation::Interpolation::Step=>"STEP",gltf::animation::Interpolation::Linear=>"LINEAR",gltf::animation::Interpolation::CubicSpline=>"CUBICSPLINE"};
         let target_node=z.joints[t];let metric=if path=="translation"{
             if let(Some(&sm),Some(&tm))=(src_metric.get(&node),dst_metric.get(&target_node)){Some((sm,tm))}
@@ -431,12 +510,15 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
             },
             Some(gltf::animation::util::ReadOutputs::Translations(v))if path=="translation"=>{
                 b.reserve((v.len()as u64).checked_mul(12).ok_or("E_LIMIT: actual motion source travel buffer")?)?;(Samples::Translation(v.collect()),3)
+            },
+            Some(gltf::animation::util::ReadOutputs::Scales(v))if path=="scale"=>{
+                b.reserve((v.len()as u64).checked_mul(12).ok_or("E_LIMIT: actual motion source stretch buffer")?)?;(Samples::Scale(v.collect()),3)
             },_=>return Err("E_TYPE: exact original transform output accessor".into())
         };
         let factor=if scheme=="CUBICSPLINE"{3}else{1};
         let count=match &samples{
             Samples::Rotation(v)=>{if v.iter().flatten().any(|x|!x.is_finite()){return Err("E_NUMERIC: original quaternion channel".into());}v.len()},
-            Samples::Translation(v)=>{if v.iter().flatten().any(|x|!x.is_finite()){return Err("E_NUMERIC: original translation channel".into());}v.len()},
+            Samples::Translation(v)|Samples::Scale(v)=>{if v.iter().flatten().any(|x|!x.is_finite()){return Err("E_NUMERIC: original vector channel".into());}v.len()},
         };
         b.charge((count as u64).checked_mul(width as u64*8).ok_or("E_LIMIT: actual source key validation")?,c)?;
         if times.len().checked_mul(factor)!=Some(count){return Err("E_SHAPE: actual source motion input/output incidence".into());}
@@ -451,12 +533,15 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
     b.reserve((channels.len()as u64).checked_mul(frames as u64).and_then(|n|n.checked_mul(16)).ok_or("E_LIMIT: actual preflight pose workset")?)?;
     for ch in channels{
         let from=a.animated[a.joints[ch.source]].unwrap();let to=z.animated[z.joints[ch.target]].unwrap();
+        if !ch.stretch_supported_from_original_keys(from,to,b,c)?{
+            omitted.push(json!({"sourceNode":a.joints[ch.source],"path":ch.track.path,"reason":"source-stretch-not-an-invertible-diagonal-law-in-observed-target-frame"}));continue;
+        }
         let mut complete=true;let mut sampled=Vec::<[f32;4]>::new();sampled.try_reserve_exact(frames)?;
         for frame in 0..frames{b.charge(96,c)?;let phase=frame as f64/(frames-1)as f64;
             let Some(v)=ch.value(from,to,lo+(hi-lo)*phase)?else{complete=false;break;};
             let mut packed=[0.;4];packed[..v.len()].copy_from_slice(&v);sampled.push(packed);
         }
-        if !complete{omitted.push(json!({"sourceNode":a.joints[ch.source],"path":ch.track.path,"reason":"unresolved-motion-components-in-axial-frame"}));continue;}
+        if !complete{omitted.push(json!({"sourceNode":a.joints[ch.source],"path":ch.track.path,"reason":"unresolved-motion-components-in-observed-rest-frame"}));continue;}
         if closed {
             let from=&sampled.first().unwrap()[..ch.track.width];let to=&sampled.last().unwrap()[..ch.track.width];
             let agrees=if ch.track.path=="rotation"{from.iter().zip(to).map(|(a,z)|f64::from(*a)*f64::from(*z)).sum::<f64>().abs()>=1.-AXIS_EPS}
@@ -475,17 +560,11 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
         let mut pose=rest.clone();
         for (ch,values) in &mut accepted{
             b.charge(128,c)?;
-            let to=z.animated[z.joints[ch.target]].unwrap();
             let values=&values[sample][..ch.track.width];
             let first=first_values.entry((ch.target,ch.track.path)).or_insert_with(||values.to_vec());
-            if ch.track.path=="rotation"{
-                let target_q=qnormalize([f64::from(values[0]),f64::from(values[1]),f64::from(values[2]),f64::from(values[3])])?;
-                pose[ch.target]=qnormalize(qmul(target_q,[-to.rotation[0],-to.rotation[1],-to.rotation[2],to.rotation[3]]))?;
-                moved|=first.as_slice()!=values&&first.iter().zip(values).any(|(a,z)|*a!= -*z);
-            }else{
-                posed.animated[z.joints[ch.target]]=Some(Local{translation:[f64::from(values[0]),f64::from(values[1]),f64::from(values[2])],..to});
-                moved|=first.as_slice()!=values;
-            }
+            apply_sample(&z,&mut posed,&mut pose,ch,values)?;
+            if ch.track.path=="rotation"{moved|=first.as_slice()!=values&&first.iter().zip(values).any(|(a,z)|*a!= -*z);}
+            else{moved|=first.as_slice()!=values;}
             ch.track.push(frame,fps,values,frame+1==frames)?;
         }
         if let Some(bank)=bank.as_ref(){
@@ -573,6 +652,17 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
         let a=topology(vec![None,None,None],vec![None,Some(0),Some(0)],vec![[0.,0.,0.],[1.,0.,0.],[-1.,0.,0.]]);
         let z=topology(vec![None,None,None],vec![None,Some(0),Some(0)],vec![[0.,0.,0.],[0.,1.,0.],[0.,-1.,0.]]);
         assert_eq!(correspondence(&a,&z,false,&mut b,&c)?.slots,BTreeMap::from([(0,0)]));Ok(())
+    }
+    #[test]fn local_stretch_transfer_respects_observed_eigenspaces(){
+        let a=basis([1.,0.,0.],[0.,1.,0.]).unwrap();let z=basis([0.,1.,0.],[-1.,0.,0.]).unwrap();
+        assert_eq!(Axes::Full(a,z).stretch([2.,3.,1.]),Some([3.,2.,1.]));
+        let tilted=basis([1.,1.,0.],[-1.,1.,0.]).unwrap();
+        assert!(Axes::Full(a,tilted).stretch([2.,3.,1.]).is_none());
+        assert_eq!(Axes::Axial([1.,0.,0.],[0.,1.,0.]).stretch([2.,1.,1.]),Some([1.,2.,1.]));
+        assert!(Axes::Axial([1.,0.,0.],[0.,1.,0.]).stretch([2.,1.,3.]).is_none());
+        assert_eq!(Axes::UniformOnly.stretch([1.25;3]),Some([1.25;3]));
+        assert!(Axes::UniformOnly.stretch([1.,1.,2.]).is_none());
+        assert!(Axes::Same.stretch([1.,0.,1.]).is_none());
     }
     #[test]fn geometric_rest_basis_transfers_rotation_axis_and_retains_twist_ambiguity()->Result<()>{
         let a=basis([1.,0.,0.],[0.,1.,0.]).unwrap();let z=basis([0.,1.,0.],[-1.,0.,0.]).unwrap();

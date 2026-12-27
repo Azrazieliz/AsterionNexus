@@ -1466,6 +1466,11 @@ pub(crate) fn paged_reference_fixture(store:&dyn CheckpointStorage,b:&mut Budget
         ("attention",vec![vec![1,2,4],vec![1,2,4],vec![1,2,4],vec![1,1,1,2]],json!({"heads":2,"causal":false})),
         ("mul",vec![vec![2,3],vec![3]],json!({})),
         ("bilinear",vec![vec![1,2,3,4]],json!({"height":5,"width":6})),
+        ("reshape",vec![vec![2,3,4]],json!({"shape":[4,6]})),
+        ("transpose",vec![vec![3,4,5]],json!({"permutation":[2,0,1]})),
+        ("concat",vec![vec![2,3,5],vec![2,4,5],vec![2,1,5]],json!({"axis":1})),
+        ("slice",vec![vec![3,7,9]],json!({"shape":[2,2,4],"start":[1,3,4]})),
+        ("pad",vec![vec![3,5,7]],json!({"shape":[4,5,6],"start":[1,2,3]})),
     ];
     for (op,shapes,attrs) in cases{b.with_live_scope(|b|{
         let mut args=shapes.into_iter().map(&tensor).collect::<Result<Vec<_>>>()?;
@@ -1505,6 +1510,28 @@ pub(crate) fn paged_reference_fixture(store:&dyn CheckpointStorage,b:&mut Budget
         }
         Ok(())
     })?;}
+    b.with_live_scope(|b|{
+        // Identity reshape shares physical bytes, unless +0 + -0 requires
+        // normalization. A preexisting -0 in an unmapped slice must remain.
+        let t=tensor(vec![2,3])?;let r=store.save_f32(&t,b,c)?;
+        let out=[3,2];let attrs=json!({"shape":out});
+        let values=[1.0,2.0,0.0,4.0,5.0,6.0];let g=store.save_f64(&values,&out,b,c)?;
+        let result=b.with_live_scope(|b|paged::run_backward(store,"reshape",&[r.clone()],&out,&g,&attrs,&[(t.shape.clone(),None)],&[Some(0)],b,c))?;
+        assert_eq!(result[0]["nativeSpans"],g["nativeSpans"]);assert_eq!(result[0]["shape"],json!(t.shape));
+        let negative=[1.0,2.0,-0.0,4.0,5.0,6.0];let g=store.save_f64(&negative,&out,b,c)?;
+        let result=b.with_live_scope(|b|paged::run_backward(store,"reshape",&[r.clone()],&out,&g,&attrs,&[(t.shape.clone(),None)],&[Some(0)],b,c))?;
+        let actual=store.load_f64(&result[0],&t.shape,b,c)?;
+        assert_eq!(actual[2].to_bits(),0.0f64.to_bits());
+        let out=[1,2];let g=store.save_f64(&[-0.0,3.0],&out,b,c)?;
+        let prior=store.save_f64(&[-0.0,0.0,-0.0,-0.0,4.0,-0.0],&t.shape,b,c)?;
+        let result=b.with_live_scope(|b|paged::run_backward(store,"slice",&[r.clone()],&out,&g,&json!({"shape":out,"start":[1,1]}),&[(t.shape.clone(),Some(&prior))],&[Some(0)],b,c))?;
+        let actual=store.load_f64(&result[0],&t.shape,b,c)?;
+        let expected=[-0.0f64,0.0,-0.0,-0.0,4.0,3.0];assert!(actual.iter().zip(expected).all(|(a,z)|a.to_bits()==z.to_bits()));
+        // Shared concat inputs still scatter in original forward order.
+        let out=[2,6];let g=store.save_f64(&[1e30,2.,3.,1.,5.,6.,-1e30,8.,9.,10.,11.,12.],&out,b,c)?;
+        let result=b.with_live_scope(|b|paged::run_backward(store,"concat",&[r.clone(),r],&out,&g,&json!({"axis":1}),&[(t.shape.clone(),None)],&[Some(0),Some(0)],b,c))?;
+        let actual=store.load_f64(&result[0],&t.shape,b,c)?;assert_eq!(actual,vec![1e30+1.,7.,9.,-1e30+10.,19.,21.]);Ok(())
+    })?;
     b.with_live_scope(|b|{
         // A separately accumulated dW would lose the final term entirely.
         // Each prior lane must participate before the very first product.

@@ -7,6 +7,8 @@ use crate::native_session::recognition_concepts as concepts;
 use crate::owned_artwork_corpus::reviewed_regions::decode_observed_runs;
 #[path="initial_raw_aperture_spatial.rs"]mod spatial;
 use std::sync::Arc;
+#[path="initial_raw_aperture_cache.rs"]mod cache;
+use cache::{encode_field,decode_field};
 
 const BASIS:&str="asterion.e08-raw-aperture-feature/1";
 fn digest(v:&Value)->Result<&str>{
@@ -193,6 +195,18 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
     let source=Parameters{work:&work,saved:Some(&saved),seed:&checked.recipe["seed"],declarations:&checked.parameters};
     let edition=hash(&serde_json::to_vec(&json!({"basis":BASIS,"request":hash(raw_request),"checkpoint":hash(previous),"graph":graph["outputs"],"shape":shape}))?);
     let originals=payload["originals"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact actual reviewed source population")?;
+    if payload["schema"]=="asterion.e08-raw-aperture-extract/1"{
+        if originals.len()!=1{return Err("E_SCOPE: one actual original per independently retained field page".into())}
+        let original=&originals[0];let sha=digest(&original["source"])?;
+        if original.get("cachedField").is_some(){return Err("E_EVIDENCE: extract requires exact original bytes".into())}
+        let (field,extent)=original_field(original,&graph,&source,b,c)?;
+        if field.shape.as_slice()!=shape.as_slice(){return Err("E_SHAPE: actual learned field shape changed".into())}
+        let page=encode_field(&field,extent,sha,&edition,b)?;
+        let reply=json!({"schema":"asterion.e08-raw-aperture-concepts/1","basis":BASIS,"edition":edition,
+            "rawRequestSha256":hash(raw_request),"rawCheckpointSha256":hash(previous),"sourcePayloadSha256":hash(payload_raw),
+            "fieldPage":page,"reviewOnly":true,"calibrated":false,"canonicalWrite":false,"automaticFilingAuthority":false});
+        b.output(&reply)?;return Ok(serde_json::to_vec(&reply)?)
+    }
     let query=payload["schema"]=="asterion.e08-raw-aperture-query/1";
     let mut seen=BTreeSet::new();let mut groups=BTreeMap::<String,String>::new();
     let mut study=Vec::new();let mut held=Vec::new();let mut seen_in_encoder=BTreeSet::new();
@@ -212,11 +226,19 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
             row["acquisition"]["evidence"].as_array().is_some_and(|a|a.iter().any(|r|r==sha||r==group))){
             seen_in_encoder.insert(sha.to_owned());
         }
-        let field_result=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained).saturating_sub(spatial_bytes),|b|original_field(original,&graph,&source,b,c));
+        let observe=|b:&mut Budget<'_>|->Result<(Tensor,[u64;2])>{
+            if let Some(page)=original.get("cachedField"){
+                if query||original.get("recognition").is_some(){return Err("E_SCOPE: cached field only for private reviewed fitting".into())}
+                let extent:[u64;2]=serde_json::from_value(original["extent"].clone())?;
+                if extent.contains(&0){return Err("E_SHAPE: cached original extent".into())}
+                Ok((decode_field(page,extent,sha,&edition,shape,b)?,extent))
+            }else{original_field(original,&graph,&source,b,c)}
+        };
+        let field_result=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained).saturating_sub(spatial_bytes),|b|observe(b));
         let (field,extent)=match field_result{
             Err(e) if spatial_bytes>0&&e.to_string().starts_with("E_RESOURCE")=>{
                 spatial_enabled=false;spatial_bytes=0;spatial_originals.clear();spatial_queries.clear();
-                b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained),|b|original_field(original,&graph,&source,b,c))?
+                b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained),|b|observe(b))?
             },result=>result?,
         };
         if field.shape.as_slice()!=shape.as_slice(){return Err("E_SHAPE: actual learned field shape changed".into());}

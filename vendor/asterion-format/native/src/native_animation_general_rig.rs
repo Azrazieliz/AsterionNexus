@@ -1053,6 +1053,32 @@ mod tests{
         let mut header=serde_json::to_vec(&j)?;while header.len()%4!=0{header.push(b' ');}let total=28+header.len()+bytes.len();let mut out=Vec::new();
         for v in [0x46546c67u32,2,total as u32,header.len()as u32,0x4e4f534a]{out.extend_from_slice(&v.to_le_bytes());}out.extend(header);out.extend_from_slice(&(bytes.len()as u32).to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(bytes);Ok(out)
     }
+    #[test]fn original_simultaneous_scale_and_translation_transfer_preserves_actual_bind_and_stretch(){
+        let result=(||->Result<()>{
+            let cancel=AtomicBool::new(false);let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;
+            let bin=glb.bin.as_deref().unwrap();let mut b=Numeric::new(1<<28,1<<29);
+            let(doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut b,&cancel)?;
+            let rig=Rig::read(&doc,&j,bin,&mut b,&cancel)?;
+            let scale=Track{node:1,path:"scale",times:vec![0.,1.],values:vec![1.,1.2,1.,1.1,1.2,1.],width:3};
+            let travel=Track{node:1,path:"translation",times:vec![0.,1.],values:vec![1.,0.,0.,1.1,0.,0.],width:3};
+            let linear=BTreeSet::from([(1,"scale"),(1,"translation")]);
+            let donor=append_tracks_checked(&raw,&doc,&j,bin,&rig,vec![scale,travel],&linear,&mut b,&cancel,|_,_,_,_|Ok(()))?;
+            let(out,proof)=retarget::produce(&raw,&donor,Some(0),3,2,false,&mut b,&cancel)?;
+            let transferred=proof["motion"]["transferredChannels"].as_array().unwrap();
+            assert!(transferred.iter().any(|v|v["path"]=="scale"));
+            assert!(transferred.iter().any(|v|v["path"]=="translation"));
+            assert_eq!(proof["motion"]["editableContinuity"]["linearTracks"],2);
+            let output=gltf::binary::Glb::from_slice(&out)?;let attached=output.bin.as_deref().unwrap();assert!(attached.starts_with(bin));
+            let (reopened,metadata,_)=crate::scene_asset::reopen_editable_glb_document(&out,&output.json,attached,None,&mut b,&cancel)?;
+            assert_eq!(metadata["skins"],j["skins"]);assert_eq!(metadata["nodes"][1]["scale"],j["nodes"][1]["scale"]);
+            let animation=reopened.animations().last().unwrap();let scale=animation.channels().find(|v|v.target().property()==gltf::animation::Property::Scale).unwrap();
+            let reader=scale.reader(|v|if v.index()==0{Some(attached)}else{None});
+            let times=reader.read_inputs().unwrap().collect::<Vec<_>>();let values=match reader.read_outputs().unwrap(){gltf::animation::util::ReadOutputs::Scales(v)=>v.collect::<Vec<_>>(),_=>panic!("expected scale")};
+            let middle=crate::owned_spatial_translation::sample(&times,&values,"LINEAR",0.5)?;
+            assert!((middle[0]-1.05).abs()<2e-6);assert!((middle[1]-1.2).abs()<2e-6);assert!((middle[2]-1.).abs()<2e-6);
+            Ok(())
+        })();result.unwrap();
+    }
     #[test]fn source_motion_retains_continuous_quaternion_and_subframe_discrete_events()->Result<()>{
         let cancel=AtomicBool::new(false);let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;
         let bin=glb.bin.as_deref().unwrap();let mut b=Numeric::new(1<<28,1<<29);

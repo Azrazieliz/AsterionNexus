@@ -154,6 +154,7 @@ impl<'a> Pages<'a>{
 #[path="owned_training_operator_tiles.rs"]mod operator_tiles;
 #[path="owned_training_matrix_cpu.rs"]mod matrix_cpu;
 #[path="owned_training_split_tiles.rs"]mod split_tiles;
+#[path="owned_training_structural_adjoint.rs"]mod structural_adjoint;
 fn shape_list(records:&[Value])->Result<Vec<Vec<usize>>>{records.iter().map(|r|integers(&r["shape"])).collect()}
 fn count_work(n:usize,factor:u64,b:&mut Budget,c:&AtomicBool)->Result<()>{b.charge((n as u64).checked_mul(factor).ok_or("E_LIMIT: paged arithmetic")?,c)}
 // Attention uses contiguous authenticated head lanes. Borrow one page at
@@ -711,6 +712,10 @@ pub(super) fn run_backward(store:&dyn CheckpointStorage,op:&str,records:&[Value]
     let s=shape_list(records)?;let shapes=s.iter().map(Vec::as_slice).collect::<Vec<_>>();
     if forward::primitive_shape_only(op,&shapes,attrs)?!=shape||integers(&gradient["shape"])?!=shape||gradient["dtype"]!="f64le"||mapping.len()!=s.len(){return Err("E_MODEL: paged reverse topology".into());}
     if let Some(result)=matrix_reverse(store,op,records,shape,gradient,attrs,groups,mapping,b,c)?{return Ok(result);}
+    let structural_start=std::time::Instant::now();let structural_work=b.work;
+    if let Some(result)=structural_adjoint::reverse(store,op,records,&s,shape,gradient,attrs,groups,mapping,b,c)?{
+        b.acceleration.record_reference(op,"backward",structural_start.elapsed().as_nanos().min(u64::MAX as u128)as u64,b.work.saturating_sub(structural_work));return Ok(result);
+    }
     // Every eligible sliced device adjoint is independently checked. The
     // shared/aliased destination accumulator retains the canonical direct
     // scatter order, never adds a rounded partial gradient to another.
