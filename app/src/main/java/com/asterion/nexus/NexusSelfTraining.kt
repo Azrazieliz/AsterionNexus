@@ -311,11 +311,15 @@ internal object NexusSelfTraining {
                     val parent=NexusCreatorTraining.creatorRequest(c,previous.getString("job"),previous.getString("requestSha256"),s)
                     val isolated=NexusCreatorLearningPriority.independent(parent,roles,role)
                     val comparison=p.digest(tested)
-                    // Even an already isolated role can be capacity-limited.
-                    // A regression on independent matched evidence can propose
-                    // a real neutral learned branch under current resources;
-                    // a later matched comparison still judges the result.
-                    val growth=runCatching{
+                    val priorExperiment=frozen.optJSONObject("correctiveFocus")
+                    val sameRoleFailed=priorExperiment?.optString("role")==role
+                    // Use the already acquired independent capability first.
+                    // A new compact residual is justified when the exact role
+                    // has no independent parameters, or an actual previously
+                    // isolated correction failed. A failed expanded trial
+                    // does not trigger another identical numerical accumulation.
+                    val needsGrowth=!isolated||sameRoleFailed&&priorExperiment?.optJSONObject("plan")==null
+                    val growth=if(needsGrowth)runCatching{
                         val actual=NexusNativeHost.observedProcessMemory()
                         val available=(actual.getLong("maximumBytes")-actual.getLong("liveBytes"))/2
                         val storage=NexusPhoneBudget.spendable(c.noBackupFilesDir)
@@ -323,13 +327,11 @@ internal object NexusSelfTraining {
                         val work=parent.getJSONObject("authority").optLong("maximumSliceWork",defaultWork)
                         val grant=NexusCapacityGrowthPlanner.Grant(storage,available,work)
                         NexusCreatorLearningPriority.neutralPlan(parent,role,comparison,grant)
-                    }.onFailure{s.throwIfCanceled()}.getOrNull()
+                    }.onFailure{s.throwIfCanceled()}.getOrNull()else null
                     val admission=growth?.let{plan->runCatching{NexusCreatorTraining.inspectCreatorGrowth(parent,plan,role,s)}
                         .onFailure{s.throwIfCanceled()}.getOrNull()}
                     if(!isolated)row.put("sharedRoleWeakness",JSONObject().put("role",role)
                         .put("comparisonSha256",comparison).put("reason","no independently trainable parameter incidence"))
-                    val priorExperiment=frozen.optJSONObject("correctiveFocus")
-                    val sameRoleFailed=priorExperiment?.optString("role")==role
                     val actualGrowth=growth?.takeIf{admission!=null}
                     // A distinct source round may still strengthen the
                     // shared model. Do not retry an identical failed isolated
@@ -355,36 +357,17 @@ internal object NexusSelfTraining {
             if(improved){
                 NexusIntegratedExecutables.learning(c,profile,intake.job,"learned","Full Creator analytic holdout improved.",result)
                 NexusIntegratedLearning.completed(c,profile,s)
-                // A modest improvement in every role is not evidence that
-                // those roles have sufficient capacity. When a new course
-                // is already authorized by remaining independent pairs,
-                // allocate the next neutral specialist toward a distinctly
-                // slower held-out trajectory. No extra course solely for
-                // this observation and no repeated focused-only loop.
-                if(!anyFocus&&!automaticCorrection&&row.optBoolean("creatorRemaining")&&
-                    NexusIntegratedExecutables.expansion(c,profile)==null){
+                // Relative learning trajectories may guide future diagnosis,
+                // but improvement in every independently held observation is
+                // not a reason to allocate another specialist. Continue the
+                // already authorized novel construction pairs with the best
+                // existing acquired graph. Actual regressions are handled
+                // above by exact role correction before optional growth.
+                if(!anyFocus&&!automaticCorrection){
                     val roles=checkNotNull(NexusFullAcquisition.route(profile)).roles
-                    val role=NexusCreatorLearningPriority.weakestProgress(roles,observation.getJSONArray("samples"),before,tested.getJSONArray("after"))
-                    val heldPair=held.optJSONObject("fullPair")
-                    val currentParent=NexusIntegratedExecutables.acquisition(c,profile)
-                    if(role!=null&&heldPair!=null&&currentParent?.optString("requestSha256")==tested.getString("requestSha256")){
-                        val comparison=p.digest(tested)
-                        val admitted=runCatching{
-                            val actual=NexusNativeHost.observedProcessMemory()
-                            val available=(actual.getLong("maximumBytes")-actual.getLong("liveBytes"))/2
-                            val storage=NexusPhoneBudget.spendable(c.noBackupFilesDir)
-                            val defaultWork=minOf(NexusCreatorSpans.STORAGE_LIMIT,16_000_000_000L+64L*minOf(storage,NexusCreatorSpans.STORAGE_LIMIT/64L))
-                            val work=actualRequest.getJSONObject("authority").optLong("maximumSliceWork",defaultWork)
-                            val grant=NexusCapacityGrowthPlanner.Grant(storage,available,work)
-                            val plan=NexusCreatorLearningPriority.neutralPlan(actualRequest,role,comparison,grant)?:return@runCatching null
-                            val receipt=NexusCreatorTraining.inspectCreatorGrowth(actualRequest,plan,role,s)
-                            JSONObject().put("role",role).put("parentRequest",tested.getString("requestSha256"))
-                                .put("comparisonSha256",comparison).put("selectionBasis","weakest-matched-relative-progress")
-                                .put("sealedSources",JSONArray(NexusCreatorFullPair.rows(heldPair).map{it.getString("sourceSha256")}))
-                                .put("sealedWorks",JSONArray(NexusCreatorFullPair.rows(heldPair).map{it.getString("workSha256")}))
-                                .put("plan",plan).put("growthAdmission",receipt).put("parametersAdded",receipt.getLong("parametersAdded"))
-                        }.onFailure{s.throwIfCanceled()}.getOrNull()
-                        if(admitted!=null)row.put("nextCorrectiveFocus",admitted)
+                    NexusCreatorLearningPriority.weakestProgress(roles,observation.getJSONArray("samples"),before,tested.getJSONArray("after"))?.let{role->
+                        row.put("relativeProgressObservation",JSONObject().put("role",role).put("comparisonSha256",p.digest(tested))
+                            .put("newParametersAllocated",false).put("scope","independent analytic progress; not a production-quality judgement"))
                     }
                 }
                 // Advance the full-pair curriculum only when the independently

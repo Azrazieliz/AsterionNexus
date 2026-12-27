@@ -81,12 +81,41 @@ impl NativeSession{
     pub(super) fn verify_canonical_character_change(&self,prior:Option<&Value>,record:&Value,budget:&mut Budget<'_>)->Result<()>{
         if record["type"]!="taxonomy:candidate"||record["payload"]["canonicalNamespace"]!="CH"{return Ok(());}
         let payload=&record["payload"];
-        let attributes_changed=prior.map(|old|&old["payload"]["attributes"])!=Some(&payload["attributes"]);
+        let attributes_changed=prior.map(|old|&old["payload"]["attributes"])!=Some(&payload["attributes"])||
+            prior.and_then(|old|old["payload"].get("attributeSources"))!=payload.get("attributeSources");
         if !attributes_changed&&!crate::canonical_catalog::changed_character_reference(prior,record){return Ok(());}
         let target=&payload["character"];
         let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 export")?.object;
         let root=self.source.record("objects",&profile.to_string(),budget)?.ok_or("E_INCOMPLETE: actual K07 profile")?;
         crate::canonical_catalog::require_local_association_authority(&root["payload"]["data"]["taxonomy"])?;
+        let prior_payload=prior.map(|old|&old["payload"]);
+        let attribute_sources=payload.get("attributeSources");
+        if let Some(sources)=attribute_sources{
+            use crate::canonical_catalog::character_attributes as facts;
+            let (mut expected_independent,prior_derived)=facts::selected_prior(prior_payload)?;
+            let (actual_independent,actual_derived)=facts::prior(payload)?;
+            let correction=self.task_runtime.as_ref().and_then(|v|v.get("k07LivingIndex"))
+                .filter(|v|v["write"]==true&&v["request"]["operation"]=="set-character-attribute"&&v["request"]["canonicalId"]==payload["canonicalId"]);
+            if let Some(grant)=correction{
+                if prior_payload.is_none_or(|old|old["character"]!=*target||old["associationStatus"]!=payload["associationStatus"]){
+                    return Err("E_SCOPE: independent K07 correction cannot change Character association".into());
+                }
+                let (family,value)=super::k07_evolution::independent_attribute_request(&grant["request"],&root["payload"]["data"]["taxonomy"])?;
+                let attrs=expected_independent.as_object_mut().ok_or("E_TYPE: independent Character facts")?;
+                if value.is_null(){attrs.remove(&family);}else{attrs.insert(family,value);}
+                if expected_independent!=actual_independent||prior_derived!=actual_derived{
+                    return Err("E_EVIDENCE: exact owner K07 correction and previously signed K01 facts differ".into());
+                }
+                // Already admitted immutable K01 facts remain exact; no
+                // needless K01 opening for an independent K07 operation.
+                return Ok(());
+            }
+            if expected_independent!=actual_independent||sources["independent"]!=actual_independent{
+                return Err("E_EVIDENCE: K01 association cannot overwrite independent K07 facts".into());
+            }
+        }else if prior_payload.is_some_and(|row|row.get("attributeSources").is_some()){
+            return Err("E_EVIDENCE: retained independent and derived attribute sources cannot be discarded".into());
+        }
         if target.is_null(){
             if payload["associationStatus"]=="associated"{return Err("E_EVIDENCE: missing native Character cannot be associated".into());}
             if !payload["attributes"].as_object().is_some_and(|fields|fields.is_empty()){
@@ -123,7 +152,9 @@ impl NativeSession{
             return Err("E_EVIDENCE: unresolved K01 references must match the signed Character and current canonical vocabulary".into());
         }
         let derived=derive_character_attributes(character,&root["payload"]["data"]["taxonomy"],target,budget)?;
-        if payload["attributes"]!=derived{return Err("E_EVIDENCE: canonical Character postings must match the signed K01 identity exactly".into());}
+        if attribute_sources.map_or(&payload["attributes"],|sources|&sources["character"])!=&derived{
+            return Err("E_EVIDENCE: derived Character postings must match the signed K01 identity exactly".into());
+        }
         Ok(())
     }
     pub(super) fn register_constructed(&mut self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{

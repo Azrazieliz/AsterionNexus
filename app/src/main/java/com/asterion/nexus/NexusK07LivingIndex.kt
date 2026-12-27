@@ -46,6 +46,9 @@ internal object NexusK07LivingIndex {
         return (0 until answer.length()).map{answer.getJSONObject(it)}
             .filter{it.optString("state")=="active"&&it.optJSONObject("definition")?.optString("kind")=="tag"}
     }
+    fun setCharacterAttribute(c:Context,id:String,family:String,values:List<String>,clear:Boolean,s:CancellationSignal):JSONObject=
+        request(c,opening(c,s),JSONObject().put("operation","set-character-attribute").put("canonicalId",id)
+            .put("family",family).put("values",org.json.JSONArray(values)).put("clear",clear),s)
     fun addTag(c:Context,family:String,name:String,definition:String,aliases:List<String>,s:CancellationSignal,broader:List<String> = emptyList()):JSONObject=
         request(c,opening(c,s),JSONObject().put("operation","add-tag").put("family",family).put("name",name)
             .put("definition",definition).put("aliases",org.json.JSONArray(aliases)).put("broader",org.json.JSONArray(broader)),s)

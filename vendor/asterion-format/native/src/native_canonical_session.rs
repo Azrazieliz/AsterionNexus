@@ -127,7 +127,10 @@ impl NativeSession{
         let unresolved=crate::native_session::registration::unregistered_character_terms(character,taxonomy,b)?;
         let target=json!({"namespace":namespace,"revision":revision,"object":object,"manifestChunk":reference["manifestChunk"],"localIdentity":local,"unresolvedTaxonomyIds":unresolved});
         let attributes=crate::native_session::registration::derive_character_attributes(character,taxonomy,&target,b)?;
-        if let Some(e)=existing{if e["character"]==target&&e["attributes"]==attributes&&e["associationStatus"]=="associated"{
+        if let Some(e)=existing{
+            let (independent,_)=crate::canonical_catalog::character_attributes::prior(e)?;
+            let projection=crate::canonical_catalog::character_attributes::merge(&independent,&attributes)?;
+            if e["character"]==target&&e["attributes"]==projection&&e["associationStatus"]=="associated"{
             return Ok(json!({"state":"already-associated","revision":expected,"canonicalId":e["canonicalId"],"object":e["object"],"entryDigest":e["entryDigest"],"character":target,"published":false}));
         }}
         let selection=json!({"source":reference,"series":code,"seriesDigest":series_row["entryDigest"],"candidate":existing.map(|e|&e["canonicalId"]),"candidateDigest":existing.map(|e|&e["entryDigest"]),"name":name});
@@ -327,6 +330,10 @@ impl NativeSession{
     // Internal callers must establish the exact captured owner authorization before entering this transaction.
     pub(super) fn maintain_canonical_inner(&mut self,expected:&str,action:&Value,budget:&mut Budget<'_>)->Result<Value>{
         let cancel=budget.cancellation();let namespace=self.source.reader.manifest().manifest.namespace;
+        if action.get("independentAttributeChange").is_some()&&self.task_runtime.as_ref().and_then(|v|v.get("k07LivingIndex"))
+            .is_none_or(|v|v["write"]!=true||v["request"]["operation"]!="set-character-attribute"||v["request"]["canonicalId"]!=action["canonicalId"]){
+            return Err("E_PERMISSION: exact owner-selected independent K07 attribute correction".into());
+        }
         if action["operation"]=="associateIndependent"&&self.task_runtime.as_ref().and_then(|v|v.get("independentK01Intake")).is_none_or(|v|v["commit"]!=true){return Err("E_PERMISSION: owner-reviewed independent K01 intake required".into());}
         if let Some(publication)=&self.publication{
             if operative::transactions::Journal::open_readonly(&publication.journal)?.current_bounded(budget)?!=publication.vector{

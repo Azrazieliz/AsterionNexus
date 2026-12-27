@@ -19,6 +19,7 @@ const MAX_NAMESPACE:usize=4096;
 const MAX_LINKS:usize=4096;
 #[path="canonical_external.rs"]mod external;
 #[path="canonical_recognition_hierarchy.rs"]mod recognition_hierarchy;
+#[path="canonical_character_attributes.rs"]pub(crate) mod character_attributes;
 pub(crate) use external::refresh_snapshot_closures;
 
 #[derive(Clone,Debug,Serialize,Deserialize)]
@@ -914,13 +915,27 @@ pub(crate) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
             let mut next=old.clone();
             if operation=="associateIndependent"{
                 if def.kind!="character"||action["changes"]["associationStatus"]!="associated"||action["changes"]["character"]["localIdentity"].as_str().is_none(){return Err("E_SCOPE: independent Character association only".into());}
-                for key in ["character","associationStatus","attributes"]{next["payload"][key]=action["changes"][key].clone();}
+                for key in ["character","associationStatus"]{next["payload"][key]=action["changes"][key].clone();}
+                let (independent,_)=character_attributes::prior(&old["payload"])?;
+                let (projection,sources)=character_attributes::projection(independent,action["changes"]["attributes"].clone())?;
+                next["payload"]["attributes"]=projection;next["payload"]["attributeSources"]=sources;
             }else if operation=="update"{
                 let changes=action["changes"].as_object().filter(|c|!c.is_empty()).ok_or("E_TYPE: canonical changes")?;
                 for(k,v)in changes{
                     if !matches!(k.as_str(),"canonicalName"|"locale"|"scope"|"aliases"|"attributes"|"relationships"|"evidence"){
                         return Err("E_PERMISSION: canonical identity, source and allocation fields are immutable".into());
                     }next["payload"][k]=v.clone();
+                }
+                if let Some(change)=action.get("independentAttributeChange"){
+                    if def.kind!="character"||changes.keys().any(|key|key!="evidence"){
+                        return Err("E_SCOPE: independent attribute correction requires exact Character and family".into());
+                    }
+                    let family=operative::field(change,"family")?;
+                    let(mut independent,derived)=character_attributes::prior(&old["payload"])?;
+                    let fields=independent.as_object_mut().ok_or("E_TYPE: independent Character facts")?;
+                    if change["value"].is_null(){fields.remove(family);}else{fields.insert(family.into(),change["value"].clone());}
+                    let(projection,sources)=character_attributes::projection(independent,derived)?;
+                    next["payload"]["attributes"]=projection;next["payload"]["attributeSources"]=sources;
                 }
                 // Rename retains the old exact name as a true alias unless it
                 // is already represented. No historical lookup is discarded.

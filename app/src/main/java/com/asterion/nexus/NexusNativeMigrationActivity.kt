@@ -60,6 +60,8 @@ class NexusNativeMigrationActivity:ComponentActivity(){
         var family by remember{mutableStateOf("")}
         var familyMenu by remember{mutableStateOf(false)}
         var newTag by remember{mutableStateOf("")}
+        var attributeCharacter by remember{mutableStateOf("")}
+        var attributeTerms by remember{mutableStateOf("")}
         var tagDefinition by remember{mutableStateOf("")}
         var tagAliases by remember{mutableStateOf("")}
         var tagBroader by remember{mutableStateOf("")}
@@ -262,6 +264,26 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                     }
                     if(receipt.optString("state")=="added"){newTag="";tagDefinition="";tagAliases="";tagBroader=""}
                 }}){Text("Add tag")}
+                if(subjectFamily){
+                    Text("Character attributes · selected family",style=MaterialTheme.typography.titleSmall)
+                    OutlinedTextField(attributeCharacter,{attributeCharacter=it},label={Text("Character CH code")},singleLine=true)
+                    OutlinedTextField(attributeTerms,{attributeTerms=it},label={Text("Existing tag codes, comma separated")})
+                    Button(enabled=!busy&&attributeCharacter.isNotBlank()&&attributeTerms.isNotBlank()&&directWriter!=null,onClick={run{signal->
+                        val terms=attributeTerms.split(",").map(String::trim).filter(String::isNotEmpty).distinct()
+                        val response=withContext(Dispatchers.IO){NexusK07LivingIndex.setCharacterAttribute(applicationContext,attributeCharacter.trim(),family,terms,false,signal)}
+                        val receipt=response.optJSONObject("canonicalMaintenance")?:response
+                        message="Character attribute · "+receipt.optString("state")
+                    }}){Text("Save independent attribute")}
+                    TextButton(enabled=!busy&&attributeCharacter.isNotBlank()&&directWriter!=null,onClick={
+                        android.app.AlertDialog.Builder(this@NexusNativeMigrationActivity).setTitle("Clear independent attribute?")
+                            .setMessage("Only this Character's independent $family observation is removed. Linked Character evidence is retained.")
+                            .setNegativeButton("Cancel",null).setPositiveButton("Clear"){_,_->run{signal->
+                                val response=withContext(Dispatchers.IO){NexusK07LivingIndex.setCharacterAttribute(applicationContext,attributeCharacter.trim(),family,emptyList(),true,signal)}
+                                val receipt=response.optJSONObject("canonicalMaintenance")?:response
+                                message="Character attribute · "+receipt.optString("state")
+                            }}.show()
+                    }){Text("Clear independent attribute")}
+                }
             }
             OutlinedTextField(watchedSeries,{watchedSeries=it},label={Text("Series name or SE code")},singleLine=true)
             OutlinedTextField(watchHours,{watchHours=it.filter(Char::isDigit)},label={Text("Check every (hours)")},singleLine=true)

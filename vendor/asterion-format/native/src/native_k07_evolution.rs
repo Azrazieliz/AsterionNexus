@@ -94,6 +94,24 @@ fn evidence(source:&Value,character:bool)->Result<Vec<String>>{
     }
     Ok(result)
 }
+pub(super) fn independent_attribute_request(request:&Value,taxonomy:&Value)->Result<(String,Value)>{
+    let family=label(request,"family")?;
+    let families=&taxonomy["families"];
+    let resolved=families.get(&family).or_else(||families.as_array().and_then(|rows|rows.iter().find(|row|row["id"]==family||row["canonicalID"]==family)));
+    if resolved.is_none_or(|row|row["scope"]!="subject"){return Err("E_SCOPE: independent Character subject family".into());}
+    if request["clear"]==true{return Ok((family,Value::Null));}
+    let values=request["values"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: explicit owner-observed canonical terms")?;
+    let mut terms=std::collections::BTreeSet::new();
+    for value in values{
+        let id=value.as_str().ok_or("E_TYPE: exact canonical attribute term")?;
+        let registry=&taxonomy["terms"];
+        let row=registry.get(id).or_else(||registry.as_array().and_then(|rows|rows.iter().find(|row|row["id"]==id||row["canonicalID"]==id)));
+        if row.is_none_or(|row|row["family"]!=family||row["lifecycle"]=="retired"){return Err("E_SCOPE: actual active subject term in selected family".into());}
+        terms.insert(id);
+    }
+    let evidence=format!("owner-entry:{}",operative::digest("k07-living-index/v1",request)?);
+    Ok((family,json!({"status":"known","values":terms,"evidence":[evidence],"applicability":"applicable","complete":false})))
+}
 impl NativeSession{
     pub(super) fn evolve_k07(&mut self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         let grant=self.task_runtime.as_ref().and_then(|v|v.get("k07LivingIndex")).ok_or("E_PERMISSION: owner-selected K07 evolution")?;
@@ -168,6 +186,23 @@ impl NativeSession{
                     if definition.len()>8192{return Err("E_LIMIT: tag definition".into());}
                     action["entry"]["definition"]=json!(definition);
                 }
+            },
+            "set-character-attribute"=>{
+                let canonical=label(request,"canonicalId")?;
+                let reply=query(self,json!({"canonicalNamespace":"CH","mode":"get","canonicalId":canonical}),b)?;
+                let rows=reply["entries"].as_array().ok_or("E_TYPE: exact canonical Character")?;
+                if rows.len()!=1||rows[0]["lifecycle"]=="retired"{return Ok(json!({"state":"character-review-required","published":false}));}
+                let row=&rows[0];let (family,value)=independent_attribute_request(request,taxonomy)?;
+                let (independent,_)=crate::canonical_catalog::character_attributes::prior(row)?;
+                if independent.get(&family).map_or(value.is_null(),|prior|prior==&value){
+                    return Ok(json!({"state":"existing","canonicalId":canonical,"published":false}));
+                }
+                let mut retained=row["evidence"].as_array().ok_or("E_TYPE: signed Character evidence")?.clone();
+                for evidence in action["evidence"].as_array().unwrap(){if !retained.contains(evidence){retained.push(evidence.clone());}}
+                action["operation"]=json!("update");action["canonicalNamespace"]=json!("CH");
+                action["canonicalId"]=json!(canonical);action["expectedEntryDigest"]=row["entryDigest"].clone();
+                action["changes"]=json!({"evidence":retained});
+                action["independentAttributeChange"]=json!({"family":family,"value":value});
             },
             "add-series"=>{
                 let source=&request["source"];
