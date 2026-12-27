@@ -936,6 +936,29 @@ impl NativeSession{
         // acquired base-state slice as its immutable condition. This returns
         // an actual single velocity at the supplied common Heun time, not a
         // privately integrated local tile or source raster.
+        // Semantic detail context is derived from the same actual selected
+        // K01/K03/K04 construction and observed-source token grammar as the
+        // training course. Exact authored regions only, no inferred subject
+        // position. Unmatched scope remains global rather than guessed.
+        let semantic_inputs=|declared:&Value,b:&mut Budget<'_>|->Result<Option<(Value,Value,usize)>>{
+            let Some(semantic)=declared.get("semanticCondition")else{return Ok(None)};
+            if semantic["schema"]!=independent_detail::SEMANTIC_POLICY{return Err("E_MODEL: actual semantic detail declaration".into());}
+            let width=usize::try_from(semantic["width"].as_u64().ok_or("E_MODEL: actual semantic detail width")?)?;
+            let construction=&q["artworkConstruction"];let mut cue=independent_detail::cues(construction,true,false);
+            let crop=if let Some(scope)=q.get("artworkDetailSemanticFrame"){if !lattice_decode{return Err("E_SCOPE: shared semantic detail scope".into())}Some(scoped_context::foundation_crop(scope,[cw,ch])?)}else{None};
+            if artwork==Some(ArtworkPhase::FineConstruction)||crop.is_some(){
+                let mut local=Vec::new();let mut complete=true;
+                for character in construction["characters"].as_array().into_iter().flatten(){
+                    b.branch()?;let Some(id)=character["id"].as_str().filter(|v|!v.is_empty())else{complete=false;break};
+                    let Some(mut rect)=scene_review::subject_bounds(&construction["scene"],id,b)?else{complete=false;break};
+                    if let Some([fx,fy,fw,fh])=crop{rect=[(fx as f64+rect[0]*fw as f64)/cw as f64,(fy as f64+rect[1]*fh as f64)/ch as f64,
+                        (fx as f64+rect[2]*fw as f64)/cw as f64,(fy as f64+rect[3]*fh as f64)/ch as f64];}
+                    local.push(independent_detail::Cue{term:format!("local character {}",id.trim()),bounds:Some(rect)});
+                }
+                if complete{cue.extend(local);}
+            }
+            independent_detail::semantic_field(width,lh,lw,&cue,[x,y,w,h],[cw,ch],b).map(Some)
+        };
         let shared_detail=q.get("artworkSharedDetail");
         if let Some(row)=shared_detail{
             let Some((declared,g))=independent_config.as_ref()else{return Err("E_SCOPE: acquired shared detail field".into())};
@@ -951,7 +974,10 @@ impl NativeSession{
                 let time=row["time"].as_f64().filter(|v|v.is_finite()&&(0.0..=1.0).contains(v)).ok_or("E_RANGE: shared detail time")? as f32;
                 let state=lattice_tensor(&row["state"],shape[1],lh,lw,b)?;
                 let latent=lattice_tensor(&q["artworkLattice"]["state"],lc,lh,lw,b)?;
-                let mut r=self.invoke_metered(&json!({"operation":op("detail-flow"),"inputs":{"tensors":{"latent":latent,"state":state,"time":{"shape":[1],"values":[time]}},"controls":{"artworkVelocityProbe":true}}}),b,cancel.clone())?;
+                let mut tensors=json!({"latent":latent,"state":state,"time":{"shape":[1],"values":[time]}});
+                let semantic=semantic_inputs(declared,b)?;let mut semantic_cells=0usize;
+                if let Some((features,support,active))=semantic{tensors[independent_detail::SEMANTIC]=features;tensors[independent_detail::SEMANTIC_SUPPORT]=support;semantic_cells=active;}
+                let mut r=self.invoke_metered(&json!({"operation":op("detail-flow"),"inputs":{"tensors":tensors,"controls":{"artworkVelocityProbe":true}}}),b,cancel.clone())?;
                 self.check_output_retention(&r["dependencies"],"export",&cancel)?;
                 if r["namespace"]!=self.source.namespace()||r["revision"]!=self.source.revision()||r["result"]["artworkVelocityProbe"]!=true{
                     return Err("E_INTEGRITY: actual acquired shared independent detail velocity".into());
@@ -961,7 +987,7 @@ impl NativeSession{
                     "schema":"asterion.artwork-shared-independent-detail/1","kind":"velocity","time":time,"shape":shape,
                     "inputWireSha256":format!("{:x}",Sha256::digest(operative::field(row,"state")?.as_bytes())),
                     "latentWireSha256":format!("{:x}",Sha256::digest(operative::field(&q["artworkLattice"],"state")?.as_bytes())),
-                    "globalCell":[x/g.f,y/g.f],"velocity":velocity},"qualityAccepted":false});
+                    "globalCell":[x/g.f,y/g.f],"velocity":velocity,"semanticContextCells":semantic_cells},"qualityAccepted":false});
                 b.output(&answer)?;return Ok(answer)
             }
         }
@@ -1569,6 +1595,7 @@ impl NativeSession{
             let memory=workspace.checked_add((n as u64).checked_mul(channels as u64).and_then(|v|v.checked_mul(48)).ok_or("E_LIMIT: independent detail baseline")?).ok_or("E_LIMIT: detail flow workspace")?;
             let tail=(n as u64).checked_mul(4096).ok_or("E_LIMIT: final detail candidate work")?;
             let mut state="resource-deferred-base";
+            let mut observed_semantic=None;
             let shared_wire=if let Some(row)=shared_detail{
                 let _shared=self.reserve_external(state_count.checked_mul(24).ok_or("E_LIMIT: shared detail application")?)?;
                 let supplied=lattice_tensor(&row["state"],state_shape[1],lh,lw,b)?;
@@ -1585,7 +1612,8 @@ impl NativeSession{
                     let attempt=(||->Result<Value>{
                         let seed=bytes(operative::field(q,"seed")?,32)?;
                         let initial=independent_detail::noise(g,&seed,x,y,[cw,ch],b)?;
-                        let args=json!({"tensors":{"latent":latent,"state":crate::native_kernels::compact_f32_record(&initial.shape,initial.values)?,"time":{"shape":[1],"values":[0.0]}},"controls":{"steps":steps.unwrap_or(regional_steps)}});
+                        let mut args=json!({"tensors":{"latent":latent,"state":crate::native_kernels::compact_f32_record(&initial.shape,initial.values)?,"time":{"shape":[1],"values":[0.0]}},"controls":{"steps":steps.unwrap_or(regional_steps)}});
+                        if let Some((features,support,active))=semantic_inputs(&declared,b)?{args["tensors"][independent_detail::SEMANTIC]=features;args["tensors"][independent_detail::SEMANTIC_SUPPORT]=support;observed_semantic=Some(active);}
                         let mut observed=call("detail-flow",args,b)?;
                         let generated=crate::native_kernels::tensor_for(&observed["outputs"]["state"].take(),&Value::Null)?;
                         let base=crate::native_kernels::tensor_for(&raw,&Value::Null)?;
@@ -1600,6 +1628,7 @@ impl NativeSession{
             independent_receipt=json!({"schema":independent_detail::POLICY,"state":state,"field":declared,"actualGlobalPhase":[x/g.f,y/g.f],
                 "independentState":true,"sourceRasterInput":false,"teacherTargetsAllocated":false,"baseCellColorMeanRetained":true,"baseCoverageRetained":true,"qualityAccepted":false});
             if let Some(wire)=shared_wire{independent_receipt["sharedStateWireSha256"]=json!(wire);}
+            if state=="actual-independent-latent-flow"{if let Some(active)=observed_semantic{independent_receipt["semanticContextCells"]=json!(active);}}
 
         }
 

@@ -238,7 +238,7 @@ mod tests{
             row
         }).collect();
         let law=Motion{kind:"Motion".into(),fps:24,tracks,phase:(0..=n).map(|i|i as f64/n as f64).collect(),
-            correspondence:Some(1),cycle:None};
+            correspondence:Some(1),cycle:None,coupling:None};
         let mut trajectory=vec![[0.;16];m+1];
         for i in 0..m{
             let k=(i.saturating_sub(shift)*3/m).min(2);

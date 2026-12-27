@@ -52,7 +52,7 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
     }
     if matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02")){
         if let Some(fields)=effective_proposal(state)["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"].as_object(){
-            let markers=["latentSubpixelDecoder","latentDetailEndpoint","independentDetailFlow","detailConditionCourse","subjectPartitionFields","globalSceneGrid",
+            let markers=["latentSubpixelDecoder","latentDetailEndpoint","independentDetailFlow","detailConditionCourse","detailSemanticCondition","subjectPartitionFields","globalSceneGrid",
                 "hierarchicalCoarseVelocity","hierarchicalFineVelocity"].into_iter()
                 .filter_map(|name|fields.get(name).map(|value|(name.to_owned(),value.clone()))).collect::<serde_json::Map<_,_>>();
             result["visualCurriculum"]=Value::Object(markers);
@@ -364,11 +364,15 @@ fn detail_condition_course_parameters(proposal:&Value,b:&mut Budget<'_>)->Result
 fn focus_image_detail_objectives(checked:&mut crate::owned_graph::Checked,b:&mut Budget<'_>)->Result<()>{
     let selected=checked.recipe["exclusiveParameters"].as_array().ok_or("E_MODEL: independent detail learning selection")?;
     const PREFIX:&str="parameter/codec.stochastic_detail.";
-    if selected.len()!=4||selected.iter().any(|v|v.as_str().is_none_or(|name|!name.starts_with(PREFIX))){
-        return Ok(()); // mixed courses retain every objective
-    }
+    let base=["lift.weight","horizontal.weight","vertical.weight","project.weight"].into_iter()
+        .map(|suffix|format!("{PREFIX}{suffix}")).collect::<BTreeSet<_>>();
+    let semantic=["semantic.lift.weight","semantic.join.weight","semantic.project.weight"].into_iter()
+        .map(|suffix|format!("{PREFIX}{suffix}")).collect::<BTreeSet<_>>();
+    let both=base.union(&semantic).cloned().collect::<BTreeSet<_>>();
+    let selected=selected.iter().map(|v|v.as_str().ok_or("E_TYPE: exact selected detail parameter").map(str::to_owned))
+        .collect::<std::result::Result<BTreeSet<_>,_>>()?;
+    if selected!=base&&selected!=semantic&&selected!=both{return Ok(());} // unrelated mixed courses retain every objective
     let graph=checked.graphs.get("codec").ok_or("E_MODEL: actual acquired high-band codec")?;
-    let selected=selected.iter().map(|v|v.as_str().unwrap().to_owned()).collect::<BTreeSet<_>>();
     let locals=graph["parameters"].as_object().ok_or("E_MODEL: acquired high-band parameters")?;
     let nodes=graph["nodes"].as_array().ok_or("E_MODEL: acquired high-band dependency graph")?;
     let stage=checked.recipe["stages"].as_array_mut().and_then(|rows|rows.iter_mut().find(|row|row["graph"]=="codec"))
@@ -2399,13 +2403,14 @@ impl NativeSession{
             // Admit both independent missing global mechanisms together
             // whenever the real device grant allows. No forced intermediate
             // edition. The existing exact grid-only lineage remains valid.
-            for kind in ["latent-detail","independent-detail-flow","detail-condition-course","scene-grid","coarse-velocity","fine-velocity","flow-detail-endpoint"]{
+            for kind in ["latent-detail","independent-detail-flow","detail-condition-course","detail-semantic","scene-grid","coarse-velocity","fine-velocity","flow-detail-endpoint"]{
                 if kind=="flow-detail-endpoint"&&inherited{continue;}
                 if kind=="detail-condition-course"&&inherited&&!plans.contains_key("independent-detail-flow"){continue;}
                 let extension=match if kind=="flow-detail-endpoint"{crate::owned_artwork_corpus::flow_detail::construct(&candidate,b)}
                     else if kind=="latent-detail"{crate::owned_artwork_corpus::latent_detail::construct(&candidate,b)}
                     else if kind=="independent-detail-flow"{crate::owned_artwork_corpus::stochastic_detail::construct(&candidate,b)}
                     else if kind=="detail-condition-course"{crate::owned_artwork_corpus::stochastic_detail::construct_robust(&candidate,b)}
+                    else if kind=="detail-semantic"{crate::owned_artwork_corpus::stochastic_detail::construct_semantic(&candidate,b)}
                     else if kind=="scene-grid"{crate::owned_artwork_corpus::scene_grid::construct(&candidate,b)}
                     else if kind=="coarse-velocity"{crate::owned_artwork_corpus::coarse_velocity::construct(&candidate,b)}
                     else{crate::owned_artwork_corpus::fine_velocity::construct(&candidate,b)}{
@@ -2428,6 +2433,9 @@ impl NativeSession{
                 }else if kind=="detail-condition-course"{
                     (crate::owned_artwork_corpus::stochastic_detail::robust_capacity(&candidate,b)?,
                         crate::owned_artwork_corpus::stochastic_detail::exact_robust_successor(&candidate,&next,b)?)
+                }else if kind=="detail-semantic"{
+                    (crate::owned_artwork_corpus::stochastic_detail::semantic_capacity(&candidate,b)?,
+                        crate::owned_artwork_corpus::stochastic_detail::exact_semantic_successor(&candidate,&next,b)?)
                 }else if kind=="scene-grid"{
                     (crate::owned_artwork_corpus::scene_grid::capacity(&candidate,b)?,
                         crate::owned_artwork_corpus::scene_grid::exact_successor(&candidate,&next,b)?)
@@ -2476,7 +2484,8 @@ impl NativeSession{
                 let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
                 let growth_kind=if plans.len()>1{"scene-hierarchy"}else if plans.contains_key("scene-grid"){"scene-grid"}
                     else if plans.contains_key("coarse-velocity"){"coarse-velocity"}else if plans.contains_key("fine-velocity"){"fine-velocity"}
-                    else if plans.contains_key("independent-detail-flow"){"independent-detail-flow"}else{"latent-detail"};
+                    else if plans.contains_key("independent-detail-flow"){"independent-detail-flow"}
+                    else if plans.contains_key("detail-semantic"){"detail-semantic"}else{"latent-detail"};
                 let plan=if plans.len()==1{plans.values().next().unwrap().clone()}else{Value::Object(plans.clone())};
                 receipt["actualIndependentImageHierarchy"]=json!({"schema":"asterion.independent-image-hierarchy/1",
                     "learnedIncumbentSlotsUnchanged":true,"newSlots":new_slots,"stages":plans,"qualityVerified":false});
@@ -2868,10 +2877,11 @@ impl NativeSession{
                     let selected=growth["plan"].as_array().ok_or("E_MODEL: exact packed growth route")?.iter()
                         .map(|row|json!({"id":row["id"],"optionalSpecialist":true})).collect::<Vec<_>>();
                     super::initial_acquisition::configure_sparse_specialist_training(&mut checked,&json!({"components":selected}),b)?;
-                }else if matches!(growth["growthKind"].as_str(),Some("latent-detail"|"independent-detail-flow"|"scene-grid"|"coarse-velocity"|"fine-velocity"|"scene-grid-and-coarse"|"scene-hierarchy")){
+                }else if matches!(growth["growthKind"].as_str(),Some("latent-detail"|"independent-detail-flow"|"detail-semantic"|"scene-grid"|"coarse-velocity"|"fine-velocity"|"scene-grid-and-coarse"|"scene-hierarchy")){
                     configure_image_hierarchy_routes(&mut checked,b)?;
                     if configuration["graphAcquisition"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE&&
-                        (growth["growthKind"]=="independent-detail-flow"||growth["plan"].get("independent-detail-flow").is_some()){
+                        (matches!(growth["growthKind"].as_str(),Some("independent-detail-flow"|"detail-semantic"))||
+                            growth["plan"].get("independent-detail-flow").is_some()||growth["plan"].get("detail-semantic").is_some()){
                         focus_image_detail_objectives(&mut checked,b)?;
                     }
                 }else{super::initial_acquisition::configure_sparse_specialist_training(&mut checked,&growth["plan"],b)?;}
@@ -3461,15 +3471,15 @@ impl NativeSession{
             };
             let mut fresh=compatible(base,b)?;
             if json!(fresh)!=growth["packedParameters"]{return Err("E_INTEGRITY: exact packed growth roster".into());}
-            let hierarchical=matches!(growth["growthKind"].as_str(),Some("latent-detail"|"independent-detail-flow"|"scene-grid"|"coarse-velocity"|"fine-velocity"|"scene-grid-and-coarse"|"scene-hierarchy"));
+            let hierarchical=matches!(growth["growthKind"].as_str(),Some("latent-detail"|"independent-detail-flow"|"detail-semantic"|"scene-grid"|"coarse-velocity"|"fine-velocity"|"scene-grid-and-coarse"|"scene-hierarchy"));
             let (mut rebuilt,deep)=if hierarchical{
                 if !image{return Err("E_INTEGRITY: only actual image hierarchy may use scene growth".into());}
                 let both=growth["growthKind"]=="scene-grid-and-coarse";
                 let multiple=growth["growthKind"]=="scene-hierarchy";
-                if multiple&&growth["plan"].as_object().is_none_or(|m|m.len()<2||m.keys().any(|k|!matches!(k.as_str(),"latent-detail"|"independent-detail-flow"|"detail-condition-course"|"scene-grid"|"coarse-velocity"|"fine-velocity"))){
+                if multiple&&growth["plan"].as_object().is_none_or(|m|m.len()<2||m.keys().any(|k|!matches!(k.as_str(),"latent-detail"|"independent-detail-flow"|"detail-condition-course"|"detail-semantic"|"scene-grid"|"coarse-velocity"|"fine-velocity"))){
                     return Err("E_INTEGRITY: exact staged image hierarchy roster".into());}
                 let mut rebuilt=base.clone();let mut slots=BTreeSet::new();
-                for kind in ["latent-detail","independent-detail-flow","detail-condition-course","scene-grid","coarse-velocity","fine-velocity"]{
+                for kind in ["latent-detail","independent-detail-flow","detail-condition-course","detail-semantic","scene-grid","coarse-velocity","fine-velocity"]{
                     if both&&!matches!(kind,"scene-grid"|"coarse-velocity")||multiple&&growth["plan"].get(kind).is_none()||!both&&!multiple&&growth["growthKind"]!=kind{continue;}
                     let expected=if both||multiple{&growth["plan"][kind]}else{&growth["plan"]};
                     let (plan,next)=if kind=="latent-detail"{
@@ -3478,6 +3488,8 @@ impl NativeSession{
                         (crate::owned_artwork_corpus::stochastic_detail::capacity(&rebuilt,b)?,crate::owned_artwork_corpus::stochastic_detail::construct(&rebuilt,b)?)
                     }else if kind=="detail-condition-course"{
                         (crate::owned_artwork_corpus::stochastic_detail::robust_capacity(&rebuilt,b)?,crate::owned_artwork_corpus::stochastic_detail::construct_robust(&rebuilt,b)?)
+                    }else if kind=="detail-semantic"{
+                        (crate::owned_artwork_corpus::stochastic_detail::semantic_capacity(&rebuilt,b)?,crate::owned_artwork_corpus::stochastic_detail::construct_semantic(&rebuilt,b)?)
                     }else if kind=="scene-grid"{
                         (crate::owned_artwork_corpus::scene_grid::capacity(&rebuilt,b)?,crate::owned_artwork_corpus::scene_grid::construct(&rebuilt,b)?)
                     }else if kind=="coarse-velocity"{
@@ -3490,6 +3502,7 @@ impl NativeSession{
                     let names=if kind=="latent-detail"{crate::owned_artwork_corpus::latent_detail::exact_successor(&rebuilt,&next,b)?}
                         else if kind=="independent-detail-flow"{crate::owned_artwork_corpus::stochastic_detail::exact_successor(&rebuilt,&next,b)?}
                         else if kind=="detail-condition-course"{crate::owned_artwork_corpus::stochastic_detail::exact_robust_successor(&rebuilt,&next,b)?}
+                        else if kind=="detail-semantic"{crate::owned_artwork_corpus::stochastic_detail::exact_semantic_successor(&rebuilt,&next,b)?}
                         else if kind=="scene-grid"{crate::owned_artwork_corpus::scene_grid::exact_successor(&rebuilt,&next,b)?}
                         else if kind=="coarse-velocity"{crate::owned_artwork_corpus::coarse_velocity::exact_successor(&rebuilt,&next,b)?}
                         else{crate::owned_artwork_corpus::fine_velocity::exact_successor(&rebuilt,&next,b)?};

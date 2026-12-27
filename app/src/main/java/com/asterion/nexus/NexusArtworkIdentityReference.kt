@@ -203,6 +203,7 @@ internal object NexusArtworkIdentityReference {
             val perspective=recovery.getString("schema")=="asterion.artwork-k01-local-perspective-recovery/1"
             require((perspective||recovery.getString("schema")=="asterion.artwork-k01-local-affine-recovery/1")&&recovery.getString("status") in setOf("measured","resource-deferred"))
             if(perspective)require(recovery.getString("perspectiveStatus") in setOf("measured","resource-deferred"))
+            if(recovery.has("curvedStatus"))require(perspective&&recovery.getString("curvedStatus") in setOf("measured","resource-deferred"))
             val witnesses=recovery.getJSONArray("witnesses");if(recovery.getString("status")=="resource-deferred")require(witnesses.length()==0)
             val incidence=mutableSetOf<Triple<Long,Int,Long>>()
             for(table in listOfNotNull(cells,local.optJSONObject("assessment")?.optJSONArray("cells"))){
@@ -215,16 +216,17 @@ internal object NexusArtworkIdentityReference {
                 val row=witnesses.getJSONObject(i);val index=row.getLong("index");val view=row.getInt("view");val cell=row.getLong("cell")
                 val residual=row.getDouble("heldOutResidualCells");val anchors=row.getJSONArray("anchors")
                 val projective=perspective&&row.getString("model")=="projective"
-                if(perspective)require(row.getString("model") in setOf("affine","projective")&&(!projective||recovery.getString("perspectiveStatus")=="measured"))
+                val curved=perspective&&row.getString("model")=="curved";val chart=projective||curved
+                if(perspective)require(row.getString("model") in setOf("affine","projective","curved")&&(!projective||recovery.getString("perspectiveStatus")=="measured")&&(!curved||recovery.getString("curvedStatus")=="measured"))
                 require(index in 0L until extent&&view in 0 until reference.length()&&cell in 0L until extent&&seen.add(index to view)&&
-                    Triple(index,view,cell) in incidence&&residual.isFinite()&&residual in 0.0..1.000000000001&&anchors.length()>=(if(projective)5 else 4))
+                    Triple(index,view,cell) in incidence&&residual.isFinite()&&residual in 0.0..1.000000000001&&anchors.length()>=(if(curved)7 else if(projective)5 else 4))
                 val parents=mutableSetOf<Long>();val sources=mutableSetOf<Long>();val sectors=mutableSetOf<Pair<Int,Int>>()
-                if(projective)require(anchors.length()<=8)
+                if(chart)require(anchors.length()<=8)
                 for(a in 0 until anchors.length()){
                     val pair=anchors.getJSONArray(a);val x=pair.getLong(0);val y=pair.getLong(1)
-                    if(projective)require(sectors.add((x%width).compareTo(index%width) to (x/width).compareTo(index/width)))
+                    if(chart)require(sectors.add((x%width).compareTo(index%width) to (x/width).compareTo(index/width)))
                     require(pair.length()==2&&x in 0L until extent&&y in 0L until extent&&x!=index&&y!=cell&&parents.add(x)&&sources.add(y)&&
-                        (projective||kotlin.math.abs(x%width-index%width)<=1&&kotlin.math.abs(x/width-index/width)<=1))
+                        (chart||kotlin.math.abs(x%width-index%width)<=1&&kotlin.math.abs(x/width-index/width)<=1))
                 }
             }
         }

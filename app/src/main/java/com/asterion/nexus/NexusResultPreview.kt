@@ -135,6 +135,7 @@ private fun inspect(c:Context,f:Artifact,compact:Boolean,signal:CancellationSign
                         " · bar memory used in ${row.getInt("selected")}/${row.getInt("compared")} comparisons"
                     }.orEmpty())
                 "nexus.vocal-phrases/1"->"${NexusVoiceTimeline.count(meta)} vocal phrases"
+                NexusVoiceDialoguePlan.POLICY->"${meta.getInt("speakers")} speakers · ${meta.getInt("turns")} dialogue turns"
                 else->if(f.profile=="E06")"Voice" else "Sound"
             }
             Sample("$structure · "+String.format("%.2f s",wave.seconds)+" · ${wave.rate} Hz · ${wave.channels} ch · ${wave.bits}-bit",

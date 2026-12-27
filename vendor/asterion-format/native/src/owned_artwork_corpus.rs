@@ -56,7 +56,7 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     }
     if let Some(policy)=value.get("selfSupervision"){
         let schema=if architecture["profile"]=="E02"{"asterion.e02-same-original-interventions/1"}else{"asterion.e01-same-original-interventions/1"};
-        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=22).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"|"foundationNativeContext"|"globalSceneGrid"|"preciseNumericFields"|"hierarchicalCoarseVelocity"|"hierarchicalFineVelocity"|"subjectPartitionFields"|"latentSubpixelDecoder"|"latentDetailEndpoint"|"independentDetailFlow"|"detailConditionCourse"))) ||
+        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=23).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"|"foundationNativeContext"|"globalSceneGrid"|"preciseNumericFields"|"hierarchicalCoarseVelocity"|"hierarchicalFineVelocity"|"subjectPartitionFields"|"latentSubpixelDecoder"|"latentDetailEndpoint"|"independentDetailFlow"|"detailConditionCourse"|"detailSemanticCondition"))) ||
             policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none()||
             policy.get("localDetail").is_some_and(|v|v!=LOCAL_DETAIL||architecture["source"]["imageProfile"].get("artworkTextureCurriculum").is_none())||
             policy.get("reviewedRegions").is_some_and(|v|v!=reviewed_regions::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
@@ -72,6 +72,7 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
             policy.get("subjectPartitionFields").is_some_and(|v|v!=typed_observation::SUBJECT_POLICY||policy["preciseNumericFields"]!=typed_observation::NUMERIC_POLICY||policy["reviewedSpatialFields"]!=typed_observation::SPATIAL_POLICY||policy["foundationNativeContext"]!=foundation_context::POLICY)||
             policy.get("radiancePyramid").is_some_and(|v|v!=radiance::POLICY||policy["regions"]!=true)||
             policy.get("foundationEndpoint").is_some_and(|v|v!=foundation::POLICY||policy["regions"]!=true)||
+            policy.get("detailSemanticCondition").is_some_and(|v|v!=stochastic_detail::SEMANTIC_POLICY||policy["detailConditionCourse"]!=stochastic_detail::CONDITION_POLICY)||
             policy.get("detailConditionCourse").is_some_and(|v|v!=stochastic_detail::CONDITION_POLICY||policy["independentDetailFlow"]!=stochastic_detail::POLICY)||
             policy.get("independentDetailFlow").is_some_and(|v|v!=stochastic_detail::POLICY||policy["latentSubpixelDecoder"]!=latent_detail::POLICY)||
             policy.get("latentDetailEndpoint").is_some_and(|v|v!=flow_detail::POLICY||policy["latentSubpixelDecoder"]!=latent_detail::POLICY||policy["foundationEndpoint"]!=foundation::POLICY||policy["radiancePyramid"]!=radiance::POLICY||policy["refinementSource"]!=refinement::POLICY)||
@@ -591,6 +592,21 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
             additions.insert(stochastic_detail::VALIDITY,record(&support.shape,support.values)?);
             row["artworkIndependentDetailObservation"]=json!({"schema":stochastic_detail::POLICY,"originalSha256":hash,
                 "stateIsIndependentOriginalHighbandBridge":true,"allObservedSubcellPixelsUsed":true,"generatedTeacher":false});
+            if stochastic_detail::semantic(&architecture["source"]["imageProfile"]){
+                let original=row["preparation"].as_array().into_iter().flatten().find(|r|r["fields"]["media"]=="/media"&&r["sourceObservation"]["sha256"]==hash)
+                    .map(|r|&r["sourceObservation"]).ok_or("E_EVIDENCE: actual semantic detail source")?;
+                let (construction,whole,local)=if let Some(metadata)=source_metadata(row,&hash)?{
+                    let (construction,proof)=typed_observation::construction_spatial(json!({}),metadata,&hash,original,&media.shape,&mask,b)?;
+                    let local=if config["selfSupervision"]["orientedDetail"]==orientation::POLICY&&original["nativeWindowPreserved"]==true{
+                        orientation::Orientation::select(&media.shape,&hash,original["selection"]["artworkVisitEpoch"].as_u64().unwrap_or(0))?.is_identity()
+                    }else{true};
+                    (construction,proof["wholeOriginal"]==true,local)
+                }else{(json!({}),false,false)};
+                let (features,support,active)=stochastic_detail::training_semantics(codec,&construction,whole,local,b)?;
+                additions.insert(stochastic_detail::SEMANTIC,features);additions.insert(stochastic_detail::SEMANTIC_SUPPORT,support);
+                row["artworkIndependentDetailObservation"]["semanticCondition"]=json!({"schema":stochastic_detail::SEMANTIC_POLICY,
+                    "actualSourceCellsWithContext":active,"wholeOriginalContext":whole,"unalignedLocalContextExcluded":!local,"originalTargetUnchanged":true});
+            }
             if stochastic_detail::robust(&architecture["source"]["imageProfile"]){
                 let gain=stochastic_detail::conditioning_gain(&seed)?;
                 additions.insert(stochastic_detail::CONDITION_GAIN,record(&[1],vec![gain])?);

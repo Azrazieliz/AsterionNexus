@@ -1632,7 +1632,7 @@ internal object NexusProgressiveCanvas {
                                 val wire=dg.nativeCount.toLong()*8+g.nativeCount.toLong()*8+record.getJSONObject("artworkConstruction").toString().toByteArray(Charsets.UTF_8).size+131072L
                                 return bytes<=resident/3&&wire<JNI_REQUEST_BYTES&&dg.count.toLong()*8+4096<=NexusPhoneBudget.spendable(dir)
                             }
-                            var detailCalls=0L
+                            var detailCalls=0L;var detailSemanticCells=0L
                             val sharedDetail=if(detailGeometry!=null&&detailKey!=null&&priorDetail?.optString("mode")!="local"){
                                 val dg=detailGeometry
                                 if(!detailAdmitted(dg)){
@@ -1649,6 +1649,7 @@ internal object NexusProgressiveCanvas {
                                         q.remove("artworkLatentDetail");q.remove("artworkStyleRankFrame")
                                         val scope=detailScope(dg,"velocity",state,time)
                                         q.put("artworkSharedDetail",scope)
+                                        if(independentDetailField?.has("semanticCondition")==true)subjectScope?.let{q.put("artworkDetailSemanticFrame",it)}
                                         val wire=q.toString()
                                         require(wire.toByteArray(Charsets.UTF_8).size.toLong()<=JNI_REQUEST_BYTES){"E_RESOURCE_EXHAUSTED: shared detail state transport"}
                                         val answer=JSONObject(native.request(wire))
@@ -1659,6 +1660,9 @@ internal object NexusProgressiveCanvas {
                                             proof.getString("inputWireSha256")==p.digest(scope.getString("state"))&&proof.getString("latentWireSha256")==baseHash&&
                                             p.canonical(proof.getJSONArray("globalCell"))==p.canonical(JSONArray(listOf(tile.x,tile.y))))
                                         detailCalls++
+                                        if(independentDetailField?.has("semanticCondition")==true){
+                                            val cells=proof.getLong("semanticContextCells");require(cells in 0L..dg.tw.toLong()*dg.th);detailSemanticCells=Math.addExact(detailSemanticCells,cells)
+                                        }
                                         NexusArtworkLattice.parse(proof.getString("velocity"),dg.nativeCount)
                                     }
                                 }catch(e:Exception){
@@ -1719,7 +1723,7 @@ internal object NexusProgressiveCanvas {
                                         if(sharedDetail!=null)row.put("sharedIndependentDetail",JSONObject().put("schema",SHARED_INDEPENDENT_DETAIL)
                                             .put("stateSha256",NexusArtworkLattice.digest(sharedDetail.values)).put("baseLatentSha256",NexusArtworkLattice.digest(final.values))
                                             .put("globalShape",JSONArray(checkNotNull(detailGeometry).let{listOf(1,it.channels,it.h,it.w)}))
-                                            .put("completedSteps",sharedDetail.step).put("actualVelocityCallsThisRun",detailCalls).put("decodedWindows",g.tiles.size)
+                                            .put("completedSteps",sharedDetail.step).put("actualVelocityCallsThisRun",detailCalls).put("decodedWindows",g.tiles.size).put("semanticContextCellObservationsThisRun",detailSemanticCells)
                                             .put("sameStateAndTime",true).put("sourceRasterInput",false).put("artisticAcceptance","unreviewed"))
                                         if(wholeField)row.put("globalVelocity",JSONObject().put("schema",NexusArtworkLattice.GLOBAL_BAND).put("actualNativeWholeFrameCallsThisRun",wholeCalls)
                                             .put("completedStepCount",final.step).put("exactAreaStateRestriction",true).put("sameHeunTime",true).put("localWithinMacroBlockDifferencesRetained",true).put("artisticAcceptance","unreviewed"))

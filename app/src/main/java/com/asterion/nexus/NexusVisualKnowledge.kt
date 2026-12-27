@@ -870,6 +870,7 @@ internal object NexusVisualKnowledge {
                 .put("motionOriginalStage",held.witness()).put("motionOriginalRasters",rasterPins)
             if(creator.kind=="integrated"&&prior==null&&signedCreator==null)
                 request.put("motionAcquiredInterpretationPolicy","original-raster-windows/1").put("motionCycleEvidencePolicy","exact-local-seam/1")
+                    .put("motionAdaptiveCoordinationPolicy","measured-relative-flow/1")
             model?.let{request.put("predecessor",it)}
             NexusPhoneBudget.ready(c,signal)
             if(creator.kind=="knowledge"){

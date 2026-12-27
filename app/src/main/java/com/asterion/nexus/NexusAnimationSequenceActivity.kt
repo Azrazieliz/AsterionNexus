@@ -367,7 +367,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                             label={Text(if(showDetails)"${i+1}    ${row.frames} fr" else "Shot ${i+1}")},enabled=idle)
                     }
                     item{
-                        TextButton(enabled=global&&(!drawingRoute||shot.keyIn==null),onClick={take=take.copy(shots=take.shots+E04Shot());selected=take.shots.lastIndex}){Text("+ Cut")}
+                        TextButton(enabled=global&&(!drawingRoute||shot.keyIn==null),onClick={take=take.withEditedShotOrder(take.shots+E04Shot());selected=take.shots.lastIndex}){Text("+ Cut")}
                     }
                 }
                 OutlinedTextField(shot.instruction,{update(shot.copy(instruction=it))},Modifier.fillMaxWidth(),enabled=canChange,
@@ -385,11 +385,11 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 if(take.fps>0)Text((if(showDetails)"$frames frames  ·  " else "")+
                     String.format("%.2f seconds",frames.toDouble()/take.fps))
                 Row(Modifier.horizontalScroll(rememberScrollState())){
-                    fun move(to:Int){val items=take.shots.toMutableList();items.add(to,items.removeAt(selected));take=take.copy(shots=items);selected=to}
+                    fun move(to:Int){val items=take.shots.toMutableList();items.add(to,items.removeAt(selected));take=take.withEditedShotOrder(items);selected=to}
                     TextButton(enabled=global&&selected>0,onClick={move(selected-1)}){Text("Earlier")}
                     TextButton(enabled=global&&selected<take.shots.lastIndex,onClick={move(selected+1)}){Text("Later")}
                     TextButton(enabled=global&&take.shots.size>1,onClick={
-                        val next=take.shots.filterNot{it.id==shot.id};selected=minOf(selected,next.lastIndex);take=take.copy(shots=next)
+                        val next=take.shots.filterNot{it.id==shot.id};selected=minOf(selected,next.lastIndex);take=take.withEditedShotOrder(next)
                     }){Text("Remove shot")}
                     if(showDetails)TextButton(enabled=canChange&&(!drawingRoute||shot.keyIn==null),onClick={lens=!lens}){
                         Text(if(lens)"Hide camera" else "Camera path")

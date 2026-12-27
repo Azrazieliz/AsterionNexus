@@ -135,6 +135,14 @@ internal object NexusAnimationStudioPlan {
             Direction(direction.text,start,end).also{start=end}
         }
     }
+    // A planned paragraph or explicit Shot preserves its authored scene
+    // context unless it actually supplies a different original or declares
+    // a Scene/Cut transition. No semantic equivalence is inferred from pixels.
+    private val independentScene=Regex("(?i)^(?:(?:[\\p{L}]+\\s+)?scene(?:\\s+\\d+)?|cut(?:\\s+\\d+)?)\\s*[:.—-]")
+    internal fun plateContinuations(shots:List<E04Shot>):List<String> = shots.drop(1).filter{shot->
+        shot.surface==null&&shot.originalKeys.isEmpty()&&shot.keyIn==null&&
+            !independentScene.containsMatchIn(shot.instruction.trimStart())
+    }.map{it.id}
     fun build(project:String?,mode:Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
               sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,rigGuidance:String?=null,automaticTransport:Boolean=false,rigAuthoredClock:Boolean=false):E04Take{
         require(seconds>0&&fps in 1..65535);val total=Math.multiplyExact(seconds,fps)
@@ -169,7 +177,8 @@ internal object NexusAnimationStudioPlan {
         val take=E04Take(project.orEmpty(),name=when(mode){Mode.PLANNED->"Animated sequence";Mode.REFERENCE->"Animated illustration";Mode.RIG->"Animated 3D model"},
             fps=fps,shots=shots,knowledge=exact,cues=cues,shotMotion=!authoredMotion&&mode!=Mode.RIG&&knowledge.any(NexusMotionPhaseCooperation::hasTrajectory),
             studioBrief=brief,studioLoop=loop,studioSteps=steps,studioResolution=if(authoredMotion)resolution?:references.single().let{it.width to it.height}else resolution,studioRigGuidance=rigGuidance,studioRigTimeline=mode==Mode.RIG&&surface?.generalRigClip!=null&&sections.size>1,
-            studioMotionTimeline=!authoredMotion&&mode!=Mode.RIG&&knowledge.any(NexusMotionPhaseCooperation::hasTrajectory),studioKeyContinuity=!authoredMotion,studioAuthoredMotion=authoredMotion)
+            studioMotionTimeline=!authoredMotion&&mode!=Mode.RIG&&knowledge.any(NexusMotionPhaseCooperation::hasTrajectory),studioKeyContinuity=!authoredMotion,studioAuthoredMotion=authoredMotion,
+            studioPlateContinuations=if(mode==Mode.PLANNED)plateContinuations(shots)else emptyList())
         require(take.check()==total);return take
     }
 }

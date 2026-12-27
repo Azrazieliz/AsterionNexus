@@ -194,7 +194,7 @@ internal object NexusSelfTraining {
             // endless self-training loop. The exact saved witness survives
             // an interruption before scheduling the next course.
             if(NexusAnimationLabDataset.freshVerifiedOwnWork(c,construction,population)){
-                nextAnimationRound(c,row,s)
+                nextSpatialRound(c,row,"E04","Continuing with newly verified independent local animation evidence",s)
                 return false
             }
         }else{
@@ -206,18 +206,17 @@ internal object NexusSelfTraining {
             else "Independent local motion tests did not establish improvement. Retained the previous numerical bank and private candidate.",s)
         return false
     }
-    @Synchronized private fun nextAnimationRound(c:Context,row:JSONObject,s:CancellationSignal){
-        current(c,row,s)
+    @Synchronized private fun nextSpatialRound(c:Context,row:JSONObject,profile:String,message:String,s:CancellationSignal,parentOverride:JSONObject?=null){
+        current(c,row,s);require(profile in setOf("E03","E04")&&row.getString("profile")==profile)
         val id=UUID.randomUUID().toString();val at=row.getLong("requestedAt")
-        val successor=JSONObject().put("schema","nexus.self-training/1").put("id",id).put("profile","E04")
+        val successor=JSONObject().put("schema","nexus.self-training/1").put("id",id).put("profile",profile)
             .put("requestedAt",at).put("previousLab",row.getString("id")).put("phase","queued")
-            .put("message","Continuing with newly verified independent local animation evidence")
-            .put("approval",NexusArtworkTrainingSetup.geometryLabApproval(at,id,"E04"))
-        NexusPhoneReview.load(accepted(c,"E04"))?.let{successor.put("parent",it)}
+            .put("message",message).put("approval",NexusArtworkTrainingSetup.geometryLabApproval(at,id,profile))
+        (parentOverride?:NexusPhoneReview.load(accepted(c,profile)))?.let{successor.put("parent",it)}
         NexusPhoneReview.save(AtomicFile(File(directory(c,row.getString("id")),"round-result.signed")),row)
-        save(c,"E04",successor)
+        save(c,profile,successor)
         try{schedule(c,successor)}catch(error:Exception){
-            if(status(c,"E04")?.optString("id")==id)save(c,"E04",row)
+            if(status(c,profile)?.optString("id")==id)save(c,profile,row)
             throw error
         }
     }
@@ -252,8 +251,9 @@ internal object NexusSelfTraining {
         val focus=parent?.optJSONObject("geometryLabFocus")?.takeUnless{migration||expandedCurriculum}
         val courseIdentity=if(migration||expandedCurriculum)"geometry-articulated-hierarchy-v9"else focus?.let(p::digest)?:"no-focus"
         val focusAlreadyAttempted=parent?.optString("attemptedGeometryFocus")==courseIdentity&&
-            parent?.optString("attemptedGeometryPopulationIdentity")==populationIdentity
-        if(previous!=null&&(unchanged&&focus==null&&!migration&&!expandedCurriculum||focusAlreadyAttempted)&&row.optString("nativeJob").isBlank()&&
+            parent?.optString("attemptedGeometryPopulationIdentity")==populationIdentity&&
+            (parent?.has("attemptedGeometrySourceRevision")!=true||parent?.optString("attemptedGeometrySourceRevision")==NexusIndependentGeometrySeed.currentSourceRevision(c))
+        if((previous!=null&&unchanged&&focus==null&&!migration&&!expandedCurriculum||focusAlreadyAttempted)&&row.optString("nativeJob").isBlank()&&
             NexusNativeAcquisitionJobs.records(c).none{it.optString("localLab")==id}){
             record(c,row,"complete",if(focusAlreadyAttempted)"The same local correction did not improve the incumbent and no new original is available; retained previous usable Geometry."
                 else "No new source geometry or independently observed local defect; retained previous usable Geometry without retraining.",s)
@@ -309,20 +309,34 @@ internal object NexusSelfTraining {
         row.put("development",development).put("developmentComparison",compared)
         val acceptedCandidate=valid&&compared.getBoolean("noObservedRegression")&&compared.getBoolean("focusedImprovement")
         row.put("candidateRetainedAsNumericalParent",acceptedCandidate)
+        val receipt=existing.getJSONObject("receipt")
+        val g=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,existing,s)
+        val lineage=JSONObject().put("job",g.job).put("requestDigest",receipt.getJSONObject("privateCandidate").getJSONObject("binding").getString("requestDigest")).put("sourceRevision",g.revision)
+        require(p.sha.matches(lineage.getString("requestDigest")))
+        val next=JSONObject().put("lab",id).put("nativeJob",nativeId).put("acquisition",lineage).put("evidence",p.digest(proof))
+            .put("populationIdentity",populationIdentity).put("curriculumVersion",population.getInt("curriculumVersion")).put("development",development)
+        val correction=NexusGeometryLabDiagnosis.focus(development,next)
+        correction?.let{next.put("geometryLabFocus",it)}
         if(acceptedCandidate){
-            val receipt=existing.getJSONObject("receipt");val g=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,existing,s)
-            // Numerical parent only; this does not promote or accept artistic quality.
-            val lineage=JSONObject().put("job",g.job).put("requestDigest",receipt.getJSONObject("privateCandidate").getJSONObject("binding").getString("requestDigest")).put("sourceRevision",g.revision)
-            require(p.sha.matches(lineage.getString("requestDigest")))
-            val next=JSONObject().put("lab",id).put("nativeJob",nativeId).put("acquisition",lineage).put("evidence",p.digest(proof))
-                .put("populationIdentity",populationIdentity).put("curriculumVersion",population.getInt("curriculumVersion")).put("development",development)
-            NexusGeometryLabDiagnosis.focus(development,next)?.let{next.put("geometryLabFocus",it)}
+            // Numerical parent only; this does not promote artistic quality.
             NexusPhoneReview.save(accepted(c,profile),next)
-        }else if(parent!=null){
-            // Preserve the actual incumbent acquisition. An unsuccessful
-            // identical experiment is not repeated on the same evidence.
-            NexusPhoneReview.save(accepted(c,profile),p.copy(parent).put("attemptedGeometryFocus",courseIdentity)
-                .put("attemptedGeometryPopulationIdentity",populationIdentity))
+            if(correction!=null){
+                nextSpatialRound(c,row,"E03","Correcting the actual locally measured geometry deficiency on independent originals",s)
+                return false
+            }
+        }else if(previous==null&&correction!=null){
+            // No usable numerical incumbent yet. An independently diagnosed
+            // defect is a justified private corrective experiment, not an
+            // accepted result. A failed corrective course is never promoted.
+            next.put("researchOnly",true)
+            nextSpatialRound(c,row,"E03","Testing one source-grounded correction of the unqualified Geometry candidate",s,next)
+            return false
+        }else{
+            val incumbent=parent?.takeUnless{it.optBoolean("researchOnly")}
+            val retained=incumbent?.let(p::copy)?:JSONObject().put("curriculumVersion",population.getInt("curriculumVersion"))
+            val failedCourse=if(incumbent==null)"no-focus"else courseIdentity
+            NexusPhoneReview.save(accepted(c,profile),retained.put("attemptedGeometryFocus",failedCourse)
+                .put("attemptedGeometryPopulationIdentity",populationIdentity).put("attemptedGeometrySourceRevision",g.revision))
         }
         record(c,row,"complete",if(acceptedCandidate)"Native candidate retained as numerical parent after independent sealed structure test. Matched local development evidence retained; artistic quality remains unverified."
             else "Candidate retained privately. The independent or matched local geometry tests did not improve; previous usable state kept.",s)

@@ -184,6 +184,7 @@ fn performance_fit(performance:&Value,pcm:&[i32],channels:usize,segments:&[Value
 fn comparable_retake(a:&Value,z:&Value)->bool{
     let x=&a["performanceFit"];let y=&z["performanceFit"];
     if x["policy"]!=PERFORMANCE_POLICY||y["policy"]!=PERFORMANCE_POLICY||x["targetDigest"]!=y["targetDigest"]||
+        a["dialogueContext"]!=z["dialogueContext"]||
         a["knowledgeArticulationPolicy"]!=z["knowledgeArticulationPolicy"]||a["voiceDelivery"]!=z["voiceDelivery"]||
         a["pronunciationChoice"]["pronunciationDigest"]!=z["pronunciationChoice"]["pronunciationDigest"]||
         (a["knowledgeArticulationPolicy"]==KNOWLEDGE_ARTICULATION&&
@@ -595,6 +596,7 @@ impl NativeSession{
             if config["balancedDeliveryClockPolicy"]==delivery_control::BALANCED_CLOCK_POLICY{result["balancedDeliveryClockPolicy"]=json!(delivery_control::BALANCED_CLOCK_POLICY);}
             if config["lexicalContinuationPolicy"]==lexical::POLICY&&manifest.exports.contains_key("plan/voice-contextual"){
                 result["contextualPlanningPolicy"]=json!(lexical::PLANNING_POLICY);
+                result["dialogueContextPolicy"]=json!(lexical::DIALOGUE_POLICY);
             }
             if config["automaticSinging"]["policy"]==singing::POLICY{result["automaticSingingPolicy"]=json!(singing::POLICY);result["originalFormPolicy"]=json!(original_form::CUMULATIVE_POLICY);}
             if config["lexicalContinuationPolicy"]==lexical::POLICY&&(condition.is_none()||knowledge_continuity){
@@ -801,6 +803,14 @@ impl NativeSession{
             let score=score_condition::run_score(source,text,phones,notes,&languages,rate,capacity,samples)?;
             input["voiceSourceScore"]=score.clone();Some(score)
         }else{None};
+        let dialogue_context=if let Some(row)=q.get("dialogueContext"){
+            if config["lexicalContinuationPolicy"]!=lexical::POLICY||causal.is_none()||q["reviewTransition"]==true||
+                q.get("lexicalContinuation").is_some()||!phones.is_empty()||!notes.is_empty(){
+                return Err("E_SCOPE: acquired dialogue context on independent speaker continuity".into())
+            }
+            let (prior,receipt)=lexical::dialogue(row,text,positive("contextCapacity")?,&q["continuity"])?;
+            input["voicePriorText"]=json!(prior);Some((prior,receipt))
+        }else{None};
         let prior_text=if let Some(row)=q.get("lexicalContinuation"){
             if config["lexicalContinuationPolicy"]!=lexical::POLICY||causal.is_none()||q["reviewTransition"]==true{return Err("E_SCOPE: acquired prior-only lexical Voice continuation unavailable".into())}
             let prior=operative::field(row,"previousText")?;
@@ -828,6 +838,7 @@ impl NativeSession{
         if let Some(value)=delivery{if payload["voiceDelivery"]!=*value{return Err("E_INTEGRITY: actual native Voice delivery control".into())}}
         if let Some(score)=&actual_score{if payload["voiceSourceScore"]!=*score{return Err("E_INTEGRITY: acquired controller omitted score conditioning".into())}}
         if let Some(prior)=&prior_text{if payload["voicePriorText"]!=*prior{return Err("E_INTEGRITY: acquired controller omitted exact lexical continuity".into())}}
+        if let Some((prior,_))=&dialogue_context{if payload["voicePriorText"]!=*prior{return Err("E_INTEGRITY: acquired controller omitted exact dialogue context".into())}}
 
         if let Some(route)=learned_route{if payload["audioSpecialistSelection"]!=*route{return Err("E_INTEGRITY: acquired Voice producer did not retain the selected route".into())}}
         if intra_available&&payload["causalVoiceRows"]!=refinement.map(|v|v["rows"].clone()).unwrap_or(Value::Null){return Err("E_INTEGRITY: acquired Voice controller omitted actual per-phone continuity".into());}
@@ -962,6 +973,7 @@ impl NativeSession{
             output["intraPhraseCausalPolicy"]=json!(intra::POLICY);output["intraPhraseCausalCapacity"]=json!(capacity);
             if let Some(rows)=refinement{output["intraPhraseConditioningDigest"]=json!(operative::digest("voice-intra-phrase-rows",&rows["rows"])?) }
         }
+        if let Some((_,receipt))=dialogue_context{output["dialogueContext"]=receipt;}
         if let Some(prior)=prior_text{
             let history=q["lexicalContinuation"]["policy"]==lexical::HISTORY_POLICY;
             output["lexicalContinuation"]=json!({"policy":if history{lexical::HISTORY_POLICY}else{lexical::POLICY},

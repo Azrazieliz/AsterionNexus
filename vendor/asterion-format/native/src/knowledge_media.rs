@@ -30,10 +30,12 @@ pub(crate) struct Motion{
     // Historical laws remain finite even if their opening looks similar.
     #[serde(default,skip_serializing_if="Option::is_none")]
     cycle:Option<bool>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    coupling:Option<Vec<coupled::Relation>>,
 }
 impl Motion{
     fn validate(&self)->Result<()>{
-        if self.correspondence.is_some_and(|x|!matches!(x,1|2))||self.kind!="Motion"||!(1..=240).contains(&self.fps)||self.tracks.len()<3||
+        if self.coupling.as_ref().is_some_and(|rows|!coupled::valid(rows))||self.correspondence.is_some_and(|x|!matches!(x,1|2))||self.kind!="Motion"||!(1..=240).contains(&self.fps)||self.tracks.len()<3||
             self.tracks.iter().any(|frame|frame.len()!=16||frame.iter().all(Option::is_none)||
                 frame.iter().flatten().flatten().any(|v|!v.is_finite()||v.abs()>0.25))||
             self.phase.len()!=self.tracks.len()+1||self.phase[0]!=0.||self.phase.last()!=Some(&1.)||
@@ -44,6 +46,7 @@ impl Motion{
     }
 }
 #[path="knowledge_motion_events.rs"]mod events;
+#[path="knowledge_motion_coupled.rs"]mod coupled;
 #[path="knowledge_motion_match.rs"]mod motion_match;
 #[path="knowledge_motion_raster.rs"]mod motion_raster;
 /// Reuse the same reciprocal measured correspondence as independently
@@ -56,15 +59,15 @@ pub(crate) const MOTION_RASTER_TRANSPORT:&str=motion_raster::TRANSPORT;
 pub(crate) const MOTION_RASTER_WORKSPACE:u64=motion_raster::WORKSPACE;
 pub(crate) use motion_raster::VideoProjection;
 pub(crate) fn observe_projected_original_rasters(input:&[Value],rasters:&[Value],creator:&std::path::Path,stage:&Value,
-    fps:u32,regions:u16,projection:&mut VideoProjection,regional_cycle:bool,b:&mut Budget<'_>)->Result<(Motion,Value)>{
+    fps:u32,regions:u16,projection:&mut VideoProjection,regional_cycle:bool,adaptive_coordination:bool,b:&mut Budget<'_>)->Result<(Motion,Value)>{
     b.check()?;let dir=motion_raster::scope(creator,stage)?;
-    motion_raster::observe_projected(input,rasters,&dir,fps,regions,Some(projection),regional_cycle,b)
+    motion_raster::observe_projected(input,rasters,&dir,fps,regions,Some(projection),regional_cycle,adaptive_coordination,b)
 }
 
 pub(crate) fn observe_original_rasters_cycle(input:&[Value],rasters:&[Value],creator:&std::path::Path,stage:&Value,
-    fps:u32,regions:u16,regional_cycle:bool,b:&mut Budget<'_>)->Result<(Motion,Value)>{
+    fps:u32,regions:u16,regional_cycle:bool,adaptive_coordination:bool,b:&mut Budget<'_>)->Result<(Motion,Value)>{
     b.check()?;let dir=motion_raster::scope(creator,stage)?;
-    motion_raster::observe_projected(input,rasters,&dir,fps,regions,None,regional_cycle,b)
+    motion_raster::observe_projected(input,rasters,&dir,fps,regions,None,regional_cycle,adaptive_coordination,b)
 }
 pub(crate) fn observe_original_rasters(input:&[Value],rasters:&[Value],creator:&std::path::Path,stage:&Value,
     fps:u32,regions:u16,b:&mut Budget<'_>)->Result<(Motion,Value)>{
@@ -183,7 +186,7 @@ pub(crate) fn observe(frames:&[impl AsRef<[u8]>],fps:u32,endpoint_identity:bool,
     }
     if total<=0.{return Err("E_INCONCLUSIVE: no measurable movement".into())}
     for v in &mut phase{*v/=total;}
-    let mut m=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(1),cycle:None};m.validate()?;
+    let mut m=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(1),cycle:None,coupling:None};m.validate()?;
     let events=events::describe(&m,b)?;
     let closed=endpoint_identity&&frames.first().zip(frames.last())
         .is_some_and(|(first,last)|first.as_ref()==last.as_ref());
@@ -426,6 +429,8 @@ fn compose(rows:&[&Value],b:&mut Budget<'_>)->Result<(Motion,f64)>{
             return Err("E_CONFLICT: combine only distinct pinned K06 studies in the observed screen basis".into())
         }
         if let Some(law)=&mut combined{
+            // Different original acquisitions do not establish a shared coupling.
+            law.coupling=None;
             if law.fps!=m.fps||law.tracks.len()!=m.tracks.len()||strength!=gain||law.cycle!=m.cycle||law.correspondence!=m.correspondence{
                 return Err("E_CONFLICT: Motion studies need matching evidence versions, rates, frame counts, loop policy and transfer strength".into())
             }

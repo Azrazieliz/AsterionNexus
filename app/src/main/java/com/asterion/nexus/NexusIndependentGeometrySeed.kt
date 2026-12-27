@@ -114,6 +114,7 @@ internal object NexusIndependentGeometrySeed {
         })return advanceEnrollment(c,f,row,old,successor,signal)
         return old
     }
+    internal fun currentSourceRevision(c:Context):String?=read(record(c))?.optString("revision")?.takeIf{it.isNotBlank()}
     internal fun hierarchyCoursePending(c:Context,parentRevision:String?):Boolean{
         val row=read(record(c))?:return false
         val tier=row.optString("spatialSourceTier")

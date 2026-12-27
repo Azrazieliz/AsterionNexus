@@ -609,7 +609,7 @@ internal object NexusIntegratedResults {
         if(profile=="E07"&&mime=="text/plain"&&record.optString("schema")==NexusWritingSequence.SCHEMA)
             return p.integer(record,"maximumTextBytes",1,NexusCreatorSpans.STORAGE_LIMIT)
         val wave=(profile=="E05"&&record.optString("schema")=="nexus.sound-arrangement/3")||
-            (profile=="E06"&&record.optString("schema")=="nexus.vocal-phrases/1")
+            (profile=="E06"&&record.optString("schema") in setOf("nexus.vocal-phrases/1",NexusVoiceDialoguePlan.POLICY))
         if(wave&&mime=="audio/wav"&&record.has("maximumWaveBytes"))
             return p.integer(record,"maximumWaveBytes",1L shl 20,1L shl 32)
         return MAX
@@ -698,6 +698,29 @@ internal object NexusIntegratedResults {
         require(pin.kind=="integrated"&&pin.profile=="E06"&&record.getString("schema")=="nexus.vocal-phrases/1")
         val id=if(record.has("audioWork"))audioId(pin,record)else UUID.randomUUID().toString()
         retainStream(c,pin,source,record,"wav","audio/wav",audioTitle("E06",record),signal,id,project,beforePublish=beforePublish)
+    }
+    /** Dialogue is an actual ordered native multi-speaker PCM product, not
+     * a fabricated single-speaker phrase timeline or a general mix. */
+    fun retainDialogue(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal,
+                       project:String?,beforePublish:()->Unit):Saved{
+        require(pin.profile=="E06"&&pin.kind=="integrated"&&record.getString("schema")==NexusVoiceDialoguePlan.POLICY&&
+            record.getString("revision")==pin.revision&&record.getString("executable")==pin.sha)
+        val work=record.getString("dialogueWork");val hash=record.getString("waveSha256")
+        require(p.sha.matches(work)&&p.sha.matches(hash))
+        val id=UUID.nameUUIDFromBytes(p.utf8("E06/dialogue/${pin.sha}/$work/$hash")).toString()
+        val directory=File(root(c),id)
+        if(!directory.isDirectory&&File(root(c),"pending-$id/receipt.json").isFile)recover(c,id,signal)
+        if(!directory.isDirectory)retainStream(c,pin,source,record,"wav","audio/wav","Dialogue · "+record.getInt("speakers")+" speakers",
+            signal,id,project,beforePublish=beforePublish)
+        val saved=receiptRows(directory).single()
+        require(saved.sha==hash&&saved.bytes==NexusSoundWaveContainer.alignedBytes(record.getLong("frames"),record.getInt("channels"))&&
+            (!source.exists()||source.length()==saved.bytes)&&saved.producer==pin.sha&&saved.project==project.orEmpty())
+        val retained=File(directory,"receipt.json")
+        val exact=JSONObject(retained.readText()).getJSONObject("nativeResult")
+        require(p.same(p.copy(exact).apply{remove("maximumWaveBytes")},p.copy(record).apply{remove("maximumWaveBytes")}))
+        verify(File(directory,saved.file),saved,signal)
+        runCatching{NexusSoundLibrary.enqueue(c,saved)}
+        return saved
     }
     private fun surfaceOwner(c:Context,pin:NexusPrivateReviewSource.Binding,work:NexusSurfacePublication.Work){
         require(pin.kind=="integrated"&&pin.profile=="E03"&&p.uuid.matches(work.id)&&
@@ -1036,6 +1059,7 @@ internal object NexusIntegratedResults {
                 sha
             }else null
             val isAudio=pin.profile in setOf("E05","E06")&&mime=="audio/wav"&&record.has("audioWork")
+            val isDialogue=pin.profile=="E06"&&mime=="audio/wav"&&record.optString("schema")==NexusVoiceDialoguePlan.POLICY
             val isAnimation=pin.profile=="E04"&&mime=="image/apng"&&record.optString("schema")==NexusAnimationTakes.SCHEMA&&
                 record.optString("encodedApngSha256").let{p.sha.matches(it)}
             val adopted=if(isWriting||isCanvas){
@@ -1063,7 +1087,7 @@ internal object NexusIntegratedResults {
                     require(source.isFile&&!target.exists())
                     false
                 }
-            }else if(isAudio||isAnimation){
+            }else if(isAudio||isAnimation||isDialogue){
                 val base:File
                 val name:String
                 if(isAudio){
@@ -1071,6 +1095,10 @@ internal object NexusIntegratedResults {
                     val expected=NexusAudioPublication.stage(c,pin,record,project)
                     base=checkNotNull(expected.parentFile)
                     name=expected.name
+                }else if(isDialogue){
+                    val work=record.getString("dialogueWork");require(p.sha.matches(work))
+                    base=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-dialogue/$work")
+                    name="dialogue.wav"
                 }else{
                     val plan=record.getString("plan");require(p.sha.matches(plan))
                     base=File(c.noBackupFilesDir.canonicalFile,"nexus-animation/"+pin.sha+"/work")
@@ -1130,6 +1158,7 @@ internal object NexusIntegratedResults {
             if(isWriting)require(sha==record.getString("literalSha256")){"A Writing section changed during retention"}
             if(isCanvas)require(sha==record.getString("encodedSha256")){"The completed PNG changed during retention"}
             if(stereo!=null)require(sha==stereo){"The calibrated view changed after its pixels were measured."}
+            if(pin.profile=="E06"&&record.optString("schema")==NexusVoiceDialoguePlan.POLICY)require(sha==record.getString("waveSha256")){"The exact dialogue PCM changed during retention"}
             if(isAudio)require(sha==record.getString("waveSha256")){"The exact completed WAV changed during retention"}
             if(isAnimation)require(sha==record.getString("encodedApngSha256")){"The exact completed APNG changed during retention"}
             if(expectedStreamSha!=null)require(sha==expectedStreamSha){"The exact completed GLB changed during retention"}

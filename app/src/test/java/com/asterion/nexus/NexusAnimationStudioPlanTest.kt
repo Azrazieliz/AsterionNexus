@@ -52,6 +52,20 @@ class NexusAnimationStudioPlanTest {
         assertFalse(old.json().has("studioMotionTimeline"));assertEquals(old,E04Take.read(old.json()))
         assertTrue(old.shotMotion);assertEquals(old.check(),take.check())
     }
+    @Test fun plannedActionContinuationsPreserveExactIncomingEdgesAndResetNewScenes(){
+        val plan="Scene 1: A traveler opens a gate.\n\nLift the gate higher.\nShot 3: Continue through the same gate.\nScene 2: A different city.\n\nLook around."
+        val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,plan,emptyList(),emptyList(),12,24,false)
+        assertEquals(5,take.shots.size)
+        assertEquals(listOf(take.shots[1].id,take.shots[2].id,take.shots[4].id),take.studioPlateContinuations)
+        assertEquals(take,E04Take.read(take.json()))
+        val legacy=take.copy(studioPlateContinuations=emptyList())
+        assertFalse(legacy.json().has("studioPlateContinuations"));assertEquals(legacy,E04Take.read(legacy.json()))
+        val moved=take.withEditedShotOrder(listOf(take.shots[0],take.shots[2],take.shots[1],take.shots[3],take.shots[4]))
+        assertEquals(listOf(take.shots[4].id),moved.studioPlateContinuations)
+        val originalTake=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,"Begin.\n\nContinue.",emptyList(),
+            listOf(original('a'),original('b')),8,24,false)
+        assertTrue(originalTake.studioPlateContinuations.isEmpty())
+    }
     @Test fun ordinaryMultiReferenceUsesLearnedTransportWhenAvailableWithoutManualDirector(){
         val refs=listOf(original('a'),original('b'),original('c'))
         val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.REFERENCE,"",emptyList(),refs,4,24,false,automaticTransport=true)

@@ -54,6 +54,30 @@ class NexusArtworkIdentityReferenceTest {
         assertTrue(runCatching{NexusArtworkIdentityReference.verifyPlan(bad,source,subject,parent,revision,"E01")}.isFailure)
     }
 
+    @Test fun curvedReferencePlanRequiresExactMeasuredIndependentAnchors(){
+        val pin=JSONObject().put("profile","K01").put("namespace","asterion:K01/A").put("revision","aa".repeat(32)).put("sha256","bb".repeat(32)).put("manifestChunk","cc".repeat(32))
+        val originals=JSONArray().put(JSONObject().put("sha256","01".repeat(32)).put("canonicalResourceSha256","01".repeat(32)).put("rgba","ff0000ff".repeat(32*32)))
+            .put(JSONObject().put("sha256","02".repeat(32)).put("rgba","0000ffff".repeat(32*32)))
+        val source=checkNotNull(NexusArtworkIdentityReference.source("A",pin,JSONObject().put("schema","asterion.character-regions/1").put("originals",originals)))
+        val subject=NexusArtworkIdentityReference.Subject("A",listOf(0.0,0.0,1.0,1.0))
+        val parent="ab".repeat(32);val revision="cd".repeat(32)
+        val views=NexusArtworkIdentityReference.manifest(JSONArray().put(source)).getJSONObject(0).getJSONArray("views")
+        val anchors=JSONArray("[[6,6],[7,7],[8,8],[11,11],[13,13],[16,16],[17,17],[18,18]]")
+        val recovery=JSONObject().put("schema","asterion.artwork-k01-local-perspective-recovery/1").put("status","measured")
+            .put("perspectiveStatus","measured").put("curvedStatus","measured").put("witnesses",JSONArray().put(JSONObject()
+                .put("index",12).put("view",0).put("cell",12).put("model","curved").put("heldOutResidualCells",0).put("anchors",anchors)))
+        val plan=JSONObject().put("schema",NexusArtworkIdentityReference.SCHEMA).put("identity","A").put("parentRasterSha256",parent)
+            .put("producerRevision",revision).put("artworkHead","E02").put("identityEstablished",false).put("digest","ac".repeat(32))
+            .put("knowledge",pin).put("bounds",JSONArray(subject.box)).put("referenceViews",views).put("delta",JSONArray(listOf(0.0)))
+            .put("local",JSONObject("""{"schema":"asterion.artwork-k01-local-latent-consensus/1","status":"measured","grid":[5,5],"referenceGrids":[[5,5],[5,5]],"cells":[{"index":12,"delta":[0.125],"witnesses":[[0,12],[1,12]]}],"claimsNamedPart":false,"claimsIdentity":false}""")
+                .put("recovery",recovery))
+        NexusArtworkIdentityReference.verifyPlan(plan,source,subject,parent,revision,"E02")
+        recovery.put("curvedStatus","resource-deferred")
+        assertTrue(runCatching{NexusArtworkIdentityReference.verifyPlan(plan,source,subject,parent,revision,"E02")}.isFailure)
+        recovery.put("curvedStatus","measured");anchors.remove(0);anchors.remove(0)
+        assertTrue(runCatching{NexusArtworkIdentityReference.verifyPlan(plan,source,subject,parent,revision,"E02")}.isFailure)
+    }
+
     @Test fun acquiredFeedbackRequiresExactSameSupportAndNoTradeAcrossSubjects(){
         fun row(id:String,distance:Double,support:String="a")=JSONObject().put("identity",id).put("planDigest",id)
             .put("stableChannels",2).put("normalizedObservedDistance",distance).put("supportSha256",support)

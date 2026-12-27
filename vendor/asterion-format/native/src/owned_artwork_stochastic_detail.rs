@@ -11,6 +11,11 @@ pub(crate) const POLICY:&str="exact-original-independent-detail-flow/1";
 pub(crate) const ID:&str="detail-flow";
 pub(crate) const CONDITION_POLICY:&str="exact-original-detail-coarse-condition-course/1";
 pub(crate) const CONDITION_GAIN:&str="detail_condition_gain";
+pub(crate) const SEMANTIC_POLICY:&str="exact-reviewed-semantic-detail-conditioning/1";
+pub(crate) const SEMANTIC:&str="detail_semantic";
+pub(crate) const SEMANTIC_SUPPORT:&str="detail_semantic_support";
+const SEMANTIC_PREFIX:&str="parameter/codec.stochastic_detail.semantic.";
+pub(crate) fn semantic(p:&Value)->bool{p["corpusFlowProjection"]["selfSupervision"]["detailSemanticCondition"]==SEMANTIC_POLICY}
 pub(crate) fn robust(p:&Value)->bool{p["corpusFlowProjection"]["selfSupervision"]["detailConditionCourse"]==CONDITION_POLICY}
 pub(crate) const STATE:&str="detail_flow_state";
 pub(crate) const TIME:&str="detail_flow_time";
@@ -126,11 +131,107 @@ pub(crate) fn conditioning_gain(seed:&Value)->Result<f32>{
     let mut hash=Sha256::new();hash.update(CONDITION_POLICY.as_bytes());hash.update(serde_json::to_vec(seed)?);let d=hash.finalize();
     Ok(match d[0]%4{0|1=>0.,2=>0.25+0.5*(d[1]as f32/255.),_=>1.})
 }
+// Signed capacity derives from the actual codec rank. Stable hashed
+// literal features are not learned identities or object labels; the new
+// independent learned residual is the only interpretation.
+fn semantic_width(g:Grid)->Result<usize>{g.r.checked_mul(2).ok_or("E_LIMIT: detail semantic width".into())}
+fn semantic_inputs(g:Grid)->Result<BTreeMap<String,Value>>{Ok(BTreeMap::from([
+    (SEMANTIC.into(),json!({"shape":[1,semantic_width(g)?,g.lh,g.lw],"dtype":"f32le"})),
+    (SEMANTIC_SUPPORT.into(),json!({"shape":[1,1,g.lh,g.lw],"dtype":"f32le"}))]))}
+fn semantic_declarations(g:Grid)->Result<BTreeMap<String,Value>>{
+    let width=semantic_width(g)?;let mut names=BTreeMap::new();
+    for (key,shape,fan,zero) in [("lift.weight",json!([g.r,width,1,1]),width,false),("join.weight",json!([g.r,2*g.r,1,1]),2*g.r,false),
+        ("project.weight",json!([g.p()?,g.r,1,1]),g.r,true)]{
+        names.insert(format!("{SEMANTIC_PREFIX}{key}"),json!({"dtype":"f32le","shape":shape,"trainable":true,"initializer":if zero{json!({"kind":"constant","value":0.0})}else{json!({"kind":"normal","mean":0.0,"standard_deviation":1./libm::sqrt(fan as f64)})}}));
+    }Ok(names)
+}
+fn semantic_branch(g:Grid,hidden:&str,base:&str,start:usize,b:&mut Budget<'_>)->Result<(Vec<Value>,String)>{
+    let mut rows=Vec::new();let mut add=|op:&str,args:Vec<String>,shape:Value,attrs:Value|->Result<String>{
+        b.branch()?;owned_inference::extent(&owned_inference::integers(&shape)?)?;
+        let id=edge(start+rows.len());rows.push(json!({"id":id,"op":op,"inputs":args,"shape":shape,"attrs":attrs}));Ok(id)
+    };
+    let h=json!([1,g.r,g.lh,g.lw]);let state=json!(g.state()?);let attrs=json!({"stride":[1,1],"padding":[0,0]});
+    let z=add("conv",vec![SEMANTIC.into(),format!("{SEMANTIC_PREFIX}lift.weight")],h.clone(),attrs.clone())?;
+    let z=add("silu",vec![z],h.clone(),json!({}))?;
+    let z=add("concat",vec![hidden.into(),z],json!([1,2*g.r,g.lh,g.lw]),json!({"axis":1}))?;
+    let z=add("conv",vec![z,format!("{SEMANTIC_PREFIX}join.weight")],h.clone(),attrs.clone())?;
+    let z=add("silu",vec![z],h,json!({}))?;
+    let z=add("conv",vec![z,format!("{SEMANTIC_PREFIX}project.weight")],state.clone(),attrs)?;
+    let mask=add("expand",vec![SEMANTIC_SUPPORT.into()],state.clone(),json!({"shape":state}))?;
+    let z=add("mul",vec![z,mask],state.clone(),json!({}))?;
+    let out=add("add",vec![base.into(),z],state,json!({}))?;Ok((rows,out))
+}
+/// A semantic cue is an exact literal and optional independently supported
+/// image-plane aperture. No unobserved geometry or inferred material class.
+#[derive(Clone)]pub(crate) struct Cue{pub(crate) term:String,pub(crate) bounds:Option<[f64;4]>}
+fn term(category:&str,value:&Value)->Option<String>{value.as_str().map(str::trim).filter(|s|!s.is_empty()&&!s.chars().any(char::is_control)).map(|s|format!("{category} {s}"))}
+pub(crate) fn cues(construction:&Value,whole:bool,local:bool)->Vec<Cue>{
+    let mut out=Vec::new();
+    let mut append=|category:&str,value:&Value,bounds:Option<[f64;4]>|{if let Some(term)=term(category,value){out.push(Cue{term,bounds});}};
+    if whole{
+        for row in construction["characters"].as_array().into_iter().flatten(){append("character",&row["id"],None);}
+        for value in construction["scene"]["tags"].as_array().into_iter().flatten(){append("observed tag",value,None);}
+        for key in ["themeStudy","themeVersionLabel","styleStudy"]{append("observed tag",&construction[key],None);}
+    }
+    if local{
+        for key in ["artworkObservation","reviewedLocalApertures"]{
+            let actual=&construction["scene"][key];
+            if actual["schema"]!="asterion.artwork-reviewed-source-geometry/1"{continue}
+            for row in actual["regions"].as_array().into_iter().flatten(){
+                let Ok(bounds)=serde_json::from_value::<[f64;4]>(row["bounds"].clone())else{continue;};
+                append("local character",&row["characterIdentity"],Some(bounds));
+            }
+        }
+    }
+    out
+}
+/// Semantic terms use the same literal direction vocabulary as the main
+/// visual model, on separate stable signed feature coordinates. Spatial
+/// conditioning applies only to fully exclusive actual apertures; mixed
+/// cells remain global. Training and production share this function.
+pub(crate) fn semantic_field(width:usize,lh:usize,lw:usize,cues:&[Cue],window:[usize;4],canvas:[usize;2],b:&mut Budget<'_>)->Result<(Value,Value,usize)>{
+    let[x,y,w,h]=window;let[cw,ch]=canvas;
+    if [width,lh,lw,w,h,cw,ch].contains(&0){return Err("E_SHAPE: actual semantic detail aperture".into())}
+    let area=lh.checked_mul(lw).ok_or("E_LIMIT: semantic detail grid")?;let count=area.checked_mul(width).ok_or("E_LIMIT: semantic detail fields")?;
+    if(count as u64).checked_mul(24).is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: actual semantic detail field".into())}
+    let mut terms=BTreeMap::<String,(Vec<(usize,f32)>,Option<[f64;4]>)>::new();
+    for cue in cues{
+        b.check()?;if cue.bounds.is_some_and(|a|a.iter().any(|v|!v.is_finite()||!(0.0..=1.).contains(v))||a[0]>=a[2]||a[1]>=a[3]){continue}
+        let k=format!("{}:{}",cue.term,serde_json::to_string(&cue.bounds)?);if terms.contains_key(&k){continue}
+        let mut hash=Sha256::new();hash.update(SEMANTIC_POLICY.as_bytes());hash.update(cue.term.as_bytes());let h=hash.finalize();
+        let projection=(0..4).map(|i|{let n=u64::from_le_bytes(h[i*8..i*8+8].try_into().unwrap());((n%width as u64)as usize,if n>>63==0{0.5}else{-0.5})}).collect();
+        terms.insert(k,(projection,cue.bounds));
+    }
+    b.charge((count as u64).checked_mul(4).ok_or("E_LIMIT: semantic detail normalization and transport")?,0)?;
+    let mut features=vec![0f32;count];let mut support=vec![0f32;area];let mut active=0usize;
+    for j in 0..lh{b.check()?;for i in 0..lw{
+        let bounds=[(x as f64+i as f64*w as f64/lw as f64)/cw as f64,(y as f64+j as f64*h as f64/lh as f64)/ch as f64,
+            (x as f64+(i+1)as f64*w as f64/lw as f64)/cw as f64,(y as f64+(j+1)as f64*h as f64/lh as f64)/ch as f64];
+        let k=j*lw+i;let mut local=Vec::new();let mut n=0usize;
+        b.charge((terms.len()as u64).checked_mul(24).ok_or("E_LIMIT: semantic detail cells")?,0)?;
+        for (v,scope) in terms.values(){if let Some(a)=scope{
+            // An intersecting second aperture (even partial) means this
+            // cell must not be given a single Character identity.
+            if a[0]<bounds[2]&&a[2]>bounds[0]&&a[1]<bounds[3]&&a[3]>bounds[1]{local.push((v,a));}
+        }else{for (p,z) in v{features[*p*area+k]+=*z;}n+=1;}}
+        if local.len()==1{let(v,a)=local[0];if a[0]<=bounds[0]&&a[1]<=bounds[1]&&a[2]>=bounds[2]&&a[3]>=bounds[3]{
+            for(p,z)in v{features[*p*area+k]+=*z;}n+=1;
+        }}
+        if n>0{let norm=libm::sqrt(n as f64)as f32;for p in 0..width{features[p*area+k]/=norm;}support[k]=1.;active+=1;}
+    }}
+    Ok((crate::native_kernels::compact_f32_record(&[1,width,lh,lw],features)?,crate::native_kernels::compact_f32_record(&[1,1,lh,lw],support)?,active))
+}
+pub(crate) fn training_semantics(codec:&Value,construction:&Value,whole:bool,local:bool,b:&mut Budget<'_>)->Result<(Value,Value,usize)>{
+    let(g,_)=grid(codec)?;semantic_field(semantic_width(g)?,g.lh,g.lw,&cues(construction,whole,local),[0,0,g.w,g.h],[g.w,g.h],b)
+}
 fn objective()->Value{json!({"kind":"mse","output":OUTPUT,"target":TARGET,"validity":VALIDITY,"weight":1.0})}
 pub(crate) fn verify_tail(p:&Value,g:&Value,start:usize,b:&mut Budget<'_>)->Result<()>{
     let rs=rows(g)?;let params=g["parameters"].as_object().ok_or("E_MODEL: actual independent detail roster")?;
-    if !enabled(p){if rs.len()!=start||g["outputs"].get(OUTPUT).is_some()||g["inputs"].get(STATE).is_some()||g["inputs"].get(TIME).is_some()||g["inputs"].get(CONDITION_GAIN).is_some()||params.keys().any(|v|v.starts_with(PREFIX)){return Err("E_MODEL: undeclared independent detail flow".into());}return Ok(());}
-    let(layout,latent)=grid(g)?;let (nodes,out)=curriculum_branch(layout,&latent,start,robust(p),b)?;let names=declarations(layout)?;
+    if !enabled(p){if rs.len()!=start||g["outputs"].get(OUTPUT).is_some()||g["inputs"].get(STATE).is_some()||g["inputs"].get(TIME).is_some()||g["inputs"].get(CONDITION_GAIN).is_some()||g["inputs"].get(SEMANTIC).is_some()||g["inputs"].get(SEMANTIC_SUPPORT).is_some()||params.keys().any(|v|v.starts_with(PREFIX)){return Err("E_MODEL: undeclared independent detail flow".into());}return Ok(());}
+    let(layout,latent)=grid(g)?;let (mut nodes,mut out)=curriculum_branch(layout,&latent,start,robust(p),b)?;let mut names=declarations(layout)?;
+    if semantic(p){let hidden=nodes[nodes.len()-2]["id"].as_str().unwrap();let (tail,last)=semantic_branch(layout,hidden,&out,start+nodes.len(),b)?;nodes.extend(tail);out=last;names.extend(semantic_declarations(layout)?);}
+    let semantic_ports=semantic_inputs(layout)?;
+    if semantic_ports.iter().any(|(k,v)|if semantic(p){g["inputs"][k]!=*v}else{g["inputs"].get(k).is_some()}){return Err("E_MODEL: exact semantic detail inputs".into());}
     if rs.get(start..)!=Some(nodes.as_slice())||g["outputs"][OUTPUT]!=out||inputs(layout)?.iter().any(|(k,v)|g["inputs"][k]!=*v)||
         (if robust(p){g["inputs"][CONDITION_GAIN]!=gain_input()}else{g["inputs"].get(CONDITION_GAIN).is_some()})||
         names.iter().any(|(k,d)|params.get(k)!=Some(&desc(k,d)))||params.keys().any(|v|v.starts_with(PREFIX)&&!names.contains_key(v)){
@@ -140,7 +241,8 @@ pub(crate) fn verify_tail(p:&Value,g:&Value,start:usize,b:&mut Budget<'_>)->Resu
 pub(crate) fn verify(a:&Value)->Result<()>{
     let p=&a["source"]["imageProfile"];let params=a["parameters"].as_object().ok_or("E_MODEL: independent detail parameter catalog")?;
     if enabled(p)&&!super::latent_detail::enabled(p){return Err("E_MODEL: independent detail acquisition preserves original codec detail".into());}
-    let names=if enabled(p){declarations(grid(&a["programs"]["codec"])?.0)?}else{BTreeMap::new()};
+    let mut names=if enabled(p){declarations(grid(&a["programs"]["codec"])?.0)?}else{BTreeMap::new()};
+    if semantic(p){names.extend(semantic_declarations(grid(&a["programs"]["codec"])?.0)?);}
     if names.iter().any(|(k,d)|params.get(k)!=Some(d)||a["source"]["parameterNames"][k]!=k.strip_prefix("parameter/").unwrap())||
         params.keys().any(|k|k.starts_with(PREFIX)&&!names.contains_key(k)){return Err("E_MODEL: actual independent detail learned slots".into());}Ok(())
 }
@@ -149,6 +251,7 @@ pub(crate) fn verify_objectives(p:&Value,stage:&Value)->Result<()>{
     let count=rows.iter().filter(|r|r["output"]==OUTPUT||r["target"]==format!("/{TARGET}")||r["validity"]==format!("/{VALIDITY}")).count();
     if !enabled(p){if count!=0||stage["inputs"].get(STATE).is_some()||stage["inputs"].get(TIME).is_some(){return Err("E_MODEL: undeclared independent detail teaching".into());}return Ok(());}
     let mut o=objective();o["target"]=json!(format!("/{TARGET}"));o["validity"]=json!(format!("/{VALIDITY}"));
+    if [SEMANTIC,SEMANTIC_SUPPORT].iter().any(|k|if semantic(p){stage["inputs"][*k]!=format!("/{k}")}else{stage["inputs"].get(*k).is_some()}){return Err("E_MODEL: actual semantic detail teacher mapping".into());}
     if count!=1||!rows.contains(&o)||stage["inputs"][STATE]!=format!("/{STATE}")||stage["inputs"][TIME]!=format!("/{TIME}")||
         (if robust(p){stage["inputs"][CONDITION_GAIN]!=format!("/{CONDITION_GAIN}")}else{stage["inputs"].get(CONDITION_GAIN).is_some()}){
         return Err("E_MODEL: exact original independent highband targets".into());}Ok(())
@@ -167,8 +270,9 @@ pub(crate) fn serving_cut(g:&Value)->Result<(usize,usize,String,String)>{
     Ok((start,end,latent,output))
 }
 pub(crate) fn teacher_input(g:&Value,name:&str,d:&Value)->Result<bool>{
-    if !matches!(name,STATE|TIME|CONDITION_GAIN)||g["outputs"].get(OUTPUT).is_none(){return Ok(false);}
+    if !matches!(name,STATE|TIME|CONDITION_GAIN|SEMANTIC|SEMANTIC_SUPPORT)||g["outputs"].get(OUTPUT).is_none(){return Ok(false);}
     if name==CONDITION_GAIN{return Ok(d==&gain_input());}
+    if matches!(name,SEMANTIC|SEMANTIC_SUPPORT){return Ok(semantic_inputs(grid(g)?.0)?.get(name)==Some(d));}
     let expected=inputs(grid(g)?.0)?;Ok(expected.get(name)==Some(d))
 }
 pub(crate) fn construct(old:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
@@ -239,6 +343,39 @@ pub(crate) fn robust_capacity(old:&Value,b:&mut Budget<'_>)->Result<Value>{
         "newForwardDenseMultiplyAccumulates":0,"derivedStateTargetSupportBytes":4,"qualityVerified":false}))
 }
 
+pub(crate) fn construct_semantic(old:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let a=&old["architecture"];let p=&a["source"]["imageProfile"];
+    if !robust(p)||p["corpusFlowProjection"]["selfSupervision"].get("detailSemanticCondition").is_some(){return Ok(None)}
+    verify(a)?;crate::native_session::verify_artwork_corpus_heads(a,b)?;
+    let codec=&a["programs"]["codec"];let(g,_)=grid(codec)?;let(_,end,_,base)=serving_cut(codec)?;
+    let hidden=rows(codec)?[end-2]["id"].as_str().ok_or("E_MODEL: inherited detail hidden state")?;
+    let(nodes,out)=semantic_branch(g,hidden,&base,end,b)?;
+    let mut next=old.clone();let a=&mut next["architecture"];let id=a["profile"].as_str().ok_or("E_MODEL: actual visual profile")?.to_owned();
+    for(k,d)in semantic_declarations(g)?{a["parameters"][&k]=d.clone();a["source"]["parameterNames"][&k]=json!(k.strip_prefix("parameter/").unwrap());a["programs"]["codec"]["parameters"][&k]=desc(&k,&d);}
+    for(k,d)in semantic_inputs(g)?{a["programs"]["codec"]["inputs"][&k]=d;let mut boundary=a["boundaries"]["codec"]["inputs"]["media"].clone();boundary["semantic_id"]=json!(format!("asterion:{id}/{k}"));a["boundaries"]["codec"]["inputs"][&k]=boundary;}
+    a["programs"]["codec"]["nodes"].as_array_mut().ok_or("E_MODEL: actual detail semantic codec")?.extend(nodes);
+    a["programs"]["codec"]["outputs"][OUTPUT]=json!(out);
+    a["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["detailSemanticCondition"]=json!(SEMANTIC_POLICY);
+    a["limits"]=super::packed_growth::exact_resource_limits(a,&a["source"]["imageProfile"]["architectureLimits"],b)?;
+    let stage=next["acquisition"]["stages"].as_array_mut().and_then(|v|v.iter_mut().find(|r|r["entry"]=="codec")).ok_or("E_MODEL: actual semantic detail course")?;
+    stage["inputs"][SEMANTIC]=json!(SEMANTIC);stage["inputs"][SEMANTIC_SUPPORT]=json!(SEMANTIC_SUPPORT);
+    verify(&next["architecture"])?;crate::native_session::verify_artwork_corpus_heads(&next["architecture"],b)?;Ok(Some(next))
+}
+pub(crate) fn exact_semantic_successor(old:&Value,new:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    if construct_semantic(old,b)?.as_ref()!=Some(new){return Err("E_INCOMPATIBLE: exact semantic highband successor".into())}
+    Ok(semantic_declarations(grid(&new["architecture"]["programs"]["codec"])?.0)?.into_keys().collect())
+}
+pub(crate) fn semantic_capacity(old:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let codec=&old["architecture"]["programs"]["codec"];let(g,_)=grid(codec)?;
+    let(nodes,_)=semantic_branch(g,"hidden","base",0,b)?;let mut bytes=0u64;let mut largest=0u64;
+    for r in nodes{let size=owned_inference::extent(&owned_inference::integers(&r["shape"])?)?as u64*4;bytes=bytes.checked_add(size).ok_or("E_LIMIT: semantic detail activations")?;largest=largest.max(size);}
+    let params=semantic_declarations(g)?.values().try_fold(0u64,|n,d|->Result<u64>{Ok(n.checked_add(owned_inference::extent(&owned_inference::integers(&d["shape"])?)?as u64).ok_or("E_LIMIT: semantic learned slots")?)})?;
+    let area=g.lh as u64*g.lw as u64;
+    Ok(json!({"schema":SEMANTIC_POLICY,"newParameters":params,"masterAndAdamBytes":params*20,"retainedAndRollbackBytes":params*40,
+        "sumOfNewNodeF32Bytes":bytes,"largestNewNodeF32Bytes":largest,"newForwardDenseMultiplyAccumulates":params*area,
+        "derivedStateTargetSupportBytes":(semantic_width(g)?as u64+1)*area*8,"qualityVerified":false}))
+}
+
 /// Same normalized grid for original supervision and serving projection.
 pub(crate) fn geometry(media:&[usize],state:&[usize],latent:&[usize],f:usize,sub:usize)->Result<Grid>{
     let [1,c,h,w]=media else{return Err("E_SHAPE: actual base detail raster".into());};let [1,l,lh,lw]=latent else{return Err("E_SHAPE: actual base detail latent".into());};
@@ -246,7 +383,8 @@ pub(crate) fn geometry(media:&[usize],state:&[usize],latent:&[usize],f:usize,sub
     let g=Grid{c:*c,h:*h,w:*w,l:*l,lh:*lh,lw:*lw,f,sub,r:1};
     if g.state()?.as_slice()!=state{return Err("E_SHAPE: exact independent detail output state".into());}Ok(g)
 }
-pub(crate) fn serving_geometry(codec:&Value)->Result<Value>{let(g,_)=grid(codec)?;Ok(json!({"schema":POLICY,"state":g.state()?,"pixelCell":g.f,"subcell":g.sub}))}
+pub(crate) fn serving_geometry(codec:&Value)->Result<Value>{let(g,_)=grid(codec)?;let mut result=json!({"schema":POLICY,"state":g.state()?,"pixelCell":g.f,"subcell":g.sub});
+    if codec["inputs"].get(SEMANTIC).is_some(){result["semanticCondition"]=json!({"schema":SEMANTIC_POLICY,"width":semantic_width(g)?});}Ok(result)}
 fn alpha(g:Grid,media:&Tensor,at:usize)->f64{if g.c==4{(f64::from(media.values[3*g.h*g.w+at])+1.)*0.5}else{1.}}
 /// Exact original observed subcell mean relative to its acquired-latent
 /// cell mean. Transparent, padding and unobserved pixels do not teach RGB.
@@ -348,6 +486,16 @@ pub(crate) fn apply(g:Grid,base:&Tensor,detail:&Tensor,b:&mut Budget<'_>)->Resul
             assert_eq!(next["architecture"]["parameters"],robust["architecture"]["parameters"]);
             let recovered=crate::native_session::initial_acquisition::artwork_corpus_publication_heads(&robust["architecture"],&mut b)?;
             assert_eq!(actual,&recovered[ID]["program"]);
+            let enhanced=construct_semantic(&robust,&mut b)?.expect("independent semantic detail residual");
+            assert_eq!(exact_semantic_successor(&robust,&enhanced,&mut b)?.len(),3);
+            let earlier=&robust["architecture"];let later=&enhanced["architecture"];
+            assert!(earlier["parameters"].as_object().unwrap().iter().all(|(k,v)|later["parameters"][k]==*v));
+            assert_eq!(rows(&later["programs"]["codec"])?.get(..rows(&earlier["programs"]["codec"])?.len()),Some(rows(&earlier["programs"]["codec"])?.as_slice()));
+            let recovered_context=crate::native_session::initial_acquisition::artwork_corpus_publication_heads(later,&mut b)?;
+            let field=&recovered_context[ID]["program"]["field"];
+            assert_eq!(field["inputs"][SEMANTIC]["shape"],json!([1,128,32,32]));
+            assert_eq!(field["inputs"][SEMANTIC_SUPPORT]["shape"],json!([1,1,32,32]));
+            assert_eq!(field["parameters"].as_object().unwrap().len(),7);
             let retained=&robust["architecture"]["programs"]["codec"];
             assert_eq!(rows(retained)?.get(..rows(prior)?.len()),Some(rows(prior)?.as_slice()));
             let mut corrupt=robust.clone();let cut=serving_cut(retained)?;
@@ -398,6 +546,19 @@ pub(crate) fn apply(g:Grid,base:&Tensor,detail:&Tensor,b:&mut Budget<'_>)->Resul
         let seed=json!({"source":"original-a","step":13});assert_eq!(conditioning_gain(&seed)?,conditioning_gain(&seed)?);
         let gains=(0..128).map(|step|conditioning_gain(&json!({"source":"original-a","step":step})).unwrap()).collect::<Vec<_>>();
         assert!(gains.contains(&0.)&&gains.contains(&1.)&&gains.iter().any(|v|*v>0.&&*v<1.));
+        Ok(())
+    }
+    #[test]fn actual_semantic_scope_retains_global_and_excludes_ambiguous_local_cells()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let cues=vec![Cue{term:"local character A".into(),bounds:Some([0.,0.,0.5,1.])},
+            Cue{term:"local character B".into(),bounds:Some([0.25,0.,0.75,1.])}];
+        let(fields,mask,n)=semantic_field(128,1,4,&cues,[0,0,4,1],[4,1],&mut b)?;
+        assert_eq!(n,2);let support=crate::native_kernels::tensor_for(&mask,&Value::Null)?;assert_eq!(support.values,vec![1.,0.,1.,0.]);
+        // Actually cell 1 is shared, cell 2 only B; cell 3 outside.
+        let all=crate::native_kernels::tensor_for(&fields,&Value::Null)?;
+        let (z,_,_)=semantic_field(128,1,2,&cues,[2,0,2,1],[4,1],&mut b)?;
+        let z=crate::native_kernels::tensor_for(&z,&Value::Null)?;
+        for c in 0..128{assert_eq!(all.values[c*4+2],z.values[c*2]);assert_eq!(all.values[c*4+3],z.values[c*2+1]);}
         Ok(())
     }
 }

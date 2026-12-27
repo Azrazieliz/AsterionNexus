@@ -250,9 +250,9 @@ pub(super) fn reciprocal(a:&mut Raster,z:&mut Raster,point:[i32;2],b:&mut Budget
 /// A pair of rasters is enough. An interval keeps its normalized results and
 /// a complete driver's current material location, not the backing frames.
 pub(super) fn observe(input:&[Value],descriptors:&[Value],dir:&Path,fps:u32,regions:u16,b:&mut Budget<'_>)->Result<(Motion,Value)>{
-    observe_projected(input,descriptors,dir,fps,regions,None,false,b)
+    observe_projected(input,descriptors,dir,fps,regions,None,false,false,b)
 }
-pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fps:u32,regions:u16,mut projection:Option<&mut VideoProjection>,regional_cycle:bool,b:&mut Budget<'_>)->Result<(Motion,Value)>{
+pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fps:u32,regions:u16,mut projection:Option<&mut VideoProjection>,regional_cycle:bool,adaptive_coordination:bool,b:&mut Budget<'_>)->Result<(Motion,Value)>{
     if input.len()<4||input.len()!=descriptors.len()||regions==0||!(1..=240).contains(&fps){
         return Err("E_SHAPE: complete ordered original-resolution Motion roster".into());
     }
@@ -374,7 +374,8 @@ pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fp
     }
     let regional_only=regional_cycle&&!closed&&!raster_closed;
     let complete=!drivers.is_empty()&&periodic==drivers.len()&&(!regional_only||drivers.len()==regions.count_ones()as usize);
-    let motion=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(2),cycle:complete.then_some(true)};
+    let coupling=if adaptive_coordination{coupled::fit(&tracks,b)?}else{None};
+    let motion=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(2),cycle:complete.then_some(true),coupling};
     motion.validate()?;
     let events=events::describe(&motion,b)?;
     b.check()?;
@@ -387,6 +388,11 @@ pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fp
         "correspondence":{"schema":TRANSPORT,"sourceExtent":extent,"finalSample":"consecutive original pixels",
             "roundTripTolerancePixels":1,"previewUsedAsEvidence":false,"rasters":evidence}},
         "independentQuality":"unevaluated"});
+    if let Some(relations)=&motion.coupling{
+        report["motion"]["adaptiveRegionalCoupling"]=json!({"schema":"asterion.k06-regional-vector-coupling/1","relations":relations,
+            "training":"disjoint early and late reciprocal intervals of same original","independentCapture":false,
+            "causalityEstablished":false,"physicalIdentityEstablished":false,"marginalObservationsPreserved":true});
+    }
     if regional_cycle{
         report["motion"]["cycle"]["identicalOriginalRasterEndpoint"]=json!(raster_closed);
         report["motion"]["cycle"]["regionalClosureOnly"]=json!(regional_only&&complete);
@@ -536,7 +542,7 @@ mod tests{
         let(roots,refs)=roster(&stage,&frames)?;
         let cancel=AtomicBool::new(false);
         let mut budget=Budget::new(Limits{work:800_000_000,read_bytes:512<<20,..Limits::default()},&cancel);
-        let(law,report)=observe_projected(&roots,&refs,&stage,24,0x0660,None,true,&mut budget)?;
+        let(law,report)=observe_projected(&roots,&refs,&stage,24,0x0660,None,true,false,&mut budget)?;
         assert_eq!(report["motion"]["cycle"]["sameSourceEndpoint"],false);
         assert_eq!(report["motion"]["cycle"]["identicalOriginalRasterEndpoint"],false);
         assert_eq!(report["motion"]["cycle"]["playedFrames"],5);

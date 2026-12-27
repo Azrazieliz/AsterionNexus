@@ -376,6 +376,8 @@ internal object NexusAnimationSequence {
                 if(bracket)NexusAnimationReview.BRACKET else NexusAnimationReview.condition(take.shots.size))
             if(take.shotMotion)record.put("motionClock",E04Take.MOTION_CLOCK)
             if(take.studioMotionTimeline)record.put("studioMotionTimeline",E04Take.FILM_MOTION_CLOCK)
+            val causalCuts=take.studioPlateContinuations.isNotEmpty()
+            if(causalCuts)record.put("studioPlateContinuations",take.json().getJSONObject("studioPlateContinuations"))
             val work=store.directory(base,"work")
             NexusAnimationPublication.scratch(base,key,draft!=null,signal).use{scratch->
             val animation=File(scratch.directory,"pictures.apng")
@@ -449,6 +451,24 @@ internal object NexusAnimationSequence {
                 codec.write(animation,::pictureRoom){sink->
                 var done=0;var nextFrame=0
                 var sharedPlateTail:ByteArray?=null
+                val planeAnchors=if(causalCuts)store.directory(base,"source-plane-boundaries")else null
+                fun retainPlane(shot:E04Shot,tail:ByteArray):JSONObject{
+                    require(tail.size==stride||tail.size==Math.multiplyExact(2,stride))
+                    val digest=sha(tail)
+                    store.write(File(checkNotNull(planeAnchors),digest),tail)
+                    return JSONObject().put("schema",E04Take.PLATE_CONTINUITY).put("shot",shot.id).put("producer",pin.sha)
+                        .put("layout",p.digest(layout)).put("sha256",digest).put("frames",tail.size/stride).put("bytes",tail.size)
+                }
+                fun reopenPlane(shot:E04Shot,old:JSONObject):ByteArray?{
+                    val proof=old.optJSONObject("terminalSourcePlane")?:return null
+                    require(proof.getString("schema")==E04Take.PLATE_CONTINUITY&&proof.getString("shot")==shot.id&&
+                        proof.getString("producer")==pin.sha&&proof.getString("layout")==p.digest(layout))
+                    val n=proof.getInt("frames");require(n in 1..2&&proof.getInt("bytes")==Math.multiplyExact(n,stride))
+                    val digest=proof.getString("sha256");require(p.sha.matches(digest))
+                    val file=File(checkNotNull(planeAnchors),digest)
+                    require(file.canonicalFile==file&&file.isFile&&file.length()==proof.getLong("bytes"))
+                    return file.readBytes().also{require(sha(it)==digest)}
+                }
                 for((i,shot) in take.shots.withIndex()){
                     val first=nextFrame
                     nextFrame=Math.addExact(first,shot.frames)
@@ -500,7 +520,9 @@ internal object NexusAnimationSequence {
                         construction
                     }else null
                     val limit=if(openingOnly)1 else draft?.frames?:shot.frames
-                    val promotion=if(openingOnly||prior!=null||approvedTask!=null||take.studioRigTimeline&&i>0)null else
+                    val incomingPlane=causalCuts&&shot.id in take.studioPlateContinuations&&shot.surface==null&&take.shots.getOrNull(i-1)?.surface==null&&shot.originalKeys.isEmpty()&&shot.keyIn==null
+                    val outgoingPlane=causalCuts&&shot.surface==null&&take.shots.getOrNull(i+1)?.let{next->next.id in take.studioPlateContinuations&&next.surface==null&&next.originalKeys.isEmpty()&&next.keyIn==null}==true
+                    val promotion=if(openingOnly||prior!=null||approvedTask!=null||take.studioRigTimeline&&i>0||incomingPlane)null else
                         NexusAnimationDraft.latest(base,key,shot,take.fps){signal.throwIfCanceled()}?.let{saved->
                             require(route==null){"This draft belongs to the general Director. Start a new reviewed take."}
                             report("Rechecking the retained draft for shot "+(i+1))
@@ -533,6 +555,10 @@ internal object NexusAnimationSequence {
                         val old=checkNotNull(before)
                         require(p.hex(content.digest())==old.getString("rgbaSha256")){"An unchanged shot differs from the original"}
                         shotEvidence.put(old)
+                        // A preserved cut is reopened from its own exact
+                        // previously published source-plane evidence. Never
+                        // substitute final camera-composited APNG samples.
+                        if(causalCuts)sharedPlateTail=if(outgoingPlane)reopenPlane(shot,old)else null
                         unseen=Math.addExact(unseen,old.getLong("coverageGaps"))
                         done+=shot.frames
                         continue
@@ -567,8 +593,10 @@ internal object NexusAnimationSequence {
                     // Only carry actual source-plane frames across a shared rig cut.
                     // A new authored reference supersedes that boundary; no
                     // projected camera pixels feed back into the learned head.
-                    val boundary=if(take.studioRigTimeline&&prior==null&&draft==null&&shot.originalKeys.isEmpty()&&shot.keyIn==null)sharedPlateTail?.takeIf{it.size==2*stride}else null
+                    val boundary=if(draft==null&&(incomingPlane||take.studioRigTimeline&&prior==null&&shot.originalKeys.isEmpty()&&shot.keyIn==null))
+                        sharedPlateTail?.takeIf{it.size==Math.multiplyExact(2,stride)}else null
                     var previous:ByteArray?=boundary
+                    if(causalCuts&&!incomingPlane)sharedPlateTail=null
                     if(take.studioRigTimeline&&(shot.originalKeys.isNotEmpty()||shot.keyIn!=null||prior!=null||draft!=null))sharedPlateTail=null
                     var offset=0;var directionIndex=0
                     while(offset<limit){
@@ -608,7 +636,8 @@ internal object NexusAnimationSequence {
                         val count=minOf(limit-offset,emitted.size/stride)
                         val used=if(count*stride==emitted.size)emitted else emitted.copyOf(count*stride)
                         if(offset+count<limit)previous=keys.prior(previous,used)
-                        if(take.studioRigTimeline&&prior==null&&draft==null)sharedPlateTail=NexusAnimationRigTimeline.tail(sharedPlateTail,used,stride)
+                        if(draft==null&&(take.studioRigTimeline&&prior==null||causalCuts&&(incomingPlane||outgoingPlane)))
+                            sharedPlateTail=NexusAnimationRigTimeline.tail(sharedPlateTail,used,stride)
                         plates.update(used)
                         stage?.prepareWindow(offset,count)
                         val camera=shot.camera(offset,count,stage?.target)
@@ -659,13 +688,15 @@ internal object NexusAnimationSequence {
                         general?.evidence(limit)
                         continue
                     }
+                    val terminalPlane=if(outgoingPlane)sharedPlateTail?.let{retainPlane(shot,it)}else null
+                    if(causalCuts&&!outgoingPlane)sharedPlateTail=null
                     shotEvidence.put(keys.finish(JSONObject().put("id",shot.id).put("frames",shot.frames)
                         .put("matchedDraft",promoted)
                         .put("repair",guard?.evidence(checkNotNull(parent).saved.sha))
                         .put("writing",writing?.result())
                         .put("transport",transport?.finish())
                         .put("stage",stage?.evidence(shot.frames)).put("surface",mesh?.evidence(shot.frames,signal)).put("generalRig",general?.evidence(shot.frames))
-                        .apply{if(boundary!=null)put("precedingSourcePlaneSha256",sha(boundary))}.put("coverageGaps",gaps).put("rgbaSha256",p.hex(content.digest()))
+                        .apply{if(boundary!=null)put("precedingSourcePlaneSha256",sha(boundary));if(terminalPlane!=null)put("terminalSourcePlane",terminalPlane)}.put("coverageGaps",gaps).put("rgbaSha256",p.hex(content.digest()))
                         .apply{if(directionalWindows>0)put("directionalMotionAlignment",JSONObject().put("acceptedWindows",directionalWindows).put("heldoutRegionalDirectionalLossBefore",heldoutDirectionalBefore).put("heldoutRegionalDirectionalLossAfter",heldoutDirectionalAfter).put("sourceWindowAlignmentOnly",true))}
                         .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())
                         .apply{semantic?.let{put("nativeConstructionDigest",p.digest(it))};if(detail!=null)put("temporalDetail",JSONObject().put("windows",detailWindows).put("digest",p.hex(detailDigest.digest()))) }))

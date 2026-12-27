@@ -40,7 +40,7 @@ internal object NexusVoicePhrases {
     }
 
     private fun voiceRouteBasis(revision:String)=p.digest("nexus.voice-specialist-route/$revision")
-    private fun voiceRoute(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject?{
+    internal fun voiceRoute(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject?{
         val basis=voiceRouteBasis(pin.revision)
         NexusAudioRoutePin.retain(c,"E06",basis,pin.revision,null)?.let{return it}
         return NexusVisualKnowledge.read(c,pin,signal){native->
@@ -781,6 +781,11 @@ internal object NexusVoicePhrases {
 internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusPrivateReviewSource.Binding){
     val c=activity.applicationContext
     val scope=rememberCoroutineScope()
+    var dialogue by remember{mutableStateOf(false)}
+    if(dialogue){
+        NexusVoiceDialogueEditor(activity,pin,activity.intent.getStringExtra("project").orEmpty()){dialogue=false}
+        return
+    }
     var script by remember{mutableStateOf("")}
     var suggested by remember(pin.sha){mutableStateOf<Pair<String,NexusVoicePhrasePlan.Draft>?>(null)}
     var planning by remember(pin.sha){mutableStateOf(false)}
@@ -898,6 +903,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             }
             NexusVoiceArtistPicker(activity,pin,project,idle)
             TextButton(enabled=idle,onClick={NexusSoundEditActivity.open(activity)}){Text("Edit existing vocal recording")}
+            TextButton(enabled=idle,onClick={dialogue=true}){Text("Create dialogue")}
             TextButton(enabled=idle,onClick={NexusSoundMixActivity.open(activity,project,true)}){Text("Assemble dialogue / voices")}
         }
         if(!measured)savedDirection?.let{plan->

@@ -225,7 +225,7 @@ pub(super) fn retime_directional(mut source:Surface<'_>,w:usize,h:usize,t:usize,
         let field=(w.div_ceil(8)as u64).checked_mul(h.div_ceil(8)as u64).and_then(|v|v.checked_mul(std::mem::size_of::<FlowCell>()as u64)).ok_or("E_LIMIT: actual directional interpolation field")?;
         Ok(pending.checked_add(field).is_some_and(|need|need<=available))
     };
-    if let Some(target)=directions.filter(|rows|rows.len()==t-1&&directional::informative(rows)){
+    if let Some(target)=directions.filter(|rows|rows.len()==t-1&&(m.coupling.as_ref().is_some_and(|v|!v.is_empty())||directional::informative(rows))){
         // Conservative current native correspondence search bound: the
         // actual coarse grid, up to three fine hypotheses, reciprocal
         // checks, and one alternate textured anchor per region. Enroll
@@ -244,7 +244,11 @@ pub(super) fn retime_directional(mut source:Surface<'_>,w:usize,h:usize,t:usize,
             }
             bank_bytes=bytes;
             let baseline=(0..t).map(|f|if f==0{0.}else if f==t-1{(t-1)as f64}else{map[f].lo as f64+map[f].frac}).collect::<Vec<_>>();
-            if let Some((times,witness))=b.with_memory_cap(available-bank_bytes,|b|directional::choose(target,&bank,&baseline,gain,b))?{
+            let adaptive=if let Some(relations)=m.coupling.as_deref(){
+                b.with_memory_cap(available-bank_bytes,|b|directional::choose_coupled(target,&bank,&baseline,gain,relations,b))?
+            }else{None};
+            let chosen=if adaptive.is_some(){adaptive}else{b.with_memory_cap(available-bank_bytes,|b|directional::choose(target,&bank,&baseline,gain,b))?};
+            if let Some((times,witness))=chosen{
                 let mut candidate=map.clone();
                 for f in 1..t-1{let at=times[f];let lo=(at.floor()as usize).min(t-2);candidate[f]=Position{lo,frac:at-lo as f64};}
                 if room_for(&candidate,available-bank_bytes,b)?{map=candidate;proof=witness;}

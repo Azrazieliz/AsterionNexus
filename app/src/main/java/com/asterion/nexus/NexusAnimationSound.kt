@@ -48,8 +48,8 @@ internal data class E04Sound(
             val row=JSONObject(receipt.readText())
             val data=row.getJSONObject("nativeResult")
             require(row.getString("schema")=="nexus.generated-content/1"&&row.getString("id")==saved.id&&row.getString("profile")==saved.profile)
-            val expected=if(saved.profile=="E05")"nexus.sound-arrangement/3" else "nexus.vocal-phrases/1"
-            require(data.optString("schema")==expected){"Use Arrange a score or Render phrases first"}
+            val expected=if(saved.profile=="E05")setOf("nexus.sound-arrangement/3") else setOf("nexus.vocal-phrases/1",NexusVoiceDialoguePlan.POLICY)
+            require(data.optString("schema") in expected){"Use Arrange a score or Render phrases first"}
             val sound=E04Sound(saved.profile,saved.id,saved.file,saved.sha,saved.bytes,row.getString("namespace"),
                 row.getString("revision"),row.getString("executableSha256"),data.getInt("sampleRate"),
                 data.getInt("channels"),data.getInt("frames"))

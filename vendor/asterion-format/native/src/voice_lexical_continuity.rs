@@ -9,6 +9,31 @@ use std::collections::BTreeMap;
 pub(crate) const POLICY:&str="asterion.voice-acquired-lexical-continuation/1";
 pub(crate) const HISTORY_POLICY:&str="asterion.voice-delivered-lexical-history/1";
 pub(crate) const PLANNING_POLICY:&str="asterion.voice-contextual-preflight/1";
+pub(crate) const DIALOGUE_POLICY:&str="asterion.voice-dialogue-prior-context/1";
+/// The preceding conversation belongs to the dialogue journal, not to the
+/// current speaker's acoustic identity. Its exact prior literal suffix may
+/// condition the acquired lexical encoder without replaying another voice.
+pub(super) fn dialogue(row:&Value,text:&str,capacity:usize,continuity:&Value)->Result<(String,Value)>{
+    let prior=row["previousText"].as_str().filter(|v|v.len()<=capacity).ok_or("E_CAPACITY: exact prior dialogue suffix")?;
+    let ordinal=row["ordinal"].as_u64().ok_or("E_CLOCK: exact dialogue ordinal")?;
+    let local=row["speakerOrdinal"].as_u64().ok_or("E_CLOCK: exact speaker ordinal")?;
+    let sha=|v:&Value|v.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f')));
+    if row["policy"]!=DIALOGUE_POLICY||row.as_object().is_none_or(|v|v.len()!=7)||local>ordinal||
+        row["speakerRoot"]!=continuity["root"]||row["speakerOrdinal"]!=continuity["phrase"]||
+        !sha(&row["root"])||!sha(&row["speakerRoot"])||!sha(&row["previousChain"])||
+        ordinal==0&&(!prior.is_empty()||row["previousChain"]!=row["root"]){
+        return Err("E_SCOPE: dialogue prior and independent acquired speaker track".into())
+    }
+    let instruction=instruction(prior,text,&Value::Null,capacity)?;
+    let next=retain_history(prior,text,capacity)?;
+    Ok((instruction.clone(),json!({"policy":DIALOGUE_POLICY,"root":row["root"],"ordinal":ordinal,
+        "speakerRoot":row["speakerRoot"],"speakerOrdinal":local,"previousChain":row["previousChain"],"historyCapacity":capacity,
+        "previousTextDigest":crate::operative::digest("voice-dialogue-prior",&json!(prior))?,
+        "instructionDigest":crate::operative::digest("voice-dialogue-context",&json!(instruction))?,
+        "currentTextDigest":crate::operative::digest("voice-dialogue-turn",&json!(text))?,
+        "priorUsedBytes":instruction.len(),"nextHistory":next,"usesFutureTarget":false,"claimsSpeakerIdentity":false})))
+}
+
 /// Exactly one native brief binding is shared by production and planning,
 /// so acquired phonology/performance/timing see the same literal context.
 pub(crate) fn bind_instruction(program:&mut Value)->Result<Value>{
@@ -163,6 +188,19 @@ pub(crate) fn project(source:&Value,fields:&mut Value,role:&str,visit:u64)->Resu
     fields["brief_tokens"]=brief;Ok(true)
 }
 #[cfg(test)]mod tests{
+ #[test]fn actual_dialogue_lexical_prior_is_separate_from_speaker_acoustic_identity()->Result<()>{
+    let root="a".repeat(64);let actor="b".repeat(64);let chain="c".repeat(64);
+    let own=json!({"root":actor,"phrase":0});
+    let row=json!({"policy":DIALOGUE_POLICY,"root":root,"ordinal":1,"speakerRoot":actor,"speakerOrdinal":0,
+        "previousText":"The door is open.","previousChain":chain});
+    let (prior,proof)=dialogue(&row,"Then enter.",128,&own)?;
+    assert_eq!(prior,"The door is open.");assert_eq!(proof["speakerOrdinal"],0);
+    assert_eq!(proof["nextHistory"],"The door is open.\nThen enter.");
+    assert_eq!(proof["claimsSpeakerIdentity"],false);assert_eq!(proof["usesFutureTarget"],false);
+    assert!(dialogue(&row,"Then enter.",128,&json!({"root":"d".repeat(64),"phrase":0})).is_err());
+    Ok(())
+ }
+
     use super::*;
     #[test]fn native_plan_and_delivery_share_identical_prior_bound_phonology_and_clock(){
         for source in [include_str!("bootstrap_voice.json"),include_str!("bootstrap_voice_identity.json")]{

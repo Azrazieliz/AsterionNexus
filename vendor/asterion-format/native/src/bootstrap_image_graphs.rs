@@ -46,7 +46,9 @@ fn split(heads: &mut Heads, g: &Value, role: &str, foundation_typed:bool, b: &mu
         if g["outputs"].get(crate::owned_artwork_corpus::stochastic_detail::OUTPUT).is_some(){
             use crate::owned_artwork_corpus::stochastic_detail as detail;
             let(begin,end,latent,output)=detail::serving_cut(g)?;
-            extract(heads,g,"detail-flow","codec.independent-detail-flow",begin,end,&[("latent",&latent),("state",detail::STATE),("time",detail::TIME)],&[("velocity",&output)],b)?;
+            let mut inputs=vec![("latent",latent.as_str()),("state",detail::STATE),("time",detail::TIME)];
+            if g["inputs"].get(detail::SEMANTIC).is_some(){inputs.push((detail::SEMANTIC,detail::SEMANTIC));inputs.push((detail::SEMANTIC_SUPPORT,detail::SEMANTIC_SUPPORT));}
+            extract(heads,g,"detail-flow","codec.independent-detail-flow",begin,end,&inputs,&[("velocity",&output)],b)?;
         }
         if g["outputs"].get(crate::owned_artwork_corpus::latent_detail::OUTPUT).is_some(){
             let (begin,end,latent,base,output)=crate::owned_artwork_corpus::latent_detail::serving_cut(g)?;
@@ -317,7 +319,7 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
     }
     if crate::owned_artwork_corpus::latent_detail::enabled(profile)!=heads.contains_key("latent-detail")||heads.get("latent-detail").is_some_and(|g|g["inputs"]["latent"]["shape"]!=shape||g["inputs"]["base"]["shape"]!=raster||g["inputs"].as_object().is_none_or(|v|v.len()!=2)||g["outputs"].as_object().is_none_or(|v|v.len()!=1)){return Err("E_MODEL: actual latent detail production cut".into());}
     if crate::owned_artwork_corpus::stochastic_detail::enabled(profile)!=heads.contains_key("detail-flow")||heads.get("detail-flow").is_some_and(|g|
-        g["inputs"]["latent"]["shape"]!=shape||g["inputs"]["time"]["shape"]!=json!([1])||g["inputs"].as_object().is_none_or(|m|m.len()!=3)||g["outputs"].as_object().is_none_or(|m|m.len()!=1)){
+        g["inputs"]["latent"]["shape"]!=shape||g["inputs"]["time"]["shape"]!=json!([1])||g["inputs"].as_object().is_none_or(|m|m.len()!=if crate::owned_artwork_corpus::stochastic_detail::semantic(profile){5}else{3})||g["outputs"].as_object().is_none_or(|m|m.len()!=1)){
         return Err("E_MODEL: actual independent detail production field cut".into());
     }
     if text < 3

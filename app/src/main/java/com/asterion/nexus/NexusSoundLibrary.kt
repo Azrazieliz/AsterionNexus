@@ -43,10 +43,10 @@ internal object NexusSoundLibrary{
     }
     internal fun pendingFromReceipt(row:JSONObject):Pending?{
         val profile=row.optString("profile")
-        val expected=when(profile){"E05"->"nexus.sound-arrangement/3";"E06"->"nexus.vocal-phrases/1";else->return null}
+        val expected=when(profile){"E05"->setOf("nexus.sound-arrangement/3");"E06"->setOf("nexus.vocal-phrases/1",NexusVoiceDialoguePlan.POLICY);else->return null}
         if(row.optString("schema")!="nexus.generated-content/1")return null
         val native=row.optJSONObject("nativeResult")?:return null
-        if(native.optString("schema")!=expected||native.has("measuredProduction"))return null
+        if(native.optString("schema") !in expected||native.has("measuredProduction"))return null
         val files=row.getJSONArray("files");require(files.length()==1)
         val f=files.getJSONObject(0)
         require(f.getString("file")=="output-0.wav"&&f.getString("mime")=="audio/wav"&&f.getLong("bytes")>0&&
@@ -62,7 +62,7 @@ internal object NexusSoundLibrary{
         val profile=row.optString("profile")
         if(profile !in setOf("E05","E06")||row.optString("schema")!="nexus.generated-content/1")return emptyList()
         val native=row.optJSONObject("nativeResult")?:return emptyList()
-        if(native.has("measuredProduction")||native.optString("schema") in setOf("nexus.sound-arrangement/3","nexus.vocal-phrases/1"))return emptyList()
+        if(native.has("measuredProduction")||native.optString("schema") in setOf("nexus.sound-arrangement/3","nexus.vocal-phrases/1",NexusVoiceDialoguePlan.POLICY))return emptyList()
         if(row.optJSONObject("retention")?.optString("schema")!="nexus.edition-output/1")return emptyList()
         val artifacts=native.optJSONArray("artifacts")?:return emptyList()
         val files=row.getJSONArray("files");require(files.length()==artifacts.length())
@@ -132,14 +132,14 @@ internal object NexusSoundLibrary{
      * artifact. The mixer can adapt that exact existing recording to its
      * PCM clock instead of treating it as an Arrangement receipt. */
     fun nativeArtifact(c:Context,saved:NexusIntegratedResults.Saved):Boolean=
-        original(c,saved).second.optString("schema") !in setOf("nexus.sound-arrangement/3","nexus.vocal-phrases/1")
+        original(c,saved).second.optString("schema") !in setOf("nexus.sound-arrangement/3","nexus.vocal-phrases/1",NexusVoiceDialoguePlan.POLICY)
 
     @Synchronized fun publish(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):Delivered{
         val (file,native)=original(c,saved)
         signal.throwIfCanceled()
         NexusIntegratedResults.verify(file,saved,signal)
         val mime=checkNotNull(audioMime(saved.mime))
-        if(native.optString("schema") in setOf("nexus.sound-arrangement/3","nexus.vocal-phrases/1")){
+        if(native.optString("schema") in setOf("nexus.sound-arrangement/3","nexus.vocal-phrases/1",NexusVoiceDialoguePlan.POLICY)){
             val rate=native.getInt("sampleRate");val channels=native.getInt("channels");val frames=native.getLong("frames")
             require(frames in 1L..Int.MAX_VALUE.toLong())
             RandomAccessFile(file,"r").use{wave->
