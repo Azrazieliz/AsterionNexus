@@ -15,6 +15,7 @@ pub(super) fn compare_polar(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result
 #[path="visual_landmark_registered.rs"]mod registered;
 pub(super) fn learn_registered(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Option<Value>>{registered::learn(rows,distinct,b)}
 pub(super) fn compare_registered(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{registered::compare(atlas,query,b)}
+pub(super) fn learn_registered_angular(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Option<Value>>{registered::learn_angular(rows,distinct,b)}
 const SCHEMA:&str="asterion.character-affine-view-atlas/1";
 type Pair=(usize,usize);
 #[derive(Clone,Copy)]

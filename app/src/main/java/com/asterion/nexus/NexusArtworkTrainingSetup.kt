@@ -319,8 +319,8 @@ internal object NexusArtworkTrainingSetup {
         return NexusArtworkArchitectureGrant.admitted(base,offered,resources.getLong("memory_bytes"),store)
     }
     private fun progressiveDomainGrowth(profile:JSONObject,resources:JSONObject,request:JSONObject){
-        if(profile.has("baseArchitectureLimits")&&request.has("incrementalParent"))
-            request.put("specialistCapacityGrowth",JSONObject().put("schema","asterion.progressive-domain-specialist/1")
+        if(profile.has("baseArchitectureLimits"))
+            request.put("specialistCapacityGrowth",JSONObject().put("schema","asterion.progressive-domain-specialist/2")
                 .put("maximumTrainingWork",resources.getLong("work")))
     }
     private fun trust(admission:NexusNativeTaskOptions.Admission)=p.copy(admission.trust).put("resources",p.copy(admission.resources))
@@ -409,7 +409,7 @@ internal object NexusArtworkTrainingSetup {
                 .put("export_policy",p.copy(s.exportPolicy)).put("goals",JSONObject().put("profile",profile)).put("constraints",JSONObject()).put("nativeInputs",JSONObject()))
             .put("seed",seed).put("evidence",evidence)
         prior?.let{request.put("incrementalParent",it.request())}
-        if(standalone&&localizedReplay==null)request.put("specialistCapacityGrowth",JSONObject().put("schema","asterion.progressive-image-specialist/1")
+        if(standalone&&localizedReplay==null)request.put("specialistCapacityGrowth",JSONObject().put("schema","asterion.progressive-image-specialist/2")
             .put("maximumTrainingWork",res.getLong("work")))
         return JSONObject().put("trust",trust).put("namespace",namespace).put("revision",revision).put("acquisition",configuration).also{if(standalone)it.put("sourceProfile",profile)}
             .put("preparedBindings",JSONObject().put("artwork",bound.getValue("construction"))).put("job",job).put("request",request)

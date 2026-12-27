@@ -1029,6 +1029,8 @@ impl NativeSession{
             }
             if let Some(detail)=q.get("artworkPhysicalDetail"){
                 if detail["schema"]!=physical_reference::DETAIL{return Err("E_SCOPE: exact authored physical detail protocol".into());}
+                let visibility=detail["visibility"]==physical_reference::VISIBILITY;
+                if detail.get("visibility").is_some()&&!visibility{return Err("E_SCOPE: exact physical surface visibility protocol".into());}
                 let wire=operative::field(detail,"wire")?;let physical_seed=bytes(operative::field(detail,"seed")?,32)?;
                 b.charge((wire.len()as u64).checked_mul(8).ok_or("E_LIMIT: physical detail source scope")?,0)?;
                 let _partition_memory=if partitioned_physical{Some(self.reserve_external((lh as u64).checked_mul(lw as u64).ok_or("E_LIMIT: physical Character partition")?)?)}else{None};
@@ -1052,11 +1054,11 @@ impl NativeSession{
                     let mut fresh=None;
                     let result={let _held=self.reserve_external(workspace)?;
                         if let Some(cache)=retained.as_mut(){
-                            physical_reference::render_detail_prepared(&mut cache.prepared,[x,y,w,h],&physical_seed,true,&mut numeric,&cancel)
+                            physical_reference::render_detail_prepared_mode(&mut cache.prepared,[x,y,w,h],&physical_seed,true,visibility,&mut numeric,&cancel)
                         }else{
                             (||->Result<physical_reference::Detail>{
                                 let mut prepared=physical_reference::prepare_detail(&q["artworkConstruction"],wire,[cw,ch],self.source.revision(),label,&mut numeric,&cancel)?;
-                                let observation=physical_reference::render_detail_prepared(&mut prepared,[x,y,w,h],&physical_seed,false,&mut numeric,&cancel)?;
+                                let observation=physical_reference::render_detail_prepared_mode(&mut prepared,[x,y,w,h],&physical_seed,false,visibility,&mut numeric,&cancel)?;
                                 if prepared.cacheable(){fresh=Some(prepared);}Ok(observation)
                             })()
                         }

@@ -70,7 +70,14 @@ fn target(pixel:&Pixel,policy:&Adaptive)->Result<usize>{
 fn triple(source:&Value,index:usize)->Result<[f64;3]>{let row=source.as_array().and_then(|rows|rows.get(index)).and_then(Value::as_array).filter(|v|v.len()==3).ok_or("E_TYPE: complete checkpoint channel tuple")?;Ok([real(&row[0])?,real(&row[1])?,real(&row[2])?])}
 fn item<'a>(source:&'a Value,key:&str,index:usize)->Result<&'a Value>{source[key].as_array().and_then(|v|v.get(index)).ok_or_else(||"E_TYPE: complete checkpoint pixel column".into())}
 pub(super) fn run(program:&Value,inputs:&Value,width:usize,height:usize,samples:usize,seed:[u8;32],b:&mut Budget,c:&AtomicBool,
-    mut sample:impl FnMut(usize,&mut Rng,&mut Budget,&AtomicBool)->Result<Sample>)->Result<Output>{
+    sample:impl FnMut(usize,&mut Rng,&mut Budget,&AtomicBool)->Result<Sample>)->Result<Output>{
+    run_observed(program,inputs,width,height,samples,seed,b,c,sample,|_,_,_,_|Ok(()))
+}
+/// Observe the already traced production sample. The independent adaptive
+/// pilot is deliberately excluded and no random draw or path is added.
+pub(super) fn run_observed(program:&Value,inputs:&Value,width:usize,height:usize,samples:usize,seed:[u8;32],b:&mut Budget,c:&AtomicBool,
+    mut sample:impl FnMut(usize,&mut Rng,&mut Budget,&AtomicBool)->Result<Sample>,
+    mut observe:impl FnMut(usize,&Sample,&mut Budget,&AtomicBool)->Result<()>)->Result<Output>{
     let policy=adaptive(program,samples)?;let window=window(program,inputs,width,height)?;let role=program.get("checkpointInput").map(|v|v.as_str().ok_or("E_TYPE: native checkpoint input role")).transpose()?;
     let stage_limit=program.get("maximumSamplesPerStage").map(count).transpose()?;
     if stage_limit.is_some()!=role.is_some()||stage_limit==Some(0){return Err("E_TYPE: bounded radiometric stages require an explicit checkpoint role and positive sample extent".into());}
@@ -121,6 +128,7 @@ pub(super) fn run(program:&Value,inputs:&Value,width:usize,height:usize,samples:
         else{pixel.target=samples;}
         while pixel.count<pixel.target{
             if stage_limit.is_some_and(|limit|stage_paths>=limit as u64){break 'tiles;}let mut random=rng(seed,global_index,false,pixel.counter);let value=sample(index,&mut random,b,c)?;
+            observe(index,&value,b,c)?;
             pixel.count+=1;pixel.counter=random.counter;moments(&mut pixel.mean,&mut pixel.m2,pixel.count,value.value)?;
             paths=paths.checked_add(1).ok_or("E_LIMIT: actual path count")?;stage_paths+=1;bounces=bounces.checked_add(value.bounces as u64).ok_or("E_LIMIT: actual bounce count")?;
             depth_limited=depth_limited.checked_add(u64::from(value.depth_limited)).ok_or("E_LIMIT: actual depth-limited count")?;

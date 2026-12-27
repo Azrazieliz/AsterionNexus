@@ -386,6 +386,14 @@ internal object NexusWritingSequence {
             if(retained!=null){require(p.same(retained,expected));true}
             else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
         }else false
+        val narrativeAgenda=if(signed==null&&route==null&&plan.creative!=null){
+            val file=AtomicFile(File(base,"$id.narrative-agenda-policy"))
+            val expected=JSONObject().put("schema","nexus.writing-narrative-agenda/1")
+                .put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
+            val retained=NexusPhoneReview.load(file)
+            if(retained!=null){require(p.same(retained,expected));true}
+            else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
+        }else false
         if(signed==null)remember(base,id,owner) else archive(base,id,owner)
         val original=JSONArray()
         val vm=Runtime.getRuntime()
@@ -539,6 +547,7 @@ internal object NexusWritingSequence {
                 specialistRoute?.let{request.put("textSpecialistRoute",it)}
                 if(adaptiveMethodology!=null)request.put("methodologyAdaptiveRevision",adaptiveMethodology)
                 if(narrativeTrajectories)request.put("manuscriptTrajectoryPolicy","source-state-trajectories/1")
+                if(narrativeAgenda)request.put("manuscriptAgendaPolicy","same-scope-questions/1")
                 fun grantKey()=p.digest(JSONObject().put("schema",SCHEMA).put("section",index).put("request",request)
                     .apply{if(provenance!=null)put("signedTask",provenance)})
                 var key=grantKey()

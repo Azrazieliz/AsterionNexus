@@ -116,6 +116,9 @@ pub(crate) fn difficulty(cadence:&Value,roles:&BTreeSet<&str>)->Option<f64>{
 /// invocation's metadata grant; it never limits eligible training sources.
 const MATCHED_SCHEMA:&str="asterion.matched-teaching-cadence/1";
 pub(crate) fn merge_matched(previous:&Value,stages:&Value,steps:&Value,course:&str,b:&mut operative::Budget<'_>)->Result<Value>{
+    merge_matched_mode(previous,stages,steps,course,false,b)
+}
+pub(crate) fn merge_matched_mode(previous:&Value,stages:&Value,steps:&Value,course:&str,growth:bool,b:&mut operative::Budget<'_>)->Result<Value>{
     if steps["schema"]!="asterion.native-teaching-step-observations/1"||steps["independentQualityVerified"]!=false||
         stages["schema"]!="asterion.native-teaching-observations/1"{return Err("E_INTEGRITY: exact matched teaching observations".into());}
     let capacity=matched_capacity(b);
@@ -130,15 +133,28 @@ pub(crate) fn merge_matched(previous:&Value,stages:&Value,steps:&Value,course:&s
         let step=row["step"].as_u64().filter(|v|*v>0).ok_or("E_TYPE: matched optimizer step")?;
         if capacity==0{continue;}
         let identity=operative::digest_metered("native-matched-teaching-view/1",&json!({"stage":name,"graph":graph,"objective":row["objective"],"view":view,"originals":row["evidence"]}),&mut |n|b.charge(n,0))?;
+        // A future optional growth experiment must distinguish actual
+        // distinct original sets and distinct teaching courses. The original
+        // exact view identity and legacy diagnostic remain unchanged.
+        let originals=if growth{
+            let source=row["evidence"].as_array().ok_or("E_EVIDENCE: matched original set")?.iter().map(|v|v.as_str().ok_or("E_EVIDENCE: matched original identity")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
+            Some(operative::digest_metered("native-matched-teaching-original-set/1",&json!(source),&mut |n|b.charge(n,0))?)
+        }else{None};
         if let Some(prior)=cohort.get_mut(&identity){
             // Duplicate delivery of a committed slice cannot fabricate an
             // additional paired observation. A signed course advances steps.
             if prior["lastCourse"]==course&&prior["lastStep"].as_u64().is_some_and(|v|v>=step){continue;}
+            if let Some(originals)=originals{
+                if prior.get("growthFirstCourse").is_none(){prior["growthFirstCourse"]=json!(course);prior["growthFirstLoss"]=json!(loss);}
+                prior["growthOriginalSet"]=json!(originals);
+            }
             prior["lastLoss"]=json!(loss);prior["lastStep"]=json!(step);prior["lastCourse"]=json!(course);
             prior["observations"]=json!(prior["observations"].as_u64().ok_or("E_TYPE: prior matched count")?.checked_add(1).ok_or("E_LIMIT: matched observations")?);
         }else{
             if cohort.len()==capacity{let last=cohort.keys().next_back().cloned().ok_or("E_INVARIANT: retained diagnostic roster")?;if last<identity{continue;}cohort.remove(&last);}
-            cohort.insert(identity,json!({"graph":graph,"firstLoss":loss,"lastLoss":loss,"lastStep":step,"lastCourse":course,"observations":1}));
+            let mut matched=json!({"graph":graph,"firstLoss":loss,"lastLoss":loss,"lastStep":step,"lastCourse":course,"observations":1});
+            if let Some(originals)=originals{matched["growthFirstCourse"]=json!(course);matched["growthFirstLoss"]=json!(loss);matched["growthOriginalSet"]=json!(originals);}
+            cohort.insert(identity,matched);
         }
     }
     Ok(matched_record(cohort))
@@ -171,11 +187,40 @@ pub(crate) fn matched_difficulty(cadence:&Value,roles:&BTreeSet<&str>)->Option<f
     }
     (count>=2).then(||sum/count as f64)
 }
+/// An optional small new specialist is an experiment, not a reward for
+/// allocated bytes. Require measured non-improvement on distinct exact
+/// original sets across different committed courses. Zero loss, improving
+/// views, unmeasured routes and duplicate crops alone cannot trigger growth.
+/// This diagnostic never establishes independent production deficiency.
+pub(crate) fn growth_opportunity(cadence:&Value,roles:&BTreeSet<&str>)->Option<(usize,f64)>{
+    if cadence["schema"]!=MATCHED_SCHEMA||cadence["independentQualityVerified"]!=false{return None;}
+    let mut cases=BTreeMap::<&str,f64>::new();
+    for row in cadence["views"].as_object()?.values(){
+        if !row["graph"].as_str().is_some_and(|g|roles.contains(g))||row["growthFirstCourse"]==row["lastCourse"]{continue;}
+        let (Some(before),Some(after),Some(source))=(row["growthFirstLoss"].as_f64(),row["lastLoss"].as_f64(),row["growthOriginalSet"].as_str())else{continue};
+        if !before.is_finite()||!after.is_finite()||before<0.0||after<0.0||source.len()!=64{continue;}
+        let score=if before==0.0{-1.0}else{let ratio=(after/before).min(1e100);(ratio-1.0)/(ratio+1.0)};
+        cases.entry(source).and_modify(|v|*v=v.min(score)).or_insert(score);
+    }
+    cases.retain(|_,score|*score>=0.0);
+    (cases.len()>=2).then(||(cases.len(),cases.values().sum::<f64>()/cases.len() as f64))
+}
 use std::collections::BTreeSet;
 
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn optional_growth_requires_distinct_originals_and_nonimprovement_across_courses(){
+        let row=|source:char,before:f64,after:f64,first:&str,last:&str|json!({"graph":"codec","growthOriginalSet":source.to_string().repeat(64),"growthFirstLoss":before,"lastLoss":after,"growthFirstCourse":first,"lastCourse":last});
+        let mut views=serde_json::Map::new();let roles=BTreeSet::from(["codec"]);
+        views.insert("a".into(),row('a',2.,2.,"first","second"));
+        views.insert("duplicate".into(),row('a',3.,4.,"first","second"));
+        assert!(growth_opportunity(&matched_record(views.clone()),&roles).is_none());
+        views.insert("b".into(),row('b',7.,7.,"first","first"));assert!(growth_opportunity(&matched_record(views.clone()),&roles).is_none());
+        views.insert("b".into(),row('b',7.,7.,"first","second"));assert_eq!(growth_opportunity(&matched_record(views.clone()),&roles).unwrap().0,2);
+        views.insert("b-improving".into(),row('b',7.,3.,"first","second"));assert!(growth_opportunity(&matched_record(views.clone()),&roles).is_none());
+        views.insert("b-improving".into(),row('b',0.,0.,"first","second"));assert!(growth_opportunity(&matched_record(views),&roles).is_none());
+    }
     #[test]fn matched_difficulty_never_confuses_unfamiliar_or_revised_view_with_progress()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=operative::Budget::new(operative::Limits::default(),&cancel);
         let stages=json!({"schema":"asterion.native-teaching-observations/1","stages":{"s":{"graph":"codec","objective":"a","mixedObjective":false}}});

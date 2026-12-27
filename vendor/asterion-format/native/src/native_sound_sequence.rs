@@ -555,7 +555,14 @@ impl NativeSession{
         }
         let mut flow=call(if continued{"flow-continuation"}else{"flow"},args,b)?;
         let mut decoded=call("decode",json!({"latent":flow["outputs"]["state"].take()}),b)?;
-        let wave=crate::knowledge_audio::apply(decoded["outputs"]["media"].take(),&q["knowledge"],rate,false,b)?;
+        let artist_policy=q.get("artistDynamicsPolicy");
+        if artist_policy.is_some_and(|v|v!=crate::knowledge_audio::CAUSAL_ARTIST_DYNAMICS){
+            return Err("E_SCOPE: exact causal Artist dynamics policy".into())
+        }
+        let artist_model=&q["knowledge"][0];
+        let artist_dynamic=artist_model["model"]["levelExponent"].as_f64().is_some_and(|v|v!=0.)&&artist_model["strength"].as_f64().is_some_and(|v|v!=0.);
+        let artist_reference=if artist_policy.is_some()&&artist_dynamic{state.as_ref().and_then(history::State::artist_reference)}else{None};
+        let wave=crate::knowledge_audio::apply_causal_artist(decoded["outputs"]["media"].take(),&q["knowledge"],rate,false,artist_reference,b)?;
         let values=wave["values"].as_array().filter(|v|v.len()==samples&&wave["shape"]==json!([1,channels,frames]))
             .ok_or("E_SHAPE: acquired Sound decoder")?;
         let mut pcm=vec![vec![0f64;frames];channels];let mut peak=1f64;
@@ -610,6 +617,10 @@ impl NativeSession{
         let mut result=json!({"revision":self.source.revision(),"sampleRate":rate,"channels":channels,"frames":frames-start,
             "prefixFrames":prefix,"recalled":recalled,"splice":start,"pcm24":codes,"qualityAccepted":false});
         if let Some(receipt)=harmonic_join_receipt{result["harmonicJoin"]=receipt;}
+        if let Some((power,count))=artist_reference{
+            result["artistDynamicsReference"]=json!({"policy":crate::knowledge_audio::CAUSAL_ARTIST_DYNAMICS,
+                "observedFrames":count,"foldedPower":power,"usesDeliveredHistory":true,"usesFutureTarget":false});
+        }
         controls::receipt(q,&mut result,channels,b)?;
         if let Some((_,receipt))=requested_clock{result["rhythmicClock"]=receipt;}
         if let Some(plan)=macro_receipt{result["acousticMacroPlan"]=plan;}

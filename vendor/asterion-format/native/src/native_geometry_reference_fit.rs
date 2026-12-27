@@ -6,6 +6,7 @@
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
+#[path="native_geometry_reference_material.rs"]mod reference_material;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual reference rows".into())}
 fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual reference ordinal")?)?)}
@@ -305,7 +306,13 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
         // vertices, so reuse the actual independent contact receipt.
         let contacts=if let Some(proof)=fitted.get("contactCorrection"){proof["finalDelta"].clone()}else{contact_delta(asset,candidate,b,c)?};
         if contacts["sameExactFaceContactIncidence"]!=true{let mut result=unresolved("reference-refit-changed-exact-cross-component-contact-incidence",asset,json!(summary));result["crossComponentContactDelta"]=contacts;return Ok(result);}
-        let mut result=fitted;result["state"]=json!("reference-reprojection-improved-candidate");result["views"]=json!(summary);
+        let mut result=fitted;
+        // The accepted fitted surface and its existing camera/evidence
+        // partitions also nominate actual material context. No new source
+        // projection or camera inference is needed.
+        let material=reference_material::refine(&mut result["asset"],refs,&cameras,&sources,b,c)?;
+        if !material.is_null(){result["sourceMaterialContextRefinement"]=material;}
+        result["state"]=json!("reference-reprojection-improved-candidate");result["views"]=json!(summary);
         result["originalFitRmsSigma"]=json!(prior_fit);result["originalHeldoutRmsSigma"]=json!(prior_held);result["worldCalibrationEstablished"]=json!(false);
         result["independentGeometryVerified"]=json!(false);result["pointSupportScope"]=json!("heldout inferred-camera image geometry; no metric calibration, surface visibility or canonical truth established");
         result["withinComponentSelfIntersectionChecked"]=json!(true);result["crossComponentContactPreservationVerified"]=json!(false);result["exactCrossComponentFaceContactIncidencePreserved"]=json!(true);result["crossComponentContactDelta"]=contacts;result["disjointCameraAndShapeRows"]=json!(true);result["heldoutViewExcludedFromShapeFit"]=json!(true);Ok(result)

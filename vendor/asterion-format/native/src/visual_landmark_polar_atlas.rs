@@ -20,7 +20,7 @@ fn nearest(point:Point,others:&[Point])->Option<usize>{
     // must be greater than on a fixed comparison stencil. Ties never match.
     (best<=10&&best+6<=runner&&best*4<=runner*3).then_some(id)
 }
-fn fit_polar(a:&[Point],z:&[Point],b:&mut Budget<'_>)->Result<Option<Vec<Pair>>>{
+pub(super) fn fit_polar(a:&[Point],z:&[Point],b:&mut Budget<'_>)->Result<Option<Vec<Pair>>>{
     if a.len()<5||z.len()<5{return Ok(Some(vec![]));}
     let work=(a.len()as u64).saturating_mul(z.len()as u64).saturating_mul(384);
     if work>left(b){return Ok(None);}

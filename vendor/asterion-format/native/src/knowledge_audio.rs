@@ -384,6 +384,9 @@ impl Planar<'_>{
         Ok(sum)
     }
     fn survey(&self,rate:u32,vocal:bool,dynamic:bool,b:&mut Budget<'_>)->Result<(Bands,Vec<f64>)>{
+        self.survey_with_history(rate,vocal,dynamic,None,b)
+    }
+    fn survey_with_history(&self,rate:u32,vocal:bool,dynamic:bool,past:Option<(f64,u64)>,b:&mut Budget<'_>)->Result<(Bands,Vec<f64>)>{
         let step=rate as usize/100;
         let mut levels=Vec::new();let mut local=0.;let mut total=0.;
         if dynamic{levels.try_reserve_exact(self.frames/step)?;}
@@ -407,7 +410,13 @@ impl Planar<'_>{
             bands=bands.map(|v|0.5*libm::log((v/power).max(1e-8)));
         }
         if dynamic{
-            let rms=total/self.frames as f64;
+            let local=total/self.frames as f64;
+            // The original Artist teacher uses whole-work relative RMS.
+            // A generated window must not independently become its own
+            // reference when we already observed the previous performance.
+            // Use the exact folded delivered history as a causal anchor,
+            // not a claim that it is the future or a pre-effect recording.
+            let rms=relative_reference(local,self.frames,past);
             let floor=(rms*1e-4).max(1e-15);
             for (i,v) in levels.iter_mut().enumerate(){
                 if i%4096==0{b.check()?}
@@ -556,7 +565,19 @@ fn transfer_scale(i:usize,rate:u32,levels:&[f64],exponent:f64,attack:f64,tail:f6
     libm::exp((exponent*local+attack*rise-tail).clamp(-0.69,0.69))
 }
 
-pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Budget<'_>)->Result<Value>{
+pub(crate) const CAUSAL_ARTIST_DYNAMICS:&str="asterion.sound-artist-causal-dynamics/1";
+fn relative_reference(local:f64,frames:usize,past:Option<(f64,u64)>)->f64{
+    let Some((power,count))=past else{return local};
+    if count==0||local<=1e-15||power<=1e-15||!power.is_finite(){return local}
+    let combined=(power+local*frames as f64)/(count as f64+frames as f64);
+    // The anchor observes delivered, potentially already processed audio.
+    // Keep feedback bounded rather than treating its gain as a dry source.
+    combined.clamp(local*0.25,local*4.)
+}
+pub(crate) fn apply(tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Budget<'_>)->Result<Value>{
+    apply_causal_artist(tensor,models,rate,vocal,None,b)
+}
+pub(crate) fn apply_causal_artist(mut tensor:Value,models:&Value,rate:u32,vocal:bool,past:Option<(f64,u64)>,b:&mut Budget<'_>)->Result<Value>{
     if models.is_null(){return Ok(tensor)}
     let ops=models.as_array().filter(|v|v.len()<=1).ok_or("E_CONFLICT: one auditory role required")?;
     let Some(row)=ops.first()else{return Ok(tensor)};
@@ -587,7 +608,7 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
         .and_then(|w|w.checked_add((n as u64).checked_mul(per_frame)?)).ok_or("E_LIMIT: acoustic work")?;
     b.charge(work,0)?;
     let source=Planar{values:values.as_slice(),frames:n,channels};
-    let (mut current,levels)=source.survey(rate,vocal,dynamic,b)?;
+    let (mut current,levels)=source.survey_with_history(rate,vocal,dynamic,if !vocal&&exponent!=0.{past}else{None},b)?;
     let conditional=vocal&&model["periodicLaw"]==PERIODIC_VOCAL_LAW;
     if vocal&&model.get("periodicLaw").is_some()&&!conditional{return Err("E_TYPE: exact vocal support law".into())}
     let periodic=if vocal&&gain!=0.{voicing(&source,rate,b)?}else{Vec::new()};
@@ -683,6 +704,17 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
 mod transient_tests{
     use super::*;
 
+    #[test]
+    fn relative_artist_reference_keeps_long_form_contrast(){
+        // Two stationary independently generated sections. Local-only
+        // contour normalization would make both 0 dB relative to themselves.
+        let quiet=0.01;let strong=0.09;
+        let combined=relative_reference(strong,100,Some((quiet*100.,100)));
+        assert!((combined-0.05).abs()<1e-12);
+        assert!(0.5*libm::log(strong/combined)>0.2);
+        assert_eq!(relative_reference(strong,100,None),strong);
+        assert_eq!(relative_reference(0.,100,Some((9.,100))),0.);
+    }
     #[test]
     fn bounded_planar_observations_preserve_fold_order_and_partial_hops(){
         use std::sync::atomic::AtomicBool;

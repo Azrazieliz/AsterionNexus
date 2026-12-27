@@ -17,6 +17,7 @@ internal object NexusArrangement {
     private val p=NexusCorpusProtocol
     private const val POLICY=NexusSoundWorkIdentity.POLICY
     private const val MACRO_REALIZATION="asterion.sound-macro-realization/1"
+    private const val CAUSAL_ARTIST="asterion.sound-artist-causal-dynamics/1"
     private const val HARMONIC_JOIN="asterion.sound-periodic-join/1"
     private const val MACRO_REPRISE="asterion.sound-acoustic-macro-reprise/1"
     internal fun header(frames:Int,rate:Int,channels:Int)=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply{
@@ -292,6 +293,8 @@ internal object NexusArrangement {
             }
             val harmonicJoin=route==null&&approvedTask==null&&!barMemory&&!retained(selected.work)
             if(harmonicJoin){record.put("harmonicJoinPolicy",HARMONIC_JOIN);selected=select(record)}
+            val causalArtist=causalHistoryAvailable&&artist!=null&&!barMemory&&!retained(selected.work)
+            if(causalArtist){record.put("artistDynamicsPolicy",CAUSAL_ARTIST);selected=select(record)}
             val legacy=selected.legacySeed
             if(!legacy)record.put("streamPolicy",POLICY)
             val key=selected.work
@@ -494,6 +497,7 @@ internal object NexusArrangement {
                                 if(barMemory||ordinal%16==0)NexusPhoneBudget.ready(c,signal)
                                 val q=JSONObject().put("mode","continue").put("score",planned[section]).apply{
                                     if(harmonicJoin)put("harmonicJoinPolicy",HARMONIC_JOIN)
+                                    if(causalArtist)put("artistDynamicsPolicy",CAUSAL_ARTIST)
                                 }
                                     .put("knowledge",knowledge)
                                 val cachedPlan=if(macroFeedback)history?.optJSONObject("body")?.optJSONObject("macroPlan")else null

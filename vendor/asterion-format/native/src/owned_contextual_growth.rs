@@ -73,6 +73,12 @@ fn choose_mode(width:u64,depth_goal:u64,channels:u64,positions:u64,cap:u64,memor
     }
     None
 }
+/// Cheap new independent residual experiment: choose the compact learned
+/// factors first, not a dense allocation simply because the grant permits it.
+/// Actual candidate qualification determines whether to preserve or expand it.
+pub(crate) fn choose_compact(width:u64,depth_goal:u64,channels:u64,positions:u64,cap:u64,memory:u64,work:u64)->Option<Choice>{
+    choose_mode(width,depth_goal,channels,positions,cap,memory,work,true)
+}
 pub(crate) fn choose(width:u64,depth_goal:u64,channels:u64,positions:u64,cap:u64,memory:u64,work:u64)->Option<Choice>{
     let dense=choose_mode(width,depth_goal,channels,positions,cap,memory,work,false);
     if dense.as_ref().is_some_and(|v|v.width==width&&v.depth==depth_goal){return dense;}

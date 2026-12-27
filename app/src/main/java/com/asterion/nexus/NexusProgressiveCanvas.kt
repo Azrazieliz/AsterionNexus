@@ -497,6 +497,8 @@ internal object NexusProgressiveCanvas {
             nativePlan.physicalReference?.let{record.put("artworkPhysicalReferenceProtocol",NexusArtworkPhysicalReference.VIEW).put("artworkPhysicalAuthority",it.getJSONObject("authority"))
                 if(artwork.globalContextFusion&&artwork.renderingProtocol=="coverage-native/2"&&artwork.candidates>1)record.put("artworkPhysicalFeedbackProtocol",NexusArtworkPhysicalReference.FEEDBACK)
                 if(artwork.renderingProtocol=="coverage-native/2"&&artwork.candidates>1&&NexusArtworkPhysicalReference.detailAdmitted(it,width,height))record.put("artworkPhysicalDetailProtocol",NexusArtworkPhysicalReference.DETAIL)}
+            if(artwork.physicalSurfaceVisibility&&record.has("artworkPhysicalDetailProtocol"))
+                record.put("artworkPhysicalVisibilityProtocol",NexusArtworkPhysicalReference.VISIBILITY)
             if(artwork.physicalFoundation&&artwork.candidates>1&&artwork.frameFit=="aspect-native/1"&&artwork.renderingProtocol=="coverage-native/2"&&record.has("artworkPhysicalReferenceProtocol"))
                 record.put("artworkPhysicalFoundationProtocol",NexusArtworkPhysicalReference.FOUNDATION)
             if(artwork.jointFineEvidence&&artwork.candidates>2&&record.has("artworkPhysicalDetailProtocol")&&record.has("artworkFineReferenceProtocol"))
@@ -924,9 +926,10 @@ internal object NexusProgressiveCanvas {
                     var physicalDetailRoute:AtomicFile?=null
                     var physicalDetailRequests=0L;var physicalDetailObserved=0L;var physicalDetailPixels=0L;var physicalDetailCells=0L;var physicalDetailCodes=0L
                     var physicalDetailReceiptChain="";var physicalDetailPreparedReuse=0L;var physicalDetailPreparationWork=0L;var physicalDetailPreparedPeak=0L
+                    var physicalSurfaceObserved=0L;var physicalSurfaceMixed=0L
                     fun beginPhysicalDetail(source:JSONObject?){
                         physicalDetailSource=source;physicalDetailFallbacks=JSONObject();physicalDetailRoute=null
-                        physicalDetailRequests=0;physicalDetailObserved=0;physicalDetailPixels=0;physicalDetailCells=0;physicalDetailCodes=0;physicalDetailReceiptChain="";physicalDetailPreparedReuse=0;physicalDetailPreparationWork=0;physicalDetailPreparedPeak=0
+                        physicalDetailRequests=0;physicalDetailObserved=0;physicalDetailPixels=0;physicalDetailCells=0;physicalDetailCodes=0;physicalDetailReceiptChain="";physicalDetailPreparedReuse=0;physicalDetailPreparationWork=0;physicalDetailPreparedPeak=0;physicalSurfaceObserved=0;physicalSurfaceMixed=0
                         if(source!=null){
                             val proof=AtomicFile(File(dir,"artwork-physical-detail-route-$layoutSeed.signed"));physicalDetailRoute=proof
                             NexusPhoneReview.load(proof)?.let{prior->
@@ -984,7 +987,8 @@ internal object NexusProgressiveCanvas {
                             val authority=detailSource.getJSONObject("authority")
                             val physicalSeed=p.digest(record.getString("seed")+"/authored-physical/"+authority.getString("physicalSourceSha256"))
                             q.put("artworkPhysicalDetail",JSONObject().put("schema",NexusArtworkPhysicalReference.DETAIL).put("wire",detailSource.getString("wire")).put("seed",physicalSeed)
-                                .also{if(physicalDetailPartitioned)it.put("subjectPartition",NexusArtworkPhysicalReference.PARTITION)})
+                                .also{if(physicalDetailPartitioned)it.put("subjectPartition",NexusArtworkPhysicalReference.PARTITION)
+                                    if(record.has("artworkPhysicalVisibilityProtocol"))it.put("visibility",NexusArtworkPhysicalReference.VISIBILITY)})
                             if(q.toString().toByteArray(Charsets.UTF_8).size.toLong()>JNI_REQUEST_BYTES){q.remove("artworkPhysicalDetail");deferPhysicalDetail(physicalWindow,"transport-capacity")}
                         }
                         if(overview!=null){
@@ -1020,6 +1024,14 @@ internal object NexusProgressiveCanvas {
                                         actual.getLong("changedLatentCells")<=total-reserved&&partition.getBoolean("physicalCellsDisjointFromAuthoredSubjects")&&
                                         partition.getBoolean("actualK01LocalConditioning")==q.has("artworkIdentityReferencePlans"))
                                 }else require(!actual.has("subjectPartition"))
+                                if(detail.has("visibility")){
+                                    val evidence=actual.getJSONObject("firstSurfaceVisibility")
+                                    val observed=evidence.getLong("observedPixels");val mixed=evidence.getLong("mixedPixels")
+                                    require(evidence.getString("schema")==NexusArtworkPhysicalReference.VISIBILITY&&observed==actual.getLong("coveredPixels")&&mixed in 0L..observed&&
+                                        p.sha.matches(evidence.getString("agreementSha256"))&&evidence.getBoolean("productionSamplesOnly")&&
+                                        evidence.getLong("additionalRays")==0L&&!evidence.getBoolean("opaqueIdentityEstablished"))
+                                    physicalSurfaceObserved=Math.addExact(physicalSurfaceObserved,observed);physicalSurfaceMixed=Math.addExact(physicalSurfaceMixed,mixed)
+                                }else require(!actual.has("firstSurfaceVisibility"))
                                 physicalDetailObserved++;physicalDetailPixels+=actual.getLong("coveredPixels");physicalDetailCells+=actual.getLong("changedLatentCells");physicalDetailCodes+=actual.getLong("changedLatentCodes")
                                 physicalDetailReceiptChain=p.digest(physicalDetailReceiptChain+"/"+p.canonical(actual))
                                 if(actual.optBoolean("actualPreparedSceneReuse"))physicalDetailPreparedReuse++
@@ -1561,7 +1573,9 @@ internal object NexusProgressiveCanvas {
                                             specialist?.let{row.put("specialistMaterialization",it.receipt())};styleUse()?.let{row.put("globalStyleRank",it)};identityUse()?.let{row.put("k01ReferenceConditioning",it)}
                                             referenceFeedback?.let{row.put("k01ObservedAppearance",it)}
                                             physicalFine?.let{row.put("authoredPhysicalDetail",JSONObject().put("schema",NexusArtworkPhysicalReference.DETAIL).put("source",it.getJSONObject("authority"))
-                                                .also{proof->if(jointFine)proof.put("subjectPartition",NexusArtworkPhysicalReference.PARTITION)}
+                                                .also{proof->if(jointFine)proof.put("subjectPartition",NexusArtworkPhysicalReference.PARTITION)
+                                                    if(record.has("artworkPhysicalVisibilityProtocol"))proof.put("firstSurfaceVisibility",JSONObject().put("schema",NexusArtworkPhysicalReference.VISIBILITY)
+                                                        .put("observedPixelsThisRun",physicalSurfaceObserved).put("mixedPixelsThisRun",physicalSurfaceMixed).put("additionalRays",0))}
                                                 .put("requestBoundWindows",physicalDetailRequests).put("nativeObservedWindowsThisRun",physicalDetailObserved).put("coveredPixelObservationsThisRun",physicalDetailPixels)
                                                 .put("changedLatentCellsThisRun",physicalDetailCells).put("changedLatentCodesThisRun",physicalDetailCodes).put("receiptChainThisRun",physicalDetailReceiptChain)
                                                 .put("actualPreparedReuseWindowsThisRun",physicalDetailPreparedReuse).put("actualScenePreparationWorkThisRun",physicalDetailPreparationWork)

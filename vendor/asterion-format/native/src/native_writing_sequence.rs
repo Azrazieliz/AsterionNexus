@@ -6,6 +6,7 @@ use sha2::{Digest as _,Sha256};
 use unicode_normalization::{char::is_combining_mark,UnicodeNormalization};
 #[path="native_writing_methodology.rs"]mod methodology;
 #[path="native_writing_revision.rs"]mod revision;
+#[path="native_writing_agenda.rs"]mod agenda;
 
 fn text<'a>(q:&'a Value,key:&str)->Result<&'a str>{
     operative::field(q,key).and_then(|s|if s.trim().is_empty(){Err("E_TYPE: nonempty writing instruction".into())}else{Ok(s)})
@@ -534,8 +535,38 @@ Complete draft to revise:
                     }
                 })?
             }else{(base,Value::Null)};
-            let mut inputs=json!({"captured_context":capture});
             let carriage=narrative_carriage(q,b)?;
+            let (capture,agenda_receipt)=if q["manuscriptAgendaPolicy"]=="same-scope-questions/1"&&q["mode"]=="continue"{
+                if let Some(carriage)=&carriage{
+                    // Optional agenda preparation cannot consume the
+                    // producer's remaining working grant. Keep the exact
+                    // incumbent capture when this phase cannot be admitted.
+                    let old_work=b.limits.work;
+                    b.limits.work=b.work.saturating_add(old_work.saturating_sub(b.work)/8);
+                    let attempt=b.with_memory_cap(b.limits.memory_bytes/4,|b|{
+                        let rows=agenda::questions(carriage,b)?;
+                        if rows.is_empty(){return Ok(None)}
+                        let bound=self.probe_input_slots("produce/document","tokens",b)?;
+                        if capture.len()as u64>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: retained continuity capture".into())}
+                        agenda::condition(capture.clone(),&rows,b,|value,b|{
+                            match self.probe_text("produce/document",&serde_json::to_string(value)?,bound,true,b){
+                                Ok(_)=>Ok(true),
+                                Err(e)if e.to_string().starts_with("E_BUDGET: actual native token sequence exceeds")=>Ok(false),
+                                Err(e)=>Err(e)
+                            }
+                        }).map(Some)
+                    });
+                    b.limits.work=old_work;
+                    match attempt{
+                        Ok(Some(result))=>result,Ok(None)=>(capture,Value::Null),
+                        Err(error)if ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>{
+                            b.check()?;(capture,json!({"schema":"asterion.writing-continuity-agenda/1","state":"resource-pending",
+                                "qualityAccepted":false,"canonicalWrite":false,"outputVetoed":false}))
+                        },Err(error)=>return Err(error)
+                    }
+                }else{(capture,Value::Null)}
+            }else{(capture,Value::Null)};
+            let mut inputs=json!({"captured_context":capture});
             if let Some(rules)=q.get("knowledge"){
                 let mut associations=Vec::new();
                 for row in rules.as_array().ok_or("E_TYPE: actual Writing Knowledge roster")?{
@@ -584,6 +615,7 @@ Complete draft to revise:
                 if let Some(observation)=compact_narrative_observation(literal,&first["semanticReadback"],b)?{answer["narrativeObservation"]=observation;}
                 if let Some(report)=result["semanticProduction"].get("manuscriptNarrative"){answer["narrativeConditioning"]=report.clone();}
             }
+            if !agenda_receipt.is_null(){answer["narrativeAgenda"]=agenda_receipt;}
             if let Some(receipt)=retake_receipt{answer["methodologyAdaptiveEvidence"]=receipt;}
             if !methodology_guidance.is_null(){
                 let pending=||json!({"schema":"asterion.writing-methodology-observation/1","state":"resource-pending",

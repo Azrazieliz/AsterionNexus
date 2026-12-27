@@ -155,6 +155,18 @@ impl State{
         Some(row.clone())
     }
     pub(super) fn position(&self)->u64{self.history.frames}
+    /// The exact mono folded energy in the retained delivered cells.
+    /// For stereo, (L+R)^2/4 = (L^2+R^2)/2 - (L-R)^2/4.
+    /// This avoids normalizing a wide/opposed stereo work against its
+    /// unrelated per-channel power.
+    pub(super) fn artist_reference(&self)->Option<(f64,u64)> {
+        if self.history.frames==0{return None}
+        let mut power=0.;
+        for cell in self.history.cells.iter().chain(std::iter::once(&self.history.partial)){
+            power+=if self.history.channels==2{(0.5*cell.stereo_joint-0.25*cell.stereo_side).max(0.)}else{cell.power};
+        }
+        (power.is_finite()&&power>0.).then_some((power,self.history.frames))
+    }
     // A materially contradicted completed macro plan cannot immediately be
     // reused as reliable long-span guidance. The next local predictor sees
     // the actual updated history, then macro planning can resume normally.

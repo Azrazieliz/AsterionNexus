@@ -38,7 +38,7 @@ impl NativeRouter{
         if exact["op"]!="const"{return Ok(unavailable("no-owned-affine-atlas"));}
         let model=&exact["value"];
         if model["schema"]!="asterion.character-survey/1"||
-            (model["chart"].get("affineAtlas").is_none()&&model["chart"].get("articulatedAtlas").is_none()&&model["chart"].get("polarAtlas").is_none()&&model["chart"].get("registeredAtlas").is_none()){
+            (model["chart"].get("affineAtlas").is_none()&&model["chart"].get("articulatedAtlas").is_none()&&model["chart"].get("polarAtlas").is_none()&&model["chart"].get("registeredAtlas").is_none()&&model["chart"].get("registeredAngularAtlas").is_none()){
             return Ok(unavailable("no-owned-affine-atlas"));
         }
         let sources=model["sources"].as_array().ok_or("E_INTEGRITY: actual affine source roster")?;
@@ -68,10 +68,11 @@ impl NativeRouter{
         // alternative is needed only if global evidence did not support
         // this source; it cannot change the graph probability.
         let mut witness=affine;
-        let alternatives:[(&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Option<Value>>);3]=[
+        let alternatives:[(&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Option<Value>>);4]=[
             ("articulatedAtlas",crate::visual_landmarks::articulated_evidence),
             ("polarAtlas",crate::visual_landmarks::angular_evidence),
-            ("registeredAtlas",crate::visual_landmarks::registered_evidence)];
+            ("registeredAtlas",crate::visual_landmarks::registered_evidence),
+            ("registeredAngularAtlas",crate::visual_landmarks::registered_angular_evidence)];
         for (atlas,query) in alternatives{
             if positive(&witness){break;}
             if model["chart"].get(atlas).is_none(){continue;}

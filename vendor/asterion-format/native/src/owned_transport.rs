@@ -316,14 +316,52 @@ fn prepare(program:&Value,native:&Value,camera:&Value,b:&mut Budget,c:&AtomicBoo
     for entry in source_media{b.charge(1,c)?;let medium=count(&entry["medium"])?;if medium>=scene.media.len(){return Err("E_TYPE: camera medium is absent".into());}initial_media.push((count(&entry["object"])?,medium));}
     Ok(PreparedScene{scene,quadrature,response,samples,maximum_bounces,roulette,epsilon,camera_motion,motion_keys,shutter,initial_media})
 }
-fn run_prepared(program:&Value,inputs:&Value,camera:&Value,prepared:&mut PreparedScene,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+/// Same-object, same-material first-hit pair agreement. No opaque identity
+/// inference: a transparent first surface still denotes an optical interface.
+struct SurfaceAgreement{
+    labels:Vec<(usize,usize)>,
+    values:Vec<f64>,
+    current:Option<usize>,
+    frequencies:std::collections::BTreeMap<Option<(usize,usize)>,u64>,
+    samples:u64,pairs:u64,mixed:usize,
+}
+impl SurfaceAgreement{
+    fn new(labels:Vec<(usize,usize)>,pixels:usize)->Self{Self{labels,values:vec![0.;pixels],current:None,frequencies:Default::default(),samples:0,pairs:0,mixed:0}}
+    fn finish_pixel(&mut self){
+        if let Some(i)=self.current.take(){if self.samples>=2{
+            self.values[i]=if self.frequencies.len()==1{1.}else{(2.*(self.pairs as f64)/(self.samples as f64*(self.samples-1)as f64)).min(f64::from_bits(1f64.to_bits()-1))};
+            self.mixed+=usize::from(self.frequencies.len()>1);
+        }}
+        self.frequencies.clear();self.samples=0;self.pairs=0;
+    }
+    fn sample(&mut self,index:usize,triangle:Option<usize>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if self.current!=Some(index){self.finish_pixel();self.current=Some(index);}
+        let key=triangle.map(|i|self.labels.get(i).copied().ok_or("E_INTEGRITY: actual first optical surface")).transpose()?;
+        b.charge(8+u64::from(self.frequencies.len().max(1).ilog2()),c)?;
+        let count=self.frequencies.entry(key).or_default();
+        self.pairs=self.pairs.checked_add(*count).ok_or("E_LIMIT: first optical surface pair count")?;
+        *count=count.checked_add(1).ok_or("E_LIMIT: first optical surface observations")?;
+        self.samples=self.samples.checked_add(1).ok_or("E_LIMIT: first optical surface samples")?;Ok(())
+    }
+}
+fn run_prepared(program:&Value,inputs:&Value,camera:&Value,prepared:&mut PreparedScene,b:&mut Budget,c:&AtomicBool,visibility:bool)->Result<Value>{
     let(width,height,window)=window_extent(program,inputs)?;
     let PreparedScene{scene,quadrature,response,samples,maximum_bounces,roulette,epsilon,camera_motion,motion_keys,shutter,initial_media}=prepared;
     let(n,samples,maximum_bounces,roulette,epsilon,motion_keys,shutter)=(quadrature.len(),*samples,*maximum_bounces,*roulette,*epsilon,*motion_keys,*shutter);
     let wavelengths=&program["wavelengthsNm"];
     let seed=inputs["seed"].as_array().filter(|a|a.len()==32).ok_or("E_TYPE: recorded native 32-byte transport seed")?;let mut seed_bytes=[0u8;32];for(index,value)in seed.iter().enumerate(){seed_bytes[index]=u8::try_from(value.as_u64().ok_or("E_TYPE: transport seed octet")?)?;}
     reserve(b,n,4*std::mem::size_of::<Value>()+8)?;
-    let sampled=sampling::run(program,inputs,width,height,samples,seed_bytes,b,c,|pixel,rng,b,c|{
+    // A complete directly observed course never resumes a partial
+    // visibility record. Historical staged/checkpoint output is unchanged.
+    let mut visibility=if visibility{
+        if program.get("checkpointInput").is_some(){return Err("E_SCOPE: complete first-surface observation only".into());}
+        let pixels=width.checked_mul(height).ok_or("E_LIMIT: actual visibility grid")?;
+        reserve(b,pixels,8+std::mem::size_of::<Value>())?;
+        reserve(b,scene.triangles.len(),std::mem::size_of::<(usize,usize)>())?;
+        reserve(b,samples.min(scene.triangles.len().saturating_add(1)),128)?;
+        Some(SurfaceAgreement::new(scene.triangles.iter().map(|t|(t.object,t.material)).collect(),pixels))
+    }else{None};
+    let sampled=sampling::run_observed(program,inputs,width,height,samples,seed_bytes,b,c,|pixel,rng,b,c|{
         b.charge(1,c)?;let wavelength=(rng.next(b,c)?*n as f64)as usize;
         let time=if shutter[0]==shutter[1]{shutter[0]}else{shutter[0]+(shutter[1]-shutter[0])*rng.next(b,c)?};if motion_keys!=0{scene.set_time(time,b,c)?;}
         let pose=camera_motion.as_ref().map(|track|track.sample(time,b,c)).transpose()?;
@@ -332,8 +370,8 @@ fn run_prepared(program:&Value,inputs:&Value,camera:&Value,prepared:&mut Prepare
         let value=std::array::from_fn(|channel|result.radiance*response[wavelength].0[channel]*quadrature[wavelength]*n as f64);
         if value.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual sensor radiance overflow".into());}
         Ok(sampling::Sample{value,primary:first.map(|hit|hit.triangle),bounces:result.bounces,depth_limited:!result.terminated})
-    })?;
-    Ok(json!({"radiance":{"shape":[1,3,height,width],"values":sampled.average},"varianceOfMean":{"shape":[1,3,height,width],"values":sampled.variance,"validWhereSampleCountAtLeast":2},
+    },|pixel,sample,b,c|{if let Some(v)=&mut visibility{v.sample(pixel,sample.primary,b,c)?;}Ok(())})?;
+    let mut result=json!({"radiance":{"shape":[1,3,height,width],"values":sampled.average},"varianceOfMean":{"shape":[1,3,height,width],"values":sampled.variance,"validWhereSampleCountAtLeast":2},
         "sampleCounts":{"shape":[height,width],"values":sampled.counts},"checkpoint":sampled.checkpoint,
         "clock":{"samplesPerPixelLimit":samples,"seed":seed,"randomStream":"sha256-u52-open-v2","shutterSeconds":shutter,"exposure":"uniform-frozen-scene-time","normalization":"shutter-duration-average",
             "sensorWindow":{"fullExtent":[window.width,window.height],"origin":[window.x,window.y]}},"transport":{"paths":sampled.paths,"stagePaths":sampled.stage_paths,"bounces":sampled.bounces,"depthLimitedPaths":sampled.depth_limited,
@@ -343,7 +381,15 @@ fn run_prepared(program:&Value,inputs:&Value,camera:&Value,prepared:&mut Prepare
             "spectralTextures":scene.textures.len(),"motionKeys":motion_keys,"heterogeneousMedia":scene.media.iter().filter(|m|m.grid.is_some()).count(),
             "volumeEstimator":"delta-tracking-collisions-null-event-emission-and-independent-ratio-tracking-transmittance","shadingModel":"geometric-hemisphere-clipped-radiance-BSDF",
             "numericalPolicy":{"arithmetic":"binary64-libm","rayOriginOffsetMeters":epsilon,"surfacePredicates":"exact-on-admitted-binary64-geometry","finitePrecisionErrorPresent":true},
-            "nativeRepresentationRetained":true,"empiricalAcceptance":"pending"}}))
+            "nativeRepresentationRetained":true,"empiricalAcceptance":"pending"}});
+    if let Some(mut v)=visibility{
+        if !sampled.sampling_complete{return Err("E_INCOMPLETE: complete first-surface visibility observation".into());}
+        v.finish_pixel();
+        result["firstSurfaceVisibility"]=json!({"schema":"asterion.transport-first-surface-agreement/1","shape":[height,width],
+            "values":v.values,"mixedPixels":v.mixed,"productionSamplesOnly":true,"additionalRays":0,"class":"object-material-or-environment",
+            "opaqueIdentityEstablished":false});
+    }
+    Ok(result)
 }
 
 /// Ordinary transport retains the same numerical implementation, immutable
@@ -355,7 +401,7 @@ pub fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result
     let native=&inputs[program["sceneInput"].as_str().ok_or("E_TYPE: owned native scene role")?];
     let camera=&inputs[program["cameraInput"].as_str().ok_or("E_TYPE: actual camera role")?];
     let mut prepared=prepare(program,native,camera,b,c)?;
-    run_prepared(program,inputs,camera,&mut prepared,b,c)
+    run_prepared(program,inputs,camera,&mut prepared,b,c,false)
 }
 /// A private physically prepared source: the policy and camera are immutable
 /// members, not caller-overridable future inputs. The cache's owning native
@@ -377,6 +423,27 @@ impl PreparedWindow{
     pub(crate) fn cacheable(&self)->bool{self.owned.motion_keys==0}
     pub(crate) fn render(&mut self,extent:[usize;2],full:[usize;2],origin:[usize;2],seed:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let inputs=json!({"extent":extent,"seed":seed,"detailWindow":{"fullExtent":full,"origin":origin}});
-        run_prepared(&self.program,&inputs,&self.camera,&mut self.owned,b,c)
+        run_prepared(&self.program,&inputs,&self.camera,&mut self.owned,b,c,false)
+    }
+    pub(crate) fn render_visible(&mut self,extent:[usize;2],full:[usize;2],origin:[usize;2],seed:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        let inputs=json!({"extent":extent,"seed":seed,"detailWindow":{"fullExtent":full,"origin":origin}});
+        run_prepared(&self.program,&inputs,&self.camera,&mut self.owned,b,c,true)
+    }
+}
+
+
+#[cfg(test)]mod first_surface_tests{
+    use super::*;
+    #[test]fn first_surface_pair_agreement_groups_actual_triangle_seams_but_not_occluders()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<20,10000);
+        let mut observations=SurfaceAgreement::new(vec![(7,2),(7,2),(8,2),(7,3)],3);
+        // A triangulation seam on the same material and object is not an
+        // optical ownership boundary. A second object or material is.
+        for triangle in [Some(0),Some(1),Some(0),Some(1)]{observations.sample(0,triangle,&mut b,&cancel)?;}
+        for triangle in [Some(0),Some(2),Some(0),Some(2)]{observations.sample(1,triangle,&mut b,&cancel)?;}
+        for triangle in [Some(0),Some(3),None,None]{observations.sample(2,triangle,&mut b,&cancel)?;}
+        observations.finish_pixel();
+        assert_eq!(observations.values,[1.,1./3.,1./6.]);assert_eq!(observations.mixed,2);
+        Ok(())
     }
 }

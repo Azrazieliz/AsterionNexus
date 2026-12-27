@@ -145,7 +145,11 @@ pub(super) fn prepare_detail(construction:&Value,wire:&str,canvas:[usize;2],revi
 /// limited only by the independently signed optical source grant and the
 /// current physical workspace. Overlapping windows have the same camera
 /// sample coordinate and random stream. No scene radiation is guessed.
+pub(super) const VISIBILITY:&str="asterion.transport-first-surface-agreement/1";
 pub(super) fn render_detail_prepared(prepared:&mut PreparedDetail,window:[usize;4],seed:&[u8],reused:bool,b:&mut Budget,c:&AtomicBool)->Result<Detail>{
+    render_detail_prepared_mode(prepared,window,seed,reused,false,b,c)
+}
+pub(super) fn render_detail_prepared_mode(prepared:&mut PreparedDetail,window:[usize;4],seed:&[u8],reused:bool,visibility:bool,b:&mut Budget,c:&AtomicBool)->Result<Detail>{
     let [cw,ch]=prepared.canvas;let [x,y,w,h]=window;let fit=prepared.fit;
     if seed.len()!=32||[cw,ch,w,h].contains(&0)||x>=cw||y>=ch||reused&&!prepared.cacheable(){return Err("E_SHAPE: actual physical detail window or static reuse".into());}
     let count=w.checked_mul(h).ok_or("E_LIMIT: actual physical detail area")?;
@@ -161,12 +165,20 @@ pub(super) fn render_detail_prepared(prepared:&mut PreparedDetail,window:[usize;
     if rx>ox&&ry>oy{
         let rw=rx-ox;let rh=ry-oy;let pixels=rw.checked_mul(rh).ok_or("E_LIMIT: actual fitted physical detail area")?;
         if rw>prepared.maximum[0]||rh>prepared.maximum[1]{return Err("E_UNAVAILABLE: authored physical source tile extent grant".into());}
-        let actual=prepared.owned.render([rw,rh],[fit[2],fit[3]],[ox-fit[0],oy-fit[1]],seed,b,c)?;
+        let actual=if visibility{prepared.owned.render_visible([rw,rh],[fit[2],fit[3]],[ox-fit[0],oy-fit[1]],seed,b,c)?}
+            else{prepared.owned.render([rw,rh],[fit[2],fit[3]],[ox-fit[0],oy-fit[1]],seed,b,c)?};
         if actual["transport"]["samplingComplete"]!=true||actual["radiance"]["shape"]!=json!([1,3,rh,rw])||actual["varianceOfMean"]["shape"]!=json!([1,3,rh,rw])||
             actual["clock"]["sensorWindow"]["fullExtent"]!=json!([fit[2],fit[3]])||actual["clock"]["sensorWindow"]["origin"]!=json!([ox-fit[0],oy-fit[1]]){return Err("E_INCOMPLETE: actual complete registered physical source tile".into());}
         let values=actual["radiance"]["values"].as_array().filter(|v|pixels.checked_mul(3)==Some(v.len())).ok_or("E_SHAPE: actual physical detail pixels")?;
         let variance=actual["varianceOfMean"]["values"].as_array().filter(|v|pixels.checked_mul(3)==Some(v.len())).ok_or("E_SHAPE: actual physical detail variance")?;
         let counts=actual["sampleCounts"]["values"].as_array().filter(|v|v.len()==pixels).ok_or("E_SHAPE: physical detail sample counts")?;
+        let visibility_values=if visibility{
+            let evidence=&actual["firstSurfaceVisibility"];
+            if evidence["schema"]!=VISIBILITY||evidence["shape"]!=json!([rh,rw])||evidence["productionSamplesOnly"]!=true||evidence["additionalRays"]!=0||evidence["opaqueIdentityEstablished"]!=false{
+                return Err("E_EVIDENCE: actual first optical surface observation".into());}
+            Some(evidence["values"].as_array().filter(|a|a.len()==pixels).ok_or("E_SHAPE: actual physical visibility grid")?)
+        }else{None};
+        let mut visibility_digest=Sha256::new();let mut mixed=0usize;
         let exposure=prepared.exposure;let tone=prepared.tone.as_str();
         let(mut minimum,mut maximum)=(u64::MAX,0u64);
         for yy in 0..rh{b.charge(rw as u64*40+1,c)?;for xx in 0..rw{
@@ -183,11 +195,31 @@ pub(super) fn render_detail_prepared(prepared:&mut PreparedDetail,window:[usize;
             // less; never overwrite the existing learned source representation.
             let total=signal+error;
             support[dst]=if total==0.{1.}else if total.is_finite(){(signal/total)as f32}else{0.};
+            if let Some(values)=visibility_values{
+                let agreement=finite(&values[at])?;
+                if !(0.0..=1.0).contains(&agreement){return Err("E_NUMERIC: physical first-surface agreement".into());}
+                // A mixed first optical surface is a valid radiometric pixel;
+                // leave its actual color intact, but do not teach the current
+                // learned local features that it is one coherent material.
+                // Independent pairs and variance are distinct evidence.
+                support[dst]*=agreement as f32;visibility_digest.update(agreement.to_le_bytes());
+                mixed+=usize::from(agreement<1.);
+            }
         }}
         receipt["coveredPixels"]=json!(pixels);receipt["sampleCountRange"]=json!([minimum,maximum]);receipt["samplingComplete"]=json!(true);
         receipt["clip"]=json!([ox,oy,rw,rh]);receipt["actualSensorOrigin"]=json!([ox-fit[0],oy-fit[1]]);
         receipt["paths"]=actual["transport"]["paths"].clone();receipt["finiteDepthBiasPresent"]=actual["transport"]["finiteDepthBiasPresent"].clone();
+        if visibility{
+            let native_mixed=actual["firstSurfaceVisibility"]["mixedPixels"].as_u64().ok_or("E_EVIDENCE: actual mixed optical observations")?;
+            if native_mixed!=mixed as u64{return Err("E_INTEGRITY: first optical surface observation count".into());}
+            receipt["firstSurfaceVisibility"]=json!({"schema":VISIBILITY,"agreementSha256":format!("{:x}",visibility_digest.finalize()),
+                "observedPixels":pixels,"mixedPixels":mixed,"productionSamplesOnly":true,"additionalRays":0,"opaqueIdentityEstablished":false});
+        }
     }else{receipt["samplingComplete"]=json!(true);receipt["state"]=json!("outside-authored-camera-aperture");}
+    if visibility&&receipt.get("firstSurfaceVisibility").is_none(){
+        receipt["firstSurfaceVisibility"]=json!({"schema":VISIBILITY,"agreementSha256":sha(&[]),"observedPixels":0,"mixedPixels":0,
+            "productionSamplesOnly":true,"additionalRays":0,"opaqueIdentityEstablished":false});
+    }
     receipt["sourceProjectionSha256"]=json!(sha(&rgba));
     Ok(Detail{rgba,support,receipt})
 }
@@ -281,6 +313,19 @@ use super::*;
         assert_eq!(&tile.rgba[local*4..local*4+4],&whole.rgba[global*4..global*4+4]);
         assert_eq!(tile.support[local].to_bits(),whole.support[global].to_bits());
     }}}
+    // Same already traced physical samples, no additional ray or changed
+    // radiance. Actual visibility support shares the sensor coordinate
+    // and may only reduce an ambiguous local material contribution.
+    let mut pb=Budget::new(1<<28,1_000_000_000);
+    let mut prepared=prepare_detail(&construction,&wire,[12,8],"r","E02",&mut pb,&c)?;
+    let observed=render_detail_prepared_mode(&mut prepared,[0,0,6,6],&[19;32],false,true,&mut pb,&c)?;
+    assert_eq!(observed.rgba,a.rgba);assert_eq!(observed.receipt["paths"],a.receipt["paths"]);
+    assert_eq!(observed.receipt["firstSurfaceVisibility"]["additionalRays"],0);
+    for (new,old) in observed.support.iter().zip(&a.support){assert!(*new<=*old);}
+    let mut qb=Budget::new(1<<28,1_000_000_000);
+    let overlapping=render_detail_prepared_mode(&mut prepared,[4,2,6,6],&[19;32],true,true,&mut qb,&c)?;
+    assert_eq!(overlapping.rgba,z.rgba);
+    for yy in 2..6{for xx in 4..6{assert_eq!(observed.support[yy*6+xx].to_bits(),overlapping.support[(yy-2)*6+xx-4].to_bits());}}
     // Actual many-triangle source: cold and session-retained preparation
     // must return identical physical observations for any window, not simply
     // a similar rendered image. Account scene preparation separately.

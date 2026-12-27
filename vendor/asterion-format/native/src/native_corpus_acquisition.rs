@@ -1988,7 +1988,16 @@ impl NativeSession{
         let override_base=base!=*provider;
         let retained=||if override_base{Some(base.clone())}else{None};
         let Some(growth)=state["request"].get("specialistCapacityGrowth") else{return Ok((retained(),retention,None,interior_deferred));};
-        let current=declared_parameters(&base)?;let target=next_capacity_target(current)?;
+        let demand=matches!(growth["schema"].as_str(),Some("asterion.progressive-image-specialist/2"|"asterion.progressive-domain-specialist/2"));
+        let current=declared_parameters(&base)?;let target=if demand{current}else{next_capacity_target(current)?};
+        let mut demand_packed=None;
+        if demand&&image{
+            let packed=crate::owned_training::cadence::growth_opportunity(&prior_matched,&BTreeSet::from(["codec"]));
+            let flow=crate::owned_training::cadence::growth_opportunity(&prior_matched,&BTreeSet::from(["image-flow","realistic-image-flow"]));
+            demand_packed=match(packed,flow){(None,None)=>return Ok((retained(),retention,None,Some("Existing learned image roles receive the ordinary course; no distinct matched-source evidence justifies a new specialist".into()))),
+                (Some(_),None)=>Some(true),(None,Some(_))=>Some(false),(Some(p),Some(f))=>Some(p.1>=f.1)};
+        }
+
         let mut priority=Value::Null;
         let family=if image{None}else{
             let components=base["architecture"]["programs"].as_object().ok_or("E_MODEL: actual domain graph roster")?
@@ -1996,12 +2005,13 @@ impl NativeSession{
                 .filter_map(|row|row["attrs"]["optionalSpecialist"].as_str()).collect::<BTreeSet<_>>();
             let rotation=domain_growth::rotating_family(&base,components.len()as u64,b)?;
             let matched=configuration["graphAcquisition"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE;
-            let mut observed=Vec::new();
+            let mut observed=Vec::new();let mut eligible=Vec::new();
             for choice in domain_growth::families(&base,b)?{
                 let anchor=domain_growth::anchors(&base,Some(&choice),b)?;
                 let roles=anchor["targets"].as_array().ok_or("E_MODEL: actual domain teaching mirrors")?.iter()
                     .map(|row|operative::field(row,"graph")).collect::<Result<BTreeSet<_>>>()?;
                 let value=if matched{crate::owned_training::cadence::matched_difficulty(&prior_matched,&roles)}else{crate::owned_training::cadence::difficulty(&prior_cadence,&roles)};
+                if demand{if let Some((count,score))=crate::owned_training::cadence::growth_opportunity(&prior_matched,&roles){eligible.push((choice.clone(),count,score));}}
                 if let Some(value)=value{observed.push((choice,value));}
             }
             // One isolated measured role cannot justify never exploring
@@ -2010,11 +2020,14 @@ impl NativeSession{
             // not the largest raw (incomparable) loss or a declared count.
             observed.sort_by(|(a,x),(z,y)|y.total_cmp(x).then_with(||(a!=&rotation).cmp(&(z!=&rotation))).then_with(||a.cmp(z)));
             let measured=observed.len()>1&&observed.first().map(|v|v.1)!=observed.last().map(|v|v.1);
-            let chosen=if measured{observed[0].0.clone()}else{rotation};
+            eligible.sort_by(|(a,_,x),(z,_,y)|y.total_cmp(x).then_with(||a.cmp(z)));
+            let chosen=if demand{let Some(best)=eligible.first()else{return Ok((retained(),retention,None,Some("Existing domain specialists receive this course; no distinct matched-source evidence justifies expansion".into())))};best.0.clone()}
+                else if measured{observed[0].0.clone()}else{rotation};
             priority=json!({"schema":"asterion.measured-teaching-specialist-selection/1","family":chosen,
-                "mode":if measured&&matched{"matched-exact-view-training-difficulty"}else if measured{"observed-relative-training-difficulty"}else{"stable-domain-rotation"},
+                "mode":if demand{"distinct-original-repeated-course-nonimprovement-experiment"}else if measured&&matched{"matched-exact-view-training-difficulty"}else if measured{"observed-relative-training-difficulty"}else{"stable-domain-rotation"},
                 "observed":observed.iter().map(|(family,difficulty)|json!({"family":family,"relativeDifficulty":difficulty})).collect::<Vec<_>>(),
                 "independentQualityVerified":false});
+            if demand{priority["growthCandidates"]=json!(eligible);}
             Some(chosen)
         };
         let packing=&base["architecture"]["source"]["imageProfile"]["artworkDetailPacking"];
@@ -2025,7 +2038,9 @@ impl NativeSession{
         let flow_count=base["architecture"]["programs"].as_object().into_iter().flat_map(|m|m.values())
             .flat_map(|graph|graph["nodes"].as_array().into_iter().flatten()).filter_map(|row|row["attrs"]["optionalSpecialist"].as_str())
             .collect::<BTreeSet<_>>().len().saturating_sub(packed_count);
-        let packed_growth=image&&!refinement_applied&&!typed_observation_applied&&!radiance_applied&&!foundation_applied&&packing.get("interiorWeight").is_some()&&(interior_applied||packed_count<=flow_count);
+        let packed_available=image&&!refinement_applied&&!typed_observation_applied&&!radiance_applied&&!foundation_applied&&packing.get("interiorWeight").is_some();
+        if demand_packed==Some(true)&&!packed_available{return Ok((retained(),retention,None,Some("The measured packed-detail role retains its existing teacher until its exact packed route is available".into())));}
+        let packed_growth=packed_available&&demand_packed.unwrap_or(interior_applied||packed_count<=flow_count);
         let (channels,positions,packed_factor)=if packed_growth{
             let shape=crate::owned_inference::integers(&base["architecture"]["programs"]["codec"]["inputs"]["texture_source"]["shape"])?;
             let [_,c,h,w]:[usize;4]=shape.try_into().map_err(|_|"E_SHAPE: actual packed detail source grid")?;
@@ -2059,8 +2074,12 @@ impl NativeSession{
         let width_by_write=self.task_runtime.as_ref().and_then(|v|v["retainedAcquisitionWriteBytes"].as_u64())
             .map(|n|libm::sqrt((n/20)as f64)as u64).unwrap_or(u64::MAX);
         let expansion=libm::sqrt(target as f64/current as f64).max(2.);
-        let depth_goal=(base["architecture"]["source"]["ownedArchitecture"]["depth"].as_u64().unwrap_or(1)as f64*expansion).max(2.);
-        let width=((2.*channels as f64*expansion)as u64).max(libm::sqrt(cap as f64/depth_goal)as u64);
+        // New ordinary courses try the least costly independent nonlinear
+        // contextual branch at the actual learned feature width. Future
+        // courses may expand again; historical explicit /1 requests retain
+        // the original capacity-ladder proposal and no architecture ceiling.
+        let depth_goal=if demand{2.}else{(base["architecture"]["source"]["ownedArchitecture"]["depth"].as_u64().unwrap_or(1)as f64*expansion).max(2.)};
+        let width=if demand{channels.max(1)}else{((2.*channels as f64*expansion)as u64).max(libm::sqrt(cap as f64/depth_goal)as u64)};
         let requested_width=width.min(width_by_storage).min(width_by_memory).min(width_by_write);
         let width=requested_width.min(libm::sqrt((cap/2)as f64)as u64);
         if width==0{return Ok((retained(),retention,None,deferred()));}
@@ -2071,7 +2090,8 @@ impl NativeSession{
         // pointwise hidden branch if native positions and actual grant allow.
         // Packed pixel-specialist history remains distinct and exact.
         let contextual=if !packed_growth&&positions>1{
-            crate::owned_contextual_growth::choose(requested_width,depth_goal as u64,channels,positions,cap,available,work_limit)
+            if demand{crate::owned_contextual_growth::choose_compact(requested_width,depth_goal as u64,channels,positions,cap,available,work_limit)}
+            else{crate::owned_contextual_growth::choose(requested_width,depth_goal as u64,channels,positions,cap,available,work_limit)}
         }else{None};
         let (width,depth,parameter_estimate,activation_estimate,operation_estimate)=if let Some(choice)=&contextual{
             (choice.width,choice.depth,choice.parameters,choice.activation,choice.work)
@@ -2114,13 +2134,14 @@ impl NativeSession{
             Err(error)=>return Err(error)
         }
         let base_digest=operative::digest_metered("native-progressive-image-base-proposal",&base,&mut |n|b.charge(n,0))?;
-        let record=json!({"schema":if image{"asterion.progressive-image-specialist-growth/1"}else{"asterion.progressive-domain-specialist-growth/1"},"family":family,"growthKind":if packed_growth{"packed-detail"}else if image{"deep-flow"}else{"native-domain"},"selectionEvidence":priority,"sparseCourse":sparse_course,"interiorTeacherApplied":interior_applied,"codecRadianceTeacherApplied":codec_radiance_applied,"coarseParentTeacherApplied":refinement_applied,"typedObservationTeacherApplied":typed_observation_applied,"radianceTeacherApplied":radiance_applied,"foundationTeacherApplied":foundation_applied,"plan":plan,"baseProposalDigest":base_digest,
+        let mut record=json!({"schema":if image{"asterion.progressive-image-specialist-growth/1"}else{"asterion.progressive-domain-specialist-growth/1"},"family":family,"growthKind":if packed_growth{"packed-detail"}else if image{"deep-flow"}else{"native-domain"},"selectionEvidence":priority,"sparseCourse":sparse_course,"interiorTeacherApplied":interior_applied,"codecRadianceTeacherApplied":codec_radiance_applied,"coarseParentTeacherApplied":refinement_applied,"typedObservationTeacherApplied":typed_observation_applied,"radianceTeacherApplied":radiance_applied,"foundationTeacherApplied":foundation_applied,"plan":plan,"baseProposalDigest":base_digest,
             "newParameters":combined,"deepParameters":new_slots,"packedParameters":earlier_fresh,
-            "previousDeclaredParameters":current,"actualDeclaredParameters":actual,"target":target,
+            "previousDeclaredParameters":current,"actualDeclaredParameters":actual,"target":if demand{actual}else{target},
             "branchMasterAndMomentBytes":new_parameters.checked_mul(20).ok_or("E_LIMIT: logical specialty storage")?,
             "branchActivationEstimate":activation_estimate,
             "branchOperationEstimate":operation_estimate,
             "qualityVerified":false});
+        if demand{record["demandDrivenExperiment"]=json!(true);}
         Ok((Some(expanded),retention,Some(record),None))
     }
 
@@ -2369,8 +2390,8 @@ impl NativeSession{
             animation_replay_focus::bind_source(request,&configuration)?;
             if let Some(growth)=request.get("specialistCapacityGrowth"){
                 let valid=match derivative{
-                    "E01"|"E02"=>growth["schema"]=="asterion.progressive-image-specialist/1",
-                    "E03"|"E04"|"E05"=>growth["schema"]=="asterion.progressive-domain-specialist/1"&&request.get("incrementalParent").is_some(),
+                    "E01"|"E02"=>growth["schema"]=="asterion.progressive-image-specialist/1"||growth["schema"]=="asterion.progressive-image-specialist/2",
+                    "E03"|"E04"|"E05"=>growth["schema"]=="asterion.progressive-domain-specialist/2"||growth["schema"]=="asterion.progressive-domain-specialist/1"&&request.get("incrementalParent").is_some(),
                     _=>false,
                 };
                 if !valid||request["mode"]!="original"||
@@ -3234,7 +3255,8 @@ impl NativeSession{
                     if configuration["graphAcquisition"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE{
                         if let Some(stages)=outcome["result"].get("stageTeachingObservations"){
                             let course=operative::field(state,"requestDigest")?;
-                            match crate::owned_training::cadence::merge_matched(&state["matchedTeachingCadence"],stages,rows,course,b){
+                            let demand=matches!(state["request"]["specialistCapacityGrowth"]["schema"].as_str(),Some("asterion.progressive-image-specialist/2"|"asterion.progressive-domain-specialist/2"));
+                            match crate::owned_training::cadence::merge_matched_mode(&state["matchedTeachingCadence"],stages,rows,course,demand,b){
                                 Ok(matched)=>state["matchedTeachingCadence"]=matched,
                                 Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
                                     state["progress"]["matchedTeachingDiagnosticDeferred"]=json!(true);
