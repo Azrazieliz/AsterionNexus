@@ -62,11 +62,16 @@ internal object NexusVoicePhrases {
         require(delivery==null||inventory.deliveryControl){"This Voice edition has no acquired delivery control."}
         if(!inventory.nativePlanner)return@read script
         var attempted=0
+        val contextPolicy="asterion.voice-contextual-preflight/1"
+        val contextual=checked.optString("contextualPlanningPolicy")==contextPolicy
+        var history=""
+        var accepted=0
         NexusVoicePhrasePlan.measuredDraft(script,signal::throwIfCanceled){text->
             progress("Planning exact vocal timing · ${++attempted} measured segments")
             val request=JSONObject().put("method","nativeVoicePhrase").put("expected",pin.revision).put("mode","plan")
                 .put("text",text).put("language","").put("phones",JSONArray()).put("notes",JSONArray())
                 .put("seed",JSONArray(List(32){0})).apply{learnedRoute?.let{put("audioSpecialistRoute",it)};delivery?.let{put("voiceDelivery",it.wire())}}
+            if(contextual)request.put("planningPrior",JSONObject().put("policy",contextPolicy).put("ordinal",accepted).put("previousText",history))
             try{
                 val observed=JSONObject(native.request(request.toString()))
                 require(observed.getString("revision")==pin.revision&&observed.getBoolean("planOnly")&&
@@ -74,6 +79,17 @@ internal object NexusVoicePhrases {
                     observed.getInt("phoneCount") in 1..inventory.capacity)
                 learnedRoute?.let{require(p.same(it,observed.getJSONObject("audioSpecialistSelection")))}
                 delivery?.let{require(p.same(it.wire(),observed.getJSONObject("voiceDelivery")))}
+                if(contextual){
+                    val context=observed.getJSONObject("contextualPlanning")
+                    val next=context.getString("nextHistory")
+                    val joined=if(history.isEmpty())text else "$history\n$text"
+                    require(context.getString("policy")==contextPolicy&&context.getInt("ordinal")==accepted&&
+                        !context.getBoolean("usesFutureTarget")&&!context.getBoolean("claimsDeliveredAudio")&&
+                        context.getInt("priorUsedBytes") in 0..p.utf8(history).size&&
+                        p.utf8(next).size<=context.getInt("historyCapacity")&&joined.endsWith(next)&&
+                        listOf("previousTextDigest","instructionDigest","nextHistoryDigest").all{p.sha.matches(context.getString(it))})
+                    history=next;accepted=Math.addExact(accepted,1)
+                }
                 true
             }catch(e:Exception){
                 signal.throwIfCanceled()

@@ -68,6 +68,16 @@ def physical_controls(version, identity, authority):
         roughness=row.get('roughness')
         need(numeric(roughness) and 0<=roughness<=1,'Actual surface roughness')
         field(f'/scene/materials/{index}/roughness',f'Material {index+1} roughness',roughness,scalar(0,1))
+        directional=row.get('anisotropicSurface')
+        if 'anisotropicSurface' in row:
+            need(row['kind'] in ('conductor','dielectric') and isinstance(directional,dict) and set(directional)=={'roughnessAxes','uvSet','rotationRadians'},'Actual directional microfacet law')
+            axes=directional['roughnessAxes']
+            need(isinstance(axes,list) and len(axes)==2 and all(numeric(v) and 0<v<=1 for v in axes),'Actual positive directional roughness axes')
+            need(type(directional['uvSet']) is int and directional['uvSet']>=0 and numeric(directional['rotationRadians']),'Actual UV-frame identity and orientation')
+            field(f'/scene/materials/{index}/anisotropicSurface/roughnessAxes',f'Material {index+1} directional roughness U/V',axes,
+                {'type':'array','minItems':2,'maxItems':2,'items':scalar(maximum=1,positive=True)})
+            field(f'/scene/materials/{index}/anisotropicSurface/rotationRadians',f'Material {index+1} directional highlight orientation',directional['rotationRadians'],scalar(),'rad')
+
         vector(f'/scene/materials/{index}/albedo',f'Material {index+1} spectral reflectance',row.get('albedo'),len(wavelengths),None,0,1)
         vector(f'/scene/materials/{index}/emissionRadiance',f'Material {index+1} spectral emission',row.get('emissionRadiance'),len(wavelengths),'per-nm',0)
         # Coupled surface/medium optical index is not exposed as an independent

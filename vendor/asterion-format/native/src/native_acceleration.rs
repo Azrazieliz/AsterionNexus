@@ -144,6 +144,33 @@ impl State{
         self.avoided_slower_routes=self.avoided_slower_routes.saturating_add(avoided_slower);
         routes
     }
+    /// A dependency-ready wave must respect the same actual qualification
+    /// history as an ordinary single operation. Otherwise repeatedly
+    /// dispatching an unqualified device proposal and THEN calculating the
+    /// complete CPU oracle defeats the selective training policy.
+    /// Unlike a serial route, an independently qualified device that is
+    /// individually slower may still be useful concurrently with a distinct
+    /// physical backend, so the wave retains that possibility for its
+    /// combined makespan calculation.
+    fn wave_candidates(&mut self,op:&str,stage:u32,arg:usize,args:&[&Tensor],mut routes:Vec<Route>)->Vec<Route>{
+        if !self.ordinary_training||!self.consume_complete_paged_adjoint||self.qualifications.observing(){return routes;}
+        let phase=if stage==0{"forward"}else{"backward"};
+        let Some(rule)=self.rules.get(&format!("{op}/{phase}"))else{return routes;};
+        if rule.required{return routes;}
+        let shapes=args.iter().map(|t|t.shape.clone()).collect::<Vec<_>>();
+        let mut skipped=0u64;
+        routes.retain(|route|{
+            let Some(cost)=self.known_cost(&CostKey::new(op,stage,arg,args,route))else{return true;};
+            if cost.failed>=3&&cost.accepted==0{return false;}
+            if cost.accepted<2||cost.reference_ns==0{return true;}
+            let possible=rule.qualified&&self.qualifications.potential_route(
+                op,phase,&shapes,backend(route.backend),precision(route.precision),&self.parameter_scope);
+            if !possible{skipped+=1;return false;}
+            true
+        });
+        self.avoided_unqualified_routes=self.avoided_unqualified_routes.saturating_add(skipped);
+        routes
+    }
     fn pair(&self,op:&str,args:&[&Tensor],routes:&[Vec<Route>],works:&[u64])->Option<[Route;2]>{
         if routes.len()<2||!matches!(op,"linear"|"batch_matmul")||works[0].min(works[1])<32*64*64*8{return None;}
         #[cfg(not(target_os="android"))]return None;
@@ -1127,6 +1154,23 @@ mod source_authored_tests {
         state.rules.get_mut("relu/forward").unwrap().required=false;state.consume_complete_paged_adjoint=false;
         assert_eq!(state.ranked("relu",0,0,&args,&policy.routes,100).len(),1);
         assert!(!state.skip_discarded_paged_route("relu","forward"));
+    }
+    #[test]
+    fn ordinary_wave_candidates_do_not_repeat_measured_unqualified_device_and_cpu_oracles(){
+        let tensor=Tensor::new(vec![1,2],vec![1.0,2.0]).unwrap();let operands=[&tensor];
+        let qnn=Route{backend:2,precision:2,quantization:Value::Null};
+        let gpu=Route{backend:1,precision:1,quantization:Value::Null};
+        let mut policy=rule();policy.routes=vec![qnn.clone(),gpu.clone()];policy.qualified=true;
+        let mut state=State{ordinary_training:true,consume_complete_paged_adjoint:true,..State::default()};
+        state.rules.insert("relu/forward".into(),policy.clone());
+        state.costs.insert(CostKey::new("relu",0,0,&operands,&qnn),Cost{accepted:2,failed:0,mean_ns:10,reference_ns:100});
+        let remaining=state.wave_candidates("relu",0,0,&operands,policy.routes.clone());
+        assert_eq!(remaining.len(),1);assert_eq!(remaining[0].backend,1);assert_eq!(state.avoided_unqualified_routes,1);
+        state.rules.get_mut("relu/forward").unwrap().required=true;
+        assert_eq!(state.wave_candidates("relu",0,0,&operands,policy.routes.clone()).len(),2);
+        state.rules.get_mut("relu/forward").unwrap().required=false;
+        state.consume_complete_paged_adjoint=false;
+        assert_eq!(state.wave_candidates("relu",0,0,&operands,policy.routes).len(),2);
     }
     #[test]
     fn strict_adjoint_comparison_does_not_hide_f64_rounding(){

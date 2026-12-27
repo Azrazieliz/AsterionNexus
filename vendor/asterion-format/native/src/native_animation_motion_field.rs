@@ -81,6 +81,8 @@ impl MotionField{
         let accepted=rank_two&&measured_error<grid_error&&grid_error.is_finite()&&measured_error.is_finite();
         Ok(Self{anchors,accepted,pairs,grid_error,measured_error})
     }
+    pub(super) fn source_points(&self)->Vec<XY>{self.anchors.iter().flatten().map(|s|s.p).collect()}
+    pub(super) fn measured_at(&self,p:XY)->Option<XY>{self.anchors.iter().flatten().find(|s|s.p==p).map(|s|s.v).or_else(||self.at(p))}
     pub(super) fn at(&self,p:XY)->Option<XY>{if self.accepted{interpolated(&self.anchors,p,None)}else{None}}
 }
 

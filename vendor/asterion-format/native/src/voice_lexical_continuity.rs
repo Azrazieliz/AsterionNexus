@@ -8,6 +8,36 @@ use sha2::{Sha256,Digest};
 use std::collections::BTreeMap;
 pub(crate) const POLICY:&str="asterion.voice-acquired-lexical-continuation/1";
 pub(crate) const HISTORY_POLICY:&str="asterion.voice-delivered-lexical-history/1";
+pub(crate) const PLANNING_POLICY:&str="asterion.voice-contextual-preflight/1";
+/// Exactly one native brief binding is shared by production and planning,
+/// so acquired phonology/performance/timing see the same literal context.
+pub(crate) fn bind_instruction(program:&mut Value)->Result<Value>{
+    let prior=json!({"op":"get","value":{"op":"input","path":""},"path":"/voicePriorText","default":{"op":"const","value":""}});
+    let brief=program["body"]["value"]["bindings"].as_array_mut().and_then(|v|v.iter_mut().find(|r|r["name"]=="brief"))
+        .ok_or("E_MODEL: acquired contextual Voice brief")?;
+    let port=brief.pointer_mut("/value/value/request/fields/inputs/fields/captured_context/fields/instruction")
+        .ok_or("E_MODEL: exact prior-literal Voice input")?;
+    if *port!=json!({"op":"const","value":""}){return Err("E_MODEL: original Voice lexical capture changed".into())}
+    *port=prior.clone();Ok(prior)
+}
+/// Preflight observes the owner's already-planned literal text, not a
+/// delivered waveform. The actual production and planner consume the same
+/// prior-only suffix projector; successful planning can retain its literal
+/// history while failed candidate cuts cannot advance it.
+pub(super) fn planning(row:&Value,text:&str,capacity:usize)->Result<(String,Value)>{
+    let previous=row["previousText"].as_str().filter(|v|v.len()<=capacity).ok_or("E_CAPACITY: complete prior planned Voice history")?;
+    let ordinal=row["ordinal"].as_u64().ok_or("E_CLOCK: planned Voice ordinal")?;
+    if row["policy"]!=PLANNING_POLICY||row.as_object().is_none_or(|v|v.len()!=3)||ordinal==0&&!previous.is_empty(){
+        return Err("E_SCOPE: exact prior planned Voice text".into())
+    }
+    let prior=instruction(previous,text,&Value::Null,capacity)?;
+    let next=retain_history(previous,text,capacity)?;
+    Ok((prior.clone(),json!({"policy":PLANNING_POLICY,"ordinal":ordinal,"historyCapacity":capacity,
+        "priorUsedBytes":prior.len(),"previousTextDigest":crate::operative::digest("voice-lexical-history",&json!(previous))?,
+        "instructionDigest":crate::operative::digest("voice-lexical-instruction",&json!(prior))?,
+        "nextHistoryDigest":crate::operative::digest("voice-lexical-history",&json!(next))?,
+        "nextHistory":next,"usesFutureTarget":false,"claimsDeliveredAudio":false})))
+}
 fn bytes(text:&str,prior:&str,score:&Value)->Result<String>{Ok(serde_json::to_string(&json!({"instruction":prior,"sourceScore":score,"transcript":text}))?)}
 pub(crate) fn instruction(previous:&str,text:&str,score:&Value,capacity:usize)->Result<String>{
     // Keep an exact suffix of prior text, never add a future word or
@@ -134,6 +164,30 @@ pub(crate) fn project(source:&Value,fields:&mut Value,role:&str,visit:u64)->Resu
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn native_plan_and_delivery_share_identical_prior_bound_phonology_and_clock(){
+        for source in [include_str!("bootstrap_voice.json"),include_str!("bootstrap_voice_identity.json")]{
+            let template:Value=serde_json::from_str(source).unwrap();
+            let mut production=template["window"].clone();let mut planner=production.clone();
+            let rows=planner["body"]["value"]["bindings"].as_array_mut().unwrap();
+            let end=rows.iter().position(|r|r["name"]=="timeline").unwrap();rows.truncate(end+1);
+            let prior=bind_instruction(&mut production).unwrap();
+            assert_eq!(bind_instruction(&mut planner).unwrap(),prior);
+            assert_eq!(planner["body"]["value"]["bindings"].as_array().unwrap(),&production["body"]["value"]["bindings"].as_array().unwrap()[..end+1]);
+            assert_ne!(template["window"]["body"]["value"]["bindings"],production["body"]["value"]["bindings"]);
+        }
+    }
+    #[test]fn contextual_preflight_uses_same_actual_literal_projection_as_delivery()->Result<()>{
+        let first=json!({"policy":PLANNING_POLICY,"ordinal":0,"previousText":""});
+        let (opening,a)=planning(&first,"First original words.",99)?;
+        assert_eq!(opening,"");assert_eq!(a["nextHistory"],"First original words.");
+        let second=json!({"policy":PLANNING_POLICY,"ordinal":1,"previousText":a["nextHistory"]});
+        let text="次の原文";
+        let (prior,z)=planning(&second,text,99)?;
+        assert_eq!(prior,instruction("First original words.",text,&Value::Null,99)?);
+        assert_eq!(z["nextHistory"],retain_history("First original words.",text,99)?);
+        assert!(!z["claimsDeliveredAudio"].as_bool().unwrap());
+        let mut changed=first;changed["previousText"]=json!("No prior");assert!(planning(&changed,text,99).is_err());Ok(())
+    }
     #[test]fn observed_suffix_teaches_exact_prior_only_support_and_measured_performance()->Result<()>{
         let text="ab cd";
         let target=json!({"language":"en","units":[{"phone":1,"start":0,"end":2,"stress":0.2,"boundary":"word"},{"phone":2,"start":3,"end":4,"stress":0.5,"boundary":"none"},{"phone":3,"start":4,"end":5,"stress":0.7,"boundary":"word"}]});

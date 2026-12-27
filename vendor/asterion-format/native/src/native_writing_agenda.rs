@@ -125,6 +125,14 @@ pub(super) fn focused_condition(capture:String,rows:&[Value],carriage:&Value,b:&
     fits:impl FnMut(&str,&mut Budget<'_>)->Result<bool>)->Result<(String,Value)>{
     event_recall::condition(capture,rows,carriage,b,fits)
 }
+#[path="native_writing_goals.rs"]mod goals;
+pub(super) fn goal_condition(capture:String,rows:&[Value],carriage:&Value,b:&mut Budget<'_>,
+    mut fits:impl FnMut(&str,&mut Budget<'_>)->Result<bool>)->Result<(String,Value)>{
+    let (capture,goal_receipt)=goals::condition(capture,carriage,b,&mut fits)?;
+    let (capture,mut receipt)=event_recall::condition(capture,rows,carriage,b,fits)?;
+    receipt["characterObjectiveRecall"]=goal_receipt;
+    Ok((capture,receipt))
+}
 pub(super) fn condition(mut capture:String,rows:&[Value],b:&mut Budget<'_>,
     mut fits:impl FnMut(&str,&mut Budget<'_>)->Result<bool>)->Result<(String,Value)>{
     let mut admitted=Vec::new();let mut omitted=Vec::new();let mut perspectives=Vec::new();let mut event_graphs=Vec::new();

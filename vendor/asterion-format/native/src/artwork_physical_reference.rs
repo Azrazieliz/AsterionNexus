@@ -34,13 +34,14 @@ fn source(construction:&Value,wire:&str,b:&mut Budget,c:&AtomicBool)->Result<(Va
     let materialized=if let Some(wrapper)=wrapper{instances::materialize(&mut physical,&wrapper,auth,construction,b,c)?}else{physical.as_object_mut().ok_or("E_TYPE: actual authored physical reference")?.remove("characterInstanceEvidence");0};
     Ok((physical,materialized))
 }
-const LIGHT_POLICIES:[(&str,&str,&str);3]=[
+const LIGHT_POLICIES:[(&str,&str,&str);4]=[
     ("physicalPointVisibility","pointLightVisibility",crate::owned_transport::POINT_NULL_VISIBILITY),
     ("physicalAreaVisibility","areaLightVisibility",crate::owned_transport::AREA_NULL_VISIBILITY),
     ("physicalPlanarRefraction","planarPointRefraction",crate::owned_transport::PLANAR_POINT_REFRACTION),
+    ("physicalAnisotropicSurface","anisotropicSurface",crate::owned_transport::ANISOTROPIC_SURFACE),
 ];
-fn light_policies(construction:&Value,program:&mut Value)->Result<[bool;3]>{
-    let mut enabled=[false;3];
+fn light_policies(construction:&Value,program:&mut Value)->Result<[bool;4]>{
+    let mut enabled=[false;4];
     for (i,(bridge,field,schema)) in LIGHT_POLICIES.iter().copied().enumerate(){
         let requested=construction.get(bridge);
         if requested.is_some()&&requested.and_then(Value::as_str)!=Some(schema){return Err("E_SCOPE: actual Artwork light visibility policy".into());}
@@ -52,15 +53,15 @@ fn light_policies(construction:&Value,program:&mut Value)->Result<[bool;3]>{
     }
     Ok(enabled)
 }
-fn bridge_light_policies(construction:&Value)->Result<[bool;3]>{
-    let mut enabled=[false;3];
+fn bridge_light_policies(construction:&Value)->Result<[bool;4]>{
+    let mut enabled=[false;4];
     for (i,(bridge,_,schema)) in LIGHT_POLICIES.iter().copied().enumerate(){
         if construction.get(bridge).is_some()&&construction[bridge]!=schema{return Err("E_SCOPE: actual Artwork light visibility policy".into());}
         enabled[i]=construction[bridge]==schema;
     }
     Ok(enabled)
 }
-fn light_receipt(receipt:&mut Value,observed:Option<&Value>,enabled:[bool;3])->Result<()>{
+fn light_receipt(receipt:&mut Value,observed:Option<&Value>,enabled:[bool;4])->Result<()>{
     for (i,(_,field,schema)) in LIGHT_POLICIES.iter().copied().enumerate(){
         if enabled[i]{
             if observed.is_some_and(|o|o["transport"][field]!=schema){return Err("E_INTEGRITY: actual light visibility not executed".into());}
@@ -71,6 +72,14 @@ fn light_receipt(receipt:&mut Value,observed:Option<&Value>,enabled:[bool;3])->R
                     return Err("E_EVIDENCE: actual planar refraction connection counts".into());
                 }
                 receipt["planarPointRefractionEvidence"]=evidence.clone();
+            }}
+            if field=="anisotropicSurface"{if let Some(o)=observed{
+                let evidence=&o["transport"]["anisotropicSurfaceEvidence"];
+                if ["actualDirectionalMaterials","actualDirectionalTriangles","surfaceEvaluationsThisStage"].iter().any(|k|evidence[*k].as_u64().is_none())||
+                    evidence["actualUvTangentFrame"]!=true||evidence["countsIncludeExecutedPilotAndProduction"]!=true||evidence["materialIdentityInferred"]!=false{
+                    return Err("E_EVIDENCE: actual anisotropic material observations".into());
+                }
+                receipt["anisotropicSurfaceEvidence"]=evidence.clone();
             }}
         }
     }
@@ -152,7 +161,7 @@ pub(super) struct Detail{pub rgba:Vec<u8>,pub support:Vec<f32>,pub subject_block
 /// requests. Numeric memory admission is retained by the owning session.
 pub(super) struct PreparedDetail{
     authority:Value,revision:String,head:String,canvas:[usize;2],fit:[usize;4],maximum:[usize;2],exposure:f64,tone:String,
-    owned:crate::owned_transport::PreparedWindow,bytes:u64,work:u64,light_visibility:[bool;3],bridge_light_visibility:[bool;3],character_instances:Value,character_objects:Vec<(usize,String)>,
+    owned:crate::owned_transport::PreparedWindow,bytes:u64,work:u64,light_visibility:[bool;4],bridge_light_visibility:[bool;4],character_instances:Value,character_objects:Vec<(usize,String)>,
 }
 impl PreparedDetail{
     pub(super) fn matches(&self,construction:&Value,wire:&str,canvas:[usize;2],revision:&str,head:&str)->Result<bool>{

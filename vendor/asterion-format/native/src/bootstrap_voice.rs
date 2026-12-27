@@ -369,10 +369,31 @@ fn window(
     if audio_routing::bind(&mut plan,&refs["audioSpecialistHeads"],true,b)?{
         plan_contract["inputs"]["audioSpecialistRoute"]=contract("e06","plan/voice",&["audioSpecialistRoute"],&[])["inputs"]["audioSpecialistRoute"].clone();
     }
+    // Preserve the exact historical planner. Newly admitted lexical
+    // editions also export the same phonology/performance prefix with the
+    // actual prior-literal port used by their production controller.
+    let contextual=if lexical_continuity{
+        let mut contextual=plan.clone();let mut contextual_contract=plan_contract.clone();
+        let prior=crate::native_session::voice_phrase::lexical::bind_instruction(&mut contextual)?;
+        contextual["body"]["value"]["body"]["fields"]["voicePriorText"]=prior;
+        contextual_contract["inputs"]["voicePriorText"]=contract("e06","plan/voice-contextual",&["voicePriorText"],&[])["inputs"]["voicePriorText"].clone();
+        Some((contextual,contextual_contract))
+    }else{None};
     let _plan=em.mechanism("plan/voice",plan,"native.program",plan_contract,true,b)?;
-    let planning_roots=em.exports["plan/voice"]["closureRoots"].as_array_mut().ok_or("E_MODEL: Voice planning dependencies")?;
-    for k in ["context","phonology","performance","singing-performance"]{
-        planning_roots.push(json!({"table":"mechanisms","id":refs[k]}));
+    if let Some((program,mut exact_contract))=contextual{
+        // Use exact operation-specific contract identity; clone optional
+        // ports from the matched base planner rather than dropping them.
+        let mut own=contract("e06","plan/voice-contextual",&["instruction","phones","notes","revision","seed","voicePriorText"],&["pronunciation","timeline","voicePriorText"]);
+        own["inputs"]=exact_contract["inputs"].take();
+        let _contextual=em.mechanism("plan/voice-contextual",program,"native.program",own,true,b)?;
+    }
+    for name in ["plan/voice","plan/voice-contextual"]{
+        if let Some(export)=em.exports.get_mut(name){
+            let planning_roots=export["closureRoots"].as_array_mut().ok_or("E_MODEL: Voice planning dependencies")?;
+            for k in ["context","phonology","performance","singing-performance"]{
+                planning_roots.push(json!({"table":"mechanisms","id":refs[k]}));
+            }
+        }
     }
     if score_conditioned{
         let source_score=json!({"op":"get","value":{"op":"input","path":""},"path":"/voiceSourceScore","default":{"op":"const","value":null}});
@@ -384,11 +405,7 @@ fn window(
         templates["productionContract"]["inputs"]["voiceSourceScore"]=contract("e06","produce/voice",&["voiceSourceScore"],&[])["inputs"]["voiceSourceScore"].clone();
     }
     if lexical_continuity{
-        let prior=json!({"op":"get","value":{"op":"input","path":""},"path":"/voicePriorText","default":{"op":"const","value":""}});
-        let brief=program["body"]["value"]["bindings"].as_array_mut().and_then(|v|v.iter_mut().find(|r|r["name"]=="brief")).ok_or("E_MODEL: lexical continuity acquired brief")?;
-        let port=brief.pointer_mut("/value/value/request/fields/inputs/fields/captured_context/fields/instruction").ok_or("E_MODEL: exact lexical continuation input")?;
-        if *port!=json!({"op":"const","value":""}){return Err("E_MODEL: original empty lexical capture changed".into())}
-        *port=prior.clone();
+        let prior=crate::native_session::voice_phrase::lexical::bind_instruction(&mut program)?;
         program.pointer_mut("/body/value/body/body/fields/objects/items/1/fields/payload/fields").and_then(Value::as_object_mut).ok_or("E_MODEL: lexical Voice receipt")?.insert("voicePriorText".into(),prior);
         templates["productionContract"]["inputs"]["voicePriorText"]=contract("e06","produce/voice",&["voicePriorText"],&[])["inputs"]["voicePriorText"].clone();
     }

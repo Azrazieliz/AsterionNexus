@@ -17,13 +17,21 @@ pub(crate) fn execute_reverse_wave(_: &[ReverseJob<'_>],_:&mut Budget,_:&AtomicB
 #[cfg(target_os="android")]
 mod android{
 use super::*;
-fn choose(state:&State,jobs:&[ReverseJob<'_>])->Result<Option<Vec<Route>>>{
+fn choose(state:&mut State,jobs:&[ReverseJob<'_>])->Result<Option<Vec<Route>>>{
     let mut choices=Vec::new();
     for job in jobs{
         let rule=state.rules.get(&format!("{}/backward",job.op));
+        let required=rule.is_some_and(|r|r.required);
         let mut routes=rule.map(|v|v.routes.clone()).unwrap_or_default();
         routes.retain(|r|r.backend==1||r.backend==2&&r.precision==2&&matches!(job.op,"linear"|"batch_matmul")&&job.args.len()==2);
-        if rule.is_none_or(|v|!v.required){routes.push(Route{backend:0,precision:1,quantization:Value::Null});}
+        // This wave receiver publishes a complete node's adjoints. If one
+        // edge cannot benefit from a device proposal, leave the independent
+        // serial edge dispatcher free to route the other edges.
+        for(i,_)in job.args.iter().enumerate(){
+            routes=state.wave_candidates(job.op,1,i,&job.args,routes);
+            if routes.is_empty(){break;}
+        }
+        if !required{routes.push(Route{backend:0,precision:1,quantization:Value::Null});}
         let mut estimates=Vec::new();for route in routes{
             let mut sum=0u64;for(i,t)in job.args.iter().enumerate(){
                 let w=if code(job.op).is_some(){work(job.op,&job.args,job.attrs,t.values.len(),1,i)?}else{(t.values.len()as u64).saturating_mul(32)};
@@ -66,7 +74,7 @@ pub(super) fn run(jobs:&[ReverseJob<'_>],b:&mut Budget,c:&AtomicBool)->Result<Op
             total=total.checked_add(t.values.len()as u64).ok_or("E_LIMIT: reverse-wave output count")?;}
         total=total.checked_add(job.upstream.len()as u64).ok_or("E_LIMIT: reverse-wave upstream count")?;
     }
-    let Some(routes)=choose(&b.acceleration,jobs)?else{return Ok(None);};
+    let Some(routes)=choose(&mut b.acceleration,jobs)?else{return Ok(None);};
     let reserve=total.checked_mul(40).and_then(|n|n.checked_add((jobs.len()as u64)*(2<<20))).ok_or("E_LIMIT: reverse-wave workspace")?;
     if reserve>b.max_bytes.saturating_sub(b.live_bytes)/2{return Ok(None);}
     let baseline=b.live_bytes;

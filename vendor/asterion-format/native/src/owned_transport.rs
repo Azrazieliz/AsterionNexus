@@ -8,6 +8,8 @@ use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::sync::atomic::AtomicBool;
+#[path="owned_transport_anisotropic.rs"]mod anisotropic;
+pub(crate) const ANISOTROPIC_SURFACE:&str="asterion.transport-anisotropic-microfacet/1";
 #[path="owned_transport_fields.rs"]mod fields;
 #[path="owned_transport_volume.rs"]mod volume;
 #[path="owned_transport_motion.rs"]mod motion;
@@ -48,12 +50,12 @@ impl Rng{
 }
 #[derive(Clone,Copy)]struct Ray{origin:V,direction:V}
 #[derive(Clone,Copy)]struct Triangle{points:[V;3],normal:V,vertex_normals:Option<[V;3]>,area:f64,material:usize,object:usize}
-struct Material{kind:String,reflectance:Vec<f64>,eta:Vec<f64>,k:Vec<f64>,emission:Vec<f64>,roughness:f64,two_sided:bool,medium:Option<usize>,fields:fields::Fields}
+struct Material{kind:String,reflectance:Vec<f64>,eta:Vec<f64>,k:Vec<f64>,emission:Vec<f64>,roughness:f64,two_sided:bool,medium:Option<usize>,fields:fields::Fields,anisotropy:Option<anisotropic::Authored>}
 struct Medium{absorption:Vec<f64>,scattering:Vec<f64>,g:Vec<f64>,eta:Vec<f64>,emission:Vec<f64>,grid:Option<volume::Grid>}
 struct Point{position:V,intensity:Vec<f64>,motion:Option<motion::Track<1>>}
-struct Scene{triangles:Vec<Triangle>,uv:Vec<Vec<fields::Uv>>,motion:Vec<Option<motion::Track<3>>>,textures:Vec<fields::Texture>,materials:Vec<Material>,media:Vec<Medium>,points:Vec<Point>,environment:Vec<f64>,geometry:Option<crate::native_geometry::Bvh>,emitters:Vec<usize>,tracking_steps:usize,point_null_visibility:bool,area_null_visibility:bool,planar_point_refraction:bool,planar_verified:std::cell::Cell<u64>,planar_lit:std::cell::Cell<u64>}
+struct Scene{triangles:Vec<Triangle>,uv:Vec<Vec<fields::Uv>>,motion:Vec<Option<motion::Track<3>>>,textures:Vec<fields::Texture>,materials:Vec<Material>,media:Vec<Medium>,points:Vec<Point>,environment:Vec<f64>,geometry:Option<crate::native_geometry::Bvh>,emitters:Vec<usize>,tracking_steps:usize,point_null_visibility:bool,area_null_visibility:bool,planar_point_refraction:bool,planar_verified:std::cell::Cell<u64>,planar_lit:std::cell::Cell<u64>,anisotropic_surface:bool,anisotropic_hits:std::cell::Cell<u64>}
 #[derive(Clone,Copy)]struct Hit{distance:f64,triangle:usize,point:V,normal:V,barycentric:[f64;3],front:bool}
-struct Surface<'a>{kind:&'a str,reflectance:f64,eta:f64,k:f64,emission:f64,roughness:f64,normal:V}
+struct Surface<'a>{kind:&'a str,reflectance:f64,eta:f64,k:f64,emission:f64,roughness:f64,normal:V,anisotropy:Option<anisotropic::Surface>}
 impl Scene{
     fn intersect(&self,ray:Ray,maximum:f64,epsilon:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Hit>>{
         // The owned transport still supplies its physical self-intersection
@@ -69,7 +71,11 @@ impl Scene{
         let triangle=self.triangles[hit.triangle];let m=&self.materials[triangle.material];let uv=&self.uv[hit.triangle];
         let mut sample=|binding:Option<fields::Binding>,base:f64|->Result<f64>{binding.map(|field|field.sample(&self.textures,uv,hit.barycentric,w,base,b,c)).unwrap_or(Ok(base))};
         let reflectance=sample(m.fields.albedo,m.reflectance[w])?;let eta=sample(m.fields.eta,m.eta[w])?;let k=sample(m.fields.extinction,m.k[w])?;
-        let emission=sample(m.fields.emission,m.emission[w])?;let roughness=sample(m.fields.roughness,m.roughness)?;
+        let emission=sample(m.fields.emission,m.emission[w])?;
+        let axes=if let Some(aniso)=m.anisotropy{
+            Some([sample(m.fields.roughness,aniso.axes[0])?,sample(m.fields.roughness,aniso.axes[1])?])
+        }else{None};
+        let roughness=if let Some(axes)=axes{axes[0].max(axes[1])}else{sample(m.fields.roughness,m.roughness)?};
         if !(0. ..=1.).contains(&reflectance)||!(0. ..=1.).contains(&roughness)||eta<=0.||k<0.||emission<0.{return Err("E_NUMERIC: interpolated actual material field left its declared domain".into());}
         let normal=if let Some(vertices)=triangle.vertex_normals{
             let n=vertices[0].scale(hit.barycentric[0]).add(vertices[1].scale(hit.barycentric[1])).add(vertices[2].scale(hit.barycentric[2])).unit()?;
@@ -77,7 +83,13 @@ impl Scene{
             if n.dot(triangle.normal)<=0.{return Err("E_NUMERIC: actual smooth Character normal crossed its physical hemisphere".into());}
             if hit.front{n}else{n.scale(-1.)}
         }else if let Some(field)=m.fields.normal{let n=field.normal(&self.textures,uv,triangle.points,hit.barycentric,triangle.normal,b,c)?;if hit.front{n}else{n.scale(-1.)}}else{hit.normal};
-        Ok(Surface{kind:&m.kind,reflectance,eta,k,emission,roughness,normal})
+        let anisotropy=if let Some(aniso)=m.anisotropy{
+            b.charge(uv.len()as u64+128,c)?;
+            let frame=aniso.frame(uv,triangle.points,normal,axes.ok_or("E_INVARIANT: actual anisotropic axes")?)?;
+            if frame.is_some(){self.anisotropic_hits.set(self.anisotropic_hits.get().checked_add(1).ok_or("E_LIMIT: anisotropic material surface observations")?);}
+            frame
+        }else{None};
+        Ok(Surface{kind:&m.kind,reflectance,eta,k,emission,roughness,normal,anisotropy})
     }
     fn set_time(&mut self,time:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
         b.charge(self.motion.len()as u64+self.points.len()as u64,c)?;let moving=self.motion.iter().any(Option::is_some);
@@ -101,6 +113,8 @@ impl Scene{
 fn basis(normal:V)->Result<(V,V)>{let axis=if normal.0[2].abs()<0.999{V([0.,0.,1.])}else{V([0.,1.,0.])};let x=axis.cross(normal).unit()?;Ok((x,normal.cross(x)))}
 fn to_local(v:V,n:V)->Result<V>{let(x,y)=basis(n)?;Ok(V([v.dot(x),v.dot(y),v.dot(n)]))}
 fn to_world(v:V,n:V)->Result<V>{let(x,y)=basis(n)?;x.scale(v.0[0]).add(y.scale(v.0[1])).add(n.scale(v.0[2])).unit()}
+fn local_surface(v:V,m:&Surface<'_>)->Result<V>{if let Some(frame)=m.anisotropy{Ok(frame.local(v,m.normal))}else{to_local(v,m.normal)}}
+fn world_surface(v:V,m:&Surface<'_>)->Result<V>{if let Some(frame)=m.anisotropy{frame.world(v,m.normal)}else{to_world(v,m.normal)}}
 fn probability(value:f64)->Result<f64>{if !value.is_finite()||!(0. ..=1.).contains(&value){return Err("E_NUMERIC: physical scattering probability outside its finite domain".into());}Ok(value)}
 fn physical_pair(value:f64,pdf:f64)->Result<(f64,f64)>{if !value.is_finite()||!pdf.is_finite()||value<0.||pdf<0.{return Err("E_NUMERIC: actual scattering value or density outside its finite domain".into());}Ok((value,pdf))}
 fn fresnel(cosine:f64,eta_i:f64,eta_t:f64)->Result<f64>{
@@ -133,9 +147,12 @@ fn bsdf(m:&Surface<'_>,wo:V,wi:V,eta_i:f64,eta_t:f64)->Result<(f64,f64)>{
     let reflection=wi.0[2]>0.;if !reflection&&m.kind=="conductor"{return Ok((0.,0.));}
     let eta=eta_t/eta_i;let mut h=if reflection{wi.add(wo)}else{wi.scale(eta).add(wo)}.unit()?;if h.0[2]<0.{h=h.scale(-1.);}
     let vh=wo.dot(h);let lh=wi.dot(h);if vh<=0.||lh*wi.0[2]<=0.{return Ok((0.,0.));}
-    let alpha=m.roughness*m.roughness;let d=ggx_d(h,alpha);let g=ggx_g1(wo,alpha)*ggx_g1(wi,alpha);
+    let alpha=m.roughness*m.roughness;
+    let d=if let Some(frame)=m.anisotropy{frame.d(h)}else{ggx_d(h,alpha)};
+    let g1=|v|if let Some(frame)=m.anisotropy{frame.g1(v)}else{ggx_g1(v,alpha)};
+    let g=g1(wo)*g1(wi);
     let f=if m.kind=="conductor"{conductor_fresnel(vh,m.eta/eta_i,m.k/eta_i)?}else{fresnel(vh,eta_i,eta_t)?};
-    let visible=d*ggx_g1(wo,alpha)*vh/wo.0[2];
+    let visible=d*g1(wo)*vh/wo.0[2];
     if reflection{physical_pair(m.reflectance*f*d*g/(4.*wo.0[2]*wi.0[2]),visible*(if m.kind=="conductor"{1.}else{f})/(4.*lh.abs()))}
     else{let denominator=(lh+vh/eta).powi(2);if denominator==0.{return Ok((0.,0.));}
         physical_pair(m.reflectance*(1.-f)*d*g*(lh*vh/(wi.0[2]*wo.0[2]*denominator)).abs()/(eta*eta),visible*(1.-f)*lh.abs()/denominator)}
@@ -145,7 +162,8 @@ fn scatter(m:&Surface<'_>,wo:V,eta_i:f64,eta_t:f64,rng:&mut Rng,b:&mut Budget,c:
     if wo.0[2]<=0.{return Ok(None);}
     if m.kind=="diffuse"{let u=rng.next(b,c)?;let p=2.*PI*rng.next(b,c)?;let r=libm::sqrt(u);let wi=V([r*libm::cos(p),r*libm::sin(p),libm::sqrt(1.-u)]);return Ok(Some(Scatter{direction:wi,weight:m.reflectance,pdf:wi.0[2]/PI,delta:false,transmission:false}));}
     if m.kind=="dielectric"&&eta_i==eta_t{return Ok(Some(Scatter{direction:wo.scale(-1.),weight:m.reflectance,pdf:1.,delta:true,transmission:true}));}
-    let h=if m.roughness==0.{V([0.,0.,1.])}else{half_sample(wo,m.roughness*m.roughness,rng.next(b,c)?,rng.next(b,c)?)?};
+    let h=if m.roughness==0.{V([0.,0.,1.])}else if let Some(frame)=m.anisotropy{frame.half(wo,rng.next(b,c)?,rng.next(b,c)?)?}
+        else{half_sample(wo,m.roughness*m.roughness,rng.next(b,c)?,rng.next(b,c)?)?};
     let f=if m.kind=="conductor"{1.}else{fresnel(wo.dot(h),eta_i,eta_t)?};
     let transmission=m.kind=="dielectric"&&rng.next(b,c)?>=f;
     let wi=if transmission{match refract(wo,h,eta_i/eta_t){Some(v)=>v,None=>return Ok(None)}}else{reflect(wo,h)};
@@ -226,7 +244,7 @@ fn point_visibility(scene:&Scene,p:V,direction:V,distance:f64,w:usize,stack:&[(u
     })();b.release(bytes);result
 }
 fn direct(scene:&Scene,p:V,n:Option<V>,wo:V,material:Option<&Surface<'_>>,g:f64,w:usize,eta_i:f64,eta_t:f64,medium:Option<usize>,transmitted_medium:Option<usize>,stack:&[(usize,usize)],boundary:Option<Hit>,epsilon:f64,rng:&mut Rng,b:&mut Budget,c:&AtomicBool)->Result<f64>{
-    let evaluate=|direction:V|->Result<(f64,f64)>{if let(Some(geometric),Some(m))=(n,material){let local=to_local(direction,m.normal)?;let outgoing=to_local(wo,m.normal)?;
+    let evaluate=|direction:V|->Result<(f64,f64)>{if let(Some(geometric),Some(m))=(n,material){let local=local_surface(direction,m)?;let outgoing=local_surface(wo,m)?;
         // This camera-side radiance estimator uses the declared shading-normal
         // BSDF. Geometric hemispheres still determine visibility and volume
         // transitions; a normal map cannot leak reflection through a surface.
@@ -312,9 +330,9 @@ fn trace(scene:&Scene,mut ray:Ray,first_hit:Option<Hit>,w:usize,initial_media:&[
         if !null_interface{radiance+=throughput*direct(scene,hit.point,Some(hit.normal),wo,Some(&surface),0.,w,eta_i,eta_t,current,transmitted_medium,&stack,Some(hit),epsilon,rng,b,c)?;}
         let scatter_result=if null_interface{
             Some(Scatter{direction:ray.direction,weight:surface.reflectance,pdf:1.,delta:true,transmission:true})
-        }else{scatter(&surface,to_local(wo,surface.normal)?,eta_i,eta_t,rng,b,c)?};
+        }else{scatter(&surface,local_surface(wo,&surface)?,eta_i,eta_t,rng,b,c)?};
         let Some(scattered)=scatter_result else{return Ok(Trace{radiance,terminated:true,bounces:bounce+1});};
-        let direction=if null_interface{ray.direction}else{to_world(scattered.direction,surface.normal)?};
+        let direction=if null_interface{ray.direction}else{world_surface(scattered.direction,&surface)?};
         if (hit.normal.dot(direction)<0.)!=scattered.transmission{return Ok(Trace{radiance,terminated:true,bounces:bounce+1});}
         throughput*=scattered.weight;if !throughput.is_finite()||!radiance.is_finite(){return Err("E_NUMERIC: spectral transport left its finite domain".into());}
         if scattered.transmission{if hit.front{let medium=material.medium.ok_or("E_TYPE: dielectric interior requires its actual spectral medium")?;stack.push((triangle.object,medium));}
@@ -384,7 +402,8 @@ fn prepare(program:&Value,native:&Value,camera:&Value,b:&mut Budget,c:&AtomicBoo
     let point_null_visibility=match program.get("pointLightVisibility"){None=>false,Some(v) if v==POINT_NULL_VISIBILITY=>true,_=>return Err("E_TYPE: actual point-light visibility policy".into())};
     let area_null_visibility=match program.get("areaLightVisibility"){None=>false,Some(v) if v==AREA_NULL_VISIBILITY=>true,_=>return Err("E_TYPE: actual area-light visibility policy".into())};
     let planar_point_refraction=match program.get("planarPointRefraction"){None=>false,Some(v) if v==PLANAR_POINT_REFRACTION=>true,_=>return Err("E_TYPE: actual planar point refraction policy".into())};
-    let mut scene=Scene{triangles:Vec::new(),uv:Vec::new(),motion:Vec::new(),textures:fields::textures(native,program,b,c)?,materials:Vec::new(),media:Vec::new(),points:Vec::new(),environment:spectrum(&native["environmentRadiance"],n,None,b,c)?,geometry:None,emitters:vec![],tracking_steps:0,point_null_visibility,area_null_visibility,planar_point_refraction,planar_verified:std::cell::Cell::new(0),planar_lit:std::cell::Cell::new(0)};
+    let anisotropic_surface=match program.get("anisotropicSurface"){None=>false,Some(v) if v==ANISOTROPIC_SURFACE=>true,_=>return Err("E_TYPE: actual directional microfacet policy".into())};
+    let mut scene=Scene{triangles:Vec::new(),uv:Vec::new(),motion:Vec::new(),textures:fields::textures(native,program,b,c)?,materials:Vec::new(),media:Vec::new(),points:Vec::new(),environment:spectrum(&native["environmentRadiance"],n,None,b,c)?,geometry:None,emitters:vec![],tracking_steps:0,point_null_visibility,area_null_visibility,planar_point_refraction,planar_verified:std::cell::Cell::new(0),planar_lit:std::cell::Cell::new(0),anisotropic_surface,anisotropic_hits:std::cell::Cell::new(0)};
     scene.triangles.try_reserve_exact(triangles.len())?;scene.uv.try_reserve_exact(triangles.len())?;scene.motion.try_reserve_exact(triangles.len())?;scene.emitters.try_reserve_exact(triangles.len())?;
     for(field,limit,width)in[("media","maximumMedia",std::mem::size_of::<Medium>()),("materials","maximumMaterials",std::mem::size_of::<Material>()),("pointLights","maximumPointLights",std::mem::size_of::<Point>())]{
         let length=native[field].as_array().ok_or("E_TYPE: actual optical record list")?.len();if length>count(&program[limit])?{return Err("E_BUDGET: actual optical record admission".into());}reserve(b,length,width)?;
@@ -410,15 +429,17 @@ fn prepare(program:&Value,native:&Value,camera:&Value,b:&mut Budget,c:&AtomicBoo
         let eta=spectrum(&material["refractiveIndex"],n,None,b,c)?;if eta.iter().any(|eta|*eta<=0.){return Err("E_TYPE: actual material refractive index".into());}
         let medium=if material["interiorMedium"].is_null(){None}else{Some(count(&material["interiorMedium"])?) };if medium.is_some_and(|id|id>=scene.media.len()){return Err("E_TYPE: material references an absent actual medium".into());}
         if kind=="dielectric"&&medium.map(|id|scene.media[id].eta.as_slice()!=eta.as_slice()).unwrap_or(true){return Err("E_INCONSISTENT: dielectric surface and volume optical indices differ".into());}
-        reserve(b,kind.len(),1)?;let fields=fields::Fields::parse(material,&scene.textures,n,kind=="dielectric",b,c)?;
+        reserve(b,kind.len(),1)?;let fields=fields::Fields::parse(material,&scene.textures,n,kind=="dielectric",b,c)?;let anisotropy=anisotropic::Authored::parse(material,kind,anisotropic_surface)?;
         scene.materials.push(Material{kind:kind.into(),reflectance:spectrum(&material["albedo"],n,Some(1.),b,c)?,eta,
             k:spectrum(&material["extinctionCoefficient"],n,None,b,c)?,emission:spectrum(&material["emissionRadiance"],n,None,b,c)?,roughness,
-            two_sided:material["twoSidedEmission"].as_bool().ok_or("E_TYPE: actual emitter sidedness")?,medium,fields});
+            two_sided:material["twoSidedEmission"].as_bool().ok_or("E_TYPE: actual emitter sidedness")?,medium,fields,anisotropy});
     }
     for source in triangles{b.charge(1,c)?;let rows=source["vertices"].as_array().filter(|a|a.len()==3).ok_or("E_TYPE: triangle native vertices")?;let points=[vec3(&rows[0])?,vec3(&rows[1])?,vec3(&rows[2])?];let cross=points[1].sub(points[0]).cross(points[2].sub(points[0]));let area=cross.norm()*0.5;let normal=cross.unit()?;
         let material=count(&source["material"])?;if material>=scene.materials.len(){return Err("E_TYPE: triangle references an absent material".into());}let object=count(&source["object"])?;
         if !area.is_finite()||area<=0.{return Err("E_GEOMETRY: finite positive physical triangle area".into());}
-        let uv=fields::uv_sets(source,b,c)?;scene.materials[material].fields.validate_uv(&uv,b,c)?;scene.uv.push(uv);
+        let uv=fields::uv_sets(source,b,c)?;scene.materials[material].fields.validate_uv(&uv,b,c)?;
+        if let Some(aniso)=scene.materials[material].anisotropy{b.charge(uv.len()as u64+128,c)?;aniso.frame(&uv,points,normal,aniso.axes)?;}
+        scene.uv.push(uv);
         let movement=motion::triangle(source,program,&mut motion_keys,b,c)?;
         let vertex_normals=if let Some(raw)=source.get("vertexNormals").filter(|_|program["characterInstanceNormals"]=="asterion.artwork-physical-character-instances/1"){
             if movement.is_some(){return Err("E_SCOPE: actual moving triangle requires time-bound normal fields".into());}
@@ -488,7 +509,7 @@ fn run_prepared(program:&Value,inputs:&Value,camera:&Value,prepared:&mut Prepare
     let PreparedScene{scene,quadrature,response,samples,maximum_bounces,roulette,epsilon,camera_motion,motion_keys,shutter,initial_media}=prepared;
     let(n,samples,maximum_bounces,roulette,epsilon,motion_keys,shutter)=(quadrature.len(),*samples,*maximum_bounces,*roulette,*epsilon,*motion_keys,*shutter);
     let wavelengths=&program["wavelengthsNm"];
-    scene.planar_verified.set(0);scene.planar_lit.set(0);
+    scene.planar_verified.set(0);scene.planar_lit.set(0);scene.anisotropic_hits.set(0);
     let seed=inputs["seed"].as_array().filter(|a|a.len()==32).ok_or("E_TYPE: recorded native 32-byte transport seed")?;let mut seed_bytes=[0u8;32];for(index,value)in seed.iter().enumerate(){seed_bytes[index]=u8::try_from(value.as_u64().ok_or("E_TYPE: transport seed octet")?)?;}
     reserve(b,n,4*std::mem::size_of::<Value>()+8)?;
     // A complete directly observed course never resumes a partial
@@ -529,6 +550,12 @@ fn run_prepared(program:&Value,inputs:&Value,camera:&Value,prepared:&mut Prepare
             "volumeEstimator":"delta-tracking-collisions-null-event-emission-and-independent-ratio-tracking-transmittance","shadingModel":"geometric-hemisphere-clipped-radiance-BSDF",
             "numericalPolicy":{"arithmetic":"binary64-libm","rayOriginOffsetMeters":epsilon,"surfacePredicates":"exact-on-admitted-binary64-geometry","finitePrecisionErrorPresent":true},
             "nativeRepresentationRetained":true,"empiricalAcceptance":"pending"}});
+    if scene.anisotropic_surface{
+        result["transport"]["anisotropicSurface"]=json!(ANISOTROPIC_SURFACE);
+        result["transport"]["anisotropicSurfaceEvidence"]=json!({"actualDirectionalMaterials":scene.materials.iter().filter(|m|m.anisotropy.is_some()).count(),
+            "actualDirectionalTriangles":scene.triangles.iter().filter(|t|scene.materials[t.material].anisotropy.is_some()).count(),"surfaceEvaluationsThisStage":scene.anisotropic_hits.get(),
+            "actualUvTangentFrame":true,"countsIncludeExecutedPilotAndProduction":true,"materialIdentityInferred":false});
+    }
     if scene.point_null_visibility{result["transport"]["pointLightVisibility"]=json!(POINT_NULL_VISIBILITY);}
     if scene.area_null_visibility{result["transport"]["areaLightVisibility"]=json!(AREA_NULL_VISIBILITY);}
     if scene.planar_point_refraction{
@@ -616,7 +643,7 @@ impl PreparedWindow{
         // 2 m of actual absorption and two exact surface transmissions.
         assert!((received-0.8*0.8*libm::exp(-1.)).abs()<1e-12);
         assert_eq!(rng.counter,0);
-        let receiver=Surface{kind:"diffuse",reflectance:1.,eta:1.,k:0.,emission:0.,roughness:0.,normal:direction};
+        let receiver=Surface{kind:"diffuse",reflectance:1.,eta:1.,k:0.,emission:0.,roughness:0.,normal:direction,anisotropy:None};
         let lit=direct(&prepared.scene,p,Some(direction),direction,Some(&receiver),0.,0,1.,1.,None,None,&[],None,1e-6,&mut rng,&mut b,&c)?;
         assert!((lit-received/PI).abs()<1e-12);
         let mut historical=program.clone();historical.as_object_mut().unwrap().remove("pointLightVisibility");
@@ -680,7 +707,7 @@ impl PreparedWindow{
         assert!((2.*momentum/c0+2.*momentum/1.5/c1-2.).abs()<2e-7);
         let expected=0.8*0.8*(1.-fresnel(c0,1.,1.5)?).powi(2)*libm::exp(-1./c1);
         assert!((connection.transmission-expected).abs()<1e-6);assert_eq!(rng.counter,0);
-        let receiver=Surface{kind:"diffuse",reflectance:1.,eta:1.,k:0.,emission:0.,roughness:0.,normal:V([0.,0.,1.])};
+        let receiver=Surface{kind:"diffuse",reflectance:1.,eta:1.,k:0.,emission:0.,roughness:0.,normal:V([0.,0.,1.]),anisotropy:None};
         let accepted=direct(&prepared.scene,p,Some(receiver.normal),receiver.normal,Some(&receiver),0.,0,1.,1.,None,None,&[],None,1e-6,&mut rng,&mut b,&c)?;
         assert!((accepted-c0/PI*16.*connection.transmission*connection.geometry).abs()<1e-9);
         native["materials"][0]["roughness"]=json!(0.2);let rough=prepare(&program,&native,&camera,&mut b,&c)?;

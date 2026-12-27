@@ -23,12 +23,14 @@ pub(crate) fn execute_ready_wave(_: &[ForwardJob<'_>],_:&mut Budget,_:&AtomicBoo
 mod android{
 use super::*;
 fn physical(backend:u32)->u32{if backend==0||backend==3{8}else{1<<backend}}
-fn choose(state:&State,jobs:&[ForwardJob<'_>],counts:&[usize])->Result<Option<Vec<Route>>>{
+fn choose(state:&mut State,jobs:&[ForwardJob<'_>],counts:&[usize])->Result<Option<Vec<Route>>>{
     let mut choices=Vec::<Vec<(Route,u64)>>::new();
     for(job,count)in jobs.iter().zip(counts){
         let key=format!("{}/forward",job.op);let rule=state.rules.get(&key);
-        let mut routes=rule.map(|r|r.routes.clone()).unwrap_or_default();
-        if rule.is_none_or(|r|!r.required){routes.push(Route{backend:0,precision:1,quantization:Value::Null});}
+        let required=rule.is_some_and(|r|r.required);
+        let routes=rule.map(|r|r.routes.clone()).unwrap_or_default();
+        let mut routes=state.wave_candidates(job.op,0,0,&job.args,routes);
+        if !required{routes.push(Route{backend:0,precision:1,quantization:Value::Null});}
         let mut costs=Vec::new();
         for route in routes{
             if route.backend!=0&&code(job.op).is_none(){continue;}
@@ -73,7 +75,7 @@ pub(super) fn run(jobs:&[ForwardJob<'_>],b:&mut Budget,c:&AtomicBool)->Result<Op
     if unsafe{asterion_accel_thermal_status_v1()}>2{return Ok(None);}
     let shapes=jobs.iter().map(|j|owned_inference::primitive_shape(j.op,&j.args,j.attrs)).collect::<Result<Vec<_>>>()?;
     let counts=shapes.iter().map(|s|extent(s)).collect::<Result<Vec<_>>>()?;
-    let Some(routes)=choose(&b.acceleration,jobs,&counts)?else{return Ok(None)};
+    let Some(routes)=choose(&mut b.acceleration,jobs,&counts)?else{return Ok(None)};
     let total=counts.iter().try_fold(0u64,|sum,n|sum.checked_add(*n as u64).ok_or("E_LIMIT: graph-wave outputs"))?;
     let reserve=total.checked_mul(16).and_then(|n|n.checked_add((jobs.len()as u64)*(2<<20))).and_then(|n|n.checked_add(64<<10)).ok_or("E_LIMIT: graph-wave workspace")?;
     if reserve>b.max_bytes.saturating_sub(b.live_bytes)/2{return Ok(None);}

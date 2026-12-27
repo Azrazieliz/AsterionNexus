@@ -795,6 +795,7 @@ internal object NexusKnowledgeFiles {
                                 observed.put("title",identity.optString("title").ifBlank{
                                     identity.optString("name").ifBlank{grant.request.getString("identity")}})
                                     .put("motionDriverCount",drivers.length()).put("responsiveMotion",exports.has("motion.respond"))
+                                    .put("temporalMotion",exports.has("motion.sample-timeline")&&NexusResponsiveMotion.hasTemporal(drivers))
                             }else{
                                 val exports=metadata.getJSONObject("exports")
                                 // A Methodology must own the real constructor,
@@ -860,6 +861,7 @@ internal object NexusKnowledgeFiles {
                     }else if(derivative=="K06"){
                         row.put("motionDriverCount",observed.getInt("motionDriverCount"))
                             .put("responsiveMotion",observed.getBoolean("responsiveMotion"))
+                            .put("temporalMotion",observed.optBoolean("temporalMotion"))
                     }else if(observed.has("writtenSourceSha256")){
                         row.put("writtenSourceSha256",observed.getString("writtenSourceSha256"))
                             .put("writtenRuleCount",observed.getInt("writtenRuleCount"))

@@ -77,11 +77,25 @@ impl SharedPublishedSpans{
 }
 static SHARED_PUBLISHED:OnceLock<Mutex<SharedPublishedSpans>>=OnceLock::new();
 fn shared_scope(root:&Path)->Option<PathBuf>{
-    if root.file_name()?.to_str()? !="spans"||std::fs::canonicalize(root).ok()?!=root{return None;}
-    let job=root.parent()?;let id=job.file_name()?.to_str()?;
-    if id.len()!=36||id.bytes().enumerate().any(|(i,v)|if [8,13,18,23].contains(&i){v!=b'-'}else{!v.is_ascii_hexdigit()}){return None;}
-    let scope=job.parent()?;
-    (scope.file_name()?.to_str()?=="nexus-creator-components").then(||scope.to_owned())
+    if std::fs::canonicalize(root).ok()?!=root{return None;}
+    let uuid=|id:&str|id.len()==36&&id.bytes().enumerate().all(|(i,v)|if [8,13,18,23].contains(&i){v==b'-'}else{v.is_ascii_hexdigit()});
+    let name=root.file_name()?.to_str()?;
+    let parent=root.parent()?;
+    let group=parent.parent()?;
+    // The ordinary loaded native corpus work is journal/<source revision>/
+    // <signed job>; Creator component spans have their own exact layout.
+    // Both are owned by the same private app base. Do not enroll arbitrary
+    // standalone mechanism invocation scratch or caller-selected folders.
+    if name=="spans"&&uuid(parent.file_name()?.to_str()?)&&group.file_name()?.to_str()?=="nexus-creator-components"{
+        return Some(group.parent()?.to_owned());
+    }
+    let revision=parent.file_name()?.to_str()?;
+    if group.file_name()?.to_str()?=="asterion-native-acquisition-work"&&
+        revision.len()==64&&revision.bytes().all(|v|v.is_ascii_hexdigit())&&
+        !name.is_empty()&&name.len()<=128&&name.bytes().all(|v|v.is_ascii_alphanumeric()||v==b'-'||v==b'_'){
+        return Some(group.parent()?.to_owned());
+    }
+    None
 }
 fn shared_capacity(b:&NumericBudget)->usize{
     // Bound locator metadata from the live numerical memory grant, not
@@ -1747,9 +1761,9 @@ mod tests{
     #[test]
     fn independent_owned_journals_share_only_newly_produced_exact_immutable_bytes()->Result<()>{
         use std::os::unix::fs::MetadataExt;
-        let root=tempfile::tempdir()?;let base=root.path().join("nexus-creator-components");
-        let a=base.join("00000000-0000-0000-0000-000000000001/spans");
-        let z=base.join("00000000-0000-0000-0000-000000000002/spans");
+        let root=tempfile::tempdir()?;let base=root.path().join("asterion-native-acquisition-work");
+        let a=base.join("ab".repeat(32)).join("00000000-0000-0000-0000-000000000001");
+        let z=base.join("cd".repeat(32)).join("00000000-0000-0000-0000-000000000002");
         std::fs::create_dir_all(&a)?;std::fs::create_dir_all(&z)?;
         let a=std::fs::canonicalize(a)?;let z=std::fs::canonicalize(z)?;
         let c=AtomicBool::new(false);let mut host=Budget::new(Limits::default(),&c);

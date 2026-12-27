@@ -43,6 +43,11 @@ pub(super) struct Projection{
     inverse_basis:[Vec3;3],near:f64,far:f64,
 }
 impl Projection{
+    #[cfg(test)]
+    pub(super) fn terminal_fixture()->Self{
+        Self{eye:[0.,0.,5.],right:[1.,0.,0.],up:[0.,1.,0.],forward:[0.,0.,-1.],
+            scale:320.,width:640.,height:360.,reference_depth:5.,inverse_basis:[[1.,0.,0.],[0.,1.,0.],[0.,0.,-1.]],near:0.01,far:100.}
+    }
     pub(super) fn read(record:&Value,raw:&[u8],rig:&Rig,doc:&gltf::Document,bin:&[u8],b:&mut Numeric,c:&AtomicBool)->Result<Self>{
         b.charge((raw.len()as u64).checked_mul(8).ok_or("E_LIMIT: exact registered source hash work")?,c)?;
         if record["schema"]!="e04.actual-model-opening-camera/1"||!exact_hash(&record["rasterSha256"])||
@@ -76,6 +81,12 @@ impl Projection{
     pub(super) fn screen(&self,p:Vec3)->Option<XY>{let (uv,_)=self.coordinates(p)?;
         let q=[0.5+uv[0]*self.scale/self.width,0.5-uv[1]*self.scale/self.height];
         q.iter().all(|v|(0. ..=1.).contains(v)).then_some(q)}
+    pub(super) fn ray(&self,p:XY)->Option<(crate::native_geometry::Ray,crate::native_geometry::Interval)>{
+        if p.iter().any(|v|!v.is_finite()||!(0. ..=1.).contains(v)){return None;}
+        let a=(p[0]-0.5)*self.width/self.scale;let u=(0.5-p[1])*self.height/self.scale;
+        let direction=add(add(super::scale(self.inverse_basis[0],a),super::scale(self.inverse_basis[1],u)),self.inverse_basis[2]);
+        Some((crate::native_geometry::Ray{origin:self.eye,direction},crate::native_geometry::Interval::closed(self.near,self.far)))
+    }
     pub(super) fn target(&self,p:XY)->Vec3{[(p[0]-0.5)*self.width/self.scale*self.reference_depth,(p[1]-0.5)*self.height/self.scale*self.reference_depth,0.]}
     pub(super) fn unproject_at_rest_depth(&self,point:XY,rest:Vec3)->Option<Vec3>{
         let (_,z)=self.coordinates(rest)?;let a=(point[0]-0.5)*self.width/self.scale*z;let u=(0.5-point[1])*self.height/self.scale*z;

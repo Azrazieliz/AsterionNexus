@@ -15,7 +15,8 @@ internal object NexusResponsiveMotion {
     private val p=NexusCorpusProtocol
     private val region=Regex("screen/([0-3])/([0-3])")
     fun accepts(row:JSONObject)=row.optString("profile")=="K06"&&
-        !row.optBoolean("visual")&&row.optBoolean("responsiveMotion")&&!row.optBoolean("incomplete")
+        !row.optBoolean("visual")&&!row.optBoolean("incomplete")&&
+        (row.optBoolean("responsiveMotion")||row.optBoolean("temporalMotion")||(!row.has("temporalMotion")&&row.optInt("motionDriverCount")>0))
     fun pin(row:JSONObject)=JSONObject().apply{
         for(k in listOf("profile","namespace","revision","sha256","manifestChunk"))put(k,row.getString(k))
     }
@@ -50,6 +51,84 @@ internal object NexusResponsiveMotion {
         }
         require(result.isNotEmpty()){"This Motion has no authored responsive displacement in the selected rig's screen coordinate system"}
         return result
+    }
+    /** Authored harmonic/periodic and finite laws already own their exact
+     * displacement in the same screen frame as responsive fields. They are
+     * not optical flow: sample absolute state on the actual E04 clock. */
+    private fun temporalChannels(drivers:JSONObject):Map<String,Int>{
+        val result=linkedMapOf<String,Int>()
+        for(id in drivers.keys().asSequence().sorted()){
+            val d=drivers.getJSONObject(id)
+            if(d.optString("basis") !in setOf("harmonic","periodic-cubic","finite-linear","finite-hermite")||
+                d.optString("effect")!="displacement"||d.optString("frame")!="normalised-screen-xy-down"||d.optString("units")!="frame-fraction")continue
+            val target=region.matchEntire(d.optString("target"))?:continue
+            result[id]=target.groupValues[1].toInt()*4+target.groupValues[2].toInt()
+        }
+        return result
+    }
+    fun hasTemporal(drivers:JSONObject)=temporalChannels(drivers).isNotEmpty()
+    private fun hasResponsive(drivers:JSONObject)=drivers.keys().asSequence().any{id->
+        val d=drivers.getJSONObject(id);d.optString("basis")=="responsive-state"&&d.optString("effect")=="displacement"&&
+            d.optString("frame")=="normalised-screen-xy-down"&&d.optString("units")=="frame-fraction"&&region.matches(d.optString("target"))
+    }
+    internal fun sampleTemporal(drivers:JSONObject,frames:Int,fps:Int,loop:Boolean,check:()->Unit={},invoke:(JSONObject)->JSONObject):Field{
+        require(frames>=2&&fps>0)
+        val paths=temporalChannels(drivers);require(paths.isNotEmpty()){"No authored temporal screen-displacement channel"}
+        val positions=ArrayList<Array<DoubleArray?>>(frames)
+        val roster=drivers.keys().asSequence().toSet()
+        val opening=hashMapOf<String,DoubleArray>();val closing=hashMapOf<String,DoubleArray>()
+        // Batch the real native output; all frames are evaluated, including
+        // finite intervals outside support. The tile is not a duration cap.
+        var tile=(512L*1024/(roster.size.toLong()*384+128)).coerceAtLeast(1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        var offset=0
+        while(offset<frames){
+            check();val n=minOf(tile,frames-offset);val times=List(n){j->(offset+j).toDouble()/fps}
+            val out=try{invoke(JSONObject().put("times",JSONArray(times)))}catch(e:Exception){
+                check();if(n>1&&listOf("E_RESOURCE","E_LIMIT","E_BUDGET").any{e.message.orEmpty().contains(it)}){tile=maxOf(1,n/2);continue};throw e
+            }
+            require(out.getString("scope")=="task-state"&&!out.getBoolean("receiverModified"))
+            val rows=out.getJSONArray("drivers");require(rows.length()==roster.size)
+            val samples=Array(n){arrayOfNulls<DoubleArray>(16)};val seen=hashSetOf<String>()
+            for(i in 0 until rows.length()){
+                val row=rows.getJSONObject(i);val id=row.getString("id")
+                require(id in roster&&seen.add(id)){"Native temporal Motion changed the signed driver roster"}
+                val source=drivers.getJSONObject(id)
+                require(row.optString("target")==source.optString("target")&&row.optString("frame")==source.optString("frame")&&row.optString("units")==source.optString("units"))
+                val region=paths[id]?:continue
+                val values=row.getJSONArray("samples");require(values.length()==n)
+                for(j in 0 until n){
+                    check();val sample=values.getJSONObject(j)
+                    require(abs(sample.getDouble("time")-times[j])<=1e-8*max(1.0,abs(times[j])))
+                    val state=sample.getString("state")
+                    if(state=="out-of-observation-support"){require(sample.isNull("value"));continue}
+                    require(state in setOf("cyclic-motion","supported-finite-motion")){"Native temporal Motion returned no actual authored displacement"}
+                    val value=sample.getJSONArray("value");require(value.length()==2)
+                    val x=value.getDouble(0);val y=value.getDouble(1);require(x.isFinite()&&y.isFinite())
+                    if(offset+j==0)opening[id]=doubleArrayOf(x,y)
+                    if(offset+j==frames-1)closing[id]=doubleArrayOf(x,y)
+                    val prior=samples[j][region];samples[j][region]=doubleArrayOf(x+(prior?.get(0)?:0.0),y+(prior?.get(1)?:0.0))
+                }
+            }
+            require(seen==roster)
+            positions.addAll(samples);offset+=n
+        }
+        require(positions.size==frames)
+        if(loop)for(id in paths.keys){
+            val a=opening[id];val z=closing[id]
+            require(a!=null&&z!=null&&(0..1).all{i->abs(a[i]-z[i])<=1e-8*max(1.0,max(abs(a[i]),abs(z[i])))}){
+                "The authored Motion does not establish a closed cycle at this duration"
+            }
+        }
+        return Field(positions,paths)
+    }
+    private fun combine(a:Field?,z:Field?):Field{
+        if(a==null)return checkNotNull(z)
+        if(z==null)return a
+        require(a.positions.size==z.positions.size)
+        return Field(a.positions.indices.map{i->Array(16){k->
+            val x=a.positions[i][k];val y=z.positions[i][k]
+            if(x==null)y else if(y==null)x else DoubleArray(2){j->x[j]+y[j]}
+        }},a.paths+z.paths)
     }
     /** The signed law sees actual geometry and timing, plus any explicitly
      * authored context. Never guess wind, contact, force or hidden depth. */
@@ -148,17 +227,26 @@ internal object NexusResponsiveMotion {
             require(metadata.getBoolean("complete")&&metadata.getString("profile")=="K06"&&
                 metadata.getString("namespace")==exact.namespace&&metadata.getString("revision")==exact.revision&&
                 metadata.getString("manifestChunk")==row.getString("manifestChunk"))
-            val exports=metadata.getJSONObject("exports");require(exports.has("motion.respond"))
+            val exports=metadata.getJSONObject("exports");require(exports.has("motion.respond")||exports.has("motion.sample-timeline"))
             val id=exports.getJSONObject("asterion.profile").getString("object")
             val result=JSONObject(native.request(query("get").put("kind","objects").put("id",id)
                 .put("pointer","/payload/data/motion").put("limit",1).toString()))
             val records=result.getJSONArray("records");require(result.getBoolean("complete")&&records.length()==1&&
                 records.getJSONObject(0).getString("id")==id&&records.getJSONObject(0).getBoolean("present"))
             val motion=records.getJSONObject(0).getJSONObject("value")
-            sample(motion.getJSONObject("drivers"),context(parents,positions,frames,fps,motion),frames,fps,loop,signal::throwIfCanceled){inputs->
-                JSONObject(native.request(JSONObject().put("method","nativeInvoke").put("operation","motion.respond")
-                    .put("inputs",inputs).toString())).getJSONObject("result")
-            }
+            val drivers=motion.getJSONObject("drivers")
+            fun invoke(operation:String,inputs:JSONObject)=JSONObject(native.request(JSONObject().put("method","nativeInvoke").put("operation",operation)
+                .put("inputs",inputs).toString())).getJSONObject("result")
+            val responsive=if(exports.has("motion.respond")&&hasResponsive(drivers)){
+                sample(drivers,context(parents,positions,frames,fps,motion),frames,fps,loop,signal::throwIfCanceled){inputs->invoke("motion.respond",inputs)}
+            }else null
+            val temporal=if(exports.has("motion.sample-timeline")&&hasTemporal(drivers)){
+                sampleTemporal(drivers,frames,fps,loop,signal::throwIfCanceled){inputs->invoke("motion.sample-timeline",inputs)}
+            }else null
+            // A selected native file has no usable receiver-space field if
+            // neither actual operation exposes an applicable authored one.
+            require(responsive!=null||temporal!=null){"The selected Motion has no authored displacement in this rig's screen coordinate system"}
+            combine(responsive,temporal)
         }
     }
 }

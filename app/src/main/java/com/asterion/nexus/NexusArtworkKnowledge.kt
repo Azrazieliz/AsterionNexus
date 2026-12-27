@@ -359,6 +359,13 @@ internal object NexusArtworkKnowledge {
                 if(profile in setOf("E01","E02")&&plan.transparentPointLight){context.put("physicalPointVisibility",NexusArtworkPhysicalReference.POINT_VISIBILITY);source.put("pointLightVisibility",NexusArtworkPhysicalReference.POINT_VISIBILITY)}
                 if(profile in setOf("E01","E02")&&plan.transparentAreaLight){context.put("physicalAreaVisibility",NexusArtworkPhysicalReference.AREA_VISIBILITY);source.put("areaLightVisibility",NexusArtworkPhysicalReference.AREA_VISIBILITY)}
                 if(profile in setOf("E01","E02")&&plan.physicalPlanarRefraction){context.put("physicalPlanarRefraction",NexusArtworkPhysicalReference.PLANAR_REFRACTION);source.put("planarPointRefraction",NexusArtworkPhysicalReference.PLANAR_REFRACTION)}
+                if(profile in setOf("E01","E02")&&plan.anisotropicSurface){
+                    val materials=NexusArtworkPhysicalReference.authored(source).getJSONObject("scene").getJSONArray("materials")
+                    if((0 until materials.length()).any{materials.getJSONObject(it).has("anisotropicSurface")}){
+                        context.put("physicalAnisotropicSurface",NexusArtworkPhysicalReference.ANISOTROPIC_SURFACE)
+                        source.put("anisotropicSurface",NexusArtworkPhysicalReference.ANISOTROPIC_SURFACE)
+                    }
+                }
                 scene=p.copy(checkNotNull(scene)).apply{remove("physicalScene");put("physicalSceneEvidence",NexusArtworkPhysicalReference.summary(source))}
             }
             context.put("scene",scene)

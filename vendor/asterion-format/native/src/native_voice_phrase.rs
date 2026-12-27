@@ -563,6 +563,9 @@ impl NativeSession{
                 "phoneCapacity":capacity,"textBytes":bytes,"inventory":entries,"independentAcceptance":false,
                 "nativePlanner":manifest.exports.contains_key("plan/voice")});
             if config["deliveryControlPolicy"]==delivery_control::POLICY{result["deliveryControlPolicy"]=json!(delivery_control::POLICY);}
+            if config["lexicalContinuationPolicy"]==lexical::POLICY&&manifest.exports.contains_key("plan/voice-contextual"){
+                result["contextualPlanningPolicy"]=json!(lexical::PLANNING_POLICY);
+            }
             if config["automaticSinging"]["policy"]==singing::POLICY{result["automaticSingingPolicy"]=json!(singing::POLICY);result["originalFormPolicy"]=json!(original_form::POLICY);}
             if config["lexicalContinuationPolicy"]==lexical::POLICY&&(condition.is_none()||knowledge_continuity){
                 result["lexicalContinuationPolicy"]=json!(lexical::POLICY);result["lexicalHistoryPolicy"]=json!(lexical::HISTORY_POLICY);
@@ -679,14 +682,24 @@ impl NativeSession{
             duration=duration.checked_add(n).filter(|v|*v<=samples).ok_or("E_CAPACITY: phrase note timeline")?;
         }
         if planning{
+            let contextual=if let Some(row)=q.get("planningPrior"){
+                if config["lexicalContinuationPolicy"]!=lexical::POLICY||!manifest.exports.contains_key("plan/voice-contextual")||
+                    !phones.is_empty()||!notes.is_empty()||q["reviewTransition"]==true{
+                    return Err("E_SCOPE: exact acquired contextual Voice preflight unavailable".into())
+                }
+                Some(lexical::planning(row,text,positive("contextCapacity")?)?)
+            }else{None};
             let mut input=json!({"instruction":text,"revision":self.source.revision(),"seed":seed,"phones":phones,"notes":notes});
             if let Some(value)=delivery{input["voiceDelivery"]=value.clone();}
             if let Some(route)=learned_route{input["audioSpecialistRoute"]=route.clone();}
-            let reply=self.invoke_metered(&json!({"operation":"plan/voice","seed":seed,"inputs":input}),b,cancel.clone())?;
+            if let Some((prior,_))=&contextual{input["voicePriorText"]=json!(prior);}
+            let operation=if contextual.is_some(){"plan/voice-contextual"}else{"plan/voice"};
+            let reply=self.invoke_metered(&json!({"operation":operation,"seed":seed,"inputs":input}),b,cancel.clone())?;
             if reply["revision"]!=self.source.revision()||reply["namespace"]!=self.source.namespace(){
                 return Err("E_STALE: Voice plan revision".into())
             }
             let plan=&reply["result"];
+            if let Some((prior,_))=&contextual{if plan["voicePriorText"]!=*prior{return Err("E_INTEGRITY: acquired contextual Voice planner changed literal prior".into())}}
             if let Some(value)=delivery{if plan["voiceDelivery"]!=*value{return Err("E_INTEGRITY: actual planned Voice delivery control".into())}}
             if let Some(route)=learned_route{if plan["audioSpecialistSelection"]!=*route{return Err("E_INTEGRITY: acquired Voice planner did not retain the selected route".into())}}
             let clock=&plan["timeline"];
@@ -705,6 +718,7 @@ impl NativeSession{
                 "phoneCount":units.len(),"planOnly":true,"speechQualityVerified":false});
             if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
             if let Some(value)=delivery{output["voiceDelivery"]=value.clone();}
+            if let Some((_,receipt))=contextual{output["contextualPlanning"]=receipt;}
             b.output(&output)?;return Ok(output)
         }
         let tail_enabled=config["causalTailProjection"]==causal_moments::TAIL_POLICY&&(condition.is_none()||knowledge_continuity||knowledge_articulation)&&q["reviewTransition"]!=true;

@@ -17,6 +17,7 @@ use std::{collections::BTreeSet,sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_subject_roots.rs"]mod subject_roots;
 #[path="native_animation_contact_stage.rs"]mod contact_stage;
 #[path="native_animation_pose_bridges.rs"]mod pose_bridges;
+#[path="native_animation_terminal_motion.rs"]mod terminal_motion;
 type Vec3=[f64;3];type Quat=[f64;4];
 const ZERO:Vec3=[0.;3];const QID:Quat=[0.,0.,0.,1.];
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_SCOPE: actual GLB ordinal")?)?)}
@@ -126,11 +127,26 @@ impl Law{
     /// order. A transparent/unsupported point is not an observed joint;
     /// carry only a parent's real supported displacement as a search hint
     /// when a branch is temporarily absent.
-    fn paths_visible(&self,rest:&[[f64;2]],parents:&[Option<usize>],mut visibility:visibility::Visibility,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Vec<Option<[f64;2]>>>,usize,Value)>{
+    fn paths_visible(&self,rest:&[[f64;2]],parents:&[Option<usize>],visibility:visibility::Visibility,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Vec<Option<[f64;2]>>>,usize,Value)>{
+        let (paths,fitted,proof,_)=self.paths_visible_extra(rest,parents,visibility,&[],b,c)?;
+        Ok((paths,fitted,proof))
+    }
+    fn paths_visible_extra(&self,rest:&[[f64;2]],parents:&[Option<usize>],mut visibility:visibility::Visibility,extra:&[[f64;2]],b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Vec<Option<[f64;2]>>>,usize,Value,Vec<Vec<Option<[f64;2]>>>)>{
         visibility.check_clock(self.tracks.len()+1,None)?;
+        let mut extra_paths=extra.iter().map(|&p|vec![visibility.source(p).then_some(p)]).collect::<Vec<_>>();
         let mut current=rest.to_vec();let mut all=rest.iter().map(|&p|vec![visibility.source(p).then_some(p)]).collect::<Vec<_>>();
         let mut fitted=0usize;let mut source_missing=0usize;let mut destination_missing=0usize;let mut accepted=0usize;let mut regained=0usize;
         for frame in 0..self.tracks.len(){visibility.advance(frame,b,c)?;
+            for path in &mut extra_paths{
+                b.charge(512,c)?;
+                // Terminal surface identity has no parent-search
+                // substitute. Once the actual visible source path breaks,
+                // this anchor stays unobserved for all subsequent samples.
+                let next=path.last().copied().flatten().filter(|&p|visibility.source(p))
+                    .and_then(|p|self.measured.get(frame).and_then(|m|m.measured_at(p)).map(|d|[p[0]+d[0],p[1]+d[1]]))
+                    .filter(|&p|visibility.destination(p));
+                path.push(next);
+            }
             for i in 0..rest.len(){b.charge(if self.measured.get(frame).is_some_and(|field|field.accepted){544}else{64},c)?;
                 let position=current[i];let visible=visibility.source(position);
                 if !visible{source_missing=source_missing.checked_add(1).ok_or("E_LIMIT: source visibility sample count")?;}
@@ -153,7 +169,7 @@ impl Law{
         Ok((all,fitted,json!({"schema":"e04.actual-source-visibility-paths/1","bank":bank,"sourceUnsupportedJointIntervals":source_missing,
             "destinationUnsupportedJointIntervals":destination_missing,"acceptedJointIntervals":accepted,"regainedAdjacentRasterSupport":regained,
             "alphaThreshold":128,"exactConsumedBankVerified":true,"parentTransportIsObservation":false,"jointIdentityIndependentlyEstablished":false,
-            "jointDepthIndependentlyObserved":false,"occlusionVersusOutsideFrameDistinguished":false})))
+            "jointDepthIndependentlyObserved":false,"occlusionVersusOutsideFrameDistinguished":false}),extra_paths))
     }
     fn endpoint(trace:&[Option<[f64;2]>])->Option<[f64;2]>{
         let first=trace.first().copied().flatten()?;let last=trace.last().copied().flatten()?;
@@ -260,9 +276,9 @@ impl Track{
     }
 }
 fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,camera:Option<&registered::Projection>,visibility:Option<visibility::Visibility>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
-    motion_with_response(rig,rules,frames,fps,closed,mirror,camera,visibility,None,None,None,None,b,c)
+    motion_with_response(rig,rules,frames,fps,closed,mirror,camera,visibility,None,None,None,None,None,b,c)
 }
-fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,camera:Option<&registered::Projection>,visibility:Option<visibility::Visibility>,mut responsive:Option<responsive_bank::Bank>,skin:Option<&skin_quality::SkinQuality>,subjects:Option<&subject_roots::Roots>,contact:Option<&contact_stage::Stage>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
+fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,camera:Option<&registered::Projection>,visibility:Option<visibility::Visibility>,mut responsive:Option<responsive_bank::Bank>,skin:Option<&skin_quality::SkinQuality>,subjects:Option<&subject_roots::Roots>,contact:Option<&contact_stage::Stage>,terminal:Option<&terminal_motion::Opening>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
     if responsive.is_some()&&(mirror||camera.is_some()||visibility.is_some()){return Err("E_SCOPE: authored responsive receiver is separate from generated registered motion".into());}
     if frames<2||fps==0{return Err("E_CLOCK: actual E04 animation duration".into());}
     let laws=rows(rules)?.iter().map(|v|Law::read(v,b,c)).collect::<Result<Vec<_>>>()?;if responsive.is_none()&&laws.iter().all(|m|m.strength==0.)||closed&&!mirror&&laws.iter().any(|m|m.strength>0.&&!m.closed){return Err("E_EVIDENCE: actual motion law cannot establish requested playback".into());}
@@ -277,11 +293,19 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
     let n=rig.joints.len();let bytes=(n as u64).checked_mul(frames as u64).and_then(|v|v.checked_mul(32)).ok_or("E_LIMIT: actual portable pose key bank")?;
     let path_bytes=laws.iter().try_fold(0u64,|sum,m|(m.tracks.len()as u64+1).checked_mul(n as u64).and_then(|v|v.checked_mul(32)).and_then(|v|sum.checked_add(v)).ok_or("E_LIMIT: actual observed rig paths"))?;
     b.reserve(bytes.checked_add(path_bytes).and_then(|v|v.checked_add(rig.locals.len()as u64*2048)).ok_or("E_LIMIT: actual general rig solver workspace")?)?;
-    let (paths,visibility_witness)=if let Some(source)=visibility{
+    let mut terminal_active=terminal;
+    if let Some(opening)=terminal_active{
+        let count=(opening.anchors.len()as u64).checked_mul(laws.first().map_or(0,|law|law.tracks.len()as u64+1)).ok_or("E_LIMIT: terminal actual source trace extent")?;
+        let bytes=count.checked_mul(48).ok_or("E_LIMIT: terminal actual trace memory")?;
+        if bytes>b.max_bytes.saturating_sub(b.live_bytes)/4||count.saturating_mul(512)>b.max_work.saturating_sub(b.work)/8{terminal_active=None;}else{b.reserve(bytes)?;}
+    }
+    let (paths,visibility_witness,terminal_paths)=if let Some(source)=visibility{
         if laws.len()!=1{return Err("E_SCOPE: one observed source guide visibility law".into());}
-        let (paths,fitted,proof)=laws[0].paths_visible(&screen,&rig.joint_parents,source,b,c)?;
-        (vec![(paths,fitted)],Some(proof))
-    }else{(laws.iter().map(|m|m.paths(&screen,&rig.joint_parents,b,c)).collect::<Result<Vec<_>>>()?,None)};
+        let extra=terminal_active.map(|v|v.anchors.iter().map(|a|a.screen).collect::<Vec<_>>()).unwrap_or_default();
+        let (paths,fitted,proof,extra_paths)=laws[0].paths_visible_extra(&screen,&rig.joint_parents,source,&extra,b,c)?;
+        (vec![(paths,fitted)],Some(proof),extra_paths)
+    }else{(laws.iter().map(|m|m.paths(&screen,&rig.joint_parents,b,c)).collect::<Result<Vec<_>>>()?,None,Vec::new())};
+    let mut terminal_witness=terminal_motion::Witness::default();
     let bridge_limit=b.max_work;b.max_work=b.work.saturating_add(bridge_limit.saturating_sub(b.work)/8);
     let bridge_paths=b.with_live_scope(|b|paths.iter().map(|(p,_)|pose_bridges::build(p,&rig.joint_parents,b,c)).collect::<Result<Vec<_>>>());
     b.max_work=bridge_limit;
@@ -399,6 +423,20 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
             if let Some((pose,result_error))=pose_bridges::refine(motion_rig,&candidate,&desired,&hint_desired,span,camera,root_motion,skin,contact,&mut bridge_witness,b,c)?{
                 candidate=pose;error=result_error;
             }
+            if let (Some(opening),Some(camera))=(terminal_active,camera){
+                let law=&laws[0];
+                let common=cycle_travel[0];
+                // For separate moving subjects, use each independently
+                // observed root's net source displacement as its clock law.
+                let terminal_targets=terminal_paths.iter().enumerate().map(|(i,trace)|{
+                    let common=if let Some(s)=subjects{
+                        let joint=opening.anchors[i].joint_index();
+                        Law::endpoint(&paths[0].0[s.roots[s.owner[joint]]])
+                    }else{common};
+                    law.point(trace,frame,forward,fps as f64,closed&&!mirror,common)
+                }).collect::<Vec<_>>();
+                if let Some(pose)=terminal_motion::refine(opening,motion_rig,&candidate,&terminal_targets,camera,root_motion,skin,contact,&mut terminal_witness,b,c)?{candidate=pose;}
+            }
             q=candidate;before+=a;after+=error;
         }else{q.fill(QID);}
         if (responsive.is_some()||closed&&!mirror)&&frame==0{cycle_initial=Some((q.clone(),root_motion,subject_pose.clone()));}
@@ -433,6 +471,14 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
         "inferredRootSamples":subject_inferred,"independentDescendantBranchVotes":subject_inferred_branches,"supportedDescendantSamples":subject_inferred_samples,
         "retainPreviousTravelSquaredError":subject_baseline,"leaveOneBranchOutSquaredError":subject_withheld,"appliedCommonTravelSquaredError":subject_applied,
         "exclusiveOriginalAndCurrentRasterRegions":true,"rootIndependentlyObserved":false,"depthMotionIndependentlyObserved":false,"sharedMotionFieldNotIndependentCapture":true});}
+    if let Some(opening)=terminal_active{witness["actualTerminalSurfaceMotion"]=json!({"schema":"asterion.e04-registered-terminal-surface-motion/1",
+        "exactOpeningSurfaceAnchors":opening.anchors.len(),"sourceSupportedPathSamples":terminal_paths.iter().flatten().filter(|p|p.is_some()).count(),
+        "acceptedLeafPoseUpdates":terminal_witness.accepted,"acceptedActualSurfaceSamples":terminal_witness.samples,
+        "fitSquaredErrorBefore":terminal_witness.fit_before,"fitSquaredErrorAfter":terminal_witness.fit_after,
+        "heldoutSquaredErrorBefore":terminal_witness.held_before,"heldoutSquaredErrorAfter":terminal_witness.held_after,
+        "originalJointCentersAndNonterminalRotationsPreserved":true,"actualOpeningFrontRayAndRigidSkinVerified":true,
+        "sourceRasterVisibilityAndMeasuredFieldSupportRequired":true,"independentDepthMotionObserved":false,
+        "continuousSurfaceIdentityIndependentlyEstablished":false});}
     if bridge_gaps>0{witness["parentRelativeOccludedPoseContinuation"]=json!({"schema":"asterion.e04-parent-relative-occluded-pose/1",
         "sourceBracketedGaps":bridge_gaps,"sourceInterpolatedPointHints":bridge_samples,"comparedPresentationSamples":bridge_witness.compared,
         "acceptedPortablePoseSamples":bridge_witness.accepted,"resourceDeferredSamples":bridge_witness.deferred,
@@ -587,10 +633,33 @@ fn produce_with_response(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bo
         },
         _=>return Err("E_BINDING: exact source motion visibility bank descriptor".into()),
     };
+    // The registered original opening and actual reciprocal source pixels
+    // are the only route to a terminal surface target. No legacy unbound
+    // regional field is allowed to invent a leaf orientation.
+    let terminal=if let (Some(camera),Some(_))=(camera.as_ref(),visibility.as_ref()){
+        let limit=b.max_work;b.max_work=b.work.saturating_add(limit.saturating_sub(b.work)/8);
+        let result=b.with_live_scope(|b|->Result<Option<terminal_motion::Opening>>{
+            let m=&rows(rules)?[0]["model"];
+            let Some(e)=m.get("observedRasterAnchors")else{return Ok(None);};
+            let canvas:[usize;2]=serde_json::from_value(e["canvas"].clone())?;
+            let track=rows(&m["tracks"])?.first().ok_or("E_SCOPE: actual terminal source first raster interval")?;
+            let field=rows(track)?.iter().map(|r|if r.is_null(){Ok(None)}else{Ok(Some(serde_json::from_value::<[f64;2]>(r.clone())?))}).collect::<Result<Vec<_>>>()?;
+            let row=rows(&e["intervals"])?.first().ok_or("E_SCOPE: actual terminal first anchor interval")?;
+            let points=motion_field::MotionField::read(row,canvas,&field,b,c)?.source_points();
+            terminal_motion::Opening::read(&rig,&doc,bin,camera,&points,b,c)
+        });b.max_work=limit;
+        match result{
+            Ok(Some(v))=>{let bytes=(v.anchors.capacity()as u64).checked_mul(128).ok_or("E_LIMIT: actual terminal retained anchors")?;
+                if bytes>b.max_bytes.saturating_sub(b.live_bytes){None}else{b.reserve(bytes)?;Some(v)}},
+            Ok(None)=>None,
+            Err(e)if ["E_BUDGET","E_LIMIT","E_RESOURCE","E_GEOMETRY","E_EVIDENCE","E_NUMERIC"].iter().any(|code|e.to_string().contains(code))=>None,
+            Err(e)=>return Err(e),
+        }
+    }else{None};
     let skin=skin_quality::SkinQuality::read(&rig,&doc,bin,b,c)?;
     let subjects=subject_roots::Roots::read(&rig,&doc,b,c)?;
     let contact=contact_stage::Stage::read(&rig,&doc,bin,subjects.as_ref(),b,c)?;
-    let (tracks,_,mut witness)=motion_with_response(&rig,rules,frames,fps,closed,mirror,camera.as_ref(),visibility,responsive,skin.as_ref(),subjects.as_ref(),contact.as_ref(),b,c)?;
+    let (tracks,_,mut witness)=motion_with_response(&rig,rules,frames,fps,closed,mirror,camera.as_ref(),visibility,responsive,skin.as_ref(),subjects.as_ref(),contact.as_ref(),terminal.as_ref(),b,c)?;
     let converted=tracks.iter().filter(|t|t.node<rig.locals.len()&&!json["nodes"][t.node]["matrix"].is_null()).map(|t|t.node).collect::<BTreeSet<_>>();
     let result=append_tracks(raw,&doc,&json,bin,&rig,tracks,b,c)?;
     if !converted.is_empty(){witness["editableOriginalMatrixJoints"]=json!({"schema":"asterion.e04-original-matrix-joint-trs/1","actualConvertedNodes":converted,

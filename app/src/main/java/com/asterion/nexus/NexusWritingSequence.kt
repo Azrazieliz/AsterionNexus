@@ -392,10 +392,10 @@ internal object NexusWritingSequence {
                 .put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
             val retained=NexusPhoneReview.load(file)
             if(retained!=null){
-                val version=retained.getString("schema").substringAfterLast("/").also{require(it in setOf("1","2","3","4"))}
+                val version=retained.getString("schema").substringAfterLast("/").also{require(it in setOf("1","2","3","4","5"))}
                 require(p.same(retained,expected(version)))
-                when(version){"1"->"same-scope-questions/1";"2"->"attributed-perspectives/2";"3"->"scoped-event-dependencies/3";else->"focused-event-recall/4"}
-            }else if(!olderPlan){current();NexusPhoneReview.save(file,expected("4"));"focused-event-recall/4"}else null
+                when(version){"1"->"same-scope-questions/1";"2"->"attributed-perspectives/2";"3"->"scoped-event-dependencies/3";"4"->"focused-event-recall/4";else->"character-objective-recall/5"}
+            }else if(!olderPlan){current();NexusPhoneReview.save(file,expected("5"));"character-objective-recall/5"}else null
         }else null
         if(signed==null)remember(base,id,owner) else archive(base,id,owner)
         val original=JSONArray()
