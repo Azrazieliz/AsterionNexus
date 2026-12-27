@@ -1,0 +1,248 @@
+package com.openlocal.office.core;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.util.Base64;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.util.*;
+import javax.crypto.Cipher;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+
+/**
+ * One durable owner. The two UUIDs are foreign keys into existing catalogues and
+ * outboxes, never two accounts. Installing this record changes the interpretation
+ * of all of those references atomically, without touching any indexed row.
+ * Legacy stores are read-only migration inputs. They are never consulted again
+ * once the transaction commits. Only the main process can write the record.
+ */
+public final class FgPermanentStorage {
+    private static final String DEFAULT_HOST="www.terabox.com";
+    private static final String PRIMARY="fg_terabox_secure";
+    private static final String LEGACY_KEY="nocturne-ndus-aes-gcm-v1";
+    private static volatile Owner active;
+    private static volatile boolean loaded;
+    private static SQLiteDatabase database;
+    private FgPermanentStorage(){}
+
+    public static final class Owner {
+        public final String browser,upload,host,generation;
+        public final boolean paused,expired,recovery;
+        final String sealed,iv,subject;
+        final boolean named;
+        private volatile String credential;
+        Owner(String browser,String upload,String host,String generation,String sealed,String iv,
+              String subject,boolean named,boolean paused,boolean expired,boolean recovery)throws IOException{
+            if(!FgTeraboxClient.validScope(browser)||!FgTeraboxClient.validScope(upload)||
+                !FgTeraboxClient.validScope(generation)||!validHost(host)||sealed==null||sealed.isEmpty()||
+                iv==null||iv.isEmpty())throw new IOException("Incomplete filesystem identity");
+            this.browser=browser;this.upload=upload;this.host=host;this.generation=generation;
+            this.sealed=sealed;this.iv=iv;this.subject=subject;this.named=named;
+            this.paused=paused;this.expired=expired;this.recovery=recovery;
+        }
+        public String token()throws Exception{
+            String value=credential;
+            if(value==null)synchronized(this){
+                if(credential==null)credential=FgTeraboxClient.decodeCookie(sealed,iv).substring(5);
+                value=credential;
+            }
+            return value;
+        }
+        Owner flags(String proof,boolean stopped,boolean rejected,boolean pending)throws IOException{
+            Owner copy=new Owner(browser,upload,host,generation,sealed,iv,proof,named,stopped,rejected,pending);
+            copy.credential=credential;
+            return copy;
+        }
+    }
+    private static boolean validHost(String host){
+        return DEFAULT_HOST.equals(host)||"nephobox.com".equals(host);
+    }
+    private static void main(Context context)throws IOException{
+        if(!context.getPackageName().equals(android.app.Application.getProcessName()))
+            throw new IOException("Use the private filesystem authority");
+    }
+    private static SQLiteDatabase db(Context context){
+        if(database==null){
+            SQLiteDatabase opened=context.openOrCreateDatabase("nexus_filesystem.db",0,null);
+            opened.execSQL("CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY CHECK(id=1),"+
+                "browser TEXT NOT NULL,upload TEXT NOT NULL,host TEXT NOT NULL,generation TEXT NOT NULL,"+
+                "sealed TEXT NOT NULL,iv TEXT NOT NULL,subject TEXT,named INTEGER NOT NULL,"+
+                "paused INTEGER NOT NULL,expired INTEGER NOT NULL,recovery INTEGER NOT NULL)");
+            database=opened;
+        }
+        return database;
+    }
+    private static Owner read(SQLiteDatabase db)throws IOException{
+        try(Cursor row=db.rawQuery("SELECT browser,upload,host,generation,sealed,iv,subject,named,paused,expired,recovery FROM owner WHERE id=1",null)){
+            if(!row.moveToFirst())return null;
+            return new Owner(row.getString(0),row.getString(1),row.getString(2),row.getString(3),
+                row.getString(4),row.getString(5),row.getString(6),row.getInt(7)!=0,row.getInt(8)!=0,
+                row.getInt(9)!=0,row.getInt(10)!=0);
+        }
+    }
+    private static void write(SQLiteDatabase db,Owner value){
+        db.execSQL("INSERT OR REPLACE INTO owner VALUES(1,?,?,?,?,?,?,?,?,?,?,?)",new Object[]{
+            value.browser,value.upload,value.host,value.generation,value.sealed,value.iv,value.subject,
+            value.named?1:0,value.paused?1:0,value.expired?1:0,value.recovery?1:0});
+    }
+    public static Owner checked(Context context)throws IOException{
+        if(loaded)return active;
+        synchronized(FgPermanentStorage.class){
+            if(loaded)return active;
+            main(context);
+            try{
+                SQLiteDatabase db=db(context);
+                Owner owner=read(db);
+                if(owner==null){
+                    db.beginTransaction();
+                    try{
+                        owner=migrate(context);
+                        if(owner!=null)write(db,owner);
+                        db.setTransactionSuccessful();
+                    }finally{db.endTransaction();}
+                }
+                active=owner;
+                loaded=true;
+                return owner;
+            }catch(IOException error){throw error;}
+            catch(Exception unavailable){throw new IOException("Saved filesystem temporarily unavailable",unavailable);}
+        }
+    }
+    public static Owner current(Context context){
+        try{return checked(context);}catch(IOException unavailable){return null;}
+    }
+    static synchronized Owner install(Context context,Owner previous,String scope,String token,String subject)throws Exception{
+        main(context);
+        Owner now=checked(context);
+        if(previous==null?now!=null:now==null||!previous.generation.equals(now.generation)||
+            !now.browser.equals(scope)||!Objects.equals(previous.subject,now.subject))
+            throw new FgTeraboxClient.AccountUnproved();
+        String[] parts=FgTeraboxClient.sealCookie(token);
+        Owner replacement=new Owner(scope,now==null?scope:now.upload,now==null?DEFAULT_HOST:now.host,
+            UUID.randomUUID().toString(),parts[0],parts[1],subject,now!=null&&now.named,
+            now!=null&&now.paused,false,true);
+        if(!token.equals(replacement.token()))throw new IOException("Session verification failed");
+        write(db(context),replacement);
+        active=replacement;
+        return replacement;
+    }
+    static synchronized void rememberSubject(Context context,Owner observed,String proof)throws IOException{
+        Owner owner=checked(context);
+        if(owner==null||!observed.generation.equals(owner.generation)||owner.subject!=null)return;
+        persist(context,owner.flags(proof,owner.paused,owner.expired,owner.recovery));
+    }
+    static synchronized boolean status(Context context,String generation,boolean expired)throws IOException{
+        Owner owner=checked(context);
+        if(owner==null||!owner.generation.equals(generation))return false;
+        if(owner.expired!=expired)persist(context,owner.flags(owner.subject,owner.paused,expired,!expired));
+        return true;
+    }
+    public static synchronized void recovered(Context context,String generation)throws IOException{
+        Owner owner=checked(context);
+        if(owner!=null&&owner.generation.equals(generation)&&owner.recovery&&!owner.expired)
+            persist(context,owner.flags(owner.subject,owner.paused,false,false));
+    }
+    public static synchronized void pause(Context context,boolean paused)throws IOException{
+        Owner owner=checked(context);
+        if(owner==null)throw new IOException("Storage unavailable");
+        persist(context,owner.flags(owner.subject,paused,owner.expired,owner.recovery));
+    }
+    private static void persist(Context context,Owner value){
+        write(db(context),value);
+        active=value;
+    }
+    private static String legacy(String encoded)throws Exception{
+        if(encoded==null)return null;
+        String[] pair=encoded.split(":",2);
+        if(pair.length!=2)throw new IOException("Incomplete saved session");
+        KeyStore keys=KeyStore.getInstance("AndroidKeyStore");
+        keys.load(null);
+        SecretKey key=(SecretKey)keys.getKey(LEGACY_KEY,null);
+        if(key==null)throw new IOException("Saved session locked");
+        Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE,key,new GCMParameterSpec(128,Base64.decode(pair[0],Base64.NO_WRAP)));
+        return new String(cipher.doFinal(Base64.decode(pair[1],Base64.NO_WRAP)),StandardCharsets.UTF_8);
+    }
+    private static void require(boolean valid)throws IOException{
+        if(!valid)throw new IOException("Historical filesystem ownership unresolved");
+    }
+    private static Owner migrate(Context context)throws Exception{
+        SharedPreferences primary=context.getSharedPreferences(PRIMARY,0);
+        SharedPreferences donor=context.getSharedPreferences("nocturne_ndus_cloud",0);
+        SharedPreferences slots=context.getSharedPreferences("nexus_upload_account_vault",0);
+        SharedPreferences binding=context.getSharedPreferences("nexus_cloud_binding",0);
+        Map<String,?> names=context.getSharedPreferences("fg_terabox_account_slots",0).getAll();
+        String selected=binding.getString("browser",null),linked=binding.getString("upload",null);
+        String old=donor.getString("account_scope",null),global=donor.getString("ndus_cipher",null);
+        String first=primary.getString("preview_scope",null);
+        Set<String> browsers=new LinkedHashSet<>(names.keySet());
+        if(first!=null)require(browsers.add(first));
+        else require(!primary.contains("ndus")&&!primary.contains("iv")&&!primary.contains("account_subject"));
+        Set<String> vault=new HashSet<>();
+        for(String key:slots.getAll().keySet())vault.add(key.split(":",2)[0]);
+        if(selected==null&&linked==null&&browsers.isEmpty()&&vault.isEmpty()&&old==null&&global==null)return null;
+        require((selected==null)==(linked==null));
+        if(selected==null){
+            if(browsers.size()==1)selected=browsers.iterator().next();
+            else if(browsers.isEmpty()&&vault.size()==1)selected=vault.iterator().next();
+            else if(browsers.isEmpty()&&vault.isEmpty()&&global!=null)
+                selected=old==null?UUID.randomUUID().toString():old;
+            else if(old!=null){
+                for(String browser:vault)if(old.equals(slots.getString(browser+":scope",null))){
+                    require(selected==null&&browsers.contains(browser));
+                    selected=browser;
+                }
+            }
+        }
+        require(FgTeraboxClient.validScope(selected));
+        boolean named=names.containsKey(selected);
+        SharedPreferences slot=named?context.getSharedPreferences(PRIMARY+"_"+selected,0):primary;
+        String prefix=selected+":";
+        String upload=slots.getString(prefix+"scope",null);
+        if(vault.contains(selected))require(FgTeraboxClient.validScope(upload)&&slots.contains(prefix+"cipher"));
+        if(upload==null)upload=linked!=null?linked:old!=null?old:selected;
+        require(linked==null||linked.equals(upload));
+        for(String browser:vault)if(!browser.equals(selected))
+            require(!upload.equals(slots.getString(browser+":scope",null)));
+        String host=slots.getString(prefix+"domain",donor.getString("domain",DEFAULT_HOST));
+        String token=null,proof=null,sealed=null,iv=null;
+        if(browsers.contains(selected)){
+            require(selected.equals(slot.getString("preview_scope",null)));
+            sealed=slot.getString("ndus",null);iv=slot.getString("iv",null);
+            proof=slot.getString("account_subject",null);
+            require(sealed!=null&&iv!=null);
+            token=FgTeraboxClient.decodeCookie(sealed,iv).substring(5);
+        }else require(browsers.isEmpty());
+        String writer=legacy(slots.getString(prefix+"cipher",null));
+        String staged=slots.getString(prefix+"renewal",null);
+        String previous=null;
+        if(staged!=null){
+            require(token!=null&&upload.equals(slots.getString(prefix+"renewal_scope",null))&&
+                host.equals(slots.getString(prefix+"renewal_host",null))&&
+                Objects.equals(slots.getString(prefix+"previous",null),slots.getString(prefix+"cipher",null)));
+            // The old two-vault protocol used the browser write as its commit point.
+            if(token.equals(legacy(staged))){previous=writer;writer=token;}
+        }
+        if(token==null)token=writer;
+        if(writer!=null)require(writer.equals(token));
+        if(old!=null&&!old.equals(upload))require(linked!=null&&writer!=null);
+        else if(global!=null){
+            String saved=legacy(global);
+            if(token==null)token=saved;
+            require(token.equals(saved)||saved.equals(previous));
+        }else if(old!=null&&writer==null)require(false);
+        require(token!=null&&token.length()>=12);
+        if(sealed==null){
+            String[] parts=FgTeraboxClient.sealCookie(token);
+            sealed=parts[0];iv=parts[1];
+        }
+        boolean paused=!donor.getBoolean("enabled",false)&&donor.getLong("publication-epoch",1)>1;
+        Owner migrated=new Owner(selected,upload,host,UUID.randomUUID().toString(),sealed,iv,proof,named,paused,false,true);
+        require(migrated.token().equals(token));
+        return migrated;
+    }
+}
