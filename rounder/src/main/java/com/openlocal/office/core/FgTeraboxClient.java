@@ -1616,15 +1616,38 @@ public final class FgTeraboxClient {
         return originalStream(path,offset,expectedLength,revision,false);
     }
 
+    @FunctionalInterface public interface RevisionCheck {
+        FgCloudRevision.Selection bind(JSONObject details)throws Exception;
+    }
+    /** The signed URL and revision are from one exact live response. The
+     * caller independently pins it to the receipt before any bytes flow.
+     * A rejected URL always obtains fresh metadata for that same revision. */
+    public InputStream openPinnedReadback(String path,long expectedLength,boolean complete,RevisionCheck check)throws Exception{
+        String safe=safePath(path),scope=metadataScope();
+        requireScope(scope);
+        JSONObject details=selectedFileDetails(safe);
+        String url=details.optString("dlink","");
+        FgCloudRevision.Selection revision=check.bind(details);
+        if(revision==null||!revision.path.equals(safe)||revision.size!=expectedLength||expectedLength<=0||
+            !url.startsWith("https://"))throw new IOException("Original unavailable");
+        revision.requireDetails(details);
+        requireScope(scope);
+        return originalStream(safe,complete?-1L:0L,expectedLength,revision,true,url);
+    }
     private InputStream originalStream(String path,long offset,long expectedLength,FgCloudRevision.Selection revision,
                                        boolean freshLink)throws Exception{
+        return originalStream(path,offset,expectedLength,revision,freshLink,null);
+    }
+    private InputStream originalStream(String path,long offset,long expectedLength,FgCloudRevision.Selection revision,
+                                       boolean freshLink,String initialLink)throws Exception{
         String safe=safePath(path);
         String scope=metadataScope();
         for(int attempt=0;attempt<2;attempt++){
             if(!scope.isEmpty())requireScope(scope);
             // Each new media stream/seek revalidates the selected version;
             // it cannot inherit a link resolved for a newer same-sized path.
-            URL url=new URL(liveLink(safe,revision,freshLink||revision!=null));
+            URL url=new URL(attempt==0&&initialLink!=null?initialLink:
+                liveLink(safe,revision,attempt!=0||freshLink||revision!=null));
             for(int redirect=0;redirect<7;redirect++){
                 if(!"https".equalsIgnoreCase(url.getProtocol()))
                     throw new IOException("Insecure TeraBox media redirect");

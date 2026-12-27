@@ -57,7 +57,7 @@ object NexusCloudPublication {
             }
         }
     }
-    internal fun restore(context:Context){
+    private fun restore(context:Context){
         val owner=FgPermanentStorage.checked(context)?:return
         if(owner.expired){
             com.openlocal.office.core.FgSavedBrowseAccess.restoreExpired(owner.browser)
@@ -70,14 +70,13 @@ object NexusCloudPublication {
         val lease=checkNotNull(NduSettings.uploadAccount(context,owner.browser))
         if(lease.cipherIdentity!=owner.generation)return
         if(!com.azrael.pixivdumpsync.AppPower.enabled(context))return
-        NduUploadEngine.reconsiderUnassigned()
-        NduCloudScheduler.requestImmediate(context)
         // Migrations can be entirely offline. Validate legacy sessions once
         // before clearing any old login holds, never at every process start.
         cloud.checkSavedBrowseRoot(owner.browser)
         cloud.retainAccountIdentity(owner.browser)
         if(!NduSettings.acknowledgeVerifiedSession(context,lease))return
-        DirectDownloadRetry.destinationAvailable(context,lease)
+        NduUploadEngine.reconsiderUnassigned()
+        if(!owner.paused)DirectDownloadRetry.destinationAvailable(context,lease)
         NexusArtworkCatalogBridge.onVerifiedBrowseRenewal(context,owner.browser)
         com.openlocal.office.core.FgTeraboxSearchIndex(context,cloud,owner.browser,null).use{
             it.clearVerifiedBrowseLoginWarning()
@@ -91,7 +90,9 @@ object NexusCloudPublication {
             NexusOrganizationJob.schedule(context,immediate=true)
             NexusPreviewPreparation.onCatalogueChanged(context)
         }
+        check(NduSettings.stillAuthorized(context,lease))
         FgPermanentStorage.recovered(context,owner.generation)
+        NduCloudScheduler.requestImmediate(context)
         com.azrael.pixivdumpsync.DownloadStateSignals.changed(context)
     }
     /** One bounded pass through the existing NDU outbox. The cursor is
@@ -960,7 +961,7 @@ object NexusCloudPublication {
         check(!stop()){"Publication cancelled"}
         val browserScope=account.browserScope
         check(!stop()){"Cloud account authorization changed"}
-        NexusPublicationFolders.requireExisting(cloud,browserScope,folder)
+        if(destinationFolderId==null)NexusPublicationFolders.requireExisting(cloud,browserScope,folder)
         // Recover a previously staged upload if one exists, but do not
         // create a new publishing subdirectory in the owner's hierarchy.
         val legacyName=sha+"-"+safeName.takeLast(120)
@@ -1050,10 +1051,8 @@ object NexusCloudPublication {
                                 stop:()->Boolean,verify:(InputStream)->Unit):Long{
         val pin=NexusViewerOriginalPin()
         val md5=checkNotNull(receipt.remoteMd5).lowercase(java.util.Locale.ROOT)
-        fun confirm():com.openlocal.office.core.FgCloudRevision.Selection{
+        fun confirm(row:org.json.JSONObject):com.openlocal.office.core.FgCloudRevision.Selection{
             if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
-            cloud.requireScope(scope)
-            val row=cloud.selectedFileDetails(receipt.path)
             cloud.requireScope(scope)
             val bound=pin.bind(scope,receipt.path,receipt.size,null,row)
             bound.requireRetained(scope,receipt.path,receipt.fsId,receipt.size,md5)
@@ -1062,16 +1061,15 @@ object NexusCloudPublication {
                 "Publication revision changed"
             }
             if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
-            return bound.revision
+            return bound.qualifiedRevision()
         }
-        val revision=confirm()
-        val stream=try{cloud.openVerificationStream(receipt.path,receipt.size,revision)}
+        val stream=try{cloud.openPinnedReadback(receipt.path,receipt.size,false,::confirm)}
         catch(prefix:com.openlocal.office.core.FgCloudRevision.IncompleteInitialRange){
-            confirm()
-            cloud.openCompleteVerificationStream(receipt.path,revision)
+            cloud.openPinnedReadback(receipt.path,receipt.size,true,::confirm)
         }
         stream.use(verify)
-        confirm()
+        if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
+        confirm(cloud.selectedFileDetails(receipt.path))
         return System.currentTimeMillis()
     }
     /** Existing receipt recovery is a read-only operation on the current
@@ -1150,7 +1148,8 @@ object NexusCloudPublication {
             cloud.requireScope(account.browserScope)
             folderId?.let{check(cloud.directoryIdentity(account.browserScope,folder)==it){"Reserved folder changed"}}
         }
-        NexusPublicationFolders.requireExisting(cloud,account.browserScope,folder);folderCheck()
+        if(folderId==null)NexusPublicationFolders.requireExisting(cloud,account.browserScope,folder)
+        folderCheck()
         val safeName=NduTeraboxClient.safeFileName(name)
         val plan=com.azrael.pixivdumpsync.NduBoundUpload.scan(context,uri,stop)
         val size=plan.bytes

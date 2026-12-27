@@ -317,7 +317,9 @@ internal class TeraBoxRemoteQueue(ctx:Context):
     }
     internal fun sessionRestored(scope:String):Int {
         require(scope.isNotBlank())
-        return changeLoginState(scope,2,"login_recovery=1")
+        // Do not change state, retry_after, task_id or destination. A
+        // SUBMITTED row can only poll the previously accepted import.
+        return changeLoginState(scope,0,"state IN ('QUEUED','SUBMITTED') AND login_recovery IN (1,2)")
     }
     private fun changeLoginState(scope:String,target:Int,condition:String):Int =
         advance("login_recovery="+target,"account_scope=? AND "+condition,scope)
@@ -331,28 +333,6 @@ internal class TeraBoxRemoteQueue(ctx:Context):
             statement.executeUpdateDelete()
         }
 
-    /** Read-only recheck for the specific import's original account dialog. */
-    internal fun loginHoldIsCurrent(shown:Display):Boolean{
-        if(shown.state!="HELD"||shown.loginRecovery!=1||shown.storedState !in setOf("QUEUED","SUBMITTED")||
-            shown.accountScope.isBlank())return false
-        return readableDatabase.rawQuery("SELECT 1 FROM remote_originals WHERE "+
-            "account_scope=? AND id=? AND state=? AND category=? AND filename=? AND destination=? "+
-            "AND COALESCE(task_id,'')=? AND updated_at=? AND login_recovery=1",
-            arrayOf(shown.accountScope,shown.id,shown.storedState,shown.category,shown.filename,
-                shown.destination,shown.taskId.orEmpty(),shown.updatedAt.toString())).use{it.moveToFirst()}
-    }
-
-    /** A verified renewal only makes a precise owner retry possible. In
-     * particular, an uncertain SUBMITTED import remains query-only. */
-    fun retryAfterReconnect(shown:Display):Boolean {
-        if(shown.state!="HELD"||shown.loginRecovery!=2||shown.storedState !in setOf("QUEUED","SUBMITTED")||
-            shown.accountScope !in visibleScopes())return false
-        return advance("login_recovery=0",
-            "account_scope=? AND id=? AND state=? AND category=? AND filename=? AND destination=? "+
-                "AND COALESCE(task_id,'')=? AND updated_at=? AND login_recovery=2",
-            shown.accountScope,shown.id,shown.storedState,shown.category,shown.filename,
-            shown.destination,shown.taskId.orEmpty(),shown.updatedAt.toString())==1
-    }
     fun pauseQueued(id:String):Boolean=pauseQueuedScoped(id,scope())
     fun pauseQueuedScoped(id:String,account:String):Boolean =
         account in visibleScopes() && advance("state='PAUSED'",
@@ -741,7 +721,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                     val submittedOrUncertain=job.state=="SUBMITTED"
                     val n=job.attempts+1
                     val mappingPending=e is com.asterion.nexus.DestinationMappingPending
-                    val retry=mappingPending||(minorNetwork(e) && n<=5)
+                    val retry=mappingPending||minorNetwork(e)
                     val backoff=if(retry)(15_000L shl (n-1).coerceIn(0,4))
                         else 0L
                     // Keep potentially submitted work visible and query-only,

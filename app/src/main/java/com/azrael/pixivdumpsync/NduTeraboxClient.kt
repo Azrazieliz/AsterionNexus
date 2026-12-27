@@ -452,24 +452,25 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
                          destinationCheck:()->Unit={},openPrivate:(()->InputStream)?=null):NduRemoteReceipt{
         val path=operationPath(folder,name);val size=plan.bytes
         val feedback=progress as? NduUploadFeedback
-        fun active(){NduBoundUpload.active(cancelled);destinationCheck();NduBoundUpload.active(cancelled)}
+        fun active(){NduBoundUpload.active(cancelled);requireCurrent()}
+        fun checkFolder(){active();destinationCheck();active()}
         fun source():InputStream?=if(openPrivate!=null)openPrivate() else context.contentResolver.openInputStream(uri)
         fun complete():NduRemoteReceipt{
             active()
             val proof=confirmRemote(path,size,plan.md5,true,cancelled)
                 ?:throw java.io.IOException("TeraBox has not verified the exact uploaded bytes")
-            active();session?.clear();progress(size,size);return proof
+            checkFolder();session?.clear();progress(size,size);return proof
         }
         active()
         // Only a matching read-after-write final receipt can complete a
         // recovered session, including death after /api/create.
         verifyPinned(plan,name,folder,cancelled,settle=session==null||session.uploadId!=null)
-            ?.let{active();session?.clear();progress(size,size);return it}
+            ?.let{checkFolder();session?.clear();progress(size,size);return it}
         fun negotiate():JSONObject{
             // Preserve the established provider negotiation. A new upload ID
             // does not inherit the acknowledgements of an older ID.
             val blocks=if(size>CHUNK_SIZE)JSONArray(listOf(DUMMY_MD5_A,DUMMY_MD5_B))else JSONArray(listOf(DUMMY_MD5_A))
-            active()
+            checkFolder()
             val pre=request("/api/precreate","POST",emptyMap(),mapOf(
                 "path" to path,"autoinit" to "1","target_path" to folder,
                 "block_list" to blocks.toString(),"local_mtime" to (System.currentTimeMillis()/1000).toString(),
@@ -524,7 +525,7 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
                             val noteWire=feedback?.let{observer->
                                 {observer.startWriting(uploaded,part.bytes.toLong(),size)}
                             }
-                            active();uploadChunk(host,path,id,index,name,cache,part.md5,cancelled,noteWire,feedback?.cancellationOwner)
+                            checkFolder();uploadChunk(host,path,id,index,name,cache,part.md5,cancelled,noteWire,feedback?.cancellationOwner)
                             active();session?.acknowledged(index,part.md5)
                         }finally{cache.delete()}
                     }
@@ -539,8 +540,8 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
             // parts were in flight. Accept exact bytes only; do not finalize
             // across a conflict or an unconfirmed metadata response.
             verifyPinned(plan,name,folder,cancelled,settle=recovered||session==null)
-                ?.let{active();session?.clear();progress(size,size);return it}
-            active()
+                ?.let{checkFolder();session?.clear();progress(size,size);return it}
+            checkFolder()
             val finalized=request("/api/create","POST",mapOf("isdir" to "0","rtype" to "0"),mapOf(
                 "path" to path,"size" to size.toString(),"uploadid" to id,"target_path" to folder,
                 "block_list" to JSONArray(plan.parts.map{it.md5}).toString(),
@@ -557,7 +558,7 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
             val verified=try{verifyPinned(plan,name,folder,cancelled)}catch(probe:Exception){
                 e.addSuppressed(probe);throw e
             }
-            if(verified!=null){active();session?.clear();progress(size,size);return verified}
+            if(verified!=null){checkFolder();session?.clear();progress(size,size);return verified}
             if(!recovered||session==null||!session.canReplace(e.step,e.code))throw e
             // Do not guess whether this rejection is expiry, quota or a
             // different provider condition. Renew at most once in this call,
@@ -566,12 +567,14 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
                 source()?.buffered()?.use{
                     NduBoundUpload.verifyStream(it,plan,cancelled)
                 }?:throw java.io.IOException("Cannot reopen original for upload recovery")
-                active();connect();active()
-                verifyPinned(plan,name,folder,cancelled)?.let{active();session.clear();progress(size,size);return it}
+                active()
+                synchronized(bootstrapLock){shared=null;connect()}
+                active()
+                verifyPinned(plan,name,folder,cancelled)?.let{checkFolder();session.clear();progress(size,size);return it}
                 val pre=negotiate()
                 if(pre.opt("return_type")?.toString()=="2")return complete()
                 val next=negotiatedId(pre)
-                verifyPinned(plan,name,folder,cancelled)?.let{active();session.clear();progress(size,size);return it}
+                verifyPinned(plan,name,folder,cancelled)?.let{checkFolder();session.clear();progress(size,size);return it}
                 if(next==id)throw java.io.IOException("Provider did not issue a distinct replacement upload ID")
                 active();session.replaceRejected(id,next,e.step,e.code)
                 uploadId=next;recovered=false

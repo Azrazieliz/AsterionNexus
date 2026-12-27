@@ -221,22 +221,6 @@ internal fun showFilesystemConnection(owner:android.app.Activity,expected:String
     }
 }
 
-internal fun showRemoteImportReconnect(owner:android.app.Activity,
-        shown:com.azrael.pixivdumpsync.TeraBoxRemoteQueue.Display,expectedBrowser:String){
-    showFilesystemConnection(owner,expectedBrowser,recheck={
-        check(com.azrael.pixivdumpsync.TeraBoxRemoteQueue(owner).use{it.loginHoldIsCurrent(shown)}&&
-            NduSettings.browserForReceipt(owner,shown.accountScope)==expectedBrowser)
-    }){NexusCloudPublication.restoreAsync(owner)}
-}
-
-internal fun showGalleryAccountAccess(owner:android.app.Activity,shown:com.azrael.galleryflow.GalleryRequestLedger.Request){
-    val pin=shown.destination?:return
-    showFilesystemConnection(owner,pin.browser,recheck={
-        check(com.azrael.galleryflow.GalleryRequestLedger.accountHoldCurrent(owner,shown)&&
-            NduSettings.browserForReceipt(owner,pin.upload)==pin.browser)
-    }){NexusCloudPublication.restoreAsync(owner)}
-}
-
 internal fun showVideoDownloadDestination(owner:android.app.Activity,shown:com.asterion.videoflow.Video){
     showFilesystemConnection(owner,recheck={
         check(!com.azrael.pixivdumpsync.ProviderRetirement.isRetired(shown.url)&&

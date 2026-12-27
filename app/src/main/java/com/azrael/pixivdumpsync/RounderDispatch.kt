@@ -354,7 +354,7 @@ object RounderDispatch {
         if(!directState.lastError.isNullOrBlank())
             card.addView(ui.text(a,directState.lastError.take(140),12f,ui.danger),
                 ui.lp(a,4))
-        card.addView(ui.action(a,"UPLOAD DOWNLOADED FILES UPLOADS",true){
+        card.addView(ui.action(a,"UPLOAD DOWNLOADED FILES",true){
             if(direct){
                 runCatching{NduUploadService.uploadNow(a)}
                     .onSuccess{

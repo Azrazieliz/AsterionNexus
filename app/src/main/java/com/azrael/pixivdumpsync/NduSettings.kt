@@ -43,7 +43,10 @@ object NduSettings {
         FgPermanentStorage.pause(ctx,paused)
         if(paused)NduPhoneBodyCancellation.live.powerOff()
         NduCloudScheduler.configure(ctx,!paused)
-        if(!paused)NduCloudScheduler.requestImmediate(ctx)
+        if(!paused){
+            com.asterion.nexus.NexusCloudPublication.restoreAsync(ctx)
+            NduCloudScheduler.requestImmediate(ctx)
+        }
     }
     internal fun configuredDestination(ctx:Context,category:String):String?{
         val key=when(category){"kuroha"->KUROHA_DIR;"kyora"->KYORA_DIR;else->category+"_dir"}

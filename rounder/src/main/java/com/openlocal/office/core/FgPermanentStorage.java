@@ -149,7 +149,7 @@ public final class FgPermanentStorage {
     public static synchronized void pause(Context context,boolean paused)throws IOException{
         Owner owner=checked(context);
         if(owner==null)throw new IOException("Storage unavailable");
-        persist(context,owner.flags(owner.subject,paused,owner.expired,owner.recovery));
+        persist(context,owner.flags(owner.subject,paused,owner.expired,owner.recovery||!paused));
     }
     private static void persist(Context context,Owner value){
         write(db(context),value);
