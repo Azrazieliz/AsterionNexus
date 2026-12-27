@@ -712,15 +712,8 @@ class MainActivity : Activity() {
             else showSiteExcludedTagsDialog(site)
         }, ui.lp(this@MainActivity, 10))
         panel.addView(filters)
-        section("Cloud backup")
-        val cloud = ui.card(this@MainActivity)
-        cloud.addView(ui.text(this@MainActivity,"Direct TeraBox upload",18f,ui.white,true))
-        cloud.addView(ui.text(this@MainActivity,
-            "Manage the upload destination for saved images. Pending and existing files are separate choices.",
-            13f,ui.secondary),ui.lp(this@MainActivity,7,13))
-        cloud.addView(ui.action(this@MainActivity,"Configure TeraBox / NDUS") {
-            com.azrael.pixivdumpsync.NduSettingsDialog.show(this)
-        })
+        section("Uploads")
+        val cloud=ui.card(this@MainActivity)
         cloud.addView(ui.action(this@MainActivity,"Upload pending images") {
             com.azrael.pixivdumpsync.NduSettingsDialog.start(this)
         },ui.lp(this@MainActivity,10))

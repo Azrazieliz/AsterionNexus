@@ -250,6 +250,14 @@ internal class TeraboxUploader(private val context:Context,
         )
         val data = info.optJSONObject("data")
             ?: throw IOException("TeraBox tokeninfo returned no data")
+        // The sandbox bearer is useful only for its previously bound jobs.
+        // Never allow a retained OAuth grant to select a different owner.
+        val owner=com.openlocal.office.core.FgPermanentStorage.checked(context)
+            ?:throw IOException("Storage unavailable")
+        val cloud=com.openlocal.office.core.FgTeraboxClient.forScope(context,owner.browser)
+        if(owner.generation!=session.generation||!cloud.matchesHistoricalUser(data.optString("user_id")))
+            throw IOException("Historical sandbox identity unresolved")
+        requireAuthorization()
         val api = data.optString("api_domain", "")
         val upload = data.optString("upload_domain", "")
         if (!safeHost(api) || !safeHost(upload)) {

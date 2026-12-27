@@ -2,425 +2,83 @@ package com.ailm.android.runtime
 
 import android.content.Context
 import android.net.Uri
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
-import org.json.JSONArray
-import org.json.JSONObject
+import com.openlocal.office.core.FgCloudRevision
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgPermanentStorage
 import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
-import java.security.KeyStore
-import java.security.MessageDigest
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
+import java.io.IOException
+import org.json.JSONObject
 
-internal data class TeraBoxConfig(
-    val clientId: String,
-    val clientSecret: String,
-    val privateSecret: String,
-)
-
-internal data class TeraBoxSession(
-    val accessToken: String,
-    val refreshToken: String,
-    val expiresAtMs: Long,
-    val apiDomain: String = "www.terabox.com",
-    val userId: String = "",
-)
-
-internal class TeraBoxSecureStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-
-    fun saveConfig(config: TeraBoxConfig) {
-        writeEncrypted(KEY_CLIENT_ID, config.clientId)
-        writeEncrypted(KEY_CLIENT_SECRET, config.clientSecret)
-        writeEncrypted(KEY_PRIVATE_SECRET, config.privateSecret)
+/** Core uses the exact same scoped reader and checked file operations as
+ * Library. Old open:// paths carry no scope, so require a matching provider
+ * user_id from the former integration before interpreting one. */
+internal class TeraBoxClient(private val app:Context){
+    private fun owner()=FgPermanentStorage.checked(app)?:throw IOException("Library unavailable")
+    private fun cloud()=FgTeraboxClient.forScope(app,owner().browser)
+    fun connectionStatus()=mapOf("connected" to (FgPermanentStorage.checked(app)?.expired==false))
+    fun uri(path:String)=TeraBoxUris.fromPath(path,owner().browser)
+    fun path(uri:String):String?{
+        val parsed=Uri.parse(uri)
+        if(parsed.authority!="open")return null
+        val scope=parsed.getQueryParameter("scope")
+        if(scope==null){
+            val old=app.getSharedPreferences("asterion_terabox_secure",0).getString("user_id",null)
+            if(old==null||!cloud().matchesHistoricalUser(old))throw IOException("Unverified historical Library path")
+        }else if(scope!=owner().browser)throw IOException("Library scope changed")
+        return TeraBoxUris.path(uri)?.takeIf{it.startsWith("/")&&it.split('/').none{part->part=="."||part==".."}}
     }
-
-    fun readConfig(): TeraBoxConfig? {
-        val clientId = readEncrypted(KEY_CLIENT_ID).orEmpty()
-        val clientSecret = readEncrypted(KEY_CLIENT_SECRET).orEmpty()
-        val privateSecret = readEncrypted(KEY_PRIVATE_SECRET).orEmpty()
-        if (clientId.isBlank() || clientSecret.isBlank() || privateSecret.isBlank()) return null
-        return TeraBoxConfig(clientId, clientSecret, privateSecret)
-    }
-
-    fun saveSession(session: TeraBoxSession) {
-        writeEncrypted(KEY_ACCESS_TOKEN, session.accessToken)
-        writeEncrypted(KEY_REFRESH_TOKEN, session.refreshToken)
-        prefs.edit()
-            .putLong(KEY_EXPIRES_AT, session.expiresAtMs)
-            .putString(KEY_API_DOMAIN, session.apiDomain)
-            .putString(KEY_USER_ID, session.userId)
-            .apply()
-    }
-
-    fun readSession(): TeraBoxSession? {
-        val access = readEncrypted(KEY_ACCESS_TOKEN).orEmpty()
-        val refresh = readEncrypted(KEY_REFRESH_TOKEN).orEmpty()
-        if (access.isBlank() && refresh.isBlank()) return null
-        return TeraBoxSession(
-            accessToken = access,
-            refreshToken = refresh,
-            expiresAtMs = prefs.getLong(KEY_EXPIRES_AT, 0L),
-            apiDomain = prefs.getString(KEY_API_DOMAIN, "www.terabox.com").orEmpty().ifBlank { "www.terabox.com" },
-            userId = prefs.getString(KEY_USER_ID, "").orEmpty(),
-        )
-    }
-
-    fun clearSession() {
-        prefs.edit()
-            .remove(KEY_ACCESS_TOKEN)
-            .remove(KEY_ACCESS_TOKEN + "_iv")
-            .remove(KEY_REFRESH_TOKEN)
-            .remove(KEY_REFRESH_TOKEN + "_iv")
-            .remove(KEY_EXPIRES_AT)
-            .remove(KEY_API_DOMAIN)
-            .remove(KEY_USER_ID)
-            .apply()
-    }
-
-    fun status(): Map<String, Any> {
-        val config = readConfig()
-        val session = readSession()
-        return mapOf(
-            "configured" to (config != null),
-            "connected" to (session?.accessToken?.isNotBlank() == true),
-            "expires_at_ms" to (session?.expiresAtMs ?: 0L),
-            "api_domain" to (session?.apiDomain ?: ""),
-            "user_id" to (session?.userId ?: ""),
-        )
-    }
-
-    private fun secretKey(): SecretKey {
-        (keyStore.getKey(ALIAS, null) as? SecretKey)?.let { return it }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .build(),
-        )
-        return generator.generateKey()
-    }
-
-    private fun writeEncrypted(key: String, value: String) {
-        if (value.isBlank()) {
-            prefs.edit().remove(key).remove(key + "_iv").apply()
-            return
-        }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
-        val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        prefs.edit()
-            .putString(key, Base64.encodeToString(encrypted, Base64.NO_WRAP))
-            .putString(key + "_iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            .apply()
-    }
-
-    private fun readEncrypted(key: String): String? {
-        val encrypted = prefs.getString(key, null) ?: return null
-        val iv = prefs.getString(key + "_iv", null) ?: return null
-        return runCatching {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(
-                Cipher.DECRYPT_MODE,
-                secretKey(),
-                GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)),
-            )
-            String(cipher.doFinal(Base64.decode(encrypted, Base64.NO_WRAP)), Charsets.UTF_8)
-        }.getOrNull()
-    }
-
-    private companion object {
-        const val PREFS = "asterion_terabox_secure"
-        const val ALIAS = "asterion_terabox_key"
-        const val KEY_CLIENT_ID = "client_id"
-        const val KEY_CLIENT_SECRET = "client_secret"
-        const val KEY_PRIVATE_SECRET = "private_secret"
-        const val KEY_ACCESS_TOKEN = "access_token"
-        const val KEY_REFRESH_TOKEN = "refresh_token"
-        const val KEY_EXPIRES_AT = "expires_at_ms"
-        const val KEY_API_DOMAIN = "api_domain"
-        const val KEY_USER_ID = "user_id"
-    }
-}
-
-internal class TeraBoxClient(
-    private val store: TeraBoxSecureStore,
-) {
-    fun authorizationUrl(): String {
-        val config = store.readConfig() ?: return ""
-        return "https://www.terabox.com/wap/outside/login?clientId=" +
-            enc(config.clientId) + "&isFromApp=1"
-    }
-
-    fun exchangeAuthorizationCode(code: String): Map<String, Any> {
-        val config = store.readConfig()
-            ?: return mapOf("ok" to false, "message" to "TeraBox client credentials are not configured.")
-        val normalizedCode = code.trim()
-        if (normalizedCode.isBlank()) return mapOf("ok" to false, "message" to "TeraBox authorization code is missing.")
-
-        val timestamp = System.currentTimeMillis() / 1000L
-        val response = postForm(
-            "https://www.terabox.com/oauth/gettoken",
-            mapOf(
-                "client_id" to config.clientId,
-                "client_secret" to config.clientSecret,
-                "grant_type" to "authorization_code",
-                "code" to normalizedCode,
-                "timestamp" to timestamp.toString(),
-                "sign" to signature(config, timestamp),
-            ),
-        )
-        return saveTokenResponse(response)
-    }
-
-    fun refreshSessionIfNeeded(force: Boolean = false): TeraBoxSession? {
-        val current = store.readSession() ?: return null
-        if (!force && current.accessToken.isNotBlank() && current.expiresAtMs > System.currentTimeMillis() + 120_000L) {
-            return current
-        }
-        val config = store.readConfig() ?: return null
-        if (current.refreshToken.isBlank()) return null
-
-        val timestamp = System.currentTimeMillis() / 1000L
-        val response = postForm(
-            "https://www.terabox.com/oauth/refreshtoken",
-            mapOf(
-                "client_id" to config.clientId,
-                "client_secret" to config.clientSecret,
-                "refresh_token" to current.refreshToken,
-                "timestamp" to timestamp.toString(),
-                "sign" to signature(config, timestamp),
-            ),
-        )
-        val result = saveTokenResponse(response)
-        return if (result["ok"] == true) store.readSession() else null
-    }
-
-    fun connectionStatus(): Map<String, Any> = store.status()
-
-    fun list(path: String, page: Int = 1, num: Int = 1000): List<TeraBoxRemoteNode> {
-        val session = refreshSessionIfNeeded() ?: return emptyList()
-        val pageSize = num.coerceIn(1, 10_000)
-        var currentPage = page.coerceAtLeast(1)
-        val results = mutableListOf<TeraBoxRemoteNode>()
-
-        while (true) {
-            val response = listPage(session, path, currentPage, pageSize)
-            if (response.optInt("errno", -1) != 0) break
-            val array = response.optJSONArray("list") ?: response.optJSONArray("info") ?: JSONArray()
-            for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                val remotePath = item.optString("path").trim()
-                if (remotePath.isBlank()) continue
-                results += TeraBoxRemoteNode(
-                    path = remotePath,
-                    name = item.optString("server_filename").ifBlank { remotePath.substringAfterLast('/') },
-                    directory = item.optInt("isdir", 0) == 1,
-                    size = item.optLong("size", 0L),
-                    modifiedAtMs = item.optLong("server_mtime", item.optLong("local_mtime", 0L)) * 1000L,
-                    fsId = item.optString("fs_id"),
-                )
+    fun list(path:String):List<TeraBoxRemoteNode>{
+        val client=cloud()
+        val seen=hashSetOf<String>()
+        val rows=mutableListOf<TeraBoxRemoteNode>()
+        var page=1
+        while(true){
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+            val reply=client.listPage(path,page++)
+            for(i in 0 until reply.length()){
+                val item=reply.getJSONObject(i)
+                val child=item.getString("path")
+                if(child.substringBeforeLast('/').ifEmpty{"/"}!=path||child==path||!seen.add(child))
+                    throw IOException("Folder changed during listing")
+                rows+=TeraBoxRemoteNode(child,child.substringAfterLast('/'),item.getInt("isdir")==1,
+                    item.optLong("size"),FgCloudRevision.fromProviderSeconds(item.optLong("server_mtime")),item.getString("fs_id"))
             }
-
-            val hasMore = response.optInt("has_more", 0) == 1
-            if (!hasMore || array.length() == 0) break
-            currentPage += 1
-            if (currentPage - page > 10_000) break
-        }
-        return results.distinctBy(TeraBoxRemoteNode::path)
-    }
-
-    private fun listPage(session: TeraBoxSession, path: String, page: Int, num: Int): JSONObject {
-        val domain = session.apiDomain.ifBlank { "www.terabox.com" }
-        val url = "https://$domain/openapi/api/list" +
-            "?access_tokens=" + enc(session.accessToken) +
-            "&order=name&desc=0&dir=" + enc(normalizePath(path)) +
-            "&num=" + num.coerceIn(1, 10_000) +
-            "&page=" + page.coerceAtLeast(1)
-        return requestJson(url, "GET")
-    }
-
-    fun fileManager(operation: String, fileList: JSONArray): Map<String, Any> {
-        val session = refreshSessionIfNeeded()
-            ?: return mapOf("ok" to false, "message" to "TeraBox is not connected.")
-        val domain = session.apiDomain.ifBlank { "www.terabox.com" }
-        val url = "https://$domain/openapi/api/filemanager" +
-            "?access_tokens=" + enc(session.accessToken) +
-            "&opera=" + enc(operation) +
-            "&async=0"
-        val json = postForm(url, mapOf("filelist" to fileList.toString()))
-        val errno = json.optInt("errno", Int.MIN_VALUE)
-        return mapOf(
-            "ok" to (errno == 0),
-            "errno" to errno,
-            "message" to json.optString("show_msg").ifBlank { if (errno == 0) "ok" else "TeraBox operation failed." },
-            "response" to json.toString(),
-        )
-    }
-
-    fun rename(path: String, newName: String): Map<String, Any> =
-        fileManager(
-            "rename",
-            JSONArray().put(JSONObject().put("path", normalizePath(path)).put("newname", newName)),
-        )
-
-    fun move(path: String, destination: String, newName: String): Map<String, Any> =
-        fileManager(
-            "move",
-            JSONArray().put(
-                JSONObject()
-                    .put("path", normalizePath(path))
-                    .put("dest", normalizePath(destination))
-                    .put("newname", newName),
-            ),
-        )
-
-    fun copy(path: String, destination: String, newName: String): Map<String, Any> =
-        fileManager(
-            "copy",
-            JSONArray().put(
-                JSONObject()
-                    .put("path", normalizePath(path))
-                    .put("dest", normalizePath(destination))
-                    .put("newname", newName),
-            ),
-        )
-
-    fun delete(path: String): Map<String, Any> =
-        fileManager("delete", JSONArray().put(normalizePath(path)))
-
-    fun openDownloadStream(path: String): InputStream? {
-        val session = refreshSessionIfNeeded() ?: return null
-        val normalizedPath = normalizePath(path)
-        val parent = normalizedPath.substringBeforeLast('/', "").ifBlank { "/" }
-        val remote = list(parent).firstOrNull { it.path == normalizedPath && !it.directory } ?: return null
-        if (remote.fsId.isBlank()) return null
-
-        val domain = session.apiDomain.ifBlank { "www.terabox.com" }
-        val json = requestJson(
-            "https://$domain/openapi/api/download?access_tokens=" + enc(session.accessToken) +
-                "&fidlist=" + enc("[${remote.fsId}]") +
-                "&type=dlink",
-            "GET",
-        )
-        if (json.optInt("errno", -1) != 0) return null
-
-        val links = json.optJSONArray("dlink")
-            ?: json.optJSONArray("list")
-            ?: JSONArray()
-        val dlink = links.optJSONObject(0)?.optString("dlink").orEmpty()
-            .ifBlank { links.optString(0).orEmpty() }
-            .ifBlank { json.optString("dlink") }
-        if (dlink.isBlank()) return null
-
-        val connection = URL(dlink).openConnection() as HttpURLConnection
-        connection.connectTimeout = 20_000
-        connection.readTimeout = 120_000
-        connection.instanceFollowRedirects = true
-        connection.setRequestProperty("Accept", "*/*")
-        return connection.inputStream
-    }
-
-    private fun saveTokenResponse(json: JSONObject): Map<String, Any> {
-        val errno = json.optInt("errno", Int.MIN_VALUE)
-        val data = json.optJSONObject("data") ?: JSONObject()
-        val accessToken = data.optString("access_token").trim()
-        val refreshToken = data.optString("refresh_token").trim()
-        if (errno != 0 || accessToken.isBlank()) {
-            return mapOf(
-                "ok" to false,
-                "errno" to errno,
-                "message" to json.optString("show_msg").ifBlank { "TeraBox token exchange failed." },
-            )
-        }
-
-        val current = store.readSession()
-        val tokenInfo = tokenInfo(accessToken)
-        val tokenInfoData = tokenInfo.optJSONObject("data") ?: JSONObject()
-        val expiresIn = data.optLong("expires_in", 172800L).coerceAtLeast(60L)
-        val session = TeraBoxSession(
-            accessToken = accessToken,
-            refreshToken = refreshToken.ifBlank { current?.refreshToken.orEmpty() },
-            expiresAtMs = System.currentTimeMillis() + expiresIn * 1000L,
-            apiDomain = tokenInfoData.optString("api_domain")
-                .ifBlank { data.optString("api_domain") }
-                .ifBlank { current?.apiDomain.orEmpty() }
-                .ifBlank { "www.terabox.com" },
-            userId = tokenInfoData.optString("user_id")
-                .ifBlank { data.optString("user_id") }
-                .ifBlank { current?.userId.orEmpty() },
-        )
-        store.saveSession(session)
-        return mapOf(
-            "ok" to true,
-            "expires_at_ms" to session.expiresAtMs,
-            "api_domain" to session.apiDomain,
-            "user_id" to session.userId,
-        )
-    }
-
-    private fun tokenInfo(accessToken: String): JSONObject {
-        return postForm(
-            "https://www.terabox.com/oauth/tokeninfo",
-            mapOf("access_token" to accessToken),
-        )
-    }
-
-    private fun signature(config: TeraBoxConfig, timestamp: Long): String {
-        val raw = config.clientId + "_" + timestamp + "_" + config.clientSecret + "_" + config.privateSecret
-        return MessageDigest.getInstance("MD5")
-            .digest(raw.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-    }
-
-    private fun postForm(url: String, fields: Map<String, String>): JSONObject {
-        val body = fields.entries.joinToString("&") { (key, value) -> enc(key) + "=" + enc(value) }
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.requestMethod = "POST"
-        connection.connectTimeout = 20_000
-        connection.readTimeout = 60_000
-        connection.doOutput = true
-        connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-        connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-        return readJson(connection)
-    }
-
-    private fun requestJson(url: String, method: String): JSONObject {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.requestMethod = method
-        connection.connectTimeout = 20_000
-        connection.readTimeout = 60_000
-        connection.instanceFollowRedirects = true
-        return readJson(connection)
-    }
-
-    private fun readJson(connection: HttpURLConnection): JSONObject {
-        val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
-        val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        return runCatching { JSONObject(text) }.getOrElse {
-            JSONObject()
-                .put("errno", connection.responseCode)
-                .put("show_msg", text.ifBlank { connection.responseMessage.orEmpty() })
+            if(reply.length()<FgTeraboxClient.pageSize())return rows
         }
     }
-
-    private fun normalizePath(path: String): String {
-        val clean = path.trim().ifBlank { "/" }
-        return if (clean.startsWith('/')) clean else "/$clean"
+    private fun selection(path:String,row:JSONObject)=FgCloudRevision.Selection(path,row.getLong("fs_id"),
+        row.getLong("size"),FgCloudRevision.fromProviderSeconds(row.getLong("server_mtime")),
+        FgCloudRevision.checksum(row.optString("md5")).takeIf{!it.isNullOrEmpty()}).also{it.requireDetails(row)}
+    fun openDownloadStream(path:String):InputStream{
+        val client=cloud()
+        val exact=selection(path,client.selectedFileDetails(path))
+        return client.openRangeStream(path,0,exact.size,exact)
     }
-
-    private fun enc(value: String): String = URLEncoder.encode(value, Charsets.UTF_8.name())
+    private fun transfer(path:String,destination:String,name:String,copy:Boolean):Map<String,Any>{
+        val client=cloud()
+        val scope=client.metadataScope()
+        val row=client.fileDetails(path)
+        val folder=row.getInt("isdir")==1
+        val exact=if(folder)null else selection(path,row)
+        client.transferSelectedCloud(scope,path,row.getLong("fs_id"),folder,exact?.size?:0L,exact?.modified?:0L,
+            exact?.md5,destination,client.directoryIdentity(scope,destination),name,copy)
+        return mapOf("ok" to true)
+    }
+    fun rename(path:String,name:String)=transfer(path,path.substringBeforeLast('/').ifEmpty{"/"},name,false)
+    fun move(path:String,destination:String,name:String)=transfer(path,destination,name,false)
+    fun copy(path:String,destination:String,name:String)=transfer(path,destination,name,true)
+    fun delete(path:String):Map<String,Any>{
+        val client=cloud()
+        val exact=selection(path,client.selectedFileDetails(path))
+        client.deleteSelectedCloud(client.metadataScope(),exact,exact.md5)
+        return mapOf("ok" to true)
+    }
+    fun create(parent:String,name:String):String{
+        val client=cloud()
+        val scope=client.metadataScope()
+        client.createDirectorySelected(scope,parent,client.directoryIdentity(scope,parent),name)
+        return uri(parent.trimEnd('/')+"/"+name)
+    }
 }
 
 internal data class TeraBoxRemoteNode(
@@ -433,11 +91,12 @@ internal data class TeraBoxRemoteNode(
 )
 
 internal object TeraBoxUris {
-    fun fromPath(path: String): String {
+    fun fromPath(path: String,scope:String): String {
         val normalized = if (path.startsWith('/')) path else "/$path"
         return Uri.Builder()
             .scheme("terabox")
             .authority("open")
+            .appendQueryParameter("scope",scope)
             .appendQueryParameter("path", normalized)
             .build()
             .toString()
@@ -457,7 +116,7 @@ internal class TeraBoxStorageProvider(
     private val client: TeraBoxClient,
 ) : StorageProvider {
     override fun walkTree(rootUri: String): Sequence<StorageNode> = sequence {
-        val rootPath = TeraBoxUris.path(rootUri) ?: return@sequence
+        val rootPath = client.path(rootUri) ?: return@sequence
         val stack = ArrayDeque<Pair<String, String?>>()
         stack.add(rootPath to null)
         while (stack.isNotEmpty()) {
@@ -465,7 +124,7 @@ internal class TeraBoxStorageProvider(
             val name = path.trimEnd('/').substringAfterLast('/').ifBlank { "TeraBox" }
             yield(
                 StorageNode(
-                    uri = TeraBoxUris.fromPath(path),
+                    uri = client.uri(path),
                     name = name,
                     isDirectory = true,
                     sizeBytes = null,
@@ -475,9 +134,9 @@ internal class TeraBoxStorageProvider(
             )
             val children = client.list(path)
             for (child in children.asReversed()) {
-                val childUri = TeraBoxUris.fromPath(child.path)
+                val childUri = client.uri(child.path)
                 if (child.directory) {
-                    stack.add(child.path to TeraBoxUris.fromPath(path))
+                    stack.add(child.path to client.uri(path))
                 } else {
                     yield(
                         StorageNode(
@@ -486,7 +145,7 @@ internal class TeraBoxStorageProvider(
                             isDirectory = false,
                             sizeBytes = child.size,
                             lastModifiedMs = child.modifiedAtMs,
-                            parentUri = TeraBoxUris.fromPath(path),
+                            parentUri = client.uri(path),
                         ),
                     )
                 }
@@ -495,10 +154,10 @@ internal class TeraBoxStorageProvider(
     }
 
     override fun listChildren(folderUri: String): List<StorageNode> {
-        val path = TeraBoxUris.path(folderUri) ?: return emptyList()
+        val path = client.path(folderUri) ?: return emptyList()
         return client.list(path).map { child ->
             StorageNode(
-                uri = TeraBoxUris.fromPath(child.path),
+                uri = client.uri(child.path),
                 name = child.name,
                 isDirectory = child.directory,
                 sizeBytes = if (child.directory) null else child.size,
@@ -509,36 +168,34 @@ internal class TeraBoxStorageProvider(
     }
 
     override fun openInputStream(uri: String): InputStream? =
-        TeraBoxUris.path(uri)?.let(client::openDownloadStream)
+        client.path(uri)?.let(client::openDownloadStream)
 
     override fun exists(uri: String): Boolean {
-        val path = TeraBoxUris.path(uri) ?: return false
+        val path = client.path(uri) ?: return false
         if (path == "/") return client.connectionStatus()["connected"] == true
         val parent = path.substringBeforeLast('/', "").ifBlank { "/" }
         return client.list(parent).any { it.path == path }
     }
 
     override fun rename(uri: String, newName: String, parentUri: String): StorageWriteResult {
-        val path = TeraBoxUris.path(uri) ?: return StorageWriteResult(false, message = "invalid TeraBox URI")
+        val path = client.path(uri) ?: return StorageWriteResult(false, message = "invalid TeraBox URI")
         val result = client.rename(path, newName)
         val newPath = path.substringBeforeLast('/', "").ifBlank { "" } + "/" + newName
         return StorageWriteResult(
             ok = result["ok"] == true,
-            uri = if (result["ok"] == true) TeraBoxUris.fromPath(newPath) else null,
+            uri = if (result["ok"] == true) client.uri(newPath) else null,
             message = result["message"]?.toString().orEmpty(),
             changed = result["ok"] == true,
         )
     }
 
     override fun createFolder(parentUri: String, folderName: String): StorageWriteResult {
-        return StorageWriteResult(
-            ok = false,
-            message = "TeraBox Open Platform documentation does not expose a supported mkdir operation for this integration.",
-        )
+        val parent=client.path(parentUri)?:return StorageWriteResult(false,message="Invalid folder")
+        return StorageWriteResult(ok=true,uri=client.create(parent,folderName),message="",changed=true)
     }
 
     override fun delete(uri: String): StorageWriteResult {
-        val path = TeraBoxUris.path(uri) ?: return StorageWriteResult(false, message = "invalid TeraBox URI")
+        val path = client.path(uri) ?: return StorageWriteResult(false, message = "invalid TeraBox URI")
         val result = client.delete(path)
         return StorageWriteResult(
             ok = result["ok"] == true,
@@ -548,26 +205,26 @@ internal class TeraBoxStorageProvider(
     }
 
     override fun copy(sourceUri: String, targetFolderUri: String, preferredName: String?): StorageWriteResult {
-        val source = TeraBoxUris.path(sourceUri) ?: return StorageWriteResult(false, message = "invalid source TeraBox URI")
-        val destination = TeraBoxUris.path(targetFolderUri) ?: return StorageWriteResult(false, message = "invalid destination TeraBox URI")
+        val source = client.path(sourceUri) ?: return StorageWriteResult(false, message = "invalid source TeraBox URI")
+        val destination = client.path(targetFolderUri) ?: return StorageWriteResult(false, message = "invalid destination TeraBox URI")
         val name = preferredName?.trim()?.takeIf { it.isNotBlank() } ?: source.substringAfterLast('/')
         val result = client.copy(source, destination, name)
         return StorageWriteResult(
             ok = result["ok"] == true,
-            uri = if (result["ok"] == true) TeraBoxUris.fromPath(destination.trimEnd('/') + "/" + name) else null,
+            uri = if (result["ok"] == true) client.uri(destination.trimEnd('/') + "/" + name) else null,
             message = result["message"]?.toString().orEmpty(),
             changed = result["ok"] == true,
         )
     }
 
     override fun move(sourceUri: String, targetFolderUri: String, preferredName: String?): StorageWriteResult {
-        val source = TeraBoxUris.path(sourceUri) ?: return StorageWriteResult(false, message = "invalid source TeraBox URI")
-        val destination = TeraBoxUris.path(targetFolderUri) ?: return StorageWriteResult(false, message = "invalid destination TeraBox URI")
+        val source = client.path(sourceUri) ?: return StorageWriteResult(false, message = "invalid source TeraBox URI")
+        val destination = client.path(targetFolderUri) ?: return StorageWriteResult(false, message = "invalid destination TeraBox URI")
         val name = preferredName?.trim()?.takeIf { it.isNotBlank() } ?: source.substringAfterLast('/')
         val result = client.move(source, destination, name)
         return StorageWriteResult(
             ok = result["ok"] == true,
-            uri = if (result["ok"] == true) TeraBoxUris.fromPath(destination.trimEnd('/') + "/" + name) else null,
+            uri = if (result["ok"] == true) client.uri(destination.trimEnd('/') + "/" + name) else null,
             message = result["message"]?.toString().orEmpty(),
             changed = result["ok"] == true,
         )

@@ -1052,9 +1052,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
         progress: (String) -> Unit,
         maxItems: Int
     ) {
-        if (!TeraboxSettings.enabled(context) || !TeraboxSettings.isConfigured(context)) {
-            return
-        }
+        if(!NduSettings.configured(context))return
         val session=TeraboxSettings.session(context)?:return
         CloudUploadQueue(context).use { queue ->
             val uploads = queue.nextBatch(maxItems, System.currentTimeMillis(),session)

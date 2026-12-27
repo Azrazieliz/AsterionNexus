@@ -262,6 +262,25 @@ public final class FgTeraboxClient {
             return new Account(scope,"Library",true);
         }
     }
+    private volatile String historicalGeneration="",historicalUser="";
+    public boolean matchesHistoricalUser(String userId)throws Exception{
+        if(userId==null||!userId.matches("[1-9][0-9]{0,19}")||readerLease!=null)return false;
+        synchronized(AUTH_CHECK){
+            FgPermanentStorage.Owner owner=FgPermanentStorage.checked(app);
+            if(owner==null||owner.expired)return false;
+            requireScope(owner.browser);
+            if(owner.generation.equals(historicalGeneration))return userId.equals(historicalUser);
+            FgProviderAccountProof.Observation legacy=FgProviderAccountProof.observe(
+                new JSONObject().put("errno",0).put("user_id",userId));
+            String subject=readSubject(owner.browser);
+            if(!legacy.includes(subject)){
+                FgProviderAccountProof.Observation login=observeLogin("ndus="+owner.token());
+                if(subject!=null&&!login.includes(subject)||!login.sameAccount(legacy))return false;
+            }
+            historicalGeneration=owner.generation;historicalUser=userId;
+            return true;
+        }
+    }
     public boolean sameAuthorizedSession(String scope,String token)throws Exception{
         requireScope(scope);
         boolean matches=token!=null&&cookie().equals("ndus="+token);

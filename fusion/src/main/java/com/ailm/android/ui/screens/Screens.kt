@@ -517,14 +517,6 @@ fun ScreenScaffold(
     val browseCloudFiles: () -> Unit = { cloudFilePickerLauncher.launch(arrayOf("*/*")) }
     val addFolderToManager: () -> Unit = { folderManagerAddLauncher.launch(null) }
     val importCloudImages: () -> Unit = { cloudImagePickerLauncher.launch(arrayOf("image/*")) }
-    val startTeraBoxLogin: () -> Unit = {
-        val url = appViewModel.teraBoxAuthorizationUrl()
-        if (url.isNotBlank()) {
-            runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            }
-        }
-    }
     val chooseModelDocument: () -> Unit = {
         modelDocumentPickerLauncher.launch(arrayOf("application/octet-stream", "*/*"))
     }
@@ -872,10 +864,6 @@ fun ScreenScaffold(
             state = state,
             onChooseFolder = chooseFolder,
             onAddFolder = addFolderToManager,
-            onConfigureTeraBox = appViewModel::configureTeraBox,
-            onStartTeraBoxLogin = startTeraBoxLogin,
-            onRefreshTeraBox = appViewModel::refreshTeraBoxStatus,
-            onDisconnectTeraBox = appViewModel::disconnectTeraBox,
             onAddTeraBoxLibraryRoot = appViewModel::addTeraBoxLibraryRoot,
             onSetFolderEnabled = appViewModel::setLibraryFolderEnabled,
             onRemoveFolder = appViewModel::removeLibraryFolder,
@@ -902,7 +890,7 @@ private fun persistAndVerifyTreePermission(context: Context, uri: Uri): Boolean 
     val resolver = context.contentResolver
     // Rounder intentionally grants read-only access. Do not demand write
     // permissions to scan its files in Asterion Core.
-    val isRounder = uri.authority == "com.openlocal.office.terabox.documents"
+    val isRounder = uri.authority in setOf("com.openlocal.office.terabox.documents","com.asterion.nexus.terabox.documents")
     val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
         (if(isRounder) 0 else Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
     val granted = runCatching {
@@ -930,7 +918,7 @@ private fun hasPersistedTreePermission(context: Context, uriText: String): Boole
     }
     val hasRead = match.isReadPermission
     val hasWrite = match.isWritePermission
-    if (!hasRead || (!hasWrite && Uri.parse(uriText).authority != "com.openlocal.office.terabox.documents")) {
+    if (!hasRead || (!hasWrite && Uri.parse(uriText).authority !in setOf("com.openlocal.office.terabox.documents","com.asterion.nexus.terabox.documents"))) {
         Log.w(
             SAF_PERMISSION_TAG,
             "Persisted URI permission incomplete for $uriText (read=$hasRead, write=$hasWrite)",
@@ -6249,10 +6237,6 @@ private fun SettingsScreen(
     state: AppUiState,
     onChooseFolder: () -> Unit,
     onAddFolder: () -> Unit,
-    onConfigureTeraBox: (String, String, String) -> Unit,
-    onStartTeraBoxLogin: () -> Unit,
-    onRefreshTeraBox: () -> Unit,
-    onDisconnectTeraBox: () -> Unit,
     onAddTeraBoxLibraryRoot: (String) -> Unit,
     onSetFolderEnabled: (String, Boolean) -> Unit,
     onRemoveFolder: (String) -> Unit,

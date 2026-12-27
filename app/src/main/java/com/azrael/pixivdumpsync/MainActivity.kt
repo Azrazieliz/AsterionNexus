@@ -463,61 +463,10 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(12) })
         root.addView(filterCard, cardParams())
-        root.addView(section("T ERABOX CLOUD BACKUP".replace(" ", "")), sectionParams())
-        val cloudCard = card()
-        cloudCard.addView(TextView(this).apply {
-            text = "TeraBox Open Platform"
-            UiKit.title(this, 16f)
-        })
-        cloudCard.addView(TextView(this).apply {
-            text = "Optional API upload with a durable retry queue. Local copies are retained. Requires an authorized Open Platform access token."
-            UiKit.body(this, 12f)
-            setPadding(0, dp(8), 0, 0)
-        })
-        cloudCard.addView(Button(this).apply {
-            text = "TeraBox settings"
-            UiKit.styleSecondaryButton(this@MainActivity, this)
-            setOnClickListener { TeraboxSettingsDialog.show(this@MainActivity) }
-        }, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
-        cloudCard.addView(Button(this).apply {
-            text = "Upload existing / pending"
-            UiKit.stylePrimaryButton(this@MainActivity, this)
-            setOnClickListener {
-                if (!TeraboxSettings.enabled(this@MainActivity) ||
-                    !TeraboxSettings.isConfigured(this@MainActivity)) {
-                    Toast.makeText(this@MainActivity, "Configure and enable TeraBox first", Toast.LENGTH_LONG).show()
-                    return@setOnClickListener
-                }
-                val target=TeraboxSettings.session(this@MainActivity)
-                if(target==null){Toast.makeText(this@MainActivity,"Connect and enable the Open Platform target first",Toast.LENGTH_LONG).show();return@setOnClickListener}
-                kotlin.concurrent.thread(name="pixiv-authorized-cloud-queue"){
-                    val result=runCatching{CloudUploadQueue(applicationContext).use { queue ->
-                        FileStore.listArtworkFiles(applicationContext).forEach { queue.enqueueAuthorized(it,target.scope,target.directory) }
-                    }}
-                    runOnUiThread{
-                        if(!isFinishing&&!isDestroyed)result.onSuccess{startSync(SyncMode.CLOUD)}
-                            .onFailure{Toast.makeText(this@MainActivity,it.message?:"Cloud queue unavailable",Toast.LENGTH_LONG).show()}
-                    }
-                }
-            }
-        }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
-        root.addView(cloudCard, cardParams())
-        val ndusCard = card()
-        ndusCard.addView(TextView(this).apply {
-            text = "TeraBox Direct / NDUS"
-            UiKit.title(this,16f)
-        })
-        ndusCard.addView(TextView(this).apply {
-            text = "Upload Pixiv originals to TeraBox using the encrypted account session. New acquisitions use temporary staging until cloud publication is verified. Existing owner-retained files are preserved."
-            UiKit.body(this,12f)
-        })
+        root.addView(section("UPLOADS"),sectionParams())
+        val ndusCard=card()
         ndusCard.addView(Button(this).apply {
-            text = "Configure direct TeraBox"
-            UiKit.styleSecondaryButton(this@MainActivity,this)
-            setOnClickListener { NduSettingsDialog.show(this@MainActivity) }
-        },LinearLayout.LayoutParams(-1,ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin=dp(12) })
-        ndusCard.addView(Button(this).apply {
-            text = "Upload pending NDUS queue"
+            text = "Upload pending files"
             UiKit.stylePrimaryButton(this@MainActivity,this)
             setOnClickListener { NduSettingsDialog.start(this@MainActivity) }
         },LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin=dp(8) })
@@ -641,7 +590,7 @@ class MainActivity : Activity() {
         )
 
         root.addView(TextView(this).apply {
-            text = "New artwork is temporarily staged for the selected TeraBox account. Existing Downloads/PixiFlow files remain recognized and preserved. Works are bookmarked on Pixiv only after every required page has verified cloud publication."
+            text = "New artwork is temporarily staged for your Library. Existing Downloads/PixiFlow files remain recognized and preserved. Works are bookmarked on Pixiv only after every required page has verified cloud publication."
             UiKit.body(this, 11.5f)
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(24), dp(8), 0)
@@ -1349,9 +1298,8 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Connect your Pixiv account first", Toast.LENGTH_LONG).show()
             return
         }
-        if (mode == SyncMode.CLOUD && (!TeraboxSettings.enabled(this) ||
-            !TeraboxSettings.isConfigured(this))) {
-            Toast.makeText(this, "Configure and enable TeraBox first", Toast.LENGTH_LONG).show()
+        if(mode==SyncMode.CLOUD&&!NduSettings.configured(this)){
+            NduSettingsDialog.start(this)
             return
         }
 

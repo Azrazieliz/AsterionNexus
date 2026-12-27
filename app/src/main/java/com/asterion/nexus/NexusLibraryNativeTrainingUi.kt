@@ -60,7 +60,7 @@ private fun NexusLibraryNativeTrainingSelection(host:Activity,account:String,pro
         when{
             // A caller already viewing an exact account cannot silently retarget it.
             account.isNotBlank()->NexusLibraryNativeTrainingReview(host,account,onClose,profile=profile)
-            selected.isNotBlank()->NexusLibraryNativeTrainingReview(host,selected,onClose,onBackToAccounts={selected=""},profile=profile)
+            selected.isNotBlank()->NexusLibraryNativeTrainingReview(host,selected,onClose,profile=profile)
             else->NexusTrainingAccountChoice(host,title,onClose){selected=it}
         }
     }

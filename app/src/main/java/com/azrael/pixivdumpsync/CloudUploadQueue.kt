@@ -54,13 +54,6 @@ class CloudUploadQueue(context:Context):SQLiteOpenHelper(context.applicationCont
         "SELECT 1 FROM authorization WHERE id=1 AND account_scope=? AND destination=? AND enabled=1",
         arrayOf(scope,destination)).use{it.moveToFirst()}
 
-    /** Called only by the explicit Upload existing controls. The original
-     * unknown row is retained as history; this creates a separately scoped
-     * obligation and rechecks any old receipt against the selected account. */
-    @Synchronized fun enqueue(filename:String){
-        val session=TeraboxSettings.session(app)?:error("Connect and enable the Open Platform target first")
-        enqueueAuthorized(filename,session.scope,session.directory)
-    }
     internal fun enqueueAuthorized(filename:String,scope:String,destination:String){
         require(filename.matches(Regex("[0-9]+_p[0-9]+\\.(jpg|jpeg|png|gif|webp)"))){"Not a Kuroha artwork page"}
         require(TeraboxSettings.validDirectory(destination))

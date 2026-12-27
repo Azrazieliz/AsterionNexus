@@ -278,23 +278,16 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
                     }
                 }
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    Button(enabled=canAct&&observed?.powered==true&&(observed.choice!=NexusCloudAccess.UploadChoice.REVIEW_SOURCES||
-                        observed.authority?.reusableSingleBrowser()==true),onClick={
-                        when(window?.choice){
-                            NexusCloudAccess.UploadChoice.CONNECT_FIRST->{accountNotice="";connecting=true}
-                            NexusCloudAccess.UploadChoice.CHOOSE_FOLDER->chooseFolder()
-                            else->if(window?.authority?.reusableSingleBrowser()==true)chooseFolder() else Unit
-                        }
-                    }){Text("Upload from phone")}
+                    Button(enabled=canAct&&observed?.powered==true,onClick={chooseFolder()}){Text("Upload from phone")}
                     TextButton(enabled=canBrowse,onClick={problem=null;epoch++}){Text("Refresh")}
                     if(edge!=null)TextButton(enabled=canBrowse,onClick={move(null)}){Text("Latest")}
                     archive?.before?.let{before->
                         TextButton(enabled=canBrowse,onClick={move(before)}){Text("Newer requests")}
                     }
                 }
-                if(observed?.choice==NexusCloudAccess.UploadChoice.REVIEW_SOURCES&&observed.authority?.reusableSingleBrowser()!=true)
-                    Text("No upload account is available. Check Manage TeraBox → Sources, then refresh here. Browsing alone cannot send files.",
-                        style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
+                observed?.authority?.accounts?.let{entries->
+                    BrowseReconnectAction(entries){_,_->epoch++}
+                }
             }
             if(observed?.powered==false)Text("Nexus is off. Upload requests are retained.",
                 style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)

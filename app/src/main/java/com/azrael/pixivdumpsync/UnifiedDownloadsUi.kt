@@ -1716,28 +1716,27 @@ object UnifiedDownloadsUi {
             val staged=publicationEntries(activity,publications)
             val waiting=unassigned.map{item->
                 NexusQueueEntry("nexus-staging:"+item.sha256,"TeraBox",item.displayName,
-                    "Original verified · waiting for a TeraBox upload account",
+                    "Original verified · waiting for storage",
                     "HELD",null,item.length,item.length,null,null,null,null,item.mime)
             }
             staged+waiting
         }.orEmpty()
-        val openPlatform=sources.read("TeraBox Open Platform"){CloudUploadQueue(activity).use{queue->
+        val openPlatform=sources.read("Retained uploads"){CloudUploadQueue(activity).use{queue->
             val session=TeraboxSettings.session(activity)
             queue.visibleRows().map{row->
                 val complete=row.state=="VERIFIED"&&row.receiptValid
                 val authorized=session!=null&&row.accountScope==session.scope&&row.destination==session.directory&&queue.authorized(row.accountScope,row.destination)
                 val cancelled=row.state=="CANCELLED"
-                val action=if(complete||cancelled||session==null)null else if(authorized)"Retry upload" else "Authorize target"
+                val action=if(complete||cancelled||!authorized)null else "Retry upload"
                 NexusQueueEntry("open-platform:"+row.accountScope+":"+row.destination+":"+row.filename,
-                    "TeraBox Open Platform",row.filename,
+                    "Retained uploads",row.filename,
                     if(complete)"Original hash verified · "+row.remotePath else if(cancelled)"Upload cancelled; owner file preserved" else if(!authorized)
-                        if(session==null)"Held · connect and enable the original Open Platform account and folder" else "Held · authorize the retained file for the connected account in "+session.directory
+                        "Held · the original destination could not be verified"
                     else row.error?:"Queued for "+row.destination,
                     if(complete)"DONE" else if(!authorized||cancelled)"HELD" else if(row.error!=null)"FAILED" else "QUEUED",
                     if(complete)100 else null,0L,0L,action,if(action==null)null else ({
                         CloudUploadQueue(activity).use{current->
                             if(authorized)current.retry(row)
-                            else current.enqueueAuthorized(row.filename,requireNotNull(session).scope,session.directory)
                         }
                         activity.startForegroundService(android.content.Intent(activity,SyncForegroundService::class.java)
                             .setAction(SyncForegroundService.ACTION_START).putExtra(SyncForegroundService.EXTRA_MODE,SyncMode.CLOUD.name))

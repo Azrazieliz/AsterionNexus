@@ -454,9 +454,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
         val encrypted=DirectRetryVault.protect(url)
         // New Nexus jobs bind to an existing account-specific folder. If
         // unresolved, retain the reservation and resolve in the IO worker.
-        val destination=if(ctx.packageName.startsWith("com.asterion.nexus"))
-            com.asterion.nexus.NexusPublicationFolders.configuredForJob(ctx,account,category).orEmpty()
-            else NduSettings.destination(ctx,category)+"/"+id.take(12)
+        val destination=com.asterion.nexus.NexusPublicationFolders.configuredForJob(ctx,account,category).orEmpty()
         val row=ContentValues().apply{
             put("id",id);put("account_scope",account);put("url_cipher",encrypted);put("category",category)
             put("filename",name);put("destination",destination)

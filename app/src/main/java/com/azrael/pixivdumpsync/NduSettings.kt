@@ -45,27 +45,6 @@ object NduSettings {
         NduCloudScheduler.configure(ctx,!paused)
         if(!paused)NduCloudScheduler.requestImmediate(ctx)
     }
-    fun domain(ctx:Context)=FgPermanentStorage.current(ctx)?.host?:"www.terabox.com"
-
-    fun destination(ctx: Context, category: String): String {
-        require(category in setOf("kuroha","kyora","x","comics","videos",
-            "books","games","assets","koikatsu","images","torrents","creators","audio","originals"))
-        val key = when(category) {
-            "kuroha"->KUROHA_DIR;"kyora"->KYORA_DIR
-            else->category+"_dir"
-        }
-        val folder = when(category) {
-            "kuroha"->"Kuroha";"kyora"->"Kyora"
-            "x"->"X";"comics"->"Comics"
-            "videos"->"Videos";"books"->"Books";"games"->"Games"
-            "assets"->"Assets";"koikatsu"->"Koikatsu"
-            "images"->"Images";"torrents"->"Torrents"
-            "creators"->"Creators";"audio"->"Audio"
-            else->"Originals"
-        }
-        val fallback="/Nocturne/$folder"
-        return ctx.getSharedPreferences(PREF,0).getString(key,fallback) ?: fallback
-    }
     internal fun configuredDestination(ctx:Context,category:String):String?{
         val key=when(category){"kuroha"->KUROHA_DIR;"kyora"->KYORA_DIR;else->category+"_dir"}
         return ctx.getSharedPreferences(PREF,0).getString(key,null)
@@ -81,8 +60,6 @@ object NduSettings {
         }
         return path
     }
-    internal class Session(val token:String,val scope:String)
-    internal fun session(ctx:Context):Session?=uploadAccounts(ctx).singleOrNull()?.let{Session(it.token,it.scope)}
     internal class UploadAccount(val browserScope:String,val scope:String,val token:String,val host:String,
                                  internal val cipherIdentity:String)
     internal fun uploadAccount(ctx:Context,browserScope:String):UploadAccount?{
