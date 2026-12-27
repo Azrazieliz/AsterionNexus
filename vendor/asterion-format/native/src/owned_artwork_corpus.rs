@@ -55,7 +55,7 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
             policy.get("reviewedRegions").is_some_and(|v|v!=reviewed_regions::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
             policy.get("orientedDetail").is_some_and(|v|v!=orientation::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
             policy.get("refinementSource").is_some_and(|v|v!=refinement::POLICY||policy["regions"]!=true)||
-            policy.get("typedObservedFields").is_some_and(|v|v!=typed_observation::POLICY||policy["regions"]!=true)||
+            policy.get("typedObservedFields").is_some_and(|v|(v!=typed_observation::POLICY&&v!=typed_observation::RELATIONAL_POLICY)||policy["regions"]!=true)||
             policy.get("radiancePyramid").is_some_and(|v|v!=radiance::POLICY||policy["regions"]!=true)||
             policy.get("foundationEndpoint").is_some_and(|v|v!=foundation::POLICY||policy["regions"]!=true)||
             policy.get("codecRadiance").is_some_and(|v|v!=codec_radiance::POLICY||policy["regions"]!=true||architecture["source"]["imageProfile"]["artworkDetailPacking"].get("interiorWeight").is_none()){
@@ -640,14 +640,19 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                 };
                 let tokenizer=crate::native_session::artwork_corpus_tokenizer(architecture,b)?;
                 let mut typed=json!({});
-                if config["selfSupervision"]["typedObservedFields"]==typed_observation::POLICY{
+                if matches!(config["selfSupervision"]["typedObservedFields"].as_str(),Some(typed_observation::POLICY|typed_observation::RELATIONAL_POLICY)){
                     let native=row["preparation"].as_array().into_iter().flatten().find(|r|r["fields"]["media"]=="/media"&&r["sourceObservation"]["sha256"]==hash)
                         .map(|r|&r["sourceObservation"]).ok_or("E_EVIDENCE: exact typed Artwork original receipt")?;
                     let mut proof=json!({"schema":"asterion.artwork-observed-production-typed-fields/1","originalSha256":hash,"claimsCanonicalTruth":false,"state":"intervention-only"});
                     let construction=if let Some(source)=source_metadata(row,&hash)?{
                         let (observed,receipt)=typed_observation::construction(construction,source,&hash,native,&media.shape,&mask,b)?;proof=receipt;observed
                     }else{construction};
-                    let(page,index,count)=crate::native_session::visual_selected_page(&construction,&architecture["source"]["imageProfile"],&tokenizer["merges"],typed_observation::ordinal(&seed)?,b)?;
+                    let profile=&architecture["source"]["imageProfile"];let ordinal=typed_observation::ordinal(&seed)?;
+                    let(page,index,count)=if config["selfSupervision"]["typedObservedFields"]==typed_observation::RELATIONAL_POLICY{
+                        let (page,index,count,bridges)=crate::native_session::visual_relational_selected_page(&construction,profile,&tokenizer["merges"],ordinal,b)?;
+                        proof["relationalPagePolicy"]=json!(typed_observation::RELATIONAL_POLICY);proof["actualBridgePages"]=json!(bridges);
+                        proof["selectedBridgePage"]=json!(index>=count-bridges);(page,index,count)
+                    }else{crate::native_session::visual_selected_page(&construction,profile,&tokenizer["merges"],ordinal,b)?};
                     typed=page;proof["selectedProductionPage"]=json!(index);proof["productionPages"]=json!(count);row["artworkTypedObservation"]=proof;
                 }else{crate::native_session::visual_fields(&construction,&architecture["source"]["imageProfile"],&tokenizer["merges"],&mut typed,b)?;}
                 for (key,value) in typed.as_object_mut().ok_or("E_INVARIANT: actual typed Artwork intervention")?.iter_mut(){

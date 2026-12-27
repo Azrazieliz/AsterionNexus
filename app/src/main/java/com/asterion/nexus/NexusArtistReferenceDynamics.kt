@@ -57,6 +57,67 @@ internal object NexusArtistReferenceDynamics {
                 .put("namespace",pin.namespace).put("manifestChunk",row.getString("manifestChunk"))
         }
     }
+    private val descriptions=mapOf(
+        "/energy" to setOf("quiet","moderate","strong","variable"),"/dynamics/energy" to setOf("quiet","moderate","strong","variable"),
+        "/texture" to setOf("sparse","dense","layered","smooth","rough"),"/sound/texture" to setOf("sparse","dense","layered","smooth","rough"),
+        "/dynamics" to setOf("steady","variable","growing","falling"),"/sound/dynamics" to setOf("steady","variable","growing","falling"),
+        "/brightness" to setOf("dark","balanced","bright"),"/sound/brightness" to setOf("dark","balanced","bright"),
+        "/density" to setOf("sparse","moderate","dense","variable"),"/sound/density" to setOf("sparse","moderate","dense","variable"))
+    fun compactDescriptions(report:JSONObject?,roots:Set<String>):JSONObject?{
+        if(report==null||report.optString("schema")!="asterion.creator-artist-acquired-descriptions/1"||
+            !report.optBoolean("fitExcludedHoldout")||!report.optBoolean("semanticInterpretationOnly")||
+            report.optBoolean("canonicalTruth",true)||report.optBoolean("artistIdentityEstablished",true)||report.optBoolean("independentlyAccepted",true))return null
+        val held=report.getString("withheldSource");val fit=report.getJSONArray("fitSources")
+        val roster=(0 until fit.length()).map(fit::getString)
+        if(held !in roots||roster.size<2||roster.distinct().size!=roster.size||roster.any{it==held||it !in roots})return null
+        val output=JSONArray();val roles=report.getJSONArray("roles")
+        for(i in 0 until roles.length()){
+            val row=roles.getJSONObject(i);val role=row.getString("role");val value=row.getString("fitDescription")
+            if(value !in descriptions[role].orEmpty()||row.optString("state")!="recurs")continue
+            val support=row.getJSONArray("fitSupport")
+            val sources=(0 until support.length()).map{support.getJSONObject(it).getString("sourceRoot")}
+            if(sources.distinct().size<2||sources.any{it !in roster})continue
+            fun disjoint(spans:JSONArray):Boolean{
+                val ranges=(0 until spans.length()).map{spans.getJSONArray(it)}.sortedBy{it.getLong(0)}
+                return ranges.size>=2&&ranges.all{it.length()==3&&it.getLong(0)>=0&&it.getLong(1)>it.getLong(0)}&&
+                    ranges.zipWithNext().all{(a,z)->a.getLong(1)<=z.getLong(0)}
+            }
+            if((0 until support.length()).any{!disjoint(support.getJSONObject(it).getJSONArray("disjointWindows"))})continue
+            val observations=row.getJSONArray("withheldObservations")
+            if((0 until observations.length()).none{val item=observations.getJSONObject(it);item.getString("value")==value&&disjoint(item.getJSONArray("windows"))})continue
+            output.put(JSONObject().put("role",role).put("description",value).put("fitSources",JSONArray(sources)))
+        }
+        return if(output.length()==0)null else JSONObject().put("withheldSource",held).put("descriptions",output)
+            .put("scope","provisional recurring broad acoustic descriptions")
+    }
+    fun descriptionSource(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject{
+        val pin=NexusKnowledgeFiles.binding(row)
+        return NexusVisualKnowledge.read(c,pin,signal){native->
+            fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
+                .put("namespace",pin.namespace).put("revision",pin.revision)
+            val manifest=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",row.getString("manifestChunk")).toString()))
+            require(manifest.getBoolean("complete")&&manifest.getString("profile")=="K05")
+            val id=manifest.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+            fun read(pointer:String):Any{
+                val result=JSONObject(native.request(query("get").put("kind","objects").put("id",id).put("pointer",pointer).put("limit",1).toString()))
+                val records=result.getJSONArray("records")
+                require(result.getBoolean("complete")&&records.length()==1&&records.getJSONObject(0).getString("id")==id&&records.getJSONObject(0).getBoolean("present"))
+                return records.getJSONObject(0).get("value")
+            }
+            val roster=read("/payload/data/referenceCustody") as JSONArray
+            val roots=(0 until roster.length()).map{roster.getJSONObject(it).getString("source")}.toSet()
+            checkNotNull(compactDescriptions(read("/payload/data/artistAcquiredDescriptions") as JSONObject,roots))
+                .put("source",pin.sha).put("revision",pin.revision).put("namespace",pin.namespace)
+        }
+    }
+    fun conditionDescriptions(brief:String,source:JSONObject?,capacity:Int):String{
+        if(source==null)return brief
+        val rows=source.getJSONArray("descriptions")
+        val descriptors=(0 until rows.length()).map{rows.getJSONObject(it)}.groupBy{it.getString("role").substringAfterLast('/')}
+            .map{(role,values)->role+" "+values.map{it.getString("description")}.distinct().joinToString(" or ")}
+        val guidance="\nOptional broad acoustic descriptions recurring across selected original studies: "+descriptors.joinToString("; ")+"."
+        return if(p.utf8(brief).size.toLong()+p.utf8(guidance).size<=capacity.toLong()-2)brief+guidance else brief
+    }
     /** Conditional broad dynamics only, never absolute note velocity,
      * waveform, fixed level or a target of mimicking an Artist. */
     fun condition(brief:String,source:JSONObject?,capacity:Int):String{

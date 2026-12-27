@@ -6,6 +6,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusCreatorPerceptionCoreTest {
+    @org.junit.Test fun disjointTemporalPartitionsCoverEveryOriginalFrame(){
+        val positions=NexusCreatorPerceptionCore.temporalPartitions(105,10).toList()
+        org.junit.Assert.assertEquals(listOf(0L,100L,50L),positions.take(3))
+        org.junit.Assert.assertEquals((0L..100L step 10).toList(),positions.sorted())
+        org.junit.Assert.assertEquals(listOf(0L),NexusCreatorPerceptionCore.temporalPartitions(1,10).toList())
+    }
+
     @Test fun followsEnrolledHeadAndActualExtent(){
         val card=JSONObject().put("contextCapacity",502).put("tokenCapacity",181)
             .put("interpretationOperations",JSONObject().put("image","interpret/image").put("audio","interpret/audio")

@@ -6,6 +6,7 @@ use serde_json::{json,Value};
 use std::collections::BTreeSet;
 use sha2::{Digest,Sha256};
 pub(crate) const POLICY:&str="exact-observed-production-typed-fields/1";
+pub(crate) const RELATIONAL_POLICY:&str="exact-observed-production-typed-fields/2";
 fn literal(v:&Value)->Option<&str>{v.as_str().map(str::trim).filter(|v|!v.is_empty()&&!v.chars().any(char::is_control))}
 fn whole(observation:&Value)->bool{
     let w=&observation["window"];
@@ -75,6 +76,25 @@ pub(crate) fn exact_successor(old:&Value,new:&Value,b:&mut Budget<'_>)->Result<B
     if expected!=*new{return Err("E_INCOMPATIBLE: typed Artwork source extension changed unrelated graph, objectives or optimizer".into());}Ok(BTreeSet::new())
 }
 
+/// Fresh acquisition may explicitly elect the successor relationship
+/// course. Historical /1 replay remains unchanged; the numerical graph,
+/// optimizer and exact source admission are byte-identical.
+pub(crate) fn construct_relational(old:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let arch=&old["architecture"];
+    if !matches!(arch["profile"].as_str(),Some("E01"|"E02")){return Ok(None);}
+    let policy=&arch["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"];
+    if policy["regions"]!=true||policy["typedObservedFields"]!=POLICY{return Ok(None);}
+    let graph=&arch["programs"]["native-conditioning"];
+    if ["labels","fields","adjacency","valid"].iter().any(|name|graph["inputs"].get(*name).is_none()){return Err("E_MODEL: actual typed Artwork relational inputs".into());}
+    let size=crate::native_program::value_bytes(old,b.limits.memory_bytes,0)?;
+    if size.checked_mul(3).and_then(|n|n.checked_add(65536)).is_none_or(|v|v>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: actual typed Artwork relational curriculum".into());}
+    let mut next=old.clone();next["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["typedObservedFields"]=json!(RELATIONAL_POLICY);Ok(Some(next))
+}
+pub(crate) fn exact_relational_successor(old:&Value,new:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    let expected=construct_relational(old,b)?.ok_or("E_INCOMPATIBLE: actual relational Artwork curriculum not applicable")?;
+    if expected!=*new{return Err("E_INCOMPATIBLE: actual relational Artwork curriculum changed unrelated graph, source or optimizer".into());}
+    Ok(BTreeSet::new())
+}
 #[cfg(test)]mod tests{
     use super::*;use std::{sync::atomic::AtomicBool,io::Write};
     fn original()->String{"ab".repeat(32)}

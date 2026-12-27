@@ -33,6 +33,12 @@ fn find(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(String,Str
 /// branch, not a modified stored Methodology. Keep the original policy and
 /// explicitly re-execute it against the resulting concrete observations.
 pub(super) fn construct(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    construct_policy(candidate,false,b,c)
+}
+pub(super) fn construct_proportional(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    construct_policy(candidate,true,b,c)
+}
+fn construct_policy(candidate:&Value,proportional:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     if find(candidate,b,c)?.is_none(){return Ok(None)}
     let extent=crate::native_program::value_bytes(candidate,b.max_bytes,0)?;
     b.reserve(extent.checked_mul(3).ok_or("E_LIMIT: authored disjunctive working tree")?)?;
@@ -50,7 +56,11 @@ pub(super) fn construct(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Op
         tested=tested.checked_add(1).ok_or("E_LIMIT: authored alternate trial count")?;
         let attempt=b.with_live_scope(|b|->Result<Option<Value>>{
             let Some(report)=diagnose_policy_internal(&work,true,true,b,c)?else{return Ok(None)};
-            let observed=&report["observations"][0]["actual"]["positiveSyntheticWitness"];
+            let initial=&report["observations"][0]["actual"]["positiveSyntheticWitness"];
+            let ratio=if proportional&&initial["actualEvaluatorResult"]["constraintsSatisfied"]!=true{
+                ratios::construct(&work,initial,b,c)?
+            }else{None};
+            let observed=ratio.as_ref().map(|r|&r["positiveSyntheticWitness"]).unwrap_or(initial);
             if !observed["case"].is_object()||!observed["native"].is_object(){return Ok(None)}
             let original=&candidate["data"]["methodology"]["writtenPolicy"];
             let actual=evaluate(original,&observed["case"],&observed["native"],b,c)?;
@@ -59,6 +69,7 @@ pub(super) fn construct(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Op
             let answer=json!({"positiveSyntheticWitness":{"case":observed["case"],"native":observed["native"],"actualEvaluatorResult":actual},
                 "selectedBranches":branch,"actualBranchesExercised":tested,"priorUnsatisfiedBranches":partial_failures,
                 "originalPolicyUnmodified":true,"syntheticWitnessNotTrainingLabel":true});
+            let mut answer=answer; if let Some(ratio)=ratio{answer["proportionalConstruction"]=ratio;}
             let size=crate::native_program::value_bytes(&answer,b.max_bytes,0)?;
             b.reserve(size.checked_add(256).ok_or("E_LIMIT: authored alternative witness result")?)?;
             Ok(Some(answer))

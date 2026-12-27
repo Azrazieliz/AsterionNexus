@@ -492,6 +492,7 @@ internal object NexusProgressiveCanvas {
                     rule.optString("profile")=="K04"&&(field?.optJSONObject("lift")!=null||field?.optJSONObject("chroma_lift")!=null)})
                 record.put("artworkMatchedStyleDetailProtocol","asterion.k04-coarse-matched-detail/1")
             if(artwork.globalContextFusion&&artwork.candidates>2&&artwork.renderingProtocol=="coverage-native/2")record.put("artworkGlobalFieldProtocol",NexusArtworkGlobalField.SCHEMA)
+            if(artwork.relationalContext)record.put("artworkRelationalContextProtocol",NexusArtworkGlobalField.RELATIONAL_CONTEXT)
             if(artwork.globalContextFusion&&artwork.globalBandVelocity&&artwork.renderingProtocol=="coverage-native/2")
                 record.put("artworkGlobalBandProtocol",NexusArtworkGlobalField.BAND)
             if(artwork.lateGlobalRefinement&&record.has("artworkGlobalFieldProtocol"))record.put("artworkLateGlobalProtocol","asterion.artwork-late-global-field/1")
@@ -999,6 +1000,17 @@ internal object NexusProgressiveCanvas {
                         val phase=base.toLong()/a*scale
                         return if(phase<=minOf(tw,th))phase.toInt() else 1
                     }
+                    fun relationalContext(q:JSONObject){
+                        if(record.has("artworkRelationalContextProtocol")&&spec.optString("artworkRelationalContext")==NexusArtworkGlobalField.RELATIONAL_CONTEXT&&q.has("artworkConstruction"))
+                            q.put("artworkRelationalContext",NexusArtworkGlobalField.RELATIONAL_CONTEXT)
+                    }
+                    fun verifyRelationalContext(expected:Boolean,answer:JSONObject){
+                        if(expected){
+                            val proof=answer.getJSONObject("artworkRelationalContext");val base=proof.getLong("basePages");val bridges=proof.getLong("actualBridgePages")
+                            require(proof.getString("schema")==NexusArtworkGlobalField.RELATIONAL_CONTEXT&&proof.getString("sourceCurriculum")=="exact-observed-production-typed-fields/2"&&
+                                base>0&&bridges>=0&&Math.addExact(base,bridges)==proof.getLong("totalPages")&&proof.getBoolean("actualAcquiredEncoderExecuted")&&proof.getBoolean("originalSegmentsRetained"))
+                        }else require(!answer.has("artworkRelationalContext"))
+                    }
                     fun generate(journal:NexusCanvasWindowJournal,mode:String,w:Int,h:Int,x:Int,y:Int,src:ByteArray?,overview:WiderView?=null):ByteArray{
                         signal.throwIfCanceled()
                         val q=request(mode).put("width",w).put("height",h).put("x",x).put("y",y)
@@ -1012,6 +1024,7 @@ internal object NexusProgressiveCanvas {
                             if(record.has("artworkMatchedStyleDetailProtocol"))q.put("artworkStyleDetail","asterion.k04-coarse-matched-detail/1")
                             if(artwork.renderingProtocol=="coverage-native/2")q.put("artworkCompositor","coverage-native/2")
                             nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
+                            if(!textureCodec)relationalContext(q)
                             if(textureCodec){q.put("artworkTextureCodec",true);if(packedTexture){q.put("artworkTexturePacked",true)
                                 packedRoute?.let{q.put("artworkTextureSpecialists",it.wire())}}}
                             else artwork.steps?.let{q.put("artworkSteps",it)}
@@ -1070,6 +1083,7 @@ internal object NexusProgressiveCanvas {
                             if(artwork!=null)require(r.getString("artworkHead")==spec.getString("artworkHead")&&r.getString("artworkPhase")==q.getString("artworkPhase")&&
                                 (if(textureCodec)r.optBoolean("artworkTextureCodec")&&r.optBoolean("artworkTexturePacked")==packedTexture&&r.getInt("artworkSteps")==0 else artwork.steps==null||r.getInt("artworkSteps")==artwork.steps)&&
                                 (artwork.renderingProtocol=="legacy/1"||r.getString("artworkCompositor")==artwork.renderingProtocol))
+                            verifyRelationalContext(q.has("artworkRelationalContext"),r)
                             if(!textureCodec&&!q.optBoolean("artworkAnalyticFoundation"))requireSpecialistRoute(r)
                             if(textureCodec&&packedTexture&&q.has("artworkTrainedTextureInput")){
                                 val proof=r.getJSONObject("artworkTrainedTextureInput")
@@ -1392,7 +1406,8 @@ internal object NexusProgressiveCanvas {
                             val steps=artwork.steps?:spec.getInt("artworkDefaultSteps")
                             require(steps in 1..spec.getInt("artworkMaximumSteps"))
                             val routeKey=activeArtworkRoute?.let{"/specialists/"+p.digest(JSONArray(it.sorted()).toString())}.orEmpty()
-                            val stateKey=p.digest("$workId/$seed/${spec.getString("artworkHead")}/${g.w}/${g.h}/${g.channels}/$steps$routeKey")
+                            val relationKey=if(record.has("artworkRelationalContextProtocol")&&spec.optString("artworkRelationalContext")==NexusArtworkGlobalField.RELATIONAL_CONTEXT)"/relational-context/1" else ""
+                            val stateKey=p.digest("$workId/$seed/${spec.getString("artworkHead")}/${g.w}/${g.h}/${g.channels}/$steps$routeKey$relationKey")
                             fun observation(tile:NexusArtworkLattice.Tile,state:FloatArray,kind:String,time:Float?=null):Pair<JSONObject,String>{
                                 val wire=NexusArtworkLattice.wire(state)
                                 val scope=JSONObject().put("schema","asterion.artwork-shared-heun/1").put("kind",kind)
@@ -1403,6 +1418,7 @@ internal object NexusProgressiveCanvas {
                                     .put("knowledge",if(kind=="decode")regional else rules).put("artworkPhase","foundation").put("artworkCompositor","coverage-native/2")
                                     .put("artworkLattice",scope).put("artworkSteps",steps)
                                 nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
+                                if(kind=="velocity")relationalContext(q)
                                 if(kind=="decode")styleFrame?.let{q.put("artworkStyleRankFrame",it)}
                                 // The latent receptive frame may be padded for a portrait crop.
                                 // Its exact dimensions are independently bound, not the final raster.
@@ -1413,6 +1429,7 @@ internal object NexusProgressiveCanvas {
                             }
                             fun checked(answer:JSONObject,key:String,kind:String):JSONObject{
                                 require(answer.getString("revision")==pin.revision&&answer.getString("artworkHead")==spec.getString("artworkHead"))
+                                verifyRelationalContext(kind=="velocity"&&relationKey.isNotEmpty()&&(nativeArtwork?.construction?.length()?:0)>0,answer)
                                 val receipt=answer.getJSONObject("artworkLattice")
                                 require(receipt.getString("schema")=="asterion.artwork-shared-heun/1"&&receipt.getString("kind")==kind&&
                                     receipt.getString("inputWireSha256")==key&&receipt.getJSONArray("shape").toString()==JSONArray(listOf(1,g.channels,g.th,g.tw)).toString())
@@ -1519,10 +1536,12 @@ internal object NexusProgressiveCanvas {
                                 .put("instruction",scene.getString("text")).put("knowledge",rules).put("artworkPhase","foundation")
                                 .put("artworkCompositor","coverage-native/2").put("artworkPhysicalFoundation",view)
                                 .put("artworkConstruction",checkNotNull(nativeArtwork).construction)
+                            relationalContext(q)
                             artwork?.steps?.let{q.put("artworkSteps",it)}
                             approved?.let{q.put("progressiveFrame",it.wire())}
                             val crop=NexusArtworkFraming.candidates(tw,th,width,height,true).first()
                             fun verified(answer:JSONObject):Pair<ByteArray,JSONObject>{
+                                verifyRelationalContext(q.has("artworkRelationalContext"),answer)
                                 val proof=answer.getJSONObject("artworkPhysicalFoundation")
                                 require(answer.getString("revision")==pin.revision&&answer.getString("artworkHead")==spec.getString("artworkHead")&&
                                     answer.getInt("width")==tw&&answer.getInt("height")==th&&answer.getString("artworkPhase")=="foundation"&&answer.getString("artworkCompositor")=="coverage-native/2"&&

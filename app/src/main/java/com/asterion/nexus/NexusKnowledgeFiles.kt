@@ -1177,6 +1177,7 @@ internal object NexusKnowledgeFiles {
                     signal.throwIfCanceled()
                     var motionPhaseIntent=false
                     var artistReferenceDynamics=false
+                    var artistAcquiredDescriptions=false
                     val manifest=NativePackage.openEmbedded(checked,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{reopened->
                         signal.setOnCancelListener(reopened::cancel)
                         try{
@@ -1216,6 +1217,11 @@ internal object NexusKnowledgeFiles {
                                 val entries=response.getJSONArray("records")
                                 if(response.getBoolean("complete")&&entries.length()==1&&entries.getJSONObject(0).getString("id")==root&&entries.getJSONObject(0).getBoolean("present"))
                                     artistReferenceDynamics=NexusArtistReferenceDynamics.compact(entries.getJSONObject(0).optJSONObject("value"),referenceSources.evidence.map{it.sha}.toSet())!=null
+                                val semantic=JSONObject(reopened.request(JSONObject().put("method","nativeQuery").put("operation","get")
+                                    .put("kind","objects").put("id",root).put("pointer","/payload/data/artistAcquiredDescriptions").put("limit",1).toString()))
+                                val semanticRows=semantic.getJSONArray("records")
+                                if(semantic.getBoolean("complete")&&semanticRows.length()==1&&semanticRows.getJSONObject(0).getString("id")==root&&semanticRows.getJSONObject(0).getBoolean("present"))
+                                    artistAcquiredDescriptions=NexusArtistReferenceDynamics.compactDescriptions(semanticRows.getJSONObject(0).optJSONObject("value"),referenceSources.evidence.map{it.sha}.toSet())!=null
                             }
                             if(profile=="K06"&&conceptSource!=null){
                                 val root=candidate.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
@@ -1269,6 +1275,7 @@ internal object NexusKnowledgeFiles {
                         row.put("title",source.title).put("referenceConstruction",true)
                             .put("referenceCount",source.evidence.size)
                         if(artistReferenceDynamics)row.put("artistReferenceDynamics",true)
+                        if(artistAcquiredDescriptions)row.put("artistAcquiredDescriptions",true)
                         source.identity?.let{row.put("directReferenceIdentity",it)}
                         source.series?.let{row.put("directReferenceSeries",it)}
                         // This is a structurally reopened native candidate,

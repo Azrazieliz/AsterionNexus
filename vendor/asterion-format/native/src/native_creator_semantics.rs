@@ -813,6 +813,19 @@ pub(crate) fn structure_artist_dynamics(context:Value,b:&mut Budget,c:&AtomicBoo
         if b.reserve(n.checked_add(256).ok_or("E_LIMIT: retained Artist dynamics synthesis")?).is_ok(){result["task"]["artistDynamicsSynthesis"]=report;}
     }Ok(result)
 }
+#[path="native_creator_artist_semantics.rs"]mod artist_semantics;
+pub(crate) fn structure_artist_descriptions(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut result=structure_artist_dynamics(context,b,c)?;
+    if let Some(task)=result.get_mut("task").and_then(Value::as_object_mut){task.remove("artistAcquiredDescriptions");}
+    match b.with_live_scope(|b|artist_semantics::summarize(&result,b,c)){
+        Ok(Some(report))=>{
+            let n=crate::native_program::value_bytes(&report,b.max_bytes,0)?;
+            if b.reserve(n.checked_add(256).ok_or("E_LIMIT: retained Artist descriptions")?).is_ok(){result["task"]["artistAcquiredDescriptions"]=report;}
+        },Ok(None)=>{},
+        Err(e) if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|p|e.to_string().starts_with(p))=>{},
+        Err(e)=>return Err(e)
+    }Ok(result)
+}
 #[path="native_creator_style_sources.rs"]mod style_sources;
 pub(crate) fn structure_style(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut result=structure_multimodal(context,b,c)?;

@@ -140,12 +140,25 @@ pub(super) fn learn(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<O
         "independentNegativeIdentityEvidence":false,"identityClaim":false}})))
 }
 pub(super) fn compare(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{
-    compare_mode(atlas,query,false,b)
+    compare_mode(atlas,query,false,None,b)
 }
 pub(super) fn compare_partial(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{
-    compare_mode(atlas,query,true,b)
+    compare_mode(atlas,query,true,None,b)
 }
-fn compare_mode(atlas:&Value,query:&Value,partial:bool,b:&mut Budget<'_>)->Result<Value>{
+pub(super) fn compare_scaled(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let unavailable=||json!({"schema":SCHEMA,"state":"no-actual-scaled-angular-witness","aligned":[],"identityClaim":false,"independentNegativeIdentityEvidence":false});
+    let Some(levels)=query.get("scaledAngularLandmarks")else{return Ok(unavailable())};
+    let levels=levels.as_array().ok_or("E_SHAPE: actual scaled angular level roster")?;
+    let mut prior=1u64;
+    for level in levels{
+        let scale=level["scale"].as_u64().filter(|v|prior.checked_mul(2)==Some(*v)).ok_or("E_FRAME: continuous exact source dyadic levels")?;
+        prior=scale;
+        let witness=compare_mode(atlas,query,false,Some(level),b)?;
+        if matches!(witness["state"].as_str(),Some("resource-pending"|"reused-Character-source"|"positive-geometric-witness")){return Ok(witness)}
+    }
+    Ok(unavailable())
+}
+fn compare_mode(atlas:&Value,query:&Value,partial:bool,level:Option<&Value>,b:&mut Budget<'_>)->Result<Value>{
     let a=&atlas["assessment"];
     if atlas["schema"]!=SCHEMA||a["sourceDisjoint"]!=true||a["identityClaim"]!=false||
         a["state"]!="held-out-angular-view-coverage-gain"||a["newlySupportedOriginals"].as_u64().is_none_or(|n|n==0)||a["regressedOriginals"]!=0{
@@ -154,7 +167,7 @@ fn compare_mode(atlas:&Value,query:&Value,partial:bool,b:&mut Budget<'_>)->Resul
     let unavailable=|state:&str|json!({"schema":SCHEMA,"state":state,"aligned":[],"identityClaim":false,"independentNegativeIdentityEvidence":false});
     let digest=root(query)?;let study=a["studySources"].as_array().ok_or("E_EVIDENCE: actual angular study originals")?;
     if study.iter().any(|v|v==digest){return Ok(unavailable("reused-Character-source"));}
-    let z=if partial{super::super::parse_partial_angular(query)?}else{parse(query)?};
+    let z=if let Some(level)=level{super::super::parse_scaled_angular(query,level)?}else if partial{super::super::parse_partial_angular(query)?}else{parse(query)?};
     if z.iter().filter(|p|p.polar.is_some()).count()<5{return Ok(unavailable("no-actual-angular-witness"));}
     let charts=atlas["charts"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual angular chart roster")?;
     let mut best=Vec::new();let mut selected=Value::Null;let mut selected_reflected=false;let mut seen=BTreeSet::new();let mut receipts=Vec::new();
@@ -194,7 +207,7 @@ fn compare_mode(atlas:&Value,query:&Value,partial:bool,b:&mut Budget<'_>)->Resul
     }
     Ok(json!({"schema":SCHEMA,"state":if best.len()>=5{"positive-geometric-witness"}else{"no-positive-geometric-witness"},
         "complete":true,"reference":selected,"aligned":best,"charts":receipts,"reflectedView":selected_reflected,
-        "partialOriginalSupport":partial,
+        "partialOriginalSupport":partial,"observedSourceScale":level.map(|v|v["scale"].clone()),
         "identityClaim":false,"independentNegativeIdentityEvidence":false}))
 }
 
@@ -238,6 +251,23 @@ fn compare_mode(atlas:&Value,query:&Value,partial:bool,b:&mut Budget<'_>)->Resul
                 let signature=polar::signature(|x,y|if x>=2{f64::NAN}else{1.-base(-y,x)})?;
                 Some(json!([(200.-y)as u64,(x+20.)as u64,signature.value()]))
             }).collect::<Vec<_>>()})
+    }
+    #[test]fn scaled_query_maps_actual_blocks_to_original_coordinates_and_keeps_identity_unassigned(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,memory_bytes:16<<20,..Default::default()},&c);
+        let rows=vec![view('1',false,false),view('2',false,false),view('3',false,false),view('4',true,false)];
+        let atlas=learn(&rows,&[0,1,2,3],&mut b).unwrap().unwrap();
+        let source=view('5',true,false);let level=json!({"scale":2,"width":300,"height":300,
+            "landmarks":source["landmarks"].as_array().unwrap().iter().map(|p|json!([p[0],p[1],p[4]])).collect::<Vec<_>>()});
+        let query=json!({"sha256":source["sha256"],"width":601,"height":600,"landmarks":[],"scaledAngularLandmarks":[level]});
+        assert_eq!(compare(&atlas,&query,&mut b).unwrap()["state"],"no-actual-angular-witness");
+        let evidence=compare_scaled(&atlas,&query,&mut b).unwrap();
+        assert_eq!(evidence["state"],"positive-geometric-witness","{evidence}");
+        assert_eq!(evidence["observedSourceScale"],2);assert_eq!(evidence["identityClaim"],false);
+        for point in evidence["aligned"].as_array().unwrap(){
+            assert!(point["observed"][0].as_f64().unwrap().fract()==0.5);
+        }
+        let mut forged=query;forged["scaledAngularLandmarks"][0]["width"]=json!(301);
+        assert!(compare_scaled(&atlas,&forged,&mut b).is_err());
     }
     #[test]fn actual_partially_visible_rotated_stencils_recover_positive_geometry_without_identity(){
         let c=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,memory_bytes:16<<20,..Default::default()},&c);

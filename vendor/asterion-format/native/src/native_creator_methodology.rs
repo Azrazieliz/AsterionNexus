@@ -147,7 +147,14 @@ pub(super) fn diagnose_relational_budgeted(candidate:&Value,b:&mut Budget,c:&Ato
     diagnose_budgeted_policy(candidate,true,b,c)
 }
 #[path="native_creator_method_branches.rs"]mod branches;
+#[path="native_creator_method_ratios.rs"]mod ratios;
 pub(super) fn diagnose_branching_budgeted(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    diagnose_branching_policy(candidate,false,b,c)
+}
+pub(super) fn diagnose_proportional_budgeted(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    diagnose_branching_policy(candidate,true,b,c)
+}
+fn diagnose_branching_policy(candidate:&Value,proportional:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     // Obtain the original policy's exact rule digests and already useful
     // scalar/relative witness. Only unresolved alternatives invite search.
     let mut baseline=match b.with_live_scope(|b|diagnose_policy_internal(candidate,true,true,b,c)){
@@ -163,7 +170,13 @@ pub(super) fn diagnose_branching_budgeted(candidate:&Value,b:&mut Budget,c:&Atom
     b.reserve(retained_size)?;
     if baseline["state"]=="unresolved"{
         let old=b.max_work;b.max_work=b.work.saturating_add(old.saturating_sub(b.work)/2);
-        let alternative=b.with_live_scope(|b|branches::construct(candidate,b,c));b.max_work=old;
+        let alternative=b.with_live_scope(|b|{
+            if proportional{
+                let prior=&baseline["observations"][0]["actual"]["positiveSyntheticWitness"];
+                if let Some(witness)=ratios::construct(candidate,prior,b,c)?{return Ok(Some(witness))}
+                branches::construct_proportional(candidate,b,c)
+            }else{branches::construct(candidate,b,c)}
+        });b.max_work=old;
         match alternative{
             Ok(Some(witness))=>{
                 let added=crate::native_program::value_bytes(&witness,b.max_bytes,0)?.checked_mul(2).and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: actual alternative witness receipt")?;

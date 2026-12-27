@@ -546,7 +546,15 @@ impl NativeSession{
                 config["artworkLattice"]=json!({"schema":"asterion.artwork-shared-heun/1","latentChannels":lc,"pixelStride":[w/lw,h/lh]});
             }
         }
-        if q["mode"]=="inspect"{return Ok(config)}
+        let relational_context=q["artworkRelationalContext"]==crate::native_session::initial_acquisition::RELATIONAL_PAGES;
+        let relational_available=if studio&&(q["mode"]=="inspect"||relational_context){
+            let context=self.canvas_program(&op("context"),b)?;
+            context["artworkCorpusFlowProjection"]["selfSupervision"]["typedObservedFields"]==crate::owned_artwork_corpus::typed_observation::RELATIONAL_POLICY
+        }else{false};
+        if q.get("artworkRelationalContext").is_some()&&(!relational_context||!relational_available||artwork.is_none()||q.get("artworkConstruction").is_none()||texture_requested||correction){
+            return Err("E_SCOPE: actual enrolled Artwork relational context".into());
+        }
+        if q["mode"]=="inspect"{if relational_available{config["artworkRelationalContext"]=json!(crate::native_session::initial_acquisition::RELATIONAL_PAGES);}return Ok(config)}
         if q["mode"]=="artworkPhysicalReference"{
             if !studio||artwork.is_some()||correction{return Err("E_SCOPE: authored Artwork physical reference observation".into());}
             let dimensions=q["physicalCanvas"].as_array().filter(|v|v.len()==2).ok_or("E_SHAPE: exact physical reference canvas")?;
@@ -908,6 +916,7 @@ impl NativeSession{
             let valid=json!([channels,h.min(ch.saturating_sub(y)),w.min(cw.saturating_sub(x))]);
             crate::native_artwork_texture::serving_input(&tensor,&valid,&json!(scale),&json!(global_reference::sha(raster)),b)
         };
+        let mut relation_receipt=Value::Null;
         let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;let mut reference_applied=None;let mut global_reference_receipt=None;let mut physical_reference_receipt=None;let mut physical_detail_receipt=None;let mut physical_foundation_receipt=None;let mut _global_latent_copy=None;
         let mut physical_packed_input=None::<(Vec<u8>,Vec<f32>,Vec<[f64;4]>,memory::Reservation)>;
         let fine_reference=q["artworkFineReference"]==true;
@@ -964,7 +973,7 @@ impl NativeSession{
         }else{None};
         let text=ordinary.as_deref().unwrap_or(text);
         let context_key=if (artwork.is_some()||correction) && q.get("artworkConstruction").is_some(){
-            Some(operative::digest_metered("asterion.artwork-native-context/1",&json!({"revision":self.source.revision(),"instruction":text,
+            Some(operative::digest_metered(if relational_context{"asterion.artwork-native-relational-context/1"}else{"asterion.artwork-native-context/1"},&json!({"revision":self.source.revision(),"instruction":text,
                 "construction":q["artworkConstruction"],"head":label}),&mut |n|b.charge(n,0))?)
         }else{None};
         let mut _cached_copy=None;
@@ -988,7 +997,7 @@ impl NativeSession{
             v.resize(slots*stride,json!(0));brief[port]["shape"]=shape;
         }
         if stage=="contextProbe"{return emit("brief",brief,b)}
-        let mut construction_pages=Vec::<Value>::new();
+        let mut construction_pages=Vec::<Value>::new();let mut relation_course=None;
         if let Some(construction)=q.get("artworkConstruction"){
             if artwork.is_none()&&!correction{return Err("E_SCOPE: native Artwork construction is not a generic canvas override".into())}
             let graph=self.canvas_program(&op("native-construction"),b)?;
@@ -1009,7 +1018,7 @@ impl NativeSession{
                 Some(Value::Object(construction.as_object().ok_or("E_SCOPE: actual Artwork construction")?.iter()
                     .filter(|(key,_)|key.as_str()!="themeRasterWire").map(|(key,value)|(key.clone(),value.clone())).collect()))
             }else{None};
-            crate::native_session::initial_acquisition::visual_field_pages(semantic_construction.as_ref().unwrap_or(construction),&profile,&encoder["tokenizer"]["merges"],b,|fields,b|{
+            let encode_page=|fields:Value,b:&mut Budget<'_>|->Result<()>{
                 let size=per_page.checked_mul(construction_pages.len()as u64+1).ok_or("E_LIMIT: artwork context pages")?;
                 if size>page_limit{return Err("E_RESOURCE_EXHAUSTED: complete artwork context storage".into())}
                 let encoded=call("native-construction",fields,b)?;
@@ -1024,9 +1033,16 @@ impl NativeSession{
                     dest[offset..offset+count].clone_from_slice(values);
                 }
                 construction_pages.push(json!({"native":native,"native_mask":mask}));Ok(())
-            })?;
+            };
+            let actual=semantic_construction.as_ref().unwrap_or(construction);
+            if relational_context{
+                let (count,bridges)=crate::native_session::initial_acquisition::visual_relational_pages(actual,&profile,&encoder["tokenizer"]["merges"],b,encode_page)?;
+                relation_course=Some(json!({"schema":crate::native_session::initial_acquisition::RELATIONAL_PAGES,"sourceCurriculum":crate::owned_artwork_corpus::typed_observation::RELATIONAL_POLICY,
+                    "basePages":count-bridges,"actualBridgePages":bridges,"totalPages":count,"actualAcquiredEncoderExecuted":true,"originalSegmentsRetained":true}));
+            }else{crate::native_session::initial_acquisition::visual_field_pages(actual,&profile,&encoder["tokenizer"]["merges"],b,encode_page)?;}
         }
-            let primary=if construction_pages.is_empty(){json!({"native":brief["context"],"native_mask":brief["mask"]})}else{construction_pages.remove(0)};
+            let mut primary=if construction_pages.is_empty(){json!({"native":brief["context"],"native_mask":brief["mask"]})}else{construction_pages.remove(0)};
+            if let Some(proof)=relation_course{primary["relationalContext"]=proof;}
             if let Some(key)=context_key{
                 let size=construction_pages.iter().try_fold(crate::native_program::value_bytes(&primary,b.limits.memory_bytes,0)?,|sum,v|->Result<u64>{
                     sum.checked_add(crate::native_program::value_bytes(v,b.limits.memory_bytes,0)?).ok_or_else(||"E_LIMIT: retained Artwork context".into())})?;
@@ -1037,6 +1053,7 @@ impl NativeSession{
             }
             (primary,construction_pages)
         };
+        if relational_context{relation_receipt=primary.get("relationalContext").filter(|v|v["schema"]==crate::native_session::initial_acquisition::RELATIONAL_PAGES).ok_or("E_EVIDENCE: actual relational context course")?.clone();}
         if lattice_velocity{
             let time=q["artworkLattice"]["time"].as_f64().filter(|v|v.is_finite()&&(0.0..=1.0).contains(v)).ok_or("E_RANGE: lattice time")? as f32;
             let state=lattice_tensor(&q["artworkLattice"]["state"],lc,lh,lw,b)?;
@@ -1051,6 +1068,7 @@ impl NativeSession{
             let mut answer=json!({"revision":self.source.revision(),"artworkHead":label,"artworkLattice":{"schema":"asterion.artwork-shared-heun/1",
                 "kind":"velocity","time":time,"shape":[1,lc,lh,lw],"inputWireSha256":digest,"velocity":velocity},"qualityAccepted":false});
             if specialist_selection.is_some(){answer["artworkSpecialistRouting"]=result["specialistRouting"].take();}
+            if relational_context{answer["artworkRelationalContext"]=relation_receipt.clone();}
             b.output(&answer)?;return Ok(answer)
         }
         let seed=bytes(operative::field(q,"seed")?,32)?;
@@ -1485,8 +1503,9 @@ impl NativeSession{
         // The signed Theme's actual projected focus relationships guide
         // the same local refinement field as observed composition. They
         // remain global image-plane coordinates across tile boundaries.
-        focus.extend(theme_raster::focus(&q["artworkConstruction"],&q["knowledge"],b)?);
-        b.charge(n as u64*focus.len()as u64*36,0)?;
+        let theme_focus=theme_raster::focus(&q["artworkConstruction"],&q["knowledge"],b)?;
+        let focus_work=(focus.len()as u64).saturating_add(theme_focus.len()as u64).saturating_mul(44);
+        b.charge((n as u64).checked_mul(focus_work).ok_or("E_LIMIT: global focus hierarchy field")?,0)?;
         let mut out=String::with_capacity(n*8);let mut innovation=0.;let mut physical_packed_changed=0u64;
         let hex=b"0123456789abcdef";
         for i in 0..n{
@@ -1494,7 +1513,8 @@ impl NativeSession{
             let px=((x+i%w)as f64+0.5)/cw as f64;
             let py=((y+i/w)as f64+0.5)/ch as f64;
             let gain=focus.iter().fold(0.5f64,|sum,&(u,v,a,g)|
-                sum+g/(1.+4.*((px-u).powi(2)+(py-v).powi(2))/a)).clamp(0.24,0.74);
+                sum+g/(1.+4.*((px-u).powi(2)+(py-v).powi(2))/a));
+            let gain=(gain+theme_focus.bias(px,py)).clamp(0.24,0.74);
             let prediction=matched_detail.as_ref().map(|detail|detail[i]).or_else(||source.as_ref().zip(lift.as_ref()).and_then(|(parent,filter)|{
                 let (u,z)=(i%w,i/w);
                 if u==0||z==0||u+1==w||z+1==h{return None}
@@ -1596,6 +1616,8 @@ impl NativeSession{
             if let Some(receipt)=physical_reference_receipt{answer["artworkContextFusion"]["physicalReference"]=json!({"schema":physical_reference::RECEIPT,"source":receipt["source"],"projectionSha256":receipt["projectionSha256"],"physicalReceiptSha256":q["artworkOverview"]["physicalReceiptSha256"],"samplingComplete":true,"artisticAcceptance":"unreviewed"});}}
         if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(if texture_requested{0}else{steps.unwrap_or(regional_steps)});if texture_requested{answer["artworkTextureCodec"]=json!(true);if packed_requested{answer["artworkTexturePacked"]=json!(true);if trained_texture{answer["artworkTrainedTextureInput"]=json!({"schema":crate::native_artwork_texture::SERVING,"scale":texture_scale,"trainingTargetsAllocated":false});}}}if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}
         if studio{answer["artworkHead"]=json!(label);if correction{answer["artworkCorrection"]=json!(true);}}
+        if relational_context&&!relation_receipt.is_null(){answer["artworkRelationalContext"]=relation_receipt;}
+
         if lattice_decode{
             answer["artworkSteps"]=json!(0);
             answer["artworkLattice"]=json!({"schema":"asterion.artwork-shared-heun/1","kind":"decode",

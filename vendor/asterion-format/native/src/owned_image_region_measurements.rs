@@ -186,16 +186,22 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let partial=polar&&extended.saturating_add(partial_work)<=optional_grant&&
         extended_memory.saturating_add(partial_memory)<=statistic_cap.saturating_sub(held)/2&&
         extended_result.saturating_add(partial_result)<=result_cap.saturating_sub(result_base)/2;
-    let (reserve,memory,landmark_result)=if partial{(extended+partial_work,extended_memory+partial_memory,extended_result+partial_result)}
+    let (mut reserve,mut memory,mut landmark_result)=if partial{(extended+partial_work,extended_memory+partial_memory,extended_result+partial_result)}
         else if polar{(extended,extended_memory,extended_result)}
         else{(base_reserve.min(optional_grant),base_memory,base_result)};
+    let (mut levels,mut sw,mut sh)=(0usize,w,h);
+    if polar{while let Some((cost,ram,output))=landmark_stream::Collector::scale_cost(sw,sh,regions_count){
+        if reserve.saturating_add(cost)>optional_grant||memory.saturating_add(ram)>statistic_cap.saturating_sub(held)/2||
+            landmark_result.saturating_add(output)>result_cap.saturating_sub(result_base)/2{break}
+        reserve+=cost;memory+=ram;landmark_result+=output;levels+=1;sw/=2;sh/=2;
+    }}
     let minimum_work=landmark_stream::Collector::minimum_work(w,h).unwrap_or(u64::MAX);
     let mut landmark=if q["appearanceLandmarks"]==true&&reserve>=minimum_work&&
         memory<=statistic_cap.saturating_sub(held)/2&&landmark_result<=result_cap.saturating_sub(result_base)/2{
         // An optional allocation refusal must not invalidate the original
         // full region measurement or its independently calibrated outputs.
         match landmark_stream::Collector::new_with_partial_budget(usize::try_from(w)?,usize::try_from(h)?,cores.len(),polar,partial,reserve){
-            Ok(collector)=>{admit(&mut held,memory,statistic_cap)?;result_base+=landmark_result;Some(collector)},
+            Ok(mut collector)=>{let _=collector.add_scales(levels);admit(&mut held,memory,statistic_cap)?;result_base+=landmark_result;Some(collector)},
             Err(_)=>None,
         }
     }else{None};

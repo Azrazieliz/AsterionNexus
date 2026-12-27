@@ -12,6 +12,7 @@ pub(super) fn compare_articulated(atlas:&Value,query:&Value,b:&mut Budget<'_>)->
 #[path="visual_landmark_polar_atlas.rs"]mod polar_atlas;
 pub(super) fn learn_polar(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Option<Value>>{polar_atlas::learn(rows,distinct,b)}
 pub(super) fn compare_polar(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{polar_atlas::compare(atlas,query,b)}
+pub(super) fn compare_scaled_polar(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{polar_atlas::compare_scaled(atlas,query,b)}
 pub(super) fn compare_partial_polar(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{polar_atlas::compare_partial(atlas,query,b)}
 #[path="visual_landmark_registered.rs"]mod registered;
 pub(super) fn learn_registered(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Option<Value>>{registered::learn(rows,distinct,b)}

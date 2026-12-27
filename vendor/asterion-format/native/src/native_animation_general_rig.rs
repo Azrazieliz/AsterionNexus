@@ -35,6 +35,20 @@ fn origin(m:Matrix)->Vec3{[m[0][3],m[1][3],m[2][3]]}
 fn ordinary_matrix(m:[[f32;4];4])->Matrix{std::array::from_fn(|r|std::array::from_fn(|c|f64::from(m[c][r])))}
 fn bounded_error(a:Matrix,z:Matrix)->f64{(0..4).flat_map(|r|(0..4).map(move|c|(a[r][c]-z[r][c]).abs())).fold(0.,f64::max)}
 #[derive(Clone,Copy)]struct Local{translation:Vec3,rotation:Quat,scale:Vec3}
+// Only a genuinely representable affine joint may become editable TRS.
+// Check the actual binary32 node transform, including signed scale and
+// original translation. A rotated nonuniform scale is fine; shear is not.
+fn matrix_joint_local(original:Matrix,local:Local)->Result<Local>{
+    if original[3]!=[0.,0.,0.,1.]||original.iter().flatten().any(|v|!v.is_finite()){return Err("E_EVIDENCE: original joint matrix is not finite affine".into());}
+    let reconstructed=reconstruct(local.translation,local.rotation,local.scale);
+    for col in 0..3{
+        let magnitude=(0..3).map(|r|original[r][col].abs()).fold(0.,f64::max);
+        let tolerance=8.*f64::from(f32::EPSILON)*magnitude.max(f64::MIN_POSITIVE);
+        if (0..3).any(|r|(reconstructed[r][col]-original[r][col]).abs()>tolerance){return Err("E_CAPABILITY: original joint matrix is not representable as editable TRS".into());}
+    }
+    if origin(original)!=local.translation{return Err("E_EVIDENCE: original joint translation changed during decomposition".into());}
+    Ok(local)
+}
 #[derive(Clone)]struct Rig{scene:usize,order:Vec<usize>,parents:Vec<Option<usize>>,locals:Vec<Matrix>,animated:Vec<Option<Local>>,
     joints:Vec<usize>,joint_index:Vec<Option<usize>>,joint_parents:Vec<Option<usize>>,rest:Vec<Matrix>,bind_error:f64}
 impl Rig{
@@ -59,11 +73,11 @@ impl Rig{
         if !error.is_finite()||error>1e-5{return Err("E_EVIDENCE: original portable bind matrices do not close in the selected actual scene".into());}
         let mut animated=vec![None;n];let mut joints=Vec::new();let mut joint_index=vec![None;n];let mut joint_parents=Vec::new();
         for &i in &order{if present.contains(&i){b.charge(384,c)?;
-            if !json["nodes"][i]["matrix"].is_null(){return Err("E_CAPABILITY: animation of original matrix-only joint requires its authored decomposition".into());}
             let node=doc.nodes().nth(i).ok_or("E_SCOPE: original actual joint")?;let (t,q,s)=node.transform().decomposed();
             let local=Local{translation:t.map(f64::from),rotation:qnormalize(q.map(f64::from))?,scale:s.map(f64::from)};
             if local.scale.iter().any(|v|!v.is_finite()||*v==0.){return Err("E_NUMERIC: original invertible joint scale".into());}
             let mut parent=parents[i];while let Some(p)=parent{if joint_index[p].is_some(){break;}parent=parents[p];}
+            let local=if !json["nodes"][i]["matrix"].is_null(){matrix_joint_local(locals[i],local)?}else{local};
             joint_parents.push(parent.and_then(|p|joint_index[p]));joint_index[i]=Some(joints.len());joints.push(i);animated[i]=Some(local);
         }}
         Ok(Self{scene:scene.index(),order,parents,locals,animated,joints,joint_index,joint_parents,rest,bind_error:error})
@@ -459,6 +473,24 @@ fn append_tracks(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mu
         let root=list.len();list.push(json!({"name":"E04 observed root travel","children":children,"translation":[0.,0.,0.]}));
         output["scenes"][rig.scene]["nodes"]=json!([root]);for t in &mut tracks{if t.node==usize::MAX{t.node=root;}}
     }
+    let mut decomposed=BTreeSet::new();
+    for track in &tracks{
+        let i=track.node;
+        if i>=rig.locals.len()||json["nodes"][i]["matrix"].is_null()||!decomposed.insert(i){continue;}
+        let local=matrix_joint_local(rig.locals[i],rig.animated[i].ok_or("E_BINDING: animated matrix joint")?)?;
+        // Existing animation-pointer channels that target this matrix cannot
+        // silently change their meaning as a result of a derivative edit.
+        let matrix_pointer=format!("/nodes/{i}/matrix");
+        if json["animations"].as_array().into_iter().flatten().any(|a|a["channels"].as_array().into_iter().flatten().any(|v|
+            v["target"]["extensions"]["KHR_animation_pointer"]["pointer"].as_str().is_some_and(|p|p==matrix_pointer||p.starts_with(&format!("{matrix_pointer}/"))))){
+            return Err("E_CAPABILITY: an original animation addresses this joint matrix directly".into());
+        }
+        let node=output["nodes"][i].as_object_mut().ok_or("E_SHAPE: original matrix joint node")?;
+        node.remove("matrix");
+        node.insert("translation".into(),json!(local.translation.map(|v|v as f32)));
+        node.insert("rotation".into(),json!(local.rotation.map(|v|v as f32)));
+        node.insert("scale".into(),json!(local.scale.map(|v|v as f32)));
+    }
     let mut binary=Vec::new();let extent=tracks.iter().try_fold(bin.len(),|sum,t|sum.checked_add(t.times.len().checked_add(t.values.len())?.checked_mul(4)?))
         .ok_or("E_LIMIT: actual GLB animation binary extent")?;
     b.reserve(extent as u64)?;binary.try_reserve_exact(extent)?;binary.extend_from_slice(bin);
@@ -485,9 +517,47 @@ fn append_tracks(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mu
     // bytes and every original material/skin/node/accessor remain exact.
     let reopened=gltf::binary::Glb::from_slice(&result)?;let newbin=reopened.bin.as_deref().ok_or("E_INTEGRITY: derivative GLB complete BIN")?;
     if newbin.get(..bin.len())!=Some(bin){return Err("E_INTEGRITY: original native geometry/material bytes changed".into());}
-    let (_,actual,_)=crate::scene_asset::reopen_editable_glb_document(&result,&reopened.json,newbin,None,b,c)?;
+    let (actual_doc,actual,_)=crate::scene_asset::reopen_editable_glb_document(&result,&reopened.json,newbin,None,b,c)?;
+    if !decomposed.is_empty(){
+        // Independently parse the serialized derivative, re-evaluate all
+        // original node worlds before animation, and verify unchanged bind
+        // matrices against their actual skinned mesh worlds.
+        b.reserve((rig.locals.len() as u64).checked_mul(128).ok_or("E_LIMIT: editable original matrix world verification")?)?;
+        let mut world=vec![identity();rig.locals.len()];
+        for &i in &rig.order{
+            b.charge(256,c)?;
+            let node=actual_doc.nodes().nth(i).ok_or("E_SCOPE: reopened original joint ordinal")?;
+            let m=ordinary_matrix(node.transform().matrix());
+            if decomposed.contains(&i){
+                let local=rig.animated[i].unwrap();
+                matrix_joint_local(rig.locals[i],local)?;
+                for col in 0..4{let magnitude=(0..4).map(|r|rig.locals[i][r][col].abs()).fold(0.,f64::max);
+                    if (0..4).any(|r|(m[r][col]-rig.locals[i][r][col]).abs()>8.*f64::from(f32::EPSILON)*magnitude.max(f64::MIN_POSITIVE)){return Err("E_INTEGRITY: serialized editable joint changed original matrix".into());}}
+            }
+            world[i]=rig.parents[i].map_or(m,|p|mul(world[p],m));
+            if bounded_error(world[i],rig.rest[i])>1e-5{return Err("E_INTEGRITY: serialized editable joint altered original bind-world geometry".into());}
+        }
+        for &node_index in &rig.order{let node=actual_doc.nodes().nth(node_index).ok_or("E_SCOPE: reopened original active node")?;
+            if let Some(skin)=node.skin(){let binds=skin.reader(|buffer|if buffer.index()==0{Some(newbin)}else{None}).read_inverse_bind_matrices();
+                let joints=skin.joints().collect::<Vec<_>>();
+                let matrices=binds.map(|rows|rows.map(ordinary_matrix).collect::<Vec<_>>()).unwrap_or_else(||vec![identity();joints.len()]);
+                if matrices.len()!=joints.len(){return Err("E_INTEGRITY: reopened editable bind palette extent".into());}
+                for(joint,bind)in joints.iter().zip(matrices){b.charge(768,c)?;if bounded_error(mul(world[joint.index()],bind),world[node.index()])>1e-5{return Err("E_INTEGRITY: reopened editable matrix joint inverse bind closure".into());}}
+            }
+        }
+    }
     for key in ["meshes","skins","materials","images","textures","samplers"]{if actual[key]!=json[key]{return Err("E_INTEGRITY: original GLB material or skin topology changed".into());}}
-    for key in ["nodes","accessors","bufferViews","animations"]{let old=json[key].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let original_nodes=json["nodes"].as_array().ok_or("E_SHAPE: original nodes")?;
+    let actual_nodes=actual["nodes"].as_array().ok_or("E_SHAPE: derivative nodes")?;
+    for (i,old) in original_nodes.iter().enumerate(){
+        let new=actual_nodes.get(i).ok_or("E_INTEGRITY: derivative original node ordinal")?;
+        if decomposed.contains(&i){
+            let mut a=old.clone();let mut z=new.clone();
+            for field in ["matrix","translation","rotation","scale"]{a.as_object_mut().unwrap().remove(field);z.as_object_mut().unwrap().remove(field);}
+            if a!=z||new.get("matrix").is_some(){return Err("E_INTEGRITY: derivative original matrix node changed non-transform metadata".into());}
+        }else if old!=new{return Err("E_INTEGRITY: original editable node changed".into());}
+    }
+    for key in ["accessors","bufferViews","animations"]{let old=json[key].as_array().map(Vec::as_slice).unwrap_or(&[]);
         if actual[key].as_array().and_then(|v|v.get(..old.len()))!=Some(old){return Err("E_INTEGRITY: original editable GLB catalog changed".into());}}
     b.charge((raw.len()as u64).checked_add(total as u64).ok_or("E_LIMIT: actual output reread digest")?,c)?;Ok(result)
 }
@@ -520,8 +590,12 @@ fn produce_with_response(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bo
     let skin=skin_quality::SkinQuality::read(&rig,&doc,bin,b,c)?;
     let subjects=subject_roots::Roots::read(&rig,&doc,b,c)?;
     let contact=contact_stage::Stage::read(&rig,&doc,bin,subjects.as_ref(),b,c)?;
-    let (tracks,_,witness)=motion_with_response(&rig,rules,frames,fps,closed,mirror,camera.as_ref(),visibility,responsive,skin.as_ref(),subjects.as_ref(),contact.as_ref(),b,c)?;
-    let result=append_tracks(raw,&doc,&json,bin,&rig,tracks,b,c)?;Ok((result,json!({"rig":description,"motion":witness})))
+    let (tracks,_,mut witness)=motion_with_response(&rig,rules,frames,fps,closed,mirror,camera.as_ref(),visibility,responsive,skin.as_ref(),subjects.as_ref(),contact.as_ref(),b,c)?;
+    let converted=tracks.iter().filter(|t|t.node<rig.locals.len()&&!json["nodes"][t.node]["matrix"].is_null()).map(|t|t.node).collect::<BTreeSet<_>>();
+    let result=append_tracks(raw,&doc,&json,bin,&rig,tracks,b,c)?;
+    if !converted.is_empty(){witness["editableOriginalMatrixJoints"]=json!({"schema":"asterion.e04-original-matrix-joint-trs/1","actualConvertedNodes":converted,
+        "originalGeometryAndSkinBytesUnchanged":true,"sameRestWorldAndInverseBindClosureVerified":true,"nonTransformNodeMetadataPreserved":true,"arbitraryShearApproximated":false});}
+    Ok((result,json!({"rig":description,"motion":witness})))
 }
 
 fn prepare_render(raw:&[u8],rest:bool,b:&mut Numeric,c:&AtomicBool)->Result<Arc<crate::scene_asset::NativeAsset>>{
@@ -712,6 +786,35 @@ mod tests{
             "accessors":access,"bufferViews":views,"buffers":[{"byteLength":bytes.len()}]});
         let mut header=serde_json::to_vec(&j)?;while header.len()%4!=0{header.push(b' ');}let total=28+header.len()+bytes.len();let mut out=Vec::new();
         for v in [0x46546c67u32,2,total as u32,header.len()as u32,0x4e4f534a]{out.extend_from_slice(&v.to_le_bytes());}out.extend(header);out.extend_from_slice(&(bytes.len()as u32).to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(bytes);Ok(out)
+    }
+    #[test]fn actual_matrix_authored_skin_is_animated_as_editable_trs_without_replacing_original_surfaces()->Result<()>{
+        let cancel=AtomicBool::new(false);let source=original()?;let glb=gltf::binary::Glb::from_slice(&source)?;
+        let bin=glb.bin.as_deref().unwrap();let mut j:Value=serde_json::from_slice(&glb.json)?;
+        let (doc,_,_)=crate::scene_asset::reopen_editable_glb_document(&source,&glb.json,bin,None,&mut Numeric::new(1<<28,1<<29),&cancel)?;
+        for i in [1usize,2]{
+            let matrix=doc.nodes().nth(i).unwrap().transform().matrix();
+            let node=j["nodes"][i].as_object_mut().unwrap();for field in ["translation","rotation","scale"]{node.remove(field);}
+            node.insert("matrix".into(),json!(matrix.into_iter().flatten().collect::<Vec<_>>()));
+        }
+        let mut header=serde_json::to_vec(&j)?;while header.len()%4!=0{header.push(b' ');}
+        let mut raw=Vec::new();for word in [0x46546c67u32,2,(28+header.len()+bin.len())as u32,header.len()as u32,0x4e4f534a]{raw.extend(word.to_le_bytes());}
+        raw.extend(header);raw.extend((bin.len()as u32).to_le_bytes());raw.extend(0x004e4942u32.to_le_bytes());raw.extend(bin);
+        let field=(0..16).map(|i|json!([if i/4<2{0.06}else{0.005},0.])).collect::<Vec<_>>();
+        let rules=json!([{"strength":1.,"model":{"kind":"Motion","fps":24,"tracks":[field.clone(),field.clone(),field]}}]);
+        let (output,witness)=produce(&raw,&rules,4,24,false,false,&mut Numeric::new(1<<28,1<<29),&cancel)?;
+        let converted=witness["motion"]["editableOriginalMatrixJoints"]["actualConvertedNodes"].as_array().ok_or("actual converted matrix joint")?;
+        assert!(!converted.is_empty());let reopened=gltf::binary::Glb::from_slice(&output)?;
+        let derivative:Value=serde_json::from_slice(&reopened.json)?;
+        assert_eq!(reopened.bin.as_deref().unwrap().get(..bin.len()),Some(bin));
+        assert_eq!(derivative["skins"],j["skins"]);assert_eq!(derivative["meshes"],j["meshes"]);assert_eq!(derivative["materials"],j["materials"]);
+        assert_eq!(derivative["nodes"][0],j["nodes"][0]);
+        for i in converted{let n=i.as_u64().unwrap() as usize;assert!(derivative["nodes"][n].get("matrix").is_none());assert!(derivative["nodes"][n].get("rotation").is_some());}
+        Ok(())
+    }
+    #[test]fn nonrepresentable_matrix_shear_is_not_silently_converted(){
+        let l=Local{translation:[1.,2.,3.],rotation:QID,scale:[2.,-3.,4.]};
+        let m=reconstruct(l.translation,l.rotation,l.scale);assert!(matrix_joint_local(m,l).is_ok());
+        let mut sheared=m;sheared[0][1]=0.13;assert!(matrix_joint_local(sheared,l).is_err());
     }
     #[test]fn true_cycle_clock_preserves_locomotion_and_closes_relative_pose(){
         let law=Law{strength:1.,fps:4.,closed:true,tracks:vec![vec![Some([0.,0.]);16];4],measured:vec![]};

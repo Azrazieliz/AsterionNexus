@@ -25,7 +25,7 @@ mod geometry;
 mod animation;
 #[path = "initial_image.rs"]
 mod image;
-pub(crate) use image::{visual_fields,visual_field_pages,visual_selected_page,typed_geometry};
+pub(crate) use image::{visual_fields,visual_field_pages,visual_selected_page,visual_relational_pages,visual_relational_selected_page,RELATIONAL_PAGES,typed_geometry};
 #[path = "initial_original.rs"]
 mod original;
 #[path = "initial_recognition.rs"]

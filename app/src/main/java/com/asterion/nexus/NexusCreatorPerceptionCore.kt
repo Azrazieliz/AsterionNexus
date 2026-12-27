@@ -168,6 +168,26 @@ internal object NexusCreatorPerceptionCore {
         }
         return context
     }
+    /** Lazy disjoint native-size windows, breadth-first temporal bisection
+     * after endpoints. Every source frame is covered once if work permits. */
+    fun temporalPartitions(frames:Long,width:Int):Sequence<Long> = sequence{
+        require(frames>0&&width>0)
+        val count=(frames-1)/width+1
+        yield(0L)
+        if(count>1){
+            yield(Math.multiplyExact(count-1,width.toLong()))
+            val pending=java.util.ArrayDeque<Pair<Long,Long>>()
+            pending.add(0L to count-1)
+            while(pending.isNotEmpty()){
+                val (left,right)=pending.removeFirst()
+                if(right-left<=1)continue
+                val middle=left+(right-left)/2
+                yield(Math.multiplyExact(middle,width.toLong()))
+                if(middle-left>1)pending.add(left to middle)
+                if(right-middle>1)pending.add(middle to right)
+            }
+        }
+    }
     /** Budget is optional observation effort only, never a creation acceptance criterion. */
     class Effort(grant:Long) {
         private val allowance=grant/3

@@ -3,7 +3,7 @@
 //! asterion.owned.construction.conditioning_tensors (owned-typed-fields/1).
 use super::{exact, json, operative, parse, Budget, Result, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet,BTreeMap};
 
 const KINDS: [&str; 7] = [
     "object", "array", "null", "boolean", "integer", "number", "string",
@@ -228,7 +228,7 @@ pub(crate) fn typed_geometry(construction:&Value,profile:&Value,merges:&Value,b:
 /// the flow integrates the separate contexts at the same latent/time, not
 /// by concatenating beyond its signed tensor capacity or dropping fields.
 pub(crate) fn typed_pages(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<usize>{
-    typed_pages_internal(construction,profile,merges,b,None,use_page)
+    Ok(typed_pages_internal(construction,profile,merges,b,None,false,use_page)?.0)
 }
 /// A curriculum visit teaches one actual production page, without building
 /// every page's numerical adjacency and padding or allocating all pages.
@@ -236,11 +236,77 @@ pub(crate) fn typed_pages(construction:&Value,profile:&Value,merges:&Value,b:&mu
 /// an occurrence-specific ordinal; production still traverses every page.
 pub(crate) fn typed_selected_page(construction:&Value,profile:&Value,merges:&Value,ordinal:u64,b:&mut Budget<'_>)->Result<(Value,usize,usize)>{
     let mut selected=None;
-    let count=typed_pages_internal(construction,profile,merges,b,Some(ordinal),|page,_|{selected=Some(page);Ok(())})?;
+    let (count,_)=typed_pages_internal(construction,profile,merges,b,Some(ordinal),false,|page,_|{selected=Some(page);Ok(())})?;
     if count==0{return Err("E_INVARIANT: actual typed Artwork page count".into());}
     Ok((selected.ok_or("E_INVARIANT: actual typed Artwork selected page")?,(ordinal%count as u64)as usize,count))
 }
-fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,selected:Option<u64>,mut use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<usize>{
+pub(crate) const RELATIONAL_PAGES:&str="asterion.artwork-typed-relation-pages/1";
+pub(crate) fn typed_relational_pages(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<(usize,usize)>{
+    typed_pages_internal(construction,profile,merges,b,None,true,use_page)
+}
+pub(crate) fn typed_relational_selected_page(construction:&Value,profile:&Value,merges:&Value,ordinal:u64,b:&mut Budget<'_>)->Result<(Value,usize,usize,usize)>{
+    let mut selected=None;
+    let (count,bridges)=typed_pages_internal(construction,profile,merges,b,Some(ordinal),true,|page,_|{selected=Some(page);Ok(())})?;
+    if count==0{return Err("E_INVARIANT: actual relational Artwork page count".into());}
+    Ok((selected.ok_or("E_INVARIANT: actual relational Artwork selected page")?,(ordinal%count as u64)as usize,count,bridges))
+}
+/// Additional endpoint pages contain only exact original segments. Parent
+/// links, exact identity references, and long-field continuation links that
+/// cross the ordinary page boundary now coexist in the actual signed graph
+/// input. No synthetic relationship or guessed semantic label is supplied.
+fn relation_pages(rows:&[Row<'_>],segments:&[(usize,Vec<usize>)],n:usize,available:u64,b:&mut Budget<'_>)->Result<(Vec<Vec<usize>>,u64)>{
+    if n<2{return Ok((Vec::new(),0));}
+    let plan_base=(rows.len()as u64).checked_mul(128).ok_or("E_LIMIT: actual Artwork relationship index")?;
+    if plan_base>available{return Err("E_RESOURCE_EXHAUSTED: actual Artwork relationship index".into());}
+    let mut first=vec![None;rows.len()];let mut last=vec![None;rows.len()];let mut ids=BTreeMap::<&str,Vec<usize>>::new();
+    for (i,row) in rows.iter().enumerate(){b.charge(8,0)?;if let Some(id)=row.identity{ids.entry(id).or_default().push(i);}}
+    let mut edge_set=BTreeSet::<(usize,usize)>::new();
+    let mut used=plan_base;
+    let mut add=|a:usize,z:usize,b:&mut Budget<'_>|->Result<()>{
+        b.charge(16,0)?;
+        if a/n!=z/n{
+            let edge=(a.min(z),a.max(z));
+            if !edge_set.contains(&edge){used=used.checked_add(64).ok_or("E_LIMIT: actual Artwork bridge edge roster")?;
+                if used>available{return Err("E_RESOURCE_EXHAUSTED: exact Artwork relationship edges".into());}
+                edge_set.insert(edge);
+            }
+        }
+        Ok(())
+    };
+    for (i,(r,_)) in segments.iter().enumerate(){
+        b.check()?;if first[*r].is_none(){first[*r]=Some(i);}else if let Some(previous)=last[*r]{add(previous,i,b)?;}
+        last[*r]=Some(i);
+    }
+    for (i,row) in rows.iter().enumerate(){
+        b.check()?;
+        let mut join=|j:usize,b:&mut Budget<'_>|->Result<()>{
+            if let Some((a,z))=first[i].zip(first[j]){add(a,z,b)?;}
+            if let Some((a,z))=last[i].zip(last[j]){add(a,z,b)?;}
+            Ok(())
+        };
+        if let Some(parent)=row.parent{join(parent,b)?;}
+        if let Some(matches)=row.value.as_str().and_then(|s|ids.get(s)).filter(|rows|rows.len()==1){join(matches[0],b)?;}
+    }
+    drop(add);
+    let mut pages=Vec::<Vec<usize>>::new();let mut current=Vec::<usize>::new();let mut included=BTreeSet::new();
+    for (a,z) in edge_set{
+        b.charge(16,0)?;
+        let additions=usize::from(!included.contains(&a))+usize::from(!included.contains(&z));
+        if current.len().checked_add(additions).is_none_or(|v|v>n){
+            pages.push(std::mem::take(&mut current));included.clear();
+        }
+        for index in [a,z]{if included.insert(index){
+            used=used.checked_add(64).ok_or("E_LIMIT: actual Artwork bridge pages")?;
+            if used>available{return Err("E_RESOURCE_EXHAUSTED: actual Artwork bridge page plan".into());}
+            current.push(index);
+        }}
+    }
+    if !current.is_empty(){pages.push(current);}
+    // Conservative actual footprint includes temporary edge/index structures
+    // as well as retained page storage; no fixed relation-count ceiling.
+    Ok((pages,used))
+}
+fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,selected:Option<u64>,relations:bool,mut use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<(usize,usize)>{
     let n=extent(&profile["construction"]["nodes"],65536)?;
     let capacity=extent(&profile["construction"]["label_tokens"],65536)?;
     if capacity<3{return Err("E_MODEL: native Artwork label needs BOS, content and EOS".into());}
@@ -281,22 +347,29 @@ fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut 
     let empty_ids=literal_ids(&serde_json::to_vec(&empty)?,merges,b)?;
     let padding=if empty_ids.len()+2<=capacity{framed(empty_ids,capacity)?}else{vec![0;capacity]};
     let remaining=b.limits.memory_bytes.saturating_sub(live+stored);
-    let count=segments.len().div_ceil(n);
+    let (bridges,bridge_bytes)=if relations{relation_pages(&rows,&segments,n,remaining.saturating_sub(page),b)?}else{(Vec::new(),0)};
+    let base=segments.len().div_ceil(n);
+    let count=base.checked_add(bridges.len()).ok_or("E_LIMIT: actual Artwork production pages")?;
     if count==0{return Err("E_INVARIANT: empty typed Artwork segmentation".into());}
-    let (begin,end)=if let Some(ordinal)=selected{let start=(ordinal%count as u64)as usize*n;(start,(start+n).min(segments.len()))}else{(0,segments.len())};
-    b.with_memory_cap(remaining,|b|{
-        for offset in (begin..end).step_by(n){
+    let (begin,end)=if let Some(ordinal)=selected{let start=(ordinal%count as u64)as usize;(start,start+1)}else{(0,count)};
+    b.with_memory_cap(remaining.saturating_sub(bridge_bytes),|b|{
+        for page_index in begin..end{
+            let offset=page_index.checked_mul(n).ok_or("E_LIMIT: actual Artwork page index")?;
+            let segment_at=|i:usize|->Option<&(usize,Vec<usize>)>{
+                if page_index<base{segments.get(offset+i)}
+                else{bridges[page_index-base].get(i).and_then(|index|segments.get(*index))}
+            };
             b.check()?;
             b.charge((n as u64).checked_mul(n as u64+capacity as u64+32).ok_or("E_LIMIT: actual Artwork typed page work")?,0)?;
             let mut labels=Vec::with_capacity(n*capacity);let mut numbers=Vec::with_capacity(n*16);
             let mut adjacency=Vec::with_capacity(n*n);let mut valid=Vec::with_capacity(n);
             for i in 0..n{
-                let segment=segments.get(offset+i);let row=segment.map(|(index,_)|&rows[*index]);
+                let segment=segment_at(i);let row=segment.map(|(index,_)|&rows[*index]);
                 labels.extend_from_slice(segment.map_or(padding.as_slice(),|(_,tokens)|tokens.as_slice()));
                 numbers.extend(row.map_or([0.;16],|r|r.numbers));valid.push(i32::from(segment.is_some()));
                 let mut edges=Vec::with_capacity(n);
                 for j in 0..n{
-                    let other=segments.get(offset+j);
+                    let other=segment_at(j);
                     let adjacent=i==j||segment.zip(other).is_some_and(|((l,_),(r,_))|{
                         let (left,right)=(&rows[*l],&rows[*r]);
                         l==r||left.parent==Some(*r)||right.parent==Some(*l)||
@@ -313,7 +386,7 @@ fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut 
                 "valid":{"dtype":"f32le","shape":[1,n],"values":valid}});
             use_page(fields,b)?;
         }
-        Ok(count)
+        Ok((count,bridges.len()))
     })
 }
 
@@ -519,6 +592,35 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
 
+    #[test]
+    fn relational_pages_restore_exact_cross_page_identity_adjacency_and_preserve_legacy_pages()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let source=json!({"a":{"id":"actor-A","kind":"person"},"z":{"relation":"on","subject":"actor-A"}});
+        let profile=json!({"construction":{"nodes":2,"label_tokens":256}});
+        let mut old=Vec::new();let base=typed_pages(&source,&profile,&json!([]),&mut b,|page,_|{old.push(page);Ok(())})?;
+        let mut actual=Vec::new();let(count,bridges)=typed_relational_pages(&source,&profile,&json!([]),&mut b,|page,_|{actual.push(page);Ok(())})?;
+        assert!(bridges>0);assert_eq!(count,base+bridges);assert_eq!(&actual[..base],old.as_slice());
+        let path=|page:&Value,i:usize|->Result<Value>{
+            let values=page["labels"]["values"].as_array().ok_or("actual label values")?;
+            let octets=values[i*256+1..(i+1)*256].iter().map(|v|v.as_u64().unwrap()).take_while(|v|*v>=8).map(|v|(v-8)as u8).collect::<Vec<_>>();
+            Ok(serde_json::from_slice(&octets)?)
+        };
+        let mut witnessed=false;
+        for page in &actual[base..]{
+            let a=path(page,0)?;let z=path(page,1)?;
+            let endpoint=|x:&Value,y:&Value|x["path"]==json!(["a"])&&y["path"]==json!(["z","subject"])&&y["text"]=="actor-A";
+            if endpoint(&a,&z)||endpoint(&z,&a){
+                assert_eq!(page["adjacency"]["values"],json!([0.5,0.5,0.5,0.5]));witnessed=true;
+            }
+        }
+        assert!(witnessed);
+        for ordinal in [base,count-1,count+1]{
+            let(page,index,selected_count,selected_bridges)=typed_relational_selected_page(&source,&profile,&json!([]),ordinal as u64,&mut b)?;
+            assert_eq!((selected_count,selected_bridges,index),(count,bridges,ordinal%count));
+            assert_eq!(page,actual[index]);
+        }
+        Ok(())
+    }
     fn sample() -> (Value, Value) {
         let before = "1".repeat(64);
         let after = "2".repeat(64);

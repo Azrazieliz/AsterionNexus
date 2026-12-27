@@ -12,7 +12,7 @@ const EMPTY:Sample=Sample{owner:NONE,luma:0.};
 struct Corner{x:usize,y:usize,response:f64,bits:u64,stencil:Option<Box<[f64;81]>>}
 pub(super) struct Collector{
     width:usize,height:usize,rows:Vec<Sample>,seen:usize,
-    peaks:Vec<[Vec<Corner>;16]>,partial:Option<Vec<[Vec<Corner>;16]>>,pub work:u64,valid:bool,polar:bool,work_cap:u64,
+    peaks:Vec<[Vec<Corner>;16]>,partial:Option<Vec<[Vec<Corner>;16]>>,scaled:Option<Box<Collector>>,pub work:u64,valid:bool,polar:bool,work_cap:u64,
 }
 fn meter(work:&mut u64,cap:u64,valid:&mut bool,cost:u64)->bool{
     if let Some(next)=work.checked_add(cost).filter(|v|*v<=cap){*work=next;true}
@@ -35,13 +35,29 @@ impl Collector{
     pub fn polar_memory(regions:u64)->Option<u64>{regions.checked_mul(48*(81*8+64)+128)}
     pub fn partial_memory(regions:u64)->Option<u64>{regions.checked_mul(48*(81*8+64)+4096)}
     pub fn partial_reserve(w:u64,h:u64,regions:u64)->Option<u64>{w.checked_mul(h)?.checked_mul(300)?.checked_add(regions.checked_mul(48*2100)?)}
+    /// Each additional native scale is admitted by actual work, memory
+    /// and output grants, not by an authored image-size ceiling.
+    pub fn scale_cost(w:u64,h:u64,regions:u64)->Option<(u64,u64,u64)>{
+        let (u,v)=(w/2,h/2);if u<9||v<9{return None}
+        let work=Self::reserve(u,v)?.checked_add(Self::polar_reserve(u,v,regions)?)?.checked_add(u.checked_mul(v)?.checked_mul(16)?)?;
+        let memory=Self::memory(u,regions)?.checked_add(Self::polar_memory(regions)?)?;
+        let result=regions.checked_mul(48*4096+4096)?;
+        Some((work,memory,result))
+    }
+    pub fn add_scales(&mut self,levels:usize)->Result<()>{
+        if levels==0{return Ok(())}
+        let (w,h)=(self.width/2,self.height/2);
+        let mut child=Self::new_with_budget(w,h,self.peaks.len(),true,u64::MAX)?;
+        child.add_scales(levels-1)?;
+        self.scaled=Some(Box::new(child));Ok(())
+    }
     // Only final retained stencils are interpreted; temporary competing
     // corners never run a full angular computation. Exact original samples
     // fit in this bounded additional per-region scratch.
     pub fn finish_work(&self)->u64{
         if !self.valid||self.seen!=self.width*self.height{return 0;}
         self.peaks.iter().flat_map(|cells|cells.iter()).flatten()
-            .filter(|corner|corner.stencil.is_some()).count()as u64*2100+self.partial.as_ref().map_or(0,|rows|rows.iter().flat_map(|cells|cells.iter()).map(|c|c.len()as u64).sum::<u64>()*2100)
+            .filter(|corner|corner.stencil.is_some()).count()as u64*2100+self.partial.as_ref().map_or(0,|rows|rows.iter().flat_map(|cells|cells.iter()).map(|c|c.len()as u64).sum::<u64>()*2100)+self.scaled.as_ref().map_or(0,|c|c.finish_work())
     }
     pub fn new(w:usize,h:usize,regions:usize)->Result<Self>{Self::new_with_polar(w,h,regions,false)}
     pub fn new_with_polar(w:usize,h:usize,regions:usize,polar:bool)->Result<Self>{
@@ -56,20 +72,37 @@ impl Collector{
         let mut peaks=Vec::new();peaks.try_reserve_exact(regions)?;
         for _ in 0..regions{peaks.push(std::array::from_fn(|_|Vec::with_capacity(3)));}
         let partial=if partial&&polar{let mut p=Vec::new();p.try_reserve_exact(regions)?;for _ in 0..regions{p.push(std::array::from_fn(|_|Vec::with_capacity(3)));}Some(p)}else{None};
-        Ok(Self{width:w,height:h,rows,seen:0,peaks,partial,work:0,valid:true,polar,work_cap})
+        Ok(Self{width:w,height:h,rows,seen:0,peaks,partial,scaled:None,work:0,valid:true,polar,work_cap})
     }
     fn sample(&self,x:usize,y:usize)->Sample{self.rows[(y%9)*self.width+x]}
     pub fn invalidate(&mut self){self.valid=false;}
     pub fn observe(&mut self,x:usize,y:usize,owner:usize,rgba:[u16;4])->Result<()>{
+        let code=|v:u16|f64::from(((u32::from(v)+128)/257)as u8)/255.;
+        let sample=if owner!=NONE&&code(rgba[3])>=0.99{
+            Sample{owner,luma:0.2126*code(rgba[0])+0.7152*code(rgba[1])+0.0722*code(rgba[2])}
+        }else{EMPTY};
+        self.observe_sample(x,y,sample)
+    }
+    fn observe_sample(&mut self,x:usize,y:usize,sample:Sample)->Result<()>{
         if !self.valid{return Ok(());}
         if y.checked_mul(self.width).and_then(|n|n.checked_add(x))!=Some(self.seen){
             return Err("E_INTEGRITY: source landmark stream order".into());
         }
         self.seen+=1;if !meter(&mut self.work,self.work_cap,&mut self.valid,4){return Ok(());}
-        let code=|v:u16|f64::from(((u32::from(v)+128)/257)as u8)/255.;
-        self.rows[(y%9)*self.width+x]=if owner!=NONE&&code(rgba[3])>=0.99{
-            Sample{owner,luma:0.2126*code(rgba[0])+0.7152*code(rgba[1])+0.0722*code(rgba[2])}
-        }else{EMPTY};
+        self.rows[(y%9)*self.width+x]=sample;
+        if self.scaled.is_some()&&x%2==1&&y%2==1{
+            let support=[self.sample(x-1,y-1),self.sample(x,y-1),self.sample(x-1,y),sample];
+            let owner=sample.owner;
+            // Every coarse pixel has four exact, exclusively visible
+            // originals from one subject. Mixed owners are missing, never blended.
+            let down=if owner!=NONE&&support.iter().all(|v|v.owner==owner){
+                Sample{owner,luma:support.iter().map(|v|v.luma).sum::<f64>()/4.}
+            }else{EMPTY};
+            let child=self.scaled.as_mut().unwrap();
+            let prior=child.work;child.observe_sample(x/2,y/2,down)?;
+            let cost=child.work-prior+16;
+            if !meter(&mut self.work,self.work_cap,&mut self.valid,cost){return Ok(());}
+        }
         if x+1!=self.width||y<8||self.width<9{return Ok(());}
         let cy=y-4;
         for cx in 4..self.width-4{
@@ -137,7 +170,7 @@ impl Collector{
     }
     pub fn finish(self,source:&Value)->Result<Vec<Value>>{
         if !self.valid||self.seen!=self.width*self.height{return Err("E_INTEGRITY: incomplete source landmark visit".into());}
-        let partial=self.partial;
+        let partial=self.partial;let coarse=self.scaled.map(|c|c.finish(source)).transpose()?;
         Ok(self.peaks.into_iter().enumerate().map(|(region,cells)|json!({
             "schema":"asterion.e08-original-region-landmarks/1","state":"complete-exclusive-source-visit",
             "sourceSha256":source,"sha256":source,"region":region,"width":self.width,"height":self.height,
@@ -154,6 +187,16 @@ impl Collector{
                 let stencil=c.stencil.as_ref()?;let p=crate::visual_landmarks::polar::signature(|dx,dy|stencil[((dy+4)*9+dx+4)as usize])?;
                 Some(json!([c.x,c.y,p.value()]))
             }).collect::<Vec<_>>()).unwrap_or_default(),
+            "scaledAngularLandmarks":coarse.as_ref().map(|rows|{
+                let row=&rows[region];
+                let current=json!({"scale":2,"width":row["width"],"height":row["height"],
+                    "landmarks":row["landmarks"].as_array().into_iter().flatten().filter(|p|p[4].is_object()).map(|p|json!([p[0],p[1],p[4]])).collect::<Vec<_>>()});
+                let mut result=vec![current];
+                for level in row["scaledAngularLandmarks"].as_array().into_iter().flatten(){
+                    let mut level=level.clone();level["scale"]=json!(level["scale"].as_u64().unwrap()*2);
+                    result.push(level);
+                }result
+            }).unwrap_or_default(),
             "competingSupportExcluded":true,"identityClaim":false
         })).collect())
     }
@@ -221,6 +264,26 @@ mod tests{
         assert!(row["appearanceLandmarks"]["landmarks"].as_array().unwrap().iter().any(|v|v[4].is_object()));
     }
 
+    #[test]fn native_dyadic_source_coverage_recovers_identical_descriptors_at_larger_render_scale(){
+        let capture=|scale:usize,levels:usize,competitor:u16|{
+            let (w,h)=(64*scale,64*scale);
+            let mut c=Collector::new_with_budget(w,h,2,true,u64::MAX).unwrap();
+            c.add_scales(levels).unwrap();
+            for y in 0..h{for x in 0..w{
+                let (xx,yy)=(x/scale,y/scale);
+                let owner=usize::from(xx>=32);
+                let v=if owner==1{competitor}else{(((xx*53+yy*31+xx*yy*19)%113)*580)as u16};
+                c.observe(x,y,owner,[v,v,v,65535]).unwrap();
+            }}
+            c.finish(&json!("a".repeat(64))).unwrap().remove(0)
+        };
+        let base=capture(1,0,0);let enlarged=capture(2,1,65535);
+        let points=base["landmarks"].as_array().unwrap().iter().filter(|p|p[4].is_object()).map(|p|json!([p[0],p[1],p[4]])).collect::<Vec<_>>();
+        let level=&enlarged["scaledAngularLandmarks"][0];
+        assert!(!points.is_empty());assert_eq!(level["landmarks"],json!(points));
+        assert_eq!(level["scale"],2);assert_eq!(level["width"],64);
+        assert_eq!(capture(2,1,0)["scaledAngularLandmarks"],enlarged["scaledAngularLandmarks"]);
+    }
     #[test]fn partial_angular_stencils_ignore_competing_pixels_and_preserve_old_witness(){
         let capture=|competitor:u16,partial:bool|{
             let mut c=Collector::new_with_partial_budget(64,64,2,true,partial,u64::MAX).unwrap();

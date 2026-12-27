@@ -77,6 +77,8 @@ internal object NexusArrangement {
         }
         val dynamicsSource=if(route==null&&approvedTask==null&&artist!=null&&NexusArtistReferenceDynamics.accepts(artist))
             NexusArtistReferenceDynamics.source(c,artist,signal) else null
+        val descriptionSource=if(route==null&&approvedTask==null&&artist!=null&&artist.optBoolean("artistAcquiredDescriptions"))
+            NexusArtistReferenceDynamics.descriptionSource(c,artist,signal) else null
         val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E05",listOfNotNull(artist),signal)
         approvedTask?.soundCondition(knowledge)
         val record=JSONObject().put("schema","nexus.sound-arrangement/3").put("revision",pin.revision).put("executable",pin.sha)
@@ -85,6 +87,7 @@ internal object NexusArrangement {
                 else put("clock","elapsed-sample/1").put("durationUsPerSection",durationUs)}
             .put("choices",JSONArray(lines)).put("rules",knowledge)
         dynamicsSource?.let{record.put("artistReferenceDynamics",it)}
+        descriptionSource?.let{record.put("artistAcquiredDescriptions",it)}
         route?.mark(record)
         approvedTask?.let{record.put("signedTask",it.witness())}
         if(barMemory)record.put("barPolicy",NexusSoundPulse.POLICY)
@@ -154,6 +157,11 @@ internal object NexusArrangement {
             if(dynamicsSource!=null){
                 conditionedBrief=NexusArtistReferenceDynamics.condition(brief,dynamicsSource,layout.getInt("contextCapacity"))
                 record.put("artistReferenceDynamicsConditioned",conditionedBrief!=brief)
+            }
+            if(descriptionSource!=null){
+                val before=conditionedBrief
+                conditionedBrief=NexusArtistReferenceDynamics.conditionDescriptions(before,descriptionSource,layout.getInt("contextCapacity"))
+                record.put("artistAcquiredDescriptionsConditioned",conditionedBrief!=before)
             }
             if(route==null&&approvedTask==null&&learnedRoute==null)learnedRoute=NexusAudioRoutePin.retain(c,"E05",basis,pin.revision,layout.optJSONObject("specialistRoute"))
             layout.remove("specialistRoute")

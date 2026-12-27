@@ -183,10 +183,25 @@ internal object NexusAnimationSound{
     internal fun render24(placements:List<E04Cue.Placement>,files:Map<E04Sound,File>,rate:Int,samples:Long,
                           check:()->Unit,voiceBalance:Boolean,spectralBalance:Boolean,sink:(ByteArray,Int)->Unit):String=
         rangeDepth(placements,files,rate,0L,samples,24,check,sink,voiceBalance,spectralBalance)
+    /** Actual post-balance stereo peak, observed before quantization.
+     * Reuse the identical mixer and exact resampling clock for the master.
+     * No full-length temporary sample buffer is needed. */
+    internal fun peak24(placements:List<E04Cue.Placement>,files:Map<E04Sound,File>,rate:Int,samples:Long,
+                        check:()->Unit,voiceBalance:Boolean,spectralBalance:Boolean):Double{
+        val survey=NexusSoundMasterGain.Survey()
+        rangeDepth(placements,files,rate,0L,samples,24,check,{_,_->},voiceBalance,spectralBalance,survey=survey)
+        return survey.peak
+    }
+    internal fun renderMaster24(placements:List<E04Cue.Placement>,files:Map<E04Sound,File>,rate:Int,samples:Long,
+                               check:()->Unit,voiceBalance:Boolean,spectralBalance:Boolean,gain:Double,
+                               sink:(ByteArray,Int)->Unit):String=
+        rangeDepth(placements,files,rate,0L,samples,24,check,sink,voiceBalance,spectralBalance,masterGain=gain)
     private fun rangeDepth(placements:List<E04Cue.Placement>,files:Map<E04Sound,File>,rate:Int,first:Long,samples:Long,
-                           bits:Int,check:()->Unit,sink:(ByteArray,Int)->Unit,voiceBalance:Boolean=false,spectralBalance:Boolean=false):String{
+                           bits:Int,check:()->Unit,sink:(ByteArray,Int)->Unit,voiceBalance:Boolean=false,spectralBalance:Boolean=false,
+                           masterGain:Double=1.0,survey:NexusSoundMasterGain.Survey?=null):String{
         require(first>=0&&first<samples&&samples in 1..0xffff_ffffL&&rate in 8000..65535&&placements.isNotEmpty())
         require((bits==16||bits==24)&&(!spectralBalance||voiceBalance&&bits==24))
+        require(masterGain.isFinite()&&masterGain>0.0&&masterGain<=1.0&&(bits==24||masterGain==1.0&&survey==null))
         val hash=MessageDigest.getInstance("SHA-256")
         val block=4096
         val pcm=ByteBuffer.allocate(block*2*(bits/8)).order(ByteOrder.LITTLE_ENDIAN)
@@ -240,9 +255,13 @@ internal object NexusAnimationSound{
                 spectral.mix(mixed[i*2],mixed[i*2+1],vocal[i*2],vocal[i*2+1])
                 mixed[i*2]=spectral.left;mixed[i*2+1]=spectral.right
             }
+            if(survey!=null){
+                repeat(n*2){survey.sample(mixed[it])}
+                at+=n;continue
+            }
             pcm.clear()
             repeat(n*2){index->
-                val level=mixed[index]
+                val level=if(masterGain==1.0)mixed[index]else mixed[index]*masterGain
                 require(level in -1.0..1.0){"The mix clips at sample ${at+index/2}. Lower the gain of overlapping cues."}
                 if(bits==16)pcm.putShort((level*32768).roundToInt().coerceIn(-32768,32767).toShort())
                 else{

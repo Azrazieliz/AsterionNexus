@@ -115,18 +115,104 @@ pub(super) fn subject_swatches(construction:&Value,knowledge:&Value,b:&mut Budge
         Some(SubjectSwatch{identity:row.identity?,bounds:row.bounds,color:row.swatch?,tolerance2:row.tolerance*row.tolerance})
     }).collect())
 }
-/// A source-bound Theme focus route has direct influence on the distribution
-/// of fine construction in the existing renderer, even before a local raster
-/// component has been identified. No color or identity is invented.
-pub(super) fn focus(construction:&Value,knowledge:&Value,b:&mut Budget<'_>)->Result<Vec<(f64,f64,f64,f64)>>{
-    admit(construction,b)?;let Some(plan)=projection(construction,knowledge)else{return Ok(Vec::new());};
-    let mut result=Vec::new();for relation in &plan.relations{
-        b.charge(32,0)?;if relation.kind!="focus"{continue;}
-        for (index,gain) in [(relation.from,0.16),(relation.to,-0.18)]{
-            let [x,y,z,t]=plan.regions[index].bounds;
-            result.push(((x+z)*0.5,(y+t)*0.5,(z-x)*(t-y),gain*relation.strength));
+/// Focus is an authored direction of fine-detail allocation. It does not
+/// establish physical sharpness, visual identity, or artistic acceptance.
+/// Use a joint hierarchy rather than independently adding contradictory
+/// circular boosts for every pair.
+#[derive(Clone,Debug)]
+pub(super) struct FocusField{regions:Vec<([f64;4],f64)>}
+impl FocusField{
+    pub(super) fn len(&self)->usize{self.regions.len()}
+    pub(super) fn bias(&self,x:f64,y:f64)->f64{
+        let mut numerator=0.;let mut mass=0.;
+        for &(r,gain) in &self.regions{
+            // Use the actual authored aspect ratio. Fine-detail influence
+            // follows a long narrow form rather than bleeding into an equal
+            // area circular patch. The field is continuous across tiles.
+            let dx=2.*(x-(r[0]+r[2])*0.5)/(r[2]-r[0]);
+            let dy=2.*(y-(r[1]+r[3])*0.5)/(r[3]-r[1]);
+            let weight=1./(1.+dx*dx+dy*dy);numerator+=weight*gain;mass+=weight;
         }
-    }Ok(result)
+        numerator/mass.max(1.)
+    }
+}
+fn focus_hierarchy(plan:&Projection,b:&mut Budget<'_>)->Result<FocusField>{
+    let count=plan.regions.len();
+    let memory=(count as u64).checked_mul(768).and_then(|n|n.checked_add((plan.relations.len()as u64).checked_mul(160)?))
+        .ok_or("E_LIMIT: authored focus hierarchy workspace")?;
+    if memory>b.limits.memory_bytes{return Ok(FocusField{regions:Vec::new()})}
+    let mut edges=BTreeMap::<(usize,usize),f64>::new();
+    for relation in &plan.relations{
+        b.charge(32,0)?;
+        if relation.kind!="focus"||relation.strength<=0.||relation.range[0]<=0.{continue}
+        // A directional focus with minimum 1 still allocates more fine
+        // detail to the focus role; stronger exact ratios increase the
+        // requested contrast smoothly. This is a guidance target, never a
+        // claim that raster edge energy already meets the authored ratio.
+        let contrast=libm::log1p(relation.range[0])*relation.strength;
+        if !contrast.is_finite(){continue}
+        edges.entry((relation.to,relation.from)).and_modify(|old|*old=old.max(contrast)).or_insert(contrast);
+    }
+    if edges.is_empty(){return Ok(FocusField{regions:Vec::new()})}
+    let mut forward=vec![Vec::<usize>::new();count];let mut reverse=forward.clone();
+    for &(a,z) in edges.keys(){forward[a].push(z);reverse[z].push(a);}
+    // Strongly connected authored roles have no strict feasible hierarchy.
+    // Collapse them into one equally weighted group rather than making the
+    // result depend on relation order or silently inventing a winner.
+    let mut seen=vec![false;count];let mut order=Vec::with_capacity(count);
+    for start in 0..count{
+        if seen[start]{continue}
+        seen[start]=true;let mut stack=vec![(start,0usize)];
+        while let Some((node,cursor))=stack.last_mut(){
+            b.charge(8,0)?;
+            if *cursor==forward[*node].len(){order.push(*node);stack.pop();continue}
+            let next=forward[*node][*cursor];*cursor+=1;
+            if !seen[next]{seen[next]=true;stack.push((next,0));}
+        }
+    }
+    let mut group=vec![usize::MAX;count];let mut groups=0usize;
+    for &start in order.iter().rev(){
+        if group[start]!=usize::MAX{continue}
+        group[start]=groups;let mut stack=vec![start];
+        while let Some(node)=stack.pop(){for &next in &reverse[node]{
+            b.charge(8,0)?;if group[next]==usize::MAX{group[next]=groups;stack.push(next);}
+        }}groups+=1;
+    }
+    let mut dag=BTreeMap::<(usize,usize),f64>::new();
+    for ((a,z),w) in edges{let(a,z)=(group[a],group[z]);if a!=z{dag.entry((a,z)).and_modify(|old|*old=old.max(w)).or_insert(w);}}
+    let mut outgoing=vec![Vec::<(usize,f64)>::new();groups];let mut incident=vec![Vec::<usize>::new();groups];let mut incoming=vec![0usize;groups];
+    for ((a,z),w) in dag{outgoing[a].push((z,w));incoming[z]+=1;incident[a].push(z);incident[z].push(a);}
+    let mut pending=(0..groups).filter(|&i|incoming[i]==0).collect::<BTreeSet<_>>();let mut score=vec![0f64;groups];
+    while let Some(a)=pending.pop_first(){for &(z,w) in &outgoing[a]{b.charge(16,0)?;
+        score[z]=score[z].max(score[a]+w);incoming[z]-=1;if incoming[z]==0{pending.insert(z);}
+    }}
+    let mut mass=vec![0.;groups];
+    for(i,r)in plan.regions.iter().enumerate(){mass[group[i]]+=(r.bounds[2]-r.bounds[0])*(r.bounds[3]-r.bounds[1]);}
+    let mut gain=vec![0f64;groups];let mut used=vec![false;groups];
+    for i in 0..groups{
+        if used[i]||incident[i].is_empty(){continue}
+        let mut connected=vec![i];used[i]=true;let mut cursor=0;
+        while cursor<connected.len(){let a=connected[cursor];cursor+=1;for &z in &incident[a]{b.charge(8,0)?;if !used[z]{used[z]=true;connected.push(z);}}}
+        let low=connected.iter().map(|&n|score[n]).fold(f64::INFINITY,f64::min);
+        let high=connected.iter().map(|&n|score[n]).fold(f64::NEG_INFINITY,f64::max);
+        let span=high-low;if span<=1e-12||!span.is_finite(){continue}
+        // Fit the requested ordering to the existing producer's actual
+        // detail-gain interval, keeping spatially weighted mean near the
+        // incumbent 0.5. No new acceptance threshold or resolution cap.
+        let factor=(libm::log(0.74/0.24)/span).min(1.);
+        let weights=connected.iter().map(|&n|mass[n]).sum::<f64>();
+        let mean=connected.iter().map(|&n|mass[n]*libm::exp((score[n]-high)*factor)).sum::<f64>()/weights;
+        let upper=0.74;let lower=0.24/libm::exp(-span*factor);
+        let scale=(0.5/mean).clamp(lower.min(upper),upper);
+        for n in connected{gain[n]=scale*libm::exp((score[n]-high)*factor)-0.5;}
+    }
+    Ok(FocusField{regions:plan.regions.iter().enumerate().filter_map(|(i,r)|{
+        let g=gain[group[i]];(g.abs()>1e-12).then_some((r.bounds,g))
+    }).collect()})
+}
+pub(super) fn focus(construction:&Value,knowledge:&Value,b:&mut Budget<'_>)->Result<FocusField>{
+    admit(construction,b)?;let Some(plan)=projection(construction,knowledge)else{return Ok(FocusField{regions:Vec::new()})};
+    focus_hierarchy(&plan,b)
 }
 #[derive(Clone,Default)]struct Moment{n:usize,bounds:[usize;4],luma:f64,edge:f64,center:[f64;2]}
 impl Moment{
@@ -479,7 +565,41 @@ pub(super) fn register_projection(construction:&Value,knowledge:&Value,raw:&[u8]
         assert_eq!(observed["qualityAccepted"],false);
         let (p,e,r)=raster(true);let mut reversed=BTreeMap::new();observe(&c,&Value::Null,&p,&e,&r,8,8,&mut reversed,&mut b)?;
         assert!(reversed["relation/theme/staging"]>0.);assert!(reversed["relation/theme/reflection"]>0.);assert!(reversed["shape/theme/lantern"]>0.);
-        let focus=focus(&c,&Value::Null,&mut b)?;assert_eq!(focus.len(),2);assert_eq!(focus[0].0,0.25);assert_eq!(focus[1].0,0.75);assert!(focus[0].3>0.&&focus[1].3<0.);
+        let focus=focus(&c,&Value::Null,&mut b)?;assert_eq!(focus.len(),2);assert!(focus.bias(0.25,0.5)>0.&&focus.bias(0.75,0.5)<0.);
+        Ok(())
+    }
+    #[test]fn authored_focus_ratios_compose_as_a_hierarchy_and_follow_region_aspect()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let mut c=construction();
+        let source=json!({"schema":SCHEMA,"regions":[
+            {"id":"a","bounds":[0.10,0.1,0.20,0.9]},
+            {"id":"b","bounds":[0.45,0.1,0.55,0.9]},
+            {"id":"c","bounds":[0.80,0.1,0.90,0.9]}],
+            "relations":[{"id":"first","kind":"focus","from":"a","to":"b","minimum":0.5},
+                {"id":"second","kind":"focus","from":"b","to":"c","minimum":0.5}]});
+        let set=|c:&mut Value,source:&Value|{
+            let wire=serde_json::to_string(source).unwrap();
+            c["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));
+            c["themeRasterSource"]=source.clone();c["scene"]["artworkObservation"]=source.clone();c["themeRasterWire"]=json!(wire);
+        };
+        set(&mut c,&source);let low=focus(&c,&Value::Null,&mut b)?;
+        let a=low.bias(0.15,0.5);let m=low.bias(0.5,0.5);let z=low.bias(0.85,0.5);
+        assert!(a>m&&m>z);
+        // The field is the actual multiplier applied to the learned high
+        // frequency residual; not merely a relationship score.
+        let produced=|field:&FocusField,x,y|128.+30.*(0.5+field.bias(x,y)).clamp(0.24,0.74);
+        assert!(produced(&low,0.15,0.5)>produced(&low,0.85,0.5));
+        assert!(low.bias(0.15,0.75)>low.bias(0.40,0.5));
+        let mut high=source.clone();high["relations"][0]["minimum"]=json!(3.);
+        set(&mut c,&high);let strong=focus(&c,&Value::Null,&mut b)?;
+        assert!(strong.bias(0.15,0.5)-strong.bias(0.5,0.5)>a-m);
+        let mut repeated=source.clone();let mut row=source["relations"][0].clone();row["id"]=json!("duplicate");
+        repeated["relations"].as_array_mut().unwrap().push(row);
+        set(&mut c,&repeated);let same=focus(&c,&Value::Null,&mut b)?;
+        assert_eq!(same.bias(0.15,0.5),a);
+        let mut cycle=source.clone();cycle["relations"].as_array_mut().unwrap().push(json!({"id":"cycle","kind":"focus","from":"c","to":"a","minimum":1.}));
+        set(&mut c,&cycle);let equal=focus(&c,&Value::Null,&mut b)?;
+        assert_eq!(equal.len(),0);assert_eq!(equal.bias(0.15,0.5),0.);
         Ok(())
     }
     #[test]fn exact_authored_symmetry_is_measured_from_observed_raster_regions()->Result<()>{
@@ -524,7 +644,7 @@ pub(super) fn register_projection(construction:&Value,knowledge:&Value,raw:&[u8]
     #[test]fn stale_projection_or_unknown_style_anchor_never_creates_observed_geometry()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);let mut c=construction();
         c["scene"]["artworkObservation"]["regions"][0]["bounds"]=json!([0.2,0.,0.5,1.]);
-        assert!(focus(&c,&Value::Null,&mut b)?.is_empty());
+        assert_eq!(focus(&c,&Value::Null,&mut b)?.len(),0);
         let (p,e,r)=raster(false);let mut errors=BTreeMap::new();
         assert_eq!(observe(&c,&Value::Null,&p,&e,&r,8,8,&mut errors,&mut b)?["state"],"unresolved-authored-projection");assert!(errors.is_empty());
         let mut c=construction();c["styleAuthority"]=json!({"profile":"K04"});

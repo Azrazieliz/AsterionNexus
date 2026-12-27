@@ -205,7 +205,7 @@ impl Roster{
                     }
                     if calibration::enabled(model)?{
                         b.charge(calibration::SOLVE_WORK,0)?;
-                        gains=control.calibration.as_ref().ok_or("E_EVIDENCE: missing relative spectral control")?.choose(offset,1.)?;
+                        gains=control.calibration.as_ref().ok_or("E_EVIDENCE: missing relative spectral control")?.choose_owned(offset,1.,model,None)?;
                     }
                     let exponent=match model.get("levelExponent"){
                         None=>0.,Some(v)=>v.as_f64().filter(|v|(-0.5..=0.5).contains(v)).ok_or("E_TYPE: dynamic coefficient")?,

@@ -237,30 +237,41 @@ internal class NexusDirectCreatorPerception private constructor(
             .put("nativePixelsAttempted",nativeAttempted).put("nativePixelsWithCompletedSearch",nativeCompleted)
             .put("fullResolutionSemanticsClaimed",false)
     }
-    fun audio(ref:NexusDirectReferenceCreator.Source):JSONObject{
-        val result=report(ref.sha,"audio")
+    // Allocate real observation work across distinct originals before any
+    // recording can consume it all. Start with distributed native windows,
+    // then progressively refine uncovered temporal intervals.
+    fun artistAudio(refs:List<NexusDirectReferenceCreator.Source>):List<JSONObject>{
+        val reports=refs.map{report(it.sha,"audio")}
+        for((i,ref) in refs.withIndex())audioPass(ref,reports[i],effort.fairShare(refs.size-i))
+        return reports
+    }
+    fun audio(ref:NexusDirectReferenceCreator.Source):JSONObject=audioPass(ref,report(ref.sha,"audio"),effort.remaining())
+    private fun audioPass(ref:NexusDirectReferenceCreator.Source,result:JSONObject,share:Long):JSONObject{
+        val before=effort.spent()
         val dims=card.windows["audio"]
         val file=ref.decodedAudio
-        if(file==null||dims==null||dims.size!=2||!card.operations.containsKey("audio")||!effort.next())return result
+        if(file==null||dims==null||dims.size!=2||!card.operations.containsKey("audio")||!effort.nextWithin(before,share))return result
         try{
             RandomAccessFile(file,"r").use{f->
                 val fmt=NexusPcmEdit.inspect(f);val channels=dims[0];val window=dims[1]
                 val total=fmt.frames
-                // First, midpoint and end coverage before sequentially filling gaps.
-                val initial=sequenceOf(0L,maxOf(0L,(total-window)/2),maxOf(0L,total-window))
-                val remaining=generateSequence(0L){n->(n+window).takeIf{it<total}}
-                val positions=(initial+remaining).distinct()
-                for(position in positions){
-                    if(!effort.next())break
-                    val start=position
+                require(channels>0&&window>0&&total>0)
+                require(NexusJournalWire.admitLocal(Math.multiplyExact(Math.multiplyExact(channels.toLong(),window.toLong()),8L),4))
+                val positions=NexusCreatorPerceptionCore.temporalPartitions(total,window)
+                for(start in positions){
+                    if(!effort.nextWithin(before,share))break
                     val valid=minOf(total-start,window.toLong()).toInt()
-                    f.seek(fmt.offset+start*fmt.align)
+                    f.seek(Math.addExact(fmt.offset,Math.multiplyExact(start,fmt.align.toLong())))
                     val values=Array(channels){DoubleArray(window)}
+                    val frame=DoubleArray(fmt.channels)
+                    val bytes=ByteArray(Math.multiplyExact(valid,fmt.align))
+                    f.readFully(bytes)
+                    var offset=0
                     for(i in 0 until valid){
-                        val frame=DoubleArray(fmt.channels)
+                        if(i%8192==0)signal.throwIfCanceled()
                         for(ch in frame.indices){
                             var raw=0L
-                            for(byte in 0 until fmt.bits/8)raw=raw or ((f.readUnsignedByte().toLong()) shl (byte*8))
+                            for(byte in 0 until fmt.bits/8)raw=raw or ((bytes[offset++].toLong() and 255) shl (byte*8))
                             val sign=1L shl (fmt.bits-1);if(raw>=sign)raw-=sign*2
                             frame[ch]=raw.toDouble()/sign
                         }
@@ -272,7 +283,7 @@ internal class NexusDirectCreatorPerception private constructor(
                         .put("paddingFrames",window-valid).put("originalChannels",fmt.channels).put("projectedChannels",channels)
                         .put("sampleRate",fmt.rate),"",media)
                 }
-                result.put("decodedFrames",total).put("fullRecordingSemanticsClaimed",false)
+                result.put("decodedFrames",total).put("temporalPartitionPolicy","disjoint-bisection-v1").put("fullRecordingSemanticsClaimed",false)
             }
         }catch(e:OperationCanceledException){throw e}catch(e:Exception){signal.throwIfCanceled();result.put("technicalState","projection-unavailable")}
         return result

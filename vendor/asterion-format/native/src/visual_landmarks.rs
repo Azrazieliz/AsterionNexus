@@ -86,6 +86,25 @@ fn parse_partial_angular(row:&Value)->Result<Vec<Point>>{
         points.push(Point{x:x as f64,y:y as f64,bits:0,polar:Some(descriptor)});
     }Ok(points)
 }
+fn parse_scaled_angular(row:&Value,level:&Value)->Result<Vec<Point>>{
+    let scale=level["scale"].as_u64().filter(|n|*n>=2&&n.is_power_of_two()).ok_or("E_FRAME: actual dyadic landmark scale")?;
+    let w=row["width"].as_u64().ok_or("E_FRAME: original width")?;
+    let h=row["height"].as_u64().ok_or("E_FRAME: original height")?;
+    if level["width"].as_u64()!=Some(w/scale)||level["height"].as_u64()!=Some(h/scale){return Err("E_FRAME: exact source scale dimensions".into())}
+    let rows=level["landmarks"].as_array().filter(|v|v.len()<=48).ok_or("E_SHAPE: scaled angular roster")?;
+    let mut points=Vec::new();let mut seen=std::collections::BTreeSet::new();
+    for item in rows{
+        let axis=|k:usize,n:u64|item[k].as_u64().filter(|v|*v<n/scale).ok_or("E_FRAME: actual scale point");
+        let x=axis(0,w)?;let y=axis(1,h)?;
+        if !seen.insert((x,y)){return Err("E_INTEGRITY: repeated scaled angular location".into())}
+        let polar=polar::Polar::parse(&item[2])?.ok_or("E_EVIDENCE: actual scaled angular descriptor")?;
+        // The observed point is the centre of an exact source-pixel block.
+        // No physical subpixel detail or fixed BRIEF bits are inferred.
+        let center=|v:u64|v as f64*scale as f64+(scale-1)as f64*0.5;
+        points.push(Point{x:center(x),y:center(y),bits:0,polar:Some(polar)});
+    }
+    Ok(points)
+}
 fn nearest(p:Point,q:&[Point])->Option<usize>{
     let (mut d,mut runner,mut id)=(65,65,0);
     for (i,t) in q.iter().enumerate(){
@@ -410,6 +429,9 @@ pub(crate) fn affine_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Resu
 }
 pub(crate) fn articulated_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     if let Some(atlas)=model.get("articulatedAtlas"){Ok(Some(affine::compare_articulated(atlas,query,b)?))}else{Ok(None)}
+}
+pub(crate) fn scaled_angular_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if let Some(atlas)=model.get("polarAtlas"){Ok(Some(affine::compare_scaled_polar(atlas,query,b)?))}else{Ok(None)}
 }
 pub(crate) fn partial_angular_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     if let Some(atlas)=model.get("polarAtlas"){Ok(Some(affine::compare_partial_polar(atlas,query,b)?))}else{Ok(None)}

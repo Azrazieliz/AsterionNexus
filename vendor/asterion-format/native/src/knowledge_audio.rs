@@ -136,7 +136,7 @@ fn proposals(pairs:&[Bands],levels:&[[Option<f64>;2]],attacks:Option<&[[Option<f
     let mut models=Vec::new();
     for (weight,level) in [(0.,0.),(0.5,0.),(1.,0.),(0.,exponent),(0.5,exponent),(1.,exponent)]{
         if exponent==0.&&models.len()>=3{break}
-        models.push((weight,json!({"kind":"ArtistContrast","offset":offset.map(|v|v*weight),"levelExponent":level,"spectralPolicy":calibration::POLICY})));
+        models.push((weight,json!({"kind":"ArtistContrast","offset":offset.map(|v|v*weight),"levelExponent":level,"spectralPolicy":calibration::ENERGY_POLICY})));
     }
     // Evaluate both isolated temporal responses and the corresponding
     // joint interventions. The last pair can veto a shift, but never
@@ -666,13 +666,22 @@ pub(crate) fn apply_causal_artist(mut tensor:Value,models:&Value,rate:u32,vocal:
     if !vocal&&calibration::enabled(model)?&&gain!=0.&&params.iter().any(|v|v.as_f64().is_some_and(|x|x!=0.)){
         // Observe the *new* instrument mixture before its gains are altered.
         // No original recording, phase, or melody participates in this law.
-        let amount=(n as u64).checked_mul(calibration::WORK_PER_FRAME).and_then(|x|x.checked_add(calibration::SOLVE_WORK)).ok_or("E_LIMIT: relative spectral calibration")?;
+        let separate=model["spectralPolicy"]==calibration::ENERGY_POLICY&&channels>1;
+        let extra=if separate{(channels as u64).checked_mul(calibration::EXTRA_STEREO_WORK).ok_or("E_LIMIT: separate channel energy")?}else{0};
+        let amount=(n as u64).checked_mul(calibration::WORK_PER_FRAME+extra).and_then(|x|x.checked_add(calibration::SOLVE_WORK)).ok_or("E_LIMIT: relative spectral calibration")?;
         {
             b.charge(amount,0)?;
             let source=Planar{values:values.as_slice(),frames:n,channels};
             let mut observed=calibration::Observer::new(rate);
-            for i in 0..n{if i%4096==0{b.check()?}observed.push(source.mono(i)?);}
-            gains=observed.finish().choose(params,gain)?;
+            let mut individual=calibration::WavePower::default();
+            let mut filters=if separate{(0..channels).map(|_|split(rate)).collect::<Vec<_>>()}else{Vec::new()};
+            for i in 0..n{
+                if i%4096==0{b.check()?}observed.push(source.mono(i)?);
+                for(ch,filter)in filters.iter_mut().enumerate(){
+                    individual.add(filter(source.values[ch*n+i].as_f64().ok_or("E_TYPE: separate channel energy")?));
+                }
+            }
+            gains=observed.finish().choose_owned(params,gain,model,separate.then_some(&individual))?;
         }
     }
     if gain==0.{return Ok(tensor)}

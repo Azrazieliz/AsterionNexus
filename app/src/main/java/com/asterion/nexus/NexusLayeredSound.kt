@@ -186,6 +186,6 @@ internal object NexusLayeredSound {
         }
         current()
         progress("Mixing the independently retained Sound layers…")
-        return Result(stems,NexusRetainedSoundMix.publish(c,inputs,plan.project,signal,plan.voiceBalance))
+        return Result(stems,NexusRetainedSoundMix.publish(c,inputs,plan.project,signal,plan.voiceBalance,automaticMaster=true))
     }
 }
