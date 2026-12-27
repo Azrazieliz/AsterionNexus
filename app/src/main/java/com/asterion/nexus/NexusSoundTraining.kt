@@ -116,8 +116,13 @@ class NexusSoundTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
         val c=applicationContext;val account=inputData.getString("account")?:return Result.failure();val epoch=inputData.getString("epoch")?:return Result.failure()
         val background=inputData.getBoolean("automatic",false)
         if(!NexusSoundTraining.current(c,account,epoch,background))return Result.success()
-        return try{val result=NexusSoundTraining.advance(c,account,epoch,signal,background);NexusSoundTraining.record(c,account,epoch,result,background);if(result.pending)Result.retry()else Result.success()}
-        catch(e:OperationCanceledException){Result.retry()}catch(e:Exception){val message=e.message?:"Sound preparation unavailable";if(message.startsWith("E_PENDING:")||message.startsWith("E_PARTNER_PENDING:")||message.startsWith("E_CONFLICT: metadata store is already owned"))Result.retry()else{NexusSoundTraining.record(c,account,epoch,NexusSoundTraining.Status(message,choice=true),background);Result.success()}}
+        val learning=NexusBackgroundLearningDemand.observe(c,signal)
+        return try{
+            signal.throwIfCanceled()
+            learning.promoteIfLong{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,"sound-$account","E05"))}
+            val result=NexusSoundTraining.advance(c,account,epoch,signal,background);NexusSoundTraining.record(c,account,epoch,result,background);if(result.pending)Result.retry()else Result.success()}
+        catch(e:OperationCanceledException){if(isStopped)Result.success()else Result.retry()}catch(e:Exception){if(signal.isCanceled)return if(isStopped)Result.success()else Result.retry();val message=e.message?:"Sound preparation unavailable";if(message.startsWith("E_PENDING:")||message.startsWith("E_PARTNER_PENDING:")||message.startsWith("E_CONFLICT: metadata store is already owned"))Result.retry()else{NexusSoundTraining.record(c,account,epoch,NexusSoundTraining.Status(message,choice=true),background);Result.success()}}
+        finally{learning.close()}
     }
 }
 @Composable internal fun NexusSoundTrainAction(host:Activity,requested:String,onClose:()->Unit){

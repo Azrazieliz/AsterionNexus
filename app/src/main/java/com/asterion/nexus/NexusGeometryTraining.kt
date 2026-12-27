@@ -127,7 +127,10 @@ class NexusGeometryTrainingWorker(context:Context,parameters:WorkerParameters):W
                 "The original Library connection changed. Open Train to resume.",needsChoice=true))
             return Result.success()
         }
+        val learning=NexusBackgroundLearningDemand.observe(c,signal)
         return try{
+            signal.throwIfCanceled()
+            learning.promoteIfLong{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,"geometry-$account","E03"))}
             val deadline=android.os.SystemClock.elapsedRealtime()+7*60_000L
             var actual=NexusGeometryTraining.advance(c,account,signal,epoch)
             while(true){
@@ -142,10 +145,12 @@ class NexusGeometryTrainingWorker(context:Context,parameters:WorkerParameters):W
             if(actual.pending)Result.retry()else Result.success()
         }catch(e:OperationCanceledException){Result.retry()}
         catch(e:Exception){
+            if(signal.isCanceled)return if(isStopped)Result.success()else Result.retry()
             NexusGeometryTrainingContinuation.record(c,account,epoch,NexusGeometryTraining.Status(account,
                 e.message?:"Geometry training is waiting for its exact source",needsChoice=true))
             Result.success()
         }
+        finally{learning.close()}
     }
 }
 

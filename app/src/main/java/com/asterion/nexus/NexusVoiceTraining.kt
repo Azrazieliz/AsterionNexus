@@ -204,13 +204,18 @@ class NexusVoiceTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
     override fun doWork():Result{
         val c=applicationContext;val account=inputData.getString("account")?:return Result.failure();val epoch=inputData.getString("epoch")?:return Result.failure()
         if(!NexusVoiceTraining.current(c,account,epoch))return Result.success()
+        val learning=NexusBackgroundLearningDemand.observe(c,signal)
         return try{
+            signal.throwIfCanceled()
+            learning.promoteIfLong{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,"voice-$account","E06"))}
+
             val result=NexusVoiceTraining.advance(c,account,epoch,signal);NexusVoiceTraining.record(c,account,epoch,result)
             if(result.pending)Result.retry()else Result.success()
         }catch(e:OperationCanceledException){Result.retry()}
-        catch(e:Exception){val message=e.message?:"Voice training unavailable"
+        catch(e:Exception){if(signal.isCanceled)return if(isStopped)Result.success()else Result.retry();val message=e.message?:"Voice training unavailable"
             if(message.startsWith("E_PENDING:")||message.startsWith("E_PARTNER_PENDING:")||message.startsWith("E_CONFLICT: metadata store is already owned"))Result.retry()
             else{NexusVoiceTraining.record(c,account,epoch,NexusVoiceTraining.Status(message,review=true));Result.success()}}
+        finally{learning.close()}
     }
 }
 class NexusVoiceLocalTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){

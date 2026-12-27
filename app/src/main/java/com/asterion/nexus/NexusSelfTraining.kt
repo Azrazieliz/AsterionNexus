@@ -226,12 +226,12 @@ internal object NexusSelfTraining {
         val previousPopulation=row.optJSONObject("population")
         if(previousPopulation!=null&&previousPopulation.optInt("curriculumVersion")<NexusGeometryLabDataset.POPULATION_VERSION&&
             row.optString("nativeJob").isBlank()&&NexusNativeAcquisitionJobs.records(c).none{it.optString("localLab")==id}){
-            // The old population had rigged-only examples and could not
-            // populate the static UV roles. The old preparation remains
+            // Earlier populations lacked complete multi-part shared-bind
+            // articulated examples. The old preparation remains
             // immutable; only supersede it before any numerical job exists.
             val prior=row.optString("preparation");if(prior.isNotBlank())row.put("supersededPreparation",prior)
             row.remove("preparation");row.remove("population")
-            record(c,row,"preparing","Adding independently authored static and rigged exercises before training.",s)
+            record(c,row,"preparing","Adding independently authored articulated, static and rigged exercises before training.",s)
         }
         val population=row.optJSONObject("population")?:NexusGeometryLabDataset.prepare(c,row.getJSONObject("approval").getJSONObject("body"),s).also{
             row.put("population",it);record(c,row,"preparing","Verified local model exercises and own outputs retained",s)
@@ -246,11 +246,14 @@ internal object NexusSelfTraining {
             }
         }
         val migration=NexusIndependentGeometrySeed.hierarchyCoursePending(c,previousRevision)
-        val focus=parent?.optJSONObject("geometryLabFocus")?.takeUnless{migration}
-        val courseIdentity=if(migration)"geometry-articulated-hierarchy-v9"else focus?.let(p::digest)?:"no-focus"
+        val expandedCurriculum=parent!=null&&parent.optInt("curriculumVersion",2)<population.getInt("curriculumVersion")
+        // A previous narrow defect correction must not hide newly admitted
+        // independent complete articulated originals from the normal course.
+        val focus=parent?.optJSONObject("geometryLabFocus")?.takeUnless{migration||expandedCurriculum}
+        val courseIdentity=if(migration||expandedCurriculum)"geometry-articulated-hierarchy-v9"else focus?.let(p::digest)?:"no-focus"
         val focusAlreadyAttempted=parent?.optString("attemptedGeometryFocus")==courseIdentity&&
             parent?.optString("attemptedGeometryPopulationIdentity")==populationIdentity
-        if(previous!=null&&(unchanged&&focus==null&&!migration||focusAlreadyAttempted)&&row.optString("nativeJob").isBlank()&&
+        if(previous!=null&&(unchanged&&focus==null&&!migration&&!expandedCurriculum||focusAlreadyAttempted)&&row.optString("nativeJob").isBlank()&&
             NexusNativeAcquisitionJobs.records(c).none{it.optString("localLab")==id}){
             record(c,row,"complete",if(focusAlreadyAttempted)"The same local correction did not improve the incumbent and no new original is available; retained previous usable Geometry."
                 else "No new source geometry or independently observed local defect; retained previous usable Geometry without retraining.",s)
@@ -312,7 +315,7 @@ internal object NexusSelfTraining {
             val lineage=JSONObject().put("job",g.job).put("requestDigest",receipt.getJSONObject("privateCandidate").getJSONObject("binding").getString("requestDigest")).put("sourceRevision",g.revision)
             require(p.sha.matches(lineage.getString("requestDigest")))
             val next=JSONObject().put("lab",id).put("nativeJob",nativeId).put("acquisition",lineage).put("evidence",p.digest(proof))
-                .put("populationIdentity",populationIdentity).put("development",development)
+                .put("populationIdentity",populationIdentity).put("curriculumVersion",population.getInt("curriculumVersion")).put("development",development)
             NexusGeometryLabDiagnosis.focus(development,next)?.let{next.put("geometryLabFocus",it)}
             NexusPhoneReview.save(accepted(c,profile),next)
         }else if(parent!=null){

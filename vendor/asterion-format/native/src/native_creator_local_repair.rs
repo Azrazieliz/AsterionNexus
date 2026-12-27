@@ -1,0 +1,246 @@
+//! Iterative E09 correction of exact independently diagnosed source
+//! discrepancies. The learned decoder supplies the replacement; all other
+//! original proposal bytes remain unchanged. Full domain source grounding
+//! evaluates the splice under the complete original context.
+use crate::{owned_inference::Budget,owned_decode::{self,creator_tree},Result};
+use serde_json::{json,Value};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+use super::creator_grounding as grounding;
+
+fn retained(v:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let bytes=crate::native_program::value_bytes(v,b.max_bytes,0)?;
+    b.reserve(bytes.checked_add(256).ok_or("E_LIMIT: local Creator repair memory")?)?;b.charge(bytes.div_ceil(8)+1,c)
+}
+fn digest(domain:&str,v:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+    crate::operative::digest_metered(domain,v,&mut|n|b.charge(n,c))
+}
+fn escaped(s:&str)->String{s.replace('~',"~0").replace('/',"~1")}
+fn raw(row:&Value)->&Value{row.get("preEnactmentTree").unwrap_or(&row["value"])}
+fn one(result:&Value)->Option<&Value>{
+    if result["complete"]!=true{return None}
+    result["values"].as_array().filter(|v|v.len()==1).map(|v|&v[0])
+}
+fn count(context:&Value,tokenizer:&Value,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    b.with_live_scope(|b|{
+        let n=crate::native_program::value_bytes(context,b.max_bytes,0)?;
+        b.reserve(n.checked_mul(8).ok_or("E_LIMIT: exact corrective context tokenization")?)?;
+        Ok(owned_decode::literal_observed_tokens(&serde_json::to_vec(context)?,tokenizer,b,c)?.len())
+    })
+}
+fn id(claim:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+    digest("creator-local-source-repair-address/1",&json!({"path":claim["path"],"sourceRoot":claim["sourceRoot"],
+        "left":claim["left"],"right":claim["right"],"metric":claim["metric"],
+        "association":claim["observations"][0]["association"]}),b,c)
+}
+#[derive(Clone)]
+struct Patch{path:String,owner:Option<(String,String)>,missing:bool,remove:bool}
+fn child(path:&str,key:&str)->String{format!("{path}/{}",escaped(key))}
+fn patches(candidate:&Value,claim:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Patch>>{
+    let Some(path)=claim["path"].as_str().filter(|p|p.starts_with("/data/")||p.starts_with("/relations/")||p.starts_with("/mechanisms/"))else{return Ok(vec![])};
+    let Some(value)=candidate.pointer(path)else{return Ok(vec![])};
+    let association=claim["observations"][0]["association"].as_str().unwrap_or("");
+    let fields=match association{
+        "exact-region-reference"|"exact-acoustic-interval-reference"|"exact-text-source-window-reference"=>
+            ["predicate","relationship","relation"].into_iter().filter(|k|value.get(*k).is_some()).collect::<Vec<_>>(),
+        "exact-acquired-joint-representation"=>["jointFields","bindingDigest"].into_iter().filter(|k|value.get(*k).is_some()).collect(),
+        "exact-acquired-cross-original-representation"=>vec!["literal"],
+        "exact-acquired-cross-modal-projection-representation"=>vec!["comparison"],
+        "exact-catalog-binding"|"exact-catalog-program-contract"=>{
+            // One exact catalog marker, not an entire mechanism or contract.
+            if value.as_object().is_some_and(|m|m.len()==1){return Ok(vec![Patch{path:path.into(),owner:None,missing:false,remove:false}])}return Ok(vec![])
+        },
+        "exact-native-written-methodology-witness"=>{
+            if path!="/data/methodology/writtenPolicy"{return Ok(vec![])}
+            let actual=&claim["observations"][0]["actual"];
+            let Some(digests)=actual["ruleDigests"].as_object()else{return Ok(vec![])};
+            let Some(protected)=actual["protectedNonimplicatedRules"].as_object()else{return Ok(vec![])};
+            let Some(rules)=value["rules"].as_array()else{return Ok(vec![])};
+            let mut out=Vec::new();
+            for(i,rule)in rules.iter().enumerate(){
+                b.charge(1,c)?;
+                let Some(id)=rule["id"].as_str()else{return Ok(vec![])};
+                if digests.get(id).is_some()&&!protected.contains_key(id)&&rule.get("condition").is_some(){
+                    // Keep exact author rule identity, kind, source span,
+                    // exceptions and all unrelated clauses unchanged.
+                    let owner=format!("{path}/rules/{i}");
+                    out.push(Patch{path:format!("{owner}/condition"),owner:Some((owner,id.into())),missing:false,remove:false});
+                }
+            }return Ok(out)
+        },
+        "exact-frozen-theme-selection"=>{
+            // A diagnosed missing/changed/foreign atom can be corrected
+            // from that actual learned counterpart; never copy a frozen
+            // author atom ourselves or replace the whole composition.
+            if !path.ends_with("/composition")||!value["atoms"].is_object(){return Ok(vec![])}
+            let detail=&claim["observations"][0]["actual"];
+            let mut out=Vec::new();
+            for (field,missing,remove) in [("missingAtoms",true,false),("changedAtoms",false,false),("foreignAtoms",false,true)]{
+                for id in detail[field].as_array().into_iter().flatten().filter_map(Value::as_str){
+                    b.charge(1,c)?;
+                    out.push(Patch{path:child(&format!("{path}/atoms"),id),owner:None,missing,remove});
+                }
+            }return Ok(out)
+        },
+        _=>return Ok(vec![])
+    };
+    if matches!(association,"exact-region-reference"|"exact-acoustic-interval-reference"|"exact-text-source-window-reference")&&fields.len()!=1{return Ok(vec![])}
+    Ok(fields.into_iter().filter(|k|value.get(*k).is_some()).map(|k|Patch{path:child(path,k),owner:None,missing:false,remove:false}).collect())
+}
+fn paths_wire(patches:&[Patch])->Value{
+    json!(patches.iter().map(|p|json!({"path":p.path,"ownerRule":p.owner,"missing":p.missing,"remove":p.remove})).collect::<Vec<_>>())
+}
+fn context_for(base:&Value,diagnostic:&Value)->Value{
+    let mut value=base.clone();value["task"]["sourceGroundingDiagnostics"]=diagnostic.clone();value
+}
+pub(super) fn plan(original:&Value,context:&Value,tokenizer:&Value,trained:usize,attempted:&BTreeSet<String>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let Some(row)=one(original)else{return Ok(Value::Null)};
+    b.reserve(crate::native_program::value_bytes(raw(row),b.max_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: local Creator target")?)?;
+    let candidate=creator_tree::materialize_proposal(raw(row))?;
+    let report=&original["bounded_search"]["sourceGrounding"];
+    for claim in report["claims"].as_array().into_iter().flatten(){
+        b.charge(1,c)?;
+        if claim["exactSourceContradiction"]!=true||claim["state"]!="contradicted"{continue}
+        let key=id(claim,b,c)?;if attempted.contains(&key){continue}
+        let paths=patches(&candidate,claim,b,c)?;if paths.is_empty(){continue}
+        let path_values=paths.iter().map(|p|json!({"path":p.path,"actual":candidate.pointer(&p.path),"present":candidate.pointer(&p.path).is_some()})).collect::<Vec<_>>();
+        let diagnostic=json!({"schema":"asterion.creator-local-source-correction/1","epistemic":"conditional-source-local-observation",
+            "observation":claim,"actualPriorFields":path_values,"direction":"Use the exact original evidence to revise the diagnosed fields. Keep every unrelated authored field and source identity; return a complete typed proposal. Unobserved meaning remains unresolved."});
+        let mut corrective=context_for(context,&diagnostic);
+        if count(&corrective,tokenizer,b,c)?>trained{
+            // Existing exact source partition plan, not a truncated source
+            // or a synthetic description. Only the target partition may be
+            // supplied; all other originals remain for final grounding.
+            let Some(source)=claim["sourceRoot"].as_str()else{continue};
+            if matches!(claim["observations"][0]["association"].as_str(),Some("exact-acquired-cross-original-representation"|"exact-acquired-cross-modal-projection-representation")){continue}
+            let partition=super::creator_composition::partition_documents(context,tokenizer,trained,b,c)?;
+            let groups=partition["groups"].as_array().into_iter().flatten()
+                .filter(|g|g["roots"].as_array().is_some_and(|r|r.iter().any(|v|v==source))).collect::<Vec<_>>();
+            // A single source may have multiple original windows; don't
+            // pick one arbitrarily without an exact role-owner address.
+            if groups.len()!=1{continue}
+            let Some(patch)=groups[0]["taskPatch"].as_object()else{continue};
+            let Some(task)=corrective["task"].as_object_mut()else{continue};
+            for(k,v)in patch{task.insert(k.clone(),v.clone());}
+            if count(&corrective,tokenizer,b,c)?>trained{continue}
+        }
+        let plan=json!({"id":key,"claim":claim,"patches":paths_wire(&paths),"context":corrective,
+            "priorTreeDigest":digest("creator-local-repair-prior-tree/1",raw(row),b,c)?});
+        retained(&plan,b,c)?;return Ok(plan)
+    }
+    Ok(Value::Null)
+}
+
+fn replace(candidate:&mut Value,revised:&Value,paths:&[Patch],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let mut changed=false;
+    for p in paths{
+        b.charge(1,c)?;
+        if let Some((owner,id))=&p.owner{
+            if candidate.pointer(owner).is_none_or(|r|r["id"]!=id.as_str())||
+                revised.pointer(owner).is_none_or(|r|r["id"]!=id.as_str()){return Ok(false)}
+        }
+        let (Some((parent,key)),old,new)=(p.path.rsplit_once('/'),candidate.pointer(&p.path).cloned(),revised.pointer(&p.path).cloned())else{return Ok(false)};
+        if p.remove{
+            if old.is_none()||new.is_some(){return Ok(false)}
+            let Some(container)=candidate.pointer_mut(parent).and_then(Value::as_object_mut)else{return Ok(false)};
+            let field=key.replace("~1","/").replace("~0","~");
+            if container.remove(&field).is_none(){return Ok(false)}changed=true;continue
+        }
+        let Some(new)=new else{return Ok(false)};
+        if p.missing{
+            if old.is_some(){return Ok(false)}
+            let Some(container)=candidate.pointer_mut(parent).and_then(Value::as_object_mut)else{return Ok(false)};
+            let field=key.replace("~1","/").replace("~0","~");
+            if container.insert(field,new).is_some(){return Ok(false)}changed=true;continue
+        }
+        let Some(old)=old else{return Ok(false)};
+        if old==new{continue}
+        let Some(slot)=candidate.pointer_mut(&p.path)else{return Ok(false)};
+        *slot=new;changed=true;
+    }
+    Ok(changed)
+}
+fn domain(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let profile=candidate["values"][0]["value"]["derivative"].as_str().ok_or("E_TYPE: scoped Creator repair derivative")?;
+    match profile{
+        "K01"=>grounding::ground_character_region_sets(candidate,context,b,c),
+        "K02"=>grounding::ground_operational_methodology(candidate,context,b,c),
+        "K03"=>grounding::ground_theme_layout(candidate,context,b,c),
+        "K04"=>grounding::ground_methodology(candidate,context,b,c),
+        "K05"=>grounding::ground_artist(candidate,context,b,c),
+        "K06"=>grounding::ground_composed_motion(candidate,context,b,c),
+        _=>Err("E_SCOPE: local source repair applies to independent Knowledge only".into())
+    }
+}
+/// Test complete actual learned alternatives independently. A unique
+/// improved local result may survive even if unrelated learned fields
+/// differ. A composite is never attributed to the full learned decoder.
+pub(super) fn apply(original:&Value,revised:&Value,plan:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let Some(prior)=one(original)else{return Ok(None)};
+    if revised["complete"]!=true||plan["priorTreeDigest"]!=digest("creator-local-repair-prior-tree/1",raw(prior),b,c)?{return Ok(None)}
+    b.reserve(crate::native_program::value_bytes(raw(prior),b.max_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: actual Creator repair base")?)?;
+    let base=creator_tree::materialize_proposal(raw(prior))?;
+    let claim=&plan["claim"];let slots=patches(&base,claim,b,c)?;
+    if plan["patches"]!=paths_wire(&slots)||slots.is_empty(){return Ok(None)}
+    let mut successes=BTreeMap::<String,Value>::new();
+    for row in revised["values"].as_array().into_iter().flatten(){
+        b.charge(1,c)?;
+        let assessed=b.with_live_scope(|b|->Result<Option<Value>>{
+            let bytes=crate::native_program::value_bytes(&base,b.max_bytes,0)?.checked_add(crate::native_program::value_bytes(&row["value"],b.max_bytes,0)?)
+                .ok_or("E_LIMIT: actual learned repair alternative")?;
+            b.reserve(bytes.checked_mul(5).ok_or("E_LIMIT: local Creator repair candidate")?)?;
+            let Ok(actual)=creator_tree::materialize_proposal(&row["value"])else{return Ok(None)};
+            if actual["derivative"]!=base["derivative"]{return Ok(None)}
+            let mut candidate=base.clone();
+            if !replace(&mut candidate,&actual,&slots,b,c)?{return Ok(None)}
+            let tree=creator_tree::type_proposal(&candidate)?;
+            let mut selected=row.clone();selected["value"]=tree.clone();
+            selected["likelihoodAppliesToRawLearnedTreeOnly"]=json!(true);
+            let frontier=json!({"complete":true,"values":[selected],"bounded_search":revised["bounded_search"],"decode_policy":revised["decode_policy"]});
+            let grounded=domain(&frontier,context,b,c)?;
+            let a=&original["bounded_search"]["sourceGrounding"];let z=&grounded["bounded_search"]["sourceGrounding"];
+            let Some(repaired)=grounding::source_repair_count(a,z,b,c)?else{return Ok(None)};
+            // The selected diagnosis itself must now be supported, rather
+            // than repairing an unrelated side effect.
+            let target=plan["id"].as_str().ok_or("E_TYPE: local source repair address")?;
+            let mut found=false;
+            for measured in z["claims"].as_array().into_iter().flatten(){
+                if measured["state"]=="supported"&&id(measured,b,c)?==target{found=true;break}
+            }
+            if !found{return Ok(None)}
+            let mut result=grounded;
+            let record=json!({"id":target,"patches":plan["patches"],"repairedClaims":repaired,
+                "priorTreeDigest":plan["priorTreeDigest"],"localTreeDigest":digest("creator-local-repair-result/1",&tree,b,c)?,
+                "learnedTreeDigest":digest("creator-local-repair-learned/1",&row["value"],b,c)?,
+                "correctiveContextDigest":digest("creator-local-repair-context/1",&plan["context"],b,c)?,
+                "unrelatedOriginalStructurePreserved":true,"fullLearnedTreeEquivalent":actual==candidate,
+                "independentlyAccepted":false});
+            result["values"][0]["sourceLocalRepair"]=record;
+            result["values"][0]["sourceRepairTeaching"]=json!({"tree":row["value"],"context":plan["context"],"fullEquivalent":actual==candidate});
+            Ok(Some(result))
+        })?;
+        if let Some(result)=assessed{
+            let key=result["values"][0]["sourceLocalRepair"]["localTreeDigest"].as_str().ok_or("E_TYPE: local source repair tree digest")?.to_owned();
+            if successes.get(&key).is_none_or(|old|old["values"][0]["sourceRepairTeaching"]["fullEquivalent"]!=true&&result["values"][0]["sourceRepairTeaching"]["fullEquivalent"]==true){retained(&result,b,c)?;successes.insert(key,result);}
+        }
+    }
+    Ok(if successes.len()==1{successes.into_values().next()}else{None})
+}
+
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn only_diagnosed_learned_relation_field_can_change()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(64<<20,1_000_000);
+        let original=json!({"data":{"theme":{"kept":{"meaning":"owner-selected"},"relation":{"sourceRoot":"source","subject":"first","object":"second","predicate":"right-of"}}},"derivative":"K03"});
+        let learned=json!({"data":{"theme":{"kept":{"meaning":"unrelated rewrite"},"relation":{"sourceRoot":"another","subject":"wrong","object":"wrong","predicate":"left-of"}}},"derivative":"K03"});
+        let diagnosed=json!({"path":"/data/theme/relation","observations":[{"association":"exact-region-reference"}]});
+        let paths=patches(&original,&diagnosed,&mut b,&stop)?;
+        let mut repaired=original.clone();
+        assert!(replace(&mut repaired,&learned,&paths,&mut b,&stop)?);
+        assert_eq!(repaired["data"]["theme"]["relation"]["predicate"],"left-of");
+        assert_eq!(repaired["data"]["theme"]["relation"]["subject"],"first");
+        assert_eq!(repaired["data"]["theme"]["relation"]["sourceRoot"],"source");
+        assert_eq!(repaired["data"]["theme"]["kept"],original["data"]["theme"]["kept"]);
+        let mut absent=original.clone();assert!(!replace(&mut absent,&json!({}),&paths,&mut b,&stop)?);
+        Ok(())
+    }
+}

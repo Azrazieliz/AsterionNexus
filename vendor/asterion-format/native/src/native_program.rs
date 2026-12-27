@@ -40,6 +40,7 @@ use sha2::{Digest,Sha256};
 #[path="native_creator_composition.rs"]mod creator_composition;
 #[path="native_creator_taxonomy_draft.rs"]mod creator_taxonomy_draft;
 #[path="native_creator_grounding.rs"]mod creator_grounding;
+#[path="native_creator_local_repair.rs"]mod creator_local_repair;
 #[path="native_creator_semantics.rs"]pub(crate) mod creator_semantics;
 #[path="native_methodology_procedure.rs"]pub(crate) mod methodology_procedure;
 #[path="native_creator_physical.rs"]pub(crate) mod creator_physical;
@@ -286,7 +287,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
             if let Some(operation)=operation{
                 match operation{
                     "const"=>return Ok(()),
-                    "native.query"|"native.invoke"|"rewrite"=>return Err("E_EFFECT: an attempted subtree must be pure, including every called function".into()),
+                    "native.query"|"native.invoke"|"rewrite"|"creator.repair-source-iteratively"=>return Err("E_EFFECT: an attempted subtree must be pure, including every called function".into()),
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|"statistics.row-correlation"|"statistics.row-path"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"numeric.repeat"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"linear.rowProjection"|"knowledge.fit-domain"|"knowledge.evaluate-written"|"knowledge.evaluate-control"|"value.map-markers"|"geometry.proportions"|"appearance.compare"|"artist.transfer"|"voice.envelope"|"animation.transfer"|"image.transfer"|"image.rgba8"|"image.tileSlice"|"image.protectedMask"|"image.extentMask"|"image.textureCondition"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|"linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.refine-reference-texture"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"geometry.projected-footprint"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"numeric.bound-motion-curve"|"motion.sample-authored-finite"|"methodology.plan-source-procedure"|"theme.apply-source-spatial-layout"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"|"statistics.fit-pregraph-group-likelihood"|"statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"statistics.reviewed-concept-proposals"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.assemble-attached-material"|"geometry.reference-correspondence-schema"|"geometry.refine-reference-correspondence"|"geometry.refine-reference-texture"|"geometry.refine-generated-skin"|"geometry.diagnose-proposal"|"geometry.assemble-learned-pages"|"geometry.prepare-retained-surface"|"geometry.prepare-style-cage"|"geometry.apply-style-cage"|"geometry.construct-axis-assembly"|"geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-events"|"geometry.prepare-acquisition-views"|"geometry.prepare-acquisition-surface"|"geometry.prepare-acquisition-texture"|"geometry.prepare-acquisition-motion"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.bind-character-element-rig"|"geometry.edit-original-glb"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.observe-reopened-depth-color"|"geometry.recover-depth-bearing"|"geometry.recover-depth-color"|"geometry.acquire-volume-absorption"|"geometry.acquire-volume-affine"|"geometry.acquire-thin-sheet"|"geometry.acquire-uv-conductor"|"geometry.acquire-ideal-mirror"|"geometry.acquire-dielectric-slab"|"geometry.acquire-participating-medium"|"geometry.prepare-metered-clip-lighting"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.observe-stereo-motion-hinge"|
@@ -581,6 +582,7 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let result=creator_taxonomy_draft::view(&decoded,&context,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)
             },
+            "creator.repair-source-iteratively"=>self.eval_creator_iterative_repair(e,scope,depth),
             "creator.partition-context"|"creator.partition-context-v2"|"creator.partition-context-v3"|"creator.compose-proposals"|"creator.compose-proposals-v2"|"creator.compose-proposals-v3"|"creator.compose-proposals-v4"|"creator.compose-proposals-v5"|"creator.compose-proposals-v6"|"creator.compose-proposals-v7"|"creator.reconcile-proposals"=>self.eval_creator_composition(op,e,scope,depth),
             "creator.ground-proposals"|"creator.ground-proposals-v2"|"creator.ground-proposals-v3"|"creator.ground-proposals-v4"|"creator.ground-proposals-v5"|"creator.ground-proposals-v6"|"creator.ground-proposals-v7"|"creator.ground-proposals-v8"|"creator.ground-proposals-v9"|"creator.ground-proposals-v10"|"creator.ground-proposals-v11"|"creator.ground-proposals-v12"|"creator.ground-proposals-v13"|"creator.ground-proposals-v14"|"creator.ground-proposals-v15"|"creator.choose-grounded"=>self.eval_creator_grounding(op,e,scope,depth),
             "creator.structure-evidence"|"creator.structure-evidence-v2"|"creator.structure-evidence-v3"|"creator.structure-evidence-v4"|"creator.structure-evidence-v5"|"creator.structure-evidence-v6"|"creator.structure-evidence-v7"|"creator.structure-evidence-v8"|"creator.structure-evidence-v9"|"creator.structure-evidence-v10"|"creator.structure-evidence-v11"|"creator.structure-evidence-v12"|"creator.structure-evidence-v13"|"creator.structure-evidence-v14"|"creator.structure-evidence-v15"|"creator.structure-evidence-v16"|"creator.structure-evidence-v17"|"creator.structure-evidence-v18"|"creator.structure-evidence-v19"=>self.eval_creator_semantics(e,scope,depth),
@@ -2368,6 +2370,82 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
         let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
         let result=if e["op"]=="creator.structure-evidence-v19"{creator_semantics::structure_method_bound(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v18"{creator_semantics::structure_style_regional(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v17"{creator_semantics::structure_style_directional(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v16"{creator_semantics::structure_artist_descriptions(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v15"{creator_semantics::structure_character_region_sets(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v14"{creator_semantics::structure_style_disjoint(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v13"{creator_semantics::structure_motion_phase(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v12"{creator_semantics::structure_character_regions(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v11"{creator_semantics::structure_artist_dynamics(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v10"{creator_semantics::structure_method_branch(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v9"{creator_semantics::structure_method_source(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v8"{creator_semantics::structure_motion(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v7"{creator_semantics::structure_style(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v6"{creator_semantics::structure_artist(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v5"{creator_semantics::structure_character(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v4"{creator_semantics::structure_physical(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v3"{creator_semantics::structure_multimodal(context,&mut numerical,self.budget.cancellation())}else if e["op"]=="creator.structure-evidence-v2"{creator_semantics::structure_cross_original(context,&mut numerical,self.budget.cancellation())}else{creator_semantics::structure(context,&mut numerical,self.budget.cancellation())};
         self.finish_numerical(&numerical,result)
+    }
+    #[inline(never)]
+    fn eval_creator_iterative_repair(&mut self,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
+        if self.pure_depth>0{return Err("E_EFFECT: actual Creator decoder cannot run inside pure attempt".into())}
+        let mut current=self.eval(&e["original"],scope,depth+1)?;
+        let context=self.eval(&e["context"],scope,depth+1)?;
+        let tokenizer=self.eval(&e["tokenizer"],scope,depth+1)?;
+        let trained=usize::try_from(self.eval(&e["trainedContextSlots"],scope,depth+1)?.as_u64().ok_or("E_TYPE: exact Creator correction context slots")?)?;
+        let initial=current["bounded_search"]["sourceGrounding"]["recoverableContradicted"].as_u64().unwrap_or(0);
+        if initial==0{return Ok(current)}
+        let program=self.program;let function=program["functions"].get("decode-one").ok_or("E_MODEL: actual signed Creator correction decoder")?;
+        if function["parameters"]!=json!(["context"]){return Err("E_MODEL: actual Creator correction decoder binding".into())}
+        let body=&function["body"];
+        self.account_memory_work()?;
+        let stable=self.memory.live.checked_sub(value_bytes(&current,self.memory.limit,0)?).ok_or("E_INTEGRITY: retained Creator correction state memory")?;
+        let original_limit=self.budget.limits.work;
+        let remaining=original_limit.saturating_sub(self.budget.work);
+        // Leave an actual work reserve for the normal compiler/closure
+        // construction. Optional correction cannot consume the whole job.
+        self.budget.limits.work=self.budget.work.saturating_add(remaining-remaining/3);
+        let trace_base=self.trace_bytes;let mut attempted=BTreeSet::new();let mut receipts=Vec::<Value>::new();let mut stopped="no-unattempted-local-defect";
+        let effort=(||->Result<()>{
+            while (attempted.len()as u64)<initial&&current["bounded_search"]["sourceGrounding"]["recoverableContradicted"].as_u64().unwrap_or(0)>0{
+                self.memory.live=stable.checked_add(self.trace_bytes-trace_base).ok_or("E_LIMIT: Creator repair trace")?;
+                self.memory.reserve(value_bytes(&current,self.memory.limit,0)?)?;
+                for receipt in &receipts{self.memory.reserve(value_bytes(receipt,self.memory.limit,0)?)?;}
+                self.memory.reserve((attempted.len()as u64).saturating_mul(256))?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: Creator repair live memory")?;
+                let mut numeric=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let plan=creator_local_repair::plan(&current,&context,&tokenizer,trained,&attempted,&mut numeric,self.budget.cancellation());
+                let plan=self.finish_numerical(&numeric,plan)?;
+                if plan.is_null(){break}
+                self.memory.reserve(value_bytes(&plan,self.memory.limit,0)?)?;
+                let key=plan["id"].as_str().ok_or("E_TYPE: actual correction plan address")?.to_owned();
+                if !attempted.insert(key.clone()){return Err("E_INTEGRITY: repeated exact Creator repair attempt".into())}
+                let mut local=self.memory.scope(None)?;
+                self.memory.slot("context")?;local.insert_borrowed("context".into(),&plan["context"]);
+                let revised=self.eval(body,&local,depth+1)?;drop(local);
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: Creator repair candidate live memory")?;
+                let mut numeric=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=creator_local_repair::apply(&current,&revised,&plan,&context,&mut numeric,self.budget.cancellation());
+                if let Some(next)=self.finish_numerical(&numeric,result)?{
+                    // Debit the accepted replacement and its retained
+                    // receipt before swapping out the protected prior.
+                    self.memory.reserve(value_bytes(&next,self.memory.limit,0)?)?;
+                    let receipt=next["values"][0]["sourceLocalRepair"].clone();
+                    self.memory.reserve(value_bytes(&receipt,self.memory.limit,0)?)?;
+                    receipts.push(receipt);current=next;
+                }
+            }
+            if current["bounded_search"]["sourceGrounding"]["recoverableContradicted"].as_u64()==Some(0){stopped="all-local-source-defects-repaired";}
+            Ok(())
+        })();
+        self.budget.limits.work=original_limit;
+        self.settle_memory_work()?;
+        self.memory.live=stable.checked_add(self.trace_bytes-trace_base).ok_or("E_LIMIT: retained correction state")?;
+        self.memory.reserve(value_bytes(&current,self.memory.limit,0)?)?;
+        self.account_memory_work()?;
+        if let Err(error)=effort{
+            if ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|p|error.to_string().starts_with(p)){stopped="actual-resource-pending";}
+            else{return Err(error)}
+        }
+        let repaired=receipts.len();
+        if repaired>0{
+            let history=json!({"schema":"asterion.creator-source-local-repair/1","attempted":attempted,"accepted":receipts,
+                "stop":stopped,"remainingExactDefects":current["bounded_search"]["sourceGrounding"]["recoverableContradicted"],
+                "allOriginalSourcesRegrounded":true,"independentAcceptance":false,"canonicalWrite":false});
+            self.memory.reserve(value_bytes(&history,self.memory.limit,0)?)?;
+            current["values"][0]["composition"]=json!({"state":"source-local-iterative-recovery","sourceLocalRepairHistory":history,
+                "independentlyAccepted":false,"canonicalWrite":false});
+        }else if !attempted.is_empty()||stopped=="actual-resource-pending"{
+            current["bounded_search"]["sourceLocalRepairAttempt"]=json!({"attempted":attempted.len(),"stop":stopped,"priorRetained":true});
+        }
+        Ok(current)
     }
     #[inline(never)]
     fn eval_creator_grounding(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{

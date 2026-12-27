@@ -13,7 +13,7 @@ import java.nio.channels.FileChannel
 internal object NexusGeometryLabDataset {
     private val p=NexusCorpusProtocol
     const val KIND="nexus-geometry-laboratory"
-    const val POPULATION_VERSION=2
+    const val POPULATION_VERSION=3
     internal fun structurallySound(proof:JSONObject):Boolean=
         proof.optBoolean("independentStructuralReadback")&&proof.optLong("vertices",0)>0&&proof.optLong("triangles",0)>0&&
         proof.optLong("triangles")==proof.optLong("measuredTriangles",-1)&&proof.optLong("zeroAreaTriangles",-1)==0L&&
@@ -106,6 +106,37 @@ internal object NexusGeometryLabDataset {
             // Paired views of one authored shape stay in the same whole-work
             // partition. They are separate originals, never cross-label a
             // rigged primitive as static or leak siblings into evaluation.
+            remember(item,"analytic-geometry-family:"+family,proof,"authored-independent-exercise",50.0)
+        }
+        // Complete independent multi-part weighted pages, with different
+        // actual branch palettes and shared bind chart. Family grouping is
+        // identical to the existing static/rigged siblings, preventing leakage.
+        for(family in NexusGeometryLabModels.families){
+            signal.throwIfCanceled()
+            val fixtureRoot=java.io.File(c.noBackupFilesDir.canonicalFile,"nexus-geometry-lab-known-exercises").also{require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))}
+            val address=p.digest("geometry-lab-articulated-exercise/1/"+family)
+            val cache=android.util.AtomicFile(java.io.File(fixtureRoot,address+".signed"))
+            val known=NexusPhoneReview.load(cache)?.let{row->
+                require(row.getString("family")==family&&row.getString("variant")=="shared-bind-articulated/1")
+                registry.findSourceIdentity(KIND,"device",row.getString("sourceKey"))?.also{
+                    require(it.sha256==row.getString("sha256")&&it.length==row.getLong("bytes"))
+                }?.let{it to row}
+            }
+            val(item,expected)=known?:run{
+                val authored=NexusArticulatedLabModels.build(family,signal::throwIfCanceled)
+                val sha=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(authored.bytes))
+                val key="parametric-articulated-geometry/1/"+family+"/"+sha
+                val item=registry.findSourceIdentity(KIND,"device",key)?:authored.bytes.inputStream().use{
+                    registry.ingest(it,"Training geometry · $family articulated.glb",NexusGeometryRetained.MIME,KIND,"device",key,authored.bytes.size.toLong(),sha)
+                }
+                require(item.sha256==sha&&item.length==authored.bytes.size.toLong())
+                val row=JSONObject().put("family",family).put("variant","shared-bind-articulated/1").put("sourceKey",key).put("sha256",sha).put("bytes",item.length)
+                    .put("expectedVertices",authored.expectedVertices).put("expectedTriangles",authored.expectedTriangles)
+                NexusPhoneReview.save(cache,row);item to row
+            }
+            val proof=observe(c,item,signal)
+            require(proof.getLong("vertices")==expected.getLong("expectedVertices")&&proof.getLong("triangles")==expected.getLong("expectedTriangles")&&
+                proof.getInt("trianglePrimitives")==2&&proof.getInt("riggedPrimitives")==2&&proof.getInt("uvPrimitives")==2&&proof.getInt("materials")==2)
             remember(item,"analytic-geometry-family:"+family,proof,"authored-independent-exercise",50.0)
         }
         return JSONObject().put("schema","nexus.geometry-lab-population/1").put("curriculumVersion",POPULATION_VERSION).put("approval",rights)

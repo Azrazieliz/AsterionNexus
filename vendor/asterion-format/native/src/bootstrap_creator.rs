@@ -437,13 +437,11 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             // it cannot supply an answer key or turn provisional labels into truth.
             let initial=decoder["body"].take();
             let grounded=|decoded:Value,context:Value|json!({"op":if profile=="K01"{"creator.ground-proposals-v9"}else if profile=="K03"{"creator.ground-proposals-v14"}else if profile=="K05"{"creator.ground-proposals-v7"}else if profile=="K02"{"creator.ground-proposals-v15"}else if profile=="K06"{"creator.ground-proposals-v13"}else{"creator.ground-proposals-v4"},"decoded":decoded,"context":context});
-            let report=get(variable("grounded"),"/bounded_search/sourceGrounding");
-            let correction=creator_grounding_context(input.clone(),report.clone());
-            let corrected=grounded(call("decode-one",vec![correction]),input.clone());
-            decoder["body"]=json!({"op":"let","bindings":[{"name":"grounded","value":grounded(initial,input.clone())}],
-                "body":{"op":"if","condition":{"op":"compare","operator":"gt","numeric":"exact-real","args":[get(report,"/recoverableContradicted"),constant(json!(0))]},
-                    "then":{"op":"creator.choose-grounded","original":variable("grounded"),"revised":corrected},
-                    "else":variable("grounded")}});
+            // Actual source-local iterative learned correction: preserve
+            // complete previously correct structure and re-ground each
+            // replacement under the full original source and owner context.
+            decoder["body"]=json!({"op":"creator.repair-source-iteratively","original":grounded(initial,input.clone()),
+                "context":input.clone(),"tokenizer":constant(lex.clone()),"trainedContextSlots":constant(json!(trained))});
         }
         routing::bind(&mut decoder,&routed_heads,None,b)?;
         let decoder_id=em.mechanism(&name,decoder,"native.program",
@@ -525,6 +523,8 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             // Preserve the actual corrected context for subsequent learning.
             // Ordinary and successfully composed candidates keep the full
             // original context; no held-out result or generated answer enters it.
+            fields.insert("sourceLocalRepair".into(),json!({"op":"get","value":variable("choice"),"path":"/composition/sourceLocalRepairHistory","default":constant(Value::Null)}));
+            fields.insert("sourceRepairTeaching".into(),json!({"op":"get","value":variable("choice"),"path":"/sourceRepairTeaching","default":constant(Value::Null)}));
             let pair=fields.get_mut("trainingPair").and_then(|value|value["fields"].as_object_mut())
                 .ok_or("E_MODEL: actual Creator training context receipt")?;
             // The authored heavy-atom hierarchy is a source-bound native
@@ -539,6 +539,19 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                     {"op":"compare","operator":"eq","args":[state.clone(),constant(json!("whole-context-recovery-with-disjoint-source-preservation"))]}]},
                 "then":correction,"else":{"op":"if","condition":{"op":"compare","operator":"eq","args":[state,constant(json!("source-grounding-recovery"))]},
                     "then":source_correction,"else":variable("captured_context")}}));
+            // Do not teach the deterministic splice as a complete learned
+            // output. Only an exactly equivalent actual corrective decode
+            // can be a full construction pair. Other exact raw attempts are
+            // retained as scoped evidence, not admitted as full-tree lessons.
+            let legacy_pair=fields["trainingPair"].take();
+            let repair=get(variable("choice"),"/sourceRepairTeaching");
+            let full=json!({"op":"get","value":repair.clone(),"path":"/fullEquivalent","default":constant(json!(false))});
+            let scoped=record(json!({"schema":{"op":"if","condition":full,"then":constant(json!("asterion.creator-construction-pair/1")),
+                "else":constant(json!("asterion.creator-local-repair-evidence/1"))},
+                "tree":get(repair.clone(),"/tree"),"context":get(repair,"/context")}));
+            fields.insert("trainingPair".into(),json!({"op":"if","condition":{"op":"compare","operator":"eq","args":[
+                {"op":"get","value":variable("choice"),"path":"/composition/state","default":constant(Value::Null)},constant(json!("source-local-iterative-recovery"))]},
+                "then":scoped,"else":legacy_pair}));
         }
         symbolically_bind(&mut program,&json!({"owner":ids["owner"],"direct-construction-decoder":decoder_id}))?;
         routing::bind(&mut program,&routed_heads,Some(&decoder_id),b)?;

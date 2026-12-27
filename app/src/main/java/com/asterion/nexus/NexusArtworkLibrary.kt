@@ -284,7 +284,10 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
         require(profile in setOf("E01","E02"))
         fun update(message:String)=NexusArtworkLearning.update(c,message,profile)
         if(!NexusArtworkLearning.enabled(c,profile))return Result.success()
-                return try{
+        val learning=NexusBackgroundLearningDemand.observe(c,signal)
+        return try{
+            signal.throwIfCanceled()
+            learning.promoteIfLong{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,"artwork-$profile",profile))}
             // Preference is a separate optional learned decision, with its
             // own held-out evidence; its absence never blocks full training.
             if(profile=="E01")runCatching{NexusArtworkPreference.refresh(c,signal)}
@@ -409,10 +412,11 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
             Result.success()
         }catch(e:Exception){
-            if(isStopped)Result.failure()else{
+            if(isStopped||!NexusArtworkLearning.enabled(c,profile))Result.success()else{
                 update("Training waiting: ${e.message?:"native acquisition unavailable"}")
                 Result.retry()
             }
         }catch(failure:LinkageError){update("Native training unavailable");Result.failure()}
+        finally{learning.close()}
     }
 }

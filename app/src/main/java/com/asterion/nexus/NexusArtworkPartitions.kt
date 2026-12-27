@@ -807,7 +807,10 @@ class NexusArtworkPartitionWorker(c:Context,p:WorkerParameters):Worker(c,p){
         val c=applicationContext;val id=inputData.getString("parent")?:return Result.failure()
         val profile=inputData.getString("profile")?:"E01"
         val deadline=SystemClock.elapsedRealtime()+7*60*1000L
+        val learning=NexusBackgroundLearningDemand.observe(c,signal)
         return try{
+            signal.throwIfCanceled()
+            learning.promoteIfLong{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,"artwork-census-$id",profile))}
             while(!isStopped&&NexusArtworkLearning.enabled(c,profile)&&SystemClock.elapsedRealtime()<deadline){
                 signal.throwIfCanceled()
                 val parent=NexusNativePreparation.read(c,id)?:return Result.failure()
@@ -818,8 +821,10 @@ class NexusArtworkPartitionWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
             if(isStopped||!NexusArtworkLearning.enabled(c,profile))Result.success()else Result.retry()
         }catch(e:Exception){
-            if(isStopped||signal.isCanceled||!NexusArtworkLearning.enabled(c,profile))Result.success()
+            if(isStopped||!NexusArtworkLearning.enabled(c,profile))Result.success()
+            else if(signal.isCanceled&&learning.reason()!=null)Result.retry()
             else{NexusArtworkLearning.update(c,"Artwork partition waiting: "+(e.message?:"source unavailable"),profile);Result.retry()}
         }
+        finally{learning.close()}
     }
 }
