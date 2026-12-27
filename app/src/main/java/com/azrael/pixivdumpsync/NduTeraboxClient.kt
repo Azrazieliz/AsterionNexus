@@ -255,9 +255,15 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
         }
     }
     private fun bootstrap(){
-        val login=authenticatedLogin()
         jsToken=""
-        bdstoken=login.optJSONObject("data")?.optString("bdstoken").orEmpty()
+        bdstoken=if(canonicalHost=="www.terabox.com"){
+            val cloud=com.openlocal.office.core.FgTeraboxClient.forScope(app,account.browserScope)
+            try{cloud.writerAccess(account.cipherIdentity)}
+            catch(denied:com.openlocal.office.core.FgTeraboxClient.MetadataFailure){
+                if(denied.sessionExpired&&NduSettings.expired(app))throw SessionRejected(denied.providerCode)
+                throw denied
+            }
+        }else authenticatedLogin().optJSONObject("data")?.optString("bdstoken").orEmpty()
         val agents=listOf(userAgent,"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
         var cause:Exception?=null
         for(path in listOf("/","/disk/home"))for(agent in agents){

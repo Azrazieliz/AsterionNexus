@@ -17,7 +17,6 @@ import java.io.InputStream
 
 internal class ArtworkIngressDeferred(message:String,val retryAfterPublication:Boolean=false):java.io.IOException(message)
 internal class GalleryDestinationDeferred(message:String,cause:Throwable?=null):java.io.IOException(message,cause)
-internal class SavedTeraBoxBindingChanged:java.io.IOException("Saved TeraBox download account needs review")
 
 /** Reuse the donor's durable upload ledger and verified remote receipts.
  * Local originals are retained until a separate, owner-approved cleanup policy.
@@ -620,7 +619,8 @@ object NexusCloudPublication {
 
     private fun independentEdition(item:NexusRegistry.Item)=item.sourceKind in setOf(
         "nexus-comic","nexus-novel","nexus-assembly","nexus-video-edit","nexus-derivative",
-        "nexus-translation","nexus-extraction","nexus-extraction-folder","office-edit","pdf-edit","nexus-artwork","nexus-geometry","nexus-sound")
+        "nexus-translation","nexus-extraction","nexus-extraction-folder","office-edit","pdf-edit","nexus-artwork","nexus-geometry","nexus-sound",
+        "nexus-writing","nexus-animation")
     fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean=withArtworkIntakeLock(context){
         // This intake must never follow an automatic category mapping.
         if(item.sourceKind==NexusPhoneUpload.KIND||item.sourceKind=="nexus-comic-release"||item.sourceKind==NexusBookAssembly.KIND)return@withArtworkIntakeLock false

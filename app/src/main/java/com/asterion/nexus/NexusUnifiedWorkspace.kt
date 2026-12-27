@@ -2513,10 +2513,6 @@ private fun NexusUnifiedTransfers(){
     if(accountSheet)NexusDownloadAccess({accountSheet=false}){
         accountSheet=false;actionError=null;refresh();historyEvents.trySend(Unit)
     }
-    var renewRequest by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
-    renewRequest?.let{row->NexusPublicationReconnect(ctx,row){
-        renewRequest=null;actionError=null;refresh();historyEvents.trySend(Unit)
-    }}
     var savingTask by remember{mutableStateOf<String?>(null)}
     var displayGeneration by remember{mutableLongStateOf(0L)}
     DisposableEffect(lifecycleOwner,filter,openVersion){
@@ -2620,7 +2616,7 @@ private fun NexusUnifiedTransfers(){
         if(consumedOpen!=openVersion){
             consumedOpen=openVersion
             issueDetails=null;pendingRemove=null;pendingPower=null;showCounts=false;actionError=null
-            accountSheet=false;renewRequest=null
+            accountSheet=false
             refresh()
             transferList.scrollToItem(0)
         }else if(publishedOpen!=null&&focusedJob!=publishedJob)refresh()

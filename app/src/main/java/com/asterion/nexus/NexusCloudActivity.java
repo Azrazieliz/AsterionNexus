@@ -91,7 +91,7 @@ public final class NexusCloudActivity extends Activity {
         content.setPadding(dp(20),dp(25),dp(20),dp(36));scroll.addView(content);
         screen.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
         NexusViewRoles.install(this,screen);
-        content.addView(label("TeraBox",23,WHITE,true),spacing(10));
+        content.addView(label("Library",23,WHITE,true),spacing(10));
         accountPanel=new LinearLayout(this);accountPanel.setOrientation(LinearLayout.VERTICAL);
         content.addView(accountPanel,spacing(22));
         searchInput=field("Search local and indexed cloud files");
@@ -125,6 +125,7 @@ public final class NexusCloudActivity extends Activity {
         content.addView(status,spacing(17));
         results=new LinearLayout(this);results.setOrientation(LinearLayout.VERTICAL);
         content.addView(results,spacing(15));
+        com.openlocal.office.core.FgSavedBrowseAccess.addListener(storageChanged);
         configure();
         String selected=getIntent().getStringExtra("folder");
         if(selected!=null&&selected.startsWith("/")&&!selected.contains("/../")&&
@@ -132,6 +133,9 @@ public final class NexusCloudActivity extends Activity {
         if(cloud[0].configured()){index.ensure(false);browse();}
         else search("");
     }
+    private final Runnable storageChanged=()->runOnUiThread(()->{
+        if(!isFinishing()&&!isDestroyed())configure();
+    });
     private void configure(){
         accountPanel.removeAllViews();
         if(cloud[0].configured()&&!com.azrael.pixivdumpsync.NduSettings.INSTANCE.expired(this))return;
@@ -142,7 +146,7 @@ public final class NexusCloudActivity extends Activity {
     }
     private void browse(){
         if(results==null)return;
-        if(!cloud[0].configured()){results.removeAllViews();state("Connect a TeraBox account to browse");return;}
+        if(!cloud[0].configured()){results.removeAllViews();state("Connect to browse files");return;}
         final String path=currentPath;final int requested=page;final int seq=++generation;
         pathTitle.setText(path+"  ·  page "+requested);
         work("Listing "+path,()->{
@@ -277,5 +281,5 @@ public final class NexusCloudActivity extends Activity {
             }
         }catch(Exception error){state("Cannot open selected file: "+error.getClass().getSimpleName());}
     }
-    @Override public void onDestroy(){queue.shutdownNow();index.close();super.onDestroy();}
+    @Override public void onDestroy(){com.openlocal.office.core.FgSavedBrowseAccess.removeListener(storageChanged);queue.shutdownNow();index.close();super.onDestroy();}
 }

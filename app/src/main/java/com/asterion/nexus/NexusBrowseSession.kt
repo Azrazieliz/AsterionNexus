@@ -236,11 +236,3 @@ internal fun showVideoAccountAccess(owner:android.app.Activity,shown:com.asterio
             NduSettings.browserForReceipt(owner,pin.scope)==browser&&!com.azrael.pixivdumpsync.ProviderRetirement.isRetired(shown.url))
     }){NexusCloudPublication.restoreAsync(owner)}
 }
-
-@Composable
-internal fun NexusPublicationReconnect(activity:android.app.Activity,
-        shown:com.azrael.pixivdumpsync.UnifiedDownloadsUi.NexusQueueEntry,close:()->Unit){
-    FilesystemConnection(close,shown.publicationBrowser,recheck={
-        check(NexusPublicationSelection.reconnectTarget(activity,shown).scope==shown.publicationBrowser)
-    }){close()}
-}

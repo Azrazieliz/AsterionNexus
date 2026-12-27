@@ -274,7 +274,8 @@ object NduUploadEngine {
                         if(stopped()||failure is InterruptedException||
                             (failure is java.io.InterruptedIOException&&failure !is java.net.SocketTimeoutException))continue
                         val reason=if(NduSettings.expired(context))"Renew TeraBox access for this destination"
-                            else if(failure is NduTeraboxClient.SessionRejected)"Temporary upload access failure"
+                            else if(failure is NduTeraboxClient.SessionRejected||NexusPublicationIssue.needsReconnect(failure.message))
+                                "Temporary upload access failure"
                             else failure.message?:failure.javaClass.simpleName
                         val throttle=(failure as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs
                         val reconnect=NduSettings.expired(context)&&NduSettings.stillAuthorized(context,account)

@@ -160,7 +160,7 @@ public final class FgTeraboxClient {
     static FgCloudReaderAuthority.Slot mainReaderSlot(Context context,String scope){
         if(!validScope(scope)||FgCloudReaderAuthority.separated(context))return null;
         FgPermanentStorage.Owner owner=FgPermanentStorage.current(context);
-        if(owner==null||!scope.equals(owner.browser))return null;
+        if(owner==null||owner.expired||!scope.equals(owner.browser))return null;
         return new FgCloudReaderAuthority.Slot(scope,owner.sealed,owner.iv,true);
     }
     public void requireScope(String scope)throws IOException{
@@ -187,7 +187,9 @@ public final class FgTeraboxClient {
                 owner=FgPermanentStorage.checked(app);
                 if(owner==null||owner.subject!=null||prefs.getLong("subject_retry_at",0)>System.currentTimeMillis())return;
                 prefs.edit().putLong("subject_retry_at",System.currentTimeMillis()+86400000L).apply();
-                String subject=observeLogin("ndus="+owner.token()).subject();
+                JSONObject reply=rawApi("/api/check/login",Collections.emptyMap(),"ndus="+owner.token());
+                String subject=FgProviderAccountProof.observe(reply).subject();
+                rememberLogin(owner,reply);
                 if(subject!=null)FgPermanentStorage.rememberSubject(app,owner,sealSubject(scope,subject));
             }
         }catch(Exception unavailable){/* A later successful observation can establish the legacy proof. */}
@@ -201,7 +203,7 @@ public final class FgTeraboxClient {
     }
     private String sealSubject(String scope,String subject)throws Exception{
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE,key());
+        cipher.init(Cipher.ENCRYPT_MODE,key(true));
         cipher.updateAAD(subjectBinding(scope));
         byte[] ciphertext=cipher.doFinal(subject.getBytes(StandardCharsets.UTF_8));
         return Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP)+":"+
@@ -213,7 +215,7 @@ public final class FgTeraboxClient {
         String[] parts=encoded.split(":",2);
         if(parts.length!=2)throw new IOException("Account verification unavailable");
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,
+        cipher.init(Cipher.DECRYPT_MODE,key(false),new GCMParameterSpec(128,
             Base64.decode(parts[0],Base64.NO_WRAP)));
         cipher.updateAAD(subjectBinding(scope));
         String value=new String(cipher.doFinal(Base64.decode(parts[1],Base64.NO_WRAP)),StandardCharsets.UTF_8);
@@ -224,6 +226,34 @@ public final class FgTeraboxClient {
         AccountUnproved(){super("The same TeraBox account could not be established");}
     }
     private static final Object AUTH_CHECK=new Object();
+    // Only the transient import parameter is retained, never a login response.
+    // The alternate upload host still negotiates its own transport parameters.
+    private static String loginGeneration="",loginBds="";
+    private static long loginUntil;
+    private static void rememberLogin(FgPermanentStorage.Owner owner,JSONObject reply){
+        JSONObject data=reply.optJSONObject("data");
+        loginBds=data==null?"":data.optString("bdstoken","");
+        loginGeneration=owner.generation;
+        loginUntil=android.os.SystemClock.elapsedRealtime()+180000L;
+    }
+    public String writerAccess(String generation)throws Exception{
+        synchronized(AUTH_CHECK){
+            FgPermanentStorage.Owner owner=FgPermanentStorage.checked(app);
+            if(owner==null||owner.expired||!owner.generation.equals(generation))
+                throw new IOException("Storage access changed");
+            requireScope(owner.browser);
+            if(generation.equals(loginGeneration)&&android.os.SystemClock.elapsedRealtime()<loginUntil)return loginBds;
+            try{
+                JSONObject login=rawApi("/api/check/login",Collections.emptyMap(),"ndus="+owner.token());
+                if(!"0".equals(String.valueOf(login.opt("errno"))))throw new IOException("Incomplete login response");
+                rememberLogin(owner,login);
+                return loginBds;
+            }catch(MetadataFailure denied){
+                if(denied.sessionExpired&&confirmRejection(generation,false,true))throw denied;
+                throw new IOException("Temporary upload access failure",denied);
+            }
+        }
+    }
 
     /** Authenticate before committing. A candidate has no slot and cannot
      * affect the current owner's status, reader permits or queued work. */
@@ -235,7 +265,8 @@ public final class FgTeraboxClient {
             String scope=old==null?UUID.randomUUID().toString():old.browser;
             FgTeraboxClient cloud=old==null?new FgTeraboxClient(context):forScope(context,scope);
             String next="ndus="+token;
-            FgProviderAccountProof.Observation login=cloud.observeLogin(next);
+            JSONObject reply=cloud.rawApi("/api/check/login",Collections.emptyMap(),next);
+            FgProviderAccountProof.Observation login=FgProviderAccountProof.observe(reply);
             String proof=old==null?null:cloud.readSubject(scope);
             if(old!=null&&!login.includes(proof)){
                 if(old.token().equals(token)){
@@ -257,6 +288,7 @@ public final class FgTeraboxClient {
                 cloud.linkCache.clear();cloud.thumbUrls.clear();
                 cloud.rememberThumbnails(scope,root);
                 rememberRoot(installed);
+                rememberLogin(installed,reply);
                 FgSavedBrowseAccess.renewed(scope);
             }
             return new Account(scope,"Library",true);
@@ -288,11 +320,12 @@ public final class FgTeraboxClient {
         return matches;
     }
     public static int pageSize(){return PAGE;}
-    private static synchronized SecretKey key() throws Exception {
+    private static synchronized SecretKey key(boolean create) throws Exception {
         KeyStore ks=KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         SecretKey existing=(SecretKey)ks.getKey(KEY_ALIAS,null);
         if(existing!=null)return existing;
+        if(!create)throw new IOException("Saved session locked");
         KeyGenerator gen=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore");
         gen.init(new KeyGenParameterSpec.Builder(KEY_ALIAS,
             KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT)
@@ -303,7 +336,7 @@ public final class FgTeraboxClient {
     }
     static String[] sealCookie(String token)throws Exception{
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE,key());
+        cipher.init(Cipher.ENCRYPT_MODE,key(true));
         return new String[]{Base64.encodeToString(cipher.doFinal(token.getBytes(StandardCharsets.UTF_8)),Base64.NO_WRAP),
             Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP)};
     }
@@ -329,11 +362,12 @@ public final class FgTeraboxClient {
         if(FgCloudReaderAuthority.separated(app))return forScope(app,metadataScope()).cookie();
         FgPermanentStorage.Owner owner=FgPermanentStorage.checked(app);
         if(owner==null||fixedScope!=null&&!fixedScope.equals(owner.browser))throw new IOException("Storage unavailable");
+        if(owner.expired)throw new MetadataFailure("directory listing",-6);
         return "ndus="+owner.token();
     }
     static String decodeCookie(String ciphertext,String iv)throws Exception{
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,
+        cipher.init(Cipher.DECRYPT_MODE,key(false),new GCMParameterSpec(128,
             Base64.decode(iv,Base64.NO_WRAP)));
         return "ndus="+new String(cipher.doFinal(
             Base64.decode(ciphertext,Base64.NO_WRAP)),StandardCharsets.UTF_8);
@@ -419,8 +453,14 @@ public final class FgTeraboxClient {
         return api(endpoint,args,cookie());
     }
     private JSONObject api(String endpoint,Map<String,String> args,String authorizedSession) throws Exception{
-        if("/api/check/login".equals(endpoint)||FgCloudReaderAuthority.separated(app))
-            return rawApi(endpoint,args,authorizedSession);
+        if("/api/check/login".equals(endpoint))return rawApi(endpoint,args,authorizedSession);
+        if(FgCloudReaderAuthority.separated(app)){
+            try{return rawApi(endpoint,args,authorizedSession);}
+            catch(MetadataFailure denied){
+                if(denied.sessionExpired&&readerLease!=null)FgCloudReaderAuthority.report(app,readerLease);
+                throw new MetadataFailure(denied.operation,denied.providerCode,false);
+            }
+        }
         FgPermanentStorage.Owner owner=FgPermanentStorage.checked(app);
         if(owner==null||!authorizedSession.equals("ndus="+owner.token()))throw new IOException("Session changed");
         if(owner.expired)throw new MetadataFailure("directory listing",-6);
@@ -1105,6 +1145,7 @@ public final class FgTeraboxClient {
             if(owner==null||!owner.generation.equals(generation))return false;
             if(owner.expired)return true;
             long now=android.os.SystemClock.elapsedRealtime();
+            if(!rootRejected&&!loginRejected&&generation.equals(recentRoot)&&now-rootAt<30000L)return false;
             if(generation.equals(recentDenial)&&now-denialAt<15000L)return false;
             recentDenial=generation;denialAt=now;
             String session="ndus="+owner.token();

@@ -74,7 +74,7 @@ internal object NexusPublicationIssue {
     }
     fun explain(reason:String):String{
         return when(val safe=storable(reason)){
-            RENEW,AUTH_HINT->"Reconnect the original TeraBox account, then retry this request."
+            RENEW,AUTH_HINT->"Waiting for storage access. The original destination is retained."
             MAPPING->"Choose an existing TeraBox folder for this category."
             SOURCE->"This source is paused or no longer authorized."
             NduCloudQueue.EDITION_HOLD->"Check the selected Library original, finished MP4 or approved Translation edition. Raw drafts stay local."

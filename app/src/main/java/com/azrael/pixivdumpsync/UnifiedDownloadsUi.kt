@@ -1607,7 +1607,7 @@ object UnifiedDownloadsUi {
             }catch(cancel:java.util.concurrent.CancellationException){throw cancel}
             catch(interrupted:InterruptedException){throw interrupted}
             catch(_:Exception){emptySet()}
-            val reconnect=NexusPublicationIssue.mayReconnectPublication(browser!=null,row.state,row.error)
+            val reconnect=NduSettings.expired(activity)&&NexusPublicationIssue.mayReconnectPublication(browser!=null,row.state,row.error)
             val pendingCleanup=row.sha256?.let{cleanup[it]}?.takeIf{it.account==browser&&it.fsId==row.fsId}
             val mappingNeeded=browser!=null&&row.destination==null&&row.error?.startsWith("Download destination:")==true&&row.state in setOf("PENDING","VERIFY_PENDING")
             val providerHold=row.providerHold>System.currentTimeMillis()

@@ -74,12 +74,6 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
     var problem by remember{mutableStateOf<String?>(null)}
     var changedByOwner by remember(exact){mutableStateOf<String?>(null)}
     var pending by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
-    var renewRequest by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
-    var connecting by remember{mutableStateOf(false)}
-    var accountNotice by remember{mutableStateOf("")}
-    renewRequest?.let{row->NexusPublicationReconnect(activity,row){
-        renewRequest=null;problem=null;epoch++
-    }}
     val directory=remember(activity){NexusCloudAccess(activity.applicationContext,true)}
     // Only the local rows may survive an unsuccessful refresh. Never
     // retain account controls, transfer progress, or a command callback.
@@ -91,7 +85,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
         val observer=LifecycleEventObserver{_,event->
             present=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
             if(event==Lifecycle.Event.ON_PAUSE){
-                generation++;pending=null;renewRequest=null;connecting=false;accountNotice=""
+                generation++;pending=null
             }
             if(event==Lifecycle.Event.ON_RESUME)epoch++
         }
@@ -109,7 +103,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
         // Refresh this bounded page in place. Never replace a dialog's
         // selected command or consult the provider during a history poll.
         while(true){
-            if(busy==null&&pending==null&&renewRequest==null&&!connecting)try{
+            if(busy==null&&pending==null)try{
                 val next=runInterruptible(Dispatchers.IO){
                     val (page,positions)=NduCloudQueue(activity).use{queue->
                         val page=if(!targeted)queue.publicationPage(state,edge,term,readSignal) else{
@@ -144,11 +138,10 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
                     catch(_:Exception){SavingWindow(if(targeted)missing else page)}
                 }
                 if(next.choice==null){
-                    priorPage=next.page;window=next;pending=null;renewRequest=null
-                    if(busy==null){connecting=false;accountNotice=""}
+                    priorPage=next.page;window=next;pending=null
                     break
                 }
-                if(busy==null&&pending==null&&renewRequest==null&&!connecting){
+                if(busy==null&&pending==null){
                     priorPage=next.page
                     window=next
                     if(next.powered!=true||next.page.rows.none{!NduCloudQueue.reviewRequired(it.error)&&
@@ -156,8 +149,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
                 }
             }catch(cancel:CancellationException){throw cancel}
             catch(_:Exception){
-                failed=true;window=null;pending=null;renewRequest=null
-                if(busy==null){connecting=false;accountNotice=""}
+                failed=true;window=null;pending=null
                 break
             }
             delay(3000L)
@@ -181,9 +173,6 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
     fun chooseFolder(){
         if(!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)||failed)return
         NexusMixedStorageActions.chooseCloudFolder(activity){owner,path,id->uploadFromPhone(owner,path,id)}
-    }
-    if(connecting)FilesystemConnection({connecting=false;epoch++}){
-        connecting=false;epoch++;chooseFolder()
     }
     fun act(row:UnifiedDownloadsUi.NexusQueueEntry,operation:NexusPublicationSelection.Operation){
         val access=window?.authority?:return
@@ -223,11 +212,11 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
     val observed=window
     val archive=observed?.page?:priorPage.takeUnless{targeted}
     val now=System.currentTimeMillis()
-    val canBrowse=busy==null&&present&&!connecting
+    val canBrowse=busy==null&&present
     val canAct=canBrowse&&!failed&&observed?.choice!=null
     // Sample one local, ephemeral wire reading. This never polls SQLite
     // or the provider, so a stopped send expires even during a slow page read.
-    val watchWire=canAct&&pending==null&&renewRequest==null&&observed?.let{seen->
+    val watchWire=canAct&&pending==null&&observed?.let{seen->
         seen.powered==true&&seen.page.rows.any{it.obligationKey.startsWith("phone-upload:")&&
             !NduCloudQueue.reviewRequired(it.error)&&it.state in setOf("PENDING","VERIFY_PENDING")}
     }==true
