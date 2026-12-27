@@ -7,6 +7,7 @@ use serde_json::{json,Value};
 #[path="knowledge_audio_space.rs"] pub(super) mod space;
 #[path="knowledge_audio_calibration.rs"] mod calibration;
 #[path="knowledge_voice_resonance.rs"] mod resonance;
+#[path="knowledge_voice_register.rs"] pub(crate) mod register;
 #[path="knowledge_artist_macro.rs"] pub(crate) mod macro_grammar;
 #[path="knowledge_audio_stream.rs"] pub(crate) mod stream;
 type Bands=[f64;4];
@@ -36,6 +37,18 @@ pub(crate) fn read(raw:&[u8],b:&mut Budget<'_>)->Result<Recording>{
         return Err("E_INCOMPLETE: need at least 100 ms of finite audio".into())
     }
     Ok(Recording{samples,rate})
+}
+/// Exact decoded mono PCM fingerprint for independent acoustic evidence.
+/// WAV metadata/container differences cannot create a new held source.
+/// This is optional and never changes the legacy broad vocal acquisition.
+pub(crate) fn decoded_vocal_witness(record:&Recording,b:&mut Budget<'_>)->Result<Option<String>>{
+    use sha2::{Digest,Sha256};
+    let work=(record.samples.len()as u64).saturating_mul(24).saturating_add(128);
+    if work>b.limits.work.saturating_sub(b.work){return Ok(None)}
+    b.charge(work,0)?;let mut h=Sha256::new();h.update(b"asterion.decoded-vocal-original/1");
+    h.update(record.rate.to_le_bytes());h.update((record.samples.len()as u64).to_le_bytes());
+    for(i,&x)in record.samples.iter().enumerate(){if i%4096==0{b.check()?}h.update(if x==0.{0f64}else{x}.to_le_bytes());}
+    Ok(Some(format!("{:x}",h.finalize())))
 }
 fn split(rate:u32)->impl FnMut(f64)->Bands{
     let response=[200.,900.,3000.].map(|hz|1.-libm::exp(-std::f64::consts::TAU*hz/rate as f64));
@@ -322,21 +335,23 @@ fn effort_observation(frames:usize,rate:u32,support:&[f64],mut sample:impl FnMut
     let targets=std::array::from_fn(|k|sums[k].map(|v|0.5*libm::log((v/weights[k]).max(1e-8))));
     Ok(Some((EffortObservation{targets},location)))
 }
-pub(crate) fn periodic_voice_observation(samples:&[f64],rate:u32,b:&mut Budget<'_>)->Result<(Option<Bands>,Option<EffortObservation>,Option<[Option<f64>;12]>)>{
+pub(crate) fn periodic_voice_observation(samples:&[f64],rate:u32,b:&mut Budget<'_>)->Result<(Option<Bands>,Option<EffortObservation>,Option<[Option<f64>;12]>,Option<register::Observation>)>{
     let hop=(rate as usize/100).max(1);
     let work=(samples.len().div_ceil(hop)as u64).saturating_mul(850_000).saturating_add((samples.len()as u64).saturating_mul(80));
     // This additional evidence is optional. Preserve the ordinary broad
     // acoustic acquisition when the current physical grant cannot fit it.
-    if work>b.limits.work.saturating_sub(b.work)/2{return Ok((None,None,None))}
-    let support=voicing_with(samples.len(),rate,|i|Ok(samples[i]),b)?;
+    if work>b.limits.work.saturating_sub(b.work)/2{return Ok((None,None,None,None))}
+    let register_enabled=(samples.len().div_ceil(hop)as u64).saturating_mul(240)<=b.limits.memory_bytes/4;
+    let (support,pitch)=voicing_measure(samples.len(),rate,|i|Ok(samples[i]),register_enabled,b)?;
     let bands=supported_bands(samples.len(),rate,&support,|i|Ok(samples[i]),b)?;
     let effort=effort_observation(samples.len(),rate,&support,|i|Ok(samples[i]),b)?.map(|(observation,_)|observation);
     let fine=if bands.is_some()&&(samples.len()as u64).saturating_mul(160)<=b.limits.work.saturating_sub(b.work)/4{
         resonance::observe(samples.len(),rate,&support,|i|Ok(samples[i]),b)?
     }else{None};
-    Ok((bands,effort,fine))
+    let register=if bands.is_some(){register::observe(samples.len(),rate,&support,&pitch,|i|Ok(samples[i]),b)?.map(|v|v.0)}else{None};
+    Ok((bands,effort,fine,register))
 }
-pub(crate) fn voice_with_periodic(rows:&[Bands],periodic:&[(Option<Bands>,Option<EffortObservation>,Option<[Option<f64>;12]>)])->Result<Value>{
+pub(crate) fn voice_with_periodic(rows:&[Bands],periodic:&[(Option<Bands>,Option<EffortObservation>,Option<[Option<f64>;12]>,Option<register::Observation>)])->Result<Value>{
     let mut model=voice(rows)?;
     if periodic.len()!=rows.len(){return Err("E_INTEGRITY: matched vocal support observations".into())}
     // Every independent recording must actually support the region. Leave
@@ -346,6 +361,7 @@ pub(crate) fn voice_with_periodic(rows:&[Bands],periodic:&[(Option<Bands>,Option
             model["periodicLaw"]=json!(PERIODIC_VOCAL_LAW);
             model["periodicTarget"]=fitted["target"].clone();
             if let Some(fine)=periodic.iter().map(|v|v.2).collect::<Option<Vec<_>>>(){resonance::fit(&fine,&mut model);}
+            if let Some(rows)=periodic.iter().map(|v|v.3).collect::<Option<Vec<_>>>(){register::fit(&rows,&mut model);}
 
             if let Some(efforts)=periodic.iter().map(|v|v.1).collect::<Option<Vec<_>>>(){
                 // Transfer only a consistently observed direction across
@@ -450,17 +466,23 @@ fn scratch(frames:usize,rate:u32,vocal:bool,dynamic:bool)->Result<u64>{
 fn voicing(source:&Planar<'_>,rate:u32,b:&mut Budget<'_>)->Result<Vec<f64>>{
     voicing_with(source.frames,rate,|i|source.mono(i),b)
 }
-fn voicing_with(frames:usize,rate:u32,mut sample:impl FnMut(usize)->Result<f64>,b:&mut Budget<'_>)->Result<Vec<f64>>{
+fn voicing_with(frames:usize,rate:u32,sample:impl FnMut(usize)->Result<f64>,b:&mut Budget<'_>)->Result<Vec<f64>>{
+    voicing_measure(frames,rate,sample,false,b).map(|v|v.0)
+}
+fn voicing_measure(frames:usize,rate:u32,mut sample:impl FnMut(usize)->Result<f64>,register:bool,b:&mut Budget<'_>)->Result<(Vec<f64>,Vec<Option<f64>>)>{
+
     let hop=rate as usize/100;
     let stride=(rate as usize/8000).max(1);
     let mut support=Vec::new();support.try_reserve_exact(frames.div_ceil(hop))?;
+    let mut pitch=Vec::new();if register{pitch.try_reserve_exact(frames.div_ceil(hop))?;}
+    let mut peaks=Vec::<(usize,f64)>::new();
     let mut span=Vec::new();span.try_reserve_exact(frames.min(3*hop))?;
     let mut origin=0;
     for start in (0..frames).step_by(hop){
         let end=(start+hop).min(frames);
         let lo=start.saturating_sub(hop);let hi=(end+hop).min(frames);
         let mut best=0f64;
-        b.charge(850000,0)?;
+        b.charge(850000+if register{512}else{0},0)?;
         if lo>origin{
             let skip=lo-origin;
             span.copy_within(skip..,0);span.truncate(span.len()-skip);
@@ -473,6 +495,7 @@ fn voicing_with(frames:usize,rate:u32,mut sample:impl FnMut(usize)->Result<f64>,
             if i>=hop{before+=span[i-hop]*span[i-hop];}
         }
         let attack=if start==0{1.}else{libm::sqrt((before+1e-9)/(rise+1e-9)).min(1.)};
+        peaks.clear();
         for lag in (rate as usize/650..=rate as usize/70).step_by(stride){
             if span.len()<lag+hop{break}
             let (mut aa,mut zz,mut az)=(0.,0.,0.);
@@ -480,11 +503,17 @@ fn voicing_with(frames:usize,rate:u32,mut sample:impl FnMut(usize)->Result<f64>,
                 let a=span[i]-span[i-1];let z=span[i-lag]-span[i-lag-1];
                 aa+=a*a;zz+=z*z;az+=a*z;
             }
-            best=best.max(2.*az/(aa+zz+1e-10));
+            let score=2.*az/(aa+zz+1e-10);best=best.max(score);if register{peaks.push((lag,score));}
         }
-        support.push(attack*((best-0.18)/0.55).clamp(0.,1.));
+        let voiced=attack*((best-0.18)/0.55).clamp(0.,1.);support.push(voiced);
+        if register{
+            // First near-maximal local periodic peak avoids always choosing
+            // a multiple of the period. Weak/ambiguous support stays unknown.
+            let selected=if voiced>0.5&&best>0.65{peaks.windows(3).find(|p|p[1].1>=best-0.06&&p[1].1>p[0].1&&p[1].1>=p[2].1).map(|p|libm::log(rate as f64/p[1].0 as f64))}else{None};
+            pitch.push(selected);
+        }
     }
-    Ok(support)
+    Ok((support,pitch))
 }
 
 // Level-independent transient articulation. Only a rising edge on
@@ -621,7 +650,12 @@ pub(crate) fn apply_causal_artist(mut tensor:Value,models:&Value,rate:u32,vocal:
     let (mut current,levels)=source.survey_with_history(rate,vocal,dynamic,if !vocal&&exponent!=0.{past}else{None},b)?;
     let conditional=vocal&&model["periodicLaw"]==PERIODIC_VOCAL_LAW;
     if vocal&&model.get("periodicLaw").is_some()&&!conditional{return Err("E_TYPE: exact vocal support law".into())}
-    let periodic=if vocal&&gain!=0.{voicing(&source,rate,b)?}else{Vec::new()};
+    let register_enabled=conditional&&gain!=0.&&model.get("registerResonancePolicy").is_some();
+    if register_enabled&&model["registerResonancePolicy"]!=register::POLICY{return Err("E_TYPE: exact register resonance law".into())}
+    let register_supported=register_enabled&&(n.div_ceil((rate as usize/100).max(1))as u64).saturating_mul(240)<=b.limits.memory_bytes/4;
+    let (periodic,pitch)=if vocal&&gain!=0.{
+        voicing_measure(source.frames,rate,|i|source.mono(i),register_supported,b)?
+    }else{(Vec::new(),Vec::new())};
     if conditional&&gain!=0.{
         let Some(observed)=supported_bands(n,rate,&periodic,|i|source.mono(i),b)?else{return Ok(tensor)};
         current=observed;
@@ -636,6 +670,17 @@ pub(crate) fn apply_causal_artist(mut tensor:Value,models:&Value,rate:u32,vocal:
                 if chosen.iter().any(|v|*v!=1.){
                     b.charge(render,0)?;fine_gain=Some(chosen);
                 }
+            }
+        }
+    }
+    let mut register_gains=Vec::new();
+    if register_supported{
+        let render=(extent as u64).saturating_mul(180);
+        if render.saturating_add((n as u64).saturating_mul(200))<=b.limits.work.saturating_sub(b.work)/2{
+            if let Some((observed,location))=register::observe(n,rate,&periodic,&pitch,|i|source.mono(i),b)?{
+                register_gains=register::modulation(model,observed,&location,gain)?;
+                if register_gains.iter().flatten().all(|v|*v==1.){register_gains.clear();}
+                else{b.charge(render,0)?;}
             }
         }
     }
@@ -710,15 +755,20 @@ pub(crate) fn apply_causal_artist(mut tensor:Value,models:&Value,rate:u32,vocal:
     let step=(rate/100) as f64;
     for channel in values.chunks_exact_mut(n){
         let mut filter=split(rate);
-        let mut fine_filter=fine_gain.as_ref().map(|_|resonance::filter(rate));
+        let mut fine_filter=(fine_gain.is_some()||!register_gains.is_empty()).then(||resonance::filter(rate));
         let mut clock=tail_clock(&levels,rate);
         for (i,x) in channel.iter_mut().enumerate(){
             if i%4096==0{b.check()?}
             let dry=x.as_f64().ok_or("E_TYPE: audio")?;
             let mut y=filter(dry);
-            if let (Some(response),Some(gains))=(fine_filter.as_mut(),fine_gain.as_ref()){
+            if let Some(response)=fine_filter.as_mut(){
                 let sub=response(dry);
-                for k in 0..12{y[k/3]+=sub[k]*(gains[k]-1.);}
+                let register=if register_gains.is_empty(){None}else{
+                    let t=((i as f64+0.5)/step-0.5).clamp(0.,(register_gains.len()-1)as f64);
+                    let j=t as usize;let u=t-j as f64;
+                    Some(std::array::from_fn::<_,12,_>(|k|register_gains[j][k]*(1.-u)+register_gains[(j+1).min(register_gains.len()-1)][k]*u))
+                };
+                for k in 0..12{let gain=fine_gain.as_ref().map_or(1.,|v|v[k])*register.as_ref().map_or(1.,|v|v[k]);y[k/3]+=sub[k]*(gain-1.);}
             }
             let scale=transfer_scale(i,rate,&levels,exponent,attack,if release==0.{0.}else{release*clock(i)});
             let wet=if effort_gains.is_empty(){

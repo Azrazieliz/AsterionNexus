@@ -1981,6 +1981,35 @@ impl NativeSession{
                 }
             }
         }
+        let mut reviewed_spatial_applied=false;
+        if image{
+            let extension=match crate::owned_artwork_corpus::typed_observation::construct_spatial(&base,b){
+                Ok(value)=>value,
+                Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                    interior_deferred=Some(error.to_string());None
+                },
+                Err(error)=>return Err(error),
+            };
+            if let Some(candidate)=extension{
+                let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+                let checked=(||->Result<()>{
+                    if !crate::owned_artwork_corpus::typed_observation::exact_spatial_successor(&base,&candidate,b)?.is_empty(){
+                        return Err("E_INTEGRITY: reviewed spatial source conditioning must preserve learned parameters".into());
+                    }
+                    self.admit_corpus_proposal(configuration,profile,&enrollment,&candidate,b)?;Ok(())
+                })();
+                match checked{
+                    Ok(())=>{
+                        let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
+                        receipt["originalReviewedSpatialSupervision"]=json!({"schema":crate::owned_artwork_corpus::typed_observation::SPATIAL_POLICY,
+                            "learnedParametersUnchanged":true,"servingHeadsUnchanged":true,"qualityVerified":false});
+                        base=candidate;reviewed_spatial_applied=true;
+                    }
+                    Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>interior_deferred=Some(error.to_string()),
+                    Err(error)=>return Err(error)
+                }
+            }
+        }
         let mut radiance_applied=false;
         if image{
             let extension=match crate::owned_artwork_corpus::radiance::construct(&base,b){
@@ -2102,7 +2131,7 @@ impl NativeSession{
         let flow_count=base["architecture"]["programs"].as_object().into_iter().flat_map(|m|m.values())
             .flat_map(|graph|graph["nodes"].as_array().into_iter().flatten()).filter_map(|row|row["attrs"]["optionalSpecialist"].as_str())
             .collect::<BTreeSet<_>>().len().saturating_sub(packed_count);
-        let packed_available=image&&!refinement_applied&&!typed_observation_applied&&!relational_typed_applied&&!radiance_applied&&!foundation_applied&&packing.get("interiorWeight").is_some();
+        let packed_available=image&&!refinement_applied&&!typed_observation_applied&&!relational_typed_applied&&!reviewed_spatial_applied&&!radiance_applied&&!foundation_applied&&packing.get("interiorWeight").is_some();
         if demand_packed==Some(true)&&!packed_available{return Ok((retained(),retention,None,Some("The measured packed-detail role retains its existing teacher until its exact packed route is available".into())));}
         let packed_growth=packed_available&&demand_packed.unwrap_or(interior_applied||packed_count<=flow_count);
         let (channels,positions,packed_factor)=if packed_growth{
@@ -2206,6 +2235,7 @@ impl NativeSession{
             "branchOperationEstimate":operation_estimate,
             "qualityVerified":false});
         if relational_typed_applied{record["relationalTypedTeacherApplied"]=json!(true);}
+        if reviewed_spatial_applied{record["reviewedSpatialTeacherApplied"]=json!(true);}
         if demand{record["demandDrivenExperiment"]=json!(true);}
         Ok((Some(expanded),retention,Some(record),None))
     }
@@ -2741,6 +2771,12 @@ impl NativeSession{
                     if !crate::owned_artwork_corpus::typed_observation::exact_relational_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: relational typed source teacher changed learned slots".into());}
                     base=teacher;
                 }
+                if wish["reviewedSpatialFields"]==crate::owned_artwork_corpus::typed_observation::SPATIAL_POLICY&&
+                    base.pointer(path).and_then(|v|v.get("reviewedSpatialFields"))!=Some(&wish["reviewedSpatialFields"]){
+                    let teacher=crate::owned_artwork_corpus::typed_observation::construct_spatial(&base,b)?.ok_or("E_INTEGRITY: recorded reviewed spatial source teacher unavailable")?;
+                    if !crate::owned_artwork_corpus::typed_observation::exact_spatial_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: reviewed spatial source teacher changed learned slots".into());}
+                    base=teacher;
+                }
                 if wish.get("radiancePyramid").is_some()&&base.pointer(path).and_then(|v|v.get("radiancePyramid")).is_none(){
                     let teacher=crate::owned_artwork_corpus::radiance::construct(&base,b)?.ok_or("E_INTEGRITY: recorded radiance source teacher unavailable")?;
                     if !crate::owned_artwork_corpus::radiance::exact_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: radiance source teacher changed learned slots".into());}
@@ -2777,9 +2813,12 @@ impl NativeSession{
                 let relational=if image&&growth["relationalTypedTeacherApplied"]==true{
                     crate::owned_artwork_corpus::typed_observation::construct_relational(&typed,b)?.ok_or("E_INTEGRITY: recorded relational typed source teacher extension is unavailable")?
                 }else{typed};
-                let radiant=if image&&growth["radianceTeacherApplied"]==true{
-                    crate::owned_artwork_corpus::radiance::construct(&relational,b)?.ok_or("E_INTEGRITY: recorded radiance source teacher extension is unavailable")?
+                let reviewed=if image&&growth["reviewedSpatialTeacherApplied"]==true{
+                    crate::owned_artwork_corpus::typed_observation::construct_spatial(&relational,b)?.ok_or("E_INTEGRITY: recorded reviewed spatial source teacher extension is unavailable")?
                 }else{relational};
+                let radiant=if image&&growth["radianceTeacherApplied"]==true{
+                    crate::owned_artwork_corpus::radiance::construct(&reviewed,b)?.ok_or("E_INTEGRITY: recorded radiance source teacher extension is unavailable")?
+                }else{reviewed};
                 derived=if image&&growth["foundationTeacherApplied"]==true{
                     crate::owned_artwork_corpus::foundation::construct(&radiant,b)?.ok_or("E_INTEGRITY: recorded foundation source teacher extension is unavailable")?
                 }else{radiant};

@@ -44,7 +44,7 @@ mod paired_visual_growth;
 mod storage;
 #[path = "initial_seed_prefix.rs"]
 mod seed_prefix;
-pub(crate) use storage::{visual_fields,visual_field_pages,visual_selected_page,visual_relational_pages,visual_scoped_relational_pages,visual_relational_selected_page,RELATIONAL_PAGES,typed_geometry};
+pub(crate) use storage::{visual_fields,visual_field_pages,visual_selected_page,visual_relational_pages,visual_scoped_relational_pages,visual_relational_selected_page,visual_spatial_selected_page,RELATIONAL_PAGES,typed_geometry};
 #[path = "voice_acoustic_correction.rs"]mod acoustic_correction;
 #[path = "voice_supervised_correction.rs"]mod voice_supervised_correction;
 #[path = "initial_refinement.rs"]

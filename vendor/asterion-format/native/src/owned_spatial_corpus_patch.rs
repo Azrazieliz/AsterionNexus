@@ -96,7 +96,7 @@ fn automatic_patch(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c
         if nv<3||nf==0||nn==0||nv>16_777_216{return Err("E_LIMIT: actual spatial patch shape".into());}
         let requested=selection["window"].as_u64().ok_or("E_TYPE: automatic geometry source window")?;
         let role=selection["role"].as_str().unwrap_or("all");
-        if !matches!(role,"all"|"rigged"|"static-uv"|"surface-uv"|"surface-geometry"){return Err("E_TYPE: signed geometry curriculum role".into());}
+        if !matches!(role,"all"|"rigged"|"static-uv"|"surface-uv"|"surface-geometry"|"surface-morph"){return Err("E_TYPE: signed geometry curriculum role".into());}
         let active=source_scene(decoded,nn,b,c)?;
         let nodes=decoded["nodes"].as_array().ok_or("E_SHAPE: decoded active source nodes")?;
         let parts=decoded["parts"].as_array().ok_or("E_SHAPE: decoded actual mesh primitives")?;
@@ -113,7 +113,7 @@ fn automatic_patch(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c
         // mesh traversal for each optimizer visit. The selected span is
         // subsequently decoded and checked with exact face incidence.
         let span=nf.min(nv/3);
-        let mut frontier=Vec::<(u64,u64,usize,usize,usize,&str)>::new();
+        let mut frontier=Vec::<(u64,u64,usize,usize,usize,&str,usize)>::new();
         let mut count=0u64;
         for (node_id,matrix) in active.iter().enumerate(){
             b.charge(4,c)?;
@@ -131,16 +131,27 @@ fn automatic_patch(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c
                     &&part["morphWeights"].is_null()&&part["morphTargets"].as_array().is_some_and(Vec::is_empty);
                 let uv=part["uv"].as_array().is_some_and(|v|v.len()==positions.len());
                 if role=="static-uv"&&(!static_geometry||!uv){continue;}
-                if matches!(role,"surface-uv"|"surface-geometry"){
+                let mut actual_span=span;
+                let mut actual_morph=false;
+                if role=="surface-morph"{
+                    let Some(extent)=crate::owned_spatial_corpus_surface::morph::extent(part,&nodes[node_id])else{continue;};
+                    actual_morph=extent.targets>0;
+                    if actual_morph{
+                        let tokens=cap(&policy["maximumSurfaceTokenBytes"])?;
+                        let Some(selected)=crate::owned_spatial_corpus_surface::morph::face_span(extent,tokens,span)else{continue;};
+                        actual_span=selected;
+                    }
+                }
+                if matches!(role,"surface-uv"|"surface-geometry"|"surface-morph"){
                     if !uv&&(role=="surface-uv"||!part["uv"].is_null()||!no_material_maps(decoded,&part["material"])){continue;}
                     // Direct bind teaching needs an actual skin and exact
                     // original bind matrices. Corrective morph targets have
                     // a separate source role until the editable surface
                     // sequence can preserve their full independent basis.
-                    if !static_geometry{
+                    if !static_geometry&&!(role=="surface-morph"&&actual_morph&&nodes[node_id]["skin"].is_null()){
                         let Some(skin)=nodes[node_id]["skin"].as_u64().and_then(|i|decoded["skins"].get(i as usize))else{continue;};
                         if skin["inverseBindMatrices"].as_array().is_none_or(|v|v.is_empty())||
-                            part["morphTargets"].as_array().is_none_or(|v|!v.is_empty()){continue;}
+                            (!actual_morph&&part["morphTargets"].as_array().is_none_or(|v|!v.is_empty())){continue;}
                         let (Some(joint_sets),Some(weight_sets))=(part["jointSets"].as_object(),part["weightSets"].as_object())else{continue;};
                         if joint_sets.is_empty()||!joint_sets.keys().eq(weight_sets.keys())||
                             joint_sets.values().chain(weight_sets.values()).any(|v|v.as_array().is_none_or(|a|a.len()!=positions.len())){continue;}
@@ -157,19 +168,19 @@ fn automatic_patch(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c
                     let (Some(joint_sets),Some(weight_sets))=(part["jointSets"].as_object(),part["weightSets"].as_object()) else{continue};
                     if joint_sets.is_empty()||!joint_sets.keys().eq(weight_sets.keys())||joint_sets.values().chain(weight_sets.values()).any(|v|v.as_array().is_none_or(|a|a.len()!=positions.len())){continue;}
                 }
-                let windows=u64::try_from(faces.div_ceil(span))?;
+                let windows=u64::try_from(faces.div_ceil(actual_span))?;
                 let past=count.checked_add(windows).ok_or("E_LIMIT: original spatial windows")?;
                 let frame=if static_geometry{"original-active-world-metres"}else{"original-accessor"};
                 b.reserve(128)?;
-                frontier.push((count,past,node_id,cap(&part["primitive"])?,faces,frame));
+                frontier.push((count,past,node_id,cap(&part["primitive"])?,faces,frame,actual_span));
                 count=past;
             }
         }
         if count==0{return Err(format!("E_EVIDENCE: original model has no active geometry window for {role}").into());}
         let index=requested%count;
         let found=frontier.iter().find(|r|r.0<=index&&index<r.1).ok_or("E_INTERNAL: original geometry window")?;
-        let first=usize::try_from(index-found.0)?.checked_mul(span).ok_or("E_LIMIT: original face window offset")?;
-        let amount=span.min(found.4-first);
+        let first=usize::try_from(index-found.0)?.checked_mul(found.6).ok_or("E_LIMIT: original face window offset")?;
+        let amount=found.6.min(found.4-first);
         Ok((json!({"schema":"asterion.original-spatial-patch/1","node":found.2,
             "primitive":found.3,"firstFace":first,"faceCount":amount,"frame":found.5}),count,index))
     })

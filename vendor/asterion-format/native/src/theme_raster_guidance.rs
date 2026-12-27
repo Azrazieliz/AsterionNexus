@@ -568,6 +568,25 @@ pub(super) fn register_projection(construction:&Value,knowledge:&Value,raw:&[u8]
         let focus=focus(&c,&Value::Null,&mut b)?;assert_eq!(focus.len(),2);assert!(focus.bias(0.25,0.5)>0.&&focus.bias(0.75,0.5)<0.);
         Ok(())
     }
+    #[test]fn independent_isotropic_scene_sizes_recover_actual_relative_area_without_stretching()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);let mut c=construction();
+        let source=json!({"schema":SCHEMA,"regions":[
+            {"id":"a","bounds":[0.1,0.1,0.3,0.3],"swatch":"ff0000","swatchInvariant":true},
+            {"id":"z","bounds":[0.65,0.65,0.75,0.75],"swatch":"0000ff","swatchInvariant":true}],
+            "relations":[{"id":"size","kind":"larger","from":"a","to":"z","minimum":2.}]});
+        let wire=serde_json::to_string(&source)?;c["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));
+        c["themeRasterSource"]=source.clone();c["scene"]["artworkObservation"]=source;c["themeRasterWire"]=json!(wire);
+        let (w,h)=(40,40);let mut raw=vec![0u8;w*h*4];
+        for(y0,y1,x0,x1,color)in [(4,8,4,8,[255,0,0,255]),(24,32,24,32,[0,0,255,255])]{for y in y0..y1{for x in x0..x1{raw[(y*w+x)*4..(y*w+x)*4+4].copy_from_slice(&color);}}}
+        let (output,proof)=axis_correction(&c,&Value::Null,&raw,w,h,[0,0,w,h],&mut b)?.expect("independent isotropic area recovery");
+        assert_eq!(proof["rigidObservedApertures"],false);assert_eq!(proof["isotropicObservedApertures"],true);
+        let scale=proof["anchors"].as_array().unwrap().iter().map(|a|a["isotropicScale"].as_f64().unwrap()).collect::<Vec<_>>();
+        assert!((scale[0]-2.).abs()<1e-10&&(scale[1]-0.5).abs()<1e-10);
+        let relation=proof["actualGeometry"].as_array().unwrap().iter().find(|r|r["key"]=="relation/theme/size").unwrap();
+        assert!(relation["after"].as_f64().unwrap()<relation["before"].as_f64().unwrap());assert_ne!(raw,output);
+        for axis in ["horizontalKnots","verticalKnots"]{assert!(proof[axis].as_array().unwrap().windows(2).all(|pair|pair[0][0].as_f64().unwrap()<pair[1][0].as_f64().unwrap()&&pair[0][1].as_f64().unwrap()<pair[1][1].as_f64().unwrap()));}
+        Ok(())
+    }
     #[test]fn authored_focus_ratios_compose_as_a_hierarchy_and_follow_region_aspect()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
         let mut c=construction();

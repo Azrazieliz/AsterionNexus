@@ -1,17 +1,21 @@
 //! Native nonfolding scene-space placement hypothesis from independently
-//! observed K03 regions. Each known region is translated as a rigid aperture;
-//! only unobserved intervening space is resampled. No semantic segmentation,
+//! observed K03 regions. Each known region is translated rigidly or as an
+//! isotropic similarity; intervening space is resampled without folding. No semantic segmentation,
 //! copied final output, or fabricated visual identity.
 use super::{admit,projection,observe,bounds,centre,key,Budget,Result,Value,json,BTreeMap};
 pub(crate) const AXIS_LAYOUT:&str="asterion.artwork-observed-scene-axis-layout/1";
 #[derive(Clone,Copy)]struct Aperture{actual:[f64;4],target:[f64;4]}
 #[derive(Clone)]struct Map{knots:Vec<[f64;2]>}
 impl Map{
-    fn solve(anchors:&[Aperture],axis:usize)->Option<Self>{
+    #[cfg(test)]
+    fn solve(anchors:&[Aperture],axis:usize)->Option<Self>{Self::solve_scaled(anchors,axis,&vec![1.;anchors.len()])}
+    fn solve_scaled(anchors:&[Aperture],axis:usize,scales:&[f64])->Option<Self>{
+        if scales.len()!=anchors.len(){return None}
         let mut knots=vec![[0.,0.],[1.,1.]];
-        for a in anchors{
-            let shift=centre(a.target)[axis]-centre(a.actual)[axis];
-            for k in [axis,axis+2]{knots.push([a.actual[k],a.actual[k]+shift]);}
+        for (a,&scale) in anchors.iter().zip(scales){
+            if !scale.is_finite()||scale<=0.{return None}
+            let x=centre(a.actual)[axis];let z=centre(a.target)[axis];
+            for k in [axis,axis+2]{knots.push([a.actual[k],z+(a.actual[k]-x)*scale]);}
         }
         knots.sort_by(|a,z|a[0].total_cmp(&z[0]));
         let mut distinct:Vec<[f64;2]>=Vec::new();
@@ -23,12 +27,12 @@ impl Map{
             }
             distinct.push(k);
         }
-        // The complete independently observed bounding aperture must remain
-        // a translation, even when the projected extents of regions overlap
-        // on this axis. Otherwise a subject's own shape would be distorted.
-        for a in anchors{
-            let shift=centre(a.target)[axis]-centre(a.actual)[axis];
-            if distinct.iter().any(|k|k[0]>=a.actual[axis]-1e-12&&k[0]<=a.actual[axis+2]+1e-12&&(k[1]-k[0]-shift).abs()>1e-12){return None}
+        // No intervening knot may distort an independently observed
+        // aperture. Both axes use the same positive scale, so local shapes
+        // change only by an isotropic similarity, never by shearing.
+        for (a,&scale) in anchors.iter().zip(scales){
+            let x=centre(a.actual)[axis];let z=centre(a.target)[axis];
+            if distinct.iter().any(|k|k[0]>=a.actual[axis]-1e-12&&k[0]<=a.actual[axis+2]+1e-12&&(k[1]-z-(k[0]-x)*scale).abs()>1e-12){return None}
         }
         Some(Self{knots:distinct})
     }
@@ -60,15 +64,62 @@ pub(crate) fn correction(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,
     }
     if anchors.len()<2{return Ok(None)}
     b.charge((anchors.len()as u64).checked_mul(anchors.len()as u64).and_then(|v|v.checked_mul(64)).ok_or("E_LIMIT: actual axis-layout constraints")?,0)?;
-    let Some(horizontal)=Map::solve(&anchors,0)else{return Ok(None)};
-    let Some(vertical)=Map::solve(&anchors,1)else{return Ok(None)};
+    let rigid=vec![1.;anchors.len()];
+    let primary=render(construction,knowledge,raw,u,fit,&cropped,&plan,&indices,&anchors,&rigid,&errors,b)?;
+    let quantum=1./w.min(h)as f64;
+    let mut scaled=Vec::with_capacity(anchors.len());
+    let mut changed=false;
+    for a in &anchors{
+        let actual=[a.actual[2]-a.actual[0],a.actual[3]-a.actual[1]];let target=[a.target[2]-a.target[0],a.target[3]-a.target[1]];
+        let denominator=actual[0]*actual[0]+actual[1]*actual[1];
+        let factor=(actual[0]*target[0]+actual[1]*target[1])/denominator;
+        // A requested anisotropic shape change is not an independently
+        // supported resize. Keep that observed object rigid instead.
+        let eligible=factor.is_finite()&&factor>0.&&(0..2).all(|k|(actual[k]*factor-target[k]).abs()<=quantum);
+        let factor=if eligible&&actual.iter().any(|v|(v*(factor-1.)).abs()>quantum){factor}else{1.};
+        changed|=factor!=1.;scaled.push(factor);
+    }
+    if !changed{return Ok(primary)}
+    // Reuse the same measured parent. Lend the optional hypothesis only
+    // remaining actual resource after the retained original candidate.
+    let work=(n as u64).saturating_mul((plan.regions.len()as u64).saturating_mul(120).saturating_add(512))
+        .saturating_add((w+h)as u64*(anchors.len()as u64*16+32));
+    let extra=(n as u64).saturating_mul(112).saturating_add(raw.len()as u64);
+    if work>b.limits.work.saturating_sub(b.work)||extra.saturating_add(primary.as_ref().map_or(0,|v|v.0.len()as u64))>b.limits.memory_bytes{return Ok(primary)}
+    let alternative=match render(construction,knowledge,raw,u,fit,&cropped,&plan,&indices,&anchors,&scaled,&errors,b){
+        Ok(value)=>value,
+        Err(e) if e.to_string().contains("E_RESOURCE_EXHAUSTED")=>{b.check()?;return Ok(primary)}
+        Err(e)=>return Err(e),
+    };
+    if let Some(candidate)=alternative{
+        if let Some(prior)=primary.as_ref(){
+            let rows=candidate.1["actualGeometry"].as_array().ok_or("E_INTEGRITY: scaled scene geometry receipt")?;
+            let old=prior.1["actualGeometry"].as_array().ok_or("E_INTEGRITY: rigid scene geometry receipt")?;
+            let old=old.iter().filter_map(|r|Some((r["key"].as_str()?,r["after"].as_f64()?))).collect::<BTreeMap<_,_>>();
+            let mut improved=false;
+            if rows.iter().all(|r|{
+                let Some((key,value))=r["key"].as_str().zip(r["after"].as_f64())else{return false};
+                let Some(&before)=old.get(key)else{return false};improved|=before-value>quantum;
+                value<=before+1e-12
+            })&&rows.len()==old.len()&&improved{return Ok(Some(candidate))}
+            return Ok(primary)
+        }
+        return Ok(Some(candidate))
+    }
+    Ok(primary)
+}
+fn render(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,fit:[usize;4],cropped:&[u8],plan:&super::Projection,
+    indices:&[usize],anchors:&[Aperture],scales:&[f64],errors:&BTreeMap<String,f64>,b:&mut Budget<'_>)->Result<Option<(Vec<u8>,Value)>>{
+    let [left,top,w,h]=fit;let n=w*h;
+    let Some(horizontal)=Map::solve_scaled(anchors,0,scales)else{return Ok(None)};
+    let Some(vertical)=Map::solve_scaled(anchors,1,scales)else{return Ok(None)};
     if horizontal.knots.iter().chain(&vertical.knots).all(|k|(k[0]-k[1]).abs()<1e-12){return Ok(None)}
     // Inverse maps are separable and computed once per actual sensor row
     // and column, then reused across all color channels and pixels.
     let xs=(0..w).map(|x|horizontal.inverse((x as f64+0.5)/w as f64).ok_or("E_INVARIANT: actual inverse scene coordinate").map(|p|(p*w as f64-0.5).clamp(0.,w as f64-1.))).collect::<std::result::Result<Vec<_>,_>>()?;
     let ys=(0..h).map(|y|vertical.inverse((y as f64+0.5)/h as f64).ok_or("E_INVARIANT: actual inverse scene coordinate").map(|p|(p*h as f64-0.5).clamp(0.,h as f64-1.))).collect::<std::result::Result<Vec<_>,_>>()?;
     b.charge(((w+h)as u64).checked_mul((horizontal.knots.len()+vertical.knots.len())as u64*8).ok_or("E_LIMIT: actual inverse scene coordinates")?,0)?;
-    let mut output=vec![0u8;raw.len()];let mut corrected=vec![0u8;n*4];
+    let mut output=raw.to_vec();let mut corrected=vec![0u8;n*4];
     for (y,&py) in ys.iter().enumerate(){b.charge(w as u64*64,0)?;for (x,&px) in xs.iter().enumerate(){
         let(ix,iy)=(px.floor()as usize,py.floor()as usize);let(dx,dy)=(px-ix as f64,py-iy as f64);
         let(mut alpha,mut rgb)=(0.,[0.;3]);
@@ -87,7 +138,7 @@ pub(crate) fn correction(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,
     // Actual source reobservation, not the predicted coordinates, decides
     // whether the source hypothesis is useful. All prior geometry/coverage
     // observations must remain nonregressive, including other subjects.
-    for (id,&old) in &errors{
+    for (id,&old) in errors{
         let relevant=id.starts_with("shape/theme/")||id.starts_with("relation/theme/region-coverage/")||geometry.iter().any(|g|id==g||id==&format!("{g}/unresolved"));
         if !relevant{continue}
         let Some(&new)=next.get(id)else{return Ok(None)};
@@ -96,21 +147,21 @@ pub(crate) fn correction(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,
     }
     if !improved{return Ok(None)}
     let mut witnesses=Vec::new();
-    for (&i,a) in indices.iter().zip(&anchors){
+    for ((&i,a),&scale) in indices.iter().zip(anchors).zip(scales){
         let row=&after["regions"][i];if row["state"]!="observed"||row["id"]!=plan.regions[i].id{return Ok(None)}
         let Some(actual)=bounds(&row["bounds"])else{return Ok(None)};
-        // Resampling may at most move the observed appearance boundary by
-        // one source projection cell; the known aperture was rigid before
-        // quantization and any larger observed deformation is unsupported.
+        // Actual reobserved extents must agree with the proposed isotropic
+        // similarity, within one source projection cell. No shape-changing
+        // correction is justified from this appearance witness.
         for axis in 0..2{let before_extent=a.actual[axis+2]-a.actual[axis];let after_extent=actual[axis+2]-actual[axis];
-            if (before_extent-after_extent).abs()>quantum+1e-12{return Ok(None)}
+            if (before_extent*scale-after_extent).abs()>quantum+1e-12{return Ok(None)}
         }
         witnesses.push(json!({"id":plan.regions[i].id,"actual":a.actual,"authored":a.target,"observedAfter":actual,
-            "translation":[centre(a.target)[0]-centre(a.actual)[0],centre(a.target)[1]-centre(a.actual)[1]],"observedPixels":row["pixels"]}));
+            "translation":[centre(a.target)[0]-centre(a.actual)[0],centre(a.target)[1]-centre(a.actual)[1]],"isotropicScale":scale,"observedPixels":row["pixels"]}));
     }
     Ok(Some((output,json!({"schema":AXIS_LAYOUT,"source":plan.authority,"anchors":witnesses,
         "horizontalKnots":horizontal.knots,"verticalKnots":vertical.knots,"actualGeometry":verified,
-        "nonfolding":true,"rigidObservedApertures":true,"rawSourcePixelsPasted":false,"artisticAcceptance":"unreviewed"}))))
+        "nonfolding":true,"rigidObservedApertures":scales.iter().all(|v|*v==1.),"isotropicObservedApertures":true,"rawSourcePixelsPasted":false,"artisticAcceptance":"unreviewed"}))))
 }
 #[cfg(test)]mod tests{
     use super::*;
@@ -120,5 +171,9 @@ pub(crate) fn correction(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,
         let m=Map::solve(&[a,z],0).unwrap();assert!((m.inverse(0.25).unwrap()-0.15).abs()<1e-12);assert!((m.inverse(0.45).unwrap()-0.55).abs()<1e-12);
         let incompatible=Aperture{actual:[0.15,0.3,0.25,0.4],target:[0.12,0.3,0.22,0.4]};
         assert!(Map::solve(&[a,incompatible],0).is_none());
+        assert!(Map::solve_scaled(&[a,incompatible],0,&[2.,0.5]).is_none());
+        let m=Map::solve_scaled(&[a,z],0,&[0.5,1.5]).unwrap();
+        assert!((m.inverse(0.225).unwrap()-0.1).abs()<1e-12);
+
     }
 }

@@ -56,6 +56,7 @@ internal object NexusCreatorDownstreamFeedback {
             "K02"->value.getString("schema")==NexusCreatorDownstreamCore.SCHEMA&&value.getString("consumerProfile")=="E07"
             "K03"->value.getString("schema")==NexusCreatorArtworkUseCore.SCHEMA&&value.getString("consumerProfile") in setOf("E01","E02")
             "K04"->value.getString("schema")==NexusCreatorStyleUseCore.SCHEMA&&value.getString("consumerProfile") in setOf("E01","E02")
+            "K06"->value.getString("schema")==NexusCreatorMotionUseCore.SCHEMA&&value.getString("consumerProfile")=="E04"
             "K01"->value.getString("schema")=="nexus.creator-downstream-recognition-use/1"&&value.getString("consumerProfile")=="E08"
             else->false
         }
@@ -94,7 +95,7 @@ internal object NexusCreatorDownstreamFeedback {
      * never converted into a synthetic score. Only a source-qualified
      * positive example can increase the priority of an already tested pair. */
     fun summary(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject{
-        if(pin.profile !in setOf("K01","K02","K03","K04"))return JSONObject()
+        if(pin.profile !in setOf("K01","K02","K03","K04","K06"))return JSONObject()
         return Index(c).use{index->
             val positive=index.example(c,pin,true);val failure=index.example(c,pin,false)
             JSONObject().put("verifiedPositiveUse",positive!=null).put("diagnosticFailure",failure!=null)
@@ -182,6 +183,17 @@ internal object NexusCreatorDownstreamFeedback {
      * Each final effective section is independently re-read by exact byte
      * offset and digest, not by opening the producer or replaying generation. */
     fun collect(c:Context,ref:NexusKnowledgeObservationQueue.Ref,receipt:JSONObject,receiptSha:String,s:CancellationSignal){
+        if(ref.profile=="K06"&&receipt.optString("profile")=="E04"){
+            val row=NexusKnowledgeFiles.resolve(c,ref.namespace,ref.sha)
+            val pin=NexusKnowledgeFiles.binding(row)
+            require(pin.profile==ref.profile&&pin.namespace==ref.namespace&&pin.revision==ref.revision&&pin.sha==ref.sha)
+            val value=NexusCreatorMotionUseCore.measure(pin,row.getString("manifestChunk"),receipt,receiptSha)?:return
+            val output=value.getString("outputSha256")
+            checked(c,pin,output)?.let{Index(c).use{index->index.remember(pin,it)};return}
+            value.put("consumerProfile","E04").put("consumerNamespace",receipt.getString("namespace"))
+                .put("consumerRevision",receipt.getString("revision")).put("consumerSha256",receipt.getString("executableSha256"))
+            retain(c,pin,output,value,s);return
+        }
         if(ref.profile=="K03"){collectArtwork(c,ref,receipt,receiptSha,s);return}
         if(ref.profile!="K02"||receipt.optString("profile")!="E07")return
         val used=NexusKnowledgeFiles.resolve(c,ref.namespace,ref.sha)

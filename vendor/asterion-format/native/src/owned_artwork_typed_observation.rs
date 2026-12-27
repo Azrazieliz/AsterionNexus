@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use sha2::{Digest,Sha256};
 pub(crate) const POLICY:&str="exact-observed-production-typed-fields/1";
 pub(crate) const RELATIONAL_POLICY:&str="exact-observed-production-typed-fields/2";
+pub(crate) const SPATIAL_POLICY:&str=super::reviewed_regions::SPATIAL;
 fn literal(v:&Value)->Option<&str>{v.as_str().map(str::trim).filter(|v|!v.is_empty()&&!v.chars().any(char::is_control))}
 fn whole(observation:&Value)->bool{
     let w=&observation["window"];
@@ -34,10 +35,19 @@ fn identities(source:&Value,b:&mut Budget<'_>)->Result<Vec<String>>{
 /// Return actual localized identity matches only when the separately
 /// admitted positive owner-review aperture includes visible pixels here.
 /// The match is a typed identity occurrence, never an inferred full bbox.
-pub(crate) fn construction(mut construction:Value,source:&Value,original:&str,observation:&Value,shape:&[usize],mask:&[f32],b:&mut Budget<'_>)->Result<(Value,Value)>{
+pub(crate) fn construction(construction:Value,source:&Value,original:&str,observation:&Value,shape:&[usize],mask:&[f32],b:&mut Budget<'_>)->Result<(Value,Value)>{
+    construction_mode(construction,source,original,observation,shape,mask,false,b)
+}
+pub(crate) fn construction_spatial(construction:Value,source:&Value,original:&str,observation:&Value,shape:&[usize],mask:&[f32],b:&mut Budget<'_>)->Result<(Value,Value)>{
+    construction_mode(construction,source,original,observation,shape,mask,true,b)
+}
+fn construction_mode(mut construction:Value,source:&Value,original:&str,observation:&Value,shape:&[usize],mask:&[f32],spatial:bool,b:&mut Budget<'_>)->Result<(Value,Value)>{
     if source["originalSha256"]!=original||observation["sha256"]!=original{return Err("E_EVIDENCE: exact original typed Artwork source identity".into());}
     let matched_binding=source["metadata"]["knowledgeStatus"]=="exact-source-and-digest-bound";
     let mut chars=if matched_binding{identities(source,b)?}else{Vec::new()};let mut tags=Vec::new();let mut local=None;let full=whole(observation);
+    let spatial_proof=if spatial&&matched_binding{
+        super::reviewed_regions::spatial_apertures(source,original,observation,shape,mask,&chars,b)?
+    }else{None};
     if full&&matched_binding{
         let mut seen=BTreeSet::new();for row in source["observations"].as_array().into_iter().flatten(){
             b.branch()?;if row["scope"]=="image"&&row["sourceTable"]=="fusion_image_canonical_tags"&&row["record"]["tag_scope"]=="illustration"{
@@ -48,16 +58,61 @@ pub(crate) fn construction(mut construction:Value,source:&Value,original:&str,ob
         // Reuse the exact reviewed original aperture admission; ordinary
         // image observations alone cannot attribute a partial crop to any
         // one of the source's Characters. Only identical resolved IDs can.
-        local=super::reviewed_regions::matched_identities(source,original,observation,shape,mask,&chars,b)?;
+        local=if spatial{spatial_proof.clone()}else{super::reviewed_regions::matched_identities(source,original,observation,shape,mask,&chars,b)?};
         let matched=local.as_ref().and_then(|v|v["identities"].as_array());
         chars.retain(|id|matched.is_some_and(|rows|rows.iter().any(|r|r["identity"]==*id)));
     }else{chars.clear();}
     if !chars.is_empty(){construction["characters"]=json!(chars.iter().map(|id|json!({"id":id})).collect::<Vec<_>>());}
     if !tags.is_empty(){construction["scene"]=json!({"tags":tags});}
-    let proof=crate::operative::digest_metered("artwork-observed-production-typed-fields",&construction,&mut |n|b.charge(n,0))?;
-    Ok((construction,json!({"schema":"asterion.artwork-observed-production-typed-fields/1","originalSha256":original,
+    let mut relation_count=0usize;
+    if let Some(actual)=&spatial_proof{
+        if let Some(rows)=actual["regions"].as_array().filter(|v|!v.is_empty()){
+            // Keep source receipts/mask digests in the independent training
+            // receipt, not thousands of incidental digest text tokens.
+            let regions=rows.iter().map(|row|json!({"id":row["id"],"characterIdentity":row["characterIdentity"],"bounds":row["bounds"],
+                "scope":row["scope"],"evidenceScope":row["evidenceScope"],"frame":row["frame"]})).collect::<Vec<_>>();
+            let relations=spatial_relations(&regions,b)?;relation_count=relations.len();
+            let key=if actual["wholeOriginal"]==true{"artworkObservation"}else{"reviewedLocalApertures"};
+            construction["scene"][key]=json!({"schema":"asterion.artwork-reviewed-source-geometry/1","regions":regions,"relations":relations,
+                "frame":if actual["wholeOriginal"]==true{"full-original-normalized"}else{"selected-original-window-normalized"},
+                "fullSubjectBoundsInferred":false});
+        }
+    }
+    let proof=crate::operative::digest_metered(if spatial{"artwork-observed-production-spatial-typed-fields"}else{"artwork-observed-production-typed-fields"},&construction,&mut |n|b.charge(n,0))?;
+    let mut receipt=json!({"schema":"asterion.artwork-observed-production-typed-fields/1","originalSha256":original,
         "metadataRevision":source["metadataRevision"],"exactMetadataBinding":matched_binding,"wholeOriginal":full,"characterIdentityCount":chars.len(),"sceneTagCount":tags.len(),
-        "localizedIdentityEvidence":local,"constructionDigest":proof,"claimsCanonicalTruth":false})))
+        "localizedIdentityEvidence":local,"constructionDigest":proof,"claimsCanonicalTruth":false});
+    if spatial{receipt["reviewedSpatialFields"]=json!(SPATIAL_POLICY);receipt["actualReviewedSpatialEvidence"]=json!(spatial_proof);receipt["actualSpatialRelations"]=json!(relation_count);}
+    Ok((construction,receipt))
+}
+/// Efficient nearest strictly separated aperture relations. A relation
+/// describes the actual reviewed visible/source regions, never full bodies,
+/// distance in 3D, identity inference, or occlusion order.
+fn spatial_relations(regions:&[Value],b:&mut Budget<'_>)->Result<Vec<Value>>{
+    let bounds=regions.iter().map(|row|->Result<[f64;4]>{
+        let values=row["bounds"].as_array().filter(|v|v.len()==4).ok_or("E_SHAPE: actual reviewed aperture bounds")?;
+        let mut a=[0.;4];for (i,v) in values.iter().enumerate(){a[i]=v.as_f64().filter(|n|n.is_finite()&&(0.0..=1.).contains(n)).ok_or("E_NUMERIC: actual reviewed aperture bounds")?;}
+        if a[0]>=a[2]||a[1]>=a[3]{return Err("E_SHAPE: actual nonempty reviewed aperture".into())}Ok(a)
+    }).collect::<Result<Vec<_>>>()?;
+    let mut result=Vec::new();
+    for(axis,kind)in [(0,"left"),(1,"above")]{
+        b.charge((regions.len()as u64).checked_mul(regions.len().max(1).ilog2()as u64+12).ok_or("E_LIMIT: actual reviewed aperture relation ordering")?,0)?;
+        let mut order=(0..regions.len()).collect::<Vec<_>>();
+        order.sort_by(|a,z|bounds[*a][axis].total_cmp(&bounds[*z][axis]).then_with(||a.cmp(z)));
+        for &i in &order{
+            b.check()?;
+            let start=order.partition_point(|&j|bounds[j][axis]<bounds[i][axis+2]);
+            for &j in &order[start..]{
+                b.charge(1,0)?;
+                if regions[i]["characterIdentity"]==regions[j]["characterIdentity"]{continue;}
+                let a=(bounds[i][axis]+bounds[i][axis+2])*0.5;let z=(bounds[j][axis]+bounds[j][axis+2])*0.5;
+                if z<=a{continue;}
+                result.push(json!({"id":format!("reviewed-{kind}-{i}-{j}"),"kind":kind,"from":regions[i]["id"],"to":regions[j]["id"],
+                    "minimum":z-a,"evidenceScope":"strictly-separated-reviewed-apertures"}));break;
+            }
+        }
+    }
+    Ok(result)
 }
 pub(crate) fn ordinal(seed:&Value)->Result<u64>{let d=Sha256::digest(serde_json::to_vec(seed)?);Ok(u64::from_le_bytes(d[..8].try_into()?))}
 pub(crate) fn construct(old:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
@@ -95,6 +150,22 @@ pub(crate) fn exact_relational_successor(old:&Value,new:&Value,b:&mut Budget<'_>
     if expected!=*new{return Err("E_INCOMPATIBLE: actual relational Artwork curriculum changed unrelated graph, source or optimizer".into());}
     Ok(BTreeSet::new())
 }
+pub(crate) fn construct_spatial(old:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let arch=&old["architecture"];
+    if !matches!(arch["profile"].as_str(),Some("E01"|"E02")){return Ok(None);}
+    let policy=&arch["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"];
+    if policy["regions"]!=true||policy["typedObservedFields"]!=RELATIONAL_POLICY||policy.get("reviewedSpatialFields").is_some(){return Ok(None);}
+    let graph=&arch["programs"]["native-conditioning"];
+    if ["labels","fields","adjacency","valid"].iter().any(|name|graph["inputs"].get(*name).is_none()){return Err("E_MODEL: actual typed Artwork spatial inputs".into());}
+    let size=crate::native_program::value_bytes(old,b.limits.memory_bytes,0)?;
+    if size.checked_mul(3).and_then(|n|n.checked_add(65536)).is_none_or(|v|v>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: actual typed Artwork spatial curriculum".into());}
+    let mut next=old.clone();next["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["reviewedSpatialFields"]=json!(SPATIAL_POLICY);Ok(Some(next))
+}
+pub(crate) fn exact_spatial_successor(old:&Value,new:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    let expected=construct_spatial(old,b)?.ok_or("E_INCOMPATIBLE: actual spatial Artwork curriculum not applicable")?;
+    if expected!=*new{return Err("E_INCOMPATIBLE: actual spatial Artwork curriculum changed unrelated graph, source or optimizer".into());}
+    Ok(BTreeSet::new())
+}
 #[cfg(test)]mod tests{
     use super::*;use std::{sync::atomic::AtomicBool,io::Write};
     fn original()->String{"ab".repeat(32)}
@@ -104,6 +175,46 @@ pub(crate) fn exact_relational_successor(old:&Value,new:&Value,b:&mut Budget<'_>
             {"scope":"image","sourceTable":"fusion_image_canonical_tags","record":{"tag_scope":"character_observed","tag_name":"subject characteristic"}}]})}
     fn window(whole:bool)->Value{if whole{json!({"sha256":original(),"artworkScale":"overview","nativeWindowPreserved":false,"window":{"start":[0,0,0],"sourceShape":[4,4,8],"coordinateSystem":"whole-original-aspect-preserving-projection"},"nativeMetadata":{"conditioning":{"sourceWindow":[0,0,8,4]}}})}
         else{json!({"sha256":original(),"artworkScale":"detail","nativeWindowPreserved":true,"window":{"sourceShape":[4,4,8],"start":[0,0,0],"validExtent":[4,4,4],"coordinateSystem":"original-source-index"}})}}
+    fn review(id:&str,aperture:&str,raw:&[u8])->Value{
+        let mut enc=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::default());enc.write_all(raw).unwrap();let compressed=enc.finish().unwrap();
+        let hex=compressed.iter().map(|v|format!("{v:02x}")).collect::<String>();
+        json!({"scope":"reviewed-region","sourceTable":"fusion_e08_region_teaching","record":{"scope":"subject","positive":1,"term":id,
+            "source_sha":original(),"authority":1,"edition":"aa".repeat(64),"proof":"cd".repeat(64),"event":"review","aperture":aperture,
+            "source_support_json":{"schema":"nexus.reviewed-source-region/1","encoding":"zlib-delta-varint-half-open-runs/1","sourceSha256":original(),
+                "sourceExtent":[4,8],"sourcePixelCount":4,"runCount":2,"runDigest":format!("{:x}",Sha256::digest(raw)),"runsZlibHex":hex,
+                "aperture":aperture,"actualOriginalSupport":true,"claimsCanonicalTruth":false}}})
+    }
+    #[test]fn exact_reviewed_overview_spatial_relations_and_partial_coordinates_are_not_guessed()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let mut actual=source();let observations=actual["observations"].as_array_mut().unwrap();
+        observations.push(review("character-A","A",[0,2,6,2].as_slice()));observations.push(review("character-B","B",[6,2,6,2].as_slice()));
+        let mut full=window(true);
+        full["window"]["validExtent"]=json!([4,2,4]);full["window"]["outputCanvas"]=json!([4,2]);
+        full["nativeMetadata"]["conditioning"]["globalOutputGrid"]=json!({"canvas":[4,2],"origin":[0,0]});
+        let mut mask=vec![0.;64];for k in 0..4{mask[k*16..k*16+8].fill(1.);}
+        let base=json!({"operation":"same original refinement"});
+        let (whole,proof)=construction_spatial(base.clone(),&actual,&original(),&full,&[1,4,4,4],&mask,&mut b)?;
+        let regions=&whole["scene"]["artworkObservation"]["regions"];let relations=&whole["scene"]["artworkObservation"]["relations"];
+        assert_eq!(regions[0]["bounds"],json!([0.,0.,0.25,0.5]));assert_eq!(regions[1]["bounds"],json!([0.75,0.,1.,0.5]));
+        assert_eq!(relations.as_array().unwrap().len(),1);assert_eq!(relations[0]["kind"],"left");assert_eq!(relations[0]["minimum"],0.75);
+        assert_eq!(whole["scene"]["artworkObservation"]["fullSubjectBoundsInferred"],false);assert_eq!(proof["actualSpatialRelations"],1);
+        let (legacy,_)=construction(base.clone(),&actual,&original(),&full,&[1,4,4,4],&mask,&mut b)?;
+        assert!(legacy["scene"].get("artworkObservation").is_none());
+        let mut partial=window(false);partial["window"]["validExtent"]=json!([4,2,4]);
+        let local_mask=vec![1.;32];
+        let (local,_)=construction_spatial(base.clone(),&actual,&original(),&partial,&[1,4,2,4],&local_mask,&mut b)?;
+        assert!(local["scene"].get("artworkObservation").is_none());
+        assert_eq!(local["characters"],json!([{"id":"character-A"}]));
+        assert_eq!(local["scene"]["reviewedLocalApertures"]["regions"][0]["bounds"],json!([0.,0.,0.5,1.]));
+        let mut hidden=vec![0.;32];hidden[24..].fill(1.);
+        let (invisible,_)=construction_spatial(base.clone(),&actual,&original(),&partial,&[1,4,2,4],&hidden,&mut b)?;
+        assert!(invisible.get("characters").is_none()&&invisible["scene"].get("reviewedLocalApertures").is_none());
+        let mut contradictory=actual.clone();
+        contradictory["observations"].as_array_mut().unwrap().push(review("character-B","A",[6,2,6,2].as_slice()));
+        let (conflicting,proof)=construction_spatial(base,&contradictory,&original(),&full,&[1,4,4,4],&mask,&mut b)?;
+        assert_eq!(proof["actualReviewedSpatialEvidence"]["conflictingApertures"],1);assert_eq!(conflicting["scene"]["artworkObservation"]["regions"].as_array().unwrap().len(),1);
+        Ok(())
+    }
     #[test]fn full_original_labels_never_mislabel_partial_tile()->Result<()>{
         let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);let shape=vec![1,4,4,4];let mask=vec![1.;64];let base=json!({"operation":"same original refinement"});
         let (actual,p)=construction(base.clone(),&source(),&original(),&window(true),&shape,&mask,&mut b)?;

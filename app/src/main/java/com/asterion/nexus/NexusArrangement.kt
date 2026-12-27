@@ -21,6 +21,7 @@ internal object NexusArrangement {
     private const val CAUSAL_ARTIST="asterion.sound-artist-causal-dynamics/1"
     private const val HARMONIC_JOIN="asterion.sound-periodic-join/1"
     private const val HEADROOM_BRIDGE="asterion.sound-headroom-bridge/1"
+    private const val EMERGENT_RHYTHM="asterion.sound-emergent-accent-conditioning/1"
     private const val MACRO_REPRISE="asterion.sound-acoustic-macro-reprise/1"
     internal fun header(frames:Int,rate:Int,channels:Int)=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply{
         val stride=Math.multiplyExact(3,channels)
@@ -333,6 +334,9 @@ internal object NexusArrangement {
             if(sectionRelation){record.put("actualSectionRelationPolicy",SECTION_RELATION);selected=select(record)}
             val headroomBridge=route==null&&approvedTask==null&&!barMemory&&!retained(selected.work)
             if(headroomBridge){record.put("headroomBridgePolicy",HEADROOM_BRIDGE);selected=select(record)}
+            val emergentRhythm=durationUs!=null&&autoGoal&&causalHistoryAvailable&&!barMemory&&
+                layout.optString("rhythmicClockPolicy")=="asterion.sound-accent-clock-conditioning/1"&&!retained(selected.work)
+            if(emergentRhythm){record.put("emergentRhythmPolicy",EMERGENT_RHYTHM);selected=select(record)}
             val legacy=selected.legacySeed
             if(!legacy)record.put("streamPolicy",POLICY)
             val key=selected.work
@@ -400,6 +404,11 @@ internal object NexusArrangement {
                             require(p.sha.matches(value.getString("digest"))&&body.getString("schema")=="asterion.causal-sound-history/1"&&
                                 body.getString("revision")==pin.revision&&body.getString("root")==record.getString("seed")&&
                                 body.getLong("position")==next.toLong()&&body.getString("lastPcmSha256")==sha&&body.getInt("channels")==channels)
+                            if(emergentRhythm){
+                                val clock=body.getJSONObject("emergentRhythm")
+                                require(clock.getString("policy")==EMERGENT_RHYTHM&&clock.getLong("through")==next.toLong()&&
+                                    clock.getInt("rate")==rate&&clock.getInt("channels")==channels)
+                            }else require(!body.has("emergentRhythm"))
                             return value
                         }
                         fun historyStream(position:Int,count:Int)=JSONObject().put("policy",POLICY).put("root",record.getString("seed"))
@@ -522,6 +531,7 @@ internal object NexusArrangement {
                                     val observation=JSONObject().put("mode","history-observe").put("stream",historyStream(position,n))
                                         .put("pcm24Hex",p.hex(data)).put("sha256",digest)
                                     history?.let{observation.put("history",it)}
+                                    if(emergentRhythm)observation.put("emergentRhythmPolicy",EMERGENT_RHYTHM)
                                     if(sectionRelation){
                                         observation.put("sectionClock",sectionClock(section)).put("score",planned[section])
                                         if(rhythmicClock&&!legacy)observation.put("rhythmicClock",JSONObject().put("policy","asterion.sound-accent-clock-conditioning/1").put("bpm",bpm))
@@ -561,6 +571,7 @@ internal object NexusArrangement {
                                 val q=JSONObject().put("mode","continue").put("score",planned[section]).apply{
                                     if(harmonicJoin)put("harmonicJoinPolicy",HARMONIC_JOIN)
                                     if(headroomBridge)put("headroomBridgePolicy",HEADROOM_BRIDGE)
+                                    if(emergentRhythm)put("emergentRhythmPolicy",EMERGENT_RHYTHM)
                                     if(causalArtist)put("artistDynamicsPolicy",CAUSAL_ARTIST)
                                     if(sectionRelation)put("sectionClock",sectionClock(section))
                                 }
@@ -611,6 +622,13 @@ internal object NexusArrangement {
                                     require(clock.getString("policy")=="asterion.sound-accent-clock-conditioning/1"&&clock.getInt("bpm")==bpm&&
                                         clock.getLong("position")==position.toLong()&&clock.getLong("tempoBin")==bpm.toLong()&&
                                         clock.getLong("phaseBin")==phase&&!clock.getBoolean("claimsDeliveredBeatAccuracy")&&!clock.getBoolean("independentMusicalQualityAccepted"))
+                                }
+                                r.optJSONObject("emergentRhythm")?.let{clock->
+                                    require(emergentRhythm&&clock.getString("policy")==EMERGENT_RHYTHM&&
+                                        clock.getLong("observedThrough")==position.toLong()&&clock.getLong("observedOrigin")>=0&&
+                                        clock.getLong("span")>0&&Math.addExact(clock.getLong("observedOrigin"),clock.getLong("span"))<=position.toLong()&&clock.getLong("intervals")>=2&&
+                                        clock.getLong("tempoBin") in 30L..300L&&clock.getLong("phaseBin") in 0L..63L&&
+                                        !clock.getBoolean("usesFutureTarget")&&!clock.getBoolean("claimsDeliveredBeatAccuracy"))
                                 }
                                 r.optJSONObject("acousticMacroPlan")?.let{plan->plan.optJSONObject("acousticPrior")?.let{prior->
                                     require(macroLanguageAvailable&&prior.getString("policy")=="asterion.sound-acoustic-macro-language/1"&&prior.getLong("observedThrough")==plan.getLong("plannedAt")&&

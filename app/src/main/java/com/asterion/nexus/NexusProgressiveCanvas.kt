@@ -1219,7 +1219,25 @@ internal object NexusProgressiveCanvas {
                                         when(registration.getString("state")){
                                             "registered"->{
                                                 if(actualProtocol==NexusArtworkGlobalField.AXIS_LAYOUT){
-                                                    require(registration.getBoolean("nonfolding")&&registration.getBoolean("rigidObservedApertures")&&registration.getJSONArray("anchors").length()>=2)
+                                                    val anchors=registration.getJSONArray("anchors")
+                                                    require(registration.getBoolean("nonfolding")&&anchors.length()>=2)
+                                                    if(!registration.getBoolean("rigidObservedApertures")){
+                                                        require(registration.getBoolean("isotropicObservedApertures"))
+                                                        var resized=false
+                                                        for(i in 0 until anchors.length()){
+                                                            val row=anchors.getJSONObject(i);val scale=row.getDouble("isotropicScale")
+                                                            require(scale.isFinite()&&scale>0.0)
+                                                            resized=resized||scale!=1.0
+                                                            val bounds=listOf("actual","authored","observedAfter").map{field->
+                                                                val value=row.getJSONArray(field);require(value.length()==4)
+                                                                (0..3).map{value.getDouble(it)}.also{a->require(a.all{it.isFinite()&&it in 0.0..1.0}&&a[2]>a[0]&&a[3]>a[1])}
+                                                            }
+                                                            val fit=view.getJSONArray("fitted")
+                                                            val quantum=1.0/minOf(fit.getInt(2),fit.getInt(3))
+                                                            for(axis in 0..1)require(kotlin.math.abs((bounds[0][axis+2]-bounds[0][axis])*scale-(bounds[2][axis+2]-bounds[2][axis]))<=quantum+1e-12)
+                                                        }
+                                                        require(resized)
+                                                    }
                                                     for(field in listOf("horizontalKnots","verticalKnots")){
                                                         val knots=registration.getJSONArray(field);require(knots.length()>=2)
                                                         var x=-1.0;var y=-1.0

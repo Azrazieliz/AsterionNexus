@@ -183,6 +183,12 @@ fn fit_policy(asset:&Value,observations:Vec<Value>,b:&mut Budget,c:&AtomicBool)-
         let mut keys=Vec::with_capacity(data.len());
         for (i,row) in data.iter().enumerate(){b.charge(48,c)?;let p=vector::<3>(row)?;for j in 0..3{low[j]=low[j].min(p[j]);high[j]=high[j].max(p[j]);}
             let key=position_key(p);keys.push(key);equal.entry(key).or_default().entry(id).or_default().push(json!({"component":id,"vertex":i}));}
+        // A decoded editable morph is an independent basis, not a
+        // static mesh. Without matching source morph correspondence, the
+        // optional image fit retains its actual undeformed base.
+        if component.get("morphTargets").or_else(||component.get("morph_targets")).and_then(Value::as_array).is_some_and(|v|!v.is_empty()){
+            for i in 0..data.len(){b.reserve(128+id.len()as u64)?;protected.push(json!({"component":id,"vertex":i}));}
+        }
         let mut incidence=BTreeMap::<[usize;2],(usize,[usize;2])>::new();
         for row in faces{let tri=vector_face(row,data.len())?;for i in 0..3{b.charge(32,c)?;
             let dir=[tri[i],tri[(i+1)%3]];let mut edge=dir;edge.sort_unstable();

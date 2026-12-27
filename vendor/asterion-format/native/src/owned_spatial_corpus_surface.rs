@@ -5,6 +5,7 @@ use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 use std::sync::atomic::AtomicBool;
 #[path="owned_spatial_corpus_rig_surface.rs"]pub(crate) mod rig;
+#[path="owned_spatial_corpus_morph_surface.rs"]pub(crate) mod morph;
 
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_SHAPE: actual source surface field".into())}
 fn cap(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().ok_or("E_TYPE: signed surface extent")?)?)}
@@ -77,17 +78,21 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         // width; the exact serialization is checked below, never truncated.
         let max_faces=(t.saturating_sub(1024)/900).max(1);
         let mut patch_policy=patch_policy;patch_policy["maximumFaces"]=json!(cap(&patch_policy,"maximumFaces")?.min(max_faces));
+        if selection["role"]=="surface-morph"{patch_policy["maximumSurfaceTokenBytes"]=json!(t);}
         let patch=crate::owned_spatial_corpus_patch::extract(decoded,selection,&patch_policy,b,c)?;
         let vertices=count_mask(&patch,"positionValid")?;let faces=count_mask(&patch,"faceValid")?;
         // Legacy signed recipes remain static-only: a bind accessor is
         // neither the current world pose nor a measured posed surface.
         // The new explicit surface-uv curriculum rebases a real original
         // skin to an internally consistent editable bind-world model.
-        let rigged=patch["source"]["frame"]=="original-accessor"&&matches!(selection["role"].as_str(),Some("surface-uv"|"surface-geometry"));
-        if !rigged&&patch["source"]["frame"]!="original-active-world-metres"{return Err("E_EVIDENCE: original static world-surface label not established; use original rig event curriculum".into());}
+        let source_node=index(&patch["source"]["node"])?;
+        let actual_morph=selection["role"]=="surface-morph"&&patch["source"]["frame"]=="original-accessor";
+        let rigged=patch["source"]["frame"]=="original-accessor"&&(matches!(selection["role"].as_str(),Some("surface-uv"|"surface-geometry"))||
+            actual_morph&&!decoded["nodes"][source_node]["skin"].is_null());
+        if !rigged&&!actual_morph&&patch["source"]["frame"]!="original-active-world-metres"{return Err("E_EVIDENCE: original static world-surface label not established; use original rig event curriculum".into());}
         let uv_count=count_mask(&patch,"texcoordValid")?;
         let has_uv=uv_count==vertices;
-        let recover_uv=selection["role"]=="surface-geometry"&&uv_count==0&&
+        let recover_uv=matches!(selection["role"].as_str(),Some("surface-geometry"|"surface-morph"))&&uv_count==0&&
             crate::owned_spatial_corpus_patch::no_material_maps(decoded,&patch["source"]["observedSourceMaterial"]);
         if !has_uv&&!recover_uv{return Err("E_EVIDENCE: original UV observation missing; do not invent a trained texture chart".into());}
         b.reserve((vertices as u64).checked_mul(512).and_then(|n|n.checked_add((faces as u64).checked_mul(1024)?))
@@ -153,6 +158,8 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
             // represented in the source GLB binary32 round-trip precision.
             rig_receipt=Some(learned["receipt"].clone());
         }
+        let morph_receipt=if selection["role"]=="surface-morph"{morph::prepare(decoded,&patch,&mut target,b,c)?}else{None};
+        if actual_morph&&!rigged&&morph_receipt.is_none(){return Err("E_EVIDENCE: actual accessor source lacks an independently verified morph or skin basis".into());}
         let wire=serde_json::to_string(&target)?;
         if wire.len().checked_add(1).is_none_or(|x|x>t){
             if rigged{return Err("E_EVIDENCE: complete original rig surface target exceeds actual signed sequence capacity".into());}
@@ -161,7 +168,6 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         for (i,v) in wire.as_bytes().iter().enumerate(){targets[i]=8+*v as i64;tokens[i+1]=8+*v as i64;}
         targets[wire.len()]=2;
         let mut brief_tokens=vec![0;brief];brief_tokens[0]=1;
-        let source_node=index(&patch["source"]["node"])?;
         let label=decoded["nodes"][source_node]["name"].as_str().unwrap_or("");
         let mut at=1;
         for ch in label.chars(){let mut utf=[0;4];let bytes=ch.encode_utf8(&mut utf).as_bytes();if at+bytes.len()>=brief{break;}
@@ -191,6 +197,7 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
                 "localSurfaceStudy":true,"surfaceJson":target,"actualAuthoredUVs":has_uv,"derivedNormalCount":derived,"typedConstruction":construction,
                 "neutralNativeControlsUnobserved":true,"physicalCalibrationClaimed":false,"independentEvaluation":false}});
         if let Some(receipt)=rig_receipt{result["source"]["originalRigBindSurface"]=receipt;}
+        if let Some(receipt)=morph_receipt{result["source"]["originalMorphBasis"]=receipt;}
         if recover_uv{result["source"]["uvObservationScope"]=json!({"state":"unobserved-original-chart","derivedUvTargets":false,"nativeRecoveryRequested":true,"actualMaterialMapsAbsent":true});}
         if selection["materialMapCurriculum"]=="glTF-PBR-map-role/3"{result["source"]["nativeControlsUnobserved"]=json!(false);result["source"]["materialMapCurriculum"]=selection["materialMapCurriculum"].clone();}
         Ok(result)
@@ -251,6 +258,35 @@ mod tests{
         let observed=prepare(&mapped,&selection,&policy,&mut b,&c)?;
         assert_eq!(observed["source"]["surfaceJson"]["components"][0]["uv"],json!([[0.,0.],[1.,0.],[0.,1.]]));
         assert_eq!(observed["source"]["surfaceJson"]["surfaceConstruction"]["components"][0]["uvMode"],"preserve");
+        Ok(())
+    }
+    #[test]fn actual_morph_glb_teaches_complete_editable_coefficients_and_default_weights()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let source=json!({"lengthUnit":"m","frame":"world","componentCoordinates":"bind-world","matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind",
+            "components":[{"id":"expression","vertices":[[0.,0.,0.],[2.,0.,0.],[1.,1.,0.]],"triangles":[[0,1,2]],
+                "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"uv":[[0.,0.],[1.,0.],[0.5,1.]],"material":0,
+                "tangents":[[1.,0.,0.,1.],[1.,0.,0.,1.],[1.,0.,0.,1.]],
+                "morphTargets":[{"positions":[[0.,0.,0.],[0.,0.,0.],[0.125,0.,0.25]],"normals":[[0.,0.,0.],[0.,0.,0.],[0.125,0.,0.]]},
+                    {"positions":[[0.,0.,0.],[0.25,0.,0.],[0.,0.,0.]],"tangents":[[0.,0.,0.],[0.,0.125,0.],[0.,0.,0.]]}],
+                "morphWeights":[0.375,0.125],"joint_indices":[],"weights":[]}],
+            "joints":[],"inverse_bind_matrices":[],"materials":[{"id":"skin","base_color":[1.,1.,1.,1.],"metallic":0.,"roughness":1.}]});
+        let program=json!({"schema":"asterion.codec/1","format":"glb","input":"media"});
+        let encoded=crate::owned_codec::encode(&program,&json!({"media":source}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&program,&json!({"bytes":encoded["bytes"]}),&mut b,&cancel)?;
+        let policy=json!({"events":{"maximumVertices":3,"maximumFaces":2,"maximumNodes":16,"tokenCapacity":8192,"jointCapacity":8,"briefCapacity":32}});
+        let selection=json!({"schema":"asterion.original-spatial-patch-auto/1","window":0,"role":"surface-morph"});
+        let actual=prepare(&decoded,&selection,&policy,&mut b,&cancel)?;
+        let target=&actual["source"]["surfaceJson"];
+        assert_eq!(target["components"][0]["vertices"],source["components"][0]["vertices"]);
+        assert_eq!(target["components"][0]["morphTargets"],source["components"][0]["morphTargets"]);
+        assert_eq!(target["components"][0]["morphWeights"],source["components"][0]["morphWeights"]);
+        assert_eq!(target["components"][0]["tangents"],source["components"][0]["tangents"]);
+        assert_eq!(actual["source"]["originalMorphBasis"]["posedSurfaceClaimed"],false);
+        assert_eq!(actual["source"]["originalMorphBasis"]["completeTargetRoster"],true);
+        let reopened=crate::owned_codec::encode(&program,&json!({"media":target}),&mut b,&cancel)?;
+        let reopened=crate::owned_codec::decode(&program,&json!({"bytes":reopened["bytes"]}),&mut b,&cancel)?;
+        assert_eq!(reopened["parts"][0]["morphTargets"],decoded["parts"][0]["morphTargets"]);
+        assert_eq!(reopened["parts"][0]["morphWeights"],decoded["parts"][0]["morphWeights"]);
         Ok(())
     }
     #[test]fn real_rigged_glb_surface_teacher_keeps_editable_bind_skin()->Result<()>{

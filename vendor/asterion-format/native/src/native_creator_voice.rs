@@ -223,7 +223,7 @@ impl NativeSession{
             header(&checked,manifest,identity,memory)?};
         let ids=selectors(&captured["sampleObjects"])?;
         if !(2..=32).contains(&ids.len()){return Err("E_INCOMPLETE: require 2–32 retained vocal samples".into())}
-        let mut roots=BTreeSet::new();let mut measurements=Vec::new();let mut periodic=Vec::new();
+        let mut roots=BTreeSet::new();let mut register_originals=BTreeSet::new();let mut measurements=Vec::new();let mut periodic=Vec::new();
         for id in ids{
             let record=self.source.record("objects",&id,b)?.ok_or("E_INCOMPLETE: vocal sample")?;
             let sample=&record["payload"];
@@ -255,9 +255,15 @@ impl NativeSession{
             if info["info"]["sha256"]!=digest||!roots.insert(digest){return Err("E_INTEGRITY: duplicate or altered vocal sample".into())}
             let clip=crate::knowledge_audio::read(&bytes,b)?;
             measurements.push(crate::knowledge_audio::measure(&clip.samples,clip.rate,b)?);
-            periodic.push(crate::knowledge_audio::periodic_voice_observation(&clip.samples,clip.rate,b)?);
+            let mut observation=crate::knowledge_audio::periodic_voice_observation(&clip.samples,clip.rate,b)?;
+            if observation.3.is_some()&&!crate::knowledge_audio::decoded_vocal_witness(&clip,b)?.is_some_and(|digest|register_originals.insert(digest)){
+                observation.3=None;
+            }
+            periodic.push(observation);
         }
-        let result=json!({"model":crate::knowledge_audio::voice_with_periodic(&measurements,&periodic)?,"strength":1.,
+        let mut model=crate::knowledge_audio::voice_with_periodic(&measurements,&periodic)?;
+        if model.get("registerResonanceAssessment").is_some(){model["registerResonanceAssessment"]["distinctDecodedOriginals"]=json!(register_originals.len());}
+        let result=json!({"model":model,"strength":1.,
             "attributedCharacter":identity,"evidence":roots,"canonicalOutput":false});
         b.output(&result)?;Ok(result)
     }

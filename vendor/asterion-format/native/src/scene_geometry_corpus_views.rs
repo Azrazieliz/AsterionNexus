@@ -91,6 +91,7 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
                 "bindAccessorMayDifferFromRenderedPose":source["frame"]=="original-accessor","sourceUnmodified":true}});
             if let Some(rig)=original["source"].get("originalRigBindSurface"){result["source"]["appearanceSurfaceTarget"]["originalRigBindSurface"]=rig.clone();}
             if let Some(uv)=original["source"].get("uvObservationScope"){result["source"]["appearanceSurfaceTarget"]["uvObservationScope"]=uv.clone();}
+            if let Some(morph)=original["source"].get("originalMorphBasis"){result["source"]["appearanceSurfaceTarget"]["originalMorphBasis"]=morph.clone();}
             return Ok(result);
         }
         let node=usize::try_from(source["node"].as_u64().ok_or("E_TYPE: selected source node")?)?;
@@ -245,7 +246,9 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
         }
         let rig_without_visible=kind=="surface-reference"&&surface.as_ref().is_some_and(|s|s["source"].get("originalRigBindSurface").is_some())&&
             ref_valid.iter().all(|v|*v==0.);
-        if rn>0&&ref_valid.iter().all(|v|*v==0.)&&!rig_without_visible||dn>0&&depth_valid.iter().all(|v|*v==0.){
+        let morph_without_visible=kind=="surface-reference"&&surface.as_ref().is_some_and(|s|s["source"].get("originalMorphBasis").is_some())&&
+            ref_valid.iter().all(|v|*v==0.);
+        if rn>0&&ref_valid.iter().all(|v|*v==0.)&&!rig_without_visible&&!morph_without_visible||dn>0&&depth_valid.iter().all(|v|*v==0.){
             return Err("E_EVIDENCE: selected geometry span has no visible source-derived study support".into());
         }
         let mut fields=json!({});
@@ -257,8 +260,10 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
             let original=surface.as_ref().ok_or("E_INTERNAL: actual appearance-conditioned original surface")?;
             for key in ["brief_tokens","tokens","targets"]{fields[key]=original["fields"][key].clone();}
             appearance_target=json!({"actualOriginalDerived":true,"surfaceTarget":original["source"]["surfaceJson"],
-                "explicitReferenceDropout":rig_without_visible,"activeViewRequest":wanted,"independentCalibration":false});
+                "explicitReferenceDropout":rig_without_visible||morph_without_visible,"activeViewRequest":wanted,"independentCalibration":false});
             if let Some(uv)=original["source"].get("uvObservationScope"){appearance_target["uvObservationScope"]=uv.clone();}
+            if let Some(morph)=original["source"].get("originalMorphBasis"){appearance_target["originalMorphBasis"]=morph.clone();
+                if morph_without_visible{appearance_target["referenceState"]=json!("actual-morph-basis-retained-no-visible-default-posed-view");}}
             if let Some(rig)=original["source"].get("originalRigBindSurface"){
                 appearance_target["originalRigBindSurface"]=rig.clone();
                 if rig_without_visible{appearance_target["referenceState"]=json!("actual-rig-bind-teacher-retained-no-visible-posed-view");}

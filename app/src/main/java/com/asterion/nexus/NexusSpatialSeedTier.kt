@@ -15,14 +15,14 @@ internal object NexusSpatialSeedTier{
         val retainedRollbackBytes get()=Math.multiplyExact(denseStateBytes,2)
     }
     fun options(profile:String):List<Source> = when(profile){
-        "E03"->listOf(Source("studio-unmapped-pbr-rig-v4",10_424_962_616L,768*MIB),Source("large-unmapped-pbr-rig-v4",3_864_586_808L,512*MIB),Source("professional-unmapped-pbr-rig-v4",627_367_224L,320*MIB))
+        "E03"->listOf(Source("studio-morph-surface-v5",10_424_962_616L,768*MIB),Source("large-morph-surface-v5",3_864_586_808L,512*MIB),Source("professional-morph-surface-v5",627_367_224L,320*MIB))
         "E04"->listOf(Source("studio-appearance-memory-v1",13_243_622_421L,128*MIB),Source("large-appearance-memory-v1",4_944_963_605L,128*MIB),Source("professional-appearance-memory-v1",803_216_405L,128*MIB))
         else->error("Unsupported native spatial source profile")
     }
     /** Exact historical source identifiers are valid only when reopened,
      * never selected by a new E03 initialization. */
     private fun retainedOptions(profile:String):List<Source> = if(profile=="E03")
-        options(profile)+listOf(Source("studio-pbr-rig-reference-v3",10_424_962_616L,768*MIB),Source("large-pbr-rig-reference-v3",3_864_586_808L,512*MIB),Source("professional-pbr-rig-reference-v3",627_367_224L,320*MIB),Source("studio-rig-reference-v2",10_424_962_616L,768*MIB),Source("studio-reference-v1",10_424_962_616L,768*MIB),Source("large-rig-reference-v2",3_864_586_808L,512*MIB),Source("professional-rig-reference-v2",627_367_224L,320*MIB),
+        options(profile)+listOf(Source("studio-unmapped-pbr-rig-v4",10_424_962_616L,768*MIB),Source("large-unmapped-pbr-rig-v4",3_864_586_808L,512*MIB),Source("professional-unmapped-pbr-rig-v4",627_367_224L,320*MIB),Source("studio-pbr-rig-reference-v3",10_424_962_616L,768*MIB),Source("large-pbr-rig-reference-v3",3_864_586_808L,512*MIB),Source("professional-pbr-rig-reference-v3",627_367_224L,320*MIB),Source("studio-rig-reference-v2",10_424_962_616L,768*MIB),Source("studio-reference-v1",10_424_962_616L,768*MIB),Source("large-rig-reference-v2",3_864_586_808L,512*MIB),Source("professional-rig-reference-v2",627_367_224L,320*MIB),
             Source("large-reference-v1",3_864_586_808L,512*MIB),Source("professional-reference-v1",627_367_224L,320*MIB),
             Source("large",3_864_586_808L,512*MIB),Source("professional",627_367_224L,256*MIB))
         else if(profile=="E04")options(profile)+listOf(Source("studio",13_243_622_421L,128*MIB),Source("large",4_944_963_605L,128*MIB),Source("professional",803_216_405L,128*MIB)) else options(profile)
@@ -42,6 +42,8 @@ internal object NexusSpatialSeedTier{
             tier.getString("nativeMaterialMapCurriculum")=="glTF-PBR-map-role/3")
         if(expected.endsWith("-unmapped-pbr-rig-v4"))require(tier.getString("derivedFromSourceTier")==expected.replace("-unmapped-pbr-rig-v4","-pbr-rig-reference-v3")&&
             tier.getString("nativeUnmappedSurfaceCurriculum")=="actual-original-unmapped-surface/4")
+        if(expected.endsWith("-morph-surface-v5"))require(tier.getString("derivedFromSourceTier")==expected.replace("-morph-surface-v5","-unmapped-pbr-rig-v4")&&
+            tier.getString("nativeMorphSurfaceCurriculum")=="actual-original-morph-basis/5")
         if(expected.endsWith("-appearance-memory-v1"))require(tier.getString("derivedFromSourceTier")==expected.removeSuffix("-appearance-memory-v1")&&
             tier.getString("nativeAppearanceMemoryCurriculum")=="observed-causal-appearance-regions/1")
         require(tier.getString("id")==selected.key&&tier.getLong("declaredTrainableParameters")==selected.parameters&&

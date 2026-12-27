@@ -772,6 +772,11 @@ fn fit_inner(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,cor
     let mut authored_normals=0usize;let mut carried_tangents=0usize;let mut unresolved_tangents=0usize;
     for c in result["components"].as_array_mut().ok_or("E_TYPE: mutable components")?{
         let (offset,n)=offsets[c["id"].as_str().ok_or("E_TYPE: component identity")?];
+        // A protected independent morph basis whose base positions
+        // stayed exact needs no shading transport; preserve its actual
+        // authored normals/tangents and coefficient basis verbatim.
+        if c.get("morphTargets").or_else(||c.get("morph_targets")).and_then(Value::as_array).is_some_and(|v|!v.is_empty())&&
+            p[offset..offset+n]==original[offset..offset+n]{continue;}
         c["vertices"]=json!(&p[offset..offset+n]);
         let (authored,carried,unresolved)=shading.transport(c,offset,n,budget,cancel)?;
         authored_normals+=authored;carried_tangents+=carried;unresolved_tangents+=unresolved;

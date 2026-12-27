@@ -49,13 +49,14 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     }
     if let Some(policy)=value.get("selfSupervision"){
         let schema=if architecture["profile"]=="E02"{"asterion.e02-same-original-interventions/1"}else{"asterion.e01-same-original-interventions/1"};
-        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=11).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance")))||
+        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=12).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"))) ||
             policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none()||
             policy.get("localDetail").is_some_and(|v|v!=LOCAL_DETAIL||architecture["source"]["imageProfile"].get("artworkTextureCurriculum").is_none())||
             policy.get("reviewedRegions").is_some_and(|v|v!=reviewed_regions::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
             policy.get("orientedDetail").is_some_and(|v|v!=orientation::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
             policy.get("refinementSource").is_some_and(|v|v!=refinement::POLICY||policy["regions"]!=true)||
             policy.get("typedObservedFields").is_some_and(|v|(v!=typed_observation::POLICY&&v!=typed_observation::RELATIONAL_POLICY)||policy["regions"]!=true)||
+            policy.get("reviewedSpatialFields").is_some_and(|v|v!=typed_observation::SPATIAL_POLICY||policy["typedObservedFields"]!=typed_observation::RELATIONAL_POLICY||policy["regions"]!=true)||
             policy.get("radiancePyramid").is_some_and(|v|v!=radiance::POLICY||policy["regions"]!=true)||
             policy.get("foundationEndpoint").is_some_and(|v|v!=foundation::POLICY||policy["regions"]!=true)||
             policy.get("codecRadiance").is_some_and(|v|v!=codec_radiance::POLICY||policy["regions"]!=true||architecture["source"]["imageProfile"]["artworkDetailPacking"].get("interiorWeight").is_none()){
@@ -645,11 +646,17 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                         .map(|r|&r["sourceObservation"]).ok_or("E_EVIDENCE: exact typed Artwork original receipt")?;
                     let mut proof=json!({"schema":"asterion.artwork-observed-production-typed-fields/1","originalSha256":hash,"claimsCanonicalTruth":false,"state":"intervention-only"});
                     let construction=if let Some(source)=source_metadata(row,&hash)?{
-                        let (observed,receipt)=typed_observation::construction(construction,source,&hash,native,&media.shape,&mask,b)?;proof=receipt;observed
+                        let (observed,receipt)=if config["selfSupervision"]["reviewedSpatialFields"]==typed_observation::SPATIAL_POLICY{
+                            typed_observation::construction_spatial(construction,source,&hash,native,&media.shape,&mask,b)?
+                        }else{typed_observation::construction(construction,source,&hash,native,&media.shape,&mask,b)?};proof=receipt;observed
                     }else{construction};
                     let profile=&architecture["source"]["imageProfile"];let ordinal=typed_observation::ordinal(&seed)?;
                     let(page,index,count)=if config["selfSupervision"]["typedObservedFields"]==typed_observation::RELATIONAL_POLICY{
-                        let (page,index,count,bridges)=crate::native_session::visual_relational_selected_page(&construction,profile,&tokenizer["merges"],ordinal,b)?;
+                        let (page,index,count,bridges)=if config["selfSupervision"]["reviewedSpatialFields"]==typed_observation::SPATIAL_POLICY{
+                            let (page,index,count,bridges,spatial)=crate::native_session::visual_spatial_selected_page(&construction,profile,&tokenizer["merges"],b,ordinal)?;
+                            proof["reviewedSpatialFields"]=json!(typed_observation::SPATIAL_POLICY);proof["actualSpatialPages"]=json!(spatial);
+                            proof["selectedSpatialCourse"]=json!(spatial>0&&ordinal&1==1);(page,index,count,bridges)
+                        }else{crate::native_session::visual_relational_selected_page(&construction,profile,&tokenizer["merges"],ordinal,b)?};
                         proof["relationalPagePolicy"]=json!(typed_observation::RELATIONAL_POLICY);proof["actualBridgePages"]=json!(bridges);
                         proof["selectedBridgePage"]=json!(index>=count-bridges);(page,index,count)
                     }else{crate::native_session::visual_selected_page(&construction,profile,&tokenizer["merges"],ordinal,b)?};

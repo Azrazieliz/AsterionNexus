@@ -228,7 +228,7 @@ pub(crate) fn typed_geometry(construction:&Value,profile:&Value,merges:&Value,b:
 /// the flow integrates the separate contexts at the same latent/time, not
 /// by concatenating beyond its signed tensor capacity or dropping fields.
 pub(crate) fn typed_pages(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<usize>{
-    Ok(typed_pages_internal(construction,profile,merges,b,None,false,false,use_page)?.0)
+    Ok(typed_pages_internal(construction,profile,merges,b,None,false,false,false,use_page)?.0)
 }
 /// A curriculum visit teaches one actual production page, without building
 /// every page's numerical adjacency and padding or allocating all pages.
@@ -236,23 +236,31 @@ pub(crate) fn typed_pages(construction:&Value,profile:&Value,merges:&Value,b:&mu
 /// an occurrence-specific ordinal; production still traverses every page.
 pub(crate) fn typed_selected_page(construction:&Value,profile:&Value,merges:&Value,ordinal:u64,b:&mut Budget<'_>)->Result<(Value,usize,usize)>{
     let mut selected=None;
-    let (count,_)=typed_pages_internal(construction,profile,merges,b,Some(ordinal),false,false,|page,_|{selected=Some(page);Ok(())})?;
+    let (count,_,_,_)=typed_pages_internal(construction,profile,merges,b,Some(ordinal),false,false,false,|page,_|{selected=Some(page);Ok(())})?;
     if count==0{return Err("E_INVARIANT: actual typed Artwork page count".into());}
     Ok((selected.ok_or("E_INVARIANT: actual typed Artwork selected page")?,(ordinal%count as u64)as usize,count))
 }
 pub(crate) const RELATIONAL_PAGES:&str="asterion.artwork-typed-relation-pages/1";
 pub(crate) fn typed_relational_pages(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<(usize,usize)>{
-    typed_pages_internal(construction,profile,merges,b,None,true,false,use_page)
+    let (count,bridges,_,_)=typed_pages_internal(construction,profile,merges,b,None,true,false,false,use_page)?;Ok((count,bridges))
 }
 /// Same exact graph pages with internal source-path-only locality metadata.
 pub(crate) fn typed_scoped_relational_pages(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<(usize,usize)>{
-    typed_pages_internal(construction,profile,merges,b,None,true,true,use_page)
+    let (count,bridges,_,_)=typed_pages_internal(construction,profile,merges,b,None,true,true,false,use_page)?;Ok((count,bridges))
 }
 pub(crate) fn typed_relational_selected_page(construction:&Value,profile:&Value,merges:&Value,ordinal:u64,b:&mut Budget<'_>)->Result<(Value,usize,usize,usize)>{
     let mut selected=None;
-    let (count,bridges)=typed_pages_internal(construction,profile,merges,b,Some(ordinal),true,false,|page,_|{selected=Some(page);Ok(())})?;
+    let (count,bridges,_,_)=typed_pages_internal(construction,profile,merges,b,Some(ordinal),true,false,false,|page,_|{selected=Some(page);Ok(())})?;
     if count==0{return Err("E_INVARIANT: actual relational Artwork page count".into());}
     Ok((selected.ok_or("E_INVARIANT: actual relational Artwork selected page")?,(ordinal%count as u64)as usize,count,bridges))
+}
+/// Reserve actual geometry-directed curriculum visits for pages containing
+/// source-bound reviewed bounds/relations; interleave ordinary complete page
+/// visits so adding spatial supervision does not starve earlier fields.
+pub(crate) fn typed_spatial_selected_page(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,ordinal:u64)->Result<(Value,usize,usize,usize,usize)>{
+    let mut selected=None;
+    let(count,bridges,index,spatial)=typed_pages_internal(construction,profile,merges,b,Some(ordinal),true,false,true,|page,_|{selected=Some(page);Ok(())})?;
+    Ok((selected.ok_or("E_INVARIANT: actual spatial Artwork selected page")?,index,count,bridges,spatial))
 }
 /// Additional endpoint pages contain only exact original segments. Parent
 /// links, exact identity references, and long-field continuation links that
@@ -310,7 +318,7 @@ fn relation_pages(rows:&[Row<'_>],segments:&[(usize,Vec<usize>)],n:usize,availab
     // as well as retained page storage; no fixed relation-count ceiling.
     Ok((pages,used))
 }
-fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,selected:Option<u64>,relations:bool,annotate_scope:bool,mut use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<(usize,usize)>{
+fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,selected:Option<u64>,relations:bool,annotate_scope:bool,spatial_select:bool,mut use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<(usize,usize,usize,usize)>{
     let n=extent(&profile["construction"]["nodes"],65536)?;
     let capacity=extent(&profile["construction"]["label_tokens"],65536)?;
     if capacity<3{return Err("E_MODEL: native Artwork label needs BOS, content and EOS".into());}
@@ -355,8 +363,30 @@ fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut 
     let base=segments.len().div_ceil(n);
     let count=base.checked_add(bridges.len()).ok_or("E_LIMIT: actual Artwork production pages")?;
     if count==0{return Err("E_INVARIANT: empty typed Artwork segmentation".into());}
-    let (begin,end)=if let Some(ordinal)=selected{let start=(ordinal%count as u64)as usize;(start,start+1)}else{(0,count)};
-    b.with_memory_cap(remaining.saturating_sub(bridge_bytes),|b|{
+    let mut targets=Vec::new();
+    let target_bytes=if spatial_select{
+        let bytes=(count as u64).checked_mul(std::mem::size_of::<usize>()as u64).ok_or("E_LIMIT: actual spatial Artwork page roster")?;
+        if bytes.checked_add(page).is_none_or(|v|v>remaining.saturating_sub(bridge_bytes)){return Err("E_RESOURCE_EXHAUSTED: exact spatial Artwork page roster".into());}
+        targets.try_reserve_exact(count)?;
+        let is_spatial=|segment:usize|{
+            let path=&rows[segments[segment].0].label["path"];
+            path[0]=="scene"&&matches!(path[1].as_str(),Some("artworkObservation"|"reviewedLocalApertures"))&&matches!(path[2].as_str(),Some("regions"|"relations"))
+        };
+        for i in 0..count{
+            b.charge(n as u64+1,0)?;
+            let observed=if i<base{let start=i*n;(start..(start+n).min(segments.len())).any(|index|is_spatial(index))}
+                else{bridges[i-base].iter().copied().any(|index|is_spatial(index))};
+            if observed{targets.push(i);}
+        }
+        bytes
+    }else{0};
+    let (begin,end)=if let Some(ordinal)=selected{
+        let start=if targets.is_empty(){(ordinal%count as u64)as usize}
+            else if ordinal&1==1{targets[((ordinal>>1)%targets.len()as u64)as usize]}
+            else{((ordinal>>1)%count as u64)as usize};
+        (start,start+1)
+    }else{(0,count)};
+    b.with_memory_cap(remaining.saturating_sub(bridge_bytes).saturating_sub(target_bytes),|b|{
         for page_index in begin..end{
             let offset=page_index.checked_mul(n).ok_or("E_LIMIT: actual Artwork page index")?;
             let segment_at=|i:usize|->Option<&(usize,Vec<usize>)>{
@@ -402,7 +432,7 @@ fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut 
             }
             use_page(fields,b)?;
         }
-        Ok((count,bridges.len()))
+        Ok((count,bridges.len(),begin,targets.len()))
     })
 }
 
@@ -650,6 +680,22 @@ mod tests {
         })?;
         assert_eq!(annotated,ordinary);assert!(scopes.iter().any(|v|*v==0));
         Ok(())
+    }
+    #[test]
+    fn actual_spatial_curriculum_visits_exact_production_pages_containing_reviewed_bounds()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let source=json!({"characters":[{"id":"A"},{"id":"B"}],"scene":{"artworkObservation":{"regions":[{"id":"rA","characterIdentity":"A","bounds":[0.,0.,0.25,0.5]},{"id":"rB","characterIdentity":"B","bounds":[0.75,0.,1.,0.5]}],
+            "relations":[{"kind":"left","from":"rA","to":"rB","minimum":0.75}]}}});
+        let profile=json!({"construction":{"nodes":2,"label_tokens":256}});
+        let mut ordinary=Vec::new();let (total,bridges)=typed_relational_pages(&source,&profile,&json!([]),&mut b,|page,_|{ordinary.push(page);Ok(())})?;
+        let (selected,index,count,actual_bridges,spatial)=typed_spatial_selected_page(&source,&profile,&json!([]),&mut b,1)?;
+        assert!(spatial>0&&spatial<total);assert_eq!((count,actual_bridges),(total,bridges));assert_eq!(selected,ordinary[index]);
+        let labels=selected["labels"]["values"].as_array().unwrap();let mut witnessed=false;
+        for row in labels.chunks_exact(256){
+            let bytes=row.iter().skip(1).map(|v|v.as_u64().unwrap()).take_while(|v|*v>=8).map(|v|(v-8)as u8).collect::<Vec<_>>();
+            if let Ok(label)=serde_json::from_slice::<Value>(&bytes){let path=&label["path"];witnessed|=path[0]=="scene"&&path[1]=="artworkObservation"&&matches!(path[2].as_str(),Some("regions"|"relations"));}
+        }
+        assert!(witnessed);Ok(())
     }
     fn sample() -> (Value, Value) {
         let before = "1".repeat(64);

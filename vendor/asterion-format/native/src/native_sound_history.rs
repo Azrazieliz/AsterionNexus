@@ -3,7 +3,7 @@
 //! progressively coarsened measured cells. The host can replay exact retained
 //! bytes after interruption. Digests bind the stream/clock, not creative authority.
 use super::*;
-use crate::owned_sound_corpus::{CausalHistory,SoundHistoryCell as Cell,macro_realization as realization,macro_reprise as reprise};
+use crate::owned_sound_corpus::{CausalHistory,SoundHistoryCell as Cell,macro_realization as realization,macro_reprise as reprise,rhythmic_clock as rhythm};
 use sha2::{Sha256,Digest as _};
 
 pub(super) const POLICY:&str="asterion.causal-sound-history/1";
@@ -99,7 +99,7 @@ pub(super) struct State{
     digest:String,
     macro_plan:Option<Value>,
     feedback:bool,reprise:bool,progress:Option<realization::Progress>,outcome:Option<Value>,
-    rate:u64,section:Option<section_relation::Section>,
+    rate:u64,section:Option<section_relation::Section>,rhythm:Option<rhythm::Tracker>,
 }
 impl State{
     pub(super) fn open(q:&Value,layout:&Layout,revision:&str,b:&mut Budget<'_>)->Result<Option<Self>>{
@@ -109,13 +109,17 @@ impl State{
         let reprise=q["macroReprisePolicy"]==reprise::POLICY;
         if q.get("macroRealizationPolicy").is_some()&&!feedback{return Err("E_SCOPE: macro realization policy".into());}
         if q.get("macroReprisePolicy").is_some()&&(!feedback||!reprise){return Err("E_SCOPE: actual macro reprise policy".into());}
+        let emergent=q["emergentRhythmPolicy"]==rhythm::EMERGENT_POLICY;
+        if q.get("emergentRhythmPolicy").is_some()&&(!emergent||q.get("rhythmicClock").is_some()){
+            return Err("E_SCOPE: emergent Sound rhythm and explicit clock are distinct".into())
+        }
         let mut history=CausalHistory::new(layout.rate as u64,layout.channels,capacity(layout))?;
         let Some(raw)=q.get("history")else{
             // Older host clients remain functional. Only a genuinely new
             // stream can start a complete history; never invent past frames.
             if position!=0{return Ok(None);}
             let section=section_relation::Section::open(q,None,0,layout.channels)?;
-            return Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:String::new(),macro_plan:None,feedback,reprise,progress:None,outcome:None,rate:layout.rate as u64,section}));
+            return Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:String::new(),macro_plan:None,feedback,reprise,progress:None,outcome:None,rate:layout.rate as u64,section,rhythm:emergent.then(||rhythm::Tracker::new(layout.rate as usize,layout.channels)).transpose()?}));
         };
         let body=&raw["body"];
         let _=super::super::canvas::bytes(operative::field(body,"lastPcmSha256")?,32)?;
@@ -137,6 +141,11 @@ impl State{
             history.last[ch]=last;
         }
         let section=section_relation::Section::open(q,body.get("sectionState"),position,layout.channels)?;
+        if emergent!=body.get("emergentRhythm").is_some(){return Err("E_SCOPE: retained emergent Sound rhythm changed".into())}
+        let rhythm=body.get("emergentRhythm").map(|row|->Result<_>{
+            b.charge(row["levels"].as_array().map_or(0,Vec::len)as u64*32,0)?;
+            rhythm::Tracker::restore(row,layout.rate as usize,layout.channels,position)
+        }).transpose()?;
         let macro_plan=body.get("macroPlan").map(|v|validate_macro(v,position,layout.rate as u64)).transpose()?;
         if feedback!=(body["macroRealizationPolicy"]==realization::POLICY)||reprise!=(body["macroReprisePolicy"]==reprise::POLICY){return Err("E_INTEGRITY: retained macro realization route changed".into())}
         if let Some(plan)=&macro_plan{
@@ -176,7 +185,20 @@ impl State{
             (true,None,None)|(false,_,None)=>{},
             _=>return Err("E_INTEGRITY: incomplete actual Sound reprise witness".into()),
         }
-        Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:operative::field(raw,"digest")?.into(),macro_plan,feedback,reprise,progress,outcome,rate:layout.rate as u64,section}))
+        Ok(Some(Self{history,root:root.into(),revision:revision.into(),digest:operative::field(raw,"digest")?.into(),macro_plan,feedback,reprise,progress,outcome,rate:layout.rate as u64,section,rhythm}))
+    }
+    pub(super) fn emergent_clock(&self,phrase:&str,capacity:usize,b:&mut Budget<'_>)->Result<Option<(String,Value)>>{
+        let Some(tracker)=&self.rhythm else{return Ok(None)};
+        let work=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+        let measured=tracker.condition(&|w|{
+            b.check()?;let next=work.get().checked_add(w).ok_or("E_LIMIT: emergent Sound work")?;
+            if next>remaining{return Err("E_RESOURCE_EXHAUSTED: actual emergent Sound rhythm".into());}work.set(next);Ok(())
+        });
+        b.charge(work.get(),0)?;
+        let value=measured?;
+        // Never sacrifice the actual authored direction to optional pulse
+        // conditioning. This check is repeated during journal recovery.
+        Ok(value.filter(|(token,_)|phrase.len().checked_add(token.len()+3).is_some_and(|v|v<=capacity)))
     }
     pub(super) fn section_condition(&self,goal:&str,score:usize)->Result<(String,Option<Value>)>{
         if let Some(section)=&self.section{section.condition(goal,score)}else{Ok((goal.to_owned(),None))}
@@ -252,6 +274,7 @@ impl State{
                 controls::append(&mut digest,code);*v=code as f64/8388608.;actual[i]=code;
             }
             self.history.append(&frame[..self.history.channels],&charge)?;
+            if let Some(tracker)=self.rhythm.as_mut(){charge(self.history.channels as u64*8)?;tracker.append(&frame[..self.history.channels])?;}
             if let Some(section)=self.section.as_mut(){charge(self.history.channels as u64*4)?;section.append(&frame[..self.history.channels])?;}
             if let Some(progress)=self.progress.as_mut(){
                 charge(8*self.history.channels as u64)?;
@@ -272,6 +295,7 @@ impl State{
             "cellFrames":h.cell_frames,"maximumCells":h.maximum_cells,"cells":h.cells.iter().map(cell).collect::<Vec<_>>(),
             "partial":cell(&h.partial),"last":h.last.map(bits),"lastPcmSha256":last_sha});
         if let Some(section)=&self.section{body["sectionState"]=section.wire();}
+        if let Some(tracker)=&self.rhythm{body["emergentRhythm"]=tracker.wire();}
         if let Some(plan)=&self.macro_plan{
             if plan["expiresAt"].as_u64().is_some_and(|end|end>h.frames){body["macroPlan"]=plan.clone();}
         }
