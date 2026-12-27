@@ -18,7 +18,7 @@ pub(crate) fn work_bound(rate:usize,frames:usize,channels:usize)->Result<u64>{
     // Planning once per observed span plus the actual whole windows.
     Ok(per.saturating_mul(1+(frames/n).saturating_mul(channels)as u64))
 }
-fn spectrum(power:&[f64],rate:usize,size:usize,charge:&dyn Fn(u64)->Result<()>)->Result<Option<[f64;12]>>{
+pub(crate) fn spectrum(power:&[f64],rate:usize,size:usize,charge:&dyn Fn(u64)->Result<()>)->Result<Option<[f64;12]>>{
     // Restricted analysis range reflects pitch resolution and actual
     // audible spectral evidence. No note or pitch center is extracted.
     let first=((80usize as u128*size as u128).div_ceil(rate as u128)as usize).max(2);

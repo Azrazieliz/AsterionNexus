@@ -107,4 +107,21 @@ internal object NexusAnimationLabDataset {
         NexusPhoneReview.save(record,witness);return true
     }
 
+    /** True only for a newly enrolled independently checked work, including
+     * recovery after storing the actual output but before the next round.
+     * Better versions of work already in this training population are
+     * retained but do not automatically spend a second course on it. */
+    fun freshVerifiedOwnWork(c:Context,result:NexusAnimationLabTrial.Result,population:JSONObject):Boolean{
+        val trial=result.proof
+        if(trial.optString("partition")!="construction"||!trial.optBoolean("actualExecution")||!trial.optBoolean("qualifiedLocalMotionImprovement"))return false
+        val items=population.getJSONArray("items")
+        val rows=(0 until items.length()).map(items::getJSONObject)
+        val original=rows.singleOrNull{it.getString("sha256")==trial.optString("sourceSha256")&&it.getString("source")=="authored-independent-exercise"}?:return false
+        if(rows.any{it.getString("work")==original.getString("work")&&it.getString("source")=="verified-own-output"})return false
+        val family=original.getString("family");require(family in NexusGeometryLabModels.families)
+        val stored=NexusPhoneReview.load(AtomicFile(File(root(c),"own-$family.signed")))?:return false
+        return stored.optString("origin")=="verified-own-output"&&stored.optString("sourceSha256")==original.getString("sha256")&&
+            stored.optJSONObject("trial")?.let{p.same(it,trial)}==true
+    }
+
 }

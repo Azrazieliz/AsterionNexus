@@ -73,3 +73,64 @@ pub(super) fn wire(program:&mut Value,surface:&Value,profile:&Value)->Result<()>
     }
     if !retain(program){return Err("E_MODEL: actual hierarchy construction output".into());}Ok(())
 }
+
+/// Exact shared learned palette context supplied to every skinned page.
+/// No generated palette string is trusted as an index-to-joint binding.
+pub(super) fn wire_articulated(program:&mut Value,surface:&Value,profile:&Value)->Result<()>{
+    let rows=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: actual articulated controller")?;
+    let at_decode=rows.iter().position(|r|r["name"]=="decoded").ok_or("E_MODEL: actual native decoder binding")?;
+    let prior_static=rows.iter().position(|r|r["name"]=="hierarchyCandidate");
+    let original=rows[at_decode]["value"].clone();
+    let shape=&surface["inputs"]["native"]["shape"];let total=shape[1].as_u64().ok_or("E_MODEL: actual articulated context extent")?;
+    let width=shape[2].as_u64().ok_or("E_MODEL: actual articulated context width")?;
+    let brief=profile["context_capacity"].as_u64().filter(|x|*x<=total&&*x>=2).ok_or("E_MODEL: signed articulated brief capacity")?;
+    let extra=total-brief;let pad=extra.checked_mul(width).ok_or("E_LIMIT: actual articulated context pad")?;
+    let instruction=get(json!({"op":"input","path":""}),"/instruction");
+    let layout_text=concat(vec![con(json!("Plan articulated assembly. ")),instruction.clone()]);
+    let palette=get(var("articulatedPart"),"/jointPalette");
+    let valid=compare("eq",count(json!({"op":"filter","value":palette.clone(),"itemName":"slot",
+        "body":compare("ge",var("slot"),count(get(var("articulatedLayout"),"/joints")))})),con(json!(0)));
+    let joint_name=get(json!({"op":"at","value":get(var("articulatedLayout"),"/joints"),"key":var("slot")}),"/id");
+    let palette_text=json!({"op":"fold","value":palette,"initial":con(json!("")),"itemName":"slot",
+        "body":concat(vec![var("acc"),joint_name,con(json!(";"))])});
+    let page_text=concat(vec![con(json!("Build skinned part ")),get(var("articulatedPart"),"/name"),con(json!(". Palette ")),
+        palette_text,con(json!(" ")),instruction.clone()]);
+    let fits=|v:Value|compare("le",json!({"op":"text.byte-length","value":v}),con(json!(brief-2)));
+    let decode=|role:&str,text:Value|{
+        let encoded=invoke("context",record(json!({"text":text})));
+        let context=record(json!({"shape":con(json!([1,total,width])),"values":concat(vec![
+            get(var("artContext"),"/context/values"),json!({"op":"numeric.repeat","count":con(json!(pad)),"value":con(json!(0.))})])}));
+        let mask=record(json!({"shape":con(json!([1,1,1,total])),"values":concat(vec![
+            get(var("artContext"),"/mask/values"),json!({"op":"numeric.repeat","count":con(json!(extra)),"value":con(json!(0.))})])}));
+        bind(vec![binding("artContext",encoded)],invoke(role,record(json!({"context_tensor":context,"context_mask":mask}))))
+    };
+    let null=con(Value::Null);
+    let layout_value=branch(nonempty_decode(var("artLayoutDecode")),get(at(get(var("artLayoutDecode"),"/values"),0),"/value"),null.clone());
+    let page_decode=branch(valid,branch(fits(page_text.clone()),decode("articulated-page",page_text),null.clone()),null.clone());
+    let page_value=branch(compare("ne",var("artPageDecode"),null.clone()),
+        branch(nonempty_decode(var("artPageDecode")),at(get(var("artPageDecode"),"/values"),0),null.clone()),null.clone());
+    let pages=json!({"op":"map","value":get(var("articulatedLayout"),"/parts"),"itemName":"articulatedPart","body":bind(vec![binding("artPageDecode",page_decode)],page_value)});
+    let complete=compare("eq",count(json!({"op":"filter","value":var("artPages"),"itemName":"page","body":compare("ne",var("page"),null.clone())})),count(var("artPages")));
+    let assembly=bind(vec![binding("artPages",pages)],branch(complete,json!({"op":"geometry.assemble-learned-pages","layout":var("articulatedLayout"),"pages":var("artPages")}),null.clone()));
+    let eligible=and(vec![compare("eq",var("native_construction"),null.clone()),compare("eq",count(var("canonicalVisualReferences")),con(json!(0))),fits(layout_text.clone())]);
+    let candidate=branch(eligible,bind(vec![binding("artLayoutDecode",decode("articulated-layout",layout_text)),
+        binding("articulatedLayout",layout_value)],branch(compare("ne",var("articulatedLayout"),null.clone()),assembly,null.clone())),null.clone());
+    let insertion=prior_static.unwrap_or(at_decode);rows.insert(insertion,binding("articulatedCandidate",candidate));
+    if let Some(i)=prior_static{
+        let previous=rows[i+1]["value"].clone();
+        rows[i+1]["value"]=branch(compare("ne",var("articulatedCandidate"),null.clone()),null.clone(),previous);
+    }
+    let decoded=record(json!({"complete":con(json!(true)),"values":{"op":"array","items":[var("articulatedCandidate")]}}));
+    rows[at_decode+1]["value"]=branch(compare("ne",var("articulatedCandidate"),null.clone()),decoded,original);
+    if prior_static.is_none(){
+        fn retain(v:&mut Value)->bool{
+            if let Some(fields)=v.get_mut("fields").and_then(Value::as_object_mut){
+                if fields.contains_key("surfaceProducer")&&fields.contains_key("surfacePreparation"){
+                    fields.insert("nativeHierarchy".into(),json!({"op":"get","value":var("selected"),"path":"/hierarchy","default":con(Value::Null)}));return true;
+                }
+            }
+            match v{Value::Array(v)=>v.iter_mut().any(retain),Value::Object(v)=>v.values_mut().any(retain),_=>false}
+        }
+        if !retain(program){return Err("E_MODEL: actual articulated construction receipt".into());}
+    }Ok(())
+}

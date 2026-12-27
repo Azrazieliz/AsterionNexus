@@ -365,6 +365,10 @@ internal object NexusArtworkPartitions {
     /** Video and GIF originals are grouped by actual source work and original
      * identity, just as image/geometry banks are. The three roles remain
      * separate through native observed admission; no training happens here. */
+    /** An actual exhausted eligibility census, not a transport/resource
+     * problem. The ordinary Train action may proceed with local exercises. */
+    class AnimationInsufficientSources(val independentWorks:Int):IllegalStateException(
+        "Animation has $independentWorks independent works with an observed multi-frame presentation clock; independent learning and evaluation populations are not established.")
     @Synchronized fun advanceAnimation(c:Context,parentJob:JSONObject,seed:NexusIndependentAnimationSeed.Edition,signal:CancellationSignal,prior:NexusArtworkTrainingSetup.Prior?=null):AnimationProgress{
         require(parentJob.optBoolean("animationOriginalPreparation")&&parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole"))
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
@@ -445,7 +449,7 @@ internal object NexusArtworkPartitions {
                         val id=r.getString(0);add(NexusGeometryRoleAssignment.Group(id,if(id in eligible)NexusGeometryRoleAssignment.ALL else 0,if(r.isNull(1))null else r.getString(1)))
                     }}}
                     val assignment=NexusGeometryRoleAssignment.solve(groups,signal::throwIfCanceled)
-                        ?:error("Animation has ${eligible.size} independent works with an observed multi-frame presentation clock; independent learning and evaluation populations are not established.")
+                        ?:throw AnimationInsufficientSources(eligible.size)
                     transaction(db){for((id,role)in assignment)db.execSQL("UPDATE components SET role=? WHERE plan=? AND root=?",arrayOf(role,plan.id,id));db.execSQL("INSERT INTO animation_role_balance(plan) VALUES(?)",arrayOf(plan.id))}
                 }
                 val digest=java.security.MessageDigest.getInstance("SHA-256")

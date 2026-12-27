@@ -21,31 +21,31 @@ class NexusSpatialSeedTierTest{
             for(tier in listOf(studio,large,professional)){
                 val folder=generateSequence(File(System.getProperty("user.dir"))){it.parentFile}
                     .map{File(it,"vendor/asterion-format/native/src")}.first{it.isDirectory}
-                val stream=if(tier.key.endsWith("-hierarchy-v8")){
-                    val label=stem+"_training_seed_"+tier.key.replace("-hierarchy-v8","_reference_v1")+".part"
+                val stream=if(tier.key.endsWith("-articulated-hierarchy-v9")){
+                    val label=stem+"_training_seed_"+tier.key.replace("-articulated-hierarchy-v9","_reference_v1")+".part"
                     val parts=folder.listFiles().orEmpty().filter{it.name.startsWith(label)}.sortedBy{it.name}
                     assertTrue(parts.isNotEmpty());assertTrue(parts.all{it.length()<=(1L shl 20)})
                     SequenceInputStream(Collections.enumeration(parts.map{it.inputStream()}))
                 }else File(folder,stem+"_training_seed_"+tier.key.removeSuffix("-spatial-travel-v3")+".json.gz").inputStream()
                 val descriptor=GZIPInputStream(stream).bufferedReader().use{JSONObject(it.readText())}.getJSONObject("sourceTier")
-                if(tier.key.endsWith("-hierarchy-v8")){
-                    assertEquals(tier.key.replace("-hierarchy-v8","-reference-v1"),descriptor.getString("id"))
+                if(tier.key.endsWith("-articulated-hierarchy-v9")){
+                    assertEquals(tier.key.replace("-articulated-hierarchy-v9","-reference-v1"),descriptor.getString("id"))
                     NexusSpatialSeedTier.verify(profile,descriptor.getString("id"),JSONObject().put("sourceTier",descriptor))
                     // Native source fixture proves the exact v2 derivation;
                     // this host test isolates the selector's declaration check.
-                    val v3=tier.key.replace("-hierarchy-v8","-pbr-rig-reference-v3")
+                    val v3=tier.key.replace("-articulated-hierarchy-v9","-pbr-rig-reference-v3")
                     descriptor.put("derivedFromSourceTier",v3.replace("-pbr-rig-reference-v3","-rig-reference-v2")).put("nativeRigSurfaceCurriculum","actual-original-bind-palette/2").put("nativeMaterialMapCurriculum","glTF-PBR-map-role/3").put("id",v3)
                     NexusSpatialSeedTier.verify(profile,v3,JSONObject().put("sourceTier",descriptor))
-                    val v4=tier.key.replace("-hierarchy-v8","-unmapped-pbr-rig-v4")
+                    val v4=tier.key.replace("-articulated-hierarchy-v9","-unmapped-pbr-rig-v4")
                     descriptor.put("derivedFromSourceTier",v3).put("nativeUnmappedSurfaceCurriculum","actual-original-unmapped-surface/4").put("id",v4)
                     NexusSpatialSeedTier.verify(profile,v4,JSONObject().put("sourceTier",descriptor))
-                    val v5=tier.key.replace("-hierarchy-v8","-morph-surface-v5")
+                    val v5=tier.key.replace("-articulated-hierarchy-v9","-morph-surface-v5")
                     descriptor.put("derivedFromSourceTier",v4).put("nativeMorphSurfaceCurriculum","actual-original-morph-basis/5").put("id",v5)
                     NexusSpatialSeedTier.verify(profile,v5,JSONObject().put("sourceTier",descriptor))
-                    val v6=tier.key.replace("-hierarchy-v8","-assembly-surface-v6")
+                    val v6=tier.key.replace("-articulated-hierarchy-v9","-assembly-surface-v6")
                     descriptor.put("derivedFromSourceTier",v5).put("nativeAssemblySurfaceCurriculum","actual-shared-world-source-assembly/6").put("id",v6)
                     NexusSpatialSeedTier.verify(profile,v6,JSONObject().put("sourceTier",descriptor))
-                    val v7=tier.key.replace("-hierarchy-v8","-source-brief-v7")
+                    val v7=tier.key.replace("-articulated-hierarchy-v9","-source-brief-v7")
                     descriptor.put("derivedFromSourceTier",v6).put("nativeSourceBriefCurriculum","actual-authored-and-measured-surface-brief/7").put("id",v7)
                     NexusSpatialSeedTier.verify(profile,v7,JSONObject().put("sourceTier",descriptor))
                     descriptor.put("derivedFromSourceTier",v7).put("nativeHierarchyCurriculum","actual-original-local-surface-hierarchy/8").put("id",tier.key)

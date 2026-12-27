@@ -142,6 +142,9 @@ internal object NexusE09ArtworkAdmission {
                 val hierarchy=listOf("assembly-layout","assembly-page").filter{exports.has("owned/$label/$it")}
                 require(hierarchy.size in setOf(0,2)){"A learned editable hierarchy needs both its signed layout and component heads"}
                 roles.addAll(hierarchy)
+                val articulated=listOf("articulated-layout","articulated-page").filter{exports.has("owned/$label/$it")}
+                require(articulated.size in setOf(0,2)){"A learned articulated hierarchy needs its signed global joint and local weighted surface heads"}
+                roles.addAll(articulated)
                 if(card.getJSONObject("resourceProfile").optJSONObject("texture")!=null)
                     roles.addAll(listOf("texture-material","texture-flow","texture-decode"))
                 val headModels=linkedSetOf<String>()

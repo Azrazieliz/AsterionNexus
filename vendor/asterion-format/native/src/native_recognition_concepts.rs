@@ -12,6 +12,7 @@ use std::sync::atomic::AtomicBool;
 #[path="native_attribute_projection.rs"]mod attribute_projection;
 #[path="native_attribute_aperture.rs"]mod attribute_aperture;
 #[path="native_attribute_identity_transfer.rs"]mod attribute_identity_transfer;
+#[path="native_attribute_factor_transfer.rs"]mod attribute_factor_transfer;
 #[path="native_reviewed_association.rs"]mod reviewed_association;
 #[path="native_reviewed_compound.rs"]mod reviewed_compound;
 use sha2::{Digest,Sha256};
@@ -632,6 +633,14 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         Ok(v)=>(v,false),Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>(json!({}),true),
         Err(e)=>return Err(e),
     };
+    let mut factorial_budget=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+    let factorial=attribute_factor_transfer::fit(rows,&mut factorial_budget,c);b.charge(factorial_budget.work,c)?;
+    let (factorial_transfer,factorial_pending)=match factorial{
+        Ok(value)=>{let extent=crate::native_program::value_bytes(&value,b.max_bytes.saturating_sub(b.live_bytes),0);
+            match extent{Ok(bytes) if b.reserve(bytes).is_ok()=>(value,false),_=>(json!({}),true)}},
+        Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>(json!({}),true),
+        Err(e)=>return Err(e),
+    };
     let attribute_pending=models.values().any(|row|row["attributeProjectionState"]=="resource-pending"||row["attributeApertureState"]=="resource-pending"||row["identityContrastState"]=="resource-pending");
     let mut source_aliases=serde_json::Map::new();
     for (source,group) in &qualification_groups{
@@ -642,7 +651,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         "reviewSourceGroupAliases":source_aliases,
         "identityContrastSourceGroups":contrast_groups,
         "qualificationGrouping":"exact-original-or-linked-reviewed-source-location/1",
-        "attributeProjectionPending":attribute_pending,"associationPending":association_pending||attribute_association_pending||image_association_pending||compound_pending||transfer_pending,"identityDisjointAttributeTransfer":attribute_identity_transfer,"reviewedCompoundIdentityAssociations":compound,"reviewedImageAttributeAssociations":image_associations,"reviewedAssociations":associations,"reviewedAttributeAssociations":attribute_associations,"concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
+        "attributeProjectionPending":attribute_pending,"associationPending":association_pending||attribute_association_pending||image_association_pending||compound_pending||transfer_pending||factorial_pending,"factorialAttributeTransfer":factorial_transfer,"identityDisjointAttributeTransfer":attribute_identity_transfer,"reviewedCompoundIdentityAssociations":compound,"reviewedImageAttributeAssociations":image_associations,"reviewedAssociations":associations,"reviewedAttributeAssociations":attribute_associations,"concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
         "calibrated":false,"canonicalWrite":false,"fitReuseCache":cache}))
 }
 fn similarity(a:&[f64],v:&Value,population:&Value,weights:Option<&[f64]>)->Result<Option<f64>>{
@@ -849,8 +858,17 @@ fn predict_with_model(q:&Value,model:&Value,prepared:Option<&QueryRoster<'_>>,b:
             b.charge(sub.work,c)?;
             match result{Ok(v)=>v,Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>None,Err(e)=>return Err(e)}
         }else{None};
+        let factorial=if sc=="subject"&&!identity_metric::identity(term){
+            let source_group=model["reviewSourceGroupAliases"][source].as_str().unwrap_or(source);
+            let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+            let result=attribute_factor_transfer::score(&model["factorialAttributeTransfer"][term],&raw,source,source_group,&mut sub,c);
+            b.charge(sub.work,c)?;
+            match result{Ok(v)=>v,Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>None,Err(e)=>return Err(e)}
+        }else{None};
+        let factor_positive=factorial.as_ref().is_some_and(|v|v["margin"].as_f64().is_some_and(|m|m>0.));
+        let factor_competing=factorial.as_ref().is_some_and(|v|v["margin"].as_f64().is_some_and(|m|m<=0.));
         let raw_margin=p.zip(n).map(|(p,n)|p-n);
-        if raw_margin.is_some_and(|v|v>0.)||projection.is_some_and(|v|v>0.)||aperture.is_some_and(|(p,n)|p>n)||transfer.is_some_and(|v|v>0.){
+        if raw_margin.is_some_and(|v|v>0.)||projection.is_some_and(|v|v>0.)||aperture.is_some_and(|(p,n)|p>n)||transfer.is_some_and(|v|v>0.)||factor_positive{
             let mut proposal=json!({"term":row["term"],"scope":sc,"positiveSimilarity":p,"negativeSimilarity":n,
                 "margin":raw_margin,"status":"learned-concept-proposal","calibrated":false});
             if let Some(score)=projection{proposal["attributeProjectionMargin"]=json!(score);}
@@ -862,11 +880,12 @@ fn predict_with_model(q:&Value,model:&Value,prepared:Option<&QueryRoster<'_>>,b:
                 proposal["attributeIdentityTransferEvidence"]=json!({"margin":margin,"identityDisjoint":true,
                     "confidenceCalibrated":false,"exclusionAuthority":false});
             }
-            if projection.is_some()||aperture.is_some()||transfer.is_some(){
+            if let Some(evidence)=factorial.as_ref(){proposal["attributeFactorialTransferEvidence"]=evidence.clone();}
+            if projection.is_some()||aperture.is_some()||transfer.is_some()||factorial.is_some(){
                 proposal["retrievalBasis"]=json!(if raw_margin.is_some_and(|v|v>0.){"coherent-angular-modes"}
                     else if projection.is_some_and(|v|v>0.){"qualified-source-disjoint-attribute-projection"}
-                    else if aperture.is_some_and(|(p,n)|p>n){"qualified-source-disjoint-attribute-apertures"}else{"qualified-identity-disjoint-attribute-transfer"});
-                proposal["competingNegativeEvidence"]=json!(raw_margin.is_some_and(|v|v<=0.)||projection.is_some_and(|v|v<=0.)||aperture.is_some_and(|(p,n)|p<=n)||transfer.is_some_and(|v|v<=0.));
+                    else if aperture.is_some_and(|(p,n)|p>n){"qualified-source-disjoint-attribute-apertures"}else if transfer.is_some_and(|v|v>0.){"qualified-identity-disjoint-attribute-transfer"}else{"qualified-factorial-attribute-transfer"});
+                proposal["competingNegativeEvidence"]=json!(raw_margin.is_some_and(|v|v<=0.)||projection.is_some_and(|v|v<=0.)||aperture.is_some_and(|(p,n)|p<=n)||transfer.is_some_and(|v|v<=0.)||factor_competing);
                 proposal["exclusionAuthority"]=json!(false);
             }
             proposals.push(proposal);

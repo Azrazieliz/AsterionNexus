@@ -45,7 +45,7 @@ fn rewrite(v:&mut Value,by_role:&BTreeMap<&str,Value>,visited:&mut BTreeSet<Stri
                 let active=json!({"op":"if","condition":{"op":"compare","operator":"eq","args":[selected(),constant(Value::Null)]},
                     "then":constant(ids.clone()),"else":intersect(ids)});
                 let controls=record(json!({"activeSpecialists":active}));
-                v["request"]["fields"]["inputs"]=if matches!(role.as_str(),"context"|"surface"|"assembly-layout"|"assembly-page"|"rig-construction"|"reference-correspondence"){
+                v["request"]["fields"]["inputs"]=if matches!(role.as_str(),"context"|"surface"|"assembly-layout"|"assembly-page"|"articulated-layout"|"articulated-page"|"rig-construction"|"reference-correspondence"){
                     json!({"op":"merge","args":[input,record(json!({"controls":controls}))],"replace":true})
                 }else{record(json!({"tensors":input,"controls":controls}))};
                 visited.insert(role);return Ok(());
@@ -77,7 +77,7 @@ pub(super) fn route(program:&mut Value,heads:&BTreeMap<&'static str,Value>,bound
         let ids=declarations(graph)?;
         if !ids.is_empty(){by_role.insert(role,json!(ids));}
     }
-    if let Some(ids)=by_role.get("surface").cloned(){by_role.insert("assembly-layout",ids.clone());by_role.insert("assembly-page",ids);}
+    if let Some(ids)=by_role.get("surface").cloned(){by_role.insert("assembly-layout",ids.clone());by_role.insert("assembly-page",ids.clone());by_role.insert("articulated-layout",ids.clone());by_role.insert("articulated-page",ids);}
     if by_role.is_empty(){return Ok(false);}
     let mut visited=BTreeSet::new();
     rewrite(program,&by_role,&mut visited,b)?;

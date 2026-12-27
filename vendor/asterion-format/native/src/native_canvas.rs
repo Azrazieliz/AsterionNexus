@@ -597,6 +597,7 @@ impl NativeSession{
         if studio{
             config["artworkHead"]=json!(label);
             if let Some((declared,_))=&independent_config{config["artworkIndependentDetailFlow"]=declared.clone();}
+            if independent_config.is_some(){config["artworkSharedIndependentDetail"]=json!("asterion.artwork-shared-independent-detail/1");}
             if latent_detail_available{config["artworkLatentDetail"]=json!(crate::owned_artwork_corpus::latent_detail::POLICY);}
             if !specialist_catalog.is_null(){config["artworkSpecialistCatalog"]=specialist_catalog;}
             if let Some(scale)=texture_scale{config["artworkTextureCodec"]=json!(true);config["artworkTextureScale"]=json!(scale);}
@@ -929,6 +930,39 @@ impl NativeSession{
         if let Some(mode)=whole_frame_velocity{
             if mode!="asterion.artwork-shared-global-velocity/1"||!lattice_velocity||x!=0||y!=0||cw<w||ch<h||(cw==w&&ch==h){
                 return Err("E_SCOPE: exact source-free whole-frame velocity observation".into());
+            }
+        }
+        // Separate signed stochastic detail lattice, using the already
+        // acquired base-state slice as its immutable condition. This returns
+        // an actual single velocity at the supplied common Heun time, not a
+        // privately integrated local tile or source raster.
+        let shared_detail=q.get("artworkSharedDetail");
+        if let Some(row)=shared_detail{
+            let Some((declared,g))=independent_config.as_ref()else{return Err("E_SCOPE: acquired shared detail field".into())};
+            if !lattice_decode||!independent_requested||row["schema"]!="asterion.artwork-shared-independent-detail/1"||
+                !matches!(row["kind"].as_str(),Some("velocity"|"decode"))||row["shape"]!=declared["state"]||
+                x%g.f!=0||y%g.f!=0||q.get("rgba").is_some()||x.checked_add(w).is_none_or(|v|v>cw)||y.checked_add(h).is_none_or(|v|v>ch){
+                return Err("E_SCOPE: exact shared independent detail lattice".into());
+            }
+            if row["kind"]=="velocity"{
+                let shape=crate::owned_inference::integers(&declared["state"])?;
+                let count=crate::owned_inference::extent(&shape)? as u64;
+                let _detail=self.reserve_external(count.checked_mul(48).ok_or("E_LIMIT: shared independent detail velocity workspace")?)?;
+                let time=row["time"].as_f64().filter(|v|v.is_finite()&&(0.0..=1.0).contains(v)).ok_or("E_RANGE: shared detail time")? as f32;
+                let state=lattice_tensor(&row["state"],shape[1],lh,lw,b)?;
+                let latent=lattice_tensor(&q["artworkLattice"]["state"],lc,lh,lw,b)?;
+                let mut r=self.invoke_metered(&json!({"operation":op("detail-flow"),"inputs":{"tensors":{"latent":latent,"state":state,"time":{"shape":[1],"values":[time]}},"controls":{"artworkVelocityProbe":true}}}),b,cancel.clone())?;
+                self.check_output_retention(&r["dependencies"],"export",&cancel)?;
+                if r["namespace"]!=self.source.namespace()||r["revision"]!=self.source.revision()||r["result"]["artworkVelocityProbe"]!=true{
+                    return Err("E_INTEGRITY: actual acquired shared independent detail velocity".into());
+                }
+                let velocity=lattice_wire(&r["result"]["outputs"]["state"].take(),shape[1],lh,lw,b)?;
+                let answer=json!({"revision":self.source.revision(),"artworkHead":label,"artworkSharedDetail":{
+                    "schema":"asterion.artwork-shared-independent-detail/1","kind":"velocity","time":time,"shape":shape,
+                    "inputWireSha256":format!("{:x}",Sha256::digest(operative::field(row,"state")?.as_bytes())),
+                    "latentWireSha256":format!("{:x}",Sha256::digest(operative::field(&q["artworkLattice"],"state")?.as_bytes())),
+                    "globalCell":[x/g.f,y/g.f],"velocity":velocity},"qualityAccepted":false});
+                b.output(&answer)?;return Ok(answer)
             }
         }
         let n=w*h;
@@ -1535,7 +1569,17 @@ impl NativeSession{
             let memory=workspace.checked_add((n as u64).checked_mul(channels as u64).and_then(|v|v.checked_mul(48)).ok_or("E_LIMIT: independent detail baseline")?).ok_or("E_LIMIT: detail flow workspace")?;
             let tail=(n as u64).checked_mul(4096).ok_or("E_LIMIT: final detail candidate work")?;
             let mut state="resource-deferred-base";
-            if tail<b.limits.work.saturating_sub(b.work){
+            let shared_wire=if let Some(row)=shared_detail{
+                let _shared=self.reserve_external(state_count.checked_mul(24).ok_or("E_LIMIT: shared detail application")?)?;
+                let supplied=lattice_tensor(&row["state"],state_shape[1],lh,lw,b)?;
+                let detail=crate::native_kernels::tensor_for(&supplied,&Value::Null)?;
+                let base=crate::native_kernels::tensor_for(&raw,&Value::Null)?;
+                let refined=independent_detail::apply(g,&base,&detail,b)?;
+                raw=json!({"shape":refined.shape,"values":refined.values,"dtype":"float32"});
+                state="actual-independent-latent-flow";
+                Some(format!("{:x}",Sha256::digest(operative::field(row,"state")?.as_bytes())))
+            }else{None};
+            if shared_wire.is_none()&&tail<b.limits.work.saturating_sub(b.work){
                 if let Ok(_hold)=self.reserve_external(memory){
                     let before=b.limits.work;b.limits.work=before-tail;
                     let attempt=(||->Result<Value>{
@@ -1555,6 +1599,8 @@ impl NativeSession{
             }
             independent_receipt=json!({"schema":independent_detail::POLICY,"state":state,"field":declared,"actualGlobalPhase":[x/g.f,y/g.f],
                 "independentState":true,"sourceRasterInput":false,"teacherTargetsAllocated":false,"baseCellColorMeanRetained":true,"baseCoverageRetained":true,"qualityAccepted":false});
+            if let Some(wire)=shared_wire{independent_receipt["sharedStateWireSha256"]=json!(wire);}
+
         }
 
         let global_style=if let Some(frame)=q.get("artworkStyleRankFrame"){

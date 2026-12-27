@@ -117,16 +117,27 @@ internal object NexusSelfTraining {
         val populationIdentity=p.digest(JSONArray((0 until originals.length()).map{originals.getJSONObject(it).getString("sha256")}.sorted()))
         val incumbent=row.optJSONObject("parent")
         val parentId=row.optString("comparisonJob").takeIf{it.isNotBlank()}?:run{
-            val selected=incumbent?.optString("nativeJob")?.takeIf{it.isNotBlank()}?:NexusNativeAcquisitionJobs.records(c).firstOrNull{
-                it.optString("targetDerivative")==profile&&it.optJSONObject("preparedLibrary")!=null&&it.optString("state")=="boundary"&&
+            val activeHead=NexusIntegratedExecutables.acceptedCorpusHead(c,profile)
+            val candidates=NexusNativeAcquisitionJobs.records(c).filter{
+                it.optString("targetDerivative")==profile&&it.optString("state")=="boundary"&&
                     it.optJSONObject("receipt")?.optJSONObject("privateCandidate")?.optBoolean("signedCandidateReopened")==true
-            }?.let{NexusAnimationReplayFocus.retainedParent(c,it,s).getString("id")}
+            }
+            val activeParent=activeHead?.let{head->candidates.firstOrNull{
+                it.getJSONObject("receipt").getJSONObject("privateCandidate").getString("sha256")==head.sha
+            }}
+            val localBest=incumbent?.optString("nativeJob")?.takeIf{it.isNotBlank()}
+            if(localBest==null&&activeHead!=null&&activeParent==null)
+                error("The accepted Animation numerical journal is unavailable; recover it before continuing the local laboratory.")
+            val selected=localBest?:activeParent?.getString("id")
+                ?:candidates.firstOrNull{it.optJSONObject("preparedLibrary")!=null}
+                    ?.let{NexusAnimationReplayFocus.retainedParent(c,it,s).getString("id")}
             selected?.also{row.put("comparisonJob",it);record(c,row,"preparing","Preserving the actual prior Animation numerical bank",s)}
         }
         val prior=parentId?.let{NexusArtworkTrainingSetup.animationPriorForJob(c,it,s)}
         if(row.optString("nativeJob").isBlank()&&NexusNativeAcquisitionJobs.records(c).none{it.optString("localLab")==id}&&
-            (incumbent?.optString("populationIdentity")==populationIdentity&&!NexusIndependentAnimationSeed.spatialCoursePending(c,prior?.revision)||
-                incumbent?.optString("attemptedPopulationIdentity")==populationIdentity&&incumbent?.optString("attemptedSourceRevision")==NexusIndependentAnimationSeed.currentSourceRevision(c))){
+            (incumbent?.optString("nativeJob")==parentId&&incumbent?.optString("populationIdentity")==populationIdentity&&!NexusIndependentAnimationSeed.spatialCoursePending(c,prior?.revision)||
+                incumbent?.optString("attemptedParentJob").orEmpty()==parentId.orEmpty()&&incumbent?.optString("attemptedPopulationIdentity")==populationIdentity&&
+                    incumbent?.optString("attemptedSourceRevision")==NexusIndependentAnimationSeed.currentSourceRevision(c))){
             record(c,row,"complete","No new independent Animation original or source curriculum; retained the previously tested Animation bank.",s);return false
         }
         val preparation=row.optString("preparation").takeIf{it.isNotBlank()}?:NexusNativePreparation.startAnimationLab(c,population).also{
@@ -177,14 +188,38 @@ internal object NexusSelfTraining {
             NexusPhoneReview.save(accepted(c,profile),next)
             val construction=NexusAnimationLabTrial.evaluate(c,nativeId,g,population,"construction",s)
             row.put("verifiedOwnOutputRetained",NexusAnimationLabDataset.retainOwnOutput(c,construction,population,row.getJSONObject("approval").getJSONObject("body"),s))
+            // A genuinely new independently checked construction work may
+            // teach the next ordinary local course. A marginally improved
+            // rendering of the same already studied work never triggers an
+            // endless self-training loop. The exact saved witness survives
+            // an interruption before scheduling the next course.
+            if(NexusAnimationLabDataset.freshVerifiedOwnWork(c,construction,population)){
+                nextAnimationRound(c,row,s)
+                return false
+            }
         }else{
             val retained=incumbent?.let(p::copy)?:JSONObject()
-            retained.put("attemptedPopulationIdentity",populationIdentity).put("attemptedSourceRevision",g.revision).put("lastUnqualifiedCandidate",nativeId)
+            retained.put("attemptedPopulationIdentity",populationIdentity).put("attemptedSourceRevision",g.revision).put("attemptedParentJob",parentId.orEmpty()).put("lastUnqualifiedCandidate",nativeId)
             NexusPhoneReview.save(accepted(c,profile),retained)
         }
         record(c,row,"complete",if(acceptedCandidate)"Actual editable spatial motion improved on independent local exercises; candidate retained for local learning. Artistic quality not established."
             else "Independent local motion tests did not establish improvement. Retained the previous numerical bank and private candidate.",s)
         return false
+    }
+    @Synchronized private fun nextAnimationRound(c:Context,row:JSONObject,s:CancellationSignal){
+        current(c,row,s)
+        val id=UUID.randomUUID().toString();val at=row.getLong("requestedAt")
+        val successor=JSONObject().put("schema","nexus.self-training/1").put("id",id).put("profile","E04")
+            .put("requestedAt",at).put("previousLab",row.getString("id")).put("phase","queued")
+            .put("message","Continuing with newly verified independent local animation evidence")
+            .put("approval",NexusArtworkTrainingSetup.geometryLabApproval(at,id,"E04"))
+        NexusPhoneReview.load(accepted(c,"E04"))?.let{successor.put("parent",it)}
+        NexusPhoneReview.save(AtomicFile(File(directory(c,row.getString("id")),"round-result.signed")),row)
+        save(c,"E04",successor)
+        try{schedule(c,successor)}catch(error:Exception){
+            if(status(c,"E04")?.optString("id")==id)save(c,"E04",row)
+            throw error
+        }
     }
     private fun geometry(c:Context,row:JSONObject,s:CancellationSignal):Boolean{
         val profile="E03";val id=row.getString("id")
@@ -212,7 +247,7 @@ internal object NexusSelfTraining {
         }
         val migration=NexusIndependentGeometrySeed.hierarchyCoursePending(c,previousRevision)
         val focus=parent?.optJSONObject("geometryLabFocus")?.takeUnless{migration}
-        val courseIdentity=if(migration)"geometry-hierarchy-v8"else focus?.let(p::digest)?:"no-focus"
+        val courseIdentity=if(migration)"geometry-articulated-hierarchy-v9"else focus?.let(p::digest)?:"no-focus"
         val focusAlreadyAttempted=parent?.optString("attemptedGeometryFocus")==courseIdentity&&
             parent?.optString("attemptedGeometryPopulationIdentity")==populationIdentity
         if(previous!=null&&(unchanged&&focus==null&&!migration||focusAlreadyAttempted)&&row.optString("nativeJob").isBlank()&&

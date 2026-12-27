@@ -87,4 +87,25 @@ class NexusArtworkLatticeTest {
             for(x in 5..8)assertEquals(1f,result[y*g.w+x]-result[y*g.w+x-1],1e-6f)
         }
     }
+    @Test fun independentDetailOverlapReceivesSameStateAndFixedBaseAcrossHeunSteps(){
+        val base=NexusArtworkLattice.Geometry(5,3,2,4,2,16,16)
+        val detail=base.copy(channels=192)
+        val fixed=FloatArray(base.count){it.toFloat()*0.01f}
+        val states=mutableMapOf<Pair<Float,NexusArtworkLattice.Tile>,FloatArray>()
+        val out=NexusArtworkLattice.solve(detail,1,NexusArtworkLattice.State(0,FloatArray(detail.count)),{},{}){tile,v,t->
+            states[t to tile]=v.copyOf()
+            val condition=base.slice(fixed,tile)
+            FloatArray(v.size){i->v[i]*.125f+condition[i%condition.size]+tile.x}
+        }
+        assertEquals(base.tiles,detail.tiles)
+        val left=detail.tiles.first();val right=detail.tiles[1]
+        // Same spatial coordinate is identical before and after the predictor
+        // even though local velocity hypotheses differ by the native aperture.
+        for(time in listOf(0f,1f)){
+            val a=states.getValue(time to left);val b=states.getValue(time to right)
+            for(c in 0 until detail.channels)assertEquals(a[c*detail.th*detail.tw+right.x],b[c*detail.th*detail.tw],0f)
+        }
+        val a=detail.slice(out.values,left);val b=detail.slice(out.values,right)
+        for(c in 0 until detail.channels)assertEquals(a[c*detail.th*detail.tw+right.x],b[c*detail.th*detail.tw],0f)
+    }
 }

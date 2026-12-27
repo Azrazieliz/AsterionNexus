@@ -6,7 +6,7 @@ use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 pub(crate) const MARKER:&str="actual-original-local-surface-hierarchy/8";
 
-fn object(properties:Value)->Value{
+pub(crate) fn object(properties:Value)->Value{
     let required=properties.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }
@@ -38,12 +38,12 @@ pub(crate) fn schemas(surface:&Value)->Result<(Value,Value)>{
         "materials":{"type":"array","items":material,"minItems":0,"maxItems":material_limit}}));
     Ok((layout,object(json!({"component":part,"requirements":req}))))
 }
-fn xyz(v:&Value)->Result<[f64;3]>{
+pub(crate) fn xyz(v:&Value)->Result<[f64;3]>{
     let row=v.as_array().filter(|r|r.len()==3).ok_or("E_SHAPE: actual hierarchy coordinate")?;
     let mut p=[0.;3];for(i,v)in row.iter().enumerate(){p[i]=v.as_f64().filter(|v|v.is_finite()).ok_or("E_NUMERIC: actual hierarchy coordinate")?;}
     Ok(p)
 }
-fn placement(component:&Value,b:&mut Budget,c:&AtomicBool)->Result<([f64;3],f64)>{
+pub(crate) fn placement(component:&Value,b:&mut Budget,c:&AtomicBool)->Result<([f64;3],f64)>{
     let vertices=component["vertices"].as_array().filter(|r|r.len()>=3).ok_or("E_SHAPE: actual hierarchy vertices")?;
     let (mut lo,mut hi)=([f64::INFINITY;3],[f64::NEG_INFINITY;3]);
     for v in vertices{b.charge(8,c)?;let p=xyz(v)?;for a in 0..3{lo[a]=lo[a].min(p[a]);hi[a]=hi[a].max(p[a]);}}
@@ -52,7 +52,7 @@ fn placement(component:&Value,b:&mut Budget,c:&AtomicBool)->Result<([f64;3],f64)
     if !scale.is_finite()||scale<=0.||center.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual hierarchy component extent".into());}
     Ok((center,scale))
 }
-fn transform(component:&mut Value,requirements:&mut Value,center:[f64;3],scale:f64,inverse:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
+pub(crate) fn transform(component:&mut Value,requirements:&mut Value,center:[f64;3],scale:f64,inverse:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
     if !scale.is_finite()||scale<=0.{return Err("E_NUMERIC: actual hierarchy scale".into());}
     let vertices=component["vertices"].as_array_mut().ok_or("E_SHAPE: actual hierarchy component")?;
     for v in vertices{b.charge(12,c)?;let p=xyz(v)?;let result=std::array::from_fn::<_,3,_>(|i|if inverse{(p[i]-center[i])/scale}else{center[i]+p[i]*scale});

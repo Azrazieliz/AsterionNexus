@@ -11,6 +11,7 @@ use super::*;
 #[path="sound_goal_return.rs"]mod goal_return;
 #[path="sound_transition_draw.rs"]mod transition_draw;
 #[path="sound_harmonic_join.rs"]mod harmonic_join;
+#[path="sound_harmonic_continuity.rs"]mod harmonic_continuity;
 #[path="sound_headroom_bridge.rs"]mod headroom_bridge;
 use sha2::{Sha256,Digest as _};
 
@@ -62,6 +63,16 @@ fn evidence(logits:&Value,targets:&[usize],capacity:usize,skip:usize,b:&mut Budg
     }
     if !loss.is_finite(){return Err("E_NUMERIC: arrangement likelihood".into())}
     Ok(loss/(targets.len()-skip)as f64)
+}
+fn normalized_pcm(wave:Value,channels:usize,frames:usize,samples:usize,b:&mut Budget<'_>)->Result<Vec<Vec<f64>>>{
+    let values=wave["values"].as_array().filter(|v|v.len()==samples&&wave["shape"]==json!([1,channels,frames])).ok_or("E_SHAPE: acquired Sound decoder")?;
+    let mut pcm=vec![vec![0f64;frames];channels];let mut peak=1f64;
+    for (i,x) in values.iter().enumerate(){b.charge(4,0)?;
+        let v=x.as_f64().filter(|v|v.is_finite()).ok_or("E_NUMERIC: Sound output")?;
+        pcm[i/frames][i%frames]=v;peak=peak.max(v.abs());
+    }
+    for row in &mut pcm{for x in row{*x/=peak;}}
+    Ok(pcm)
 }
 fn context(mut brief:Value,layout:&Layout)->Result<Value>{
     let count=dimension(&brief["context"]["shape"][1])?;
@@ -732,8 +743,39 @@ impl NativeSession{
             let mut src=call("source-audio-context",json!({"media":{"shape":[1,channels,frames],"values":padded}}),b)?;
             args["source"]=src["outputs"]["latent"].take();
         }
-        let mut flow=call(if continued{"flow-continuation"}else{"flow"},args,b)?;
-        let mut decoded=call("decode",json!({"latent":flow["outputs"]["state"].take()}),b)?;
+        let requested_retune=q.get("harmonicContinuityPolicy");
+        if requested_retune.is_some_and(|v|v!=harmonic_continuity::POLICY){
+            return Err("E_SCOPE: exact original Sound harmonic continuity policy".into())
+        }
+        let at=q["stream"]["position"].as_u64();
+        let section_start=q["sectionClock"]["start"].as_u64();
+        let remaining=q["stream"]["remaining"].as_u64().and_then(|v|usize::try_from(v).ok()).unwrap_or(0);
+        // Only a stable acquired goal inside the same authored original
+        // section may use the preceding own-wave tonal evidence. Deliberate
+        // contrasting section changes and authored/manual scores are untouched.
+        let possible_retune=requested_retune.is_some()&&harmonic&&continued&&!recalled&&guide.is_none()&&
+            phrase.split(", ").any(|v|v=="stable pitch-class energy")&&
+            phrase.split(", ").all(|v|v!="changing pitch-class energy")&&
+            at.zip(section_start).is_some_and(|(a,z)|a>z)&&
+            at.zip(q["sectionClock"]["end"].as_u64()).is_some_and(|(a,z)|a.checked_add(remaining as u64).is_some_and(|e|e<=z));
+        let bridge_radius=(rate as usize*3/1000).min(prefix/4).min((frames-prefix-2)/2);
+        let bridge_taper=(rate as usize*3/1000).max(1).min(frames-prefix-bridge_radius);
+        let interior_start=prefix.saturating_add(bridge_radius).saturating_add(bridge_taper);
+        let interior_end=frames.min(prefix.saturating_sub(bridge_radius).saturating_add(remaining));
+        let mut alternative_args=None;let mut _alternative_hold=None;
+        if possible_retune&&interior_end>interior_start&&interior_end-interior_start>=rate as usize/16{
+            // Retain identical acquired conditioning only when the live
+            // physical resource authority grants room for the extra arm.
+            if let Ok(bytes)=crate::native_program::value_bytes(&args,b.limits.memory_bytes,0){
+                let extra=bytes.saturating_mul(2).saturating_add(samples as u64*96).saturating_add(65536);
+                // Prefer the ordinary flow's working allowance, never reserve
+                // its last memory for a speculative alternative.
+                if extra<=self.available_memory().unwrap_or(0).min(b.limits.memory_bytes)/8{
+                    if let Ok(hold)=self.reserve_external(extra){_alternative_hold=Some(hold);alternative_args=Some(args.clone());}
+                }
+            }
+        }
+        let baseline_work=b.work;let baseline_wire=b.output_bytes;
         let artist_policy=q.get("artistDynamicsPolicy");
         if artist_policy.is_some_and(|v|v!=crate::knowledge_audio::CAUSAL_ARTIST_DYNAMICS){
             return Err("E_SCOPE: exact causal Artist dynamics policy".into())
@@ -741,14 +783,75 @@ impl NativeSession{
         let artist_model=&q["knowledge"][0];
         let artist_dynamic=artist_model["model"]["levelExponent"].as_f64().is_some_and(|v|v!=0.)&&artist_model["strength"].as_f64().is_some_and(|v|v!=0.);
         let artist_reference=if artist_policy.is_some()&&artist_dynamic{state.as_ref().and_then(history::State::artist_reference)}else{None};
-        let wave=crate::knowledge_audio::apply_causal_artist(decoded["outputs"]["media"].take(),&q["knowledge"],rate,false,artist_reference,b)?;
-        let values=wave["values"].as_array().filter(|v|v.len()==samples&&wave["shape"]==json!([1,channels,frames]))
-            .ok_or("E_SHAPE: acquired Sound decoder")?;
-        let mut pcm=vec![vec![0f64;frames];channels];let mut peak=1f64;
-        for (i,x) in values.iter().enumerate(){b.charge(4,0)?;
-            let v=x.as_f64().filter(|v|v.is_finite()).ok_or("E_NUMERIC: Sound output")?;
-            pcm[i/frames][i%frames]=v;peak=peak.max(v.abs());}
-        for row in &mut pcm{for x in row{*x/=peak;}}
+        let mut render=|inputs:Value,b:&mut Budget<'_>|->Result<Vec<Vec<f64>>>{
+            let mut flow=call(if continued{"flow-continuation"}else{"flow"},inputs,b)?;
+            let mut decoded=call("decode",json!({"latent":flow["outputs"]["state"].take()}),b)?;
+            let wave=crate::knowledge_audio::apply_causal_artist(decoded["outputs"]["media"].take(),&q["knowledge"],rate,false,artist_reference,b)?;
+            normalized_pcm(wave,channels,frames,samples,b)
+        };
+        let mut pcm=match render(args,b){
+            Ok(pcm)=>pcm,
+            Err(e) if alternative_args.is_some()&&e.to_string().contains("E_RESOURCE_EXHAUSTED")=>{
+                // If the retained optional input did interfere with the
+                // ordinary draw, release it and retry exactly the same
+                // already-conditioned baseline. Never require a retake.
+                drop(_alternative_hold.take());
+                render(alternative_args.take().unwrap(),b)?
+            }
+            Err(e)=>return Err(e)
+        };
+        let native_work=b.work.saturating_sub(baseline_work);let native_wire=b.output_bytes.saturating_sub(baseline_wire);
+        let mut continuity_retake=None;
+        if let Some(mut alternate)=alternative_args{
+            let limits=b.limits.clone();
+            // Keep the mandatory splice, output, and causal-history grant
+            // intact. A second full native draw is never required.
+            let reserved_work=(native_work/4).saturating_add((samples as u64).saturating_mul(512)).saturating_add(
+                crate::owned_sound_corpus::harmonic_language::work_bound(rate as usize,frames,channels)?).saturating_add(1<<20);
+            let reserved_wire=(samples as u64).saturating_mul(24)+65536;
+            if native_work.saturating_add(reserved_work)<=limits.work.saturating_sub(b.work)&&
+                native_wire.saturating_add(reserved_wire)<=limits.output_bytes.saturating_sub(b.output_bytes){
+                b.limits.work=limits.work-reserved_work;
+                b.limits.output_bytes=limits.output_bytes-reserved_wire;
+                let checked=(||->Result<Option<(Vec<Vec<f64>>,Value)>>{
+                    let used=std::cell::Cell::new(0u64);let budget=b.limits.work.saturating_sub(b.work)/4;
+                    let observe=|n:u64|->Result<()>{b.check()?;let k=used.get().checked_add(n).ok_or("E_LIMIT: Sound harmonic continuity work")?;
+                        if k>budget{return Err("E_RESOURCE_EXHAUSTED: optional Sound harmonic observation".into())}used.set(k);Ok(())};
+                    let observed=(||->Result<Option<_>>{
+                        let Some(mut observer)=harmonic_continuity::Observer::new(rate as usize,prefix,interior_end-interior_start,b.limits.memory_bytes/8,&observe)?else{return Ok(None)};
+                        let Some(reference)=observer.observe(&prior,0,prefix,&observe)?else{return Ok(None)};
+                        let Some(base)=observer.observe(&pcm,interior_start,interior_end,&observe)?else{return Ok(None)};
+                        Ok(Some((observer,reference,base)))
+                    })();drop(observe);b.charge(used.get(),0)?;
+                    let Some((mut observer,reference,base))=observed?else{return Ok(None)};
+                    if !harmonic_continuity::needs_alternative(&reference,&base){return Ok(None)}
+                    if native_work>b.limits.work.saturating_sub(b.work)||native_wire>b.limits.output_bytes.saturating_sub(b.output_bytes){return Ok(None)}
+                    let mut seed=Sha256::new();seed.update(harmonic_continuity::POLICY.as_bytes());seed.update(controls::seed(q)?);
+                    let mut noise=Vec::new();noise.try_reserve_exact(latent)?;
+                    for ch in 0..latent_channels{for i in 0..latent_frames{b.charge(32,0)?;noise.push(super::canvas::gaussian(&seed,ch,i,0)as f32);}}
+                    alternate["state"]=json!({"shape":[1,latent_channels,latent_frames],"values":noise});
+                    let candidate=render(alternate,b)?;
+                    let work=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+                    let measured=observer.observe(&candidate,interior_start,interior_end,&|n|{
+                        b.check()?;let k=work.get().checked_add(n).ok_or("E_LIMIT: candidate Sound harmonic observation")?;
+                        if k>remaining{return Err("E_RESOURCE_EXHAUSTED: optional candidate Sound harmonic observation".into())}work.set(k);Ok(())
+                    });b.charge(work.get(),0)?;
+                    let Some(observed)=measured?else{return Ok(None)};
+                    let (selected,mut proof)=harmonic_continuity::compare(&reference,&base,&observed,phrase);
+                    proof["observedThrough"]=json!(at);proof["precedingFrames"]=json!(prefix);
+                    proof["comparedFrames"]=json!(interior_end-interior_start);
+                    proof["decodedOffset"]=json!(interior_start);
+                    if selected{Ok(Some((candidate,proof)))}else{Ok(Some((Vec::new(),proof)))}
+                })();
+                b.limits=limits;
+                match checked{
+                    Ok(Some((candidate,proof)))=>{if !candidate.is_empty(){pcm=candidate;}continuity_retake=Some(proof);}
+                    Ok(None)=>{},
+                    Err(_)=>{b.check()?;}
+                }
+            }
+        }
+        drop(render);drop(_alternative_hold);
         let mut start=0;
         let mut harmonic_join_receipt=None;
         let mut headroom_bridge_receipt=None;
@@ -838,6 +941,14 @@ impl NativeSession{
         }
         if let Some(receipt)=section_receipt{result["sectionRelationConditioning"]=receipt;}
         controls::receipt(q,&mut result,channels,b)?;
+        if let Some(mut proof)=continuity_retake{
+            let offset=interior_start.checked_sub(start).ok_or("E_CLOCK: selected interior Sound harmonic continuation")?;
+            let delivered=dimension(&result["delivery"]["frames"])?;
+            if offset.checked_add(interior_end-interior_start).is_none_or(|z|z>delivered){return Err("E_CLOCK: exact compared Sound interior was not delivered".into())}
+            proof["deliveryOffset"]=json!(offset);
+            proof["pcmSha256"]=result["delivery"]["sha256"].clone();
+            result["harmonicContinuityRetake"]=proof;
+        }
         if harmonic&&result["harmonicGoalConditioning"].get("readback").is_some(){
             if let Some(sha)=result["delivery"]["sha256"].as_str().map(str::to_owned){
                 result["harmonicGoalConditioning"]["readback"]["pcmSha256"]=json!(sha);

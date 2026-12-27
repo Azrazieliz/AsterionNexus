@@ -205,6 +205,24 @@ def candidate_priority_functions():
         value=get(learned,path,0.0)
         return branch(get({"op":"match","value":value,"pattern":{"$var":"typed","$type":"number"}},"/matched"),
             compare("gt",value,const(0.0)),const(False))
+    factor=get(learned,"/attributeFactorialTransferEvidence",None)
+    nuisance=get(factor,"/nuisanceTerms",[])
+    nuisance_term=var("nuisanceTerm")
+    factor_qualified={"op":"and","items":[
+        compare("eq",get(factor,"/completeFactorialControls",None),const(True)),
+        compare("eq",get(factor,"/identityDisjoint",None),const(True)),
+        compare("eq",get(factor,"/confidenceCalibrated",None),const(False)),
+        compare("eq",get(factor,"/exclusionAuthority",None),const(False)),
+        compare("eq",get(factor,"/competingFactorEvidence",None),const(False)),
+        positive_metric("/attributeFactorialTransferEvidence/margin"),
+        compare("gt",length(nuisance),const(0)),
+        all_(nuisance,"nuisanceTerm",branch(
+            {"op":"and","items":[compare("ne",nuisance_term,learned_term),
+                compare("in",nuisance_term,keys(get(definition,"/terms")))]},
+            bind([("nuisanceEntry",at(get(definition,"/terms"),nuisance_term))],
+                {"op":"and","items":[compare("ne",get(var("nuisanceEntry"),"/lifecycle","active"),const("retired")),
+                    compare("eq",get(at(get(definition,"/families"),get(var("nuisanceEntry"),"/family")),"/scope"),const("subject"))]}),
+            const(False)))]}
     qualified={"op":"and","items":[compare("ne",get(learned,"/retrievalBasis",None),const("held-reviewed-attribute-association")),compare("eq",get(learned,"/exclusionAuthority",None),const(False)),
         {"op":"or","items":[positive_metric("/attributeProjectionMargin"),{"op":"and","items":[
             compare("eq",get(learned,"/attributeApertureEvidence/support",None),const("two-independent-reviewed-source-groups")),
@@ -213,7 +231,7 @@ def candidate_priority_functions():
             "op":"and","items":[compare("eq",get(learned,"/attributeIdentityTransferEvidence/identityDisjoint",None),const(True)),
             compare("eq",get(learned,"/attributeIdentityTransferEvidence/confidenceCalibrated",None),const(False)),
             compare("eq",get(learned,"/attributeIdentityTransferEvidence/exclusionAuthority",None),const(False)),
-            positive_metric("/attributeIdentityTransferEvidence/margin")]}]}]}
+            positive_metric("/attributeIdentityTransferEvidence/margin")]},factor_qualified]}]}
     unique=lambda value:{"op":"unique","value":value}
     functions["candidate.priority-groups"]=function(["subject","taxonomy_definition"],branch(
         compare("eq",get(definition,"/canonicalIndex/namespaces/CH/state",None),const("active")),

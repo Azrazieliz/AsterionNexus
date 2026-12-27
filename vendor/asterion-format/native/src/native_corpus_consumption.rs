@@ -131,7 +131,7 @@ fn read_page(session:&NativeSession,work:&Work,state:&Value,reference:&Value,b:&
     resident.shrink(crate::native_program::value_bytes(&page,b.limits.memory_bytes,0)?)?;
     if page["schema"]!=SCHEMA||page["job"]!=state["id"]||page["scope"]!=state["scope"]||page["requestDigest"]!=state["requestDigest"]||
         page["sourceRevision"]!=state["baseline"]||page["firstStep"]!=reference["firstStep"]||page["endStep"]!=reference["endStep"]||
-        page["authoredSpatialMotion"]!=reference["authoredSpatialMotion"]||page["authoredMetricTravel"]!=reference["authoredMetricTravel"]||page["geometryHierarchyTeachers"]!=reference["geometryHierarchyTeachers"]{
+        page["authoredSpatialMotion"]!=reference["authoredSpatialMotion"]||page["authoredMetricTravel"]!=reference["authoredMetricTravel"]||page["geometryHierarchyTeachers"]!=reference["geometryHierarchyTeachers"]||page["articulatedHierarchyTeachers"]!=reference["articulatedHierarchyTeachers"]{
         return Err("E_INTEGRITY: committed consumed corpus page is outside its exact signed acquisition scope".into());
     }
     Ok((page,resident))
@@ -142,7 +142,7 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
     let before=&state["acquisitionCheckpoint"];let previous=&state["consumedCorpus"];
     let mut records=Vec::new();let mut reservations=Vec::new();let mut projected=0u64;
     let mut spatial_teacher=previous["authoredSpatialMotion"].clone();let mut travel_teacher=previous["authoredMetricTravel"].clone();
-    let mut hierarchy=previous["geometryHierarchyTeachers"].clone();
+    let mut hierarchy=previous["geometryHierarchyTeachers"].clone();let mut articulated=previous["articulatedHierarchyTeachers"].clone();
     let (start,end)=completed_occurrences_admitted(recipe,batch,before,result,b,Some(admission),|name,cursor,ordinal,step,sample,b|{
         exact_hex(sample,"sampleDigest")?;
         let groups=sample["groups"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_INTEGRITY: consumed source work groups")?;
@@ -180,6 +180,9 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
             if hierarchy.is_null(){hierarchy=json!({});}
             hierarchy[role]=teacher;
         }
+        if let Some((role,teacher))=crate::owned_geometry_hierarchy_evidence::actual_articulated_teacher(sample,graph,step,&result["checkpoint"])?{
+            if articulated.is_null(){articulated=json!({});}articulated[role]=teacher;
+        }
         let corpus=operative::field(sample,"corpus")?;
         let size=crate::native_program::value_bytes(&sample["groups"],b.limits.memory_bytes,0)?
             .checked_add(crate::native_program::value_bytes(&sample["evidence"],b.limits.memory_bytes,0)?)
@@ -211,6 +214,7 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
     if spatial_teacher.is_object(){page["authoredSpatialMotion"]=spatial_teacher.clone();}
     if travel_teacher.is_object(){page["authoredMetricTravel"]=travel_teacher.clone();}
     if hierarchy.is_object(){page["geometryHierarchyTeachers"]=hierarchy.clone();}
+    if articulated.is_object(){page["articulatedHierarchyTeachers"]=articulated.clone();}
     let (scratch,encoded)=crate::native_program::canonical_extent(&page,b.limits.memory_bytes,0)?;
     let _encoding=session.reserve_external(scratch.checked_mul(2).and_then(|n|n.checked_add(encoded)).ok_or("E_LIMIT: consumed corpus page encoding")?)?;
     b.charge(encoded.checked_mul(4).ok_or("E_LIMIT: consumed corpus page encoding and integrity work")?,0)?;
@@ -250,6 +254,7 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
     if spatial_teacher.is_object(){head["authoredSpatialMotion"]=spatial_teacher;}
     if travel_teacher.is_object(){head["authoredMetricTravel"]=travel_teacher;}
     if hierarchy.is_object(){head["geometryHierarchyTeachers"]=hierarchy;}
+    if articulated.is_object(){head["articulatedHierarchyTeachers"]=articulated;}
     Ok(head)
 }
 

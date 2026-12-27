@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_spatial_corpus_morph_surface.rs"]pub(crate) mod morph;
 #[path="owned_spatial_corpus_assembly_surface.rs"]mod assembly;
 #[path="owned_spatial_corpus_hierarchy.rs"]pub(crate) mod hierarchy;
+#[path="owned_spatial_corpus_articulated.rs"]pub(crate) mod articulated;
 
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_SHAPE: actual source surface field".into())}
 fn cap(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().ok_or("E_TYPE: signed surface extent")?)?)}

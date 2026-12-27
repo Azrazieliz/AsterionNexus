@@ -104,7 +104,11 @@ internal object NexusIndependentGeometrySeed {
         if(stage.isFile&&android.system.Os.stat(stage.path).st_ino==android.system.Os.stat(file.path).st_ino)
             stage.delete()
         val old=Edition(namespace,checked.first,checked.second,file,NexusNativeTaskOptions.refreshAutomaticStorage(c,trust),checked.third,row.optJSONObject("enrollmentSuccessor"))
-        val successor=tier.takeIf{it.endsWith("-source-brief-v7")}?.replace("-source-brief-v7","-hierarchy-v8")
+        val successor=row.optJSONObject("pendingEnrollment")?.optJSONObject("nativeReceipt")?.optJSONObject("enrollment")?.optString("newTier")?.takeIf{it.isNotEmpty()}?:when{
+            tier.endsWith("-source-brief-v7")->tier.replace("-source-brief-v7","-articulated-hierarchy-v9")
+            tier.endsWith("-hierarchy-v8")&&canAdvanceHierarchy(c,row)->tier.replace("-hierarchy-v8","-articulated-hierarchy-v9")
+            else->null
+        }
         if(successor!=null&&!NexusNativeAcquisitionJobs.records(c).any{
             it.optString("targetDerivative")=="E03"&&it.optString("state") in setOf("queued","running","paused","blocked")
         })return advanceEnrollment(c,f,row,old,successor,signal)
@@ -112,8 +116,15 @@ internal object NexusIndependentGeometrySeed {
     }
     internal fun hierarchyCoursePending(c:Context,parentRevision:String?):Boolean{
         val row=read(record(c))?:return false
-        return row.optString("spatialSourceTier").endsWith("-source-brief-v7")||
+        val tier=row.optString("spatialSourceTier")
+        return tier.endsWith("-source-brief-v7")||tier.endsWith("-hierarchy-v8")&&canAdvanceHierarchy(c,row)||
             parentRevision!=null&&row.optJSONObject("enrollmentSuccessor")?.optString("parentRevision")==parentRevision
+    }
+    private fun canAdvanceHierarchy(c:Context,row:JSONObject):Boolean{
+        if(row.optJSONObject("enrollmentSuccessor")==null)return true
+        // Preserve a still-unconsumed signed V7→V8 bridge.
+        return NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")=="E03"&&it.optString("state")=="boundary"&&
+            it.optJSONObject("receipt")?.optJSONObject("privateCandidate")?.optJSONObject("binding")?.optString("sourceRevision")==row.optString("revision")}
     }
     private fun advanceEnrollment(c:Context,index:AtomicFile,row:JSONObject,old:Edition,tier:String,signal:CancellationSignal):Edition{
         val dir=checkNotNull(old.file.parentFile);val stem="geometry-enrollment-"+p.digest(old.namespace+":"+old.revision)
@@ -150,7 +161,13 @@ internal object NexusIndependentGeometrySeed {
         val study=successor.getJSONObject("rolePreparations").getJSONArray("native-surface").getJSONObject(0)
             .getJSONObject("selection").getJSONObject("geometryViewStudy")
         require(study.getString("hierarchicalSurfaceCurriculum")=="actual-original-local-surface-hierarchy/8"&&study.getLong("hierarchyNameCapacity")>0)
-        study.remove("hierarchicalSurfaceCurriculum");study.remove("hierarchyNameCapacity")
+        if(tier.endsWith("-articulated-hierarchy-v9")){
+            require(study.getString("articulatedHierarchyCurriculum")=="actual-original-articulated-surface-hierarchy/9")
+            study.remove("articulatedHierarchyCurriculum")
+        }
+        if(actual.getString("oldTier").endsWith("-source-brief-v7")){
+            study.remove("hierarchicalSurfaceCurriculum");study.remove("hierarchyNameCapacity")
+        }
         require(p.same(previous,successor))
         if(!target.exists())android.system.Os.link(stage.path,target.path)
         val reopened=inspect(c,target,old.namespace,old.admission,tier,signal)

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 pub(crate) const RECEIPT:&str="asterion.verified-spatial-source-enrollment/1";
 const MARKER:&str="asterion.spatial-source-enrollment-successor/1";
 const HIER:&str=crate::owned_geometry_hierarchy::MARKER;
+const ART:&str=crate::owned_geometry_articulated_hierarchy::MARKER;
 const BRIEF:&str="actual-authored-and-measured-surface-brief/7";
 fn successor(tier:&str)->Result<String>{
     let base=tier.strip_suffix("-source-brief-v7").filter(|v|matches!(*v,"professional"|"large"|"studio"))
@@ -48,7 +49,35 @@ fn records(profile:&Value,program:&Value)->Result<(Value,Value,Value)>{
     data["standaloneGeometrySeed"]=marker.clone();
     Ok((p,a,marker))
 }
-fn animation_records(profile:&Value,program:&Value,prep:&Value,b:&mut Budget<'_>)->Result<(Value,Value,Value,Value)>{
+fn articulated_records(profile:&Value,program:&Value)->Result<(Value,Value,Value)>{
+    let old=&profile["payload"]["data"]["standaloneGeometrySeed"];
+    let tier=operative::field(&old["sourceTier"],"id")?;
+    let (mut p,mut a,mut marker)=if tier.ends_with("-source-brief-v7"){records(profile,program)?}
+        else if tier.strip_suffix("-hierarchy-v8").is_some_and(|base|matches!(base,"professional"|"large"|"studio")){
+            (profile.clone(),program.clone(),old.clone())
+        }else{return Err("E_SCOPE: actual V7 or V8 articulated source".into())};
+    let previous=operative::field(&marker["sourceTier"],"id")?.to_owned();
+    let base=previous.strip_suffix("-hierarchy-v8").ok_or("E_SCOPE: retained geometry hierarchy")?;
+    let d=&mut p["payload"]["data"];
+    let provider=d["architectureProviderOperations"]["E03"].as_array().filter(|v|v.len()==1)
+        .and_then(|v|v[0].as_str()).ok_or("E_MODEL: articulated provider")?.to_owned();
+    let source=a["payload"]["body"]["bindings"].as_array_mut().and_then(|r|r.iter_mut().find(|v|v["name"]=="source"))
+        .and_then(|r|r.pointer_mut("/value/args/0/value")).ok_or("E_MODEL: actual articulated provider source")?;
+    if source["nativeHierarchyTraining"]!=HIER||source["nativeRiggedSurfaceTraining"]!="actual-original-bind-palette/2"||
+        source.get("nativeArticulatedHierarchyTraining").is_some(){return Err("E_INTEGRITY: actual articulation prerequisite".into())}
+    crate::owned_geometry_articulated_hierarchy::schemas(&source["geometryProduction"]["schema"])?;
+    source["nativeArticulatedHierarchyTraining"]=json!(ART);
+    let study=&mut d["geometryCorpusTrainingProfiles"][&provider]["rolePreparations"]["native-surface"][0]["selection"]["geometryViewStudy"];
+    if study["hierarchicalSurfaceCurriculum"]!=HIER||study.get("articulatedHierarchyCurriculum").is_some(){
+        return Err("E_INTEGRITY: retained geometry hierarchy curriculum".into())
+    }
+    study["articulatedHierarchyCurriculum"]=json!(ART);
+    marker["sourceTier"]["id"]=json!(format!("{base}-articulated-hierarchy-v9"));
+    marker["sourceTier"]["derivedFromSourceTier"]=json!(previous);
+    marker["sourceTier"]["nativeArticulatedHierarchyCurriculum"]=json!(ART);
+    d["standaloneGeometrySeed"]=marker.clone();Ok((p,a,marker))
+}
+fn animation_records(profile:&Value,program:&Value,prep:&Value,target:&str,b:&mut Budget<'_>)->Result<(Value,Value,Value,Value)>{
     let mut p=profile.clone();let mut a=program.clone();let mut prep=prep.clone();
     if p["type"]!="asterion:profile"||a["type"]!="owned:native-program"||prep["type"]!="owned:native-program"{
         return Err("E_INTEGRITY: exact independent E04 source record types".into());
@@ -73,7 +102,8 @@ fn animation_records(profile:&Value,program:&Value,prep:&Value,b:&mut Budget<'_>
         "animationProfile":sources["animationProfile"],"animationSourcePolicy":sources["animationSourcePolicy"],
         "programs":[{"operation":architecture,"program":a["payload"]},{"operation":preparation,"program":prep["payload"]}]});
     if from_v1{crate::native_session::animation_spatial_source_successor(&mut definition,&format!("{base}{}",crate::owned_spatial_rotation::SUFFIX),b)?;}
-    crate::native_session::animation_spatial_source_successor(&mut definition,&next,b)?;
+    if target==crate::owned_spatial_translation::MARKER{crate::native_session::animation_spatial_source_successor(&mut definition,&next,b)?;}
+    else if !from_v1||target!=crate::owned_spatial_rotation::MARKER{return Err("E_SCOPE: exact E04 source succession".into())}
     a["payload"]=definition["programs"][0]["program"].take();prep["payload"]=definition["programs"][1]["program"].take();
     sources["animationProfile"]=definition["animationProfile"].take();sources["animationSourcePolicy"]=definition["animationSourcePolicy"].take();
     let mut marker=old.clone();marker["sourceTier"]=definition["sourceTier"].take();data["standaloneAnimationSeed"]=marker.clone();
@@ -81,17 +111,19 @@ fn animation_records(profile:&Value,program:&Value,prep:&Value,b:&mut Budget<'_>
 }
 struct Change{id:SemanticId,old:Digest,new:Digest,value:Value}
 struct Patch{changes:Vec<Change>,marker:Value,discovery:Value}
-fn patch(old:&Reader,b:&mut Budget<'_>)->Result<Patch>{
+fn patch(old:&Reader,target:Option<&str>,b:&mut Budget<'_>)->Result<Patch>{
     let m=&old.manifest().manifest;
-    let (domain,seed_key,curriculum)=match m.profile{Some(Profile::Executable(3))=>("E03","standaloneGeometrySeed",HIER),
-        Some(Profile::Executable(4))=>("E04","standaloneAnimationSeed",crate::owned_spatial_translation::MARKER),_=>return Err("E_SCOPE: exact spatial source only".into())};
+    let (domain,seed_key,curriculum)=match m.profile{Some(Profile::Executable(3))=>("E03","standaloneGeometrySeed",target.unwrap_or(ART)),
+        Some(Profile::Executable(4))=>("E04","standaloneAnimationSeed",target.unwrap_or(crate::owned_spatial_translation::MARKER)),_=>return Err("E_SCOPE: exact spatial source only".into())};
+    if (domain=="E03"&&!matches!(curriculum,HIER|ART))||(domain=="E04"&&!matches!(curriculum,crate::owned_spatial_rotation::MARKER|crate::owned_spatial_translation::MARKER)){return Err("E_SCOPE: exact versioned spatial curriculum".into());}
     if old.authority()!=AuthorityState::Authorized||
         old.manifest().signatures.len()!=1||!m.validation_receipts.is_empty(){return Err("E_AUTHORITY: exact authorized standalone E03 source required".into());}
     let mut discovery=projection(&m.discovery)?;
     if discovery.get("spatialEnrollmentSuccessor").is_some(){
         let previous=&discovery["spatialEnrollmentSuccessor"];
-        if domain!="E04"||previous["profile"]!="E04"||previous["newTier"]!=discovery[seed_key]["sourceTier"]["id"]||
-            previous["newTier"].as_str().is_none_or(|tier|!tier.ends_with(crate::owned_spatial_rotation::SUFFIX)){
+        if previous["profile"]!=domain||previous["newTier"]!=discovery[seed_key]["sourceTier"]["id"]||
+            previous["newTier"].as_str().is_none_or(|tier|!((domain=="E04"&&curriculum==crate::owned_spatial_translation::MARKER&&tier.ends_with(crate::owned_spatial_rotation::SUFFIX))||
+                (domain=="E03"&&curriculum==ART&&tier.ends_with("-hierarchy-v8")))){
             return Err("E_SCOPE: retained source already evolved".into());
         }
     }
@@ -116,7 +148,7 @@ fn patch(old:&Reader,b:&mut Budget<'_>)->Result<Patch>{
     let program=record(old,program_hash,ChunkKind::OBJECT,b)?;
     if program["id"]!=program_id.to_string(){return Err("E_INTEGRITY: actual E03 provider program identity".into());}
     let mut extra=None;
-    let(p,a,next)=if domain=="E03"{records(&profile,&program)?}else{
+    let(p,a,next)=if domain=="E03"{if curriculum==ART{articulated_records(&profile,&program)?}else{records(&profile,&program)?}}else{
         let prep_name=operative::field(&data["animationCorpusTrainingProfiles"][provider],"preparation")?;
         let mid=m.exports.get(prep_name).ok_or("E_MODEL: exact signed E04 preparation export")?.object;
         let mh=*mechanisms.get(&mid.key().to_vec()).ok_or("E_MODEL: actual preparation mechanism")?;
@@ -128,7 +160,7 @@ fn patch(old:&Reader,b:&mut Budget<'_>)->Result<Patch>{
         let previous=*objects.get(&id.key().to_vec()).ok_or("E_MODEL: actual preparation program")?;
         let record=record(old,previous,ChunkKind::OBJECT,b)?;
         if record["id"]!=id.to_string(){return Err("E_INTEGRITY: actual E04 preparation program identity".into());}
-        let(p,a,new_prep,next)=animation_records(&profile,&program,&record,b)?;
+        let(p,a,new_prep,next)=animation_records(&profile,&program,&record,curriculum,b)?;
         extra=Some(Change{id,old:previous,new:native_hash(&new_prep,ChunkKind::OBJECT,b)?,value:new_prep});
         (p,a,next)
     };
@@ -147,7 +179,9 @@ pub(crate) fn validate(old:&Reader,new:&Reader,b:&mut Budget<'_>)->Result<Value>
     let resident=old.resident_bytes()?.checked_add(new.resident_bytes()?).ok_or("E_LIMIT: exact spatial source readers")?;
     let available=b.limits.memory_bytes.checked_sub(resident).filter(|v|*v>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: exact spatial source equivalence")?;
     b.with_memory_cap(available,|b|{
-        let p=patch(old,b)?;let a=&old.manifest().manifest;let z=&new.manifest().manifest;let sig=&new.manifest().signatures;
+        let actual=projection(&new.manifest().manifest.discovery)?;
+        let target=operative::field(&actual["spatialEnrollmentSuccessor"],"exactChangedCurriculum")?;
+        let p=patch(old,Some(target),b)?;let a=&old.manifest().manifest;let z=&new.manifest().manifest;let sig=&new.manifest().signatures;
         if new.authority()!=AuthorityState::Authorized||sig.len()!=1||sig[0].key!=old.manifest().signatures[0].key||
             sig[0].scope!=old.manifest().signatures[0].scope||z.parents!=vec![old.revision()]||!protected_manifest(a,z)||
             cbor::encode(&native_value(&p.discovery)?,Default::default())?!=cbor::encode(&z.discovery,Default::default())?{
@@ -194,7 +228,7 @@ pub(crate) fn stage_plan(q:&Value,b:&mut Budget<'_>)->Result<Value>{
     if old.manifest().manifest.namespace.to_string()!=operative::field(q,"namespace")?||old.manifest().manifest.profile.map(|v|v.to_string()).as_deref()!=q["profile"].as_str(){return Err("E_AUTHORITY: exact source owner and profile".into());}
     let available=b.limits.memory_bytes.checked_sub(old.resident_bytes()?).filter(|v|*v>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: actual source owner reader")?;
     b.with_memory_cap(available,|b|{
-        let p=patch(&old,b)?;let m=&old.manifest().manifest;let mut exports=Map::new();
+        let p=patch(&old,None,b)?;let m=&old.manifest().manifest;let mut exports=Map::new();
         for(name,export)in &m.exports{b.branch()?;let original=closure(&old,export.closure,b)?;
             if !original.roots.iter().any(|e|p.changes.iter().any(|ch|e.target.digest==ch.old)){continue;}
             if original.operation!=*name||original.roots.iter().any(|e|e.scope!=*name||e.class!=neutral::identity::DependencyClass::Operative){

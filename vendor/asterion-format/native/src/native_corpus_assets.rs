@@ -507,7 +507,9 @@ impl NativeSession{
         if crate::owned_geometry_corpus_flow::enabled(architecture){
             let hierarchy=crate::owned_geometry_hierarchy_evidence::eligible(&state["consumedCorpus"]["geometryHierarchyTeachers"],
                 &state["incrementalLineage"]["retainedGeometryHierarchyTeachers"],&state["acquisitionCheckpoint"]);
-            let heads=crate::native_session::initial_acquisition::geometry_corpus_publication_heads(architecture,hierarchy,b)?;
+            let articulated=crate::owned_geometry_hierarchy_evidence::eligible_articulated(&state["consumedCorpus"]["articulatedHierarchyTeachers"],
+                &state["incrementalLineage"]["retainedArticulatedHierarchyTeachers"],&state["acquisitionCheckpoint"]);
+            let heads=crate::native_session::initial_acquisition::geometry_corpus_publication_heads(architecture,hierarchy,articulated,b)?;
             let workspace=crate::native_program::value_bytes(&heads,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: actual geometry production projection")?;
             let _head_workspace=self.reserve_external(workspace)?;
             for(name,head)in heads.as_object().ok_or("E_MODEL: actual acquired geometry production roster")?{
@@ -528,7 +530,7 @@ impl NativeSession{
                     "publication":{"schema":"asterion.acquired-geometry-production-head/1","operation":head["operation"],"kernel":kernel,
                         "program":program,"contract":head["contract"]}}));
             }
-            let auxiliaries=crate::native_session::initial_acquisition::geometry_corpus_auxiliary_operations(architecture,hierarchy,b)?;
+            let auxiliaries=crate::native_session::initial_acquisition::geometry_corpus_auxiliary_operations(architecture,hierarchy,articulated,b)?;
             for(name,publication)in auxiliaries.as_object().ok_or("E_MODEL: actual geometry ordinary production operations")?{
                 let entry=format!("geometry-production/{name}");
                 graphs.insert(format!("{model}/{entry}"),json!({"program":publication["program"],"contract":publication["contract"],

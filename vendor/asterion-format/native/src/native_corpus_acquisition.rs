@@ -109,12 +109,23 @@ fn retained_parent_proposal<'a>(prior:&'a Value,current:&Value)->Result<std::bor
     let mut rebound=proposal.clone();
     rebound["architecture"]["source"]["revision"]=current["baseline"].clone();
     if spatial&&prior["request"]["derivative"]=="E03"{
-        if rebound["architecture"]["source"]["nativeSourceBriefTraining"]!="actual-authored-and-measured-surface-brief/7"||
-            rebound["architecture"]["source"].get("nativeHierarchyTraining").is_some()||
-            receipt["enrollment"]["exactChangedCurriculum"]!=crate::owned_geometry_hierarchy::MARKER{
+        let source=&mut rebound["architecture"]["source"];
+        let curriculum=&receipt["enrollment"]["exactChangedCurriculum"];
+        let articulated=curriculum==crate::owned_geometry_articulated_hierarchy::MARKER;
+        if source["nativeSourceBriefTraining"]!="actual-authored-and-measured-surface-brief/7"||
+            (!articulated&&curriculum!=crate::owned_geometry_hierarchy::MARKER)||
+            source.get("nativeArticulatedHierarchyTraining").is_some(){
             return Err("E_INTEGRITY: exact geometry source curriculum predecessor".into());
         }
-        rebound["architecture"]["source"]["nativeHierarchyTraining"]=json!(crate::owned_geometry_hierarchy::MARKER);
+        if source.get("nativeHierarchyTraining").is_none(){
+            source["nativeHierarchyTraining"]=json!(crate::owned_geometry_hierarchy::MARKER);
+        }else if !articulated||source["nativeHierarchyTraining"]!=crate::owned_geometry_hierarchy::MARKER{
+            return Err("E_INTEGRITY: actual retained hierarchy predecessor".into());
+        }
+        if articulated{
+            if source["nativeRiggedSurfaceTraining"]!="actual-original-bind-palette/2"{return Err("E_INTEGRITY: actual retained bind palette".into());}
+            source["nativeArticulatedHierarchyTraining"]=json!(crate::owned_geometry_articulated_hierarchy::MARKER);
+        }
     }else if spatial{
         let profile=&mut rebound["architecture"]["source"]["animationProfile"];
         let label=operative::field(profile,"id")?.to_owned();
@@ -3133,6 +3144,10 @@ impl NativeSession{
                 let retained=crate::owned_geometry_hierarchy_evidence::inherited(&prior["consumedCorpus"]["geometryHierarchyTeachers"],
                     &prior["incrementalLineage"]["retainedGeometryHierarchyTeachers"],checkpoint);
                 if retained.as_object().is_some_and(|rows|!rows.is_empty()){state["incrementalLineage"]["retainedGeometryHierarchyTeachers"]=retained;}
+                let retained=crate::owned_geometry_hierarchy_evidence::inherited_articulated(&prior["consumedCorpus"]["articulatedHierarchyTeachers"],
+                    &prior["incrementalLineage"]["retainedArticulatedHierarchyTeachers"],checkpoint);
+                if retained.as_object().is_some_and(|rows|!rows.is_empty()){state["incrementalLineage"]["retainedArticulatedHierarchyTeachers"]=retained;}
+
             }
             if state["request"]["derivative"]=="E04"{
                 let current=&prior["consumedCorpus"]["authoredSpatialMotion"];

@@ -2,8 +2,8 @@
 //! their editable surfaces exceeds a single native decoder token window.
 use super::*;
 use crate::owned_geometry_hierarchy as wire;
-fn source_name(v:&Value,capacity:usize)->Option<String>{v.as_str().filter(|s|s.len()<=capacity&&!s.trim().is_empty()).map(|s|s.trim().to_owned())}
-fn text_fields(text:&str,prompt:&str,t:usize,brief:usize,policy:&Value,b:&mut Budget)->Result<Value>{
+pub(super) fn source_name(v:&Value,capacity:usize)->Option<String>{v.as_str().filter(|s|s.len()<=capacity&&!s.trim().is_empty()).map(|s|s.trim().to_owned())}
+pub(super) fn text_fields(text:&str,prompt:&str,t:usize,brief:usize,policy:&Value,b:&mut Budget)->Result<Value>{
     b.reserve((t as u64).checked_mul(128).and_then(|n|n.checked_add((brief as u64).checked_mul(64)?)).ok_or("E_LIMIT: actual hierarchy byte sequence workspace")?)?;
     let mut fields=sequence_fields(text,t,brief,prompt)?;
         let (h,w,views,channels)=(cap(&policy["reference"],"height")?,cap(&policy["reference"],"width")?,

@@ -1936,7 +1936,9 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: actual learned page assembly memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
-                let result=match crate::owned_geometry_hierarchy::assemble(&layout,&pages,&mut numerical,self.budget.cancellation()){
+                let assembly=if layout["joints"].is_array(){crate::owned_geometry_articulated_hierarchy::assemble(&layout,&pages,&mut numerical,self.budget.cancellation())}
+                    else{crate::owned_geometry_hierarchy::assemble(&layout,&pages,&mut numerical,self.budget.cancellation())};
+                let result=match assembly{
                     Err(e)if ["E_SHAPE","E_TYPE","E_EVIDENCE","E_NUMERIC"].iter().any(|code|e.to_string().starts_with(code))=>Ok(Value::Null),
                     Ok(candidate)=>{
                         let result=geometry_proposal::diagnose(&candidate["value"],false,&mut numerical,self.budget.cancellation())?;

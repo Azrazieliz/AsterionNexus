@@ -343,7 +343,7 @@ pub(super) fn compile(
 /// Recover the actual full E03 production head cuts from the optimizer's
 /// graph, not the historical measured strip or an independently initialized
 /// producer. Dynamic reference/rig schemas retain their actual input role.
-pub(super) fn corpus_publication_heads(arch:&Value,learned_hierarchy:bool,b:&mut Budget<'_>)->Result<Value>{
+pub(super) fn corpus_publication_heads(arch:&Value,learned_hierarchy:bool,learned_articulated:bool,b:&mut Budget<'_>)->Result<Value>{
     if arch["profile"]!="E03"||arch["source"]["purpose"]!="owned-geometry-corpus-acquisition"{
         return Err("E_SCOPE: actual full E03 corpus production heads".into());
     }
@@ -390,11 +390,19 @@ pub(super) fn corpus_publication_heads(arch:&Value,learned_hierarchy:bool,b:&mut
                 result.insert(tag.into(),json!({"graph":graph,"program":decoder,"kernel":kernel,"contract":c,"operation":name}));
             }
         }
+        if role=="surface"&&learned_articulated&&source["nativeArticulatedHierarchyTraining"]==crate::owned_geometry_articulated_hierarchy::MARKER{
+            let (layout,page)=crate::owned_geometry_articulated_hierarchy::schemas(&production["schema"])?;
+            for (tag,schema)in [("articulated-layout",layout),("articulated-page",page)]{
+                let name=format!("{prefix}{tag}");let mut decoder=program.clone();decoder["schema"]=schema;
+                let c=contract("e03",&name,&["context_tensor","context_mask"],&["complete","values","decode_policy","bounded_search"]);
+                result.insert(tag.into(),json!({"graph":graph,"program":decoder,"kernel":kernel,"contract":c,"operation":name}));
+            }
+        }
         result.insert(role.into(),json!({"graph":graph,"program":program,"kernel":kernel,"contract":c,"operation":name}));
     }
     Ok(Value::Object(result))
 }
-pub(super) fn corpus_auxiliary_operations(arch:&Value,learned_hierarchy:bool,b:&mut Budget<'_>)->Result<Value>{
+pub(super) fn corpus_auxiliary_operations(arch:&Value,learned_hierarchy:bool,learned_articulated:bool,b:&mut Budget<'_>)->Result<Value>{
     let source=&arch["source"];let profile=&source["geometryProfile"];let production=&source["geometryProduction"];
     let label=nonempty(profile,"id")?;let name=format!("produce/{label}");let prefix=format!("owned/{label}/");
     let vocabulary=source["ownedArchitecture"]["vocabulary"].as_u64().ok_or("E_MODEL: geometry tokenizer")?;
@@ -425,6 +433,10 @@ pub(super) fn corpus_auxiliary_operations(arch:&Value,learned_hierarchy:bool,b:&
         hierarchy::wire(&mut controller,heads.get("surface").ok_or("E_MODEL: actual acquired layout/page head")?,profile)?;
         deps.push("geometry-acquired:geometry-production/assembly-layout".into());
         deps.push("geometry-acquired:geometry-production/assembly-page".into());
+    }
+    if learned_articulated&&source["nativeArticulatedHierarchyTraining"]==crate::owned_geometry_articulated_hierarchy::MARKER{
+        hierarchy::wire_articulated(&mut controller,heads.get("surface").ok_or("E_MODEL: actual acquired articulated head")?,profile)?;
+        deps.push("geometry-acquired:geometry-production/articulated-layout".into());deps.push("geometry-acquired:geometry-production/articulated-page".into());
     }
     // Only this ordinary newly decoded geometry controller proposes local
     // skin stress corrections. The same actual topology preparation then

@@ -14,17 +14,26 @@ import java.util.concurrent.TimeUnit
  * Library, not hand-authored lesson JSON. Its source preparation survives
  * app closure and can dispatch an exact prepared numerical acquisition. */
 internal object NexusAnimationTraining {
-    data class Status(val message:String,val pending:Boolean=false,val choice:Boolean=false)
+    data class Status(val message:String,val pending:Boolean=false,val choice:Boolean=false,val local:Boolean=false)
     private val advancing=java.util.concurrent.atomic.AtomicBoolean(false)
     private const val PREF="nexus-animation-training-continuation"
     private fun prefs(c:Context)=c.getSharedPreferences(PREF,Context.MODE_PRIVATE)
     private fun key(account:String,name:String)=account+":"+name
-    fun status(c:Context,account:String):Status?{val db=prefs(c);return db.getString(key(account,"message"),null)?.let{Status(it,db.getBoolean(key(account,"pending"),false),db.getBoolean(key(account,"choice"),false))}}
+    fun status(c:Context,account:String):Status?{
+        val db=prefs(c);val message=db.getString(key(account,"message"),null)?:return null
+        if(db.getBoolean(key(account,"local"),false)){
+            val lab=NexusSelfTraining.status(c,"E04")
+            return Status(lab?.optString("message")?.takeIf{it.isNotBlank()}?:message,
+                lab?.optString("phase") in setOf("queued","preparing","learning","testing"),
+                choice=false,local=true)
+        }
+        return Status(message,db.getBoolean(key(account,"pending"),false),db.getBoolean(key(account,"choice"),false))
+    }
     private fun source(c:Context,account:String)=NexusLibraryNativeTraining.exactSource(account,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
     @Synchronized fun begin(c:Context,requested:String):String?{
         val actual=source(c,requested)?:return null;val account=actual.account;val epoch=actual.connectionEpoch.toString()
         NexusArtworkTrainingSetup.request(c,account,"E04")
-        check(prefs(c).edit().putString(key(account,"epoch"),epoch).putString(key(account,"message"),"Checking your Library for animated originals…").putBoolean(key(account,"pending"),true).putBoolean(key(account,"choice"),false).putBoolean(key(account,"automatic"),true).commit())
+        check(prefs(c).edit().putString(key(account,"epoch"),epoch).putString(key(account,"message"),"Checking your Library for animated originals…").putBoolean(key(account,"pending"),true).putBoolean(key(account,"choice"),false).putBoolean(key(account,"local"),false).putBoolean(key(account,"automatic"),true).commit())
         val work=OneTimeWorkRequestBuilder<NexusAnimationTrainingWorker>().setInputData(workDataOf("account" to account,"epoch" to epoch))
             .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS).build()
@@ -43,14 +52,26 @@ internal object NexusAnimationTraining {
         WorkManager.getInstance(c).cancelUniqueWork("nexus-e04-overnight-$account-$epoch")
     }
     fun current(c:Context,account:String,epoch:String,background:Boolean=false)=source(c,account)?.connectionEpoch?.toString()==epoch&&
-        prefs(c).getString(key(account,"epoch"),null)==epoch&&if(background)automatic(c,account)&&status(c,account)?.pending!=true else status(c,account)?.pending==true
-    @Synchronized fun record(c:Context,account:String,epoch:String,value:Status,background:Boolean=false){if(prefs(c).getString(key(account,"epoch"),null)!=epoch||background&&(!automatic(c,account)||status(c,account)?.pending==true))return
-        check(prefs(c).edit().putString(key(account,"message"),value.message).putBoolean(key(account,"pending"),value.pending&&!background).putBoolean(key(account,"choice"),value.choice).commit())}
+        prefs(c).getString(key(account,"epoch"),null)==epoch&&if(background)automatic(c,account)&&!prefs(c).getBoolean(key(account,"pending"),false) else prefs(c).getBoolean(key(account,"pending"),false)
+    @Synchronized fun record(c:Context,account:String,epoch:String,value:Status,background:Boolean=false){if(prefs(c).getString(key(account,"epoch"),null)!=epoch||background&&(!automatic(c,account)||prefs(c).getBoolean(key(account,"pending"),false)))return
+        check(prefs(c).edit().putString(key(account,"message"),value.message).putBoolean(key(account,"pending"),value.pending&&!background).putBoolean(key(account,"choice"),value.choice).putBoolean(key(account,"local"),value.local).commit())}
+    private fun localExhausted(c:Context,background:Boolean,reason:String):Status{
+        val lab=NexusSelfTraining.status(c,"E04")
+        // Explicit Train may resume a selected local laboratory. An
+        // overnight catalogue check must never revive an owner-paused job,
+        // spin a completed unchanged course, or discard a blocked journal.
+        if(!background||lab==null)NexusSelfTraining.begin(c,"E04")
+        return Status("$reason Independent local animation learning is available from the same Train action.",
+            local=true)
+    }
     fun advance(c:Context,account:String,epoch:String,signal:CancellationSignal,background:Boolean=false):Status{
         if(!advancing.compareAndSet(false,true))return Status("Preparing retained training",pending=true)
         try{
         val actual=source(c,account)?:return Status("Reconnect your original Library account",choice=true)
         require(actual.connectionEpoch.toString()==epoch){"The approved Library connection changed"};signal.throwIfCanceled()
+        val lab=NexusSelfTraining.status(c,"E04")
+        if(lab?.optString("phase") in setOf("queued","preparing","learning","testing"))
+            return Status("Independent local animation learning is running",local=true)
         if(background){
             if(!current(c,account,epoch,true))return Status("Automatic learning paused")
             // No competing optimization and never undo an explicit stop.
@@ -82,7 +103,7 @@ internal object NexusAnimationTraining {
             NexusTrainingEvidencePriority.automaticReplayCount(c,it.job,it.count,!it.targetedCourse)!=null
             else NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,Long.MAX_VALUE)!=null}==true
         if(background&&parent!=null&&parent.capturePin==capture&&!canTarget)
-            return Status("Library learning is current; no useful targeted course remains")
+            return localExhausted(c,true,"Library learning is current; no useful targeted Library course remains.")
         val active=available.started.filter{run->
             val row=NexusNativeAcquisitionJobs.read(c,run.id)
             row==null||row.optString("state")!="boundary"||
@@ -103,7 +124,10 @@ internal object NexusAnimationTraining {
             row.optString("collection")==actual.id&&row.optJSONArray("mimes")?.toString()==org.json.JSONArray(NexusNativePreparation.animationMimes(c)).toString()&&row.optString("inventoryKey")==review.observation?.key&&row.optString("state") in setOf("queued","running","prepared","paused","blocked")}
         if(prior!=null){return when(prior.getString("state")){
             "prepared"->{val seed=NexusIndependentAnimationSeed.open(c,signal)
-                val observed=NexusArtworkPartitions.advanceAnimation(c,prior,seed,signal,parent)
+                val observed=try{NexusArtworkPartitions.advanceAnimation(c,prior,seed,signal,parent)}
+                catch(insufficient:NexusArtworkPartitions.AnimationInsufficientSources){
+                    return localExhausted(c,background,"The Library has ${insufficient.independentWorks} independently eligible animation works.")
+                }
                 if(observed.bindings==null)Status(observed.message,pending=true)else {
                     val catalogue=review.observation?:return Status("Waiting for the retained Library catalogue",pending=true)
                     when(NexusArtworkTrainingSetup.prepareAnimation(c,actual,catalogue,seed,observed.bindings,signal,parent,background)){
@@ -118,7 +142,9 @@ internal object NexusAnimationTraining {
             else->Status("Verifying original animation sources",pending=true)
         }}
         val id=NexusNativePreparation.startAnimation(c,review)
-        return if(id!=null)Status("Verifying original animation sources",pending=true)else Status("No moving-image or supported animated-model source in the retained catalogue",choice=true)
+        return if(id!=null)Status("Verifying original animation sources",pending=true)
+            else if(review.observation?.capture!=null)localExhausted(c,background,"No moving-image or supported animated-model original is available in this verified catalogue.")
+            else Status("Waiting for the verified Library catalogue",pending=true)
         }finally{advancing.set(false)}
     }
 }
@@ -139,7 +165,8 @@ class NexusAnimationTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
     if(local)NexusSelfTrainingAction(host,"E04",account?:requested,onClose)
     else if(choose)NexusLibraryNativeTrainingChoice(host,account?:requested,"E04",onClose)
     else AlertDialog(onDismissRequest=onClose,title={Text("Train Animation")},text={Text(error.ifBlank{status?.message?:"Checking the original video and GIF Library…"})},confirmButton={TextButton(onClick=onClose){Text(if(busy||status?.pending==true)"Continue in background" else "Close")}},dismissButton={if(!busy) androidx.compose.foundation.layout.Row{
-        TextButton(onClick={val selected=account;scope.launch{withContext(Dispatchers.IO){selected?.let{NexusAnimationTraining.stopFuture(app,it)}};local=true}}){Text("Train locally")}
+        if(status?.local==true&&status?.pending==true)TextButton(onClick={scope.launch{withContext(Dispatchers.IO){NexusSelfTraining.pause(app,"E04")}}}){Text("Pause local learning")}
+        else if(status?.local!=true)TextButton(onClick={val selected=account;scope.launch{withContext(Dispatchers.IO){selected?.let{NexusAnimationTraining.stopFuture(app,it)}};local=true}}){Text("Train locally")}
         if(status?.choice==true)TextButton(onClick={choose=true}){Text("View retained training")}
         if(automatic)TextButton(onClick={val selected=account;automatic=false;scope.launch(Dispatchers.IO){selected?.let{NexusAnimationTraining.stopFuture(app,it)}}}){Text("Stop future training")}
     }})

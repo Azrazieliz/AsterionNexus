@@ -120,6 +120,36 @@ pub(crate) fn assembly_roster(decoded:&Value,policy:&Value,b:&mut Budget,c:&Atom
     }
     Ok((parts.len()>1).then_some(AssemblyRoster{worlds,parts}))
 }
+/// A shared bind palette and actual common mesh bind chart are required.
+/// Never attach a distinct original skin or differently transformed mesh
+/// to a guessed shared rig. Original other domains remain available.
+pub(crate) fn articulated_roster(decoded:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<AssemblyRoster>>{
+    let worlds=source_scene(decoded,cap(&policy["maximumNodes"])?,b,c)?;
+    let nodes=decoded["nodes"].as_array().ok_or("E_SHAPE: actual articulated source nodes")?;
+    let mut meshes=BTreeMap::<usize,Vec<&Value>>::new();
+    for part in decoded["parts"].as_array().ok_or("E_SHAPE: original articulated primitives")?{
+        b.charge(8,c)?;b.reserve(96)?;meshes.entry(cap(&part["mesh"])?).or_default().push(part);
+    }
+    let mut parts=Vec::new();let mut shared_skin=None;let mut shared_matrix=None;
+    for (node,matrix)in worlds.iter().enumerate(){let Some(matrix)=matrix else{continue};let source=&nodes[node];if source["mesh"].is_null(){continue;}
+        let Some(skin)=source["skin"].as_u64()else{return Ok(None)};
+        if shared_skin.is_some_and(|v|v!=skin)||shared_matrix.is_some_and(|v|v!=*matrix)||!source["weights"].is_null(){return Ok(None);}
+        shared_skin=Some(skin);shared_matrix=Some(*matrix);
+        let mesh=cap(&source["mesh"])?;let Some(primitives)=meshes.get(&mesh)else{return Ok(None);};
+        for part in primitives{
+            b.charge(32,c)?;
+            if part["mode"]!="Triangles"||!part["morphWeights"].is_null()||part["morphTargets"].as_array().is_none_or(|v|!v.is_empty()){
+                return Ok(None);}
+            let positions=part["vertices"].as_array().ok_or("E_SHAPE: actual articulated vertex accessor")?;
+            if !(part["uv"].as_array().is_some_and(|v|v.len()==positions.len())||part["uv"].is_null()&&no_material_maps(decoded,&part["material"])){
+                return Ok(None);}
+            let extent=part["indices"].as_array().map_or(positions.len(),Vec::len);
+            if extent==0||extent%3!=0{return Ok(None);}
+            b.reserve(64)?;parts.push(AssemblyPart{node,primitive:cap(&part["primitive"])?,faces:extent/3,reflected:false});
+        }
+    }
+    Ok((parts.len()>1).then_some(AssemblyRoster{worlds,parts}))
+}
 /// Choose a repeatable, complete face window from a genuine decoded model.
 /// The original active nodes and primitive topology supply the selection.
 /// No manual mesh annotation, invented geometry or incomplete face is used.

@@ -498,6 +498,7 @@ internal object NexusProgressiveCanvas {
             if(artwork.foundationGlobalBand)record.put("artworkFoundationGlobalVelocityProtocol",NexusArtworkLattice.GLOBAL_BAND)
             if(artwork.latentDetailDecode)record.put("artworkLatentDetailProtocol",LATENT_DETAIL)
             if(artwork.independentDetailFlow)record.put("artworkIndependentDetailFlowProtocol",INDEPENDENT_DETAIL_FLOW)
+            if(artwork.sharedIndependentDetail)record.put("artworkSharedIndependentDetailProtocol",SHARED_INDEPENDENT_DETAIL)
             if(artwork.globalContextFusion&&artwork.globalBandVelocity&&artwork.renderingProtocol=="coverage-native/2")
                 record.put("artworkGlobalBandProtocol",NexusArtworkGlobalField.BAND)
             if(artwork.lateGlobalRefinement&&record.has("artworkGlobalFieldProtocol"))record.put("artworkLateGlobalProtocol","asterion.artwork-late-global-field/1")
@@ -562,7 +563,7 @@ internal object NexusProgressiveCanvas {
                 fun releaseCompletedDraft(){
                     if(windows.exists()&&windows.canonicalFile==windows&&windows.isFile)
                         RandomAccessFile(windows,"rw").use{it.setLength(0)}
-                    for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-packed-texture.rgba","artwork-texture-anchored.rgba","artwork-packed-texture-anchored.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak","artwork-physical-foundation.rgba","artwork-physical-foundation.signed","artwork-physical-foundation.signed.new","artwork-physical-foundation.signed.bak")){
+                    for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-packed-texture.rgba","artwork-texture-anchored.rgba","artwork-packed-texture-anchored.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-detail-lattice-state.bin","artwork-detail-lattice-state.bin.new","artwork-detail-lattice-state.bin.bak","artwork-detail-lattice-plan.signed","artwork-detail-lattice-plan.signed.new","artwork-detail-lattice-plan.signed.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak","artwork-physical-foundation.rgba","artwork-physical-foundation.signed","artwork-physical-foundation.signed.new","artwork-physical-foundation.signed.bak")){
                         if(privateReview!=null&&name=="output.png")continue
                         val file=File(dir,name)
                         if(file.exists()&&file.canonicalFile==file&&file.isFile)file.delete()
@@ -699,6 +700,10 @@ internal object NexusProgressiveCanvas {
                                 q.getInt("x")%f==0&&q.getInt("y")%f==0&&p.canonical(proof.getJSONArray("actualGlobalPhase"))==p.canonical(JSONArray(listOf(q.getInt("x")/f,q.getInt("y")/f)))&&
                                 proof.getBoolean("independentState")&&!proof.getBoolean("sourceRasterInput")&&!proof.getBoolean("teacherTargetsAllocated")&&
                                 proof.getBoolean("baseCellColorMeanRetained")&&proof.getBoolean("baseCoverageRetained")&&!proof.getBoolean("qualityAccepted"))
+                            q.optJSONObject("artworkSharedDetail")?.let{shared->
+                                require(shared.getString("kind")=="decode"&&proof.getString("state")=="actual-independent-latent-flow"&&
+                                    proof.getString("sharedStateWireSha256")==p.digest(shared.getString("state")))
+                            }?:require(!proof.has("sharedStateWireSha256"))
                             when(proof.getString("state")){
                                 "actual-independent-latent-flow"->independentDetailCalls++
                                 "resource-deferred-base"->independentDetailDeferred++
@@ -1601,9 +1606,83 @@ internal object NexusProgressiveCanvas {
                                 require(receipt.getDouble("time").toFloat()==time&&!receipt.has("wholeFrameVelocity"))
                                 NexusArtworkLattice.parse(receipt.getString("velocity"),g.nativeCount)
                             }
+                            // Integrate the independent high-band field at the
+                            // same immutable global state and time. The base
+                            // lattice is already solved, and remains fixed as
+                            // each exact native regional velocity condition.
+                            val detailShape=independentDetailField?.optJSONArray("state")
+                            val detailGeometry=if(independentDetailActive&&record.optString("artworkSharedIndependentDetailProtocol")==SHARED_INDEPENDENT_DETAIL&&
+                                spec.optString("artworkSharedIndependentDetail")==SHARED_INDEPENDENT_DETAIL&&detailShape?.length()==4&&
+                                detailShape.optInt(0)==1&&detailShape.optInt(2)==g.th&&detailShape.optInt(3)==g.tw&&
+                                independentDetailField?.optInt("pixelCell")==g.px&&g.px==g.py)
+                                runCatching{g.copy(channels=detailShape.getInt(1))}.getOrNull() else null
+                            val detailCheckpoint=File(dir,"artwork-detail-lattice-state.bin")
+                            val detailPlanFile=AtomicFile(File(dir,"artwork-detail-lattice-plan.signed"))
+                            val detailKey=detailGeometry?.let{p.digest("$stateKey/$SHARED_INDEPENDENT_DETAIL/${NexusArtworkLattice.digest(final.values)}/${it.channels}")}
+                            val priorDetail=if(detailKey!=null)NexusPhoneReview.load(detailPlanFile)?.takeIf{it.optString("key")==detailKey}?.also{
+                                require(it.optString("schema")==SHARED_INDEPENDENT_DETAIL&&it.optString("mode") in setOf("shared","local"))
+                            }else null
+                            fun detailScope(dg:NexusArtworkLattice.Geometry,kind:String,values:FloatArray,time:Float?=null)=
+                                JSONObject().put("schema",SHARED_INDEPENDENT_DETAIL).put("kind",kind)
+                                    .put("shape",JSONArray(listOf(1,dg.channels,dg.th,dg.tw))).put("state",NexusArtworkLattice.wire(values))
+                                    .also{row->time?.let{row.put("time",it.toDouble())}}
+                            fun detailAdmitted(dg:NexusArtworkLattice.Geometry):Boolean{
+                                val resident=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
+                                val bytes=dg.count.toLong()*32+dg.nativeCount.toLong()*64+g.workspace()
+                                val wire=dg.nativeCount.toLong()*8+g.nativeCount.toLong()*8+record.getJSONObject("artworkConstruction").toString().toByteArray(Charsets.UTF_8).size+131072L
+                                return bytes<=resident/3&&wire<JNI_REQUEST_BYTES&&dg.count.toLong()*8+4096<=NexusPhoneBudget.spendable(dir)
+                            }
+                            var detailCalls=0L
+                            val sharedDetail=if(detailGeometry!=null&&detailKey!=null&&priorDetail?.optString("mode")!="local"){
+                                val dg=detailGeometry
+                                if(!detailAdmitted(dg)){
+                                    if(priorDetail?.optString("mode")=="shared")error("E_RESOURCE_EXHAUSTED: retained shared detail lattice")
+                                    null
+                                }else try{
+                                    val initialDetail=NexusArtworkLattice.read(detailCheckpoint,detailKey,dg,steps)
+                                        ?:NexusArtworkLattice.State(0,NexusArtworkLattice.noise(dg,p.digest("$seed/$SHARED_INDEPENDENT_DETAIL"),signal::throwIfCanceled))
+                                    NexusArtworkLattice.solve(dg,steps,initialDetail,signal::throwIfCanceled,{state->
+                                        NexusArtworkLattice.save(detailCheckpoint,detailKey,state)
+                                        progress("Fine appearance · shared integration ${state.step}/$steps")
+                                    }){tile,state,time->
+                                        val (q,baseHash)=observation(tile,g.slice(final.values,tile),"decode")
+                                        q.remove("artworkLatentDetail");q.remove("artworkStyleRankFrame")
+                                        val scope=detailScope(dg,"velocity",state,time)
+                                        q.put("artworkSharedDetail",scope)
+                                        val wire=q.toString()
+                                        require(wire.toByteArray(Charsets.UTF_8).size.toLong()<=JNI_REQUEST_BYTES){"E_RESOURCE_EXHAUSTED: shared detail state transport"}
+                                        val answer=JSONObject(native.request(wire))
+                                        val proof=answer.getJSONObject("artworkSharedDetail")
+                                        require(answer.getString("revision")==pin.revision&&answer.getString("artworkHead")==spec.getString("artworkHead")&&
+                                            proof.getString("schema")==SHARED_INDEPENDENT_DETAIL&&proof.getString("kind")=="velocity"&&
+                                            proof.getDouble("time").toFloat()==time&&p.canonical(proof.getJSONArray("shape"))==p.canonical(scope.getJSONArray("shape"))&&
+                                            proof.getString("inputWireSha256")==p.digest(scope.getString("state"))&&proof.getString("latentWireSha256")==baseHash&&
+                                            p.canonical(proof.getJSONArray("globalCell"))==p.canonical(JSONArray(listOf(tile.x,tile.y))))
+                                        detailCalls++
+                                        NexusArtworkLattice.parse(proof.getString("velocity"),dg.nativeCount)
+                                    }
+                                }catch(e:Exception){
+                                    signal.throwIfCanceled()
+                                    if(priorDetail?.optString("mode")=="shared"||listOf("E_RESOURCE","E_BUDGET","E_PENDING","E_UNAVAILABLE").none{e.message.orEmpty().contains(it)})throw e
+                                    null
+                                }
+                            }else null
+                            if(sharedDetail!=null){
+                                val dg=checkNotNull(detailGeometry)
+                                for(tile in g.tiles){
+                                    signal.throwIfCanceled()
+                                    val (q,_)=observation(tile,g.slice(final.values,tile),"decode")
+                                    q.put("artworkSharedDetail",detailScope(dg,"decode",dg.slice(sharedDetail.values,tile)))
+                                    require(q.toString().toByteArray(Charsets.UTF_8).size.toLong()<=JNI_REQUEST_BYTES){"E_RESOURCE_EXHAUSTED: actual shared detail decode transport"}
+                                }
+                            }
+                            if(detailKey!=null&&priorDetail==null)NexusPhoneReview.save(detailPlanFile,JSONObject().put("schema",SHARED_INDEPENDENT_DETAIL)
+                                .put("key",detailKey).put("mode",if(sharedDetail!=null)"shared" else "local"))
+                            if(priorDetail?.optString("mode")=="shared")require(sharedDetail!=null)
                             styleWindows=0
                             val pixels=NexusArtworkLattice.decode(g,final.values,signal::throwIfCanceled){tile,state->
                                 val (q,hash)=observation(tile,state,"decode")
+                                if(sharedDetail!=null){val dg=checkNotNull(detailGeometry);q.put("artworkSharedDetail",detailScope(dg,"decode",dg.slice(sharedDetail.values,tile)))}
                                 val pixels=journal.next(q.toString()){wire->
                                     val answer=JSONObject(native.request(wire));checked(answer,hash,"decode");observeLatentDetail(q,answer);observeIndependentDetail(q,answer)
                                     require(answer.getInt("width")==tw&&answer.getInt("height")==th&&answer.getInt("artworkSteps")==0)
@@ -1637,6 +1716,11 @@ internal object NexusProgressiveCanvas {
                                     .also{row->styleUse()?.let{row.put("globalStyleRank",it)}
                                         latentDetailUse()?.let{row.put("acquiredLatentDetail",it)}
                                         independentDetailUse()?.let{row.put("acquiredIndependentDetail",it)}
+                                        if(sharedDetail!=null)row.put("sharedIndependentDetail",JSONObject().put("schema",SHARED_INDEPENDENT_DETAIL)
+                                            .put("stateSha256",NexusArtworkLattice.digest(sharedDetail.values)).put("baseLatentSha256",NexusArtworkLattice.digest(final.values))
+                                            .put("globalShape",JSONArray(checkNotNull(detailGeometry).let{listOf(1,it.channels,it.h,it.w)}))
+                                            .put("completedSteps",sharedDetail.step).put("actualVelocityCallsThisRun",detailCalls).put("decodedWindows",g.tiles.size)
+                                            .put("sameStateAndTime",true).put("sourceRasterInput",false).put("artisticAcceptance","unreviewed"))
                                         if(wholeField)row.put("globalVelocity",JSONObject().put("schema",NexusArtworkLattice.GLOBAL_BAND).put("actualNativeWholeFrameCallsThisRun",wholeCalls)
                                             .put("completedStepCount",final.step).put("exactAreaStateRestriction",true).put("sameHeunTime",true).put("localWithinMacroBlockDifferencesRetained",true).put("artisticAcceptance","unreviewed"))
                                         subjectScope?.let{scope->row.put("authoredSubjectScope",p.copy(scope).put("actualVelocityCallsThisRun",scopedVelocityCalls)
@@ -1779,6 +1863,11 @@ internal object NexusProgressiveCanvas {
                                     signal.throwIfCanceled()
                                     val message=e.message.orEmpty()
                                     if(!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")||message.contains("E_UNAVAILABLE")))throw e
+                                    // A selected shared detail composition has already
+                                    // committed its decode request identity. Do not replay
+                                    // it as a different local candidate after partial output.
+                                    val detailPlan=NexusPhoneReview.load(AtomicFile(File(dir,"artwork-detail-lattice-plan.signed")))
+                                    if(detailPlan?.optString("schema")==SHARED_INDEPENDENT_DETAIL&&detailPlan.optString("mode")=="shared")throw e
                                     record.put("artworkLatticeStatus","temporarily-unavailable");null
                                 }else null
                                 if(shared==null&&physical==null)beginSpecialistCandidate(0,attempt,layoutSeed)
@@ -2275,7 +2364,7 @@ internal object NexusProgressiveCanvas {
                         }
                         // Keep incomplete journals for recovery. A retained PNG is independent.
                         f.setLength(0)
-                        for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-packed-texture.rgba","artwork-texture-anchored.rgba","artwork-packed-texture-anchored.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak"))if(privateReview==null||name!="output.png")File(dir,name).delete()
+                        for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-packed-texture.rgba","artwork-texture-anchored.rgba","artwork-packed-texture-anchored.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-detail-lattice-state.bin","artwork-detail-lattice-state.bin.new","artwork-detail-lattice-state.bin.bak","artwork-detail-lattice-plan.signed","artwork-detail-lattice-plan.signed.new","artwork-detail-lattice-plan.signed.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak"))if(privateReview==null||name!="output.png")File(dir,name).delete()
                     }
                 }
             }
