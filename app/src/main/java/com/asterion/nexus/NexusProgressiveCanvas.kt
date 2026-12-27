@@ -508,6 +508,10 @@ internal object NexusProgressiveCanvas {
             if(artwork.themeRelativeLight&&artwork.globalContextFusion&&artwork.candidates>2&&artwork.renderingProtocol=="coverage-native/2"&&
                 nativePlan.construction.optJSONObject("themeRasterSource")?.optJSONArray("relations")?.let{rows->(0 until rows.length()).any{rows.getJSONObject(it).optString("kind")=="light-ratio"}}==true)
                 record.put("artworkLightRegistrationProtocol",NexusArtworkGlobalField.LIGHT_FIELD)
+            if(artwork.globalContextFusion&&artwork.candidates>2&&artwork.renderingProtocol=="coverage-native/2"&&
+                nativePlan.construction.optJSONObject("styleReferenceAuthority")!=null&&
+                nativePlan.construction.optJSONObject("themeRasterSource")?.optJSONArray("regions")?.let{rows->(0 until rows.length()).any{rows.getJSONObject(it).optJSONObject("styleRegion")!=null}}==true)
+                record.put("artworkStyleRegistrationProtocol",NexusArtworkGlobalField.STYLE_FIELD)
             if(nativePlan.visualReferences.length()>0)record.put("artworkIdentityReferenceProtocol",NexusArtworkIdentityReference.FEEDBACK_PLAN)
                 .put("artworkIdentityReferenceSources",NexusArtworkIdentityReference.manifest(nativePlan.visualReferences)).also{
                     if(artwork.renderingProtocol=="coverage-native/2"&&artwork.candidates>1)it.put("artworkFineReferenceProtocol",NexusArtworkIdentityReference.FINE)}
@@ -791,7 +795,7 @@ internal object NexusProgressiveCanvas {
                     var packedRoute:NexusArtworkPackedRoute.Selection?=null
                     var contextWindows=0L
                     var wholeKey:String?=null;var wholeLatent:String?=null;var wholeObserved=0L;var wholeReused=0L;var wholeRequests=0L
-                    var wholeRegistration:JSONObject?=null;var wholeLightRegistration:JSONObject?=null
+                    var wholeRegistration:JSONObject?=null;var wholeLightRegistration:JSONObject?=null;var wholeStyleRegistration:JSONObject?=null
                     var styleFrame:JSONObject?=null
                     var styleWindows=0L
                     var styleDetailWindows=0L;var styleDetailObserved=0L;var styleDetailChanged=0L;var styleDetailDeferred=0L
@@ -1094,13 +1098,14 @@ internal object NexusProgressiveCanvas {
                             q.put("artworkTrainedTextureInput",NexusArtworkPhysicalReference.TRAINED_TEXTURE)
                         if(overview!=null){
                             val view=overview.wire()
-                            if(q.toString().toByteArray(Charsets.UTF_8).size.toLong()+view.toString().length+(if(view.optString("sceneRegistration") in setOf(NexusArtworkGlobalField.REGISTRATION,NexusArtworkGlobalField.AXIS_LAYOUT)||view.optString("lightRegistration")==NexusArtworkGlobalField.LIGHT_FIELD)160 else 64)+(if(record.has("artworkGlobalBandProtocol"))96 else 0)<=JNI_REQUEST_BYTES){
+                            if(q.toString().toByteArray(Charsets.UTF_8).size.toLong()+view.toString().length+(if(view.optString("sceneRegistration") in setOf(NexusArtworkGlobalField.REGISTRATION,NexusArtworkGlobalField.AXIS_LAYOUT)||view.optString("lightRegistration")==NexusArtworkGlobalField.LIGHT_FIELD||view.optString("styleRegistration")==NexusArtworkGlobalField.STYLE_FIELD)160 else 64)+(if(record.has("artworkGlobalBandProtocol"))96 else 0)<=JNI_REQUEST_BYTES){
                                 q.put("artworkOverview",view)
                                 if(record.has("artworkGlobalBandProtocol")&&view.optString("schema") in setOf("asterion.artwork-parent-overview/2",NexusArtworkGlobalField.SCHEMA,NexusArtworkPhysicalReference.VIEW))
                                     q.put("artworkGlobalBand",NexusArtworkGlobalField.BAND)
                                 if(view.optString("lateGlobalRefinement")=="asterion.artwork-late-global-field/1")q.put("artworkLateGlobalRefinement","asterion.artwork-late-global-field/1")
                                 if(view.optString("sceneRegistration") in setOf(NexusArtworkGlobalField.REGISTRATION,NexusArtworkGlobalField.AXIS_LAYOUT))q.put("artworkSceneRegistration",view.getString("sceneRegistration"))
                                 if(view.optString("lightRegistration")==NexusArtworkGlobalField.LIGHT_FIELD)q.put("artworkLightRegistration",NexusArtworkGlobalField.LIGHT_FIELD)
+                                if(view.optString("styleRegistration")==NexusArtworkGlobalField.STYLE_FIELD)q.put("artworkStyleRegistration",NexusArtworkGlobalField.STYLE_FIELD)
                             }
                         }
                         fun execute():ByteArray=journal.next(q.toString()){wire->
@@ -1317,6 +1322,33 @@ internal object NexusProgressiveCanvas {
                                         }
                                         require(wholeLightRegistration==null||p.same(checkNotNull(wholeLightRegistration),registration));wholeLightRegistration=registration
                                     }else require(!proof.has("lightRegistration"))
+                                    if(q.has("artworkStyleRegistration")){
+                                        val registration=proof.getJSONObject("styleRegistration")
+                                        require(registration.getString("schema")==NexusArtworkGlobalField.STYLE_FIELD&&registration.getString("parentRasterSha256")==view.getString("parentRasterSha256")&&registration.getString("projectionSha256")==view.getString("projectionSha256"))
+                                        when(registration.getString("state")){
+                                            "registered"->{
+                                                val construction=checkNotNull(nativeArtwork).construction
+                                                require(p.same(registration.getJSONObject("source"),construction.getJSONObject("styleReferenceAuthority"))&&p.same(registration.getJSONObject("themeSource"),construction.getJSONObject("themeAuthority"))&&
+                                                    registration.getBoolean("actualRegionalMeasurements")&&registration.getBoolean("authoredThemeNoRegression")&&registration.getBoolean("visibleOwnershipUnchanged")&&registration.getBoolean("alphaUnchanged")&&
+                                                    !registration.getBoolean("rawSourcePixelsPasted")&&registration.getString("artisticAcceptance")=="unreviewed"&&registration.getLong("changedProjectionPixels") in 1L..view.getInt("width").toLong()*view.getInt("height")&&
+                                                    p.sha.matches(registration.getString("registeredProjectionSha256"))&&registration.getString("registeredProjectionSha256")!=view.getString("projectionSha256"))
+                                                val regions=construction.getJSONObject("themeRasterSource").getJSONArray("regions");val style=construction.getJSONObject("styleReferenceAppearanceEvidence").getJSONArray("roleConditionedRelativeAppearance")
+                                                val rows=registration.getJSONArray("relations");require(rows.length()>0);var improved=false
+                                                for(i in 0 until rows.length()){
+                                                    val row=rows.getJSONObject(i);val region=(0 until regions.length()).map(regions::getJSONObject).single{it.getString("id")==row.getString("region")};val role=region.getJSONObject("styleRegion")
+                                                    require(p.same(role,row.getJSONObject("role")))
+                                                    val source=(0 until style.length()).map(style::getJSONObject).single{it.getString("acquiredRolePath")==role.getString("rolePath")&&it.getString("acquiredRegionLabel")==role.getString("regionLabel")}
+                                                    require(source.getString("withheldOriginal")==row.getString("heldOriginal")&&p.canonical(source.getJSONArray("fitOriginals"))==p.canonical(row.getJSONArray("fitOriginals")))
+                                                    val metrics=source.getJSONArray("conditionalRelativeAppearance");val metric=(0 until metrics.length()).map(metrics::getJSONObject).single{it.getString("metric")==row.getString("metric")};val range=row.getJSONArray("fitRange")
+                                                    require(range.length()==2&&(0..1).all{range.getDouble(it)==metric.getJSONArray("fitRange").getDouble(it)})
+                                                    val old=row.getDouble("beforeResidual");val next=row.getDouble("afterResidual");require(old.isFinite()&&next.isFinite()&&old>=0.0&&next in 0.0..old+1e-12);improved=improved||next<old-1e-12
+                                                };require(improved)
+                                            }
+                                            "no-independent-registration"->Unit
+                                            else->error("Unknown actual regional Style evidence")
+                                        }
+                                        require(wholeStyleRegistration==null||p.same(checkNotNull(wholeStyleRegistration),registration));wholeStyleRegistration=registration
+                                    }else require(!proof.has("styleRegistration"))
                                     wholeKey=keys;wholeLatent=latent;wholeObserved++;if(proof.getBoolean("reusedEncoder"))wholeReused++
                                 }
                             }
@@ -1346,7 +1378,7 @@ internal object NexusProgressiveCanvas {
                                 deferFineReference(fineWindow,reason);q.remove("artworkFineReference");q.remove("artworkIdentityReferencePlans");q.remove("artworkIdentityParent")
                             }else{
                                 if(!q.has("artworkOverview")||!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")))throw e
-                                q.remove("artworkOverview");q.remove("artworkSceneRegistration");q.remove("artworkLightRegistration");q.remove("artworkLateGlobalRefinement");q.remove("artworkGlobalBand")
+                                q.remove("artworkOverview");q.remove("artworkSceneRegistration");q.remove("artworkLightRegistration");q.remove("artworkStyleRegistration");q.remove("artworkLateGlobalRefinement");q.remove("artworkGlobalBand")
                             }
                         }}
                         if(q.has("artworkOverview")){contextWindows++;if(q.getJSONObject("artworkOverview").getString("schema") in setOf(NexusArtworkGlobalField.SCHEMA,NexusArtworkPhysicalReference.VIEW))wholeRequests++}
@@ -1858,7 +1890,7 @@ internal object NexusProgressiveCanvas {
                                     beginSpecialistCandidate(phase.ordinal,attempt,layoutSeed)
                                     progress("${phase.ordinal+1}/5 · ${phase.label} · ${attempt+1}/${artwork.candidates}")
                                     contextWindows=0;styleWindows=0;resetStyleDetail();identityWindows=0;identityRequests=0;identityCells=0;identityCodes=0;identityLocalCells=0;identityLocalCodes=0;identityOverlapCells=0
-                                    wholeKey=null;wholeLatent=null;wholeObserved=0;wholeReused=0;wholeRequests=0;wholeRegistration=null;wholeLightRegistration=null
+                                    wholeKey=null;wholeLatent=null;wholeObserved=0;wholeReused=0;wholeRequests=0;wholeRegistration=null;wholeLightRegistration=null;wholeStyleRegistration=null
                                     val detailAttempt=phase==NexusArtworkPlan.Phase.FINE_CONSTRUCTION&&attempt==fineAttempt&&finePlans!=null
                                     identityPlans=if(detailAttempt)finePlans?.let{rows->JSONArray((0 until rows.length()).map(rows::getJSONObject)
                                         .filter(NexusArtworkIdentityReference::hasLocalDirection)).takeIf{it.length()>0}}
@@ -1880,6 +1912,9 @@ internal object NexusProgressiveCanvas {
                                     val physical=if(contextScale!=null&&phase==NexusArtworkPlan.Phase.MATERIAL_LIGHT&&attempt==1)materialPhysical else null
                                     val registerScene=phase==NexusArtworkPlan.Phase.IDENTITY_GEOMETRY&&record.has("artworkSceneRegistrationProtocol")
                                     val registerLight=phase==NexusArtworkPlan.Phase.MATERIAL_LIGHT&&record.has("artworkLightRegistrationProtocol")
+                                    // Use separate existing candidates for authored illumination and
+                                    // held Style treatment, never increase the five-pass candidate count.
+                                    val registerStyle=phase==NexusArtworkPlan.Phase.MATERIAL_LIGHT&&record.has("artworkStyleRegistrationProtocol")&&physical==null&&(!registerLight&&attempt==2||registerLight&&attempt==1)
                                     // Use the otherwise uncommitted third alternative in late passes.
                                     // No additional candidate, and no replacement of actual regional
                                     // Character or physical source hypotheses. The full parent is
@@ -1887,13 +1922,14 @@ internal object NexusProgressiveCanvas {
                                     // and the same integration state/time as every local window.
                                     val lateGlobal=record.has("artworkLateGlobalProtocol")&&attempt==2&&identityPlans==null&&physicalFine==null&&
                                         phase in setOf(NexusArtworkPlan.Phase.FINE_CONSTRUCTION,NexusArtworkPlan.Phase.FINAL_COHERENCE)&&(width>tw||height>th)
-                                    val whole=physical?:if((contextScale!=null||lateGlobal)&&attempt==2&&(width>tw||height>th||registerScene||registerLight)&&parent.w==width&&parent.h==height){
+                                    val whole=physical?:if((contextScale!=null||lateGlobal)&&(attempt==2||registerStyle)&&(width>tw||height>th||registerScene||registerLight||registerStyle)&&parent.w==width&&parent.h==height){
                                         val ow=(tw/4).coerceAtLeast(1);val oh=(th/4).coerceAtLeast(1)
                                         val fitted=NexusArtworkGlobalField.fit(width,height,ow,oh)
                                         if(fitted[2]<=width&&fitted[3]<=height){
                                             val view=NexusArtworkGlobalField.project(parent.file,width,height,ow,oh,parentSha,signal::throwIfCanceled)
                                             if(registerScene)view.put("sceneRegistration",record.getString("artworkSceneRegistrationProtocol"))
-                                            if(registerLight)view.put("lightRegistration",NexusArtworkGlobalField.LIGHT_FIELD)
+                                            if(registerLight&&!registerStyle)view.put("lightRegistration",NexusArtworkGlobalField.LIGHT_FIELD)
+                                            if(registerStyle)view.put("styleRegistration",NexusArtworkGlobalField.STYLE_FIELD)
                                             if(lateGlobal)view.put("lateGlobalRefinement","asterion.artwork-late-global-field/1")
                                             WiderView(ow,oh,0.0,0.0,width.toDouble(),height.toDouble(),ByteArray(0),view)
                                         }else null
@@ -1913,7 +1949,7 @@ internal object NexusProgressiveCanvas {
                                         .also{row->contextScale?.let{row.put("actualFusedWindows",contextWindows);if(whole==null)row.put("widerParentScale",it)}
                                             whole?.whole?.let{view->row.put(if(view.getString("schema")==NexusArtworkPhysicalReference.VIEW)"authoredPhysicalField" else "globalParentField",p.copy(view).apply{remove("rgba");put("requestBoundWindows",wholeRequests)
                                                 put("nativeObservedWindowsThisRun",wholeObserved);put("reusedEncoderWindowsThisRun",wholeReused);wholeKey?.let{put("encoderKey",it)};wholeLatent?.let{put("latentSha256",it)}
-                                                wholeRegistration?.let{put("actualSceneRegistration",it)};wholeLightRegistration?.let{put("actualLightRegistration",it)}})}
+                                                wholeRegistration?.let{put("actualSceneRegistration",it)};wholeLightRegistration?.let{put("actualLightRegistration",it)};wholeStyleRegistration?.let{put("actualStyleRegistration",it)}})}
                                             specialist?.let{row.put("specialistMaterialization",it.receipt())};latentDetailUse()?.let{row.put("acquiredLatentDetail",it)};styleUse()?.let{row.put("globalStyleRank",it)};styleDetailUse()?.let{row.put("matchedStyleDetail",it)};identityUse()?.let{row.put("k01ReferenceConditioning",it)}
                                             referenceFeedback?.let{row.put("k01ObservedAppearance",it)}
                                             physicalFine?.let{row.put("authoredPhysicalDetail",JSONObject().put("schema",NexusArtworkPhysicalReference.DETAIL).put("source",it.getJSONObject("authority"))

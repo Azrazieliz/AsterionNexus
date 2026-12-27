@@ -2,6 +2,8 @@ package com.ailm.android.runtime
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.CancellationSignal
+import java.io.FilterInputStream
 import android.util.Log
 import java.io.File
 import java.io.FileInputStream
@@ -29,14 +31,17 @@ internal object ImageFingerprinting {
         storage: StorageProvider,
         uri: String,
         reportedSizeBytes: Long = 0L,
-    ): ImageFingerprintInspection = inspectStream({ storage.openInputStream(uri) }, reportedSizeBytes)
+        cancellation:CancellationSignal?=null,
+    ): ImageFingerprintInspection = inspectStream({ cancellable(storage.openInputStream(uri),cancellation) }, reportedSizeBytes)
 
     /** Inspect a verified local staging copy without re-downloading a remote SAF source. */
     fun inspectLocal(
         file: File,
         reportedSizeBytes: Long = 0L,
         precomputedSha256: String? = null,
+        cancellation:CancellationSignal?=null,
     ): ImageFingerprintInspection {
+        cancellation?.throwIfCanceled()
         val length = file.length()
         if (!file.isFile || length <= 0L)
             return ImageFingerprintInspection("unreadable", failureCode = "missing_or_empty_source")
@@ -44,7 +49,8 @@ internal object ImageFingerprinting {
             return ImageFingerprintInspection("unreadable", failureCode = "source_size_mismatch")
         val modified = file.lastModified()
         val header=FusionCaptureHeader()
-        val primary = inspectStream({ FileInputStream(file) }, length, precomputedSha256,header)
+        val primary = inspectStream({ cancellable(FileInputStream(file),cancellation) }, length, precomputedSha256,header)
+        cancellation?.throwIfCanceled()
         if (Thread.currentThread().isInterrupted)
             return ImageFingerprintInspection("unreadable", failureCode = "interrupted")
         if (file.length() != length || file.lastModified() != modified)
@@ -66,8 +72,9 @@ internal object ImageFingerprinting {
                 decoder.setOnPartialImageListener { false }
             }
             try{
+                cancellation?.throwIfCanceled()
                 val exact=precomputedSha256?.takeIf{it.matches(Regex("[a-f0-9]{64}"))}
-                    ?:sha256Stream({FileInputStream(file)})
+                    ?:sha256Stream({cancellable(FileInputStream(file),cancellation)})
                     ?:return ImageFingerprintInspection("unreadable",failureCode="fallback_hash_failed")
                 val perceptual = signature(bitmap)
                 if (Thread.currentThread().isInterrupted)
@@ -84,6 +91,19 @@ internal object ImageFingerprinting {
             primary.copy(failureCode="native_decoder_rejected_source")
         }catch(_:OutOfMemoryError){
             ImageFingerprintInspection("unreadable",failureCode="decode_memory_limit")
+        }
+    }
+
+    /** The training worker's cancellation is observed during hashing and
+     * streaming decode, not only when native inference eventually begins. */
+    private fun cancellable(input:InputStream?,signal:CancellationSignal?):InputStream?{
+        if(input==null||signal==null)return input
+        return object:FilterInputStream(input){
+            override fun read():Int{signal.throwIfCanceled();return super.read()}
+            override fun read(bytes:ByteArray,offset:Int,count:Int):Int{
+                signal.throwIfCanceled();return super.read(bytes,offset,count)
+            }
+            override fun skip(count:Long):Long{signal.throwIfCanceled();return super.skip(count)}
         }
     }
 

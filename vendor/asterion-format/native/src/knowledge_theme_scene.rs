@@ -44,6 +44,12 @@ fn binding(atom:&Value,id:&str)->Result<Option<Value>>{
         let hi=a[1].as_f64().filter(|n|n.is_finite()&&*n>=lo).ok_or("E_RANGE: authored uniform maximum scale")?;
         exact["scaleRange"]=json!([wire_number(lo),wire_number(hi)]);
     }
+    // Optional explicit semantic aperture binding to an acquired Style
+    // reference vocabulary. Preserve exact role and label, never atom name.
+    if let Some(role)=x.get("styleRegion").filter(|role|role.as_object().is_some_and(|v|v.len()==2)&&
+        role["rolePath"].as_str().is_some_and(|v|v.starts_with('/'))&&role["regionLabel"].as_str().is_some_and(|v|!v.is_empty())){
+        exact["styleRegion"]=role.clone();
+    }
     if x["swatchInvariant"]==true{exact["swatchInvariant"]=json!(true);}
     for (key,max) in [("colorTolerance",3_f64.sqrt()),("geometryTolerance",1.)]{
         if let Some(value)=x.get(key){
@@ -134,7 +140,11 @@ pub(super) fn validate(composition:&Value,b:&mut Budget<'_>)->Result<()>{
     for (id,row)in regions{
         b.branch()?;let atom=operative::field(row,"atom")?;
         let source=atoms.get(atom).ok_or("E_REFERENT: scene realization atom absent")?;
-        if binding(source,atom)?.as_ref()!=Some(row)||row["regionId"]!=id.as_str(){return Err("E_INTEGRITY: scene realization changed the frozen atom binding".into());}
+        let mut actual=binding(source,atom)?;
+        // An older stored scene did not project optional Style roles. It
+        // remains valid, but acquires no new role from that old binding.
+        if row["binding"].get("styleRegion").is_none(){if let Some(actual)=&mut actual{if let Some(binding)=actual["binding"].as_object_mut(){binding.remove("styleRegion");}}}
+        if actual.as_ref()!=Some(row)||row["regionId"]!=id.as_str(){return Err("E_INTEGRITY: scene realization changed the frozen atom binding".into());}
     }
     let effects=m["effects"].as_object().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual scene realization effects")?;
     let hierarchy=super::heavy::expanded(composition,b)?;
@@ -456,6 +466,7 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
             source["swatch"]=json!(swatch);
         }
         if binding["swatchInvariant"]==true{source["swatchInvariant"]=json!(true);}
+        if let Some(role)=binding.get("styleRegion"){source["styleRegion"]=role.clone();}
         for key in ["colorTolerance","geometryTolerance"]{if let Some(value)=binding.get(key){source[key]=value.clone();}}
         if let Some(path)=binding.get("characterIdentityPath"){
             let identity=native.pointer(pointer(path)?).and_then(Value::as_str).filter(|v|!v.is_empty()).ok_or("E_UNOBSERVED: actual scene Character binding")?;
@@ -531,6 +542,7 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
                 for key in ["scope","swatch","characterIdentity"]{
                     if row.get(key).is_some()&&row[key]!=existing[key]{return Err("E_CONFLICT: existing Theme observation region semantics".into());}
                 }
+                if row.get("styleRegion").is_some()&&existing.get("styleRegion").is_some()&&row["styleRegion"]!=existing["styleRegion"]{return Err("E_CONFLICT: distinct authored Style region roles".into());}
                 let id=operative::field(existing,"id")?;let source=plan["regions"].get(id).ok_or("E_REFERENT: actual region binding")?;
                 let fixed=source["binding"]["layout"]!="free-image-plane";
                 let original=native.pointer(pointer(&source["binding"]["boundsPath"])?).ok_or("E_UNOBSERVED: region source")?;
@@ -564,6 +576,7 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
         let c=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&c);
         let mut selection=json!({"atoms":{"a":atom("a","first","fixed"),"z":atom("z","last","fixed"),"t":atom("t","target","free-image-plane")}});
         for(id,role)in [("a","first"),("z","last"),("t","target")]{selection["atoms"][id]["native"]["fragment"]["role"]=json!(role);}
+        let style_region=json!({"rolePath":"/surfaces/*/regionLabel","regionLabel":"silk"});selection["atoms"]["t"]["native"]["sceneBinding"]["styleRegion"]=style_region.clone();
         let method=json!({"themeInterpretation":{"schema":"asterion.theme-interpretation-authority/1","relations":{"interpolated":{
             "semantic":"spatial","type":"fractional-centre","ports":{"source":{"requires":{"/fragment/role":"first"}},
             "destination":{"requires":{"/fragment/role":"last"}},"subject":{"requires":{"/fragment/role":"target"}}},
@@ -575,7 +588,8 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
             "target":{"bounds":[0.5,0.4,0.7,0.6],"swatch":"00ff00"}}});
         let actual=project(&composition,&native,&mut b)?.unwrap();assert_eq!(actual["state"],"actual-source-bound-theme-realization");
         let regions=actual["artworkObservation"]["regions"].as_array().unwrap();
-        let target=extent(&regions.iter().find(|r|r["id"]=="t").unwrap()["bounds"])?;
+        let target_row=regions.iter().find(|r|r["id"]=="t").unwrap();assert_eq!(target_row["styleRegion"],style_region);assert!(regions.iter().find(|r|r["id"]=="a").unwrap()["styleRegion"].is_null());
+        let target=extent(&target_row["bounds"])?;
         assert!((target[0]-0.25).abs()<1e-8);assert!((target[2]-0.45).abs()<1e-8);
         assert_eq!(extent(&regions.iter().find(|r|r["id"]=="a").unwrap()["bounds"])? ,[0.1,0.2,0.3,0.4]);
         assert_eq!(extent(&regions.iter().find(|r|r["id"]=="z").unwrap()["bounds"])? ,[0.7,0.2,0.9,0.4]);

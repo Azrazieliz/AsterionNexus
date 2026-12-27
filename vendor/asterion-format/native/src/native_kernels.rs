@@ -242,7 +242,10 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     let scratch=if eligible{
         if let Some(grant)=inference_scratch{
             let reads=budget.nested_read_meter(budget.limits.read_bytes.saturating_sub(budget.read_bytes));
-            Some(grant.start(budget,&mut numeric,reads)?)
+            // Exact authenticated package identity, not a caller-supplied locator.
+            let scope=matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2)))
+                .then(||operative::digest("retained-native-artwork-source/1",&json!({"namespace":source.namespace(),"revision":source.revision()}))).transpose()?;
+            Some(grant.start(budget,&mut numeric,reads,scope)?)
         }else{None}
     }else{None};
     numeric.max_work=numeric.max_work.min(budget.limits.work.saturating_sub(budget.work));
@@ -796,7 +799,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     numeric.reserve(projected)?;
     let outputs=result.into_iter().map(|(name,t)|(name,json!({"shape":t.shape,"values":t.values,"dtype":"float32"}))).collect::<serde_json::Map<_,_>>();
     let mut value=json!({"outputs":outputs,"program":program_id,"namespace":source.namespace(),"revision":source.revision(),
-        "numericPolicy":program.get("numerical_policy").or_else(||program.get("numericalPolicy")),"work":numeric.work,"peakBytes":numeric.peak_bytes,"inferenceScratch":scratch.as_ref().map(|s|json!({"writtenBytes":s.written(),"private":true,"canonicalWrite":false})),"dispatch":numeric.acceleration.receipt()});
+        "numericPolicy":program.get("numerical_policy").or_else(||program.get("numericalPolicy")),"work":numeric.work,"peakBytes":numeric.peak_bytes,"inferenceScratch":scratch.as_ref().map(|s|{let(hits,bytes)=s.retained_weight_hits();json!({"writtenBytes":s.written(),"private":true,"canonicalWrite":false,"sessionRetainedWeightHits":hits,"avoidedParameterImportBytes":bytes})}),"dispatch":numeric.acceleration.receipt()});
     if !specialist_routing.is_null(){value["specialistRouting"]=specialist_routing;}
     if q["kernel"]=="tensor.flow"&&matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2))){
         value["artworkParameterCacheHits"]=json!(parameters.cache_hits.get());

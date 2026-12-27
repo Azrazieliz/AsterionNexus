@@ -306,6 +306,13 @@ internal object NexusArtworkKnowledge {
             if(profile in setOf("E01","E02")){
                 NexusStyleReferenceEvidence.context(style.data.optJSONObject("styleReferenceEvidence"),style.pin)?.let{
                     context.put("styleReferenceAppearanceEvidence",it)
+                    val regions=context.optJSONObject("themeRasterSource")?.optJSONArray("regions")
+                    val relations=it.optJSONArray("roleConditionedRelativeAppearance")
+                    if(regions!=null&&relations!=null&&(0 until regions.length()).any{i->
+                        val role=regions.getJSONObject(i).optJSONObject("styleRegion")
+                        role!=null&&(0 until relations.length()).any{j->val law=relations.getJSONObject(j)
+                            law.optString("acquiredRolePath")==role.optString("rolePath")&&law.optString("acquiredRegionLabel")==role.optString("regionLabel")}
+                    }){val wire=p.canonical(it);context.put("styleReferenceWire",wire).put("styleReferenceAuthority",p.copy(style.pin).put("evidenceSha256",p.digest(wire)))}
                 }
             }
             style.data.optJSONObject("style")?.optJSONObject("identity")?.optString("title")?.takeIf{it.isNotBlank()}

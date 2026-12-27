@@ -361,11 +361,27 @@ pub(super) fn verify_component_slots(root:&Path,checkpoint:&Value,weights_only:b
     }
     Ok(())
 }
+/// Session-local immutable weights, never an additional source authority.
+/// A separate held lock protects custody while native invocation locks are
+/// released between global lattice windows. Abandoned cache directories can
+/// be reclaimed after the process dies; no cache record survives a session.
+struct InferenceWeightCache {
+    directory:tempfile::TempDir,_lock:File,scope:String,records:BTreeMap<String,Value>,spans:BTreeMap<String,Value>,
+    bytes:u64,metadata:u64,
+}
+type SharedWeightCache=Arc<Mutex<Option<InferenceWeightCache>>>;
+#[derive(Clone)]
+struct WeightCacheBinding{shared:SharedWeightCache,directory:PathBuf,scope:String,maximum:u64,metadata:u64,entries:u64}
+impl WeightCacheBinding{
+    fn key(&self,name:&str,descriptor:&Value)->Result<String>{
+        operative::digest("session-owned-inference-weight/1",&json!({"source":self.scope,"name":name,"descriptor":descriptor}))
+    }
+}
 /// A distinct trusted host grant for private inference scratch. Nothing
 /// created here is promoted into the learning journal, canonical files,
 /// task artifacts or a returned filesystem path. A cross-process exclusive
 /// lock serializes the aggregate disk grant and abandoned scratch recovery.
-pub(crate) struct InferenceScratchGrant{root:PathBuf,maximum:u64,writes:u64}
+pub(crate) struct InferenceScratchGrant{root:PathBuf,maximum:u64,writes:u64,cache:SharedWeightCache}
 impl InferenceScratchGrant{
     pub(crate) fn new(configuration:&Value)->Result<Self>{
         if configuration.as_object().is_none_or(|v|v.len()!=3||v.keys().any(|k|!matches!(k.as_str(),"directory"|"maximumStorageBytes"|"maximumWriteBytes"))){
@@ -377,14 +393,16 @@ impl InferenceScratchGrant{
         }
         let maximum=configuration["maximumStorageBytes"].as_u64().filter(|n|*n>=2<<20).ok_or("E_RESOURCE: inference scratch storage grant")?;
         let writes=configuration["maximumWriteBytes"].as_u64().filter(|n|*n>=1<<20).ok_or("E_RESOURCE: inference scratch cumulative write grant")?;
-        Ok(Self{root,maximum,writes})
+        Ok(Self{root,maximum,writes,cache:Arc::new(Mutex::new(None))})
     }
-    pub(crate) fn resident_bytes(&self)->u64{std::mem::size_of::<Self>()as u64+self.root.as_os_str().len()as u64+256}
+    pub(crate) fn resident_bytes(&self)->u64{
+        (std::mem::size_of::<Self>()as u64+self.root.as_os_str().len()as u64+256).saturating_add(self.cache.lock().ok().and_then(|v|v.as_ref().map(|c|c.metadata)).unwrap_or(0))
+    }
     /// Actual trusted host capacity only, never a filesystem path or a
     /// reservation. Every inference invocation still acquires its own lock
     /// and independently meters physical storage and writes.
     pub(crate) fn declared_limits(&self)->(u64,u64){(self.maximum,self.writes)}
-    pub(crate) fn start(&self,b:&mut Budget<'_>,numeric:&mut NumericBudget,reads:Arc<operative::ReadMeter>)->Result<InferenceScratch>{
+    pub(crate) fn start(&self,b:&mut Budget<'_>,numeric:&mut NumericBudget,reads:Arc<operative::ReadMeter>,source_scope:Option<String>)->Result<InferenceScratch>{
         b.check()?;
         // Directory creation belongs to the opening host (e.g. Android
         // getNoBackupFilesDir), never an executable's arbitrary path.
@@ -394,37 +412,75 @@ impl InferenceScratchGrant{
         if lock_path.exists()&&!std::fs::symlink_metadata(&lock_path)?.file_type().is_file(){return Err("E_PERMISSION: inference scratch lock type".into());}
         let lock=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path)?;
         fs2::FileExt::try_lock_exclusive(&lock).map_err(|_|"E_PENDING: private inference scratch already has a live invocation")?;
-        // Bound this streaming cleanup by the same authorized filesystem
-        // density as acquisition. A smaller later lease can make incremental
-        // progress through abandoned spills without loading their index.
+        // A different authenticated package revision must not inherit old
+        // weight locators. Drop only the current session's private cache.
+        if let Some(scope)=&source_scope{
+            let mut held=self.cache.lock().map_err(|_|"E_INTERNAL: native weight cache scope")?;
+            if held.as_ref().is_some_and(|v|&v.scope!=scope){*held=None;}
+        }
+        // Bound cleanup/aggregate retained physical grant, including other
+        // sessions' genuinely live cache directories. Active custody locks
+        // permit no reclaim; only exact abandoned private names are removed.
         let ceiling=super::learning_cycle::Work::entry_limit(self.maximum);
-        let mut entries=0u64;
+        let mut entries=0u64;let mut cached_bytes=0u64;
         for entry in std::fs::read_dir(&self.root)?{
             b.charge(1,0)?;entries=entries.checked_add(1).ok_or("E_LIMIT: inference scratch recovery")?;
             if entries>ceiling{return Err("E_RESOURCE_EXHAUSTED: inference scratch recovery index".into());}
             let entry=entry?;let file=entry.file_name();let name=file.to_str().ok_or("E_ENCODING: inference scratch entry")?;
             if name=="LOCK"&&entry.file_type()?.is_file(){continue;}
-            if !entry.file_type()?.is_dir()||name.strip_prefix("invocation-").is_none_or(|id|id.len()!=24||!id.bytes().all(|v|v.is_ascii_alphanumeric())){
-                return Err("E_PERMISSION: unknown object in dedicated inference scratch directory".into());
+            let cache_dir=name.strip_prefix("session-cache-").is_some_and(|id|id.len()==24&&id.bytes().all(|v|v.is_ascii_alphanumeric()));
+            let invocation=name.strip_prefix("invocation-").is_some_and(|id|id.len()==24&&id.bytes().all(|v|v.is_ascii_alphanumeric()));
+            if !entry.file_type()?.is_dir()||(!cache_dir&&!invocation){return Err("E_PERMISSION: unknown object in dedicated inference scratch directory".into());}
+            let mut cache_lock=None;let mut live=false;
+            if cache_dir{
+                let path=entry.path().join("LOCK");
+                if let Ok(meta)=std::fs::symlink_metadata(&path){
+                    if !meta.file_type().is_file(){return Err("E_PERMISSION: native weight cache lock type".into());}
+                    let file=std::fs::OpenOptions::new().read(true).write(true).open(&path)?;live=fs2::FileExt::try_lock_exclusive(&file).is_err();cache_lock=Some(file);
+                }
             }
-            // Only our unpublished namespace may be removed; unknown files,
-            // links or directories are rejected rather than traversed.
-            for child in std::fs::read_dir(entry.path())?{
+            let children=match std::fs::read_dir(entry.path()){Ok(v)=>v,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,Err(e)=>return Err(e.into())};
+            for child in children{
                 b.charge(1,0)?;entries=entries.checked_add(1).ok_or("E_LIMIT: abandoned inference spans")?;
                 if entries>ceiling{return Err("E_RESOURCE_EXHAUSTED: abandoned inference span count".into());}
-                let child=child?;let file=child.file_name();let name=file.to_str().ok_or("E_ENCODING: inference scratch span name")?;
-                if !child.file_type()?.is_file()||name.strip_prefix("acquisition-scratch-").or_else(||name.strip_prefix("acquisition-stage-")).is_none_or(|sha|sha.len()!=64||!sha.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'))){
-                    return Err("E_PERMISSION: unknown abandoned inference span".into());
-                }
-                std::fs::remove_file(child.path())?;
+                let child=child?;let filename=child.file_name();let name=filename.to_str().ok_or("E_ENCODING: inference scratch span name")?;
+                let valid=if cache_dir&&name=="LOCK"{true}else{
+                    name.strip_prefix("acquisition-scratch-").or_else(||if invocation{name.strip_prefix("acquisition-stage-")}else{None})
+                        .is_some_and(|sha|sha.len()==64&&sha.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f')))
+                };
+                if !child.file_type()?.is_file()||!valid{return Err("E_PERMISSION: unknown abandoned inference span".into());}
+                if live{
+                    let meta=match child.metadata(){Ok(v)=>v,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,Err(e)=>return Err(e.into())};
+                    cached_bytes=cached_bytes.checked_add(meta.len()).ok_or("E_LIMIT: actual retained native cache storage")?;
+                }else{std::fs::remove_file(child.path())?;}
             }
-            std::fs::remove_dir(entry.path())?;
+            drop(cache_lock);if !live{std::fs::remove_dir(entry.path())?;}
         }
+        let available=self.maximum.checked_sub(cached_bytes).filter(|n|*n>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: actual private inference storage including retained weights")?;
+        // Cache metadata is separately included in the session's live
+        // resident accounting and this invocation's possible growth grant.
+        let cache_metadata=(numeric.max_bytes.saturating_sub(numeric.live_bytes)/16).min(8<<20);
+        let binding=if let Some(scope)=source_scope.filter(|_|cache_metadata>=64<<10&&available>=4<<20){
+            let mut held=self.cache.lock().map_err(|_|"E_INTERNAL: native weight cache custody")?;
+            if held.is_none(){
+                let directory=tempfile::Builder::new().prefix("session-cache-").rand_bytes(24).tempdir_in(&self.root)?;
+                let cache_lock=std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(directory.path().join("LOCK"))?;
+                fs2::FileExt::try_lock_exclusive(&cache_lock)?;
+                *held=Some(InferenceWeightCache{directory,_lock:cache_lock,scope:scope.clone(),records:BTreeMap::new(),spans:BTreeMap::new(),bytes:0,metadata:0});
+            }
+            let cache=held.as_ref().unwrap();
+            let growth=cache_metadata.saturating_sub(cache.metadata);
+            numeric.reserve(growth)?;
+            Some(WeightCacheBinding{shared:self.cache.clone(),directory:cache.directory.path().to_owned(),scope,maximum:self.maximum/4,
+                metadata:cache_metadata,entries:ceiling.saturating_sub(entries)/4})
+        }else{None};
         let directory=tempfile::Builder::new().prefix("invocation-").rand_bytes(24).tempdir_in(&self.root)?;
         let metadata=(numeric.max_bytes/8).min(32<<20);
         if metadata<64<<10{return Err("E_RESOURCE_EXHAUSTED: inference spill index grant".into());}
         numeric.reserve(metadata)?;
-        let store=Storage::open(directory.path(),self.maximum,None,b)?;
+        let mut store=Storage::open(directory.path(),available,None,b)?;
+        store.weight_cache=binding;
+        store.entry_limit=store.entry_limit.min(ceiling.saturating_sub(entries).saturating_sub(1));
         store.admit_metadata(metadata)?;
         // Disk transfers and output publication have separate observable
         // counters but share the caller's total output grant.
@@ -439,6 +495,7 @@ pub(crate) struct InferenceScratch{
 impl InferenceScratch{
     pub(crate) fn written(&self)->u64{self.store.written()}
     pub(crate) fn reads(&self)->Arc<operative::ReadMeter>{self.reads.clone()}
+    pub(crate) fn retained_weight_hits(&self)->(u64,u64){(self.store.weight_hits.load(Ordering::Acquire),self.store.weight_reused.load(Ordering::Acquire))}
 }
 
 struct Grants{reads:Arc<operative::ReadMeter>,output:u64}
@@ -466,6 +523,7 @@ pub(crate) struct Storage{
     metadata:AtomicU64,metadata_limit:AtomicU64,entries:AtomicU64,entry_limit:u64,
     references:Mutex<BTreeMap<String,Value>>,pinned:BTreeSet<String>,created:Mutex<BTreeMap<String,Option<[u64;9]>>>,grants:Mutex<Option<Grants>>,result:Mutex<Option<String>>,
     zero_page:Mutex<Option<(Value,[u64;9])>>,
+    weight_cache:Option<WeightCacheBinding>,external_weights:Mutex<BTreeSet<String>>,checked_weights:Mutex<BTreeSet<String>>,weight_hits:AtomicU64,weight_reused:AtomicU64,
 }
 impl Storage{
     /// The caller holds the existing learning-work exclusive lock throughout
@@ -539,7 +597,7 @@ impl Storage{
             }
         }
         let pinned=references.keys().cloned().collect();
-        Ok(Self{root:root.into(),shared_scope:shared_scope(root),maximum,entries:AtomicU64::new(files),entry_limit,used:AtomicU64::new(used),written:AtomicU64::new(0),metadata:AtomicU64::new(metadata),metadata_limit:AtomicU64::new(0),references:Mutex::new(references),pinned,created:Mutex::new(BTreeMap::new()),grants:Mutex::new(None),result:Mutex::new(None),zero_page:Mutex::new(None)})
+        Ok(Self{root:root.into(),shared_scope:shared_scope(root),maximum,entries:AtomicU64::new(files),entry_limit,used:AtomicU64::new(used),written:AtomicU64::new(0),metadata:AtomicU64::new(metadata),metadata_limit:AtomicU64::new(0),references:Mutex::new(references),pinned,created:Mutex::new(BTreeMap::new()),grants:Mutex::new(None),result:Mutex::new(None),zero_page:Mutex::new(None),weight_cache:None,external_weights:Mutex::new(BTreeSet::new()),checked_weights:Mutex::new(BTreeSet::new()),weight_hits:AtomicU64::new(0),weight_reused:AtomicU64::new(0)})
     }
     pub(super) fn admit_metadata(&self,maximum:u64)->Result<()> {
         if self.metadata.load(Ordering::Acquire)>maximum||self.metadata_limit.compare_exchange(0,maximum,Ordering::AcqRel,Ordering::Acquire).is_err(){
@@ -577,7 +635,7 @@ impl Storage{
         for reference in record["nativeSpans"].as_array().ok_or("E_INTEGRITY: retained native record spans")?{
             b.charge(32,c)?;self.authorize(reference)?;
             let key=operative::field(reference,"sha256")?;
-            if self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.contains_key(key){return Ok(None);}
+            if self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.contains_key(key)||self.external_weights.lock().map_err(|_|"E_INTERNAL: native retained weight scope")?.contains(key){return Ok(None);}
             let path=span_path(&self.root,reference)?;
             let meta=std::fs::symlink_metadata(path)?;
             if !meta.file_type().is_file()||meta.len()!=size(reference)?{return Err("E_INTEGRITY: immutable acquisition span type/extent changed".into());}
@@ -593,7 +651,11 @@ impl Storage{
     fn verification_fingerprint(&self,_record:&Value,_variance:bool,_b:&mut NumericBudget,_c:&AtomicBool)->Result<Option<[u8;32]>>{Ok(None)}
     fn read_span(&self,reference:&Value,b:&mut NumericBudget,c:&AtomicBool,consume:impl FnMut(&[u8])->Result<()>)->Result<()> {
         self.authorize(reference)?;let canonical=span_path(&self.root,reference)?;
-        let path=if self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.contains_key(operative::field(reference,"sha256")?){scratch_path(&self.root,reference)?}else{canonical};
+        let key=operative::field(reference,"sha256")?;
+        let path=if self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.contains_key(key){scratch_path(&self.root,reference)?}
+            else if self.external_weights.lock().map_err(|_|"E_INTERNAL: native retained weight scope")?.contains(key){
+                scratch_path(&self.weight_cache.as_ref().ok_or("E_PERMISSION: absent exact retained weight binding")?.directory,reference)?
+            }else{canonical};
         self.read_span_at(reference,&path,b,c,consume)
     }
     fn read_span_at(&self,reference:&Value,path:&Path,b:&mut NumericBudget,c:&AtomicBool,mut consume:impl FnMut(&[u8])->Result<()>)->Result<()> {
@@ -1341,6 +1403,109 @@ impl AdjointWorkspace for PrivateAdjoints<'_>{
         }Ok(result)
     }
 }
+impl Storage{
+    fn cached_parameter(&self,name:&str,descriptor:&Value,b:&mut NumericBudget,c:&AtomicBool)->Result<Option<Value>>{
+        let Some(binding)=&self.weight_cache else{return Ok(None)};
+        let key=binding.key(name,descriptor)?;
+        let cache=binding.shared.lock().map_err(|_|"E_INTERNAL: retained weight custody")?;
+        let Some(cache)=cache.as_ref().filter(|v|v.scope==binding.scope&&v.directory.path()==binding.directory)else{return Ok(None)};
+        let Some(record)=cache.records.get(&key)else{return Ok(None)};
+        if record["sha256"]!=descriptor["sha256"]||record["bytes"]!=descriptor["bytes"]||record["shape"]!=descriptor["shape"]||record["dtype"]!="f32le"{
+            return Err("E_INTEGRITY: exact retained weight descriptor changed".into());
+        }
+        let expected=record["bytes"].as_u64().ok_or("E_INTEGRITY: retained weight extent")?;
+        let spans=record["nativeSpans"].as_array().ok_or("E_INTEGRITY: retained weight set")?;
+        let mut distinct=BTreeMap::new();let mut extra=0u64;
+        {
+            let allowed=self.references.lock().map_err(|_|"E_INTERNAL: exact retained weight scope")?;
+            for reference in spans{
+                b.charge(1,c)?;let hash=operative::field(reference,"sha256")?;
+                if cache.spans.get(hash)!=Some(reference){return Err("E_INTEGRITY: retained weight span record".into());}
+                if allowed.get(hash).is_some_and(|v|v!=reference){return Err("E_INTEGRITY: retained weight reference collision".into());}
+                if !allowed.contains_key(hash)&&!distinct.contains_key(hash){
+                    extra=extra.checked_add(crate::native_program::value_bytes(reference,b.max_bytes,0)?).and_then(|n|n.checked_add(hash.len()as u64+896)).ok_or("E_LIMIT: retained weight reference index")?;
+                    distinct.insert(hash.to_owned(),reference.clone());
+                }
+            }
+        }
+        let index=match SpanReservation::take(&self.metadata,extra,self.metadata_limit.load(Ordering::Acquire),"E_RESOURCE_EXHAUSTED: retained weight reference index"){Ok(v)=>v,Err(_)=>return Ok(None)};
+        // Fresh signed graph descriptor and exact session scope authorize
+        // the retained bytes, not a path, remembered filename or old lease.
+        // Reauthenticate complete actual bytes once on admission, in order.
+        let verified=self.checked_weights.lock().map_err(|_|"E_INTERNAL: exact invocation weight custody")?.contains(&key);
+        let mut full=Sha256::new();let mut total=0u64;
+        for reference in spans{
+            let path=scratch_path(&binding.directory,reference)?;
+            if !shareable_span(&path,size(reference)?)?{return Err("E_INTEGRITY: native retained weight is no longer immutable".into());}
+            if verified{continue;}
+            self.read_span_at(reference,&path,b,c,|raw|{
+                total=total.checked_add(raw.len()as u64).filter(|n|*n<=expected).ok_or("E_INTEGRITY: retained weight full extent")?;
+                full.update(raw);
+                if raw.chunks_exact(4).any(|word|!f32::from_le_bytes(word.try_into().unwrap()).is_finite())||raw.len()%4!=0{return Err("E_NUMERIC: retained finite native weight".into());}
+                Ok(())
+            })?;
+        }
+        if !verified{
+            if total!=expected||format!("{:x}",full.finalize())!=operative::field(descriptor,"sha256")?{return Err("E_INTEGRITY: actual retained parameter bytes differ from signed source".into());}
+            self.checked_weights.lock().map_err(|_|"E_INTERNAL: exact invocation weight custody")?.insert(key);
+        }
+        let mut allowed=self.references.lock().map_err(|_|"E_INTERNAL: exact retained weight scope")?;
+        let mut external=self.external_weights.lock().map_err(|_|"E_INTERNAL: retained weight scope")?;
+        for reference in spans{external.insert(operative::field(reference,"sha256")?.to_owned());}
+        allowed.extend(distinct);index.keep(extra);
+        self.weight_hits.fetch_add(1,Ordering::Relaxed);self.weight_reused.fetch_add(expected,Ordering::Relaxed);
+        Ok(Some(record.clone()))
+    }
+    fn retain_parameter(&self,name:&str,descriptor:&Value,record:&Value,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+        let Some(binding)=&self.weight_cache else{return Ok(())};
+        let key=binding.key(name,descriptor)?;
+        let mut held=binding.shared.lock().map_err(|_|"E_INTERNAL: retained weight custody")?;
+        let Some(cache)=held.as_mut().filter(|v|v.scope==binding.scope&&v.directory.path()==binding.directory)else{return Ok(())};
+        if cache.records.contains_key(&key){return Ok(());}
+        let mut new=BTreeMap::new();
+        let mut cost=0u64;let mut metadata=crate::native_program::value_bytes(record,b.max_bytes,0)?.checked_add(key.len()as u64+1024).ok_or("E_LIMIT: retained weight record index")?;
+        for reference in record["nativeSpans"].as_array().ok_or("E_INTEGRITY: actual produced weight spans")?{
+            b.charge(1,c)?;self.authorize(reference)?;
+            let hash=operative::field(reference,"sha256")?;
+            if cache.spans.get(hash).is_some_and(|r|r!=reference){return Err("E_INTEGRITY: retained weight span collision".into());}
+            if !cache.spans.contains_key(hash)&&!new.contains_key(hash){
+                let bytes=size(reference)?;
+                cost=cost.checked_add(bytes).ok_or("E_LIMIT: retained weight cache span bytes")?;
+                metadata=metadata.checked_add(crate::native_program::value_bytes(reference,b.max_bytes,0)?).and_then(|n|n.checked_add(hash.len()as u64+896)).ok_or("E_LIMIT: retained weight cache index")?;
+                new.insert(hash.to_owned(),reference.clone());
+            }
+        }
+        if cache.bytes.checked_add(cost).is_none_or(|v|v>binding.maximum)||cache.metadata.checked_add(metadata).is_none_or(|v|v>binding.metadata)||
+            (cache.spans.len()as u64).checked_add(new.len()as u64).is_none_or(|v|v>binding.entries){return Ok(());}
+        // Reserve newly retained bytes against the active invocation's
+        // actual total storage so later scratch reclamation cannot make the
+        // still-linked parameter disappear from its physical accounting.
+        if self.used.load(Ordering::Acquire).checked_add(cost).is_none_or(|v|v>self.maximum/2){return Ok(());}
+        let retained=match SpanReservation::take(&self.used,cost,self.maximum,"E_RESOURCE_EXHAUSTED: native retained weight storage"){Ok(v)=>v,Err(_)=>return Ok(())};
+        let mut linked=Vec::new();let result=(||->Result<bool>{
+            for reference in new.values(){
+                b.charge(1,c)?;
+                let source=scratch_path(&self.root,reference)?;
+                // import_parameter always hashes the actual source first.
+                // Only its already sealed immutable inode is eligible.
+                if !shareable_span(&source,size(reference)?)?{return Ok(false);}
+                let dest=scratch_path(&binding.directory,reference)?;
+                if std::fs::hard_link(&source,&dest).is_err(){return Ok(false);}
+                linked.push(dest);
+            }
+            operative::durable::sync_directory(&binding.directory)?;Ok(true)
+        })();
+        if !matches!(result,Ok(true)){
+            // On a permission/filesystem limitation retain no new cache.
+            // If cleanup cannot confirm retirement, keep the grant charged.
+            let mut clean=true;for path in linked{if std::fs::remove_file(path).is_err(){clean=false;}}
+            if !clean{retained.keep(cost);return Err("E_INTEGRITY: unable to retire incomplete retained weight cache".into());}
+            if c.load(Ordering::Acquire){return Err("E_CANCELLED: retained weight cache".into());}
+            return match result{Err(e) if e.to_string().contains("E_INTEGRITY")=>Err(e),_=>Ok(())};
+        }
+        cache.bytes+=cost;cache.metadata+=metadata;cache.spans.extend(new);cache.records.insert(key,record.clone());retained.keep(cost);Ok(())
+    }
+}
 impl CheckpointStorage for Storage{
     fn inference_cache_budget(&self)->(u64,u64,u64){
         // Cache admission is an optimization, not a larger resource grant.
@@ -1373,6 +1538,7 @@ impl CheckpointStorage for Storage{
         Ok(Some(Box::new(cursor)))
     }
     fn import_parameter(&self,source:&dyn ParameterSource,name:&str,descriptor:&Value,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
+        if let Some(record)=self.cached_parameter(name,descriptor,b,c)?{return Ok(record);}
         let shape=integers(&descriptor["shape"])?;
         let expected=(extent(&shape)?as u64).checked_mul(4).ok_or("E_LIMIT: imported tensor extent")?;
         b.reserve((1<<20)+(256<<10))?;
@@ -1387,6 +1553,7 @@ impl CheckpointStorage for Storage{
         if record["bytes"].as_u64()!=Some(expected)||record["sha256"]!=descriptor["sha256"]{
             return Err("E_INTEGRITY: imported parameter differs from owned native bytes".into());
         }
+        self.retain_parameter(name,descriptor,&record,b,c)?;
         Ok(record)
     }
     fn read_numeric_span(&self,record:&Value,index:usize,b:&mut NumericBudget,c:&AtomicBool)->Result<Vec<f64>>{
@@ -1735,7 +1902,7 @@ impl CheckpointStorage for Storage{
                     std::fs::remove_file(path)?;self.entries.fetch_sub(1,Ordering::AcqRel);self.used.fetch_sub(size(reference)?,Ordering::AcqRel);created.remove(&key);
                 }
                 let extra=crate::native_program::value_bytes(reference,b.max_bytes,0)?.checked_add(key.len()as u64+896).ok_or("E_LIMIT: span index reclamation")?;
-                refs.remove(&key);self.metadata.fetch_sub(extra,Ordering::AcqRel);
+                refs.remove(&key);self.external_weights.lock().map_err(|_|"E_INTERNAL: native retained weight scope")?.remove(&key);self.metadata.fetch_sub(extra,Ordering::AcqRel);
             }Ok(())
         })
     }
@@ -2612,4 +2779,43 @@ fn actual_source_free_paged_probe_preserves_state_time_and_scoped_context_withou
         assert!(store.written()>0);
         Ok(())
     })();result.unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn actual_session_cache_reuses_same_weight_without_reimport_and_drops_revision(){
+    let root=tempfile::tempdir().unwrap();let directory=root.path().join("asterion-inference-scratch");
+    std::fs::create_dir(&directory).unwrap();let stop=AtomicBool::new(false);
+    struct Native{visits:std::cell::Cell<u64>}
+    impl ParameterSource for Native{
+        fn load(&self,_:&str,_:&Value,_:&mut NumericBudget,_:&AtomicBool)->Result<Tensor>{Err("E_FIXTURE: actual weight visit expected".into())}
+        fn visit_f32(&self,_:&str,_:&Value,write:&mut dyn FnMut(&[f32],&mut NumericBudget,&AtomicBool)->Result<()>,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+            self.visits.set(self.visits.get()+1);write(&[0.125,-0.0,0.75,-0.25],b,c)
+        }
+    }
+    let actual=[0.125f32,-0.0,0.75,-0.25];let bytes=actual.iter().flat_map(|v|v.to_le_bytes()).collect::<Vec<_>>();
+    let descriptor=json!({"shape":[4],"dtype":"f32le","bytes":16,"sha256":format!("{:x}",Sha256::digest(bytes)),"chunks":[]});
+    let source=Native{visits:std::cell::Cell::new(0)};
+    let run=(||->Result<()>{
+        let grant=InferenceScratchGrant::new(&json!({"directory":directory,"maximumStorageBytes":64<<20,"maximumWriteBytes":32<<20}))?;
+        let invoke=|scope:&str,expected_visits:u64,expected_hits:u64|->Result<()>{
+            let mut host=Budget::new(Limits{memory_bytes:64<<20,read_bytes:64<<20,output_bytes:64<<20,work:10_000_000,..Default::default()},&stop);
+            let mut numeric=NumericBudget::new(32<<20,10_000_000);
+            let scratch=grant.start(&mut host,&mut numeric,Arc::new(operative::ReadMeter::new(64<<20)),Some(scope.into()))?;
+            let record=numeric.with_live_scope(|b|scratch.store.import_parameter(&source,"owned-weight",&descriptor,b,&stop))?;
+            assert_eq!(source.visits.get(),expected_visits);
+            assert_eq!(scratch.retained_weight_hits(),(expected_hits,16*expected_hits));
+            let reopened=numeric.with_live_scope(|b|scratch.store.load_f32(&record,b,&stop))?;
+            assert_eq!(reopened.values.iter().map(|v|v.to_bits()).collect::<Vec<_>>(),actual.iter().map(|v|v.to_bits()).collect::<Vec<_>>());
+            assert_eq!(scratch.written(),if expected_hits==0{16}else{0});
+            scratch.store.retain_live(&[],&mut numeric,&stop)?;
+            // The next invocation cannot see the previous scratch directory.
+            Ok(())
+        };
+        invoke("signed-package-A/revision-1",1,0)?;
+        invoke("signed-package-A/revision-1",1,1)?;
+        invoke("signed-package-A/revision-2",2,0)?;
+        drop(grant);
+        assert_eq!(std::fs::read_dir(&directory)?.count(),1);Ok(())
+    })();run.unwrap();
 }

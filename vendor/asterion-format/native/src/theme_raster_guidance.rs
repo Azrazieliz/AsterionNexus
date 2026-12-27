@@ -10,6 +10,8 @@ const SCHEMA:&str="asterion.theme-raster-observation/1";
 pub(super) use light_field::{correction as light_correction,LIGHT_FIELD};
 #[path="theme_axis_layout.rs"] mod axis_layout;
 pub(super) use axis_layout::{correction as axis_correction,AXIS_LAYOUT};
+#[path="theme_regional_style.rs"]mod regional_style;
+pub(super) use regional_style::{correction as style_correction,STYLE_FIELD};
 type Rgb=[f64;3];
 #[derive(Clone)]struct Region{id:String,identity:Option<String>,bounds:[f64;4],swatch:Option<Rgb>,tolerance:f64,geometry_tolerance:f64,plane:bool}
 #[derive(Clone)]struct Relation{id:String,kind:String,from:usize,to:usize,at:Option<usize>,range:[f64;2],strength:f64}

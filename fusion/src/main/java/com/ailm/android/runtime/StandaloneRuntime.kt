@@ -1433,7 +1433,9 @@ object StandaloneRuntime {
      * Individually blocked sources have a persistent due queue; a retained
      * source failure cannot pin an entire overnight acquisition pass. */
     fun trainE08LibrarySlice(ref:CoreOwnerArtworkAnalysis.Ref,afterOrder:Long,afterId:Int,
-                             preferDeferred:Boolean=true,afterSourceChange:Long=0L):E08LearningSlice{
+                             preferDeferred:Boolean=true,afterSourceChange:Long=0L,
+                             signal:android.os.CancellationSignal=android.os.CancellationSignal()):E08LearningSlice{
+        signal.throwIfCanceled()
         ensureInitialized()
         val port=ownerArtworkAnalysis
         if(port==null||port.selected()!=CoreOwnerArtworkAnalysis.Selection.Selected(ref)||!port.usesNativeRecognition(ref))
@@ -1447,6 +1449,7 @@ object StandaloneRuntime {
             fun progress(learned:Boolean,message:String)=E08LearningSlice(
                 if(deferred)order else item.importedOrder,if(deferred)id else item.imageId,false,false,learned,message,deferred)
             fun delay(priority:Int,message:String,providerRetry:Long?=null):E08LearningSlice{
+                signal.throwIfCanceled()
                 if(Thread.currentThread().isInterrupted)throw InterruptedException()
                 if(!editionCurrent())return E08LearningSlice(order,id,false,false,false,"Identification edition changed.")
                 val latest=nexusRatingSource(item.imageId)
@@ -1461,14 +1464,14 @@ object StandaloneRuntime {
             if(CoreOwnerArtworkEvidence.alreadyObserved(database.readableDatabase,ref,item.imageId,revision,item.original.sha256)){
                 clear(item.imageId);return progress(false,"Reused an already verified Library observation.")
             }
-            autonomousImageGate.lockInterruptibly()
+            while(!autonomousImageGate.tryLock(250,TimeUnit.MILLISECONDS))signal.throwIfCanceled()
             try{
+                signal.throwIfCanceled()
                 if(!editionCurrent())return E08LearningSlice(order,id,false,false,false,"Identification edition changed.")
                 if(nexusArtworkCatalogStore().hasSourceConflict(item.imageId))
                     return delay(CoreE08DeferredLearning.ORIGINAL,"Current source binding conflicts; deferred without acquiring a label.")
                 val retained=CoreOwnerArtworkEvidence.retainedLearning(database.readableDatabase,ref,item.imageId,revision)
                 if(retained!=null&&revision!=null){
-                    val signal=android.os.CancellationSignal()
                     fun current(){
                         signal.throwIfCanceled()
                         if(Thread.currentThread().isInterrupted||!editionCurrent()||
@@ -1477,11 +1480,11 @@ object StandaloneRuntime {
                     }
                     val recovered=try{current();port.recoverNativeLearning(ref,retained,signal,::current)}
                     catch(cancel:android.os.OperationCanceledException){
-                        if(Thread.currentThread().isInterrupted||!editionCurrent())throw cancel
+                        if(signal.isCanceled||Thread.currentThread().isInterrupted||!editionCurrent())throw cancel
                         return delay(CoreE08DeferredLearning.RETAINED,"Retained source changed; recheck deferred.")
                     }
                     catch(failure:Exception){
-                        if(Thread.currentThread().isInterrupted||!editionCurrent())throw failure
+                        if(signal.isCanceled||Thread.currentThread().isInterrupted||!editionCurrent())throw failure
                         return delay(CoreE08DeferredLearning.RETAINED,"Retained feature recovery deferred; no original downloaded again.")
                     }
                     if(recovered!=null){
@@ -1492,7 +1495,7 @@ object StandaloneRuntime {
                                 CoreOwnerArtworkEvidence.retainRecoveredLearning(this,ref,item.imageId,revision,retained,recovered)
                             }
                         }catch(cancel:android.os.OperationCanceledException){
-                            if(Thread.currentThread().isInterrupted||!editionCurrent())throw cancel
+                            if(signal.isCanceled||Thread.currentThread().isInterrupted||!editionCurrent())throw cancel
                             return delay(CoreE08DeferredLearning.RETAINED,"Source changed before retained feature publication; recheck deferred.")
                         }
                         val allowed=JSONObject(recovered).getJSONObject("features").optBoolean("learningAllowed")
@@ -1503,15 +1506,16 @@ object StandaloneRuntime {
                             else "Retained observation checked; no new eligible visual features.")
                     }
                 }
-                val outcome=try{runOwnerArtworkAnalysis(item.imageId,item.original,null,null,ref,trainingOnly=true)}
+                val outcome=try{runOwnerArtworkAnalysis(item.imageId,item.original,null,null,ref,trainingOnly=true,trainingSignal=signal)}
                 catch(failure:Exception){
-                    if(failure is android.database.sqlite.SQLiteException||Thread.currentThread().isInterrupted||!editionCurrent())throw failure
+                    if(signal.isCanceled||failure is android.database.sqlite.SQLiteException||Thread.currentThread().isInterrupted||!editionCurrent())throw failure
                     val live=nexusRatingSource(item.imageId)
                     val pending=CoreOwnerArtworkEvidence.retainedLearning(database.readableDatabase,ref,item.imageId,ReviewProcessing.revision(item.imageId,live))
                     return delay(if(pending!=null)CoreE08DeferredLearning.RETAINED else CoreE08DeferredLearning.ORIGINAL,
                         "Exact acquisition deferred; continuing independent Library work.")
                 }
-                if(outcome["status"]=="corrupt_review_pending"||outcome["native_acquisition_status"]=="unsupported-original-format"){
+                signal.throwIfCanceled()
+                if(outcome["status"]=="training_source_undecodable"||outcome["status"]=="corrupt_review_pending"||outcome["native_acquisition_status"]=="unsupported-original-format"){
                     clear(item.imageId)
                     return progress(false,"The original requires a technical source correction; no learned sample recorded.")
                 }
@@ -1573,6 +1577,7 @@ object StandaloneRuntime {
         if(preferDeferred){due()?.let{return it};changed()?.let{return it}}
         val batch=resolutionStore.automationImageBatch(true,afterOrder,afterId,16)
         for(item in batch){
+            signal.throwIfCanceled()
             val revision=ReviewProcessing.revision(item.imageId,item.original)
             if(CoreOwnerArtworkEvidence.alreadyObserved(database.readableDatabase,ref,item.imageId,revision,item.original.sha256)){
                 if(CoreOwnerArtworkEvidence.deferredCurrent(database.readableDatabase,ref,item.imageId,CoreE08DeferredLearning.key(item.imageId,item.original)))clear(item.imageId)
@@ -3794,6 +3799,7 @@ object StandaloneRuntime {
         imageId: Int, expected: NexusRatingSource, stagedRemote: File?,
         stagedSha256: String?, duplicatePass: DuplicatePreflightPass?,
         trainingOnly:Boolean=false,
+        trainingSignal:android.os.CancellationSignal?=null,
         publish: (() -> AutomationImagePreflight) -> AutomationImagePreflight?,
     ): AutomationImagePreflight {
         fun displaced() = AutomationImagePreflight.Terminal(automationFingerprintSourceChanged())
@@ -3809,14 +3815,15 @@ object StandaloneRuntime {
             ?.path?.let(::File)
         val inspection = if (localFile != null) {
             ImageFingerprinting.inspectLocal(localFile, record.sizeBytes ?: 0L,
-                stagedSha256.takeIf { stagedRemote != null })
+                stagedSha256.takeIf { stagedRemote != null },trainingSignal)
         } else {
             ImageFingerprinting.inspect(
                 storage = storageProvider, uri = record.uri,
                 reportedSizeBytes = record.sizeBytes ?: 0L,
+                cancellation=trainingSignal,
             )
         }
-        if (Thread.currentThread().isInterrupted) return interrupted()
+        if (Thread.currentThread().isInterrupted||trainingSignal?.isCanceled==true) return interrupted()
         val fingerprint = inspection.fingerprint
         if (selected.sha256 != null && fingerprint != null && fingerprint.sha256 != selected.sha256)
             return displaced()
@@ -3865,6 +3872,8 @@ object StandaloneRuntime {
         saveDuplicateReferral: (Int, ExactNotice) -> Unit,
     ): Map<String, Any>? {
         if (inspection.status == "unreadable") {
+            if(trainingOnly)return mapOf("ok" to false,"status" to "training_source_unavailable",
+                "message" to "Original unavailable for learning; existing filing and Review unchanged.")
             // Loss of SAF permission and cloud-provider outages can look like
             // missing files. An unreadable source must never be retired.
             val sourceProvider = Uri.parse(record.uri).authority?.take(80).orEmpty().ifBlank {
@@ -3890,6 +3899,8 @@ object StandaloneRuntime {
 
         val fingerprint = inspection.fingerprint
         if (inspection.status == "invalid_image" || fingerprint == null) {
+            if(trainingOnly)return mapOf("ok" to false,"status" to "training_source_undecodable",
+                "message" to "The original could not be decoded for learning; existing filing and Review unchanged.")
             resolutionStore.recordProcessing(imageId,ReviewProcessing.Attempt("unreadable_image",
                 ReviewProcessing.revision(imageId,selected),emptySet(),
                 mapOf("decode" to ReviewProcessing.stage(inspection.failureCode.ifBlank{"native_decoder_rejected_source"})),
@@ -3911,7 +3922,7 @@ object StandaloneRuntime {
 
         if (!nexusRecordImageGeometry(imageId, selected, fingerprint.width, fingerprint.height))
             return automationFingerprintSourceChanged()
-        if(selected.sha256==null||selected.sha256==fingerprint.sha256){
+        if(!trainingOnly&&(selected.sha256==null||selected.sha256==fingerprint.sha256)){
             val revision=ReviewProcessing.revision(imageId,selected)
             if(revision!=null)for(type in listOf("source_unavailable","unreadable_image")){
                 resolutionStore.recordProcessing(imageId,ReviewProcessing.Attempt(type,revision,
@@ -4058,8 +4069,11 @@ object StandaloneRuntime {
         completionStep: AutomationSourcePolicy.CompletionStep?, ref: CoreOwnerArtworkAnalysis.Ref,
         retryReview: OwnerReviewTicket? = null,
         trainingOnly:Boolean=false,
+        trainingSignal:android.os.CancellationSignal?=null,
     ): Map<String, Any> {
         require(!trainingOnly||(generation==null&&completionStep==null&&retryReview==null))
+        require(trainingSignal==null||trainingOnly)
+        trainingSignal?.throwIfCanceled()
         val port = ownerArtworkAnalysis ?: return holdForSelectedOwnerAnalysis()
         if (withOwnerArtworkAnalysis(ref,generation, remember = true) { true } != true)
             return holdForSelectedOwnerAnalysis()
@@ -4072,7 +4086,7 @@ object StandaloneRuntime {
         if (record.uri != admission.uri || record.sizeBytes != admission.bytes ||
             (record.modifiedAtMs ?: record.lastModifiedMs) != admission.modified)
             return automationFingerprintSourceChanged()
-        val signal = android.os.CancellationSignal()
+        val signal = trainingSignal ?: android.os.CancellationSignal()
         val request = OwnerAnalysisCall(ref,generation,signal)
         check(activeOwnerArtworkAnalysis.compareAndSet(null,request))
         var verified = admission
@@ -4104,7 +4118,7 @@ object StandaloneRuntime {
             if ((admission.bytes ?: 0L) > maximumOriginal) return overGrant()
             val staged = if (requiresAiStaging(admission.uri))
                 stageAiImageSource(imageId,admission.uri,record.filename,admission.bytes ?: 0L,
-                    maximumBytes = maximumOriginal) else null
+                    maximumBytes = maximumOriginal, cancellation=trainingSignal) else null
             temporary = staged?.file
             current()
             if (staged != null && temporary == null) {
@@ -4125,8 +4139,10 @@ object StandaloneRuntime {
 
             val duplicatePass = if (generation != null && completionStep != null)
                 DuplicatePreflightPass(generation,completionStep,CoreAutomationCompletionStore.duplicateProducer(ref)) else null
-            val input = when (val preflight = automationImagePreflight(imageId,admission,temporary,staged?.sha256,duplicatePass,trainingOnly) {
-                    publish -> withOwnerArtworkAnalysis(ref,generation,action = publish)
+            val input = when (val preflight = automationImagePreflight(imageId,admission,temporary,staged?.sha256,duplicatePass,trainingOnly,trainingSignal) {
+                    publish -> if(scopeCurrent())withOwnerArtworkAnalysis(ref,generation){
+                        if(scopeCurrent())publish()else AutomationImagePreflight.Terminal(interruptedAutomationResult())
+                    }else null
                 }) {
                 is AutomationImagePreflight.Ready -> preflight.original
                 is AutomationImagePreflight.Terminal -> return preflight.outcome
@@ -4146,6 +4162,8 @@ object StandaloneRuntime {
                 android.graphics.BitmapFactory.decodeFile(file.path,it)
             }.outMimeType.orEmpty()
             if (mime !in setOf("image/png","image/jpeg","image/webp")) {
+                if(trainingOnly)return mapOf("ok" to false,"status" to "training_source_undecodable",
+                    "message" to "Unsupported training original retained without changing Core filing or Review.")
                 if (retryReview != null) return mapOf("ok" to false, "status" to "unreadable_image",
                     "message" to "The original was retained; its format is not supported by this Analysis.")
                 return withOwnerArtworkAnalysis(ref,generation) {
@@ -9671,6 +9689,7 @@ object StandaloneRuntime {
         expectedBytes:Long=0L,
         exactReview:Boolean=false,
         maximumBytes:Long=Long.MAX_VALUE,
+        cancellation:android.os.CancellationSignal?=null,
     ): AiSourceStage {
         val extension = filename.substringAfterLast('.', "").lowercase().take(10)
             .takeIf { it.matches(Regex("[a-z0-9]{1,10}")) }.orEmpty()
@@ -9686,6 +9705,7 @@ object StandaloneRuntime {
             return AiSourceStage(errorCode = code, retryAtMs = retryAtMs)
         }
         return try {
+            cancellation?.throwIfCanceled()
             val parsed = Uri.parse(sourceUri)
             // Bound the working set by available storage, never by a fixed
             // image size. Leave room for SQLite and control checkpoints.
@@ -9712,6 +9732,7 @@ object StandaloneRuntime {
                         var bytes = 0L
                         var nextSpaceCheck = 0L
                         while (true) {
+                            cancellation?.throwIfCanceled()
                             if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
                             val n = input.read(buffer)
                             if (n < 0) break
@@ -9742,11 +9763,14 @@ object StandaloneRuntime {
                 // The first body has been closed. Never append its bytes or
                 // retry a different/revoked original. The app supplies only a
                 // checksum-verified independent segmented recovery route.
+                cancellation?.throwIfCanceled()
                 if(original==null||!original.matchesRevision(nexusRatingSource(imageId))||
                     Thread.currentThread().isInterrupted||nexusOriginalRecoveryReader==null)throw rejected
                 target.delete()
                 copy(true)
             }
+        } catch (error: android.os.OperationCanceledException) {
+            target.delete();throw error
         } catch (error: InterruptedException) {
             target.delete()
             Thread.currentThread().interrupt()

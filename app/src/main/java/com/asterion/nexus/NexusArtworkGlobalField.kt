@@ -20,6 +20,7 @@ internal object NexusArtworkGlobalField {
     const val SCHEMA="asterion.artwork-parent-overview/3"
     const val REGISTRATION="asterion.artwork-observed-scene-similarity/1"
     const val LIGHT_FIELD="asterion.artwork-theme-relative-light-field/1"
+    const val STYLE_FIELD="asterion.artwork-k04-regional-appearance/1"
     private const val RECEIPT="asterion.artwork-whole-parent-field/1"
     fun fit(w:Int,h:Int,tw:Int,th:Int):IntArray {
         require(minOf(w,h,tw,th)>0)

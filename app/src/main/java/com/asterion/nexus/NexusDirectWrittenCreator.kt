@@ -240,6 +240,7 @@ internal object NexusDirectWrittenCreator {
                     .put("relations","exact authored region endpoint IDs; left, above, larger, touch, inside-bounds, focus and light-ratio are independently observable in supported raster evidence")
                     .put("lightRatio","actual intended raster luminance ratio interval; do not confuse with physical scene illuminance")
                     .put("swatchInvariant","true only if the authored color is itself part of the Theme meaning across styles")
+                    .put("styleRegion","Optional exact authored rolePath and regionLabel from a compatible Style region vocabulary, only if explicit source supplies them. Do not infer a binding from a title.")
                     .put("deriveFromActualConstructionOnly",true))
                 themePlan?.let{plan->
                     goals.put("themeCreation",p.copy(plan))
