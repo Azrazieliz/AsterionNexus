@@ -210,7 +210,9 @@ public final class FgTeraboxClient {
             Base64.encodeToString(ciphertext,Base64.NO_WRAP);
     }
     private String readSubject(String scope)throws Exception{
-        String encoded=FgPermanentStorage.checked(app).subject;
+        return readSubject(scope,FgPermanentStorage.checked(app).subject);
+    }
+    private String readSubject(String scope,String encoded)throws Exception{
         if(encoded==null)return null;
         String[] parts=encoded.split(":",2);
         if(parts.length!=2)throw new IOException("Account verification unavailable");
@@ -252,6 +254,47 @@ public final class FgTeraboxClient {
                 if(denied.sessionExpired&&confirmRejection(generation,false,true))throw denied;
                 throw new IOException("Temporary upload access failure",denied);
             }
+        }
+    }
+
+    static FgPermanentStorage.Owner resolveLegacy(Context context,FgPermanentStorage.PendingIdentity conflict)throws Exception{
+        synchronized(AUTH_CHECK){
+            try{return FgPermanentStorage.checked(context);}
+            catch(FgPermanentStorage.PendingIdentity stillPending){if(stillPending!=conflict)throw stillPending;}
+            FgPermanentStorage.Owner base=conflict.base;
+            FgTeraboxClient cloud=new FgTeraboxClient(context);
+            String proof=cloud.readSubject(base.browser,base.subject);
+            List<FgProviderAccountProof.Observation> verified=new ArrayList<>();
+            String selected=null;
+            JSONObject reply=null;
+            for(String token:conflict.sessions){
+                JSONObject login;
+                try{login=cloud.rawApi("/api/check/login",Collections.emptyMap(),"ndus="+token);}
+                catch(MetadataFailure rejected){
+                    // An encrypted browser commitment can establish its old
+                    // identity even after that particular cookie was revoked.
+                    if(rejected.sessionExpired&&proof!=null&&token.equals(base.token()))continue;
+                    throw rejected;
+                }
+                FgProviderAccountProof.Observation current=FgProviderAccountProof.observe(login);
+                if(current.subject()==null)throw new AccountUnproved();
+                if(selected==null){
+                    if(proof!=null&&!current.includes(proof))throw new AccountUnproved();
+                    selected=token;reply=login;
+                }
+                for(FgProviderAccountProof.Observation prior:verified)
+                    if(!prior.sameAccount(current))throw new AccountUnproved();
+                verified.add(current);
+            }
+            if(selected==null||verified.isEmpty())throw new AccountUnproved();
+            cloud.directoryRows("/",1,"ndus="+selected,true);
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Verification interrupted");
+            FgPermanentStorage.Owner result=FgPermanentStorage.verified(context,conflict,selected,
+                cloud.sealSubject(base.browser,verified.get(0).subject()));
+            rememberRoot(result);
+            rememberLogin(result,reply);
+            FgSavedBrowseAccess.renewed(result.browser);
+            return result;
         }
     }
 

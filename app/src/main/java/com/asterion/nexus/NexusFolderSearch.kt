@@ -143,9 +143,10 @@ internal class ScopedFolderSearch(
     var coverage by mutableStateOf(BrowseCoverage())
         private set
     private var snapshotRetry=false
-    val needsSession get()=!accessLost&&BrowseCoverage.needsSession(scannerWarning)
+    val needsSession get()=!accessLost&&com.openlocal.office.core.FgSavedBrowseAccess.snapshot().disconnected(account.scope)
     val problem get()=queryFailure.ifBlank{
-        if(needsSession)"Could not verify this TeraBox session. Retry or sign in separately."
+        if(needsSession)"Storage access has expired."
+        else if(BrowseCoverage.needsSession(scannerWarning))"Showing saved matches while the folder is unavailable."
         else scannerWarning
     }
     var catalogueChanged by mutableStateOf(false)
@@ -253,9 +254,9 @@ internal class ScopedFolderSearch(
         unavailable=true
     }
 
-    fun refreshCatalogue() {
+    fun refreshCatalogue(force:Boolean=true) {
         if (closed || !stillAuthorized()) return
-        index.ensure(true)
+        index.ensure(force)
         search(term)
     }
 
@@ -607,7 +608,7 @@ internal fun NexusFolderSearch(
         BrowseReconnectAction(selectedAccounts){previous,verified->
             if(isCurrent()){
                 if(verified.scope!=previous)onBrowseAccount(verified.scope)
-                else searches.firstOrNull{it.account.scope==previous&&it.serves(query)}?.refreshCatalogue()?:run{connectionRetry++}
+                else searches.firstOrNull{it.account.scope==previous&&it.serves(query)}?.refreshCatalogue(false)?:run{connectionRetry++}
             }
         }
         if(showCoverage)Column(Modifier.fillMaxWidth().heightIn(max=180.dp).verticalScroll(rememberScrollState())){

@@ -41,7 +41,7 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                 return Result.retry()
             }
             return Result.failure(workDataOf("problem" to
-                "TeraBox could not send episode ${episode}. Reconnect and retry this same selection.",
+                "TeraBox could not send episode ${episode}. Check the destination and retry this selection.",
                 "order" to pin))
         }
         try {

@@ -420,7 +420,7 @@ internal object NexusMixedStorageActions {
     private val worker=Executors.newSingleThreadExecutor()
     private fun <T> task(a:Activity,label:String,action:(AtomicBoolean)->T,done:(T)->Unit,
                          changed:()->Unit={},retryChoice:(()->Unit)?=null,
-                         retryMessage:String="Reconnect the account or reopen the folder. Without a connection, only saved folder listings can be used."){
+                         retryMessage:String="Reopen the folder. Only saved listings are available offline."){
         val stop=AtomicBoolean(false)
         val dialog=AlertDialog.Builder(a).setTitle(label).setMessage("Checking the selected source and destination")
             .setCancelable(false).setNegativeButton("Stop",null).show()
@@ -612,7 +612,7 @@ internal object NexusMixedStorageActions {
                 if(page.full&&number==100000)append(" · Listing incomplete")
             }
             if(labels.isEmpty()){
-                AlertDialog.Builder(a).setMessage(if(offline)"No saved folders on this page. Reconnect TeraBox to choose a destination."
+                AlertDialog.Builder(a).setMessage(if(offline)"No saved folders on this page. Go online to choose a destination."
                     else "Create a folder in TeraBox first, then choose it as the destination.")
                     .setPositiveButton("Close",null).show()
             }else AlertDialog.Builder(a).setTitle(title).setItems(labels.toTypedArray()){_,i->

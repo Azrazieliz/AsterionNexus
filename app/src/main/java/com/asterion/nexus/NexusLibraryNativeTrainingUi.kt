@@ -328,7 +328,7 @@ private fun NexusLibraryNativeTrainingReview(
                     "The existing approval and independent review requirements stay in place.")
             }else Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text(if(profile==null)"Prepare this account’s catalogue, or open training already approved for this account."
-                    else "Choose training already approved for this executable in this TeraBox account.")
+                    else "Choose training already approved for this executable in the Library.")
                 if(problem.isNotBlank())Text(problem)
                 if(preparedNeedsReview)
                     Text("A saved setup no longer matches this catalogue or its recorded access. The setup was kept and nothing was started.")

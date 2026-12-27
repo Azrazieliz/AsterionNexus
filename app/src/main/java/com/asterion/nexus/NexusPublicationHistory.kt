@@ -355,7 +355,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
                 if(facts.isNotEmpty())Text(facts.joinToString(" · "),style=MaterialTheme.typography.labelMedium)
                 if(busy==entry.key)LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(entry.publicationBrowser?.let{it in observed.authority.available}!=true){
-                    Text("Read-only · saved account unavailable. Check TeraBox → Sources and refresh.",
+                    Text("Read-only · original destination unavailable.",
                         style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
                 }else FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
 

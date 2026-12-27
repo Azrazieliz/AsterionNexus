@@ -1245,7 +1245,7 @@ private fun NexusHome(
                                 DropdownMenuItem(text={Text("Add local file")},onClick={done(onImport)})
                                 DropdownMenuItem(text={Text("Filter registered originals")},onClick={toolGroup="filters"})
                             }
-                            if(NexusNavigationFrame.libraryChoice(section)==null)DropdownMenuItem(text={Text("TeraBox folders")},onClick={done{onRoute("Library")}})
+                            if(NexusNavigationFrame.libraryChoice(section)==null)DropdownMenuItem(text={Text("Folders")},onClick={done{onRoute("Library")}})
                             if(!compact&&section!="Library:DeviceFolders")DropdownMenuItem(text={Text("On this phone")},onClick={done(::openPhoneRoot)})
                             if(section!="Library:RetainedSearch")DropdownMenuItem(text={Text("Search saved sources")},onClick={done{onRoute("Library:RetainedSearch")}})
                             if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("File Creator")},onClick={done{
@@ -2226,7 +2226,20 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                 if(nativeReview==null)submitProblem?.let{Text(it,color=MaterialTheme.colorScheme.error)}
                 if(receipt==null&&nativeReview==null&&!index){
                     val issue=requirement
-                    if(accessNeeded)TextButton(enabled=!submitting,onClick={accessSheet=true}){Text("Download account")}
+                    if(accessNeeded){
+                        val owner=com.openlocal.office.core.FgPermanentStorage.current(app)
+                        if(owner==null||owner.expired)TextButton(enabled=!submitting,onClick={accessSheet=true}){
+                            Text(if(owner==null)"Connect" else "Reconnect")
+                        }else if(owner.paused)TextButton(enabled=!submitting,onClick={
+                            jobScope.launch{
+                                try{
+                                    withContext(Dispatchers.IO){com.azrael.pixivdumpsync.NduSettings.setPaused(app,false)}
+                                    accessReady=true;accessNeeded=false;requirement=null;submitProblem=null
+                                }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+                                catch(_:Exception){submitProblem="Couldn’t resume uploads. Try again."}
+                            }
+                        }){Text("Resume uploads")}
+                    }
                     if(issue?.needsNetwork==true)TextButton(enabled=!submitting,onClick={
                         NexusNetworkRouteDialog.show(activity,com.asterion.videoflow.NetworkRoute.siteKey(selected))
                     }){Text("Network route")}

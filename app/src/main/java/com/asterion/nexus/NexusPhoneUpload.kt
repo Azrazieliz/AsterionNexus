@@ -61,7 +61,7 @@ internal object NexusPhoneUpload {
     private fun account(c:Context,browser:String):NduSettings.UploadAccount {
         val account=NduSettings.uploadAccounts(c).singleOrNull{it.browserScope==browser}
         if(account==null||!NduSettings.stillAuthorized(c,account))
-            throw Refused("Connect this account for uploads in Manage TeraBox. Browsing alone cannot send files.")
+            throw Refused("The original upload location is unavailable.")
         if(!AppPower.enabled(c)||!NduSettings.cloudOnly(c))throw Refused("Nexus is powered off. Turn it back on before uploading.")
         return account
     }
@@ -336,7 +336,7 @@ internal object NexusPhoneUpload {
             if(saved.sourceKind in setOf("nexus-assembly","nexus-video-edit")&&NexusRegistry(c).publicationEdition(item.sha)!=0L)
                 throw Refused("This file is also a restricted edition. Review it in Translation first.")
             try{NexusMediaEditionUpload.requireDestination(c,saved,folder.browser)}
-            catch(_:Exception){throw Refused("Choose the original TeraBox account for this edition.")}
+            catch(_:Exception){throw Refused("This edition is bound to another storage location.")}
             saved
         }else{
             val saved=NexusLibraryProvider.selectedOriginal(c,item.uri)

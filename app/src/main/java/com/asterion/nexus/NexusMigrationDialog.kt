@@ -101,7 +101,7 @@ internal fun NexusMigrationDialog(onClose:()->Unit){
                 if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text(status)
                 TextButton(enabled=!busy,onClick={rounder=true}){Text("Rounder reader migration")}
-                Text("Reconnect each TeraBox account and authorized SAF root. No foreign credentials or permissions are copied.")
+                Text("Connect once on the new device and grant access to local folders. Credentials and permissions stay on the original device.")
                 donorReceipts.forEach{receipt->
                     Text(receipt.kind+" · "+receipt.digest.take(12))
                     TextButton(enabled=!busy,onClick={donorRollback=receipt}){Text("Review rollback")}

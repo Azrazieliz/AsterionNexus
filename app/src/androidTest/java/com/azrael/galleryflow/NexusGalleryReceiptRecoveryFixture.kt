@@ -206,14 +206,8 @@ internal object NexusGalleryReceiptRecoveryFixture {
         val category = "comics"
         check(FgTeraboxClient.accounts(c).isEmpty()&&NduSettings.currentAccountScope(c).isBlank()&&
             !NduSettings.enabled(c)&&NduSettings.oneOffEpoch(c)==0L)
-        val browserSlot = c.getSharedPreferences("fg_terabox_secure", Context.MODE_PRIVATE)
-        val leaseVault = c.getSharedPreferences("nexus_upload_account_vault", Context.MODE_PRIVATE)
-        check(listOf("preview_scope", "ndus", "iv").none { browserSlot.contains(it) })
+        val session = com.openlocal.office.core.OfflineFilesystemFixture.open(c,browser,upload)
         try {
-            check(browserSlot.edit().putString("preview_scope", browser)
-                .putString("ndus", "offline fixture marker, not a credential")
-                .putString("iv", "offline fixture marker").commit())
-            NduSettings.saveAccount(c, browser, "nexus-offline-fixture-not-a-provider-session", upload)
             val lease = NduSettings.uploadAccounts(c).single()
             check(lease.browserScope == browser && lease.scope == upload && NduSettings.stillAuthorized(c, lease))
             val registry = NexusRegistry(c)
@@ -346,10 +340,7 @@ internal object NexusGalleryReceiptRecoveryFixture {
             check(exact != rebuilt)
             status("ILLUSTRATED_CHANGED_ARCHIVE_REBUILT_FROM_EXACT_PAGE_JOURNALS")
         } finally {
-            check(leaseVault.edit().remove("$browser:cipher").remove("$browser:scope")
-                .remove("$browser:domain").commit())
-            if(browserSlot.getString("preview_scope",null)==browser)
-                check(browserSlot.edit().remove("preview_scope").remove("ndus").remove("iv").commit())
+            session.close()
             offline()
         }
     }

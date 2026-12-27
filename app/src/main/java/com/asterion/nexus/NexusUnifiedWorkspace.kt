@@ -290,17 +290,17 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
         HorizontalDivider(color=C_BORDER)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            Text("Cloud organisation",style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f))
+            Text("File organisation",style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f))
             if(ready&&cloud.isEmpty()&&!cloudError)
-                TextButton(onClick={onRoute("CloudConnect")}){Text("Connect TeraBox")}
-            else TextButton(onClick={NexusOrganizationActions.show(activity)}){Text("Cloud settings")}
+                TextButton(onClick={onRoute("CloudConnect")}){Text("Connect")}
+            else TextButton(onClick={NexusOrganizationActions.show(activity)}){Text("Organisation settings")}
         }
-        if(cloudError)Text("Could not confirm the current TeraBox settings. Open Cloud settings to retry.",fontSize=12.sp,color=C_MUTED)
-        else if(ready&&cloud.isEmpty())Text("No connected cloud account",fontSize=12.sp,color=C_MUTED)
+        if(cloudError)Text("Could not load organisation settings. Try again.",fontSize=12.sp,color=C_MUTED)
+        else if(ready&&cloud.isEmpty())Text("Connect to organise files.",fontSize=12.sp,color=C_MUTED)
         if(ready&&cloud.any{teraBoxSessions.disconnected(it.scope)})TextButton(onClick={
             reconnectNotice=false;showReconnect=true
         }){Text("Reconnect")}
-        if(reconnectNotice)Text("TeraBox access verified. Organisation rules and folders are unchanged.",
+        if(reconnectNotice)Text("Access restored. Organisation rules and folders are unchanged.",
             modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite},fontSize=12.sp,color=C_MUTED)
         cloud.forEach{cycle->
             Column(Modifier.fillMaxWidth().padding(vertical=4.dp)){
@@ -448,7 +448,7 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
             if(rows.isEmpty()&&(busy||scopes==null&&problem.isBlank()))item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             if(scopes?.isEmpty()==true&&!busy&&problem.isBlank())item{
                 Text("Connect TeraBox to review cloud files",color=C_MUTED)
-                TextButton(onClick={onCoreRoute("CloudConnect")}){Text("Connect TeraBox")}
+                TextButton(onClick={onCoreRoute("CloudConnect")}){Text("Connect")}
             }else if(!scopes.isNullOrEmpty()&&rows.isEmpty()&&!busy&&problem.isBlank())item{
                 Text("Cloud file review is clear",color=C_MUTED)
             }

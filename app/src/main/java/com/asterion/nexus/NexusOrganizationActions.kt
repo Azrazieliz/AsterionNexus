@@ -18,7 +18,7 @@ object NexusOrganizationActions{
     private val worker=Executors.newSingleThreadExecutor()
     private fun active(a:Activity)=!a.isDestroyed&&!a.isFinishing
     private fun <T> run(a:Activity,title:String,action:()->T,done:(T)->Unit){
-        val dialog=AlertDialog.Builder(a).setTitle(title).setMessage("Checking the selected account").setCancelable(false).show()
+        val dialog=AlertDialog.Builder(a).setTitle(title).setMessage("Checking folder access").setCancelable(false).show()
         worker.execute{
             val result=runCatching(action)
             a.runOnUiThread{
@@ -27,7 +27,7 @@ object NexusOrganizationActions{
                 result.onSuccess(done).onFailure{
                     val reason=when{
                         (it as? FgTeraboxClient.MetadataFailure)?.sessionExpired==true->
-                            "Reconnect this account in TeraBox, then choose the folders again."
+                            "Storage access has expired. Reconnect in Library."
                         it is java.io.IOException->"TeraBox could not verify this request. Check the connection and reopen settings."
                         it is IllegalArgumentException||it is IllegalStateException->it.message.orEmpty().take(180)
                         else->"Could not confirm these settings. Check TeraBox and try again."
@@ -67,7 +67,7 @@ object NexusOrganizationActions{
     }
     private fun folderButton(a:Activity,scope:String,title:String,initial:Folder?,picked:(Folder)->Unit)=Button(a).apply{
         isAllCaps=false
-        fun caption(folder:Folder?)=title+"\n"+(folder?.let{literal(it.path)}?:"Choose a TeraBox folder")
+        fun caption(folder:Folder?)=title+"\n"+(folder?.let{literal(it.path)}?:"Choose a folder")
         text=caption(initial)
         setOnClickListener{
             NexusOrganizationFolders.choose(a,scope,title){selection->

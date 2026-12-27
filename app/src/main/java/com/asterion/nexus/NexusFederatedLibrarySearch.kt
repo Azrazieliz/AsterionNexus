@@ -86,7 +86,7 @@ private fun rememberLibraryAccess(epoch:Int,readAccounts:Boolean,readFolders:Boo
             LibrarySources(observed.accounts.toList(),epoch,
                 if(observed.partialDirectory) "Some saved TeraBox accounts are unavailable. Searching accessible accounts only." else "")
         }catch(cancelled:CancellationException){throw cancelled}
-        catch(_:Exception){LibrarySources(emptyList(),epoch,"Could not read connected TeraBox accounts")}
+        catch(_:Exception){LibrarySources(emptyList(),epoch,"Could not open the Library")}
     }
     LaunchedEffect(epoch,readFolders){
         if(!readFolders){folders=LibrarySources(emptyMap());return@LaunchedEffect}
@@ -103,10 +103,8 @@ private fun rememberLibraryAccess(epoch:Int,readAccounts:Boolean,readFolders:Boo
 @Composable
 private fun LibrarySourceChoices(access:LibraryAccess,choose:(String,String?)->Unit){
     NexusFederationPolicy.choices.forEach{choice->
-        DropdownMenuItem(text={Text(choice)},onClick={choose(choice,null)})
+        DropdownMenuItem(text={Text(if(choice=="TeraBox")"Library files" else choice)},onClick={choose(choice,null)})
     }
-    access.cloud.entries.forEach{account->DropdownMenuItem(text={Text("TeraBox · "+account.label)},
-        onClick={choose("TeraBox",account.scope)})}
     access.folders.entries.forEach{(root,epoch)->
         val label=remember(root){runCatching{NexusDeviceRootLabel.of(root).full}.getOrNull()}
         if(label!=null)DropdownMenuItem(text={Text(label,maxLines=3,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)},
@@ -124,8 +122,8 @@ internal fun NexusPrivateSearchSources(group:String,selected:String?,choose:(Str
     val access=rememberLibraryAccess(if(menu)1 else 0,menu||selected!=null&&group=="TeraBox",
         menu||selected!=null&&group=="Device folders")
     val label=when{
-        selected==null->group
-        group=="TeraBox"->access.cloud.entries.firstOrNull{it.scope==selected}?.label?:"Selected TeraBox account"
+        selected==null->if(group=="TeraBox")"Library files" else group
+        group=="TeraBox"->access.cloud.entries.firstOrNull{it.scope==selected}?.label?:"Saved Library"
         else->access.folders.entries.entries.firstOrNull{(root,epoch)->
             NexusFederationPolicy.folderKey(root.toString(),epoch)==selected
         }?.let{runCatching{NexusDeviceRootLabel.of(it.key).let{label->label.title+" · "+label.key}}.getOrNull()}
@@ -631,7 +629,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                 item(key="browse-reconnect"){
                     BrowseReconnectAction(currentAccounts){previous,verified->
                         if(previous==verified.scope){
-                            clouds.firstOrNull{it.account.scope==previous}?.refreshCatalogue()?:run{cloudRetry++}
+                            clouds.firstOrNull{it.account.scope==previous}?.refreshCatalogue(false)?:run{cloudRetry++}
                         }else{
                             chooseSource("TeraBox",verified.scope)
                         }
@@ -713,11 +711,11 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             }
             if(visible("TeraBox")&&currentAccounts.isEmpty()&&cloudAccessCurrent&&
                 (showEvidence||sourceFilter=="TeraBox"))item{
-                Text(if(selectedScope!=null)"Selected account disconnected. Choose another source." else "No connected TeraBox account.",
+                Text(if(selectedScope!=null)"The original storage location is unavailable." else "Connect to search your files.",
                     modifier=Modifier.padding(8.dp),color=NexusVisual.muted)
             }
             if(visible("TeraBox")&&cloudAccessCurrent&&clouds.size!=currentAccounts.size)
-                item{TextButton(onClick={cloudRetry++}){Text("Retry unavailable TeraBox accounts")}}
+                item{TextButton(onClick={cloudRetry++}){Text("Retry Library")}}
         }
     }
 }

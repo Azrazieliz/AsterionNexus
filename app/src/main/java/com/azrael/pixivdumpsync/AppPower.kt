@@ -96,6 +96,7 @@ object AppPower {
                 if(!current(app,permit))return@resume
                 runCatching{NovelEpubService.ensure(app)}
                 runCatching{ChapterRecovery.ensure(app)}
+                step{com.asterion.nexus.NexusCloudPublication.restoreAsync(app)}
                 step{NduCloudScheduler.restoreAfterPowerOn(app)}
                 step{RounderDispatch.scanAsync(app)}
                 // Reinstalling periodic jobs alone can leave a retained

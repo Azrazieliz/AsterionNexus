@@ -26,6 +26,18 @@ public final class FgPermanentStorage {
     private static final String LEGACY_KEY="nocturne-ndus-aes-gcm-v1";
     private static volatile Owner active;
     private static volatile boolean loaded;
+    private static volatile PendingIdentity pending;
+    // Keep an ambiguous installation closed to workers. The migration worker
+    // can authenticate distinct legacy sessions outside the SQLite lock.
+    static final class PendingIdentity extends IOException {
+        final Owner base;
+        final List<String> sessions;
+        PendingIdentity(Owner base,Set<String> sessions){
+            super("Waiting for historical storage verification");
+            this.base=base;
+            this.sessions=List.copyOf(sessions);
+        }
+    }
     private static SQLiteDatabase database;
     private FgPermanentStorage(){}
 
@@ -94,6 +106,7 @@ public final class FgPermanentStorage {
         synchronized(FgPermanentStorage.class){
             if(loaded)return active;
             main(context);
+            if(pending!=null)throw pending;
             try{
                 SQLiteDatabase db=db(context);
                 Owner owner=read(db);
@@ -108,9 +121,38 @@ public final class FgPermanentStorage {
                 active=owner;
                 loaded=true;
                 return owner;
-            }catch(IOException error){throw error;}
+            }catch(PendingIdentity conflict){pending=conflict;throw conflict;}
+            catch(IOException error){throw error;}
             catch(Exception unavailable){throw new IOException("Saved filesystem temporarily unavailable",unavailable);}
         }
+    }
+    public static Owner restore(Context context,boolean online)throws Exception{
+        try{return checked(context);}
+        catch(PendingIdentity conflict){
+            if(!online)throw conflict;
+            return FgTeraboxClient.resolveLegacy(context,conflict);
+        }
+    }
+    static synchronized Owner verified(Context context,PendingIdentity observed,String token,String proof)throws Exception{
+        main(context);
+        if(loaded)return active;
+        require(pending==observed&&observed.sessions.contains(token));
+        Owner base=observed.base;
+        String[] parts=FgTeraboxClient.sealCookie(token);
+        Owner result=new Owner(base.browser,base.upload,base.host,base.generation,parts[0],parts[1],
+            proof,base.named,base.paused,false,true);
+        require(token.equals(result.token()));
+        SQLiteDatabase db=db(context);
+        db.beginTransaction();
+        try{
+            require(read(db)==null);
+            write(db,result);
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+        active=result;
+        loaded=true;
+        pending=null;
+        return result;
     }
     public static Owner current(Context context){
         try{return checked(context);}catch(IOException unavailable){return null;}
@@ -228,12 +270,14 @@ public final class FgPermanentStorage {
             if(token.equals(legacy(staged))){previous=writer;writer=token;}
         }
         if(token==null)token=writer;
-        if(writer!=null)require(writer.equals(token));
+        Set<String> sessions=new LinkedHashSet<>();
+        if(token!=null)sessions.add(token);
+        if(writer!=null)sessions.add(writer);
         if(old!=null&&!old.equals(upload))require(linked!=null&&writer!=null);
         else if(global!=null){
             String saved=legacy(global);
             if(token==null)token=saved;
-            require(token.equals(saved)||saved.equals(previous));
+            if(!saved.equals(previous))sessions.add(saved);
         }else if(old!=null&&writer==null)require(false);
         require(token!=null&&token.length()>=12);
         if(sealed==null){
@@ -243,6 +287,7 @@ public final class FgPermanentStorage {
         boolean paused=!donor.getBoolean("enabled",false)&&donor.getLong("publication-epoch",1)>1;
         Owner migrated=new Owner(selected,upload,host,UUID.randomUUID().toString(),sealed,iv,proof,named,paused,false,true);
         require(migrated.token().equals(token));
+        if(sessions.size()>1)throw new PendingIdentity(migrated,sessions);
         return migrated;
     }
 }

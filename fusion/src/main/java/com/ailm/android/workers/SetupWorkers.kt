@@ -623,8 +623,8 @@ class LibraryAutomationWorker(
                     AutomationSourcePolicy.DNS -> "TeraBox’s address could not be resolved."
                     AutomationSourcePolicy.CONNECTION -> "TeraBox could not be reached."
                     AutomationSourcePolicy.COOLDOWN -> "TeraBox asked us to wait before reading originals."
-                    AutomationSourcePolicy.ACCOUNT_DIRECTORY -> "Check the saved TeraBox account in Sources."
-                    AutomationSourcePolicy.ACCOUNT_SESSION -> "Restore access for the expired TeraBox account in Sources."
+                    AutomationSourcePolicy.ACCOUNT_DIRECTORY -> "Waiting for Library access."
+                    AutomationSourcePolicy.ACCOUNT_SESSION -> "Waiting for Library access to resume."
                     else -> "Several originals could not be read."
                 }
                 val retained = if (reason == checkedAccountHold && checkedAccounts != null)

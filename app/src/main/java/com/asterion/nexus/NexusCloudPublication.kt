@@ -52,12 +52,16 @@ object NexusCloudPublication {
         recovery.execute{
             runCatching{restore(app)}.onFailure{
                 android.util.Log.w("NexusStorage","Filesystem recovery deferred")
-                runCatching{NduCloudScheduler.requestAfter(app,120_000L)}
+                // No upload scheduler can run while a legacy identity is still
+                // unresolved. Keep one network-constrained retry of the migration.
+                if(it !is FgTeraboxClient.AccountUnproved&&com.azrael.pixivdumpsync.AppPower.enabled(app)&&
+                    !NduSettings.expired(app))runCatching{NexusFilesystemRecovery.schedule(app)}
             }
         }
     }
-    private fun restore(context:Context){
-        val owner=FgPermanentStorage.checked(context)?:return
+    private val restoreLock=Any()
+    internal fun restore(context:Context):Unit=synchronized(restoreLock){
+        val owner=FgPermanentStorage.restore(context,com.azrael.pixivdumpsync.AppPower.enabled(context))?:return
         if(owner.expired){
             com.openlocal.office.core.FgSavedBrowseAccess.restoreExpired(owner.browser)
             return
@@ -93,6 +97,7 @@ object NexusCloudPublication {
         FgPermanentStorage.recovered(context,owner.generation)
         NduCloudScheduler.requestImmediate(context)
         com.azrael.pixivdumpsync.DownloadStateSignals.changed(context)
+        Unit
     }
     /** One bounded pass through the existing NDU outbox. The cursor is
      * only an inspection position; never infer upload or permission from
@@ -339,7 +344,7 @@ object NexusCloudPublication {
         val key=route.accountScope+":"+route.category
         val exactBrowser=if(route.folderObject==null)null else NexusRegistry(context).adaptiveGalleryBrowser(route.originKey)
         if(exactBrowser!=null&&account.browserScope!=exactBrowser)
-            throw GalleryDestinationDeferred("Reconnect the original TeraBox account before retrying this selection")
+            throw GalleryDestinationDeferred("Waiting for the original destination")
         try{
             val exact=route.folderObject
             if(exact!=null){
