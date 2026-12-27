@@ -5,6 +5,7 @@ use serde_json::{json,Value};
 
 #[path="knowledge_audio_colour.rs"] mod colour;
 #[path="knowledge_audio_space.rs"] pub(super) mod space;
+#[path="knowledge_voice_resonance.rs"] mod resonance;
 #[path="knowledge_audio_stream.rs"] pub(crate) mod stream;
 type Bands=[f64;4];
 pub(crate) struct Recording{pub samples:Vec<f64>,pub rate:u32}
@@ -318,18 +319,21 @@ fn effort_observation(frames:usize,rate:u32,support:&[f64],mut sample:impl FnMut
     let targets=std::array::from_fn(|k|sums[k].map(|v|0.5*libm::log((v/weights[k]).max(1e-8))));
     Ok(Some((EffortObservation{targets},location)))
 }
-pub(crate) fn periodic_voice_observation(samples:&[f64],rate:u32,b:&mut Budget<'_>)->Result<(Option<Bands>,Option<EffortObservation>)>{
+pub(crate) fn periodic_voice_observation(samples:&[f64],rate:u32,b:&mut Budget<'_>)->Result<(Option<Bands>,Option<EffortObservation>,Option<[Option<f64>;12]>)>{
     let hop=(rate as usize/100).max(1);
     let work=(samples.len().div_ceil(hop)as u64).saturating_mul(850_000).saturating_add((samples.len()as u64).saturating_mul(80));
     // This additional evidence is optional. Preserve the ordinary broad
     // acoustic acquisition when the current physical grant cannot fit it.
-    if work>b.limits.work.saturating_sub(b.work)/2{return Ok((None,None))}
+    if work>b.limits.work.saturating_sub(b.work)/2{return Ok((None,None,None))}
     let support=voicing_with(samples.len(),rate,|i|Ok(samples[i]),b)?;
     let bands=supported_bands(samples.len(),rate,&support,|i|Ok(samples[i]),b)?;
     let effort=effort_observation(samples.len(),rate,&support,|i|Ok(samples[i]),b)?.map(|(observation,_)|observation);
-    Ok((bands,effort))
+    let fine=if bands.is_some()&&(samples.len()as u64).saturating_mul(160)<=b.limits.work.saturating_sub(b.work)/4{
+        resonance::observe(samples.len(),rate,&support,|i|Ok(samples[i]),b)?
+    }else{None};
+    Ok((bands,effort,fine))
 }
-pub(crate) fn voice_with_periodic(rows:&[Bands],periodic:&[(Option<Bands>,Option<EffortObservation>)])->Result<Value>{
+pub(crate) fn voice_with_periodic(rows:&[Bands],periodic:&[(Option<Bands>,Option<EffortObservation>,Option<[Option<f64>;12]>)])->Result<Value>{
     let mut model=voice(rows)?;
     if periodic.len()!=rows.len(){return Err("E_INTEGRITY: matched vocal support observations".into())}
     // Every independent recording must actually support the region. Leave
@@ -338,6 +342,8 @@ pub(crate) fn voice_with_periodic(rows:&[Bands],periodic:&[(Option<Bands>,Option
         if let Ok(fitted)=voice(&supported){
             model["periodicLaw"]=json!(PERIODIC_VOCAL_LAW);
             model["periodicTarget"]=fitted["target"].clone();
+            if let Some(fine)=periodic.iter().map(|v|v.2).collect::<Option<Vec<_>>>(){resonance::fit(&fine,&mut model);}
+
             if let Some(efforts)=periodic.iter().map(|v|v.1).collect::<Option<Vec<_>>>(){
                 // Transfer only a consistently observed direction across
                 // independent takes. Preserve unlearned bands unchanged.
@@ -617,6 +623,19 @@ pub(crate) fn apply_causal_artist(mut tensor:Value,models:&Value,rate:u32,vocal:
         let Some(observed)=supported_bands(n,rate,&periodic,|i|source.mono(i),b)?else{return Ok(tensor)};
         current=observed;
     }
+    let mut fine_gain=None;
+    if conditional&&gain!=0.&&model.get("fineResonancePolicy").is_some(){
+        if model["fineResonancePolicy"]!=resonance::POLICY{return Err("E_TYPE: exact fine vocal resonance law".into())}
+        let render=(extent as u64).saturating_mul(120);
+        if render.saturating_add((n as u64).saturating_mul(160))<=b.limits.work.saturating_sub(b.work)/2{
+            if let Some(observed)=resonance::observe(n,rate,&periodic,|i|source.mono(i),b)?{
+                let chosen=resonance::gains(model,observed,gain)?;
+                if chosen.iter().any(|v|*v!=1.){
+                    b.charge(render,0)?;fine_gain=Some(chosen);
+                }
+            }
+        }
+    }
     let mut effort_delta=[0.;4];
     let mut effort_location=Vec::new();
     if conditional&&gain!=0.&&model.get("effortLaw").is_some(){
@@ -667,10 +686,16 @@ pub(crate) fn apply_causal_artist(mut tensor:Value,models:&Value,rate:u32,vocal:
     let step=(rate/100) as f64;
     for channel in values.chunks_exact_mut(n){
         let mut filter=split(rate);
+        let mut fine_filter=fine_gain.as_ref().map(|_|resonance::filter(rate));
         let mut clock=tail_clock(&levels,rate);
         for (i,x) in channel.iter_mut().enumerate(){
             if i%4096==0{b.check()?}
-            let y=filter(x.as_f64().ok_or("E_TYPE: audio")?);
+            let dry=x.as_f64().ok_or("E_TYPE: audio")?;
+            let mut y=filter(dry);
+            if let (Some(response),Some(gains))=(fine_filter.as_mut(),fine_gain.as_ref()){
+                let sub=response(dry);
+                for k in 0..12{y[k/3]+=sub[k]*(gains[k]-1.);}
+            }
             let scale=transfer_scale(i,rate,&levels,exponent,attack,if release==0.{0.}else{release*clock(i)});
             let wet=if effort_gains.is_empty(){
                 scale*y.iter().zip(gains).map(|(a,g)|a*g).sum::<f64>()

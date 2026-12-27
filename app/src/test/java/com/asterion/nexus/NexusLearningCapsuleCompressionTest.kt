@@ -1,0 +1,29 @@
+package com.asterion.nexus
+import android.os.CancellationSignal
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import org.junit.Assert.*
+import org.junit.Test
+class NexusLearningCapsuleCompressionTest {
+    private val pass="exact-learning-checkpoint".toCharArray()
+    private fun encode(raw:ByteArray,version:Int=2)=ByteArrayOutputStream().also{sink->
+        NexusLearningCapsule.encrypt(sink,pass,CancellationSignal(),version){it.write(raw)}
+    }.toByteArray()
+    private fun decode(bytes:ByteArray)=NexusLearningCapsule.decrypt(ByteArrayInputStream(bytes),pass,CancellationSignal()){it.readBytes()}
+    @Test fun exactCompressedAndLegacyFramesReopenIncludingRandomTail(){
+        val raw=ByteArray(2*1024*1024+117)
+        val random=ByteArray(65536);java.util.Random(13).nextBytes(random);random.copyInto(raw,raw.size-random.size)
+        val old=encode(raw,1);val compact=encode(raw)
+        assertArrayEquals(raw,decode(compact));assertArrayEquals(raw,decode(old))
+        assertTrue(compact.size<old.size/8)
+        println("Exact raw ${raw.size}, legacy ${old.size}, compressed ${compact.size}; no precision change")
+    }
+    @Test fun authenticatedEncodedExtentAndTerminatorCannotBeChanged(){
+        val raw=ByteArray(80000){(it%113).toByte()};val encoded=encode(raw)
+        val header="ASTERION-LEARNING-CAPSULE\u0000".toByteArray(Charsets.US_ASCII).size+12+16+8
+        val changed=encoded.copyOf();changed[header+7]=(changed[header+7].toInt() xor 1).toByte()
+        assertThrows(Exception::class.java){decode(changed)}
+        assertThrows(Exception::class.java){decode(encoded.copyOf(encoded.size-1))}
+        assertArrayEquals(raw,decode(encoded))
+    }
+}
