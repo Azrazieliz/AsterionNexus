@@ -116,8 +116,10 @@ fn scene(composition:&Value,graph:&mut Graph,b:&mut Budget<'_>)->Result<(bool,Ve
     let mut area=BTreeMap::<String,f64>::new();let mut ratios=Vec::<(String,String,f64,Value)>::new();
     for row in effects.values(){
         b.branch()?;let kind=operative::field(row,"kind")?;let from=operative::field(&row["from"],"atom")?;let to=operative::field(&row["to"],"atom")?;
-        let mut meaning=json!({"kind":kind,"from":from,"to":to});
-        for key in ["minimum","ratio","touchAxis","strength"]{if let Some(value)=row.get(key){meaning[key]=value.clone();}}
+        let (geometric_from,geometric_to)=if matches!(kind,"align-x"|"align-y"|"mirror-x"|"mirror-y")&&from>to{(to,from)}else{(from,to)};
+        let mut meaning=json!({"kind":kind,"from":geometric_from,"to":geometric_to});
+        if matches!(kind,"interpolate-x"|"interpolate-y"){meaning["at"]=json!(operative::field(&row["at"],"atom")?);}
+        for key in ["minimum","ratio","touchAxis","strength","maximumOffset","axisPosition","fraction"]{if let Some(value)=row.get(key){meaning[key]=value.clone();}}
         graph.hashed("effect",&meaning,b)?;
         match kind{
             "left"|"above" if row["minimum"].as_f64().is_some_and(|n|n>0.)=>graph.order(if kind=="left"{"horizontal"}else{"vertical"},BTreeSet::from([from.to_owned()]),BTreeSet::from([to.to_owned()]),b)?,

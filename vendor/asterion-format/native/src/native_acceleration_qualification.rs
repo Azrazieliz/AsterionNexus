@@ -76,6 +76,26 @@ impl Qualifications {
         }None
     }
     pub(crate) fn observing(&self)->bool{!self.plans.is_empty()}
+    /// Advisory pre-dispatch shape/route screening only. A possible
+    /// matching certificate still requires the actual device identity,
+    /// attributes, domains, exact boundary witnesses and result checks
+    /// in permits(). A receipt for a different graph primitive cannot
+    /// keep an otherwise redundant NPU/GPU proposal active.
+    pub(crate) fn potential_route(&self,op:&str,phase:&str,shapes:&[Vec<usize>],
+                                 backend:&str,precision:&str,parameter_scope:&str)->bool{
+        let current=self.now.saturating_add(self.started.map(|time|time.elapsed().as_secs()).unwrap_or(0));
+        self.bodies.iter().any(|body|{
+            if body["validUntil"].as_u64().is_none_or(|time|time<=current)||
+                body["operator"]["name"]!=op||body["operator"]["phase"]!=phase||
+                body["device"]["backend"]!=backend||body["device"]["precision"]!=precision||
+                body["parameterScope"]!=parameter_scope{return false;}
+            let Some(expected)=body["operator"]["inputShapes"].as_array()else{return false;};
+            // The actual backward specialization also contains the retained
+            // upstream gradient shape after these ordinary input tensors.
+            let extra=usize::from(phase=="backward");
+            expected.len()==shapes.len()+extra&&expected.iter().zip(shapes).all(|(a,z)|a==&json!(z))
+        })
+    }
     pub(crate) fn has_admissions(&self)->bool{!self.bodies.is_empty()}
     pub(crate) fn observe(&mut self,op:&str,phase:&str,attrs:&Value,args:&[&Tensor],out:&Tensor,reference:Reference<'_>,device:&Value,
         tolerance:[f64;2],boundaries:&Value,parameter_scope:&str,originals_f64:&[(usize,&[f64])])->Result<()> {
@@ -212,6 +232,15 @@ mod source_authored_tests{
         assert!(q.permits("relu","forward",&json!({}),&[&t],&[3.0],&[1],&d,[0.001,0.001],&json!([]),"immutable-source",&[]).is_some());
         assert!(q.permits("relu","forward",&json!({}),&[&t],&[3.0],&[1],&json!({"hardwareIdentity":"other-phone"}),[0.001,0.001],&json!([]),"immutable-source",&[]).is_none());
         assert!(q.permits("relu","forward",&json!({}),&[&t],&[3.0],&[1],&d,[0.001,0.001],&json!([]),"immutable-source",&[(0,&[10.00000000001])]).is_none());
+    }
+    #[test]fn scheduler_receipt_hint_never_confuses_other_operator_or_device_routes(){
+        let(mut q,_,_)=prepared(json!([]),0.001,0.001);
+        q.bodies[0]["device"]["backend"]=json!("vulkan");q.bodies[0]["device"]["precision"]=json!("float32");
+        assert!(q.potential_route("relu","forward",&[vec![1]],"vulkan","float32","immutable-source"));
+        assert!(!q.potential_route("linear","forward",&[vec![1]],"vulkan","float32","immutable-source"));
+        assert!(!q.potential_route("relu","forward",&[vec![1]],"qnn-htp","float16","immutable-source"));
+        assert!(!q.potential_route("relu","forward",&[vec![2]],"vulkan","float32","immutable-source"));
+        assert!(!q.potential_route("relu","forward",&[vec![1]],"vulkan","float32","range-qualified-private-acquisition"));
     }
     #[test]fn a_float32_cast_cannot_launder_original_adjoint_probe_identity(){
         let tensor=Tensor::new(vec![1],vec![1.0]).unwrap();let source=[1.0+f64::EPSILON];

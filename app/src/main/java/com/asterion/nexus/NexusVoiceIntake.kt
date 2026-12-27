@@ -135,19 +135,21 @@ internal object NexusVoiceIntake {
      * spoken/song codec roots must have been visited before the target for
      * each enrolled flow root. Compute the minimum complete course from
      * actual roster counts and signed checkpoint interval, not a demo cap. */
-    internal fun minimumMixedCourse(checkpoint:Int,spokenFlow:Boolean):Int{
+    internal fun minimumMixedCourse(checkpoint:Int,spokenFlow:Boolean,spokenPerformance:Boolean=false):Int{
+        require(!spokenPerformance||spokenFlow)
+        val count=roles.size+if(spokenPerformance)1 else 0
         val codec=roles.indexOf("waveform-codec");val flow=roles.indexOf("waveform-flow")
         require(checkpoint>0&&flow/checkpoint*checkpoint>codec){"The checkpoint interval must commit the first codec lesson before any flow target."}
         var codecVisits=0;var flowVisits=0
         val delivered=BooleanArray(if(spokenFlow)2 else 1)
         var step=0
         while(!delivered.all{it}){
-            if(step%roles.size==codec)codecVisits++
-            if(step%roles.size==flow){
+            if(step%count==codec)codecVisits++
+            if(step%count==flow){
                 val boundary=step/checkpoint*checkpoint
                 // Codec visits through the last committed slice, not the
                 // current slice's uncommitted updates.
-                val committed=if(boundary>codec)(boundary-1-codec)/roles.size+1 else 0
+                val committed=if(boundary>codec)(boundary-1-codec)/count+1 else 0
                 if(committed>=2)delivered[flowVisits%delivered.size]=true
                 flowVisits++
             }
@@ -362,6 +364,25 @@ internal object NexusVoiceIntake {
             voice.put("spokenFlow",JSONObject().put("policy","asterion.voice-observed-spoken-flow/1")
                 .put("flow",sha).put("transcription",transcriptPin).put("alignment",alignmentPin))
             pages.put(JSONObject().put("stage","stage-${roles.indexOf("waveform-flow")}").put("evidence",JSONArray(listOf(sha))).put("fields",fields))
+            permit.observations["speech-performance"]?.let{performanceRaw->
+                val perf=JSONObject(performanceRaw)
+                require(perf.getString("schema")=="asterion.voice-performance-source/1")
+                val perfSha=p.digest(performanceRaw);require(roots.add(perfSha));catalog.put(perfSha,performanceRaw)
+                val measured=controls(performanceRaw,"performance",permit.speech,permit.phones,permit.hop,top)
+                for(name in listOf("phones","brief_tokens","start","end"))
+                    require(p.same(fields.getJSONObject(name),measured.getJSONObject(name)))
+                val note=measured.getJSONObject("note_hz").getJSONArray("values")
+                require((0 until note.length()).all{note.getDouble(it)==0.0})
+                val voiced=measured.getJSONObject("voiced").getJSONArray("values")
+                val register=measured.getJSONObject("register").getJSONArray("values")
+                val voicedAnnotated=(0 until voiced.length()).any{voiced.getDouble(it)==1.0}
+                val pitchSupported=permit.spokenPitchSupervision?:voicedAnnotated
+                require(!pitchSupported||voicedAnnotated)
+                val registerSupported=(0 until register.length()).any{register.getInt(it)!=-100}
+                voice.put("spokenPerformance",JSONObject().put("policy","asterion.voice-observed-spoken-performance/1")
+                    .put("performance",perfSha).put("pitch",pitchSupported).put("register",registerSupported))
+                pages.put(JSONObject().put("stage","stage-${roles.size}").put("evidence",JSONArray(listOf(perfSha))).put("fields",measured))
+            }
         }
         val assets = JSONObject().put("tokenizer", JSONObject().put("merges", JSONArray()))
             .put("phone_inventory", JSONArray(permit.inventory)).put("acoustic_hop_samples", permit.hop)
@@ -394,6 +415,23 @@ internal object NexusVoiceIntake {
             val pitch=(0 until losses.length()).map(losses::getJSONObject).single{it.getString("output")=="hz"}
             require(pitch.getString("validity")=="voiced")
             pitch.put("validity","pitch_valid")
+        }
+        bank.assets.getJSONObject("initialVoice").optJSONObject("spokenPerformance")?.let{spoken->
+            val index=roles.indexOf("performance")
+            val stage=p.copy(stages.getJSONObject(index))
+            val old=stage.getJSONArray("objectives")
+            val kept=JSONArray()
+            for(i in 0 until old.length()){
+                val loss=old.getJSONObject(i)
+                if(loss.getString("output")=="note_delta"||
+                    loss.getString("output")=="hz"&&!spoken.getBoolean("pitch")||
+                    loss.getString("output")=="register_logits"&&!spoken.getBoolean("register"))continue
+                if(loss.getString("output")=="hz")loss.put("validity","pitch_valid")
+                kept.put(loss)
+            }
+            stage.put("objectives",kept);stages.put(stage)
+            val components=architecture.getJSONObject("source").getJSONArray("acquisitionComponents")
+            components.put(p.copy(components.getJSONObject(index)))
         }
         val plan = JSONObject().put("steps", permit.courseSteps).put("checkpoint_every", permit.checkpointSteps)
             .put("seed", approved.binding.take(12).toLong(16)).put("learning_rate", 0.001)

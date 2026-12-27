@@ -78,8 +78,32 @@ pub(super) fn distance(a:Polar,z:Polar)->Option<u32>{
     }}}
     best
 }
+/// Exact horizontal reflection of represented ordinal comparisons.
+/// Angular channel seven has no inverse counterpart in the stored
+/// stencil, so it becomes unobserved instead of a guessed comparison.
+fn reflected(z:Polar)->Polar{
+    let mut result=Polar{bits:[0;2],mask:[0;2]};
+    for scale in 0..2{for i in 0..8{let j=(12-i)%8;
+        for n in 0..7{
+            let (source_sector,invert)=match n{0..=3=>(j,false),4|5=>((j+7)%8,true),6=>((j+1)%8,true),_=>unreachable!()};
+            let from=1u64<<(source_sector*8+n);let to=1u64<<(i*8+n);
+            if z.mask[scale]&from==0{continue;}
+            result.mask[scale]|=to;
+            if (z.bits[scale]&from!=0)^invert{result.bits[scale]|=to;}
+        }
+    }}
+    result
+}
+pub(super) fn reflected_distance(a:Polar,z:Polar)->Option<u32>{distance(a,reflected(z))}
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn reflected_rank_uses_only_actually_represented_ordinal_pairs(){
+        let image=|x:isize,y:isize|(((x+4)*53+(y+4)*31+(x+4)*(y+4)*19)%113)as f64/113.;
+        let original=signature(image).unwrap();
+        let mirrored=signature(|x,y|image(-x,y)).unwrap();
+        assert_eq!(reflected_distance(original,mirrored),Some(0));
+        for scale in 0..2{assert_eq!(reflected(mirrored).mask[scale]&0x8080808080808080,0);}
+    }
     #[test]fn masked_rank_is_unchanged_under_quarter_rotation_and_polarity_but_not_empty_stencil(){
         let image=|x:isize,y:isize|(((x+4)*53+(y+4)*31+(x+4)*(y+4)*19)%113)as f64/113.;
         let original=signature(image).unwrap();let rotated=signature(|x,y|1.-image(-y,x)).unwrap();

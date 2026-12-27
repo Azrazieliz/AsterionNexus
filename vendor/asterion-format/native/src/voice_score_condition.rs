@@ -22,6 +22,7 @@ fn source_pair(source:&Value)->Result<Option<(Value,Value)>>{
     let Some(rows)=source["ownedAssets"]["initialVoice"]["observations"].as_object()else{return Ok(None)};
     let(mut score,mut align)=(None,None);
     for(k,v)in rows{
+        if source["ownedAssets"]["initialVoice"]["spokenFlow"]["flow"].as_str()==Some(k.as_str())||source["ownedAssets"]["initialVoice"]["spokenPerformance"]["performance"].as_str()==Some(k.as_str()){continue}
         let Some(raw)=v.as_str()else{continue};
         if !raw.contains("\"component\":\"singing-score\"")&&!raw.contains("\"component\":\"singing-alignment\""){continue}
         if format!("{:x}",Sha256::digest(raw.as_bytes()))!=*k{return Err("E_INTEGRITY: score-conditioned observed source".into())}
@@ -80,6 +81,7 @@ pub(crate) fn admitted(source:&Value)->Result<bool>{
     let Some(rows)=source["ownedAssets"]["initialVoice"]["observations"].as_object()else{return Ok(false)};
     let(mut performance,mut flow)=(None,None);
     for(k,v)in rows{
+        if source["ownedAssets"]["initialVoice"]["spokenFlow"]["flow"].as_str()==Some(k.as_str())||source["ownedAssets"]["initialVoice"]["spokenPerformance"]["performance"].as_str()==Some(k.as_str()){continue}
         let Some(raw)=v.as_str()else{continue};
         if !raw.contains("\"component\":\"performance\"")&&!raw.contains("\"component\":\"waveform-flow\""){continue}
         if format!("{:x}",Sha256::digest(raw.as_bytes()))!=*k{return Err("E_INTEGRITY: scored Voice observed control".into())}

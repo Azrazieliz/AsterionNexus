@@ -110,7 +110,11 @@ pub(in super::super) fn derive(request:&Value,sample:&mut Value,media:&Value,b:&
         .ok_or("E_LIMIT: observed Voice feature workspace")?;
     if memory>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: observed Voice feature workspace".into());}
     let data=media["values"].as_array().filter(|v|v.len()==frames).ok_or("E_EVIDENCE: actual Voice recording samples")?;
+    let spoken=super::spoken_flow::selected_performance(request,sample);
+    let options=if spoken{Some(super::spoken_flow::verify_performance(request,b)?.ok_or("E_EVIDENCE: exact spoken performance support")?)}else{None};
+    if spoken{super::spoken_flow::actual_frames(&sample["fields"],frames,hop)?;}
     let fields=sample["fields"].as_object_mut().ok_or("E_EVIDENCE: compact performance fields")?;
+    if spoken{fields.remove("media_valid");}
     let read=|k:&str,i:usize|fields.get(k).and_then(|v|v["values"][i].as_f64()).filter(|x|x.is_finite()).ok_or("E_EVIDENCE: signed performance scalar");
     let mut duration=vec![0.0;phones];let mut hz=vec![0.0;phones];let mut valid=vec![0.0;phones];
     let mut note=vec![0.0;phones];let mut notes=vec![0.0;phones];let mut pitch_valid=vec![0.0;phones];let mut features=vec![0.0;feature_count];let mut mask=vec![0.0;feature_count];
@@ -161,12 +165,20 @@ pub(in super::super) fn derive(request:&Value,sample:&mut Value,media:&Value,b:&
     }
     // These are actual derived fit targets, not independent review or
     // inferred identities. Voicing/effort/register retain signed originals.
-    if !pitch_valid.iter().any(|v|*v>0.0)||!notes.iter().any(|v|*v>0.0){return Err("E_EVIDENCE: selected sung source contains no resolved pitch aligned to an observed note".into())}
-    crate::native_session::voice_phrase::score_condition::apply(source,fields)?;
+    if let Some((pitch,_))=options{
+        if notes.iter().any(|v|*v>0.){return Err("E_EVIDENCE: spoken performance cannot acquire a note target".into())}
+        if pitch&&!pitch_valid.iter().any(|v|*v>0.){return Err("E_INCONCLUSIVE: selected voiced spoken source has no physically resolved pitch; retain the prior edition or use separately supported source intervals".into())}
+    }else{
+        if !pitch_valid.iter().any(|v|*v>0.0)||!notes.iter().any(|v|*v>0.0){return Err("E_EVIDENCE: selected sung source contains no resolved pitch aligned to an observed note".into())}
+        crate::native_session::voice_phrase::score_condition::apply(source,fields)?;
+    }
     fields.remove("start");fields.remove("end");fields.remove("note_hz");
     for (name,values) in [("log_duration",duration),("phone_valid",valid),("log_hz",hz),("pitch_valid",pitch_valid),("observed_log_note_ratio",note),("note_valid",notes)]{
+        if spoken&&matches!(name,"observed_log_note_ratio"|"note_valid"){continue}
+        if options.is_some_and(|(pitch,_)|!pitch)&&matches!(name,"log_hz"|"pitch_valid"){continue}
         fields.insert(name.into(),json!({"shape":[1,phones],"dtype":"f32le","values":values}));
     }
+    if options.is_some_and(|(_,register)|!register){fields.remove("register");}
     for(name,values)in [("acoustic",features),("acoustic_valid",mask)]{fields.insert(name.into(),json!({"shape":[1,phones,width],"dtype":"f32le","values":values}));}
     Ok(())
 }

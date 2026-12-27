@@ -445,6 +445,7 @@ fn verify_mixed_roster(request:&Value,b:&mut Budget<'_>)->Result<()>{
     let speech=members("speech-transcription")?;let alignment=members("acoustic-alignment")?;
     if speech.len()!=1||alignment.len()!=1||speech[0]["evidence"][0]!=alignment[0]["evidence"][0]{return Err("E_EVIDENCE: shared actual spoken source".into())}
     let spoken=spoken_flow::verify(request,b)?;
+    spoken_flow::verify_performance(request,b)?;
     let all_flow=members("waveform-flow")?;
     let sung=all_flow.iter().filter(|r|spoken.as_ref().is_none_or(|pin|r["evidence"]!=json!([pin]))).collect::<Vec<_>>();
     if sung.len()!=1||all_flow.len()!=1+usize::from(spoken.is_some()){return Err("E_EVIDENCE: exact selected sung controls".into())}
@@ -575,6 +576,10 @@ mod observation_memo_tests{
         mixed_course(&stages,36,4,2,&mut b)?;
         mixed_course(&stages,27,1,2,&mut b)?;
         assert!(mixed_course(&stages,36,3,2,&mut b).is_err());
+        let mut ten=stages.clone();ten.push(json!({"corpus":"performance","weight":1}));
+        assert!(mixed_course(&ten,38,4,2,&mut b).is_err());
+        mixed_course(&ten,39,4,2,&mut b)?;
+        mixed_course(&ten,29,1,2,&mut b)?;
         Ok(())
     }
     #[test]fn one_original_clock_feeds_several_exact_voice_roles()->Result<()>{

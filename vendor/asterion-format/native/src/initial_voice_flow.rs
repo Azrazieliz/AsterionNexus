@@ -62,7 +62,7 @@ pub(in super::super) fn derive(request:&Value,checked:&Checked,saved:&Value,stor
     samples:&mut SampleBatch,b:&mut Budget<'_>)->Result<()> {
     if request["profile"]!="E06" {return Ok(())}
     for ((stage,ordinal),page) in &mut samples.rows {
-        if matches!(page["corpus"].as_str(),Some("phonology"|"performance")){
+        if matches!(page["corpus"].as_str(),Some("phonology"|"performance"))&&!super::spoken_flow::selected_performance(request,page){
             let source=&request["proposal"]["architecture"]["source"];
             if source["voiceLexicalContinuation"]==crate::native_session::voice_phrase::lexical::POLICY{
                 let visit=saved["cursors"][stage.as_str()].as_u64().unwrap_or(0).wrapping_add(*ordinal);

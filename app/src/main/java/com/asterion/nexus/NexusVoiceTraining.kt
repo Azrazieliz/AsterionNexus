@@ -222,7 +222,7 @@ class NexusVoiceLocalTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
         val learning=NexusBackgroundLearningDemand.observe(c,signal)
         return try{
             signal.throwIfCanceled()
-            runCatching{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,job,"E06")).get(10,TimeUnit.SECONDS)}
+            learning.promoteIfLong{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,job,"E06"))}
             signal.throwIfCanceled()
             val exact=checkNotNull(NexusVoiceTraining.retainedLocal(c,signal))
             require(exact.job==job&&exact.binding==binding){"The reviewed vocal originals changed."}
@@ -251,7 +251,7 @@ class NexusVoiceAcousticTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p)
         val learning=NexusBackgroundLearningDemand.observe(c,signal)
         return try{
             signal.throwIfCanceled()
-            runCatching{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,address,"E06")).get(10,TimeUnit.SECONDS)}
+            learning.promoteIfLong{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,address,"E06"))}
             signal.throwIfCanceled()
             val approval=NexusLibraryLearningApproval.requireActive(c,address,signal);require(approval.profile=="E06")
             val progress=NexusLibraryLearningExecution.advance(c,address,signal){message->

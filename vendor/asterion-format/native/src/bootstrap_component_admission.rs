@@ -302,6 +302,7 @@ struct Model<'a> {
     recognition_2d: bool,
     voice_suffix:bool,
     voice_mixed_codec:bool,
+    spoken_performance:Option<(bool,bool)>,
     spec: &'a Value,
     image_profile: &'a Value,
     creator_obligations: u64,
@@ -427,6 +428,7 @@ impl<'a> Model<'a> {
             recognition_2d,
             voice_suffix,
             voice_mixed_codec,
+            spoken_performance:super::storage::spoken_performance_options(src)?,
             spec,
             image_profile:&src["imageProfile"],
             creator_obligations:if profile=="E09"{
@@ -829,13 +831,24 @@ impl<'a> Graph<'a, '_> {
             "voice-performance" => {
                 let main = self.head("acoustic", "mse", "acoustic.weight", b)?;
                 main.extent(3, 2, m.n("context_width"))?;
-                self.head("note_delta", "l1", "note_pitch_delta.weight", b)?;
+                let spoken=if self.stage["name"]=="stage-9"{
+                    Some(m.spoken_performance.ok_or("E_SCOPE: independent spoken performance stage")?)
+                }else{None};
+                if spoken.is_none(){self.head("note_delta", "l1", "note_pitch_delta.weight", b)?;}
                 self.head("duration", "l1", "duration.weight", b)?;
-                self.head("hz", "l1", "pitch.weight", b)?;
+                if spoken.is_none_or(|(pitch,_)|pitch){self.head("hz", "l1", "pitch.weight", b)?;}
                 self.head("voiced_logits", "binary_cross_entropy", "pitch.weight", b)?;
                 self.head("effort_logits", "binary_cross_entropy", "effort.weight", b)?;
-                self.head("register_logits", "cross_entropy", "register.weight", b)?
-                    .extent(3, 2, m.n("region_classes"))?;
+                if spoken.is_none_or(|(_,register)|register){
+                    self.head("register_logits", "cross_entropy", "register.weight", b)?
+                        .extent(3, 2, m.n("region_classes"))?;
+                }
+                if let Some((pitch,register))=spoken{
+                    let objectives=self.losses()?;
+                    if objectives.len()!=4+usize::from(pitch)+usize::from(register)||objectives.iter().any(|r|r["output"]=="note_delta"){
+                        return Err("E_EVIDENCE: only supported non-score spoken objectives".into())
+                    }
+                }
                 main
             }
             "writing-entailment" => {
@@ -1168,6 +1181,9 @@ pub(super) fn admit_checked(
     let arch = &request["proposal"]["architecture"];
     let source = &arch["source"];
     let model = Model::read(arch, b)?;
+    if model.spoken_performance.is_some(){
+        if super::storage::verify_spoken_performance(request,b)?!=model.spoken_performance{return Err("E_EVIDENCE: exact spoken performance course".into())}
+    }
     let roster = required(model.profile)?;
     if model.profile == "E03" {
         geometry::profile(arch, &model)?;
@@ -1427,6 +1443,7 @@ mod tests {
             recognition_2d: false,
             voice_suffix:false,
             voice_mixed_codec:false,
+            spoken_performance:None,
             spec: &Value::Null,
             image_profile: &Value::Null,
             creator_obligations:0,

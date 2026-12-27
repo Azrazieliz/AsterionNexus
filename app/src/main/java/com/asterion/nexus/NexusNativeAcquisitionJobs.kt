@@ -926,7 +926,7 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                 // Older Android policies or revoked service access may
                 // prevent foreground promotion. Fall back to the existing
                 // WorkManager stop signal; do not fail the signed job.
-                runCatching{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,id,job.getString("targetDerivative"))).get(10,TimeUnit.SECONDS)}
+                learning?.promoteIfLong{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,id,job.getString("targetDerivative")))}
                 signal.throwIfCanceled()
             }
             val opening=NexusNativeAcquisitionJobs.opening(c,job,signal)

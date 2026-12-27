@@ -212,7 +212,7 @@ internal object NexusDirectWrittenCreator {
                     .put("orderAxes",JSONArray(listOf("time","horizontal","vertical","depth")))
                     .put("orderedRoles","orders entries name axis, before and after role; causal/spatial orders are authored")
                     .put("requiredRelations","only explicitly required authored relation IDs")
-                    .put("optionalSceneEffect","asterion.theme-scene-effect/1: exact kind (left, above, inside-bounds, larger, touch, focus, light-ratio), from/to authored role names, minimum or luminance ratio, optional touchAxis for directional contact, optional strength")
+                    .put("optionalSceneEffect","asterion.theme-scene-effect/1: exact kind (left, above, inside-bounds, larger, touch, focus, light-ratio, align-x, align-y, mirror-x, mirror-y, interpolate-x, interpolate-y), from/to authored role names, minimum or luminance ratio, optional touchAxis for directional contact, explicit maximumOffset for alignment/reflection and axisPosition for mirror placement, or a third at role and explicit fraction/maximumOffset for interpolation (normalized image-plane center constraints, not physical reflection), optional strength")
                     .put("sceneBinding","An atom may retain native.sceneBinding with exact regionId and boundsPath in the actual solved scene; scope visible-region/image-plane; optional actual swatchPath, swatchInvariant, characterIdentityPath. layout free-image-plane only when independently authored, never canonical identity geometry.")
                     .put("acquireOnlyFromSource",true))
                 if(profile=="K02")goals.put("optionalAuthoredProcedureSynthesis",JSONObject()

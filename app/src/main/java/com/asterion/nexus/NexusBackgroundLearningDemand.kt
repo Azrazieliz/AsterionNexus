@@ -95,7 +95,21 @@ internal object NexusBackgroundLearningDemand {
         private val reason=AtomicReference<String?>(null)
         private val closed=AtomicBoolean(false)
         @Volatile private var future:ScheduledFuture<*>?=null
+        @Volatile private var foregroundPromotion:ScheduledFuture<*>?=null
         fun reason():String?=reason.get()
+        /** Reserve foreground promotion for a genuinely long update. The
+         * existing WorkManager stop signal remains the fallback if Android
+         * disallows a foreground service. No OS limit is bypassed. */
+        @Synchronized fun promoteIfLong(request:()->Unit){
+            if(closed.get()||signal.isCanceled||foregroundPromotion!=null)return
+            val delay=NexusBackgroundLearningPolicy.promotionDelayMillis(Build.VERSION.SDK_INT)
+            if(delay==0L){runCatching{request()};return}
+            val scheduled=timer.schedule({
+                if(!closed.get()&&!signal.isCanceled)runCatching{request()}
+            },delay,TimeUnit.MILLISECONDS)
+            foregroundPromotion=scheduled
+            if(closed.get()||signal.isCanceled)scheduled.cancel(false)
+        }
         internal fun start(){
             watchers.add(this)
             try{check();if(!closed.get()&&!signal.isCanceled)future=timer.scheduleWithFixedDelay({runCatching{check()}},2,2,TimeUnit.SECONDS)}
@@ -118,7 +132,7 @@ internal object NexusBackgroundLearningDemand {
             if(!signal.isCanceled)try{NexusPhoneBudget.ready(context,signal)}catch(e:NexusPhoneBudget.NotReady){yieldFor(e.reason.explanation)}
         }
         internal fun yieldFor(message:String){if(!closed.get()&&reason.compareAndSet(null,message))runCatching{signal.cancel()}}
-        override fun close(){if(closed.compareAndSet(false,true)){watchers.remove(this);future?.cancel(false)}}
+        override fun close(){if(closed.compareAndSet(false,true)){watchers.remove(this);future?.cancel(false);foregroundPromotion?.cancel(false)}}
     }
     /** A single native update may outlast a normal WorkManager activation.
      * Use the existing owner-visible foreground service capability rather

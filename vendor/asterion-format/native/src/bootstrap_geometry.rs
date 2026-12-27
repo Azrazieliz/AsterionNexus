@@ -427,6 +427,23 @@ pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result
         }
         if !attach(&mut controller){return Err("E_MODEL: actual generated skin construction receipt".into());}
     }
+    // Source topology may assign a real material exclusively to individual
+    // faces, not a component's default. Include that exact post-preparation
+    // roster in the texture decoder binding. Do not falsely declare an
+    // authored face material unused and abort otherwise editable geometry.
+    {
+        let rows=controller["body"]["bindings"].as_array_mut().ok_or("E_MODEL: actual texture controller")?;
+        let textures=rows.iter_mut().find(|r|r["name"]=="generated_surfaces")
+            .and_then(|r|r.pointer_mut("/value/then/bindings")).and_then(Value::as_array_mut)
+            .ok_or("E_MODEL: actual generated surface material roster")?;
+        let used=textures.iter_mut().find(|r|r["name"]=="used_indices").ok_or("E_MODEL: actual used material indices")?;
+        let get=|path:&str|json!({"op":"get","value":{"op":"var","name":"part"},"path":path,"default":{"op":"const","value":null}});
+        let not_null=|value:Value|json!({"op":"compare","operator":"ne","args":[value,{"op":"const","value":null}]});
+        used["value"]=json!({"op":"fold","value":{"op":"get","value":{"op":"var","name":"asset"},"path":"/components"},
+            "itemName":"part","initial":{"op":"const","value":[]},"body":{"op":"concat","args":[{"op":"var","name":"acc"},
+                {"op":"if","condition":not_null(get("/material")),"then":{"op":"array","items":[get("/material")]},"else":{"op":"const","value":[]}},
+                {"op":"if","condition":not_null(get("/faceMaterials")),"then":{"op":"filter","value":get("/faceMaterials"),"itemName":"faceMaterial","body":not_null(json!({"op":"var","name":"faceMaterial"}))},"else":{"op":"const","value":[]}}]}});
+    }
     specialist::route(&mut controller,&heads,&mut controller_contract,b)?;
     Ok(json!({
         "construction-labels":op(&labels,"sequence.encode",json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",

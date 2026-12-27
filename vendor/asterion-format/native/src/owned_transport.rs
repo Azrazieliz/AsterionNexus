@@ -12,6 +12,8 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_transport_volume.rs"]mod volume;
 #[path="owned_transport_motion.rs"]mod motion;
 #[path="owned_transport_sampling.rs"]mod sampling;
+#[path="owned_transport_specular.rs"]mod specular;
+pub(crate) use specular::POLICY as PLANAR_POINT_REFRACTION;
 
 const PI:f64=std::f64::consts::PI;
 #[derive(Clone,Copy,Debug)]
@@ -49,7 +51,7 @@ impl Rng{
 struct Material{kind:String,reflectance:Vec<f64>,eta:Vec<f64>,k:Vec<f64>,emission:Vec<f64>,roughness:f64,two_sided:bool,medium:Option<usize>,fields:fields::Fields}
 struct Medium{absorption:Vec<f64>,scattering:Vec<f64>,g:Vec<f64>,eta:Vec<f64>,emission:Vec<f64>,grid:Option<volume::Grid>}
 struct Point{position:V,intensity:Vec<f64>,motion:Option<motion::Track<1>>}
-struct Scene{triangles:Vec<Triangle>,uv:Vec<Vec<fields::Uv>>,motion:Vec<Option<motion::Track<3>>>,textures:Vec<fields::Texture>,materials:Vec<Material>,media:Vec<Medium>,points:Vec<Point>,environment:Vec<f64>,geometry:Option<crate::native_geometry::Bvh>,emitters:Vec<usize>,tracking_steps:usize,point_null_visibility:bool,area_null_visibility:bool}
+struct Scene{triangles:Vec<Triangle>,uv:Vec<Vec<fields::Uv>>,motion:Vec<Option<motion::Track<3>>>,textures:Vec<fields::Texture>,materials:Vec<Material>,media:Vec<Medium>,points:Vec<Point>,environment:Vec<f64>,geometry:Option<crate::native_geometry::Bvh>,emitters:Vec<usize>,tracking_steps:usize,point_null_visibility:bool,area_null_visibility:bool,planar_point_refraction:bool,planar_verified:std::cell::Cell<u64>,planar_lit:std::cell::Cell<u64>}
 #[derive(Clone,Copy)]struct Hit{distance:f64,triangle:usize,point:V,normal:V,barycentric:[f64;3],front:bool}
 struct Surface<'a>{kind:&'a str,reflectance:f64,eta:f64,k:f64,emission:f64,roughness:f64,normal:V}
 impl Scene{
@@ -237,7 +239,33 @@ fn direct(scene:&Scene,p:V,n:Option<V>,wo:V,material:Option<&Surface<'_>>,g:f64,
             }
         }
     }
-    for light in &scene.points{b.charge(96,c)?;let delta=light.position.sub(p);let distance=delta.norm();if !distance.is_finite(){return Err("E_NUMERIC: actual point-light separation".into());}if distance<=epsilon{continue;}let direction=delta.scale(1./distance);let(f,_)=evaluate(direction)?;
+    for light in &scene.points{b.charge(96,c)?;let delta=light.position.sub(p);let distance=delta.norm();if !distance.is_finite(){return Err("E_NUMERIC: actual point-light separation".into());}if distance<=epsilon{continue;}let direction=delta.scale(1./distance);
+        // A diffuse or volume receiver can receive an independently
+        // verified bent specular connection. General rough/curved interfaces
+        // retain their ordinary path-sampling behavior.
+        if scene.planar_point_refraction&&light.intensity[w]==0.{continue}
+        if scene.planar_point_refraction&&material.is_none_or(|m|m.kind=="diffuse"){
+            match specular::connect(scene,p,light.position,w,stack,epsilon,rng,b,c)?{
+                specular::Outcome::Refracted(connection)=>{
+                    scene.planar_verified.set(scene.planar_verified.get().checked_add(1).ok_or("E_LIMIT: actual verified planar connections")?);
+                    let(f,_)=evaluate(connection.direction)?;
+                    if f>0.&&connection.transmission>0.&&light.intensity[w]>0.{
+                        let contribution=f*light.intensity[w]*connection.transmission*connection.geometry;
+                        if contribution>0.{scene.planar_lit.set(scene.planar_lit.get().checked_add(1).ok_or("E_LIMIT: actual planar illumination contributions")?);}
+                        value+=contribution;
+                    }
+                    continue
+                }
+                specular::Outcome::Clear=>{
+                    let(f,_)=evaluate(direction)?;
+                    if f>0.{value+=f*light.intensity[w]*attenuation(scene,active_medium(direction),Ray{origin:p,direction},distance,w,rng,b,c)?/(distance*distance);}
+                    continue
+                }
+                specular::Outcome::Blocked=>continue,
+                specular::Outcome::Unsupported=>{}
+            }
+        }
+        let(f,_)=evaluate(direction)?;
         if f>0.{
             if scene.point_null_visibility{
                 let transmission=point_visibility(scene,p,direction,distance,w,stack,boundary,epsilon,rng,b,c)?;
@@ -350,7 +378,8 @@ fn prepare(program:&Value,native:&Value,camera:&Value,b:&mut Budget,c:&AtomicBoo
     reserve(b,triangles.len(),std::mem::size_of::<Triangle>()+std::mem::size_of::<Option<motion::Track<3>>>()+std::mem::size_of::<Vec<fields::Uv>>()+std::mem::size_of::<usize>())?;
     let point_null_visibility=match program.get("pointLightVisibility"){None=>false,Some(v) if v==POINT_NULL_VISIBILITY=>true,_=>return Err("E_TYPE: actual point-light visibility policy".into())};
     let area_null_visibility=match program.get("areaLightVisibility"){None=>false,Some(v) if v==AREA_NULL_VISIBILITY=>true,_=>return Err("E_TYPE: actual area-light visibility policy".into())};
-    let mut scene=Scene{triangles:Vec::new(),uv:Vec::new(),motion:Vec::new(),textures:fields::textures(native,program,b,c)?,materials:Vec::new(),media:Vec::new(),points:Vec::new(),environment:spectrum(&native["environmentRadiance"],n,None,b,c)?,geometry:None,emitters:vec![],tracking_steps:0,point_null_visibility,area_null_visibility};
+    let planar_point_refraction=match program.get("planarPointRefraction"){None=>false,Some(v) if v==PLANAR_POINT_REFRACTION=>true,_=>return Err("E_TYPE: actual planar point refraction policy".into())};
+    let mut scene=Scene{triangles:Vec::new(),uv:Vec::new(),motion:Vec::new(),textures:fields::textures(native,program,b,c)?,materials:Vec::new(),media:Vec::new(),points:Vec::new(),environment:spectrum(&native["environmentRadiance"],n,None,b,c)?,geometry:None,emitters:vec![],tracking_steps:0,point_null_visibility,area_null_visibility,planar_point_refraction,planar_verified:std::cell::Cell::new(0),planar_lit:std::cell::Cell::new(0)};
     scene.triangles.try_reserve_exact(triangles.len())?;scene.uv.try_reserve_exact(triangles.len())?;scene.motion.try_reserve_exact(triangles.len())?;scene.emitters.try_reserve_exact(triangles.len())?;
     for(field,limit,width)in[("media","maximumMedia",std::mem::size_of::<Medium>()),("materials","maximumMaterials",std::mem::size_of::<Material>()),("pointLights","maximumPointLights",std::mem::size_of::<Point>())]{
         let length=native[field].as_array().ok_or("E_TYPE: actual optical record list")?.len();if length>count(&program[limit])?{return Err("E_BUDGET: actual optical record admission".into());}reserve(b,length,width)?;
@@ -430,6 +459,7 @@ fn run_prepared(program:&Value,inputs:&Value,camera:&Value,prepared:&mut Prepare
     let PreparedScene{scene,quadrature,response,samples,maximum_bounces,roulette,epsilon,camera_motion,motion_keys,shutter,initial_media}=prepared;
     let(n,samples,maximum_bounces,roulette,epsilon,motion_keys,shutter)=(quadrature.len(),*samples,*maximum_bounces,*roulette,*epsilon,*motion_keys,*shutter);
     let wavelengths=&program["wavelengthsNm"];
+    scene.planar_verified.set(0);scene.planar_lit.set(0);
     let seed=inputs["seed"].as_array().filter(|a|a.len()==32).ok_or("E_TYPE: recorded native 32-byte transport seed")?;let mut seed_bytes=[0u8;32];for(index,value)in seed.iter().enumerate(){seed_bytes[index]=u8::try_from(value.as_u64().ok_or("E_TYPE: transport seed octet")?)?;}
     reserve(b,n,4*std::mem::size_of::<Value>()+8)?;
     // A complete directly observed course never resumes a partial
@@ -465,6 +495,11 @@ fn run_prepared(program:&Value,inputs:&Value,camera:&Value,prepared:&mut Prepare
             "nativeRepresentationRetained":true,"empiricalAcceptance":"pending"}});
     if scene.point_null_visibility{result["transport"]["pointLightVisibility"]=json!(POINT_NULL_VISIBILITY);}
     if scene.area_null_visibility{result["transport"]["areaLightVisibility"]=json!(AREA_NULL_VISIBILITY);}
+    if scene.planar_point_refraction{
+        result["transport"]["planarPointRefraction"]=json!(PLANAR_POINT_REFRACTION);
+        result["transport"]["planarPointRefractionEvidence"]=json!({"verifiedConnectionsThisStage":scene.planar_verified.get(),"nonzeroContributionsThisStage":scene.planar_lit.get(),
+            "countsIncludeExecutedPilotAndProduction":true,"coursePilotPaths":sampled.pilot_paths,"generalCausticsEstablished":false});
+    }
     if let Some(mut v)=visibility{
         if !sampled.sampling_complete{return Err("E_INCOMPLETE: complete first-surface visibility observation".into());}
         v.finish_pixel();
@@ -578,6 +613,32 @@ impl PreparedWindow{
         assert!((result.radiance-expected).abs()<1e-12);
         let transmitted=point_visibility(&prepared.scene,V([0.,0.,0.]),V([0.,0.,1.]),f64::INFINITY,0,&[],None,1e-6,&mut rng,&mut b,&c)?;
         assert!((transmitted-0.64).abs()<1e-12);
+        Ok(())
+    }
+    #[test]fn actual_parallel_glass_bends_point_illumination_and_rejects_nonplanar_rough_path()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1_000_000);
+        let program=json!({"schema":"asterion.transport/1","numericPolicy":"strict-reference-v1","planarPointRefraction":PLANAR_POINT_REFRACTION,
+            "wavelengthsNm":[550.],"quadratureWeightsNm":[1.],"sensorResponse":[[1.,1.,1.]],"samplesPerPixel":2,"maximumBounces":4,"rouletteStart":3,
+            "leafTriangles":2,"rayEpsilonMeters":1e-6,"maximumTriangles":2,"maximumMaterials":1,"maximumMedia":1,"maximumPointLights":1});
+        let mut native=json!({"lengthUnit":"m","spectralUnit":"per-nm","environmentRadiance":[0.],"pointLights":[{"position":[2.,0.,4.],"spectralIntensity":[16.]}],
+            "media":[{"refractiveIndex":[1.5],"absorptionPerMeter":[0.5],"scatteringPerMeter":[0.],"anisotropy":[0.]}],
+            "materials":[{"kind":"dielectric","roughness":0.,"refractiveIndex":[1.5],"albedo":[0.8],"extinctionCoefficient":[0.],"emissionRadiance":[0.],"twoSidedEmission":false,"interiorMedium":0}],
+            "triangles":[{"vertices":[[-30.,-30.,1.],[0.,30.,1.],[30.,-30.,1.]],"material":0,"object":7},
+                         {"vertices":[[-30.,-30.,3.],[30.,-30.,3.],[0.,30.,3.]],"material":0,"object":7}]});
+        let camera=json!({"containingMedia":[]});let prepared=prepare(&program,&native,&camera,&mut b,&c)?;
+        let mut rng=Rng{seed:[9;32],counter:0};
+        let p=V([0.,0.,0.]);let l=V([2.,0.,4.]);
+        let specular::Outcome::Refracted(connection)=specular::connect(&prepared.scene,p,l,0,&[],1e-6,&mut rng,&mut b,&c)? else{panic!("actual point connection absent")};
+        let momentum=connection.direction.0[0];let c0=connection.direction.0[2];let c1=libm::sqrt(1.-(momentum/1.5).powi(2));
+        assert!(momentum>(2./libm::sqrt(20.))); // more lateral advance in air, less in glass
+        assert!((2.*momentum/c0+2.*momentum/1.5/c1-2.).abs()<2e-7);
+        let expected=0.8*0.8*(1.-fresnel(c0,1.,1.5)?).powi(2)*libm::exp(-1./c1);
+        assert!((connection.transmission-expected).abs()<1e-6);assert_eq!(rng.counter,0);
+        let receiver=Surface{kind:"diffuse",reflectance:1.,eta:1.,k:0.,emission:0.,roughness:0.,normal:V([0.,0.,1.])};
+        let accepted=direct(&prepared.scene,p,Some(receiver.normal),receiver.normal,Some(&receiver),0.,0,1.,1.,None,None,&[],None,1e-6,&mut rng,&mut b,&c)?;
+        assert!((accepted-c0/PI*16.*connection.transmission*connection.geometry).abs()<1e-9);
+        native["materials"][0]["roughness"]=json!(0.2);let rough=prepare(&program,&native,&camera,&mut b,&c)?;
+        assert!(matches!(specular::connect(&rough.scene,p,l,0,&[],1e-6,&mut rng,&mut b,&c)?,specular::Outcome::Unsupported));
         Ok(())
     }
     #[test]fn first_surface_pair_agreement_groups_actual_triangle_seams_but_not_occluders()->Result<()>{

@@ -263,6 +263,7 @@ internal object NexusArtworkKnowledge {
                 context.put("themePhysicalAuthority",source.getJSONObject("authority"))
                 if(profile in setOf("E01","E02")&&plan.transparentPointLight){context.put("physicalPointVisibility",NexusArtworkPhysicalReference.POINT_VISIBILITY);source.put("pointLightVisibility",NexusArtworkPhysicalReference.POINT_VISIBILITY)}
                 if(profile in setOf("E01","E02")&&plan.transparentAreaLight){context.put("physicalAreaVisibility",NexusArtworkPhysicalReference.AREA_VISIBILITY);source.put("areaLightVisibility",NexusArtworkPhysicalReference.AREA_VISIBILITY)}
+                if(profile in setOf("E01","E02")&&plan.physicalPlanarRefraction){context.put("physicalPlanarRefraction",NexusArtworkPhysicalReference.PLANAR_REFRACTION);source.put("planarPointRefraction",NexusArtworkPhysicalReference.PLANAR_REFRACTION)}
                 scene=p.copy(checkNotNull(scene)).apply{remove("physicalScene");put("physicalSceneEvidence",NexusArtworkPhysicalReference.summary(source))}
             }
             context.put("scene",scene)

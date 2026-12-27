@@ -4,7 +4,7 @@
 //! visible actual facet in independently corroborating originals contribute.
 use super::*;
 type P3=[f64;3]; type P2=[f64;2];
-#[derive(Clone,Copy)]struct Face{p:[P3;3],uv:Option<[P2;3]>,material:usize}
+#[derive(Clone,Copy)]struct Face{p:[P3;3],uv:Option<[P2;3]>,material:usize,component:usize}
 #[derive(Clone,Copy)]struct Pixel{depth:f64,face:usize}
 #[derive(Clone,Copy)]struct Texel{p:P3,face:usize}
 struct View<'a>{w:usize,h:usize,values:&'a[Value],matrix:[[f64;4];3],raster:Vec<Pixel>}
@@ -43,14 +43,14 @@ fn actual_faces(asset:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Fac
     let memory=(extent as u64).checked_mul(160).ok_or("E_LIMIT: actual texture facet bank")?;
     if memory>b.max_bytes.saturating_sub(b.live_bytes)||(extent as u64).saturating_mul(64)>b.max_work.saturating_sub(b.work)/4{return Ok(None);}b.reserve(memory)?;
     let mut faces=Vec::with_capacity(extent);
-    for part in parts{let points=rows(&part["vertices"])?;let triangles=rows(&part["triangles"])?;let default=count(&part["material"])?;
+    for (component,part) in parts.iter().enumerate(){let points=rows(&part["vertices"])?;let triangles=rows(&part["triangles"])?;let default=part.get("material").filter(|v|!v.is_null()).map(count).transpose()?;
         let uv=part["uv"].as_array().or_else(||part["uvs"].as_array()).filter(|v|v.len()==points.len());let materials_by_face=part["faceMaterials"].as_array();
         if materials_by_face.is_some_and(|r|r.len()!=triangles.len()){return Ok(None);}
         for (i,row) in triangles.iter().enumerate(){b.charge(64,c)?;let ids=vector_face(row,points.len())?;
-            let material=materials_by_face.map(|r|count(&r[i])).transpose()?.unwrap_or(default);if material>=materials.len(){return Ok(None);}
+            let Some(material)=materials_by_face.and_then(|r|r.get(i)).filter(|v|!v.is_null()).map(count).transpose()?.or(default)else{return Ok(None)};if material>=materials.len(){return Ok(None);}
             let p=[vector(&points[ids[0]])?,vector(&points[ids[1]])?,vector(&points[ids[2]])?];
             let uv=uv.and_then(|v|Some([vector(&v[ids[0]]).ok()?,vector(&v[ids[1]]).ok()?,vector(&v[ids[2]]).ok()?]));
-            faces.push(Face{p,uv,material});
+            faces.push(Face{p,uv,material,component});
         }
     }Ok(Some(faces))
 }
@@ -94,12 +94,12 @@ fn sample(view:&View<'_>,texel:Texel)->Option<P3>{
         for k in 0..3{let value=view.values[k*area+i].as_f64()?;rgb[k]+=wx*wy*linear((value+1.)*0.5);}
     }}chroma(rgb)
 }
-fn atlas(faces:&[Face],material:usize,w:usize,h:usize,deadline:u64,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Option<Texel>>>>{
+fn atlas(faces:&[Face],material:usize,component:usize,w:usize,h:usize,deadline:u64,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Option<Texel>>>>{
     let n=w.checked_mul(h).ok_or("E_LIMIT: actual learned UV atlas extent")?;
     let bytes=(n as u64).checked_mul(64).ok_or("E_LIMIT: actual UV chart support")?;
     if bytes>b.max_bytes.saturating_sub(b.live_bytes){return Ok(None);}b.reserve(bytes)?;
     let mut atlas=vec![None;n];let mut ambiguous=vec![false;n];
-    for (index,face) in faces.iter().enumerate().filter(|(_,f)|f.material==material){
+    for (index,face) in faces.iter().enumerate().filter(|(_,f)|f.material==material&&f.component==component){
         let Some(uv)=face.uv else{return Ok(None)};
         if uv.iter().flatten().any(|n|!(0. ..=1.).contains(n)){return Ok(None);}
         let p=uv.map(|v|[v[0]*w as f64,v[1]*h as f64]);let Some(boxed)=extent(p,w,h,0.5)else{continue};
@@ -110,6 +110,15 @@ fn atlas(faces:&[Face],material:usize,w:usize,h:usize,deadline:u64,b:&mut Budget
             atlas[i]=Some(Texel{p:point,face:index});
         }}
     }Ok(Some(atlas))
+}
+fn apply_patch(material:&mut Value,patch:&[(usize,[u8;3])])->Result<()>{
+    let values=material["texture_rgba"]["values"].as_array_mut().ok_or("E_TYPE: actual editable texture data")?;
+    for &(i,rgb) in patch{for k in 0..3{values[i*4+k]=json!(rgb[k]);}}Ok(())
+}
+fn remap_material(component:&mut Value,source:usize,derived:usize)->Result<()>{
+    if component.get("material").filter(|v|!v.is_null()).map(count).transpose()?==Some(source){component["material"]=json!(derived);}
+    if let Some(rows)=component["faceMaterials"].as_array_mut(){for row in rows{if !row.is_null()&&count(row)?==source{*row=json!(derived);}}}
+    Ok(())
 }
 pub(crate) fn refine(mut asset:Value,references:&Value,proof:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let fallback=|asset:Value|json!({"asset":asset,"receipt":null});
@@ -129,35 +138,92 @@ pub(crate) fn refine(mut asset:Value,references:&Value,proof:&Value,b:&mut Budge
         let Some(faces)=actual_faces(&asset,b,c)?else{return Ok(Value::Null)};
         let mut views=Vec::new();for(camera,reference)in selected{
             let Some(v)=observe(&faces,reference,camera,deadline,b,c)?else{return Ok(Value::Null)};views.push(v);}
-        let mut changes=Vec::new();
-        for (material,row) in asset["materials"].as_array_mut().ok_or("E_TYPE: actual texture materials")?.iter_mut().enumerate(){
+        let mut changes=Vec::new();let mut remaps=Vec::new();
+        let original_count=rows(&asset["materials"])?.len();
+        let mut domain_ids=rows(&asset["materials"])?.iter().filter_map(|v|v["id"].as_str().map(str::to_owned)).collect::<BTreeSet<_>>();
+        for material in 0..original_count{
+            let components=faces.iter().filter(|f|f.material==material).map(|f|f.component).collect::<BTreeSet<_>>();
+            if components.is_empty(){continue;}
+            let row=&asset["materials"][material];
             if ["gltf","baseTexture","baseColorTexture","nativeTexture"].iter().any(|k|row.get(*k).is_some_and(|v|!v.is_null())){continue;}
             let Ok(factor)=vector::<4>(&row["base_color"])else{continue};if factor[3]!=1.||factor[..3].iter().any(|v|*v<0.||*v>1.){continue;}
             let texture=&row["texture_rgba"];let Some(shape)=texture["shape"].as_array().filter(|r|r.len()==3&&r[2]==4)else{continue};
             let(h,w)=(count(&shape[0])?,count(&shape[1])?);if h==0||w==0{continue;}let n=w.checked_mul(h).ok_or("E_LIMIT: actual learned texture grid")?;
-            if texture["values"].as_array().is_none_or(|v|v.len()!=n.checked_mul(4).unwrap_or(0)){continue;}
+            let Some(bytes)=texture["values"].as_array().filter(|v|v.len()==n.checked_mul(4).unwrap_or(0))else{continue};
             let work=(n as u64).saturating_mul(views.len()as u64).saturating_mul(96);
-            if work>deadline.saturating_sub(b.work){continue;}
-            let change=b.with_live_scope(|b|->Result<Option<Value>>{
-                let Some(atlas)=atlas(&faces,material,w,h,deadline.saturating_sub(work),b,c)?else{return Ok(None)};
-                let bytes=row["texture_rgba"]["values"].as_array_mut().unwrap();
-                let mut corrected=0usize;let mut before=0.;let mut after=0.;let mut fit=Vec::with_capacity(views.len()-1);
-                for(i,texel)in atlas.into_iter().enumerate(){b.charge(views.len()as u64*96,c)?;let Some(texel)=texel else{continue};
-                    if bytes[i*4+3].as_u64()!=Some(255){continue;}
-                    let rgb=|k:usize|bytes[i*4+k].as_u64().and_then(|v|u8::try_from(v).ok());
-                    let (Some(r),Some(g),Some(bl))=(rgb(0),rgb(1),rgb(2))else{continue};
-                    let Some(held)=sample(views.last().unwrap(),texel)else{continue};
-                    fit.clear();fit.extend(views[..views.len()-1].iter().filter_map(|v|sample(v,texel)));
-                    let Some((color,a,z))=correct([r,g,bl],[factor[0],factor[1],factor[2]],&fit,held)else{continue};
-                    for k in 0..3{bytes[i*4+k]=json!(color[k]);}corrected+=1;before+=a;after+=z;
+            let Ok(copy_cost)=crate::native_program::value_bytes(row,b.max_bytes,0)else{continue};
+            let mut proposals=Vec::new();
+            for &component in &components{
+                if work>deadline.saturating_sub(b.work){break;}
+                // A complete derivative map is allocated only if its
+                // actual source evidence changes at least one texel.
+                if copy_cost>b.max_bytes.saturating_sub(b.live_bytes){break;}
+                let change=b.with_live_scope(|b|->Result<Option<(Vec<(usize,[u8;3])>,f64,f64)>>{
+                    let Some(atlas)=atlas(&faces,material,component,w,h,deadline.saturating_sub(work),b,c)?else{return Ok(None)};
+                    let patch_bytes=(n as u64).checked_mul(2*std::mem::size_of::<(usize,[u8;3])>()as u64).ok_or("E_LIMIT: actual UV patch support")?;
+                    if patch_bytes>b.max_bytes.saturating_sub(b.live_bytes){return Ok(None);}
+                    b.reserve(patch_bytes)?;
+                    let mut patch=Vec::new();let mut before=0.;let mut after=0.;let mut fit=Vec::with_capacity(views.len()-1);
+                    for(i,texel)in atlas.into_iter().enumerate(){b.charge(views.len()as u64*96,c)?;let Some(texel)=texel else{continue};
+                        if bytes[i*4+3].as_u64()!=Some(255){continue;}
+                        let rgb=|k:usize|bytes[i*4+k].as_u64().and_then(|v|u8::try_from(v).ok());
+                        let (Some(r),Some(g),Some(bl))=(rgb(0),rgb(1),rgb(2))else{continue};
+                        let Some(held)=sample(views.last().unwrap(),texel)else{continue};
+                        fit.clear();fit.extend(views[..views.len()-1].iter().filter_map(|v|sample(v,texel)));
+                        let Some((color,a,z))=correct([r,g,bl],[factor[0],factor[1],factor[2]],&fit,held)else{continue};
+                        patch.push((i,color));before+=a;after+=z;
+                    }
+                    Ok((!patch.is_empty()).then_some((patch,before,after)))
+                })?;
+                let Some((patch,before,after))=change else{continue};
+                // Keep an actual retained patch reservation while the
+                // other component proposals are still being measured.
+                let retained=(patch.capacity()as u64).checked_mul(std::mem::size_of::<(usize,[u8;3])>()as u64).ok_or("E_LIMIT: retained UV patch")?;
+                if retained>b.max_bytes.saturating_sub(b.live_bytes){break;}b.reserve(retained)?;
+                proposals.push((component,patch,before,after,retained));
+            }
+            if proposals.is_empty(){continue;}
+            // Each prepared component owns its own coordinate chart. A
+            // shared original material may now need independent texture
+            // detail; never overwrite an unobserved sibling's appearance.
+            // Reuse the original material index when EVERY domain is
+            // independently supported, avoiding an orphan material. All
+            // other edited domains get an independently editable material.
+            let replace_original=proposals.len()==components.len();
+            let mut detached=BTreeSet::new();let mut first=None;
+            for (ordinal,(component,patch,before,after,retained)) in proposals.into_iter().enumerate(){
+                if replace_original&&ordinal==0{first=Some((component,patch,before,after,retained));continue;}
+                if copy_cost>b.max_bytes.saturating_sub(b.live_bytes){b.release(retained);continue;}
+                b.reserve(copy_cost)?;
+                let mut derivative=asset["materials"][material].clone();
+                let mut digest=Sha256::new();digest.update(b"asterion.e03-independent-material-domain/1");
+                digest.update((material as u64).to_le_bytes());digest.update((component as u64).to_le_bytes());
+                digest.update(derivative["id"].as_str().unwrap_or("").as_bytes());
+                let id=format!("material-domain-{:x}",digest.finalize());
+                if !domain_ids.insert(id.clone()){return Err("E_IDENTITY: independent editable texture domain identity".into());}
+                derivative["id"]=json!(id);
+                apply_patch(&mut derivative,&patch)?;
+                let assigned=rows(&asset["materials"])?.len();
+                asset["materials"].as_array_mut().unwrap().push(derivative);
+                remap_material(&mut asset["components"][component],material,assigned)?;detached.insert(component);
+                remaps.push(json!({"originalMaterial":material,"component":component,"editableMaterial":assigned}));
+                changes.push(json!({"material":assigned,"sourceMaterial":material,"component":component,"correctedTexels":patch.len(),"priorHeldoutChromaticityError":before,"correctedHeldoutChromaticityError":after}));
+                b.release(retained);
+            }
+            if let Some((component,patch,before,after,retained))=first{
+                // Only modify the shared original index if every other
+                // supported component has actually been detached. If a
+                // resource grant prevented one, keep their original exact.
+                if components.iter().all(|&part|part==component||detached.contains(&part)){
+                    apply_patch(&mut asset["materials"][material],&patch)?;
+                    changes.push(json!({"material":material,"sourceMaterial":material,"component":component,"correctedTexels":patch.len(),"priorHeldoutChromaticityError":before,"correctedHeldoutChromaticityError":after}));
                 }
-                Ok((corrected>0).then(||json!({"material":material,"correctedTexels":corrected,"priorHeldoutChromaticityError":before,"correctedHeldoutChromaticityError":after})))
-            })?;
-            if let Some(change)=change{changes.push(change);}
+                b.release(retained);
+            }
         }
-        Ok(json!({"schema":"asterion.e03-source-bound-uv-chromatic-detail/1","changes":changes,"independentOriginalViews":views.len(),
+        Ok(json!({"schema":"asterion.e03-source-bound-uv-chromatic-detail/1","changes":changes,"independentOriginalViews":views.len(),"independentEditableMaterialDomains":remaps,
             "actualUV0UniqueFaceInteriorOnly":true,"actualProjectiveOcclusionChecked":true,"heldoutExcludedFromFit":true,
-            "alphaAndOtherMaterialMapsUnchanged":true,"geometryAndUVUnchanged":true,"calibratedAlbedoEstablished":false,
+            "alphaAndOtherMaterialMapsUnchanged":true,"geometryAndUVUnchanged":true,"unsupportedSharedMaterialDomainsRetained":true,"calibratedAlbedoEstablished":false,
             "independentTextureQualityVerified":false}))
     })?;
     Ok(json!({"asset":asset,"receipt":result}))
@@ -169,6 +235,39 @@ pub(crate) fn refine(mut asset:Value,references:&Value,proof:&Value,b:&mut Budge
         assert!(correct([128;3],[1.;3],&[[1.,0.,0.];2],[0.,1.,0.]).is_none());
         assert!(correct([128;3],[1.,0.,1.],&[[0.,1.,0.];2],[0.,1.,0.]).is_none());
         let (rgb,_,_)=correct([128;3],[1.,0.,1.],&[[1.,0.,0.];2],[1.,0.,0.]).unwrap();assert_eq!(rgb[1],128);
+    }
+    #[test]fn shared_uv_material_domains_recover_distinct_visible_component_paint_and_keep_occluded_sibling()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<30);
+        let(w,h)=(32,16);let area=w*h;let mut values=vec![-1.;area*4];let mut packed=Vec::new();
+        for y in 0..h{for x in 0..w{let i=y*w+x;let rgba=if x<16{[255,0,0,255]}else{[0,0,255,255]};
+            for k in 0..4{values[k*area+i]=rgba[k]as f64/127.5-1.;}packed.extend(rgba);
+        }}
+        let hash=format!("{:x}",Sha256::digest(&packed));
+        let refs=(0..3).map(|i|json!({"source":{"sourceResourceSha256":format!("{:064x}",i+1),"projectionSha256":hash},
+            "media":{"shape":[1,4,h,w],"values":values}})).collect::<Vec<_>>();
+        let cameras=refs.iter().map(|r|json!({"model":"perspective","matrix":[[1,0,0,0],[0,1,0,0],[0,0,1,0]],"source":r["source"]})).collect::<Vec<_>>();
+        let sources=refs.iter().map(|r|json!({"handle":r["source"],"sha256":r["source"]["sourceResourceSha256"]})).collect::<Vec<_>>();
+        let proof=json!({"schema":"asterion.e03-reference-texture-sources/1","cameras":cameras,"sources":sources});
+        let mat=json!({"id":"shared","base_color":[1.,1.,1.,1.],"normalTexture":{"shape":[1,1,4],"values":[128,128,255,255]},
+            "texture_rgba":{"shape":[8,8,4],"values":[128,128,128,255].repeat(64)}});
+        let part=|x:f64,z:f64|json!({"vertices":[[x*z,2.*z,z],[(x+11.)*z,2.*z,z],[x*z,13.*z,z]],"triangles":[[0,1,2]],"uv":[[0,0],[1,0],[0,1]],"material":0,"faceMaterials":[0]});
+        // Two disjoint visible parts with identical UV islands and a
+        // third part perfectly occluded by the left one.
+        let asset=json!({"components":[part(2.,1.),part(18.,1.),part(2.,2.)],"materials":[mat]});
+        let out=refine(asset.clone(),&json!(refs),&proof,&mut b,&c)?;
+        assert_eq!(out["asset"]["materials"].as_array().unwrap().len(),3);
+        let a=count(&out["asset"]["components"][0]["material"])?;let z=count(&out["asset"]["components"][1]["material"])?;
+        assert_ne!(a,z);assert!(a>0&&z>0);assert_eq!(out["asset"]["components"][2]["material"],0);
+        assert_eq!(out["asset"]["components"][0]["faceMaterials"],json!([a]));assert_eq!(out["asset"]["components"][1]["faceMaterials"],json!([z]));
+        assert_eq!(out["asset"]["materials"][0],asset["materials"][0]);
+        for i in 0..3{assert_eq!(out["asset"]["components"][i]["vertices"],asset["components"][i]["vertices"]);assert_eq!(out["asset"]["components"][i]["uv"],asset["components"][i]["uv"]);}
+        let texel=(8+1)*4;let left=&out["asset"]["materials"][a]["texture_rgba"]["values"];let right=&out["asset"]["materials"][z]["texture_rgba"]["values"];
+        assert!(left[texel].as_u64().unwrap()>128&&left[texel+2]==0);
+        assert!(right[texel+2].as_u64().unwrap()>128&&right[texel]==0);
+        assert_eq!(out["asset"]["materials"][a]["normalTexture"],asset["materials"][0]["normalTexture"]);
+        assert_eq!(out["asset"]["materials"][z]["normalTexture"],asset["materials"][0]["normalTexture"]);
+        assert_eq!(out["receipt"]["independentEditableMaterialDomains"].as_array().unwrap().len(),2);
+        Ok(())
     }
     #[test]fn exact_visible_uv_interiors_recover_local_distinct_chroma_and_keep_unobserved_texels()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<29);let (w,h)=(16,16);let area=w*h;

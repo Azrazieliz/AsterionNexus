@@ -101,7 +101,11 @@ pub(super) fn collect(request: &Value, work: &Work, b: &mut Budget<'_>) -> Resul
     let source = &arch["source"];
     let assets = &source["ownedAssets"];
     let policy = &assets["initialVoice"];
-    if policy.get("spokenFlow").is_some(){
+    let spoken_performance=policy.get("spokenPerformance").is_some();
+    if spoken_performance{
+        exact(policy,&["observations","declaredBoundaries","spokenFlow","spokenPerformance"])?;
+        storage::verify_spoken_performance(request,b)?.ok_or("E_EVIDENCE: spoken performance lowering source")?;
+    }else if policy.get("spokenFlow").is_some(){
         exact(policy,&["observations","declaredBoundaries","spokenFlow"])?;
         storage::verify_spoken_flow(request,b)?.ok_or("E_EVIDENCE: spoken flow lowering source")?;
     }else{exact(policy, &["observations", "declaredBoundaries"])?;}
@@ -125,7 +129,7 @@ pub(super) fn collect(request: &Value, work: &Work, b: &mut Budget<'_>) -> Resul
     };
     let stages = request["proposal"]["acquisition"]["stages"]
         .as_array()
-        .filter(|a| a.len() == ROLES.len())
+        .filter(|a| a.len() == ROLES.len()+usize::from(spoken_performance))
         .ok_or("E_MODEL: all Voice stages required")?;
     let mut observed = BTreeSet::new();
     let mut wave_bindings = BTreeSet::new();
@@ -138,9 +142,9 @@ pub(super) fn collect(request: &Value, work: &Work, b: &mut Budget<'_>) -> Resul
         let i = stage
             .strip_prefix("stage-")
             .and_then(|s| s.parse::<usize>().ok())
-            .filter(|&v| v < ROLES.len())
+            .filter(|&v| v < ROLES.len()+usize::from(spoken_performance))
             .ok_or("E_MODEL: Voice stage index")?;
-        let role = ROLES[i].0;
+        let role = if i==ROLES.len(){"performance"}else{ROLES[i].0};
         if stage != format!("stage-{i}")
             || stages[i]["entry"] != role
             || stages[i]["corpus"] != role

@@ -12,7 +12,7 @@ internal class NexusVoiceApproval private constructor(
     val scopeSha: String, val sheetSha: String, val boundaries: String,
     val start: Long, val end: Long, val speech: String, val singing: String,
     val inventory: String, val phones: Set<Int>, val hop: Int, val observations: Map<String, String>,
-    val maximumStorageBytes: Long,val topology:NexusVoiceIntake.Topology,val courseSteps:Int,val checkpointSteps:Int
+    val maximumStorageBytes: Long,val topology:NexusVoiceIntake.Topology,val courseSteps:Int,val checkpointSteps:Int,val spokenPitchSupervision:Boolean?
 ) {
     fun current(now: Long) = now >= start && now < end
 
@@ -101,17 +101,22 @@ internal class NexusVoiceApproval private constructor(
             require(speech != singing)
             val observations = q.getJSONArray("observations")
             val roles = NexusVoiceIntake.roles.filterNot { it == "waveform-codec" }
-            val spokenFlow=mixedCodec&&observations.length()==roles.size+1
+            val spokenFlow=mixedCodec&&observations.length() in (roles.size+1)..(roles.size+2)
+            val spokenPerformance=spokenFlow&&observations.length()==roles.size+2
             require(observations.length() == roles.size||spokenFlow)
             if(mixedCodec){
-                val minimum=NexusVoiceIntake.minimumMixedCourse(checkpoint,spokenFlow)
+                val minimum=NexusVoiceIntake.minimumMixedCourse(checkpoint,spokenFlow,spokenPerformance)
                 require(steps>=minimum){"The exact spoken/song codec and flow curriculum needs at least $minimum steps at this checkpoint interval."}
             }
             val labels = linkedMapOf<String, String>()
-            for ((i, role) in (roles+(if(spokenFlow)listOf("speech-waveform-flow")else emptyList())).withIndex()) {
+            var spokenPitchSupervision:Boolean?=null
+            for ((i, role) in (roles+(if(spokenFlow)listOf("speech-waveform-flow")else emptyList())+(if(spokenPerformance)listOf("speech-performance")else emptyList())).withIndex()) {
                 val row = observations.getJSONObject(i)
-                row.exact(evidence + setOf("component", "waveSha256", "originalUtf8"))
-                val wave = if (role == "speech-transcription" || role == "acoustic-alignment" || role=="speech-waveform-flow") speech else singing
+                val optionalPitch=role=="speech-performance"&&row.has("observePitch")
+                row.exact(evidence + setOf("component", "waveSha256", "originalUtf8")+
+                    (if(optionalPitch)setOf("observePitch")else emptySet()))
+                if(optionalPitch)spokenPitchSupervision=row.get("observePitch") as Boolean
+                val wave = if (role == "speech-transcription" || role == "acoustic-alignment" || role=="speech-waveform-flow" || role=="speech-performance") speech else singing
                 require(row.get("component") == role && row.get("waveSha256") == wave)
                 val original = row.get("originalUtf8") as String
                 require(p.utf8(original).size in 1..topology.maximumObservationBytes && p.digest(original) == roots(row, train))
@@ -151,7 +156,7 @@ internal class NexusVoiceApproval private constructor(
             }.toSet()
             require(phones.size == inventory.length())
             return NexusVoiceApproval(p.digest(signed), p.digest(text), limits, start, end, speech, singing,
-                inventory.toString(), phones, hop, labels.toMap(), maximum,topology,steps,checkpoint)
+                inventory.toString(), phones, hop, labels.toMap(), maximum,topology,steps,checkpoint,spokenPitchSupervision)
         }
     }
 }

@@ -25,7 +25,7 @@ struct Route {backend:u32,precision:u32,quantization:Value}
 #[derive(Clone,Debug)]
 struct Rule {routes:Vec<Route>,absolute:f64,relative:f64,required:bool,timeout_ns:u64,qualified:bool,boundaries:Value}
 #[derive(Default)]
-pub struct State {pruned_forward_nodes:u64,pruned_adjoint_edges:u64,pruned_reverse_nodes:u64,ordinary_training:bool,exact_view_observation:bool,consume_complete_paged_adjoint:bool,avoided_optimizer_proposals:u64,avoided_optimizer_elements:u64,zero_optimizer_scalars:u64,matrix_trial:bool,matrix_seen:[bool;2],rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,qnn_product_adjoint_used:bool,qnn_nonlinear_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
+pub struct State {pruned_forward_nodes:u64,pruned_adjoint_edges:u64,pruned_reverse_nodes:u64,ordinary_training:bool,exact_view_observation:bool,consume_complete_paged_adjoint:bool,avoided_optimizer_proposals:u64,avoided_optimizer_elements:u64,zero_optimizer_scalars:u64,avoided_unqualified_routes:u64,avoided_slower_routes:u64,avoided_discarded_paged_routes:u64,matrix_trial:bool,matrix_seen:[bool;2],rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,qnn_product_adjoint_used:bool,qnn_nonlinear_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
 // Costs are learned only from actual dispatches of the matching topology.
 // A heuristic is used only to order an as-yet unmeasured, admitted route.
 #[derive(Clone,Debug,Ord,PartialOrd,Eq,PartialEq)]
@@ -104,8 +104,9 @@ impl State{
             .unwrap_or_else(||100_000u64.saturating_add(work/8192));
         if let Some(c)=known{baseline.saturating_mul(1+c.failed.min(8))}else{baseline}
     }
-    fn ranked(&self,op:&str,stage:u32,arg:usize,args:&[&Tensor],routes:&[Route],work:u64)->Vec<Route>{
+    fn ranked(&mut self,op:&str,stage:u32,arg:usize,args:&[&Tensor],routes:&[Route],work:u64)->Vec<Route>{
         let mut routes=routes.to_vec();
+        let mut avoided_unqualified=0u64;let mut avoided_slower=0u64;
         if self.ordinary_training{
             let costs=|route:&Route|self.known_cost(&CostKey::new(op,stage,arg,args,route));
             let rule=self.rules.get(&format!("{op}/{}",if stage==0{"forward"}else if stage==1{"backward"}else{"update"}));
@@ -115,12 +116,32 @@ impl State{
             if rule.is_some_and(|r|!r.required)&&!self.qualifications.observing(){
                 routes.retain(|r|costs(r).is_none_or(|cost|
                     cost.failed<3||cost.accepted>0));
-                if !rule.is_some_and(|r|r.qualified)||!self.qualifications.has_admissions(){
+                if self.consume_complete_paged_adjoint{
+                    let phase=if stage==0{"forward"}else if stage==1{"backward"}else{"update"};
+                    let shapes=args.iter().map(|t|t.shape.clone()).collect::<Vec<_>>();
+                    routes.retain(|route|{
+                        let Some(cost)=costs(route)else{return true;};
+                        if cost.accepted<2||cost.reference_ns==0{return true;}
+                        // An already measured slower route consumes more
+                        // time even if independently admitted. For an
+                        // unqualified route the entire CPU reference is
+                        // additionally required, regardless of device speed.
+                        if cost.mean_ns>=cost.reference_ns{
+                            avoided_slower+=1;return false;
+                        }
+                        let possible=rule.is_some_and(|r|r.qualified)&&self.qualifications.potential_route(
+                            op,phase,&shapes,backend(route.backend),precision(route.precision),&self.parameter_scope);
+                        if !possible{avoided_unqualified+=1;return false;}
+                        true
+                    });
+                }else if !rule.is_some_and(|r|r.qualified)||!self.qualifications.has_admissions(){
                     routes.retain(|r|costs(r).is_none_or(|cost|cost.accepted<2||cost.reference_ns==0||cost.mean_ns<cost.reference_ns));
                 }
             }
             routes.sort_by_key(|r|(costs(r).is_some(),self.estimate(op,stage,arg,args,r,work)));
         }else{routes.sort_by_key(|r|self.estimate(op,stage,arg,args,r,work));}
+        self.avoided_unqualified_routes=self.avoided_unqualified_routes.saturating_add(avoided_unqualified);
+        self.avoided_slower_routes=self.avoided_slower_routes.saturating_add(avoided_slower);
         routes
     }
     fn pair(&self,op:&str,args:&[&Tensor],routes:&[Vec<Route>],works:&[u64])->Option<[Route;2]>{
@@ -153,6 +174,16 @@ impl State {
     pub(crate) fn selective_training(&self)->bool{self.ordinary_training}
     pub(crate) fn exact_view_observation(&self)->bool{self.exact_view_observation}
     pub(crate) fn consume_complete_paged_adjoint(&self)->bool{self.consume_complete_paged_adjoint}
+    /// Only use this at a caller where the actual device proposal is
+    /// discarded and the complete ordered host result is published.
+    /// Consumed full device operators/adjoints, independent evaluation and
+    /// mandatory routes are not affected.
+    pub(crate) fn skip_discarded_paged_route(&mut self,op:&str,phase:&str)->bool{
+        let skip=self.consume_complete_paged_adjoint&&!self.qualifications.observing()&&
+            self.rules.get(&format!("{op}/{phase}")).is_some_and(|rule|!rule.required&&!rule.routes.is_empty());
+        if skip{self.avoided_discarded_paged_routes=self.avoided_discarded_paged_routes.saturating_add(1);}
+        skip
+    }
     pub(crate) fn record_selective_forward(&mut self,nodes:usize){
         self.pruned_forward_nodes=self.pruned_forward_nodes.saturating_add(nodes as u64);
     }
@@ -243,7 +274,7 @@ impl State {
         "uploadNanoseconds":v.upload_ns,"executeNanoseconds":v.execute_ns,"downloadNanoseconds":v.download_ns,"referenceNanoseconds":v.reference_ns,
         "observedDriverBuffersPeakBytes":v.peak_bytes,"vendorInternalMemoryIncluded":false,"processRssPeakBytes":v.process_rss_peak,"minimumObservedAvailableMemoryBytes":v.minimum_available,"transferBytes":v.transfer_bytes,"cacheHits":v.cache_hits,
         "actualDevice":v.actual_device,"maximumObservedThermalStatus":v.maximum_thermal,"qualifiedCallsWithoutRepeatedOracle":v.qualified_calls,"lastIndependentQualification":v.last_qualification,"rejectedComparisons":v.rejected,"maximumAbsoluteError":v.maximum_absolute,"maximumRelativeError":v.maximum_relative,"diagnostic":v.diagnostic,"actualKernelVariants":v.kernels})).collect::<Vec<_>>();
-        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":self.qnn_adjoint_used,"qnnParameterAcquisitionScope":if self.qnn_nonlinear_adjoint_used{"accepted-explicit-FP16-matrix-product-or-nonlinear-adjoints"}else if self.qnn_product_adjoint_used{"accepted-explicit-FP16-matrix-or-same-shape-product-adjoints"}else{"accepted-explicit-FP16-matrix-adjoints-only"},"qnnOptimizer":false,"exactZeroOptimizerScalars":self.zero_optimizer_scalars,"avoidedRedundantOptimizerProposals":{"calls":self.avoided_optimizer_proposals,"elements":self.avoided_optimizer_elements,"scope":"ordinary v5 optional FP32 proposals cannot replace authoritative exact f64 master update; explicit qualification and mandatory requests still dispatch"},"optimizerPublication":"exact-f64-moments-and-correctly-rounded-f32-master; FP32-device-proposal-compared","referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false,"selectiveForward":{"omittedObjectiveUnrelatedNodes":self.pruned_forward_nodes},"selectiveReverse":{"omittedDifferentiableAdjoints":self.pruned_adjoint_edges,"omittedReverseNodes":self.pruned_reverse_nodes},"pagedPrimitiveCalls":self.paged,"pagedMatrixTiles":{"acceptedForward":self.paged_forward_tiles,"acceptedAdjoint":self.paged_adjoint_tiles,"acceptedQnnProposals":self.paged_qnn_tiles,"publication":"ordered-f64-reductions; split reduction proposals are checked but authoritative ordered sums are published"},
+        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":self.qnn_adjoint_used,"qnnParameterAcquisitionScope":if self.qnn_nonlinear_adjoint_used{"accepted-explicit-FP16-matrix-product-or-nonlinear-adjoints"}else if self.qnn_product_adjoint_used{"accepted-explicit-FP16-matrix-or-same-shape-product-adjoints"}else{"accepted-explicit-FP16-matrix-adjoints-only"},"qnnOptimizer":false,"exactZeroOptimizerScalars":self.zero_optimizer_scalars,"avoidedRedundantNumericalRoutes":{"unqualifiedFullReference":self.avoided_unqualified_routes,"measuredSlowerThanReference":self.avoided_slower_routes,"discardedPagedProposals":self.avoided_discarded_paged_routes,"scope":"ordinary v5 optional actual route candidates; matching possible qualifications, independent evaluations and required routes remain admitted"},"avoidedRedundantOptimizerProposals":{"calls":self.avoided_optimizer_proposals,"elements":self.avoided_optimizer_elements,"scope":"ordinary v5 optional FP32 proposals cannot replace authoritative exact f64 master update; explicit qualification and mandatory requests still dispatch"},"optimizerPublication":"exact-f64-moments-and-correctly-rounded-f32-master; FP32-device-proposal-compared","referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false,"selectiveForward":{"omittedObjectiveUnrelatedNodes":self.pruned_forward_nodes},"selectiveReverse":{"omittedDifferentiableAdjoints":self.pruned_adjoint_edges,"omittedReverseNodes":self.pruned_reverse_nodes},"pagedPrimitiveCalls":self.paged,"pagedMatrixTiles":{"acceptedForward":self.paged_forward_tiles,"acceptedAdjoint":self.paged_adjoint_tiles,"acceptedQnnProposals":self.paged_qnn_tiles,"publication":"ordered-f64-reductions; split reduction proposals are checked but authoritative ordered sums are published"},
             "heterogeneousScheduler":{"pairAttempts":self.overlap.attempts,"completedPairs":self.overlap.completed_pairs,
             "observedSubmissionWindowOverlaps":self.overlap.observed_windows,"submissionWindowOverlapNanoseconds":self.overlap.window_ns,
             "pairedHostWallNanoseconds":self.overlap.wall_ns,"shapeCostEntries":self.costs.len(),
@@ -1076,6 +1107,26 @@ mod source_authored_tests {
         assert!(!compare(&[0.002],&[0.001],&policy).2);
         assert!(compare(&[0.2],&[0.1],&policy).2);
         assert!(compare(&[0.0],&[0.0],&policy).2);
+    }
+    #[test]
+    fn ordinary_route_selection_eliminates_measured_duplicate_work_but_keeps_required_and_legacy(){
+        let tensor=Tensor::new(vec![1,2],vec![1.0,2.0]).unwrap();let args=[&tensor];
+        let qnn=Route{backend:2,precision:2,quantization:Value::Null};
+        let gpu=Route{backend:1,precision:1,quantization:Value::Null};
+        let mut policy=rule();policy.routes=vec![qnn.clone(),gpu.clone()];policy.qualified=true;
+        let mut state=State{ordinary_training:true,consume_complete_paged_adjoint:true,..State::default()};
+        state.rules.insert("relu/forward".into(),policy.clone());
+        state.costs.insert(CostKey::new("relu",0,0,&args,&qnn),Cost{accepted:2,failed:0,mean_ns:10,reference_ns:100});
+        state.costs.insert(CostKey::new("relu",0,0,&args,&gpu),Cost{accepted:2,failed:0,mean_ns:150,reference_ns:100});
+        assert!(state.ranked("relu",0,0,&args,&policy.routes,100).is_empty());
+        assert_eq!(state.avoided_unqualified_routes,1);assert_eq!(state.avoided_slower_routes,1);
+        assert!(state.skip_discarded_paged_route("relu","forward"));
+        state.rules.get_mut("relu/forward").unwrap().required=true;
+        assert_eq!(state.ranked("relu",0,0,&args,&policy.routes,100).len(),2);
+        assert!(!state.skip_discarded_paged_route("relu","forward"));
+        state.rules.get_mut("relu/forward").unwrap().required=false;state.consume_complete_paged_adjoint=false;
+        assert_eq!(state.ranked("relu",0,0,&args,&policy.routes,100).len(),1);
+        assert!(!state.skip_discarded_paged_route("relu","forward"));
     }
     #[test]
     fn strict_adjoint_comparison_does_not_hide_f64_rounding(){

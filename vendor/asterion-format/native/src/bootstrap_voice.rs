@@ -239,7 +239,8 @@ fn heads(
 #[path="voice_causal_program.rs"]mod causal_program;
 fn identity_registers(src:&Value,b:&mut Budget<'_>)->Result<(Value,bool,bool)>{
     let mut docs=BTreeMap::new();let mut causal=false;
-    for raw in object(&src["ownedAssets"]["initialVoice"],"observations")?.values(){
+    for (digest,raw) in object(&src["ownedAssets"]["initialVoice"],"observations")?{
+        if src["ownedAssets"]["initialVoice"]["spokenPerformance"]["performance"].as_str()==Some(digest.as_str()){continue}
         let text=raw.as_str().ok_or("E_TYPE: exact Voice observation")?;
         // A compact flow-source schema is the actual enrolled acquisition
         // route that derives causal conditioning. Do not mark legacy raw

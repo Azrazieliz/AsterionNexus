@@ -9,26 +9,33 @@ use serde_json::{json,Value};
 use std::collections::BTreeSet;
 
 const SCHEMA:&str="asterion.character-angular-view-atlas/1";
-fn nearest(point:Point,others:&[Point])->Option<usize>{
+fn nearest(point:Point,others:&[Point],reflected:bool)->Option<usize>{
     let p=point.polar?;
     let(mut best,mut runner,mut id)=(65,65,0);
     for (i,q) in others.iter().enumerate(){
-        let Some(d)=q.polar.and_then(|z|polar::distance(p,z))else{continue;};
+        let Some(d)=q.polar.and_then(|z|if reflected{polar::reflected_distance(p,z)}else{polar::distance(p,z)})else{continue;};
         if d<best{runner=best;best=d;id=i;}else if d<runner{runner=d;}
     }
     // Multiple orientation/scale hypotheses are searched, so separation
     // must be greater than on a fixed comparison stencil. Ties never match.
     (best<=10&&best+6<=runner&&best*4<=runner*3).then_some(id)
 }
-pub(super) fn fit_polar(a:&[Point],z:&[Point],b:&mut Budget<'_>)->Result<Option<Vec<Pair>>>{
+pub(super) fn fit_polar(a:&[Point],z:&[Point],b:&mut Budget<'_>)->Result<Option<Vec<Pair>>>{fit_orientation(a,z,false,b)}
+fn fit_orientation(a:&[Point],z:&[Point],reflected:bool,b:&mut Budget<'_>)->Result<Option<Vec<Pair>>>{
     if a.len()<5||z.len()<5{return Ok(Some(vec![]));}
-    let work=(a.len()as u64).saturating_mul(z.len()as u64).saturating_mul(384);
+    let work=(a.len()as u64).saturating_mul(z.len()as u64).saturating_mul(if reflected{896}else{384});
     if work>left(b){return Ok(None);}
     b.charge(work,0)?;
-    let reverse=z.iter().map(|&p|nearest(p,a)).collect::<Vec<_>>();
-    let pairs=a.iter().enumerate().filter_map(|(i,&point)|nearest(point,z)
+    let reverse=z.iter().map(|&p|nearest(p,a,reflected)).collect::<Vec<_>>();
+    let pairs=a.iter().enumerate().filter_map(|(i,&point)|nearest(point,z,reflected)
         .filter(|&j|reverse[j]==Some(i)).map(|j|(i,j))).collect::<Vec<_>>();
-    fit_pairs(a,z,&pairs,b)
+    if reflected{
+        // Geometry sees the exact reflected x coordinate only for this
+        // hypothesis. Returned pair indices still reference original
+        // observed pixels, and no missing landmark is synthesized.
+        let transformed=z.iter().map(|p|Point{x:-p.x,..*p}).collect::<Vec<_>>();
+        fit_pairs(a,&transformed,&pairs,b)
+    }else{fit_pairs(a,z,&pairs,b)}
 }
 fn chart(rows:&[Value],points:&[Vec<Point>],anchor:usize,train:&[usize],b:&mut Budget<'_>)->Result<Option<Value>>{
     let mut support=vec![0usize;points[anchor].len()];let mut sources=Vec::new();
@@ -79,7 +86,7 @@ pub(super) fn learn(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<O
         charts.push(candidate);
     }
     if charts.is_empty()||validation.saturating_mul(charts.len()as u64)>left(b){return Ok(None);}
-    let mut measured=Vec::new();let mut gains=0usize;let mut regression=0usize;
+    let mut measured=Vec::new();let mut direct_gains=0usize;let mut direct_regression=0usize;
     for &i in &test{
         let mut old=0;let mut new=0;
         for c in &charts{
@@ -87,15 +94,49 @@ pub(super) fn learn(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<O
             let Some(p)=fit(&a,z,b)?else{return Ok(None);};old=old.max(p.len());
             let Some(p)=fit_polar(&a,z,b)?else{return Ok(None);};new=new.max(p.len());
         }
-        if old<5&&new>=5{gains+=1;}
-        if old>=5&&new<old{regression+=1;}
+        if old<5&&new>=5{direct_gains+=1;}
+        if old>=5&&new<old{direct_regression+=1;}
         measured.push(json!({"source":root(&rows[i])?,"fixedDescriptorAligned":old,"angularAligned":new}));
     }
+    // Direct qualified charts remain usable even if the additional mirror
+    // assessment cannot fit real remaining work; only complete independent
+    // held comparisons may activate this separate orientation hypothesis.
+    let mut reflection_gains=0usize;let mut regression=direct_regression;let mut mirror_complete=false;
+    let mut reflected=Vec::new();
+    if validation.saturating_mul(charts.len()as u64)<=left(b){
+        mirror_complete=true;
+        'held:for &i in &test{
+            let mut mirrored=0;
+            for c in &charts{
+                let a=parse(c)?;
+                let Some(p)=fit_orientation(&a,&points[i],true,b)?else{mirror_complete=false;break 'held;};
+                mirrored=mirrored.max(p.len());
+            }
+            reflected.push(mirrored);
+        }
+        if mirror_complete{
+            let mut alternative_regression=0usize;
+            for (row,mirrored) in measured.iter().zip(&reflected){
+                let old=row["fixedDescriptorAligned"].as_u64().unwrap_or(0)as usize;
+                let direct=row["angularAligned"].as_u64().unwrap_or(0)as usize;
+                if old<5&&direct<5&&*mirrored>=5{reflection_gains+=1;}
+                // Runtime retains a complete direct witness whenever it
+                // exists; the reflected branch is only a fallback.
+                let actual=if direct>=5{direct}else{direct.max(*mirrored)};
+                if old>=5&&actual<old{alternative_regression+=1;}
+            }
+            if reflection_gains>0&&alternative_regression==0{
+                regression=alternative_regression;
+                for(row,mirrored)in measured.iter_mut().zip(reflected){row["reflectedAngularAligned"]=json!(mirrored);}
+            }else{reflection_gains=0;}
+        }
+    }
+    let gains=direct_gains+reflection_gains;
     if gains==0||regression>0{return Ok(None);}
     Ok(Some(json!({"schema":SCHEMA,"charts":charts,"assessment":{"sourceDisjoint":true,
         "state":"held-out-angular-view-coverage-gain","partition":"source-first-hex-nibble-mod4/1",
         "studySources":sources,"fitOriginals":train.len(),"fitFrontierComplete":complete,"heldOutOriginals":test.len(),
-        "newlySupportedOriginals":gains,"regressedOriginals":regression,"heldOut":measured,
+        "newlySupportedOriginals":gains,"regressedOriginals":regression,"reflectedNewlySupportedOriginals":reflection_gains,"reflectionAssessmentComplete":mirror_complete,"heldOut":measured,
         "independentNegativeIdentityEvidence":false,"identityClaim":false}})))
 }
 pub(super) fn compare(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{
@@ -110,7 +151,7 @@ pub(super) fn compare(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value
     let z=parse(query)?;
     if z.iter().filter(|p|p.polar.is_some()).count()<5{return Ok(unavailable("no-actual-angular-witness"));}
     let charts=atlas["charts"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual angular chart roster")?;
-    let mut best=Vec::new();let mut selected=Value::Null;let mut seen=BTreeSet::new();let mut receipts=Vec::new();
+    let mut best=Vec::new();let mut selected=Value::Null;let mut selected_reflected=false;let mut seen=BTreeSet::new();let mut receipts=Vec::new();
     let mut free=b.limits.memory_bytes;
     for chart in charts{
         let source=root_from_chart(chart)?;
@@ -131,8 +172,22 @@ pub(super) fn compare(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value
             selected=json!(source);
         }
     }
+    if best.len()<5&&a["reflectedNewlySupportedOriginals"].as_u64().unwrap_or(0)>0&&a["reflectionAssessmentComplete"]==true{
+        for chart in charts{
+            let source=root_from_chart(chart)?;let a=parse(chart)?;
+            let Some(pairs)=fit_orientation(&a,&z,true,b)?else{return Ok(unavailable("resource-pending"));};
+            let receipt=json!({"reference":source,"aligned":pairs.len(),"reflected":true});
+            let Ok(bytes)=crate::native_program::value_bytes(&receipt,free,0)else{return Ok(unavailable("resource-pending"));};
+            free=free.saturating_sub(bytes+128);receipts.push(receipt);
+            if pairs.len()>=5&&pairs.len()>best.len(){
+                best=pairs.iter().map(|&(i,j)|json!({"reference":[a[i].x,a[i].y],"observed":[z[j].x,z[j].y],
+                    "angularDistance":a[i].polar.zip(z[j].polar).and_then(|(a,z)|polar::reflected_distance(a,z))})).collect();
+                selected=json!(source);selected_reflected=true;
+            }
+        }
+    }
     Ok(json!({"schema":SCHEMA,"state":if best.len()>=5{"positive-geometric-witness"}else{"no-positive-geometric-witness"},
-        "complete":true,"reference":selected,"aligned":best,"charts":receipts,
+        "complete":true,"reference":selected,"aligned":best,"charts":receipts,"reflectedView":selected_reflected,
         "identityClaim":false,"independentNegativeIdentityEvidence":false}))
 }
 
@@ -146,7 +201,8 @@ pub(super) fn compare(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value
         for n in 0..64{let u=location();let mut v=location();if u==v{v=(v+24)%49;}if at(u)>at(v){bits|=1u64<<n;}}
         bits
     }
-    fn view(source:char,altered:bool,unrelated:bool)->Value{
+    fn view(source:char,altered:bool,unrelated:bool)->Value{view_mode(source,altered,unrelated,false)}
+    fn view_mode(source:char,altered:bool,unrelated:bool,mirror:bool)->Value{
         let places=[[40.,40.],[110.,40.],[40.,110.],[110.,110.],[70.,75.],[150.,90.]];
         json!({"sha256":source.to_string().repeat(64),"width":300,"height":300,
             "landmarks":places.iter().enumerate().map(|(i,&[x,y])|{
@@ -156,11 +212,24 @@ pub(super) fn compare(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value
                     n^=n>>16;n=n.wrapping_mul(0x7feb352d);n^=n>>15;n=n.wrapping_mul(0x846ca68b);n^=n>>16;
                     f64::from(n%253)/253.
                 };
-                let sample=|x,y|if altered{1.-base(-y,x)}else{base(x,y)};
+                let sample=|x,y|if mirror{base(-x,y)}else if altered{1.-base(-y,x)}else{base(x,y)};
                 let signature=polar::signature(sample).unwrap().value();
-                let (u,v)=if altered{(200.-y,x+20.)}else{(x,y)};
+                let (u,v)=if mirror{(250.-x,y)}else if altered{(200.-y,x+20.)}else{(x,y)};
                 json!([u as u64,v as u64,format!("{:016x}",brief(sample)),1.,signature])
             }).collect::<Vec<_>>()})
+    }
+    #[test]fn actual_mirrored_held_view_qualifies_reflected_geometry_without_identity(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,memory_bytes:16<<20,..Default::default()},&c);
+        let rows=vec![view('1',false,false),view('2',false,false),view('3',false,false),view_mode('4',false,false,true)];
+        let model=learn(&rows,&[0,1,2,3],&mut b).unwrap().unwrap();
+        assert_eq!(model["assessment"]["reflectedNewlySupportedOriginals"],1);
+        let result=compare(&model,&view_mode('5',false,false,true),&mut b).unwrap();
+        assert_eq!(result["state"],"positive-geometric-witness");
+        assert_eq!(result["reflectedView"],true);
+        assert_eq!(result["identityClaim"],false);
+        assert_eq!(result["aligned"].as_array().unwrap().len(),6);
+        assert_eq!(compare(&model,&view_mode('4',false,false,true),&mut b).unwrap()["state"],"reused-Character-source");
+        assert_eq!(compare(&model,&view_mode('6',false,true,true),&mut b).unwrap()["state"],"no-positive-geometric-witness");
     }
     #[test]fn angular_atlas_recovers_held_contrast_rotation_without_identity_probability(){
         let c=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,memory_bytes:16<<20,..Default::default()},&c);

@@ -42,6 +42,7 @@ class NexusArtworkFramingTest {
         assertFalse(NexusArtworkJobs.plan(legacy).localOverlapSupport)
         assertFalse(NexusArtworkJobs.plan(legacy).sceneAxisLayout)
         assertFalse(NexusArtworkJobs.plan(legacy).physicalPackedResidual)
+        assertFalse(NexusArtworkJobs.plan(legacy).physicalPlanarRefraction)
         val current=NexusArtworkPlan().wire()
         assertEquals("aspect-native/1",NexusArtworkJobs.plan(current).frameFit)
         assertTrue(NexusArtworkJobs.plan(current).subjectReconciliation)
@@ -58,6 +59,7 @@ class NexusArtworkFramingTest {
         assertTrue(NexusArtworkJobs.plan(current).localOverlapSupport)
         assertTrue(NexusArtworkJobs.plan(current).sceneAxisLayout)
         assertTrue(NexusArtworkJobs.plan(current).physicalPackedResidual)
+        assertTrue(NexusArtworkJobs.plan(current).physicalPlanarRefraction)
     }
     @Test fun noCharacterCanTradeItsIdentityForAnotherAndMissingEvidenceIsNotAGain(){
         fun review(a:Double,b:Double?=null,contrast:Double=0.1)=JSONObject()

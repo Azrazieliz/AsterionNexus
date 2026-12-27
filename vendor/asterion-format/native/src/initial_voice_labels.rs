@@ -533,7 +533,8 @@ pub(in super::super) fn verify<'a>(
             .map(|i| format!("stage-{i}"))
             .ok_or("E_MODEL: missing Voice teaching role")
     };
-    if page["stage"] != index(role)? {
+    let spoken=role=="performance"&&super::voice::spoken_flow::selected_performance(request,page);
+    if page["stage"] != if spoken{"stage-9".to_owned()}else{index(role)?} {
         return Err("E_EVIDENCE: different Voice teaching role".into());
     }
     let arch = &proposal["architecture"];
@@ -570,11 +571,13 @@ pub(in super::super) fn verify<'a>(
         if matches!(role, "performance" | "waveform-flow") {
             controls(fields, role, &original, source, &arch["programs"][role])?;
             if role=="performance"{
-                let selected=stages.iter().find(|row|row["entry"]==role).ok_or("E_MODEL: performance stage")?;
-                let pitch=selected["objectives"].as_array().and_then(|rows|rows.iter().find(|r|r["output"]=="hz"))
-                    .ok_or("E_MODEL: Voice pitch objective")?;
+                let selected=(if spoken{stages.get(9)}else{stages.iter().find(|row|row["entry"]==role)}).ok_or("E_MODEL: performance stage")?;
+                let pitch=selected["objectives"].as_array().and_then(|rows|rows.iter().find(|r|r["output"]=="hz"));
+                let required=if spoken{super::voice::spoken_flow::verify_performance(request,b)?.ok_or("E_EVIDENCE: spoken performance source")?.0}else{true};
                 let validity=if original["schema"]==super::voice::PERFORMANCE_SOURCE{"pitch_valid"}else{"voiced"};
-                if pitch["validity"]!=validity{return Err("E_EVIDENCE: selected Voice pitch support differs from its observation mode".into())}
+                if pitch.is_some()!=required||pitch.is_some_and(|row|row["validity"]!=validity){
+                    return Err("E_EVIDENCE: selected Voice pitch support differs from its observation mode".into())
+                }
             }
             let recording = nonempty(&original, "waveSha256")?;
             let rows = request["samples"]

@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusBackgroundLearningPolicyTest{
+    @Test fun ordinarySixMinuteSlicesDoNotConsumeLimitedDataSyncForegroundTime(){
+        val p=NexusBackgroundLearningPolicy
+        assertEquals(0L,p.promotionDelayMillis(34))
+        assertTrue(p.promotionDelayMillis(35)>6*60_000L)
+        assertTrue(p.promotionDelayMillis(36)<10*60_000L)
+    }
     @Test fun activePhoneUseAndCreationYieldOnlyBackgroundWork(){
         val p=NexusBackgroundLearningPolicy
         assertNull(p.reason(false,false,1_000_000,0))

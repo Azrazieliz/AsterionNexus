@@ -59,7 +59,7 @@ pub(super) fn effect(rule:&Value,ports:&BTreeMap<String,String>,atoms:&BTreeMap<
     let e=&rule["sceneEffect"];if e.is_null(){return Ok(None);}
     if e["schema"]!="asterion.theme-scene-effect/1"{return Err("E_TYPE: authored Theme scene effect".into());}
     let kind=operative::field(e,"kind")?;
-    if !matches!(kind,"left"|"above"|"inside-bounds"|"larger"|"touch"|"focus"|"light-ratio"){return Err("E_TYPE: supported authored raster relation kind".into());}
+    if !matches!(kind,"left"|"above"|"inside-bounds"|"larger"|"touch"|"focus"|"light-ratio"|"align-x"|"align-y"|"mirror-x"|"mirror-y"|"interpolate-x"|"interpolate-y"){return Err("E_TYPE: supported authored raster relation kind".into());}
     let from=operative::field(e,"from")?;let to=operative::field(e,"to")?;
     if from==to{return Err("E_REFERENT: distinct authored scene roles".into());}
     let f=ports.get(from).ok_or("E_REFERENT: scene relation source role")?;
@@ -73,6 +73,24 @@ pub(super) fn effect(rule:&Value,ports:&BTreeMap<String,String>,atoms:&BTreeMap<
         let lo=r[0].as_f64().filter(|v|v.is_finite()&&*v>=0.).ok_or("E_RANGE: authored luminance ratio")?;
         let hi=r[1].as_f64().filter(|v|v.is_finite()&&*v>=lo).ok_or("E_RANGE: authored luminance ratio")?;
         relation["ratio"]=json!([wire_number(lo),wire_number(hi)]);
+    }else if matches!(kind,"interpolate-x"|"interpolate-y"){
+        let at_role=operative::field(e,"at")?;
+        if at_role==from||at_role==to{return Err("E_REFERENT: distinct authored interpolated region role".into());}
+        let id=ports.get(at_role).ok_or("E_REFERENT: third authored scene role")?;
+        let Some(target)=binding(atoms[id.as_str()],id)?else{return Ok(None)};
+        if target["regionId"]==relation["from"]["regionId"]||target["regionId"]==relation["to"]["regionId"]{
+            return Err("E_CONFLICT: distinct authored compositional region identities".into());
+        }
+        let fraction=e["fraction"].as_f64().filter(|v|v.is_finite()&&(0.0..=1.).contains(v)).ok_or("E_RANGE: authored interpolation fraction")?;
+        let tolerance=e["maximumOffset"].as_f64().filter(|v|v.is_finite()&&(0.0..=1.).contains(v)).ok_or("E_RANGE: authored interpolation tolerance")?;
+        relation["at"]=target;relation["atRole"]=json!(at_role);relation["fraction"]=wire_number(fraction);relation["maximumOffset"]=wire_number(tolerance);
+    }else if matches!(kind,"align-x"|"align-y"|"mirror-x"|"mirror-y"){
+        let tolerance=e["maximumOffset"].as_f64().filter(|v|v.is_finite()&&(0.0..=1.).contains(v)).ok_or("E_RANGE: authored image-plane alignment tolerance")?;
+        relation["maximumOffset"]=wire_number(tolerance);
+        if matches!(kind,"mirror-x"|"mirror-y"){
+            let axis=e["axisPosition"].as_f64().filter(|v|v.is_finite()&&(0.0..=1.).contains(v)).ok_or("E_RANGE: authored image-plane reflection axis")?;
+            relation["axisPosition"]=wire_number(axis);
+        }
     }else{
         let default=if matches!(kind,"larger"|"focus"){1.}else{0.};
         let n=if e["minimum"].is_null(){default}else{e["minimum"].as_f64().filter(|v|v.is_finite()&&*v>=0.).ok_or("E_RANGE: authored scene relation minimum")?};
@@ -95,7 +113,8 @@ pub(super) fn manifest(relations:&[Value],b:&mut Budget<'_>)->Result<Option<Valu
     for row in relations{
         let Some(e)=row.get("sceneEffect")else{continue;};
         if e.is_null(){continue;}
-        for k in ["from","to"]{
+        for k in ["from","to","at"]{
+            if k=="at"&&!matches!(e["kind"].as_str(),Some("interpolate-x"|"interpolate-y")){continue}
             let r=&e[k];let id=operative::field(r,"regionId")?;
             if regions.get(id).is_some_and(|v|v!=r){return Err("E_CONFLICT: competing authored scene binding".into());}
             regions.insert(id.to_owned(),r.clone());
@@ -128,7 +147,8 @@ pub(super) fn validate(composition:&Value,b:&mut Budget<'_>)->Result<()>{
         if operative::digest_metered("theme-native-scene-effect/1",row,&mut|n|b.charge(n,0))?!=*id{
             return Err("E_INTEGRITY: exact authored scene effect identity".into());}
         let mut endpoints=Vec::new();
-        for (role,k) in [("fromRole","from"),("toRole","to")]{
+        for (role,k) in [("fromRole","from"),("toRole","to"),("atRole","at")]{
+            if k=="at"&&!matches!(row["kind"].as_str(),Some("interpolate-x"|"interpolate-y")){continue}
             let r=&row[k];let region=operative::field(r,"regionId")?;
             if regions.get(region)!=Some(r){return Err("E_REFERENT: scene effect binding outside realized atom roster".into());}
             endpoints.push((operative::field(row,role)?,operative::field(r,"atom")?));
@@ -137,10 +157,23 @@ pub(super) fn validate(composition:&Value,b:&mut Budget<'_>)->Result<()>{
             endpoints.iter().all(|(role,atom)|r["ports"][*role].as_str().and_then(|id|members.get(id)).is_some_and(|v|v.contains(*atom)))){
             return Err("E_INCOMPLETE: scene effect has no actual corresponding molecular relationship".into());}
         let kind=operative::field(row,"kind")?;
-        if !matches!(kind,"left"|"above"|"inside-bounds"|"larger"|"touch"|"focus"|"light-ratio"){return Err("E_TYPE: authored scene effect kind".into());}
+        if !matches!(kind,"left"|"above"|"inside-bounds"|"larger"|"touch"|"focus"|"light-ratio"|"align-x"|"align-y"|"mirror-x"|"mirror-y"|"interpolate-x"|"interpolate-y"){return Err("E_TYPE: authored scene effect kind".into());}
         if kind=="light-ratio"{
             let values=row["ratio"].as_array().filter(|v|v.len()==2).ok_or("E_RANGE: authored luminance ratio")?;
             if values[0].as_f64().zip(values[1].as_f64()).is_none_or(|(a,z)|!a.is_finite()||!z.is_finite()||a<0.||z<a){return Err("E_RANGE: authored luminance ratio".into());}
+        }else if matches!(kind,"interpolate-x"|"interpolate-y"){
+            if endpoints.len()!=3||endpoints.iter().map(|(_,a)|*a).collect::<std::collections::BTreeSet<_>>().len()!=3||
+                endpoints.iter().map(|(r,_)|*r).collect::<std::collections::BTreeSet<_>>().len()!=3||
+                ["fraction","maximumOffset"].iter().any(|k|row[*k].as_f64().is_none_or(|v|!v.is_finite()||!(0.0..=1.).contains(&v))){
+                return Err("E_RANGE: exact authored ternary scene placement".into());
+            }
+        }else if matches!(kind,"align-x"|"align-y"|"mirror-x"|"mirror-y"){
+            if row["maximumOffset"].as_f64().is_none_or(|v|!v.is_finite()||!(0.0..=1.).contains(&v)){
+                return Err("E_RANGE: exact authored alignment offset".into());
+            }
+            if matches!(kind,"mirror-x"|"mirror-y")&&row["axisPosition"].as_f64().is_none_or(|v|!v.is_finite()||!(0.0..=1.).contains(&v)){
+                return Err("E_RANGE: exact authored image-plane reflection axis".into());
+            }
         }else if row["minimum"].as_f64().is_none_or(|v|!v.is_finite()||v<0.){return Err("E_RANGE: authored scene relation minimum".into());}
         if row.get("touchAxis").is_some_and(|axis|kind!="touch"||!matches!(axis.as_str(),Some("horizontal"|"vertical"))){return Err("E_TYPE: authored contact direction".into());}
         if row.get("strength").is_some_and(|v|v.as_f64().is_none_or(|n|!(0.0..=1.).contains(&n))){return Err("E_RANGE: authored scene effect strength".into());}
@@ -309,6 +342,31 @@ fn scalable_layout_policy(regions:&mut BTreeMap<String,Region>,effects:&serde_js
                 let k=if row["kind"]=="left"{0}else{1};
                 if !add(vec![(v+k,1.),(w+k,-1.)],-n)?{return Ok(false);}
             },
+            Some("interpolate-x"|"interpolate-y")=>{
+                let k=if row["kind"]=="interpolate-x"{0}else{1};
+                let target=index[operative::field(&row["at"],"regionId")?];
+                let fraction=row["fraction"].as_f64().ok_or("E_RANGE: exact authored interpolation fraction")?;
+                let tolerance=row["maximumOffset"].as_f64().ok_or("E_RANGE: exact authored interpolation tolerance")?;
+                // Target centre = (1-t) source + t destination. This is
+                // a genuine three-atom law; no invented midpoint, physical
+                // interpolation or change to any fixed source geometry.
+                for sign in [-1.,1.]{
+                    if !add(vec![(3*target+k,sign),(v+k,-sign*(1.-fraction)),(w+k,-sign*fraction)],tolerance)?{return Ok(false)}
+                }
+            },
+            Some("align-x"|"align-y"|"mirror-x"|"mirror-y")=>{
+                let k=if matches!(row["kind"].as_str(),Some("align-x"|"mirror-x")){0}else{1};
+                let tolerance=row["maximumOffset"].as_f64().ok_or("E_RANGE: exact image-plane alignment")?;
+                // For a symmetric arrangement, both centre coordinates sum
+                // to twice the authored axis. For alignment, they differ by
+                // no more than the specified tolerance. Neither is a 3D
+                // mirror or a demand to duplicate the visible subjects.
+                let mirror=matches!(row["kind"].as_str(),Some("mirror-x"|"mirror-y"));
+                let axis=if mirror{2.*row["axisPosition"].as_f64().ok_or("E_RANGE: exact reflection axis")?}else{0.};
+                for sign in [-1.,1.]{
+                    if !add(vec![(v+k,sign),(w+k,if mirror{sign}else{-sign})],tolerance+sign*axis)?{return Ok(false);}
+                }
+            },
             Some("larger") if n>0.=>{
                 // area(a)*s_a² >= n*area(z)*s_z².
                 let a0=(half[a][0]*half[a][1]).sqrt();let z0=(half[z][0]*half[z][1]).sqrt();
@@ -395,7 +453,7 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
         regions.insert(id.clone(),Region{source,bounds,free:binding["layout"]=="free-image-plane",scale});
     }
     let effects=plan["effects"].as_object().unwrap();
-    let scalable=regions.values().any(|r|r.scale.is_some());
+    let scalable=regions.values().any(|r|r.scale.is_some())||effects.values().any(|r|matches!(r["kind"].as_str(),Some("align-x"|"align-y"|"mirror-x"|"mirror-y"|"interpolate-x"|"interpolate-y")));
     let least=plan["layoutPolicy"]=="least-source-displacement/1";let mut preservation=None;
     let resolved=if scalable||least{scalable_layout_policy(&mut regions,effects,least,&mut preservation,b)?}else{layout(&mut regions,effects,0,b)?&&layout(&mut regions,effects,1,b)?};
     if !resolved{return Ok(Some(json!({"state":"unresolved-authored-layout","qualityAccepted":false,"canonicalWrite":false})));}
@@ -411,6 +469,18 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
             "left"=>Some(cx(z,0)-cx(a,0)+1e-9>=n),
             "above"=>Some(cx(z,1)-cx(a,1)+1e-9>=n),
             "larger"=>Some(area(a)+1e-9>=area(z)*n),
+            "interpolate-x"|"interpolate-y"=>{
+                let target=operative::field(&row["at"],"regionId")?;
+                let k=if kind=="interpolate-x"{0}else{1};let f=row["fraction"].as_f64().unwrap();
+                Some((cx(regions[target].bounds,k)-((1.-f)*cx(a,k)+f*cx(z,k))).abs()<=row["maximumOffset"].as_f64().unwrap()+1e-9)
+            },
+            "align-x"|"align-y"|"mirror-x"|"mirror-y"=>{
+                let k=if matches!(kind,"align-x"|"mirror-x"){0}else{1};
+                let offset=row["maximumOffset"].as_f64().unwrap();
+                Some(if matches!(kind,"mirror-x"|"mirror-y"){
+                    (cx(a,k)+cx(z,k)-2.*row["axisPosition"].as_f64().unwrap()).abs()<=offset+1e-9
+                }else{(cx(a,k)-cx(z,k)).abs()<=offset+1e-9})
+            },
             "inside-bounds"=>Some(a[0]>=z[0]-1e-9&&a[1]>=z[1]-1e-9&&a[2]<=z[2]+1e-9&&a[3]<=z[3]+1e-9),
             // These are actual authored artistic obligations for raster
             // construction/review, not physical proof of contact/light.
@@ -422,9 +492,12 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
         };
         if observed==Some(false){return Ok(Some(json!({"state":"unresolved-authored-realization","effect":id,"qualityAccepted":false,"canonicalWrite":false})));}
         let mut relation=json!({"id":format!("atom-effect-{id}"),"kind":kind,"from":from,"to":to});
-        for key in ["minimum","ratio","strength","touchAxis"]{if let Some(value)=row.get(key){relation[key]=value.clone();}}
+        if matches!(kind,"interpolate-x"|"interpolate-y"){relation["at"]=row["at"]["regionId"].clone();}
+        for key in ["minimum","ratio","strength","touchAxis","maximumOffset","axisPosition","fraction"]{if let Some(value)=row.get(key){relation[key]=value.clone();}}
         relations.push(relation);
-        witnesses.push(json!({"effect":id,"kind":kind,"from":from,"to":to,"state":if observed==Some(true){"layout-realized"}else{"raster-intent-unverified"}}));
+        let mut witness=json!({"effect":id,"kind":kind,"from":from,"to":to,"state":if observed==Some(true){"layout-realized"}else{"raster-intent-unverified"}});
+        if matches!(kind,"interpolate-x"|"interpolate-y"){witness["at"]=row["at"]["regionId"].clone();}
+        witnesses.push(witness);
     }
     let mut projected=Vec::new();let mut moved=0;let mut scaled=0;
     for (_,mut row)in regions{
@@ -473,6 +546,27 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
             "boundsPath":format!("/props/{path}/bounds"),"swatchPath":format!("/props/{path}/swatch"),
             "scope":"visible-region","layout":layout,"swatchInvariant":true}}})
     }
+    #[test]fn authored_three_atom_fraction_places_target_without_moving_either_anchor()->Result<()>{
+        let c=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&c);
+        let mut selection=json!({"atoms":{"a":atom("a","first","fixed"),"z":atom("z","last","fixed"),"t":atom("t","target","free-image-plane")}});
+        for(id,role)in [("a","first"),("z","last"),("t","target")]{selection["atoms"][id]["native"]["fragment"]["role"]=json!(role);}
+        let method=json!({"themeInterpretation":{"schema":"asterion.theme-interpretation-authority/1","relations":{"interpolated":{
+            "semantic":"spatial","type":"fractional-centre","ports":{"source":{"requires":{"/fragment/role":"first"}},
+            "destination":{"requires":{"/fragment/role":"last"}},"subject":{"requires":{"/fragment/role":"target"}}},
+            "sceneEffect":{"schema":"asterion.theme-scene-effect/1","kind":"interpolate-x","from":"source","to":"destination",
+                "at":"subject","fraction":0.25,"maximumOffset":0.0}}}}});
+        let rows=super::super::interpretations::interpretations(&method,&selection,1,&mut b)?.unwrap();
+        let row=&rows[0];let composition=json!({"atoms":selection["atoms"],"heavyAtoms":{},"molecule":{"components":["a","t","z"],"relations":row["relations"]},"sceneRealization":row["sceneRealization"]});
+        let native=json!({"props":{"first":{"bounds":[0.1,0.2,0.3,0.4],"swatch":"ff0000"},"last":{"bounds":[0.7,0.2,0.9,0.4],"swatch":"0000ff"},
+            "target":{"bounds":[0.5,0.4,0.7,0.6],"swatch":"00ff00"}}});
+        let actual=project(&composition,&native,&mut b)?.unwrap();assert_eq!(actual["state"],"actual-source-bound-theme-realization");
+        let regions=actual["artworkObservation"]["regions"].as_array().unwrap();
+        let target=extent(&regions.iter().find(|r|r["id"]=="t").unwrap()["bounds"])?;
+        assert!((target[0]-0.25).abs()<1e-8);assert!((target[2]-0.45).abs()<1e-8);
+        assert_eq!(extent(&regions.iter().find(|r|r["id"]=="a").unwrap()["bounds"])? ,[0.1,0.2,0.3,0.4]);
+        assert_eq!(extent(&regions.iter().find(|r|r["id"]=="z").unwrap()["bounds"])? ,[0.7,0.2,0.9,0.4]);
+        assert_eq!(actual["artworkObservation"]["relations"][0]["at"],"t");Ok(())
+    }
     #[test]fn fresh_layout_balances_required_separation_and_preserves_fixed_geometry(){
         let c=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&c);
         let make=|bounds,free|Region{source:Value::Null,bounds,free,scale:None};
@@ -490,6 +584,24 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
         assert!((fresh["a"].bounds[0]-0.2).abs()<1e-9);assert!((fresh["z"].bounds[0]-0.6).abs()<1e-9);
         assert_eq!(fresh["fixed"].bounds,original["fixed"].bounds);
         assert_eq!(proof.unwrap()["derivedFromAuthoredOriginalCoordinates"],true);
+    }
+    #[test]fn authored_reflection_and_alignment_restore_relative_composition_without_moving_fixed_subject()->Result<()>{
+        let c=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&c);
+        let selection=json!({"atoms":{"a":atom("a","fixed","fixed"),"z":atom("z","free","free-image-plane")}});
+        let method=json!({"themeInterpretation":{"schema":"asterion.theme-interpretation-authority/1","relations":{"symmetric":{
+            "semantic":"spatial","type":"opposed-center","ports":{"first":{"requires":{"/fragment/role":"prop"}},"second":{"requires":{"/fragment/role":"prop"}}},
+            "sceneEffect":{"schema":"asterion.theme-scene-effect/1","kind":"mirror-x","from":"first","to":"second","maximumOffset":0.0,"axisPosition":0.5}}}}});
+        let alternatives=super::super::interpretations::interpretations(&method,&selection,1,&mut b)?.unwrap();
+        let row=&alternatives[0];let composition=json!({"atoms":selection["atoms"],"heavyAtoms":{},"molecule":{"components":["a","z"],"relations":row["relations"]},"sceneRealization":row["sceneRealization"]});
+        let native=json!({"props":{"fixed":{"bounds":[0.15,0.2,0.35,0.4],"swatch":"ff0000"},"free":{"bounds":[0.4,0.2,0.6,0.4],"swatch":"0000ff"}}});
+        let projected=project(&composition,&native,&mut b)?.unwrap();
+        assert_eq!(projected["state"],"actual-source-bound-theme-realization");
+        let regions=projected["artworkObservation"]["regions"].as_array().unwrap();
+        let a=extent(&regions[0]["bounds"])?;let z=extent(&regions[1]["bounds"])?;
+        assert_eq!(a,[0.15,0.2,0.35,0.4]);assert!((z[0]-0.65).abs()<1e-9);assert!((z[2]-0.85).abs()<1e-9);
+        let relation=&projected["artworkObservation"]["relations"][0];
+        assert_eq!(relation["axisPosition"],0.5);assert_eq!(relation["kind"],"mirror-x");
+        assert_eq!(projected["physicalSceneUnchanged"],true);Ok(())
     }
     #[test]fn same_atoms_have_distinct_actual_image_plane_placement_and_fixed_world_geometry(){
         let cancel=std::sync::atomic::AtomicBool::new(false);

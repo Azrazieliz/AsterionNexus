@@ -380,10 +380,8 @@ fn matrix_tile(op:&str,start:usize,count:usize,s:&[Vec<usize>],p:&mut Pages<'_>,
 /// Device subproducts are actual proposals, never rounded partial sums.
 fn split_matrix_forward(op:&str,start:usize,count:usize,s:&[Vec<usize>],p:&mut Pages<'_>,attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,Vec<f32>)>>{
     if b.acceleration.private_matrix_trial()||!b.acceleration.has_device_route(op,"forward"){return Ok(None);}
-    // Fresh ordinary learning never pays for a device partial reduction whose
-    // rounded output cannot be used. The existing ordered CPU route still
-    // computes the exact result; retained v1–v4 signed routes are unchanged.
-    if b.acceleration.consume_complete_paged_adjoint()&&!b.acceleration.requires_device(op,"forward"){return Ok(None);}
+    // The ordinary caller already omits discarded optional proposals.
+    // Independent evaluation or a required device still enters this path.
     let batch_mat=op=="batch_matmul";let(k,n,m)=if batch_mat{(s[0][2],s[1][2],s[0][1])}else{(s[1][1],s[1][0],extent(&s[0])?/s[1][1])};
     let batch=start/(m*n);let row=start/n%m;let col=start%n;
     let cols=(n-col).min(count).min(128);
@@ -551,16 +549,24 @@ pub(crate) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],
                 if let Some((take,mut tile))=matrix_tile(op,index,n-values.len(),&s,&mut pages,attrs,b,c)?{
                     if take==0||take!=tile.len(){return Err("E_INVARIANT: bounded matrix tile progress".into());}values.append(&mut tile);continue;
                 }
-                if let Some((take,mut tile))=split_matrix_forward(op,index,n-values.len(),&s,&mut pages,attrs,b,c)?{
-                    if take==0||take!=tile.len(){return Err("E_INVARIANT: split matrix tile progress".into());}values.append(&mut tile);continue;
+                if !b.acceleration.skip_discarded_paged_route(op,"forward"){
+                    if let Some((take,mut tile))=split_matrix_forward(op,index,n-values.len(),&s,&mut pages,attrs,b,c)?{
+                        if take==0||take!=tile.len(){return Err("E_INVARIANT: split matrix tile progress".into());}values.append(&mut tile);continue;
+                    }
                 }
             }
             if !matches!(op,"linear"|"batch_matmul"){
                 if let Some((take,mut tile))=operator_tiles::forward(op,index,n-values.len(),&s,expected,attrs,&mut pages,b,c)?{
                     if take==0||tile.len()!=take{return Err("E_INVARIANT: bounded operator tile progress".into());}values.append(&mut tile);continue;
                 }
-                if let Some((take,mut tile))=split_tiles::forward(op,index,n-values.len(),&s,expected,attrs,&mut pages,&mut split_cache,b,c)?{
-                    if take==0||tile.len()!=take{return Err("E_INVARIANT: split operator tile progress".into());}values.append(&mut tile);continue;
+                // Split attention/convolution already publish the exact
+                // ordered host result; the device sub-proposals are never
+                // accumulated. Normalization forward tiles may consume a
+                // complete device result and therefore remain unaffected.
+                if !matches!(op,"attention"|"conv"|"conv_transpose")||!b.acceleration.skip_discarded_paged_route(op,"forward"){
+                    if let Some((take,mut tile))=split_tiles::forward(op,index,n-values.len(),&s,expected,attrs,&mut pages,&mut split_cache,b,c)?{
+                        if take==0||tile.len()!=take{return Err("E_INVARIANT: split operator tile progress".into());}values.append(&mut tile);continue;
+                    }
                 }
             }
             if b.acceleration.requires_device(op,"forward"){return Err("E_RESOURCE_EXHAUSTED: required device route cannot fit a mathematically complete admitted tile".into());}
@@ -712,7 +718,7 @@ pub(super) fn run_backward(store:&dyn CheckpointStorage,op:&str,records:&[Value]
     let mut workspace=store.adjoint_workspace(groups,b,c)?;
     let mut refs=records.iter().collect::<Vec<_>>();let gi=refs.len();refs.push(gradient);let mut p=Pages::new(store,&refs,b,c)?;
     let n=extent(shape)?;count_work(n,8,b,c)?;
-    if b.acceleration.has_device_route(op,"backward"){
+    if b.acceleration.has_device_route(op,"backward")&&!b.acceleration.skip_discarded_paged_route(op,"backward"){
         if matches!(op,"linear"|"batch_matmul"){
             // Repeated/aliased matrix edges still receive real phase-specific
             // device proposals, while the subsequent scatter stays ordered.

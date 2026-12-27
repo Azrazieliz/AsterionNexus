@@ -12,7 +12,7 @@ pub(super) use light_field::{correction as light_correction,LIGHT_FIELD};
 pub(super) use axis_layout::{correction as axis_correction,AXIS_LAYOUT};
 type Rgb=[f64;3];
 #[derive(Clone)]struct Region{id:String,identity:Option<String>,bounds:[f64;4],swatch:Option<Rgb>,tolerance:f64,geometry_tolerance:f64,plane:bool}
-#[derive(Clone)]struct Relation{id:String,kind:String,from:usize,to:usize,range:[f64;2],strength:f64}
+#[derive(Clone)]struct Relation{id:String,kind:String,from:usize,to:usize,at:Option<usize>,range:[f64;2],strength:f64}
 struct Projection{regions:Vec<Region>,relations:Vec<Relation>,authority:Value}
 fn bounds(value:&Value)->Option<[f64;4]>{
     let rows=value.as_array().filter(|v|v.len()==4)?;let mut result=[0.;4];
@@ -72,12 +72,23 @@ fn projection(construction:&Value,knowledge:&Value)->Option<Projection>{
         let id=row["id"].as_str().filter(|v|!v.is_empty())?.to_owned();if !unique.insert(id.clone()){return None;}
         let kind=row["kind"].as_str()?.to_owned();let from=*ids.get(row["from"].as_str()?)?;let to=*ids.get(row["to"].as_str()?)?;
         if from==to{return None;}
+        let at=if matches!(kind.as_str(),"interpolate-x"|"interpolate-y"){
+            let target=*ids.get(row["at"].as_str()?)?;if target==from||target==to{return None}Some(target)
+        }else{None};
         let range=if kind=="light-ratio"{
             let range=row["ratio"].as_array().filter(|r|r.len()==2)?;
             let a=range[0].as_f64().filter(|v|v.is_finite()&&*v>=0.)?;let z=range[1].as_f64().filter(|v|v.is_finite()&&*v>=a)?;[a,z]
+        }else if at.is_some(){
+            let offset=row["maximumOffset"].as_f64().filter(|v|v.is_finite()&&(0.0..=1.).contains(v))?;
+            let fraction=row["fraction"].as_f64().filter(|v|v.is_finite()&&(0.0..=1.).contains(v))?;[offset,fraction]
+        }else if matches!(kind.as_str(),"align-x"|"align-y"|"mirror-x"|"mirror-y"){
+            let offset=row["maximumOffset"].as_f64().filter(|v|v.is_finite()&&(0.0..=1.).contains(v))?;
+            let axis=if matches!(kind.as_str(),"mirror-x"|"mirror-y"){
+                row["axisPosition"].as_f64().filter(|v|v.is_finite()&&(0.0..=1.).contains(v))?
+            }else{0.};[offset,axis]
         }else{let default=if matches!(kind.as_str(),"focus"|"larger"){1.}else{0.};let x=scalar(row,"minimum",default)?;if x<0.{return None;}[x,0.]};
         let strength=scalar(row,"strength",1.)?;if !(0.0..=1.).contains(&strength){return None;}
-        relations.push(Relation{id,kind,from,to,range,strength});
+        relations.push(Relation{id,kind,from,to,at,range,strength});
     }
     Some(Projection{regions,relations,authority:authority.clone()})
 }
@@ -176,12 +187,28 @@ pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[
     }
     let mut contacts=BTreeSet::new();for (i,&label) in owner.iter().enumerate(){if label==unbound{continue;}for j in neighbours(i,w,n){if owner[j]!=unbound&&owner[j]!=label{contacts.insert((label,owner[j]));}}}
     let mut relationships=Vec::new();for relation in &plan.relations{
-        b.charge(128,0)?;let a=&moments[relation.from];let z=&moments[relation.to];let visible=!plan.regions[relation.from].plane&&!plan.regions[relation.to].plane;
-        let eligible=matches!(relation.kind.as_str(),"focus"|"light-ratio")||visible&&matches!(relation.kind.as_str(),"left"|"above"|"larger"|"touch"|"inside-bounds");
-        let anchored=[relation.from,relation.to].iter().all(|&i|plan.regions[i].plane||plan.regions[i].swatch.is_some());
+        b.charge(128,0)?;let a=&moments[relation.from];let z=&moments[relation.to];let visible=!plan.regions[relation.from].plane&&!plan.regions[relation.to].plane&&relation.at.is_none_or(|i|!plan.regions[i].plane);
+        let eligible=matches!(relation.kind.as_str(),"focus"|"light-ratio")||visible&&matches!(relation.kind.as_str(),"left"|"above"|"larger"|"touch"|"inside-bounds"|"align-x"|"align-y"|"mirror-x"|"mirror-y"|"interpolate-x"|"interpolate-y");
+        let anchored=[relation.from,relation.to].into_iter().chain(relation.at).all(|i|plan.regions[i].plane||plan.regions[i].swatch.is_some());
         let residual=if !eligible||!anchored||a.n==0||z.n==0{None}else{match relation.kind.as_str(){
             "left"=>Some((a.center(w,h)[0]+relation.range[0]-z.center(w,h)[0]).max(0.)),
             "above"=>Some((a.center(w,h)[1]+relation.range[0]-z.center(w,h)[1]).max(0.)),
+            "interpolate-x"|"interpolate-y"=>{
+                let k=if relation.kind=="interpolate-x"{0}else{1};
+                let target=&moments[relation.at.unwrap()];
+                if target.n==0{None}else{
+                    let ca=centre(a.normalized(w,h))[k];let cz=centre(z.normalized(w,h))[k];
+                    let ct=centre(target.normalized(w,h))[k];let f=relation.range[1];
+                    Some(((ct-((1.-f)*ca+f*cz)).abs()-relation.range[0]).max(0.))
+                }
+            },
+            "align-x"|"align-y"|"mirror-x"|"mirror-y"=>{
+                let kind=relation.kind.as_str();
+                let k=if matches!(kind,"align-x"|"mirror-x"){0}else{1};
+                let ca=centre(a.normalized(w,h))[k];let cz=centre(z.normalized(w,h))[k];
+                let delta=if matches!(kind,"mirror-x"|"mirror-y"){(ca+cz-2.*relation.range[1]).abs()}else{(ca-cz).abs()};
+                Some((delta-relation.range[0]).max(0.))
+            },
             "larger"=>Some((relation.range[0]*(z.n as f64/n as f64)-a.n as f64/n as f64).clamp(0.,1.)),
             "touch"=>Some(if contacts.contains(&(relation.from,relation.to)){0.}else{1.}),
             "inside-bounds"=>{let [x,y,u,v]=a.normalized(w,h);let [l,t,r,d]=z.normalized(w,h);Some((l-x).max(t-y).max(u-r).max(v-d).max(0.))},
@@ -191,8 +218,10 @@ pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[
         }};
         if eligible&&anchored{errors.insert(format!("relation/theme/{}/unresolved",key(&relation.id)),if residual.is_some(){0.}else{1.});}
         if let Some(value)=residual{errors.insert(format!("relation/theme/{}",key(&relation.id)),value*relation.strength);}
-        relationships.push(json!({"id":relation.id,"kind":relation.kind,"from":plan.regions[relation.from].id,"to":plan.regions[relation.to].id,
-            "state":if residual.is_some(){"measured"}else{"unresolved"},"rasterResidual":residual}));
+        let mut witness=json!({"id":relation.id,"kind":relation.kind,"from":plan.regions[relation.from].id,"to":plan.regions[relation.to].id,
+            "state":if residual.is_some(){"measured"}else{"unresolved"},"rasterResidual":residual});
+        if let Some(at)=relation.at{witness["at"]=json!(plan.regions[at].id);}
+        relationships.push(witness);
     }
     Ok(json!({"schema":SCHEMA,"source":plan.authority,"regions":observations,"relations":relationships,
         "scope":"actual-raster-observation; not identity, physical radiance or artistic certification","qualityAccepted":false}))
@@ -387,6 +416,45 @@ pub(super) fn register_projection(construction:&Value,knowledge:&Value,raw:&[u8]
         assert!(reversed["relation/theme/staging"]>0.);assert!(reversed["relation/theme/reflection"]>0.);assert!(reversed["shape/theme/lantern"]>0.);
         let focus=focus(&c,&Value::Null,&mut b)?;assert_eq!(focus.len(),2);assert_eq!(focus[0].0,0.25);assert_eq!(focus[1].0,0.75);assert!(focus[0].3>0.&&focus[1].3<0.);
         Ok(())
+    }
+    #[test]fn exact_authored_symmetry_is_measured_from_observed_raster_regions()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);let mut c=construction();
+        let mut source=c["themeRasterSource"].clone();
+        source["relations"]=json!([{"id":"symmetry","kind":"mirror-x","from":"lantern","to":"water","axisPosition":0.5,"maximumOffset":0.0},
+            {"id":"aligned","kind":"align-y","from":"lantern","to":"water","maximumOffset":0.0}]);
+        let set=|c:&mut Value,source:&Value|{
+            let wire=serde_json::to_string(source).unwrap();c["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));
+            c["scene"]["artworkObservation"]=source.clone();c["themeRasterSource"]=source.clone();c["themeRasterWire"]=json!(wire);
+        };
+        set(&mut c,&source);
+        let(p,e,r)=raster(false);let mut errors=BTreeMap::new();observe(&c,&Value::Null,&p,&e,&r,8,8,&mut errors,&mut b)?;
+        assert_eq!(errors["relation/theme/symmetry"],0.);assert_eq!(errors["relation/theme/aligned"],0.);
+        source["relations"][0]["axisPosition"]=json!(0.4);set(&mut c,&source);
+        let mut errors=BTreeMap::new();observe(&c,&Value::Null,&p,&e,&r,8,8,&mut errors,&mut b)?;
+        assert!((errors["relation/theme/symmetry"]-0.2).abs()<1e-8);Ok(())
+    }
+    #[test]fn real_raster_can_observe_three_distinct_fractional_placement_anchors()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);let mut c=construction();
+        let mut source=json!({"schema":SCHEMA,"regions":[{"id":"A","bounds":[0.15,0.1,0.25,0.9],"swatch":"ff0000","swatchInvariant":true},
+            {"id":"Z","bounds":[0.75,0.1,0.85,0.9],"swatch":"0000ff","swatchInvariant":true},
+            {"id":"T","bounds":[0.3,0.1,0.4,0.9],"swatch":"00ff00","swatchInvariant":true}],
+            "relations":[{"id":"placement","kind":"interpolate-x","from":"A","to":"Z","at":"T","fraction":0.25,"maximumOffset":0.0}]});
+        let set=|c:&mut Value,source:&Value|{
+            let wire=serde_json::to_string(source).unwrap();c["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));
+            c["scene"]["artworkObservation"]=source.clone();c["themeRasterSource"]=source.clone();c["themeRasterWire"]=json!(wire);
+        };
+        let mut raw=vec![0u8;20*10*4];for y in 1..9{
+            for(x0,color)in [(3,[255,0,0,255]),(15,[0,0,255,255]),(6,[0,255,0,255])]{
+                for x in x0..x0+2{raw[(y*20+x)*4..(y*20+x)*4+4].copy_from_slice(&color);}
+            }
+        }
+        let p=raw.chunks_exact(4).map(|r|[r[0]as f64/255.,r[1]as f64/255.,r[2]as f64/255.]).collect::<Vec<_>>();
+        set(&mut c,&source);let mut errors=BTreeMap::new();
+        let observed=observe(&c,&Value::Null,&p,&vec![0.;200],&raw,20,10,&mut errors,&mut b)?;
+        assert!(errors["relation/theme/placement"]<1e-9);assert_eq!(observed["relations"][0]["at"],"T");
+        source["relations"][0]["fraction"]=json!(0.5);set(&mut c,&source);let mut errors=BTreeMap::new();
+        observe(&c,&Value::Null,&p,&vec![0.;200],&raw,20,10,&mut errors,&mut b)?;
+        assert!((errors["relation/theme/placement"]-0.15).abs()<1e-8);Ok(())
     }
     #[test]fn stale_projection_or_unknown_style_anchor_never_creates_observed_geometry()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);let mut c=construction();

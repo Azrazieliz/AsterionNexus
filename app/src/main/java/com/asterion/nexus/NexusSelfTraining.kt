@@ -714,7 +714,7 @@ class NexusSelfTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
         val learning=NexusBackgroundLearningDemand.observe(c,signal)
         return try{
             signal.throwIfCanceled()
-            runCatching{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,id,profile)).get(10,TimeUnit.SECONDS)}
+            learning.promoteIfLong{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,id,profile))}
             signal.throwIfCanceled()
             val deadline=android.os.SystemClock.elapsedRealtime()+6*60_000
             var pending=NexusSelfTraining.advance(c,profile,id,signal)
