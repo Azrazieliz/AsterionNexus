@@ -495,6 +495,7 @@ internal object NexusProgressiveCanvas {
             if(artwork.relationalContext)record.put("artworkRelationalContextProtocol",NexusArtworkGlobalField.RELATIONAL_CONTEXT)
             if(artwork.relationalContext&&artwork.scopedAppearanceContext)record.put("artworkScopedContextProtocol",NexusArtworkGlobalField.SCOPED_CONTEXT)
             if(artwork.relationalContext&&artwork.foundationSubjectContext)record.put("artworkFoundationSubjectContextProtocol",NexusArtworkGlobalField.FOUNDATION_SUBJECT_CONTEXT)
+            if(artwork.foundationGlobalBand)record.put("artworkFoundationGlobalVelocityProtocol",NexusArtworkLattice.GLOBAL_BAND)
             if(artwork.globalContextFusion&&artwork.globalBandVelocity&&artwork.renderingProtocol=="coverage-native/2")
                 record.put("artworkGlobalBandProtocol",NexusArtworkGlobalField.BAND)
             if(artwork.lateGlobalRefinement&&record.has("artworkGlobalFieldProtocol"))record.put("artworkLateGlobalProtocol","asterion.artwork-late-global-field/1")
@@ -654,7 +655,7 @@ internal object NexusProgressiveCanvas {
                             .put("work",workId).put("revision",pin.revision).put("catalog",pinnedFlowCatalog))
                     fun specialistPlan(phase:Int):NexusArtworkSpecialistCandidates.Plan?=artwork?.let{
                         NexusArtworkSpecialistCandidates.Plan(specialistCatalog.roster,it.candidates,phase,
-                            it.activeSpecialists,retainedSpecialistWinner,specialistCatalog.preferFull)
+                            it.activeSpecialists,retainedSpecialistWinner,specialistCatalog.preferFull,specialistCatalog.hierarchy)
                     }
                     fun beginSpecialistCandidate(phase:Int,attempt:Int,seed:String){
                         val plan=specialistPlan(phase)?:return
@@ -1451,13 +1452,19 @@ internal object NexusProgressiveCanvas {
                                 .put("frame",JSONArray(listOf(g.frameW,g.frameH))).put("target",JSONArray(listOf(width,height)))
                                 .put("crop",JSONArray(listOf(crop.x,crop.y,crop.width,crop.height)))}
                             val scopeKey=subjectScope?.let{"/subject-field/"+p.digest(p.canonical(it))}.orEmpty()
+                            val wholeField=record.optString("artworkFoundationGlobalVelocityProtocol")==NexusArtworkLattice.GLOBAL_BAND&&
+                                lattice.optString("wholeFrameVelocity")==NexusArtworkLattice.GLOBAL_BAND
+                            if(wholeField&&Math.addExact(g.workspace(),g.nativeCount.toLong()*8)>available/3)return null
+                            var wholeCalls=0L
+                            val globalKey=if(wholeField)"/"+NexusArtworkLattice.GLOBAL_BAND else ""
                             var scopedVelocityCalls=0L;var scopedPages=0L;var activeSubjectApertures=0L
-                            val stateKey=p.digest("$workId/$seed/${spec.getString("artworkHead")}/${g.w}/${g.h}/${g.channels}/$steps$routeKey$relationKey$scopeKey")
-                            fun observation(tile:NexusArtworkLattice.Tile,state:FloatArray,kind:String,time:Float?=null):Pair<JSONObject,String>{
+                            val stateKey=p.digest("$workId/$seed/${spec.getString("artworkHead")}/${g.w}/${g.h}/${g.channels}/$steps$routeKey$relationKey$scopeKey$globalKey")
+                            fun observation(tile:NexusArtworkLattice.Tile,state:FloatArray,kind:String,time:Float?=null,whole:Boolean=false):Pair<JSONObject,String>{
                                 val wire=NexusArtworkLattice.wire(state)
                                 val scope=JSONObject().put("schema","asterion.artwork-shared-heun/1").put("kind",kind)
                                     .put("shape",JSONArray(listOf(1,g.channels,g.th,g.tw))).put("state",wire)
                                 time?.let{scope.put("time",it.toDouble())}
+                                if(whole)scope.put("wholeFrameVelocity",NexusArtworkLattice.GLOBAL_BAND)
                                 val q=request("layout").put("width",g.frameW).put("height",g.frameH)
                                     .put("x",tile.x*g.px).put("y",tile.y*g.py).put("seed",seed).put("instruction",scene.getString("text"))
                                     .put("knowledge",if(kind=="decode")regional else rules).put("artworkPhase","foundation").put("artworkCompositor","coverage-native/2")
@@ -1498,12 +1505,20 @@ internal object NexusProgressiveCanvas {
                             val final=NexusArtworkLattice.solve(g,steps,initial,signal::throwIfCanceled,{state->
                                 NexusArtworkLattice.save(checkpoint,stateKey,state)
                                 progress("Global composition · shared integration ${state.step}/$steps")
-                            }){tile,state,time->
+                            },overviewVelocity=if(wholeField){state,time->
+                                val (q,hash)=observation(NexusArtworkLattice.Tile(0,0),state,"velocity",time,true)
+                                val answer=JSONObject(native.request(q.toString()));requireSpecialistRoute(answer)
+                                val receipt=checked(answer,hash,"velocity")
+                                require(receipt.getDouble("time").toFloat()==time&&receipt.getString("wholeFrameVelocity")==NexusArtworkLattice.GLOBAL_BAND&&
+                                    p.canonical(receipt.getJSONArray("wholeFrame"))==p.canonical(JSONArray(listOf(g.frameW,g.frameH))))
+                                wholeCalls++
+                                NexusArtworkLattice.parse(receipt.getString("velocity"),g.nativeCount)
+                            }else null){tile,state,time->
                                 val (q,hash)=observation(tile,state,"velocity",time)
                                 val answer=JSONObject(native.request(q.toString()))
                                 requireSpecialistRoute(answer)
                                 val receipt=checked(answer,hash,"velocity")
-                                require(receipt.getDouble("time").toFloat()==time)
+                                require(receipt.getDouble("time").toFloat()==time&&!receipt.has("wholeFrameVelocity"))
                                 NexusArtworkLattice.parse(receipt.getString("velocity"),g.nativeCount)
                             }
                             styleWindows=0
@@ -1540,6 +1555,8 @@ internal object NexusProgressiveCanvas {
                                     .put("fieldWindows",g.tiles.size).put("decodedWindows",g.tiles.size)
                                     .put("sameStateAndTime",true).put("latentSha256",NexusArtworkLattice.digest(final.values))
                                     .also{row->styleUse()?.let{row.put("globalStyleRank",it)}
+                                        if(wholeField)row.put("globalVelocity",JSONObject().put("schema",NexusArtworkLattice.GLOBAL_BAND).put("actualNativeWholeFrameCallsThisRun",wholeCalls)
+                                            .put("completedStepCount",final.step).put("exactAreaStateRestriction",true).put("sameHeunTime",true).put("localWithinMacroBlockDifferencesRetained",true).put("artisticAcceptance","unreviewed"))
                                         subjectScope?.let{scope->row.put("authoredSubjectScope",p.copy(scope).put("actualVelocityCallsThisRun",scopedVelocityCalls)
                                             .put("scopedPageObservationsThisRun",scopedPages).put("activeApertureObservationsThisRun",activeSubjectApertures)
                                             .put("resumableStateKey",stateKey).put("fixedVisibleCrop",true).put("artisticAcceptance","unreviewed"))}}))

@@ -67,7 +67,7 @@ internal object NexusSoundTraining {
         if(background&&parent!=null&&!NexusArtworkTrainingSetup.automaticCorpusParent(c,"E05",parent))
             return Status("Review the latest Sound candidate before further automatic learning",choice=true)
         val canTarget=parent?.let{if(background)it.capturePin==capture&&
-            NexusTrainingEvidencePriority.automaticReplayCount(c,it.job,it.count,!it.targetedCourse)!=null
+            NexusArtworkTrainingSetup.soundAutomaticReplayCount(c,it,it.count)!=null
             else NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,Long.MAX_VALUE)!=null}==true
         if(background&&parent!=null&&parent.capturePin==capture&&!canTarget)
             return Status("Library learning is current; no useful targeted course remains")

@@ -1,0 +1,183 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import org.asterion.runtime.NativePackage
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Source-paired native E09 learning from the actual signed K07 tag
+ * semantics. There is no canonical allocation, identity association,
+ * writer key, or automatic admission in this path. */
+internal object NexusCreatorTaxonomyLessons {
+    private val p=NexusCorpusProtocol
+    private const val SCHEMA="nexus.creator-k07-read-only-pair/1"
+
+    private fun tree(proposal:JSONObject):JSONObject{
+        val nodes=mutableListOf<JSONObject>()
+        fun encode(value:Any?):Int{
+            val id=nodes.size;val row=JSONObject().put("id",id);nodes.add(row)
+            when(value){
+                null,JSONObject.NULL->row.put("kind","null")
+                is JSONObject->row.put("kind","object").put("entries",JSONArray(value.keys().asSequence().sorted().map{
+                    JSONObject().put("key",it).put("value",encode(value.get(it)))
+                }.toList()))
+                is JSONArray->row.put("kind","array").put("items",JSONArray((0 until value.length()).map{encode(value.get(it))}))
+                is String->row.put("kind","string").put("value",value)
+                is Boolean->row.put("kind","boolean").put("value",value)
+                is Int,is Long->row.put("kind","integer").put("value",value)
+                is Number->row.put("kind","number").put("value",value)
+                else->error("Unknown exact taxonomy semantic scalar")
+            }
+            return id
+        }
+        val root=encode(proposal)
+        return JSONObject().put("derivative","K07").put("root",root).put("nodes",JSONArray(nodes))
+    }
+
+    internal fun pair(pin:NexusPrivateReviewSource.Binding,family:JSONObject,entry:JSONObject,parents:List<JSONObject>):JSONObject?{
+        val code=family.getString("canonicalNamespace")
+        val def=family.getJSONObject("definition")
+        if(family.optString("state")!="active"||def.optString("kind")!="tag"||
+            entry.optString("canonicalNamespace")!=code||entry.optString("lifecycle","active")!="active"||
+            !p.sha.matches(entry.optString("entryDigest")))return null
+        val label=entry.optString("canonicalName").takeIf{it.isNotBlank()}?:return null
+        val rawAliases=entry.optJSONArray("aliases")?:JSONArray()
+        val aliases=JSONArray()
+        for(i in 0 until rawAliases.length()){
+            val alias=rawAliases.opt(i)
+            when(alias){
+                is String->aliases.put(alias)
+                is JSONObject->{
+                    val text=alias.optString("text").takeIf{it.isNotBlank()}?:return null
+                    aliases.put(JSONObject().put("text",text).apply{alias.optString("locale").takeIf{it.isNotBlank()}?.let{put("locale",it)}})
+                }
+                else->return null
+            }
+        }
+        // Preserve only the signed semantic fields. Do not teach canonical
+        // identity allocation, character references, recognition confidence,
+        // provenance/private notes, or claims about absent relations.
+        val scope=def.optJSONObject("authorityContract")?.optJSONObject("recognitionFamily")?.optString("scope")
+            ?.takeIf{it in setOf("subject","image")}
+            ?:entry.optString("taxonomyScope").takeIf{it in setOf("subject","image")}?:return null
+        val definition=entry.optJSONObject("attributes")?.optString("definition")?.takeIf{it.isNotBlank()}
+            ?:entry.optString("definition").takeIf{it.isNotBlank()}
+        val relations=JSONArray()
+        val parentProof=JSONArray()
+        for(parent in parents){
+            if(parent.optString("canonicalNamespace")!=code||parent.optString("lifecycle","active")!="active"||
+                !p.sha.matches(parent.optString("entryDigest"))||parent.optString("canonicalName").isBlank())return null
+            relations.put(JSONObject().put("relation","broader").put("term",parent.getString("canonicalName")))
+            parentProof.put(JSONObject().put("entryDigest",parent.getString("entryDigest")))
+        }
+        val semantic=JSONObject().put("family",def.optJSONArray("names")?:JSONArray().put(code))
+            .put("recognitionScope",scope).put("name",label).put("aliases",aliases).put("broader",relations)
+            .apply{definition?.let{put("definition",it)}}
+        // Stable semantic sample identity across append-only K07 revisions.
+        // Exact current source pin is independently retained in the receipt.
+        val work=p.digest(JSONObject().put("namespace",pin.namespace).put("family",code).put("entry",entry.getString("canonicalId")))
+        val source=p.digest(JSONObject().put("work",work).put("semantic",semantic))
+        val receipt=JSONObject().put("schema",SCHEMA).put("namespace",pin.namespace).put("revision",pin.revision)
+            .put("fileSha256",pin.sha).put("entryDigest",entry.getString("entryDigest")).put("parentDigests",parentProof)
+            .put("family",code).put("sourceSemanticSha256",source).put("ownerWrite",false).put("canonicalIdentityAllocated",false)
+        val context=JSONObject().put("task",JSONObject().put("objective",JSONObject().put("profile","K07")
+            .put("purpose","Propose a noncanonical typed taxonomy term from the authorized original evidence.")
+            .put("scope","No canonical identities allocated; describe the observed semantic fields."))
+            .put("evidence",JSONArray().put(JSONObject().put("sourceRoot",source).put("observations",JSONArray(
+                semantic.keys().asSequence().sorted().map{key->JSONObject().put("observedRole",key).put("value",semantic.get(key))}.toList())))))
+        val proposal=JSONObject().put("derivative","K07").put("data",JSONObject().put("taxonomy",JSONObject()
+            .put("proposedTerm",semantic).put("canonicalWrite",false).put("canonicalIdentityAllocated",false)))
+        for(key in listOf("assertions","mechanisms","objects","relations","uncertainty"))proposal.put(key,JSONArray())
+        for(key in listOf("content","discovery","exports","operations"))proposal.put(key,JSONObject())
+        val raw=JSONObject().put("schema","asterion.creator-construction-pair/1").put("context",context).put("tree",tree(proposal)).toString()
+        return NexusCreatorFullPair.wrap(raw,source,work,p.digest(receipt)).put("taxonomyStudyReceipt",receipt)
+    }
+
+    private fun call(native:NativePackage,pin:NexusPrivateReviewSource.Binding,mode:String,s:CancellationSignal,
+                     configure:(JSONObject)->Unit={}):JSONObject{
+        s.throwIfCanceled()
+        val q=JSONObject().put("method","nativeQuery").put("operation","canonicalCatalog")
+            .put("namespace",pin.namespace).put("revision",pin.revision).put("mode",mode)
+        configure(q)
+        val r=JSONObject(native.request(q.toString()))
+        require(r.getString("namespace")==pin.namespace&&r.getString("revision")==pin.revision&&
+            r.getString("canonicalAuthority")=="pinned-signed-K07"&&!r.getBoolean("canonicalWrite")&&!r.getBoolean("ownerWrite")&&
+            r.getString("scope")=="read-only-creator-semantic-teaching")
+        return r
+    }
+
+    private fun choose(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal,held:Boolean,
+                       excludedSources:Set<String>,excludedWorks:Set<String>,excluded:(String)->Boolean,
+                       fits:((JSONObject)->Boolean)?):JSONObject?=NexusKnowledgeQuestions.creatorTaxonomyStudy(c,pin,s){native->
+        val defs=call(native,pin,"creator-study-families",s).getJSONArray("entries")
+        val families=(0 until defs.length()).map(defs::getJSONObject).filter{row->
+            row.optString("state")=="active"&&row.optJSONObject("definition")?.optString("kind")=="tag"&&row.optLong("count")>0
+        }.sortedBy{it.getString("canonicalNamespace")}
+        // Holdout families are fixed independently before any selection or
+        // optimization. No term or broader source may be in both arms.
+        if(families.size<2)return@creatorTaxonomyStudy null
+        // Deterministic disjoint family assignment of the exact stable
+        // canonical codes; the independently reserved family remains fixed
+        // if more entries later arrive in the current catalog.
+        fun reserved(family:JSONObject)=p.digest("creator-taxonomy-reserved/1:"+family.getString("canonicalNamespace")).first() in "0123"
+        if(families.none(::reserved)||families.all(::reserved))return@creatorTaxonomyStudy null
+        for(family in families.filter{reserved(it)==held}){
+            val code=family.getString("canonicalNamespace")
+            var cursor:JSONObject?=null
+            do{
+                val page=call(native,pin,"creator-study-page",s){q->q.put("canonicalNamespace",code).put("limit",32)
+                    .apply{cursor?.let{put("cursor",it)}}}
+                val rows=page.getJSONArray("entries")
+                for(i in 0 until rows.length()){
+                    s.throwIfCanceled();val entry=rows.getJSONObject(i)
+                    if(entry.optString("lifecycle","active")!="active")continue
+                    val id=entry.getString("canonicalId")
+                    val work=p.digest(JSONObject().put("namespace",pin.namespace).put("family",code).put("entry",id))
+                    if(work in excludedWorks)continue
+                    val parentRows=entry.optJSONArray("recognitionBroader")?:entry.optJSONObject("attributes")?.optJSONArray("recognitionBroader")?:JSONArray()
+                    val parents=mutableListOf<JSONObject>();var unresolved=false
+                    for(j in 0 until parentRows.length()){
+                        val parent=parentRows.optJSONObject(j)?.optString("term")?.takeIf{it.isNotBlank()}
+                        if(parent==null){unresolved=true;break}
+                        val response=call(native,pin,"creator-study-term",s){q->q.put("canonicalNamespace",code).put("canonicalId",parent)}
+                        val terms=response.getJSONArray("entries")
+                        val exact=terms.optJSONObject(0)
+                        if(terms.length()!=1||exact==null||exact.optString("canonicalId")!=parent||exact.optString("lifecycle","active")!="active"){
+                            unresolved=true;break
+                        }
+                        parents+=exact
+                    }
+                    if(unresolved)continue
+                    val pair=pair(pin,family,entry,parents)?:continue
+                    val source=pair.getString("sourceSha256")
+                    if(source in excludedSources||excluded(source))continue
+                    if(fits==null||fits(pair))return@creatorTaxonomyStudy pair
+                }
+                cursor=page.optJSONObject("next")
+            }while(cursor!=null)
+        }
+        null
+    }
+
+    fun select(c:Context,s:CancellationSignal,learned:Set<String>,excluded:(String)->Boolean,
+               fits:((JSONObject)->Boolean)?):JSONObject?{
+        val row=NexusKnowledgeQuestions.preferredCatalog(NexusK07Transfer.catalogs(c,s))?:return null
+        val pin=NexusFirstFiles.binding(row)
+        // The actual independent reserved family must be accessible before
+        // the optionally selected K07 lesson may enter ordinary training.
+        if(choose(c,pin,s,true,emptySet(),emptySet(),{false},null)==null)return null
+        return choose(c,pin,s,false,learned,emptySet(),excluded,fits)
+    }
+
+    fun heldout(c:Context,s:CancellationSignal,training:JSONObject,excludedSources:Set<String> = emptySet(),
+                excludedWorks:Set<String> = emptySet()):JSONObject?{
+        val proof=training.getJSONObject("taxonomyStudyReceipt")
+        require(proof.getString("schema")==SCHEMA&&p.digest(proof)==training.getString("receiptSha256"))
+        val row=NexusK07Transfer.resolve(c,proof.getString("namespace"),proof.getString("fileSha256"))
+        val pin=NexusFirstFiles.binding(row)
+        require(pin.revision==proof.getString("revision"))
+        return choose(c,pin,s,true,excludedSources+training.getString("sourceSha256"),
+            excludedWorks+training.getString("workSha256"),{false},null)
+    }
+}

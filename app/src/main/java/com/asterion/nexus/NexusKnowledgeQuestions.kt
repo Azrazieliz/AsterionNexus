@@ -49,6 +49,18 @@ internal object NexusKnowledgeQuestions {
             try{s.throwIfCanceled();use(reader)}finally{s.setOnCancelListener(null)}
         }
     }
+    /** Exact signed read-only catalog lease for Creator teaching. The
+     * callback cannot open an editor or inherit the living writer key. */
+    internal fun <T> creatorTaxonomyStudy(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal,use:(NativePackage)->T):T{
+        require(pin.profile=="K07"&&pin.kind=="first")
+        return open(c,pin,s){native->
+            val cap=JSONObject(native.request("""{"method":"capabilities"}"""))
+            require(cap.getString("authority")=="Authorized"&&cap.getString("profile")=="K07"&&
+                cap.getString("namespace")==pin.namespace&&cap.getString("revision")==pin.revision&&!cap.getBoolean("compute")&&!cap.getBoolean("edit"))
+            use(native)
+        }
+    }
+
     /** Select only the source itself and its signed root card, not the
      * surrounding generated rules, and verify exact original UTF-8 bytes. */
     internal fun writtenMethodology(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal):String?{

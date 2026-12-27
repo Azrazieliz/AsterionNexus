@@ -1346,7 +1346,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         memory.checked_sub(held.get()).map(|n|n/4).filter(|n|*n>=65536).ok_or_else(||"E_RESOURCE_EXHAUSTED: canonical query memory".into())},cancel);
     // For this point/range query, verify each candidate against the signed
     // object tree below. A full population sweep would defeat the index.
-    if !matches!(q["mode"].as_str(),Some("recognition-postings"|"recognition-shortlist"|"character-source"|"roster-source"|"roster-bindings-page"|"roster-postings-page"|"roster-legacy-checks"))&&
+    if !matches!(q["mode"].as_str(),Some("recognition-postings"|"recognition-shortlist"|"character-source"|"roster-source"|"roster-bindings-page"|"roster-postings-page"|"roster-legacy-checks"|"creator-study-page"|"creator-study-families"|"creator-study-term"))&&
         !(q["mode"]=="questionLookup"&&q["subjectTermsOnly"]==true){
         reader.verify_semantic_index("objects",&store,maximum,usize::try_from(memory/4)?,cancel)?;
     }
@@ -1416,13 +1416,14 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         }
         count=entries.len()as u64;
         if entries.is_empty(){state="not-found";}
-    }else if mode=="namespaces"{
+    }else if matches!(mode,"namespaces"|"creator-study-families"){
         let wanted=q["name"].as_str().map(normalize).transpose()?;
         for(code,n)in &catalog.namespaces{
+            if mode=="creator-study-families"&&n.definition.kind!="tag"{continue;}
             let matches=wanted.as_ref().is_none_or(|name|normalize(code).is_ok_and(|v|&v==name)||n.definition.names.iter().any(|s|normalize(s).is_ok_and(|v|&v==name)));
             if matches{entries.push(json!({"canonicalNamespace":code,"definition":n.definition,"count":n.count,"state":n.state}));}
         }
-        if !taxonomy["seriesIndex"].is_null(){
+        if mode!="creator-study-families"&&!taxonomy["seriesIndex"].is_null(){
             let definition=if taxonomy["seriesIndex"]["source"]["definition"].is_null(){
                 json!({"code":"SE","kind":"series","names":["series","franchise"],"source":"retained-series-index"})
             }else{validate_series_definition(&taxonomy["seriesIndex"]["source"]["definition"])?;taxonomy["seriesIndex"]["source"]["definition"].clone()};
@@ -1433,6 +1434,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         count=entries.len()as u64;
     }else{
         let code=operative::field(q,"canonicalNamespace")?;let n=catalog.namespace(code,true)?;count=n.count;
+        if matches!(mode,"creator-study-page"|"creator-study-term")&&n.definition.kind!="tag"{return Err("E_SCOPE: Creator taxonomy study is typed term structure only".into());}
         if mode=="allocation"{
             let parent=q["parentId"].as_str();
             if let Some(parent)=parent{let(_,row)=catalog.entry(&store,&Reference{canonical_namespace:code.into(),canonical_id:parent.into()})?.ok_or("E_RELATION: allocation parent missing")?;
@@ -1451,20 +1453,41 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                 let admissible=bindings.len()==1&&active(&row)&&crate::native_session::k07_evolution::belongs(&row["payload"],operative::field(q,"series")?);
                 json!({"canonicalId":row["payload"]["canonicalId"],"entryDigest":hash.to_string(),"sourceBindings":bindings,"admissible":admissible})
             }else{public_entry(hash,&row,&n.definition)};
-            if mode=="get"&&n.definition.kind=="tag"{
+            if matches!(mode,"get"|"creator-study-term"|"creator-study-page")&&n.definition.kind=="tag"{
                 let family=named(&taxonomy["families"],code);
                 let term=named(&taxonomy["terms"],operative::field(&row["payload"],"canonicalId")?);
                 if term.is_some_and(|term|term["family"]==code&&term["lifecycle"]!="retired"){
                     if let Some(scope)=family.and_then(|f|f["scope"].as_str()).filter(|s|matches!(*s,"subject"|"image")){
                         entry["taxonomyScope"]=json!(scope);
                     }
+                    if matches!(mode,"creator-study-term"|"creator-study-page"){
+                        // The signed live term projection contains owner
+                        // refines and imported relations that may not be
+                        // duplicated on the canonical entry's raw payload.
+                        if let Some(current)=term{
+                            if let Some(edges)=current.get("recognitionBroader"){entry["recognitionBroader"]=edges.clone();}
+                            if let Some(definition)=current.get("definition"){entry["definition"]=definition.clone();}
+                        }
+                    }
                 }
+            }
+            if matches!(mode,"creator-study-term"|"creator-study-page"){
+                // Exact read-only semantic projection excludes evidence
+                // payloads, maintenance authority, and Character associations.
+                if entry["definition"].is_null(){
+                    if let Some(definition)=entry["attributes"].get("definition"){entry["definition"]=definition.clone();}
+                }
+                if entry["recognitionBroader"].is_null(){
+                    if let Some(broader)=entry["attributes"].get("recognitionBroader"){entry["recognitionBroader"]=broader.clone();}
+                }
+                entry.as_object_mut().ok_or("E_INTEGRITY: Creator term projection")?.retain(|key,_|
+                    matches!(key.as_str(),"canonicalNamespace"|"canonicalId"|"entryDigest"|"canonicalName"|"aliases"|"lifecycle"|"taxonomyScope"|"definition"|"recognitionBroader"));
             }
             let size=crate::native_program::value_bytes(&entry,memory,0)?;
             held.set(held.get().checked_add(size+1024).filter(|v|*v<=memory/2).ok_or("E_RESOURCE_EXHAUSTED: canonical result page")?);entries.push(entry);Ok(())
         };
         match mode{
-            "get"=>{let reference=action_reference(q)?;if let Some((hash,row))=catalog.entry(&store,&reference)?{push(hash,row)?;}},
+            "get"|"creator-study-term"=>{let reference=action_reference(q)?;if let Some((hash,row))=catalog.entry(&store,&reference)?{push(hash,row)?;}},
             "resolve"=>{
                 let name=operative::field(q,"name")?;let loc=q["locale"].as_str().unwrap_or("und");let scope=q["scope"].as_str().unwrap_or("");
                 let ids=catalog.resolve(&store,code,name,loc,scope,cancel)?;
@@ -1749,7 +1772,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                     next=json!({"revision":revision,"query":plan,"after":std::str::from_utf8(&cursor.after)?});
                 }
             },
-            "page"|"roster-bindings-page"=>{
+            "page"|"roster-bindings-page"|"creator-study-page"=>{
                 let limit=q["limit"].as_u64().filter(|n|(1..=MAX_PAGE as u64).contains(n)).ok_or("E_LIMIT: canonical page length")? as usize;
                 let start=key(code,"");let mut end=start.clone();*end.last_mut().ok_or("E_INTERNAL")?=1;
                 let roster_prefix=if mode=="roster-bindings-page"{
@@ -1757,6 +1780,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                     Some(format!("wikidata-roster:{}:",operative::field(q,"work")?))
                 }else{None};
                 let mut plan_data=json!({"revision":revision,"canonicalNamespace":code,"root":catalog.ids.root.map(|h|h.to_string()),"lease":lease.fingerprint()?});
+                if mode=="creator-study-page"{plan_data["purpose"]=json!("read-only-creator-semantic-teaching");}
                 if let Some(prefix)=&roster_prefix{plan_data["rosterPrefix"]=json!(prefix);}
                 let plan=operative::digest("canonical-page/1",&plan_data)?;
                 let cursor=q.get("cursor").filter(|c|!c.is_null()).map(|c|->Result<RangeCursor>{
@@ -1777,13 +1801,16 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
             _=>return Err("E_UNSUPPORTED: canonical query mode".into()),
         }
         drop(push);
-        if matches!(mode,"get"|"character-source"|"roster-source"){count=entries.len()as u64;}
+        if matches!(mode,"get"|"creator-study-term"|"character-source"|"roster-source"){count=entries.len()as u64;}
         if mode=="resolve"{state=match entries.len(){0=>"not-found",1=>if entries[0]["lifecycle"]=="retired"{"retired"}else{"resolved"},_=>"ambiguous"};}
         else if entries.is_empty(){state="not-found";}
     }
     drop(store);
     let mut result=json!({"namespace":namespace.to_string(),"revision":revision,"state":state,"entries":entries,"next":next,"complete":next.is_null(),
         "count":count,"canonicalAuthority":"pinned-signed-K07","ownerWrite":false});
+    if matches!(mode,"creator-study-page"|"creator-study-families"|"creator-study-term"){
+        result["scope"]=json!("read-only-creator-semantic-teaching");result["canonicalWrite"]=json!(false);
+    }
     if mode=="questionLookup"&&q["subjectTermsOnly"]==true{
         result["scope"]=json!("active-signed-subject-teaching-terms-only");
         result["canonicalWrite"]=json!(false);

@@ -78,14 +78,32 @@ pub(super) fn codec(value:&Value,rate:usize)->Result<()>{
 }
 
 pub(super) fn selected<'a>(pin:&Value,knowledge:&'a Value)->Result<&'a Value>{
-    let fields=pin.as_object().ok_or("E_TYPE: exact designated K01 vocal source")?;
-    let observed=knowledge.as_array().filter(|v|v.len()==1).ok_or("E_SCOPE: one admitted K01 vocal envelope required")?;
-    let row=&observed[0];
-    if fields.len()!=6||pin["profile"]!="K01"||!pin["bytes"].as_u64().is_some_and(|n|n>0)||
+    let fields=pin.as_object().ok_or("E_TYPE: exact designated vocal source")?;
+    let observed=knowledge.as_array().filter(|v|v.len()==1).ok_or("E_SCOPE: one admitted vocal envelope required")?;
+    let row=&observed[0];let artist=pin["profile"]=="K05";
+    if fields.len()!=6||(!artist&&pin["profile"]!="K01")||!pin["bytes"].as_u64().is_some_and(|n|n>0)||
         IDENTITY.iter().any(|name|!fields.get(*name).is_some_and(Value::is_string)||pin[*name]!=row[*name])||
         row["model"]["kind"]!="VocalEnvelope"||row["strength"].as_f64()!=Some(1.)||row["canonicalOutput"]!=false||
-        !row["evidence"].as_array().is_some_and(|v|(2..=32).contains(&v.len())&&v.iter().all(Value::is_string)){
-        return Err("E_SCOPE: exact separately approved K01 vocal envelope required".into());
+        !row["evidence"].as_array().is_some_and(|v|v.len()>=2&&(artist||v.len()<=32)&&v.iter().all(Value::is_string)){
+        return Err("E_SCOPE: exact separately approved vocal envelope required".into());
+    }
+    if artist{
+        let proof=&row["artistAcousticEvidence"];let evidence=row["evidence"].as_array().unwrap();
+        let samples=proof["observations"].as_array().ok_or("E_INCOMPLETE: actual Artist acoustic source observations")?;
+        let expected=evidence.iter().filter_map(Value::as_str).collect::<std::collections::BTreeSet<_>>();
+        let accepted=samples.iter().filter_map(|s|s["sha256"].as_str()).collect::<std::collections::BTreeSet<_>>();
+        let unique=|field:&str|samples.iter().filter_map(|s|s[field].as_str()).collect::<std::collections::BTreeSet<_>>().len()==samples.len();
+        let source_digest=|v:&Value|v.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|x|x.is_ascii_digit()||matches!(x,b'a'..=b'f')));
+        if proof["schema"]!="asterion.artist-vocal-envelope-evidence/1"||proof["exactOwnedSources"]!=true||
+            proof["operativeVoiceIdentityClaimed"]!=false||row["attributedArtist"].as_str().is_none_or(str::is_empty)||
+            proof["identityMechanism"].as_str().is_none_or(str::is_empty)||proof["availabilityObject"].as_str().is_none_or(str::is_empty)||
+            proof["distinctDecodedSources"].as_u64()!=Some(samples.len()as u64)||
+            proof["retainedSourceGroups"].as_u64().is_none_or(|n|n<samples.len()as u64)||
+            samples.len()!=evidence.len()||accepted.len()!=evidence.len()||accepted!=expected||
+            samples.iter().any(|s|["sha256","originalSha256","decodedWitness"].iter().any(|k|!source_digest(&s[*k])))||
+            !unique("originalSha256")||!unique("decodedWitness")||!unique("sample"){
+            return Err("E_EVIDENCE: actual Artist acoustic conditioning evidence required".into());
+        }
     }
     Ok(row)
 }
@@ -128,6 +146,23 @@ mod tests{
         assert!(program(&relabel,16000).is_err());
         let invalid:Value=serde_json::from_str(include_str!("bootstrap_voice.json")).unwrap();
         assert!(program(&invalid["window"],16000).is_err());
+    }
+    #[test] fn exact_artist_envelope_is_consumed_without_claiming_artist_identity(){
+        let pin=json!({"profile":"K05","bytes":5,"namespace":"artist","revision":"r","sha256":"p","manifestChunk":"m"});
+        let mut row=pin.clone();row["model"]=json!({"kind":"VocalEnvelope"});row["strength"]=json!(1.);
+        row["canonicalOutput"]=json!(false);row["attributedArtist"]=json!("owner-authorized-artist");
+        row["evidence"]=json!(["a".repeat(64),"b".repeat(64)]);
+        let bare=json!([row.clone()]);assert!(selected(&pin,&bare).is_err());
+        row["artistAcousticEvidence"]=json!({"schema":"asterion.artist-vocal-envelope-evidence/1",
+            "identityMechanism":"artist.voice","availabilityObject":"status","retainedSourceGroups":2,"distinctDecodedSources":2,
+            "exactOwnedSources":true,"operativeVoiceIdentityClaimed":false,
+            "observations":[{"sample":"1","sha256":"a".repeat(64),"originalSha256":"c".repeat(64),"decodedWitness":"e".repeat(64)},
+                {"sample":"2","sha256":"b".repeat(64),"originalSha256":"d".repeat(64),"decodedWitness":"f".repeat(64)}]});
+        let valid=json!([row.clone()]);assert_eq!(receipt(&pin,&valid,&valid).unwrap()["canonicalIdentity"],Value::Null);
+        let mut invalid=valid.clone();invalid[0]["artistAcousticEvidence"]["observations"][1]["decodedWitness"]=json!("e".repeat(64));
+        assert!(selected(&pin,&invalid).is_err());
+        invalid=valid.clone();invalid[0]["artistAcousticEvidence"]["operativeVoiceIdentityClaimed"]=json!(true);
+        assert!(selected(&pin,&invalid).is_err());
     }
     #[test] fn exact_evidence_must_also_read_back_from_the_producer(){
         let source=json!({"profile":"K01","bytes":1024,"namespace":"n","revision":"r","sha256":"a","manifestChunk":"m"});

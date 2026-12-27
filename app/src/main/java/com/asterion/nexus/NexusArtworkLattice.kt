@@ -100,18 +100,86 @@ internal object NexusArtworkLattice {
         }
         return sum
     }
+    const val GLOBAL_BAND="asterion.artwork-shared-global-velocity/1"
+    /** Exact area restriction of the immutable shared state onto the acquired
+     * native receptive field. Coordinates cover the entire same canvas. */
+    fun overview(g:Geometry,state:FloatArray,cancel:()->Unit):FloatArray{
+        require(state.size==g.count)
+        return area(g.channels,g.w,g.h,state,g.tw,g.th,cancel)
+    }
+    private fun area(channels:Int,w:Int,h:Int,input:FloatArray,ow:Int,oh:Int,cancel:()->Unit):FloatArray{
+        require(channels>0&&w>0&&h>0&&ow>0&&oh>0&&input.size==Math.multiplyExact(Math.multiplyExact(channels,w),h))
+        val out=FloatArray(Math.multiplyExact(Math.multiplyExact(channels,ow),oh))
+        for(c in 0 until channels)for(y in 0 until oh){
+            cancel()
+            val y0=y.toLong()*h;val y1=(y+1L)*h
+            for(x in 0 until ow){
+                val x0=x.toLong()*w;val x1=(x+1L)*w
+                var sum=0.0
+                for(j in (y0/oh).toInt() until ((y1+oh-1)/oh).toInt()){
+                    val dy=(minOf(y1,(j+1L)*oh)-maxOf(y0,j.toLong()*oh)).toDouble()
+                    for(i in (x0/ow).toInt() until ((x1+ow-1)/ow).toInt()){
+                        val dx=(minOf(x1,(i+1L)*ow)-maxOf(x0,i.toLong()*ow)).toDouble()
+                        sum+=input[(c*h+j)*w+i].toDouble()*dx*dy
+                    }
+                }
+                out[(c*oh+y)*ow+x]=(sum/(w.toDouble()*h)).toFloat().also{require(it.isFinite())}
+            }
+        }
+        return out
+    }
+    /** Reconcile only the macro band (one block per four native receptive
+     * cells) with an actual acquired overview velocity at the same time.
+     * Disjoint integer global blocks conserve all within-block velocity
+     * differences; the exact area overlap matches each to its overview
+     * aperture even for odd, non-square frames. No pixel copying or local
+     * replacement by a separate generated composition. */
+    fun globalBand(g:Geometry,local:FloatArray,wide:FloatArray,cancel:()->Unit):FloatArray{
+        require(local.size==g.count&&wide.size==g.nativeCount&&local.all(Float::isFinite)&&wide.all(Float::isFinite))
+        val gx=(g.tw+3)/4;val gy=(g.th+3)/4
+        for(c in 0 until g.channels)for(by in 0 until gy){
+            cancel()
+            val y0=(by.toLong()*g.h/gy).toInt();val y1=((by+1L)*g.h/gy).toInt()
+            for(bx in 0 until gx){
+                val x0=(bx.toLong()*g.w/gx).toInt();val x1=((bx+1L)*g.w/gx).toInt()
+                var measured=0.0;var target=0.0
+                for(y in y0 until y1)for(x in x0 until x1)measured+=local[(c*g.h+y)*g.w+x]
+                val nx0=x0.toLong()*g.tw;val nx1=x1.toLong()*g.tw
+                val ny0=y0.toLong()*g.th;val ny1=y1.toLong()*g.th
+                for(y in (ny0/g.h).toInt() until ((ny1+g.h-1)/g.h).toInt()){
+                    val dy=(minOf(ny1,(y+1L)*g.h)-maxOf(ny0,y.toLong()*g.h)).toDouble()
+                    for(x in (nx0/g.w).toInt() until ((nx1+g.w-1)/g.w).toInt()){
+                        val dx=(minOf(nx1,(x+1L)*g.w)-maxOf(nx0,x.toLong()*g.w)).toDouble()
+                        target+=wide[(c*g.th+y)*g.tw+x].toDouble()*dx*dy
+                    }
+                }
+                val count=(x1-x0).toDouble()*(y1-y0)
+                val delta=(target/(count*g.tw*g.th)-measured/count)
+                for(y in y0 until y1)for(x in x0 until x1){
+                    val index=(c*g.h+y)*g.w+x
+                    local[index]=(local[index]+delta).toFloat().also{require(it.isFinite())}
+                }
+            }
+        }
+        return local
+    }
     data class State(val step:Int,val values:FloatArray)
     fun solve(g:Geometry,steps:Int,initial:State,cancel:()->Unit,save:(State)->Unit,
+              overviewVelocity:((FloatArray,Float)->FloatArray)?=null,
               evaluate:(Tile,FloatArray,Float)->FloatArray):State{
         require(steps>0&&initial.step in 0..steps&&initial.values.size==g.count&&initial.values.all{it.isFinite()})
         var state=initial.values
         val dt=1f/steps
         for(i in initial.step until steps){
             cancel()
-            val first=field(g,state,i.toFloat()/steps,cancel,evaluate)
+            fun at(snapshot:FloatArray,time:Float):FloatArray{
+                val local=field(g,snapshot,time,cancel,evaluate)
+                return overviewVelocity?.let{globalBand(g,local,it(overview(g,snapshot,cancel),time),cancel)}?:local
+            }
+            val first=at(state,i.toFloat()/steps)
             val predictor=FloatArray(g.count){k->state[k]+dt*first[k]}
             require(predictor.all{it.isFinite()})
-            val second=field(g,predictor,(i+1).toFloat()/steps,cancel,evaluate)
+            val second=at(predictor,(i+1).toFloat()/steps)
             val next=FloatArray(g.count){k->state[k]+dt*0.5f*(first[k]+second[k])}
             require(next.all{it.isFinite()})
             state=next

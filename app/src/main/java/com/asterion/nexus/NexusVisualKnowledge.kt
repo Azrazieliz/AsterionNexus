@@ -51,7 +51,13 @@ internal object NexusVisualKnowledge {
     fun accepts(row:JSONObject,consumer:String):Boolean{
         return if(consumer=="E09"&&row.optString("profile")=="K01")row.has("title")
         else if(consumer=="E08")row.optString("profile")=="K07"||row.optString("profile")=="K01"&&row.optBoolean("visual")
-        else if(consumer=="E06")row.optString("profile")=="K01"&&row.optBoolean("vocalEvidence")
+        else if(consumer=="E06")when(row.optString("profile")){
+            "K01"->row.optBoolean("vocalEvidence")
+            "K05"->row.optBoolean("artistVoiceAvailable")&&(row.optJSONObject("artistVocalAvailability")?.let{
+                it.optBoolean("playbackAvailable")&&it.optInt("attributedSampleCount")>=2
+            }?:true)
+            else->false
+        }
         else if(consumer=="E05"&&NexusArtistReferenceDynamics.accepts(row))true
         else if(consumer=="E07"&&NexusWritingMethodologyCooperation.accepts(row))true
         else if(consumer=="E04"&&NexusMotionPhaseCooperation.accepts(row))true
@@ -751,13 +757,21 @@ internal object NexusVisualKnowledge {
         }
         if(consumer=="E05")return resolve(c,selected.filterNot{NexusArtistReferenceDynamics.accepts(it)&&!it.optBoolean("visual")},signal)
         if(consumer!="E06")return resolve(c,if(consumer=="E04")selected.filterNot{NexusResponsiveMotion.accepts(it)||NexusMotionPhaseCooperation.accepts(it)&&!it.optBoolean("visual")}else selected,signal,motionStack=consumer=="E04",characterStack=consumer=="E04")
-        val row=selected.singleOrNull()?:error("Choose one Character voice")
+        val row=selected.singleOrNull()?:error("Choose one Character or Artist voice")
         val pin=files.binding(row)
-        require(pin.profile=="K01")
+        require(pin.profile in setOf("K01","K05")&&accepts(row,"E06"))
         return read(c,pin,signal){native->
-            val result=JSONObject(native.request(JSONObject().put("method","nativeCharacterEnvelope")
+            val result=JSONObject(native.request(JSONObject().put("method",if(pin.profile=="K05")"nativeArtistEnvelope" else "nativeCharacterEnvelope")
                 .put("expected",pin.revision).put("manifestChunk",row.getString("manifestChunk")).toString()))
-            require(result.getString("attributedCharacter")==row.getString("title")&&!result.getBoolean("canonicalOutput"))
+            require(!result.getBoolean("canonicalOutput"))
+            if(pin.profile=="K01")require(result.getString("attributedCharacter")==row.getString("title"))
+            else{
+                val evidence=result.getJSONObject("artistAcousticEvidence")
+                require(result.getString("attributedArtist").isNotBlank()&&
+                    evidence.getString("schema")=="asterion.artist-vocal-envelope-evidence/1"&&
+                    evidence.getBoolean("exactOwnedSources")&&!evidence.getBoolean("operativeVoiceIdentityClaimed")&&
+                    evidence.getInt("distinctDecodedSources")>=2&&evidence.getJSONArray("observations").length()==result.getJSONArray("evidence").length())
+            }
             JSONArray().put(result.put("profile",pin.profile).put("namespace",pin.namespace).put("revision",pin.revision)
                 .put("sha256",pin.sha).put("manifestChunk",row.getString("manifestChunk")))
         }

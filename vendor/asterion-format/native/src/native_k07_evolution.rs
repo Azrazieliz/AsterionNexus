@@ -49,10 +49,37 @@ pub(crate) fn roster_bindings(row:&Value)->std::collections::BTreeSet<String>{
     }
     keys
 }
-fn conflicting_roster_source(row:&Value,work:&str,character:&str)->bool{
+pub(crate) fn conflicting_roster_source(row:&Value,work:&str,character:&str)->bool{
     let key=roster_source_key(work,character);
-    row["evidence"].as_array().is_some_and(|rows|rows.iter().filter_map(Value::as_str)
-        .any(|value|value.starts_with(&format!("wikidata-roster:{work}:"))&&value!=key))
+    roster_bindings(row).iter().any(|value|value.starts_with(&format!("wikidata-roster:{work}:"))&&value!=&key)
+}
+/// A selected, already signed K01 provider identity is not a label. A
+/// witnessed roster record survives localization or a changed display name.
+/// No source authority is manufactured for an unmatched identifier.
+pub(crate) fn intake_roster_key(series:&Value,local:&str)->Result<Option<(String,String)>>{
+    let Ok(id)=qid(&json!({"id":local}),"id") else{return Ok(None)};
+    if id!=local{return Ok(None)}
+    Ok(prior_work_binding(series)?.map(|(work,_)|(work,id)))
+}
+/// Exact roster postings supersede spelling candidates; an existing K01
+/// reverse association must, however, agree with that same exact identity.
+/// This helper only selects currently signed records, never allocates one.
+pub(crate) fn choose_intake_rows(reverse:&[Value],exact:&[Value],spelling:&[Value],series:&str,
+    provider:Option<(&str,&str)>)->std::result::Result<Vec<Value>,Vec<Value>>{
+    let conflicts=|row:&Value|row["lifecycle"]=="retired"||!belongs(row,series)||provider.is_some_and(|(work,id)|conflicting_roster_source(row,work,id));
+    if !exact.is_empty(){
+        let mut witnessed=exact.to_vec();
+        for row in reverse{if !witnessed.iter().any(|other|other["canonicalId"]==row["canonicalId"]){witnessed.push(row.clone());}}
+        if exact.len()!=1||reverse.len()>1||witnessed.len()!=1||conflicts(&exact[0])||reverse.iter().any(conflicts){return Err(witnessed)}
+        return Ok(exact.to_vec());
+    }
+    if !reverse.is_empty(){
+        if reverse.len()!=1||reverse.iter().any(conflicts){return Err(reverse.to_vec())}
+        return Ok(reverse.to_vec());
+    }
+    let candidates=spelling.iter().filter(|row|belongs(row,series)&&row["lifecycle"]!="retired").cloned().collect::<Vec<_>>();
+    if candidates.len()>1||candidates.iter().any(conflicts){return Err(candidates)}
+    Ok(candidates)
 }
 // Current structured work observation is distinct from the imported
 // canonical name/aliases and historical sourceRecord (which may be user data).
@@ -64,7 +91,7 @@ pub(crate) fn living_work_source(value:&Value)->Result<(String,u64)>{
     label(value,"workLabel")?;
     Ok((work,revision))
 }
-fn prior_work_binding(row:&Value)->Result<Option<(String,u64)>>{
+pub(crate) fn prior_work_binding(row:&Value)->Result<Option<(String,u64)>>{
     if let Some(value)=row.get("livingRosterSource").filter(|v|!v.is_null()){
         return Ok(Some(living_work_source(value)?));
     }
@@ -320,12 +347,16 @@ impl NativeSession{
                 for row in bound["entries"].as_array().ok_or("E_TYPE: exact roster source lookup")?{
                     candidates.insert(label(row,"canonicalId")?,row.clone());
                 }
-                // Exact aliases are evaluated in the selected series, rather
-                // than equating a namesake from a different series.
+                // Collect spelling owners independently. An exact provider
+                // identity can survive a rename shared with another Character;
+                // that does not authorize attaching the conflicting alias.
+                let mut spelling=std::collections::BTreeMap::<String,Value>::new();
+                let mut alias_owners=std::collections::BTreeMap::<String,std::collections::BTreeSet<String>>::new();
                 for text in std::iter::once(&name).chain(labels.iter()){
                     let match_rows=query(self,json!({"canonicalNamespace":"CH","mode":"resolve","name":text,"scope":"*","locale":"*"}),b)?;
                     for row in match_rows["entries"].as_array().ok_or("E_TYPE: character lookup")?{
-                        if belongs(row,&series){candidates.insert(label(row,"canonicalId")?,row.clone());}
+                        if belongs(row,&series){let id=label(row,"canonicalId")?;
+                            alias_owners.entry(text.clone()).or_default().insert(id.clone());spelling.insert(id,row.clone());}
                     }
                 }
                 // A previously retained exact provider identity continues to
@@ -343,6 +374,7 @@ impl NativeSession{
                         }
                     }
                 }
+                if candidates.is_empty(){candidates=spelling;}
                 if !candidates.is_empty(){
                     let rows=candidates.values().collect::<Vec<_>>();
                     let conflict=rows.len()!=1||rows[0]["lifecycle"]=="retired"||!belongs(rows[0],&series)||{
@@ -366,6 +398,7 @@ impl NativeSession{
                     action["expectedEntryDigest"]=row["entryDigest"].clone();
                     let mut kept=row["aliases"].as_array().ok_or("E_TYPE: retained Character aliases")?.clone();
                     for text in std::iter::once(&name).chain(labels.iter()){
+                        if alias_owners.get(text).is_some_and(|ids|ids.iter().any(|id|row["canonicalId"]!=id.as_str())){continue;}
                         if row["canonicalName"]==text.as_str()||kept.iter().any(|alias|alias==text.as_str()||alias["text"]==text.as_str()){continue;}
                         kept.push(json!({"text":text,"locale":row["locale"],"scope":row["scope"]}));
                     }
@@ -413,6 +446,28 @@ mod tests{
         assert!(prior_work_binding(&json!({"provenance":{"evidence":["https://www.wikidata.org/wiki/Q100","https://www.wikidata.org/wiki/Q200"]}})).is_err());
         source["workRevision"]=json!(0);assert!(living_work_source(&source).is_err());
         source["workRevision"]=json!(13);source["responseSha256"]=json!("not a hash");assert!(living_work_source(&source).is_err());
+        Ok(())
+    }
+    #[test]fn signed_provider_binding_resolves_changed_names_without_swapping_k01_association()->Result<()>{
+        let series=json!({"canonicalId":"SE1000","provenance":{"evidence":["https://www.wikidata.org/wiki/Q100"]}});
+        let provider=intake_roster_key(&series,"Q200")?.unwrap();assert_eq!(provider,("Q100".into(),"Q200".into()));
+        assert!(intake_roster_key(&series,"Alice")?.is_none());assert!(intake_roster_key(&series," Q200")?.is_none());
+        let selected=json!({"canonicalId":"CH1","scope":"SE1000","canonicalName":"Original name","evidence":["wikidata-roster:Q100:Q200"]});
+        let namesake=json!({"canonicalId":"CH2","scope":"SE1000","canonicalName":"New translated name","sourceRecord":{"provider":"wikidata","work":"Q100","character":"Q201"}});
+        let choose=|reverse:&[Value],exact:&[Value],spelling:&[Value]|choose_intake_rows(reverse,exact,spelling,"SE1000",Some((&provider.0,&provider.1)));
+        // Original row can be found when only another Character owns the
+        // displayed name. Its linked K01 is not replaced by that namesake.
+        assert_eq!(choose(&[],&[selected.clone()],&[namesake.clone()]).unwrap(),vec![selected.clone()]);
+        assert_eq!(choose(&[selected.clone()],&[selected.clone()],&[]).unwrap(),vec![selected.clone()]);
+        assert!(choose(&[namesake.clone()],&[selected.clone()],&[]).is_err());
+        assert!(choose(&[],&[],&[namesake.clone()]).is_err());
+        let mut retired=selected.clone();retired["lifecycle"]=json!("retired");assert!(choose(&[],&[retired],&[]).is_err());
+        let mut other=selected.clone();other["scope"]=json!("SE1001");assert!(choose(&[],&[other],&[]).is_err());
+        let mut double=selected.clone();double["canonicalId"]=json!("CH3");assert!(choose(&[],&[selected.clone(),double],&[]).is_err());
+        let mut contradiction=selected.clone();contradiction["sourceRecord"]=namesake["sourceRecord"].clone();assert!(choose(&[],&[contradiction],&[]).is_err());
+        assert!(choose(&[],&[],&[]).unwrap().is_empty());
+        let legacy=json!({"canonicalId":"CH4","scope":"SE1000","canonicalName":"Legacy name"});
+        assert_eq!(choose(&[],&[],&[legacy.clone()]).unwrap(),vec![legacy]);
         Ok(())
     }
     #[test]fn membership_and_evidence_do_not_equate_namesakes_or_invent_provenance()->Result<()>{

@@ -53,6 +53,27 @@ class NexusArtworkSpecialistCandidatesTest {
         assertThrows(IllegalArgumentException::class.java){invalid.observe(native(roster).put("omittedParameterElements",31))}
         assertThrows(IllegalArgumentException::class.java){invalid.observe(native(roster).put("active",JSONArray(listOf("fine-a","fine-a","global-c"))))}
     }
+    @Test fun acquiredCoarseFineHierarchyCanRunTogetherWithoutFullNonresidentBank(){
+        val hierarchy=setOf("artwork-scene-grid","artwork-coarse-velocity","artwork-fine-velocity")
+        val actual=hierarchy+"very-large-official-specialist"
+        val heads=JSONObject().also{h->listOf("flow","flow-source").forEach{h.put(it,JSONObject().put("totalParameterElements",10_000L).put("baseParameterElements",200L))}}
+        fun resources(resident:Long,peak:Long,writes:Long)=JSONObject().put("residentBytes",resident).put("recordPeakBytes",peak).put("oneFieldWriteBytes",writes).put("includesAllContextPages",false)
+        val group=JSONObject().put("schema","asterion.artwork-acquired-scene-hierarchy-route/1").put("identities",JSONArray(hierarchy.sorted()))
+            .put("scratchStorageGrantBytes",20_000L).put("scratchWriteGrantBytes",100_000L).put("measuredDeviceExecution",false).put("competenceVerified",false)
+            .put("heads",JSONObject().also{h->listOf("flow","flow-source").forEach{h.put(it,JSONObject().put("activeParameterElements",300L).put("activeNodes",60L)
+                .put("baseResources",resources(3000L,1000L,5000L)).put("composedResources",resources(4000L,2000L,6000L)))}})
+        val spec=JSONObject().put("schema","asterion.artwork-specialist-catalog/1").put("shared",JSONArray(actual.sorted())).put("heads",heads)
+            .put("availableWorkingBytes",1000L).put("competenceVerified",false).put("hierarchy",group)
+        val catalog=NexusArtworkSpecialistCandidates.Catalog.native(spec)
+        assertFalse(catalog.preferFull);assertEquals(hierarchy,catalog.hierarchy)
+        val plan=NexusArtworkSpecialistCandidates.Plan(catalog.roster,3,0,null,null,catalog.preferFull,catalog.hierarchy)
+        assertEquals(hierarchy,plan.active(0));assertEquals(emptySet<String>(),plan.active(1));assertEquals(setOf("very-large-official-specialist"),plan.active(2))
+        val unavailable=JSONObject(spec.toString());unavailable.getJSONObject("hierarchy").put("scratchStorageGrantBytes",100L)
+        assertTrue(NexusArtworkSpecialistCandidates.Catalog.native(unavailable).hierarchy.isEmpty())
+        assertEquals(hierarchy,NexusArtworkSpecialistCandidates.Catalog.native(NexusArtworkSpecialistCandidates.Catalog.retained(unavailable,spec)).hierarchy)
+        val explicit=NexusArtworkSpecialistCandidates.Plan(actual,3,0,setOf("artwork-fine-velocity"),null,false,hierarchy)
+        assertEquals(setOf("artwork-fine-velocity"),explicit.active(0))
+    }
     @Test fun nonresidentBankExploresActualComponentsInsteadOfFullBank(){
         val spec=JSONObject().put("schema","asterion.artwork-specialist-catalog/1")
             .put("shared",JSONArray(roster.sorted())).put("competenceVerified",false)

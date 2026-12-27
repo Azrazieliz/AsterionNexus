@@ -164,7 +164,7 @@ internal object NexusArtworkTrainingSetup {
     /** The last successfully acquired sibling and exact previously learned
      * population. It can be an independently retained candidate; never invent
      * a cursor from scheduler progress or silently restart if it is missing. */
-    internal data class Prior(val proof:JSONObject,val candidateSha:String?=null,val capturePin:String?=null,val targetedCourse:Boolean=true){
+    internal data class Prior(val proof:JSONObject,val candidateSha:String?=null,val capturePin:String?=null,val targetedCourse:Boolean=true,val soundCurriculum:String?=null){
         val job get()=proof.getString("job")
         val requestDigest get()=proof.getString("requestDigest")
         val creator get()=proof.getString("creatorSha")
@@ -218,7 +218,7 @@ internal object NexusArtworkTrainingSetup {
             ?:error("The earlier Artwork learning has no single retained construction population")
         return Prior(JSONObject().put("job",g.job).put("requestDigest",b.getString("requestDigest")).put("creatorSha",identity.getString("creator"))
             .put("sourceNamespace",g.namespace).put("sourceRevision",g.revision).put("targetNamespace",g.request.getString("namespace"))
-            .put("construction",p.copy(construction)),candidate.getString("sha256"),row.getJSONObject("preparedLibrary").getString("capturePin"),identity.has("targetedReplayCount"))
+            .put("construction",p.copy(construction)),candidate.getString("sha256"),row.getJSONObject("preparedLibrary").getString("capturePin"),identity.has("targetedReplayCount"),row.getJSONObject("receipt").optString("soundCurriculum").takeIf{it.isNotEmpty()})
     }
     /** Reuse the same exact parent at census, preparation and dispatch.
      * Ordinary background training never takes an unaccepted same-capture
@@ -237,6 +237,14 @@ internal object NexusArtworkTrainingSetup {
     }
     internal fun automaticCorpusParent(c:Context,profile:String,prior:Prior):Boolean=
         prior.candidateSha!=null&&runCatching{NexusIntegratedExecutables.acceptedCorpusHead(c,profile)?.sha==prior.candidateSha}.getOrDefault(false)
+    internal fun soundCurriculumNeedsUpgrade(c:Context,prior:Prior):Boolean{
+        val selected=prior.soundCurriculum?:NexusIndependentSoundSeed.declaredTier(c)
+        return selected in setOf("nexus.sound.studio.v7","nexus.sound.concert.v7","nexus.sound.symphonic.v7","nexus.sound.orchestral.v7",
+            "nexus.sound.studio.v8","nexus.sound.concert.v8","nexus.sound.symphonic.v8","nexus.sound.orchestral.v8")
+    }
+    internal fun soundAutomaticReplayCount(c:Context,prior:Prior,count:Long,group:String?=null):Long?=
+        if(soundCurriculumNeedsUpgrade(c,prior))NexusTrainingEvidencePriority.targetedReplayCount(c,prior.job,count,allowTiedDiagnostic=false)
+        else NexusTrainingEvidencePriority.automaticReplayCount(c,prior.job,count,!prior.targetedCourse,soundGroup=group)
     internal fun exactPreparedParent(c:Context,choice:NexusLibraryPreparedTraining.Choice,prior:Prior?,signal:CancellationSignal):Boolean{
         val row=NexusLibraryPreparedTraining.read(c,choice.id)?:return false
         val grant=NexusNativeAcquisition.parse(NexusNativeMigration.readText(c,Uri.parse(row.getString("grantUri")),signal))
@@ -639,7 +647,7 @@ internal object NexusArtworkTrainingSetup {
         // focused optimizer course when new recordings still need all roles.
         val focus=if(fresh==0L&&prior!=null)partition.optJSONObject("sourceSelection")?.optJSONObject(NexusSoundReplayFocus.FIELD)else null
         val group=focus?.getString("group")
-        val targeted=if(fresh==0L)prior?.let{if(automatic)NexusTrainingEvidencePriority.automaticReplayCount(c,it.job,count,!it.targetedCourse,soundGroup=group) else NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,count,group)}?:return State.NO_NEW_ORIGINALS else null
+        val targeted=if(fresh==0L)prior?.let{if(automatic)soundAutomaticReplayCount(c,it,count,group) else NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,count,group)}?:return State.NO_NEW_ORIGINALS else null
         val observedCount=targeted?:fresh
         val evidence=JSONArray();val references=minOf(8L,observedCount)
         for(i in 0 until references)evidence.put(JSONObject().put("corpus","sound").put("ordinal",i*(observedCount/references)+minOf(i,observedCount%references)))

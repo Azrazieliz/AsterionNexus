@@ -1758,6 +1758,7 @@ impl NativeSession {
                 }
             }
             "nativeCharacterEnvelope"=>self.character_envelope(&q,&mut b,cancel.clone()),
+            "nativeArtistEnvelope"=>self.artist_envelope(&q,&mut b,cancel.clone()),
             "nativeCreator"=>self.creator(&q,&mut b,cancel.clone()),
             "nativeOriginalCharacter"=>self.original_character(&q,&mut b,cancel.clone()),
             "nativeCollection"=>self.collection(&q,&mut b,cancel.clone()),

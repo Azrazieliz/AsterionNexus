@@ -550,6 +550,26 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             roots.push(json!({"table":"mechanisms","id":nonempty(ids,key)?}));
         }
     }
+    // K07 owns its own index authority. E09 may learn and return a
+    // noncanonical typed proposal, never a complete package or mutation.
+    if blueprint&&em.creator_operational{
+        let mut bytes=Vec::new();
+        flate2::read::GzDecoder::new(&include_bytes!("creator_provider_k06.json.gz")[..]).take(b.limits.memory_bytes/8+1).read_to_end(&mut bytes)?;
+        if bytes.len()as u64>b.limits.memory_bytes/8{return Err("E_RESOURCE: Creator taxonomy proposal schema".into())}
+        let mut source=parse(&bytes,b)?;let mut schema=source["value_schema"].take();
+        schema["properties"]["derivative"]["const"]=json!("K07");schema["knowledgeDomain"]=json!("taxonomy");
+        let encoded=json!({"op":"var","name":"encoded"});
+        let get=|value:Value,path:&str|json!({"op":"get","value":value,"path":path});
+        let mut program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},
+            "body":{"op":"let","bindings":[{"name":"encoded","value":invocation("context-record",json!({"captured_context":{"op": "input","path":"/captured_context"}}))}],
+                "body":{"op":"merge","replace":true,"args":[invocation("construction-window",json!({"context_tensor":get(encoded.clone(),"/context"),"context_mask":get(encoded,"/mask"),
+                    "value_schema":constant(schema)})),constant(json!({"proposalOnly":true,"canonicalWrite":false}))]}}});
+        routing::bind(&mut program,&routed_heads,None,b)?;
+        let name="creator/propose-taxonomy";
+        em.mechanism(name,program,"native.program",contract("e09",name,&["captured_context"],&["complete","values","decode_policy","bounded_search","proposalOnly","canonicalWrite"]),true,b)?;
+        let roots=em.exports[name]["closureRoots"].as_array_mut().ok_or("E_MODEL: taxonomy proposal closure")?;
+        for key in ["context-record","construction-window"]{roots.push(json!({"table":"mechanisms","id":nonempty(ids,key)?}));}
+    }
     Ok(())
 }
 

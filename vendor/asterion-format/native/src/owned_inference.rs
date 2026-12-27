@@ -661,6 +661,13 @@ pub fn execute(program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn Parame
     }
     execute_resident(program,inputs,source,budget,cancelled)
 }
+/// Pure actual signed graph liveness; this is a planning observation,
+/// not a device qualification or a new memory grant.
+pub(crate) fn flow_route_resources(program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let actual=paged::route_resources(program,b,c)?;
+    Ok(json!({"residentBytes":actual.resident_bytes,"recordPeakBytes":actual.record_peak_bytes,
+        "oneFieldWriteBytes":actual.one_field_write_bytes,"includesAllContextPages":false}))
+}
 pub(crate) fn flow_resident_requirement(program:&Value,state:&Tensor,b:&mut Budget,c:&AtomicBool)->Result<u64>{
     let state_peak=state.bytes()?.checked_mul(5).ok_or("E_LIMIT: flow state workspace")?;
     let state_min=state_peak.checked_mul(2).ok_or("E_LIMIT: flow state requirement")?;
@@ -673,19 +680,26 @@ pub(crate) fn flow_needs_spill(program:&Value,state:&Tensor,b:&mut Budget,c:&Ato
 }
 pub(crate) fn integrate_paged(store:&dyn crate::owned_training::CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
     state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
-    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,&[],None,None,None,true,b,c)
+    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,&[],None,None,None,true,None,b,c)
 }
 pub(crate) fn integrate_paged_artwork(store:&dyn crate::owned_training::CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
     state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,contexts:&[(Tensor,Tensor)],global:Option<(&Tensor,f32)>,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
-    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,contexts,None,global,None,true,b,c)
+    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,contexts,None,global,None,true,None,b,c)
 }
 pub(crate) fn integrate_paged_artwork_aligned(store:&dyn crate::owned_training::CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
     state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,contexts:&[(Tensor,Tensor)],global:Option<(&Tensor,f32)>,frame:Option<&artwork_frame::ArtworkFieldFrame>,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
-    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,contexts,None,global,frame,true,b,c)
+    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,contexts,None,global,frame,true,None,b,c)
 }
 pub(crate) fn integrate_paged_artwork_scoped(store:&dyn crate::owned_training::CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
     state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,contexts:&[(Tensor,Tensor)],scoped:Option<&[Option<Vec<f32>>]>,global:Option<(&Tensor,f32)>,frame:Option<&artwork_frame::ArtworkFieldFrame>,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
-    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,contexts,scoped,global,frame,true,b,c)
+    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,contexts,scoped,global,frame,true,None,b,c)
+}
+/// A source-free shared lattice needs one actual velocity, not a local
+/// integrated output. Keep original context and immutable parameter records
+/// live throughout the signed field page course under the same scratch grant.
+pub(crate) fn probe_paged_artwork_scoped(store:&dyn crate::owned_training::CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
+    state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],time:f32,contexts:&[(Tensor,Tensor)],scoped:Option<&[Option<Vec<f32>>]>,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
+    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,0,contexts,scoped,None,None,!contexts.is_empty(),Some(time),b,c)
 }
 pub(crate) fn execute_resident(program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,budget:&mut Budget,cancelled:&AtomicBool)->Result<BTreeMap<String,Tensor>>{
     if program["version"]!=1||program["origin"]!="asterion-developed"{return Err("E_MODEL: unowned or unsupported program".into());}

@@ -705,7 +705,9 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             if animation_probe&&(source.reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Executable(4))||inputs.contains_key("source")||global_source.is_some()){
                 return Err("E_SCOPE: Animation detail velocity requires the signed unconditional temporal field".into());}
             let velocity_probe=artwork_probe||animation_probe;
-            if !velocity_probe{parameters.enable_flow_cache(field,original,input_bytes,&mut numeric,cancelled)?;}
+            if !velocity_probe||artwork_probe&&!artwork_contexts.is_empty(){
+                parameters.enable_flow_cache(field,original,input_bytes,&mut numeric,cancelled)?;
+            }
             if artwork_probe&&(!matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2)))||
                 inputs.contains_key("source")||global_source.is_some()){
                 return Err("E_SCOPE: shared foundation velocity requires the signed unconditional Artwork field".into());
@@ -760,12 +762,21 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                     Ok(combined)
                 })();b.release(scratch);result
             };
-            let spill=if !velocity_probe{if let Some(storage)=parameters.inference_storage(){if owned_inference::flow_needs_spill(field,original,&mut numeric,cancelled)?{Some(storage)}else{None}}else{None}}else{None};
+            let spill=if !velocity_probe||artwork_probe{
+                if let Some(storage)=parameters.inference_storage(){if owned_inference::flow_needs_spill(field,original,&mut numeric,cancelled)?{Some(storage)}else{None}}else{None}
+            }else{None};
             let output=if velocity_probe{
                 let time=inputs.get(time_name).ok_or("E_TYPE: exact lattice integration time")?;
                 let t=*time.values.first().filter(|v|v.is_finite()&&(0.0..=1.0).contains(*v)).ok_or("E_RANGE: lattice field time")?;
                 if time.values.iter().any(|v|*v!=t){return Err("E_SHAPE: synchronous lattice field time".into());}
-                calculate(original,t,&mut numeric)?
+                if artwork_probe{
+                    if let Some(storage)=spill{
+                        // Keep the actual field inputs, authenticated weights
+                        // and requested subject-page blend together throughout
+                        // the one source-free lattice observation.
+                        owned_inference::probe_paged_artwork_scoped(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,t,&artwork_contexts,scoped_blends.as_deref(),&mut numeric,cancelled)?
+                    }else{calculate(original,t,&mut numeric)?}
+                }else{calculate(original,t,&mut numeric)?}
             }else if let Some(storage)=spill{
                 if matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2)))||!artwork_contexts.is_empty(){
                     owned_inference::integrate_paged_artwork_scoped(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&artwork_contexts,scoped_blends.as_deref(),global_source.as_ref().map(|(v,g)|(v,*g)),global_frame.as_ref(),&mut numeric,cancelled)?

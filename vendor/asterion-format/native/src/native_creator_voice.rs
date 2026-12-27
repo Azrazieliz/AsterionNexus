@@ -4,6 +4,7 @@
 //! dependency pins remain unchanged; new fit support can call the old law.
 use super::*;
 use neutral::identity::RevisionManifest;
+#[path="native_artist_envelope.rs"] mod artist_envelope;
 
 fn selectors(value:&Value)->Result<Vec<String>>{
     if value.is_null(){return Ok(Vec::new());}

@@ -50,6 +50,11 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
             "target":growth["target"],"family":growth["family"],"growthKind":growth["growthKind"],
             "sparseCourse":growth["sparseCourse"],"branchMasterAndMomentBytes":growth["branchMasterAndMomentBytes"],"branchOperationEstimate":growth["branchOperationEstimate"],"qualityVerified":false});
     }
+    if state["request"]["derivative"]=="E05"{
+        if let Some(edition)=effective_proposal(state)["architecture"]["source"]["soundCapacityEdition"].as_str(){
+            result["soundCurriculum"]=json!(edition);
+        }
+    }
     b.output(&result)?;result["budget"]=b.receipt();Ok(result)
 }
 

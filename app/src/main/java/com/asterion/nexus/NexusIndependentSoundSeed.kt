@@ -53,6 +53,9 @@ internal object NexusIndependentSoundSeed {
         storage>=40L*767_780_610L&&memory>=512L*MIB -> "nexus.sound.concert.v9"
         else -> "nexus.sound.studio.v9"
     }
+    /** Advisory scheduling hint only. Signed native source admission
+     * still reopens and verifies this exact source on every actual course. */
+    internal fun declaredTier(c:Context):String?=read(record(c))?.optString("capacityEdition")?.takeIf{it.isNotEmpty()}
     @Synchronized fun open(c:Context,signal:CancellationSignal):Edition{
         NexusNativeHost.initialize(c);signal.throwIfCanceled()
         val f=record(c)

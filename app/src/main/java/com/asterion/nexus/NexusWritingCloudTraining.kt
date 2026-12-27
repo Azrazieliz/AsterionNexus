@@ -28,7 +28,7 @@ internal object NexusWritingCloudTraining {
         }
         val batch=NexusArtworkPartitions.writingBatch(c,prior,account,signal)
         if(batch.plan==null)return NexusWritingTraining.Status(batch.message,true,progressed=true)
-        if(batch.exhausted)return NexusWritingTraining.Status("Current admitted construction books and written originals have retained native language checkpoints. Full planning, revision and literary qualification remain separate.")
+        if(batch.exhausted)return NexusWritingLibraryTeacher.advance(c,account,signal,active)
         val row=batch.entries.single();val asset=row.getString("assetId");val sha=row.getString("sha256");val extent=row.getLong("bytes");val mime=row.getString("mime")
         val full=prior.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         fun live(){signal.throwIfCanceled();active();require(NexusNativePreparation.review(c,scope)==review&&p.same(checkNotNull(NexusArtworkTrainingSetup.writingConsent(c,account)),consent)){"The approved Writing Library changed."};NexusNativePreparation.requireLiveConnection(c,prior,true)}
@@ -76,7 +76,7 @@ internal object NexusWritingCloudTraining {
                 fun enrollment(q:JSONObject){NexusLibraryLearningExecution.checkEnrollment(q,id,"E07",binding,maximum,listOf(sha));NexusCreatorTraining.writingTopology(q)}
                 NexusCreatorDrafts(c,id).exclusive draft@{
                     val stored=NexusCreatorTraining.committedLibraryComponent(c,id,signal,::enrollment)
-                    fun retain(){boundary();NexusArtworkPartitions.writingComplete(c,account,sha,projection.sha,from,next,complete,NexusCreatorTraining.writingTerminal(c,id,signal));if(complete)NexusWritingOriginal.release(c,sha);prefs.edit().remove(id).remove(id+"-graph").commit()}
+                    fun retain(){boundary();NexusWritingLibraryTeacher.record(c,account,sha,projection.sha,windows);NexusArtworkPartitions.writingComplete(c,account,sha,projection.sha,from,next,complete,NexusCreatorTraining.writingTerminal(c,id,signal));if(complete)NexusWritingOriginal.release(c,sha);prefs.edit().remove(id).remove(id+"-graph").commit()}
                     if(stored?.progress?.getBoolean("complete")==true){retain();return@draft NexusWritingTraining.Status("Recovered exact native Writing checkpoint; continuing…",true,progressed=true)}
                     NexusLessonCustody.enroll(c,signal){
                         boundary();NexusNativeHost.initialize(c)

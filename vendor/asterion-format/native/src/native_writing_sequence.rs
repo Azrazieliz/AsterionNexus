@@ -8,6 +8,7 @@ use unicode_normalization::{char::is_combining_mark,UnicodeNormalization};
 #[path="native_writing_revision.rs"]mod revision;
 #[path="native_writing_agenda.rs"]mod agenda;
 #[path="native_writing_future_outline.rs"]mod future_outline;
+#[path="native_writing_temporal_frontier.rs"]mod temporal_frontier;
 
 fn text<'a>(q:&'a Value,key:&str)->Result<&'a str>{
     operative::field(q,key).and_then(|s|if s.trim().is_empty(){Err("E_TYPE: nonempty writing instruction".into())}else{Ok(s)})
@@ -641,7 +642,7 @@ Complete draft to revise:
             if q["retainNarrativeSemantic"]==true{
                 inputs["controls"]=json!({"retainManuscriptSemantics":true});
                 let selected_vocab=inputs["visualKnowledge"].as_array().is_some_and(|rows|rows.iter().any(|row|row["relations"]["semanticMemory"]["signatures"].as_object().is_some_and(|s|!s.is_empty())));
-                if !selected_vocab{if let Some(carriage)=carriage{inputs["controls"]["manuscriptSemanticCarry"]=carriage;}}
+                if !selected_vocab{if let Some(carriage)=&carriage{inputs["controls"]["manuscriptSemanticCarry"]=carriage.clone();}}
             }
             let specialist_route=&q["textSpecialistRoute"];
             if !specialist_route.is_null(){
@@ -650,12 +651,36 @@ Complete draft to revise:
             }
             let mut request=json!({"operation":"produce/document","seed":vec![0u8;32]});
             request["inputs"]=inputs;
-            let observed=self.invoke_metered(&request,b,cancel.clone())?;
+            let mut observed=self.invoke_metered(&request,b,cancel.clone())?;
             if observed["namespace"]!=self.source.namespace()||observed["revision"]!=self.source.revision(){
                 return Err("E_STALE: Writing changed during generation".into())
             }
             self.check_output_retention(&observed["dependencies"],"local",&cancel)?;
             if !specialist_route.is_null(){crate::native_session::text_specialists::writing_receipt(specialist_route,&observed["result"]["textSpecialistRouting"])?;}
+            let mut temporal_receipt=Value::Null;
+            if q["temporalFrontierPolicy"]=="scoped-transitive-repair/1"&&q["mode"]=="continue"&&methodology_guidance.is_null(){
+                let before=operative::digest_metered("production-probe",&observed["result"],&mut|n|b.charge(n,0))?;
+                let old=b.limits.work;let replay=q.get("temporalFrontierReplay");
+                let decision=if replay.is_some_and(|r|r["state"]=="resource-pending"){
+                    Ok((0,replay.unwrap().clone()))
+                }else{
+                    b.limits.work=b.work.saturating_add(old.saturating_sub(b.work)/8);
+                    let attempt=b.with_memory_cap(b.limits.memory_bytes/4,|b|temporal_frontier::choose(&observed["result"],carriage.as_ref(),b));
+                    b.limits.work=old;attempt
+                };
+                match decision{
+                    Ok((ordinal,mut receipt))=>{
+                        receipt["originalOperationDigest"]=json!(before);
+                        if replay.is_some_and(|r|r!=&receipt){return Err("E_INTEGRITY: retained Writing temporal frontier changed".into())}
+                        if ordinal>0{observed["result"]["values"].as_array_mut().ok_or("E_INTEGRITY: actual Writing frontier")?.swap(0,ordinal);}
+                        temporal_receipt=receipt;
+                    },
+                    Err(e)if replay.is_none()&&["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|p|e.to_string().starts_with(p))=>{
+                        b.check()?;temporal_receipt=json!({"schema":"asterion.writing-temporal-frontier/1","state":"resource-pending",
+                            "selectedOrdinal":0,"originalOperationDigest":before,"qualityAccepted":false,"canonicalWrite":false});
+                    },Err(e)=>return Err(e)
+                }
+            }
             let base_capture=request["inputs"]["captured_context"].as_str().ok_or("E_INTEGRITY: actual Writing capture")?;
             let (observed,input_digest,retake_evidence,retake_receipt)=self.methodology_retake(q,&request,base_capture,observed,&methodology_guidance,b,&cancel)?;
             let result=&observed["result"];
@@ -675,6 +700,7 @@ Complete draft to revise:
             }
             if !agenda_receipt.is_null(){answer["narrativeAgenda"]=agenda_receipt;}
             if !future_receipt.is_null(){answer["futureOutlineConditioning"]=future_receipt;}
+            if !temporal_receipt.is_null(){answer["temporalFrontierSelection"]=temporal_receipt;}
             if let Some(receipt)=retake_receipt{answer["methodologyAdaptiveEvidence"]=receipt;}
             if !methodology_guidance.is_null(){
                 let pending=||json!({"schema":"asterion.writing-methodology-observation/1","state":"resource-pending",

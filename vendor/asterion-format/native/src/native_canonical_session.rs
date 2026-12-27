@@ -114,10 +114,21 @@ impl NativeSession{
             if !known["entries"].as_array().is_some_and(|rows|rows.iter().any(|r|r["canonicalId"]==code)){return Err("E_IDENTITY: selected series conflicts with signed K01 identity".into());}
         }
         let bound=signed_query(self,"CH","character-source","characterNamespace",namespace,b)?;
-        let results=if bound["entries"].as_array().is_some_and(|r|!r.is_empty()){bound}else if crate::canonical_catalog::existing_character_spelling(&json!({"canonicalId":local})){signed_query(self,"CH","get","canonicalId",local,b)?}else{signed_query(self,"CH","resolve","name",name,b)?};
-        let candidates=results["entries"].as_array().ok_or("E_TYPE: canonical Character results")?.iter().filter(|r|r["lifecycle"]!="retired"&&(r["scope"]==code||r["series_code"]==code||r["series"]==code||r["relationships"].as_array().is_some_and(|rows|rows.iter().any(|x|x["target"]["canonicalNamespace"]=="SE"&&x["target"]["canonicalId"]==code)))).cloned().collect::<Vec<_>>();
-        if results["entries"].as_array().is_some_and(|rows|rows.iter().any(|e|e["character"]["namespace"]==namespace))&&candidates.is_empty(){return Err("E_IDENTITY: existing K01 association belongs to another series".into());}
-        if candidates.len()>1{return Ok(json!({"state":"character-review-required","series":code,"candidates":candidates,"published":false}));}
+        let reverse=bound["entries"].as_array().ok_or("E_TYPE: canonical Character reverse association")?;
+        let provider=crate::native_session::k07_evolution::intake_roster_key(series_row,local)?;
+        let exact=if let Some((work,id))=&provider{
+            let key=crate::native_session::k07_evolution::roster_source_key(work,id);
+            let result=signed_query(self,"CH","roster-source","sourceKey",&key,b)?;
+            result["entries"].as_array().ok_or("E_TYPE: signed provider roster results")?.clone()
+        }else{Vec::new()};
+        let spelling=if reverse.is_empty()&&exact.is_empty(){
+            let result=if crate::canonical_catalog::existing_character_spelling(&json!({"canonicalId":local})){signed_query(self,"CH","get","canonicalId",local,b)?}else{signed_query(self,"CH","resolve","name",name,b)?};
+            result["entries"].as_array().ok_or("E_TYPE: canonical Character results")?.clone()
+        }else{Vec::new()};
+        let candidates=match crate::native_session::k07_evolution::choose_intake_rows(reverse,&exact,&spelling,code,
+            provider.as_ref().map(|(work,id)|(work.as_str(),id.as_str()))){
+            Ok(rows)=>rows,Err(rows)=>return Ok(json!({"state":"character-review-required","series":code,"candidates":rows,"published":false})),
+        };
         let existing=candidates.first();
         if existing.is_some_and(|e|!e["character"].is_null()&&e["character"]["namespace"]!=namespace){return Ok(json!({"state":"existing-independent-character-conflict","candidates":candidates,"published":false}));}
         let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K07 profile")?.object;

@@ -16,7 +16,7 @@ internal object NexusCreatorWriting {
     class Invalid(reason: String) : IllegalArgumentException(reason)
 
     class Selection internal constructor(originals: List<Uri>, val boundaries: String,
-                                         inspected: NexusWritingIntake.Pin) {
+                                         inspected: NexusWritingIntake.Pin,val libraryTeacher:JSONObject?=null) {
         val originals: List<Uri> = Collections.unmodifiableList(originals.toList())
         val hashes: List<String> = Collections.unmodifiableList(inspected.hashes.toList())
         val job = inspected.job
@@ -27,7 +27,8 @@ internal object NexusCreatorWriting {
         internal fun continuation()=JSONObject().put("schema",CONTINUATION_SCHEMA)
             .put("profile","E07").put("job",job).put("binding",binding).put("maximum",maximumStorageBytes)
             .put("references",JSONArray(originals.map{it.toString()})).put("boundaries",boundaries)
-            .apply{if(pin.graph!=NexusWritingGraphProfiles.LEGACY)put("graphProfile",pin.graph.id)}
+            .apply{if(pin.graph!=NexusWritingGraphProfiles.LEGACY)put("graphProfile",pin.graph.id)
+                libraryTeacher?.let{put("libraryTeacher",NexusCorpusProtocol.copy(it))}}
     }
 
     private const val STORAGE = "com.android.externalstorage.documents"
@@ -96,6 +97,19 @@ internal object NexusCreatorWriting {
         return Selection(selected, boundaries, pin)
     }
 
+    /** The regular one-button Library Train grants source-derived studies,
+     * not manual teaching documents. Freeze the exact role payload and
+     * original evidence in the approved input binding. */
+    internal fun inspectDerived(c:Context,refs:List<Uri>,proof:JSONObject,signal:CancellationSignal,maximum:Long):Selection{
+        NexusWritingLibraryTeacher.requireLive(c,proof,signal)
+        val text=NexusWritingLibraryTeacher.verify(proof)
+        val raw=read(c,refs,signal).map{checkNotNull(it.sample)}
+        require(raw.zip(text).all{(bytes,literal)->bytes.contentEquals(NexusCorpusProtocol.utf8(literal))})
+        val boundaries="Source-derived literal ordering, continuation and reversible repair; no independently verified literary judgment. Evidence "+NexusCorpusProtocol.digest(proof)
+        val graph=NexusWritingGraphRouting.full(c,maximum,signal,allowSharedFoundation=true)
+        val pin=NexusWritingIntake.inspect(refs.map(Uri::toString),raw,boundaries,maximum,graph)
+        return Selection(refs,boundaries,pin,NexusCorpusProtocol.copy(proof))
+    }
     internal fun restore(c:Context,row:JSONObject,signal:CancellationSignal):Selection{
         require(row.get("schema")==CONTINUATION_SCHEMA&&row.get("profile")=="E07")
         val values = row.getJSONArray("references")
@@ -110,7 +124,13 @@ internal object NexusCreatorWriting {
         val raw=read(c,originals,signal).map{checkNotNull(it.sample)}
         val pin=NexusWritingIntake.inspect(originals.map(Uri::toString),raw,boundaries,maximum,NexusWritingGraphProfiles.frozen(row))
         requireExternalReads(c, originals)
-        return Selection(originals,boundaries,pin).also{require(NexusCorpusProtocol.same(it.continuation(),row))}
+        val proof=row.optJSONObject("libraryTeacher")?.let{value->
+            NexusWritingLibraryTeacher.requireLive(c,value,signal)
+            val expected=NexusWritingLibraryTeacher.verify(value)
+            require(boundaries.endsWith(NexusCorpusProtocol.digest(value))&&raw.zip(expected).all{(bytes,literal)->bytes.contentEquals(NexusCorpusProtocol.utf8(literal))})
+            NexusCorpusProtocol.copy(value)
+        }
+        return Selection(originals,boundaries,pin,proof).also{require(NexusCorpusProtocol.same(it.continuation(),row))}
     }
 
     private fun graphs(c: Context,graph:NexusWritingGraphProfiles): ByteArray = c.assets.open(graph.fullAsset).use { input ->
@@ -162,10 +182,16 @@ internal object NexusCreatorWriting {
         return drafts.exclusive {
             progress("Reopening all four Writing originals")
             checkCampaign()
+            selection.libraryTeacher?.let{NexusWritingLibraryTeacher.requireLive(c,it,signal)}
             if(backgroundRequest!=null)requireExternalReads(c, selection.originals)
             val sources = read(c, selection.originals, signal)
             val request = NexusWritingIntake.request(graphs(c,selection.pin.graph), selection.originals.map { it.toString() },
                 sources.map { checkNotNull(it.sample) }, selection.boundaries, selection.pin)
+            selection.libraryTeacher?.let{proof->
+                val expected=NexusWritingLibraryTeacher.verify(proof)
+                require(sources.map{checkNotNull(it.sample)}.zip(expected).all{(bytes,lit)->bytes.contentEquals(NexusCorpusProtocol.utf8(lit))})
+                request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").put("libraryDerivedWriting",NexusCorpusProtocol.copy(proof))
+            }
             signal.throwIfCanceled()
             val work = if(backgroundRequest==null)drafts.open(selection.binding)
                 else drafts.requireOpening(selection.binding,selection.originals.size)
@@ -176,6 +202,7 @@ internal object NexusCreatorWriting {
                 // URI permission alone is insufficient: a retained URI may
                 // now point at different bytes. Check each sample source.
                 checkCampaign()
+                selection.libraryTeacher?.let{NexusWritingLibraryTeacher.requireLive(c,it,signal)}
                 if(backgroundRequest!=null)requireExternalReads(c, selection.originals)
                 val current = read(c, selection.originals, signal).map { checkNotNull(it.sample) }
                 NexusWritingIntake.requireSame(selection.pin, current)

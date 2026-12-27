@@ -166,6 +166,14 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
     fun observedText():Set<String>{
         val assets=source.optJSONObject("ownedAssets")?:return emptySet()
         val out=linkedSetOf<String>()
+        source.optJSONObject("libraryDerivedWriting")?.let{proof->
+            val rows=proof.getJSONArray("rows")
+            for(i in 0 until rows.length()){
+                val evidence=rows.getJSONObject(i).getJSONObject("source")
+                out.add(hash(evidence.getString("originalSha256")))
+                out.add(hash(evidence.getString("projectionSha256")))
+            }
+        }
         val whitespace=Regex("\\s+")
         fun collect(text:String){
             val normalized=text.trim().lowercase().replace(whitespace," ")

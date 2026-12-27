@@ -380,6 +380,10 @@ impl InferenceScratchGrant{
         Ok(Self{root,maximum,writes})
     }
     pub(crate) fn resident_bytes(&self)->u64{std::mem::size_of::<Self>()as u64+self.root.as_os_str().len()as u64+256}
+    /// Actual trusted host capacity only, never a filesystem path or a
+    /// reservation. Every inference invocation still acquires its own lock
+    /// and independently meters physical storage and writes.
+    pub(crate) fn declared_limits(&self)->(u64,u64){(self.maximum,self.writes)}
     pub(crate) fn start(&self,b:&mut Budget<'_>,numeric:&mut NumericBudget,reads:Arc<operative::ReadMeter>)->Result<InferenceScratch>{
         b.check()?;
         // Directory creation belongs to the opening host (e.g. Android
@@ -2564,4 +2568,48 @@ pub(crate) fn inference_spill_fixture(root:&Path,b:&mut NumericBudget,c:&AtomicB
 fn graph_level_spill_and_heun_have_an_independent_reference(){
     let root=tempfile::tempdir().unwrap();let c=AtomicBool::new(false);let mut b=NumericBudget::new(32<<20,4_000_000_000);
     inference_spill_fixture(root.path(),&mut b,&c).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn actual_source_free_paged_probe_preserves_state_time_and_scoped_context_without_reimporting_weights(){
+    use crate::owned_inference as inf;
+    let root=tempfile::tempdir().unwrap();let stop=AtomicBool::new(false);
+    let result=(||->Result<()>{
+        let mut host=Budget::new(Limits{memory_bytes:64<<20,read_bytes:128<<20,output_bytes:128<<20,work:10_000_000,..Default::default()},&stop);
+        let store=Storage::open(root.path(),32<<20,None,&mut host)?;
+        store.admit_metadata(1<<20)?;store.grant(Arc::new(operative::ReadMeter::new(128<<20)),64<<20)?;
+        struct ProbeSource{visits:std::cell::Cell<usize>}
+        impl ParameterSource for ProbeSource{
+            fn load(&self,_:&str,_:&Value,_:&mut NumericBudget,_:&AtomicBool)->Result<Tensor>{Err("E_FIXTURE: direct resident parameter load".into())}
+            fn visit_f32(&self,_:&str,_:&Value,consume:&mut dyn FnMut(&[f32],&mut NumericBudget,&AtomicBool)->Result<()>,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+                self.visits.set(self.visits.get()+1);consume(&[0.125,-0.25,0.5,1.],b,c)
+            }
+        }
+        let source=ProbeSource{visits:std::cell::Cell::new(0)};let mut b=NumericBudget::new(16<<20,10_000_000);
+        let d=[0.125f32,-0.25,0.5,1.];let mut digest=Sha256::new();for v in d{digest.update(v.to_le_bytes());}
+        let s=json!([1,1,1,4]);let graph=json!({"version":1,"origin":"asterion-developed","inputs":{"state":{"shape":s},"time":{"shape":[1]},"native":{"shape":s},"native_mask":{"shape":s}},
+            "parameters":{"bias":{"shape":s,"dtype":"f32le","sha256":format!("{:x}",digest.finalize()),"bytes":16}},
+            "nodes":[{"id":"masked","op":"mul","inputs":["native","native_mask"],"shape":s,"attrs":{}},
+                {"id":"timed","op":"add","inputs":["state","time"],"shape":s,"attrs":{}},
+                {"id":"conditioned","op":"add","inputs":["timed","masked"],"shape":s,"attrs":{}},
+                {"id":"v","op":"add","inputs":["conditioned","bias"],"shape":s,"attrs":{}}],"outputs":{"velocity":"v"}});
+        let tensor=|v:Vec<f32>|Tensor::new(vec![1,1,1,4],v);
+        let state=tensor(vec![0.25,0.5,-0.75,1.])?;let native=tensor(vec![0.2,0.4,0.6,0.8])?;let mask=tensor(vec![1.,0.,1.,1.])?;
+        let pages=vec![(tensor(vec![1.,-1.,0.25,0.5])?,tensor(vec![1.,1.,0.,1.])?),
+            (tensor(vec![-0.5,0.75,1.25,-1.])?,tensor(vec![1.,1.,1.,1.])?)];
+        let weights=vec![None,Some(vec![0.,0.25,0.5,0.])];let time=0.375;
+        let inputs=BTreeMap::from([("state".into(),state.clone()),("native".into(),native.clone()),("native_mask".into(),mask.clone()),("time".into(),Tensor::new(vec![1],vec![time])?)]);
+        let observed=inf::probe_paged_artwork_scoped(&store,&graph,&inputs,&source,"state","time","velocity",&[1],time,&pages,Some(&weights),&mut b,&stop)?;
+        assert_eq!(source.visits.get(),1);
+        let mut expected=(0..4).map(|i|((state.values[i]+time)+native.values[i]*mask.values[i])+d[i]).collect::<Vec<_>>();
+        for (p,(values,mask)) in pages.iter().enumerate(){for i in 0..4{
+            let z=((state.values[i]+time)+values.values[i]*mask.values[i])+d[i];
+            if let Some(weights)=&weights[p]{if weights[i]!=0.{expected[i]+=(z-expected[i])*weights[i];}}else{expected[i]+=(z-expected[i])/(p+2)as f32;}
+        }}
+        assert_eq!(observed.values.iter().map(|v|v.to_bits()).collect::<Vec<_>>(),expected.iter().map(|v|v.to_bits()).collect::<Vec<_>>());
+        assert_eq!(inputs["state"].values,state.values);
+        assert!(store.written()>0);
+        Ok(())
+    })();result.unwrap();
 }

@@ -400,6 +400,13 @@ internal object NexusWritingSequence {
                 when(version){"1"->"same-scope-questions/1";"2"->"attributed-perspectives/2";"3"->"scoped-event-dependencies/3";"4"->"focused-event-recall/4";else->"character-objective-recall/5"}
             }else if(!olderPlan){current();NexusPhoneReview.save(file,expected("5"));"character-objective-recall/5"}else null
         }else null
+        val temporalFrontier=if(signed==null&&route==null&&plan.creative!=null&&adaptiveMethodology==null){
+            val file=AtomicFile(File(base,"$id.temporal-frontier-policy"))
+            val expected=JSONObject().put("schema","nexus.writing-temporal-frontier/1").put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
+            val retained=NexusPhoneReview.load(file)
+            if(retained!=null){require(p.same(retained,expected));true}
+            else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
+        }else false
         if(signed==null)remember(base,id,owner) else archive(base,id,owner)
         val original=JSONArray()
         val vm=Runtime.getRuntime()
@@ -614,6 +621,7 @@ internal object NexusWritingSequence {
                 if(adaptiveMethodology!=null)request.put("methodologyAdaptiveRevision",adaptiveMethodology)
                 if(narrativeTrajectories)request.put("manuscriptTrajectoryPolicy","source-state-trajectories/1")
                 if(narrativeAgenda!=null)request.put("manuscriptAgendaPolicy",narrativeAgenda)
+                if(temporalFrontier&&mode=="continue")request.put("temporalFrontierPolicy","scoped-transitive-repair/1")
                 fun grantKey()=p.digest(JSONObject().put("schema",SCHEMA).put("section",index).put("request",request)
                     .apply{if(provenance!=null)put("signedTask",provenance)})
                 var key=grantKey()
@@ -652,6 +660,9 @@ internal object NexusWritingSequence {
                         replay.getString("selectedCaptureSha256")==existing.getString("capturedSha256"))
                     request.put("methodologyAdaptiveReplay",replay)
                 }
+                if(request.has("temporalFrontierPolicy")&&existing!=null){
+                    request.put("temporalFrontierReplay",checkNotNull(existing.optJSONObject("temporalFrontierSelection")))
+                }
                 val wire=request.toString()
                 admit(p.utf8(wire).size.toLong())
                 current()
@@ -671,6 +682,11 @@ internal object NexusWritingSequence {
                     existing?.optJSONObject("methodologyAdaptiveEvidence")?.let{prior->require(p.same(prior,revision)){
                         "The native Methodology attempt sequence did not reproduce."
                     }}
+                }
+                if(request.has("temporalFrontierPolicy")){
+                    val receipt=observed.getJSONObject("temporalFrontierSelection")
+                    require(receipt.getString("schema")=="asterion.writing-temporal-frontier/1"&&!receipt.getBoolean("qualityAccepted")&&!receipt.getBoolean("canonicalWrite"))
+                    existing?.optJSONObject("temporalFrontierSelection")?.let{require(p.same(it,receipt))}
                 }
                 val text=observed.remove("text") as String
                 val bytes=p.utf8(text);val digest=observed.getString("literalSha256")

@@ -1228,7 +1228,14 @@ internal object NexusCreatorTraining {
             .optJSONObject("componentWritingInitialization")?.let{writingSource.put("componentWritingInitialization",it)}}
         else if(previousRequest==null&&recovered==null&&!explicitFoundation){
             val scope=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
-            if(scope!=null)NexusArtworkPartitions.writingHead(c,scope.account)?.let{writingSource.put("componentWritingInitialization",it)}
+            if(scope!=null)NexusArtworkPartitions.writingHead(c,scope.account)?.let{head->
+                writingSource.optJSONObject("libraryDerivedWriting")?.let{proof->
+                    require(proof.getString("account")==scope.account&&p.same(head,proof.getJSONObject("foundation"))){
+                        "The exact retained Library Writer foundation changed; keep the signed exercise course and reopen its source."
+                    }
+                }
+                writingSource.put("componentWritingInitialization",head)
+            }
         }
         NexusWritingWindows.adapt(c,reviewed,signed,previousRequest)
         NexusArchitectureEvolution.adapt(c,"E07",reviewed,signed,previousRequest,signal)
@@ -2271,6 +2278,37 @@ internal object NexusCreatorTraining {
                 source.optJSONObject("componentWritingParent")?.let{put("parent",it)}
             }
     }
+    /** A previously completed Library pass can initialize full-role
+     * self-supervision directly from its already authenticated byte pages.
+     * Never download or decode that original again merely for this course. */
+    internal fun retainedWritingTeacher(c:Context,head:JSONObject,signal:CancellationSignal):Triple<String,String,List<NexusWritingLibrarySamples.Window>> =
+        NexusCreatorDrafts(c,head.getString("job")).exclusive{
+            val id=head.getString("job");val actual=writingTerminal(c,id,signal)
+            require(actual.getString("requestSha256")==head.getString("requestSha256")&&actual.getString("checkpointSha256")==head.getString("checkpointSha256"))
+            val journal=Journal(c,id,signal=signal);val request=journal.read(0).json()
+            val source=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+            val windows=source.getJSONArray("literalWindows");val samples=request.getJSONArray("samples")
+            require(windows.length()>0&&windows.length()==samples.length())
+            val original=windows.getJSONObject(0).getString("originalSha256");val projection=windows.getJSONObject(0).getString("projectionSha256")
+            fun bytes(field:JSONObject,start:Int,length:Int):ByteArray{
+                val values=field.getJSONArray("values");require(start>=0&&length>0&&start+length<=values.length())
+                return ByteArray(length){i->val token=values.getInt(start+i);require(token in 8..263);(token-8).toByte()}
+            }
+            val result=(0 until windows.length()).map{i->
+                signal.throwIfCanceled();val descriptor=windows.getJSONObject(i)
+                require(descriptor.getString("originalSha256")==original&&descriptor.getString("projectionSha256")==projection)
+                val start=descriptor.getLong("prefixStart");val boundary=descriptor.getLong("targetStart");val end=descriptor.getLong("targetEnd")
+                val row=samples.getJSONObject(i)
+                val data=NexusCreatorSpans.observed(c.noBackupFilesDir.canonicalFile,id,row.getString("sampleSha256"))
+                require(data.size.toLong()==row.getLong("sampleBytes"))
+                val page=JSONObject(data.toString(Charsets.UTF_8));val fields=page.getJSONObject("fields")
+                val a=bytes(fields.getJSONObject("brief_tokens"),if(start==0L)1 else 0,Math.toIntExact(boundary-start))
+                val z=bytes(fields.getJSONObject("tokens"),1,Math.toIntExact(end-boundary))
+                require(sha(a)==descriptor.getString("prefixSha256")&&sha(z)==descriptor.getString("targetSha256"))
+                NexusWritingLibrarySamples.Window(start,boundary,a,z,descriptor.getBoolean("endOfWork"))
+            }
+            Triple(original,projection,result)
+        }
     private fun advanceWritingParent(c:Context,approved:JSONObject,journal:Journal,request:Signed,previous:Signed?,signal:CancellationSignal,full:Boolean=false):ByteArray{
         val wanted=approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getJSONObject(if(full)"componentWritingInitialization" else "componentWritingParent")
         val id=wanted.getString("job");require(id!=approved.getString("job"))

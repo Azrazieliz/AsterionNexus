@@ -608,7 +608,8 @@ internal object NexusArtworkPartitions {
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         val selection=NexusTrainingEvidencePriority.selection(c,NexusArtworkTrainingSetup.soundSelection(),prior)
         if(NexusTrainingEvidencePriority.exact(selection.optString(NexusTrainingEvidencePriority.FIELD)))prior?.let{
-            NexusTrainingEvidencePriority.soundFocus(c,it.job)?.let{focus->selection.put(NexusSoundReplayFocus.FIELD,focus)}
+            if(!NexusArtworkTrainingSetup.soundCurriculumNeedsUpgrade(c,it))
+                NexusTrainingEvidencePriority.soundFocus(c,it.job)?.let{focus->selection.put(NexusSoundReplayFocus.FIELD,focus)}
         }
         NexusNativeHost.initialize(c)
         NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->

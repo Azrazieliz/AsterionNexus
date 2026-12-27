@@ -106,6 +106,7 @@ internal object NexusCreatorFullPair {
     }
     fun selectSingleHeldout(c:Context,id:String,training:JSONObject,s:CancellationSignal):JSONObject{
         s.throwIfCanceled()
+        if(profile(training)=="K07")return NexusCreatorTaxonomyLessons.heldout(c,s,training)?:throw IndependentExerciseUnavailable()
         val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
         return exercise(bank,id,true,profile=profile(training))
     }
@@ -117,6 +118,8 @@ internal object NexusCreatorFullPair {
         val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
         fun keys(key:String)=diagnostic.getJSONArray(key).let{a->(0 until a.length()).map(a::getString).toSet()}
         val source=keys("sealedSources");val work=keys("sealedWorks")
+        if(!training.has("pairs")&&profile(training)=="K07")
+            return NexusCreatorTaxonomyLessons.heldout(c,s,training,source,work)?:throw IndependentExerciseUnavailable()
         val next=rows(training).map{row->exercise(bank,id,true,profile=profile(row),
             excludedSealedSources=source,excludedSealedWorks=work)}
         return if(training.has("pairs"))bundle(next) else next.single()
@@ -144,6 +147,14 @@ internal object NexusCreatorFullPair {
             val pin=listOf("sourceSha256","workSha256","receiptSha256").joinToString(":"){candidate.getString(it)}
             measured.getOrPut(pin){try{check(candidate)}catch(_:NexusResidentBudget.MemoryPressure){false}}
         }}
+        // K07's living authority remains independent. The ordinary learned
+        // constructor can study exact signed read-only proposal pairs as a
+        // seventh, separately admitted specialty. Historic six-role bundles
+        // keep their original format and their existing independent holdouts.
+        val taxonomy by lazy{if(heldOut)null else NexusCreatorLabFeedback.taxonomyLesson(c,s,effectiveLearned,excluded,admit)}
+        if(!heldOut&&p.digest(id).take(7).toInt(16)%7==6){
+            taxonomy?.let{pair->selection(setOf(pair.getString("sourceSha256")),true);return pair}
+        }
         val tested=mutableListOf<JSONObject>()
         var single:JSONObject?=null
         var remaining=false
@@ -198,6 +209,9 @@ internal object NexusCreatorFullPair {
         // six-specialty curriculum or a substitute for a later specialty.
         if(!heldOut&&(course!==bundle||single!=null))remaining=true
         val nativeSources=(tested+listOfNotNull(single)).map{it.getString("sourceSha256")}.toSet()
+        if(!heldOut&&!remaining){
+            taxonomy?.let{pair->selection(setOf(pair.getString("sourceSha256")),true);return pair}
+        }
         selection(selected.intersect(nativeSources),remaining)
         return course
     }

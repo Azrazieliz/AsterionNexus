@@ -24,6 +24,7 @@ use sha2::{Digest,Sha256};
 #[path="native_phonology.rs"]mod phonology;
 #[path="native_vocal_alignment.rs"]mod vocal_alignment;
 #[path="voice_delivery_clock.rs"]mod voice_delivery_clock;
+#[path="voice_pronunciation_choice.rs"]pub(crate) mod voice_pronunciation_choice;
 #[path="native_lyric_scansion.rs"]mod lyric_scansion;
 #[path="native_vocal_identity_evidence.rs"]mod vocal_identity_evidence;
 #[path="native_singing.rs"]mod singing;
@@ -286,7 +287,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"numeric.repeat"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"linear.rowProjection"|"knowledge.fit-domain"|"knowledge.evaluate-written"|"knowledge.evaluate-control"|"value.map-markers"|"geometry.proportions"|"appearance.compare"|"artist.transfer"|"voice.envelope"|"animation.transfer"|"image.transfer"|"image.rgba8"|"image.tileSlice"|"image.protectedMask"|"image.extentMask"|"image.textureCondition"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|"linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.refine-reference-texture"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"geometry.projected-footprint"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"numeric.bound-motion-curve"|"motion.sample-authored-finite"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"|"statistics.fit-pregraph-group-likelihood"|"statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"statistics.reviewed-concept-proposals"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.assemble-attached-material"|"geometry.reference-correspondence-schema"|"geometry.refine-reference-correspondence"|"geometry.refine-reference-texture"|"geometry.refine-generated-skin"|"geometry.diagnose-proposal"|"geometry.assemble-learned-pages"|"geometry.prepare-retained-surface"|"geometry.prepare-style-cage"|"geometry.apply-style-cage"|"geometry.construct-axis-assembly"|"geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-events"|"geometry.prepare-acquisition-views"|"geometry.prepare-acquisition-surface"|"geometry.prepare-acquisition-texture"|"geometry.prepare-acquisition-motion"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.bind-character-element-rig"|"geometry.edit-original-glb"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.observe-reopened-depth-color"|"geometry.recover-depth-bearing"|"geometry.recover-depth-color"|"geometry.acquire-volume-absorption"|"geometry.acquire-volume-affine"|"geometry.acquire-thin-sheet"|"geometry.acquire-uv-conductor"|"geometry.acquire-ideal-mirror"|"geometry.acquire-dielectric-slab"|"geometry.acquire-participating-medium"|"geometry.prepare-metered-clip-lighting"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.observe-stereo-motion-hinge"|
                     "creator.partition-context"|"creator.partition-context-v2"|"creator.partition-context-v3"|"creator.compose-proposals"|"creator.compose-proposals-v2"|"creator.compose-proposals-v3"|"creator.compose-proposals-v4"|"creator.compose-proposals-v5"|"creator.compose-proposals-v6"|"creator.compose-proposals-v7"|"creator.reconcile-proposals"|"creator.ground-proposals"|"creator.ground-proposals-v2"|"creator.ground-proposals-v3"|"creator.ground-proposals-v4"|"creator.ground-proposals-v5"|"creator.ground-proposals-v6"|"creator.ground-proposals-v7"|"creator.ground-proposals-v8"|"creator.ground-proposals-v9"|"creator.ground-proposals-v10"|"creator.ground-proposals-v11"|"creator.ground-proposals-v12"|"creator.choose-grounded"|"creator.structure-evidence"|"creator.structure-evidence-v2"|"creator.structure-evidence-v3"|"creator.structure-evidence-v4"|"creator.structure-evidence-v5"|"creator.structure-evidence-v6"|"creator.structure-evidence-v7"|"creator.structure-evidence-v8"|"creator.structure-evidence-v9"|"creator.structure-evidence-v10"|"creator.structure-evidence-v11"|"creator.structure-evidence-v12"|"creator.structure-evidence-v13"|"creator.structure-evidence-v14"|"creator.structure-evidence-v15"|"creator.structure-evidence-v16"|"creator.structure-evidence-v17"|"creator.structure-evidence-v18"|"image.recognition-relations"|"recognition.select-pinned-handles"|"bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
-                    "call"|"match"|"patch"|"semantic.reason"|"semantic.observe"|"semantic.compose"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"|"voice.balance-delivery-clock"=>{},
+                    "call"|"match"|"patch"|"semantic.reason"|"semantic.observe"|"semantic.compose"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"|"voice.balance-delivery-clock"|"voice.select-acquired-pronunciation"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
                 }
                 if operation=="call"{
@@ -544,7 +545,7 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 self.finish_numerical(&numerical,result)
             },
             "numeric.sum"|"numeric.bound-motion-curve"|"numeric.compare-sums"=>self.eval_numeric(op,e,scope,depth),
-            "text.resolve-pronunciation"|"text.acquire-pronunciation"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"voice.balance-delivery-clock"|
+            "text.resolve-pronunciation"|"text.acquire-pronunciation"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"voice.balance-delivery-clock"|"voice.select-acquired-pronunciation"|
             "text.scan-artist-lyrics"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"|"text.align-singing"|
             "signal.fit-nasal-branch"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"signal.fit-acoustics"|
             "signal.fit-room-decay"=>self.eval_voice(op,e,scope,depth),
@@ -2105,6 +2106,23 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
     #[inline(never)]
     fn eval_voice(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
         Ok(match op{
+            "voice.select-acquired-pronunciation"=>{
+                let request=self.eval(&e["request"],scope,depth+1)?;
+                let rows=list(&request["decoded"]["values"])?.len() as u64;
+                let text=request["transcript"].as_str().ok_or("E_TYPE: literal Voice text")?.len() as u64;
+                let inventory=list(&request["inventory"])?.len() as u64;
+                let capacity=request["capacity"].as_u64().ok_or("E_MODEL: actual Voice pronunciation capacity")?;
+                let workspace=text.checked_mul(32).and_then(|n|n.checked_add(inventory.saturating_mul(128))).and_then(|n|n.checked_add(rows.saturating_mul(64)))
+                    .and_then(|n|n.checked_add(capacity.checked_mul(512)?))
+                    .and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: acquired pronunciation workspace")?;
+                self.memory.reserve(workspace)?;self.account_memory_work()?;
+                let used=std::cell::Cell::new(0u64);let remaining=self.budget.limits.work.saturating_sub(self.budget.work);
+                let chosen=voice_pronunciation_choice::choose(&request,&|n|{
+                    self.budget.check()?;let next=used.get().checked_add(n).ok_or("E_LIMIT: acquired pronunciation work")?;
+                    if next>remaining{return Err("E_RESOURCE_EXHAUSTED: acquired pronunciation selection".into())}used.set(next);Ok(())
+                });
+                self.budget.charge(used.get(),0)?;chosen?
+            }
             "voice.balance-delivery-clock"=>{
                 let request=self.eval(&e["request"],scope,depth+1)?;
                 let rows=list(&request["durations"])?.len() as u64;
@@ -2643,6 +2661,21 @@ mod tests{
         let total=out.as_array().unwrap()[..3].iter().map(|x|(x.as_f64().unwrap()*160.).ceil()as u64).sum::<u64>();
         let original=input["durations"].as_array().unwrap()[..3].iter().map(|x|(x.as_f64().unwrap()*160.).ceil()as u64).sum::<u64>();
         assert_eq!(total,(original as f64/1.25).ceil()as u64);assert_eq!(out[3],8.);Ok(())
+    }
+    #[test]fn acquired_pronunciation_native_dispatch_selects_complete_unicode_candidate_with_unresolved_alternatives()->Result<()>{
+        let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
+            "body":{"op":"voice.select-acquired-pronunciation","request":{"op":"input","path":""}}});
+        let unit=|id,start,end|json!({"phone":id,"start":start,"end":end,"stress":0.5,"boundary":"word"});
+        let input=json!({"policy":voice_pronunciation_choice::POLICY,"transcript":"A 猫","language":"en","capacity":4,
+            "inventory":[{"id":1,"language":"en"},{"id":2,"language":"en"}],
+            "decoded":{"complete":false,"values":[
+                {"value":{"language":"en","units":[unit(1,0,1)]},"tokens":[1,2],"log_probability":-0.5},
+                {"value":{"language":"en","units":[unit(1,0,1),unit(2,2,3)]},"tokens":[1,2,3],"log_probability":-1.0}
+            ]}});
+        let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
+        let out=execute(&program,&input,&mut b,&mut|_,_,_,_|Err("no effects".into()))?;
+        assert_eq!(out["pronunciation"],input["decoded"]["values"][1]["value"]);
+        assert_eq!(out["proof"]["frontierComplete"],false);assert_eq!(out["proof"]["phoneCount"],2);Ok(())
     }
     #[test]fn cancelled_symbolic_scope_retains_admitted_copy_work(){
         let cancel=AtomicBool::new(false);

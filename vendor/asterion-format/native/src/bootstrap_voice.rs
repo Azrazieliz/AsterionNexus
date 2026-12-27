@@ -343,6 +343,13 @@ fn window(
     let lexical_continuity=causal_continuity&&crate::native_session::voice_phrase::lexical::admitted(src)?;
     let mut program = templates["window"].take();
     symbolically_bind(&mut program, &refs)?;
+    use crate::native_program::voice_pronunciation_choice as pronunciation_choice;
+    pronunciation_choice::bind(&mut program,inventory,cap)?;
+    for port in ["voicePronunciationChoice","voicePronunciationLanguage"]{
+        templates["productionContract"]["inputs"][port]=contract("e06","produce/voice",&[port],&[])["inputs"][port].clone();
+    }
+    program.pointer_mut("/body/value/body/body/fields/objects/items/1/fields/payload/fields").and_then(Value::as_object_mut)
+        .ok_or("E_MODEL: acquired Voice pronunciation receipt")?.insert("pronunciationChoice".into(),pronunciation_choice::proof());
     let delivery_control=src["voiceDeliveryControl"]==crate::native_session::voice_phrase::delivery_control::POLICY;
     let acoustic_stress=delivery_control&&measured_performance;
     if delivery_control{
@@ -363,8 +370,12 @@ fn window(
     bindings.truncate(end+1);
     plan["body"]["value"]["body"]=json!({"op":"record","fields":{
         "pronunciation":{"op":"var","name":"pronunciation"},
+        "pronunciationChoice":pronunciation_choice::proof(),
         "timeline":{"op":"var","name":"timeline"}}});
-    let mut plan_contract=contract("e06","plan/voice",&["instruction","phones","notes","revision","seed"],&["pronunciation","timeline"]);
+    let mut plan_contract=contract("e06","plan/voice",&["instruction","phones","notes","revision","seed"],&["pronunciation","timeline","pronunciationChoice"]);
+    for port in ["voicePronunciationChoice","voicePronunciationLanguage"]{
+        plan_contract["inputs"][port]=contract("e06","plan/voice",&[port],&[])["inputs"][port].clone();
+    }
     if delivery_control{
         plan_contract["inputs"]["voiceDelivery"]=contract("e06","plan/voice",&["voiceDelivery"],&[])["inputs"]["voiceDelivery"].clone();
         plan["body"]["value"]["body"]["fields"]["voiceDelivery"]=crate::native_session::voice_phrase::delivery_control::input();
@@ -386,7 +397,7 @@ fn window(
     if let Some((program,mut exact_contract))=contextual{
         // Use exact operation-specific contract identity; clone optional
         // ports from the matched base planner rather than dropping them.
-        let mut own=contract("e06","plan/voice-contextual",&["instruction","phones","notes","revision","seed","voicePriorText"],&["pronunciation","timeline","voicePriorText"]);
+        let mut own=contract("e06","plan/voice-contextual",&["instruction","phones","notes","revision","seed","voicePriorText"],&["pronunciation","timeline","voicePriorText","pronunciationChoice"]);
         own["inputs"]=exact_contract["inputs"].take();
         let _contextual=em.mechanism("plan/voice-contextual",program,"native.program",own,true,b)?;
     }
@@ -473,6 +484,7 @@ fn window(
         "nativeStateRetained":true,"sampleRate":rate,"maximumSamples":samples,"acousticHopSamples":refs["hop"],
         "contextCapacity":count,"mechanism":mid,"canonicalIdentity":null,
         "description":"Speak an utterance, or supply explicit phone corrections and one pitched note per segment. No speaker identity is asserted."});
+    production_card["pronunciationChoicePolicy"]=json!(pronunciation_choice::POLICY);
     if delivery_control{
         production_card["deliveryControlPolicy"]=json!(crate::native_session::voice_phrase::delivery_control::POLICY);
         production_card["balancedDeliveryClockPolicy"]=json!(crate::native_session::voice_phrase::delivery_control::BALANCED_CLOCK_POLICY);

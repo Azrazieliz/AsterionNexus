@@ -322,7 +322,8 @@ fn object<'a>(row: &'a Value, k: &str) -> Result<&'a serde_json::Map<String, Val
         .ok_or_else(|| format!("E_INCOMPLETE: {k}").into())
 }
 
-fn studies(request: &Value) -> Result<Value> {
+#[path="bootstrap_writing_library_teacher.rs"] mod writing_library_teacher;
+fn studies(request: &Value,b:&mut Budget<'_>) -> Result<Value> {
     let source = &request["proposal"]["architecture"]["source"];
     let writing = &source["ownedAssets"]["initialWriting"];
     exact(writing, &["studies", "declaredBoundaries"])?;
@@ -337,6 +338,8 @@ fn studies(request: &Value) -> Result<Value> {
         return Err("E_EVIDENCE: explicit writing boundaries required".into());
     }
     let inputs = &writing["studies"];
+    let derived=source.get("libraryDerivedWriting").map(|proof|writing_library_teacher::verify(proof,inputs,b)).transpose()?;
+
     exact(inputs, &["language", "narrative", "continuity", "revision"])?;
     let mut ids = BTreeSet::new();
     let mut out = json!({});
@@ -366,6 +369,7 @@ fn studies(request: &Value) -> Result<Value> {
             );
         }
         out[role] = json!({"text":text,"sha256":digest,"bytes":text.len(),"component":component});
+        if let Some(evidence)=&derived{out[role]["libraryDerivedEvidence"]=evidence.clone();}
     }
     Ok(out)
 }
@@ -536,7 +540,7 @@ pub(super) fn source_bound(request: &Value, work: &Work, b: &mut Budget<'_>) -> 
             sound::observations(request, work, b)?;
             Ok(true)
         }
-        Some("E07") => Ok(selectors(request).is_ok() && studies(request).is_ok()),
+        Some("E07") => Ok(selectors(request).is_ok() && studies(request,b).is_ok()),
         Some("E08") => recognition::source_bound(request, work, b),
         _ => Ok(false),
     }
@@ -1008,7 +1012,7 @@ pub(super) fn compile(
     if seed.is_some() {
         return Err("E_PERMISSION: pre-Creator evidence belongs only to E09".into());
     }
-    let observed = studies(request)?;
+    let observed = studies(request,b)?;
     let arch = &request["proposal"]["architecture"];
     let assets = &arch["source"]["ownedAssets"];
     let (tokenizer, tokenizer_pin) = tokenizer(assets, vocabulary, b)?;
@@ -1142,7 +1146,7 @@ pub(super) fn compile(
             json!({
             "title":name,"competencies":[name],"mechanism":[mechanism],
             "evidence":[observed[name]["sha256"]],"status":"construction-evidence",
-            "demonstrations":[{"object":artifact,"label":"Authorized original"}]}),
+            "demonstrations":[{"object":artifact,"label":if observed[name].get("libraryDerivedEvidence").is_some(){"Derived from observed Library source"}else{"Authorized original"}}]}),
             b,
         )?;
         evidence.push(id);

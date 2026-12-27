@@ -144,6 +144,19 @@ internal object NexusPrivateWritingOriginals {
         return pins.map { NexusWrittenOriginal(locator(c, it), it.sha) }
     }
 
+    /** Exact derived study bytes are kept separately from the owner's
+     * manual last-authored pointer. Source authority is the verified
+     * Library teacher proof, never the existence of these private files. */
+    internal fun saveDerivedLesson(c:Context,text:List<String>,signal:CancellationSignal):List<NexusWrittenOriginal>{
+        require(text.size==Role.entries.size)
+        val root=root(c)
+        return Role.entries.map{role->
+            val original=P.utf8(text[role.ordinal]);val pin=Pin(role,P.digest(text[role.ordinal]))
+            require(original.size in 1..MAX_ORIGINAL&&String(original,Charsets.UTF_8)==text[role.ordinal])
+            save(root,pin,original,signal)
+            NexusWrittenOriginal(locator(c,pin),pin.sha)
+        }
+    }
     fun reopenLesson(c: Context, signal: CancellationSignal): List<NexusWrittenOriginal>? {
         signal.throwIfCanceled()
         val root = root(c)

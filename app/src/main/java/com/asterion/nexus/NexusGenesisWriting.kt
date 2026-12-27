@@ -65,6 +65,11 @@ internal object NexusGenesisWriting {
         require(initial.getJSONArray("declaredBoundaries").texts().single().isNotBlank())
         val content=initial.getJSONObject("studies")
         require(keys(content)==studies.toSet())
+        source.optJSONObject("libraryDerivedWriting")?.let{proof->
+            val expected=NexusWritingLibraryTeacher.verify(proof)
+            require(studies.map{content.getString(it)}==expected&&
+                initial.getJSONArray("declaredBoundaries").getString(0).endsWith(p.digest(proof)))
+        }
         val originals=auth.getJSONArray("originals").texts()
         require(originals.toSet().size==4&&originals==studies.map{p.digest(content.get(it) as String)})
         val recipe=proposal.getJSONObject("acquisition")

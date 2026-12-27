@@ -31,7 +31,12 @@ fn topology(program:&Value)->Result<(&[Value],&Rows,&Rows,&Rows)>{
 /// Conservative last-use simulation, including a complete active operator's
 /// arrays and the independent reference workspace. It does not sum every
 /// parameter in a sequential graph as if all were simultaneously resident.
-pub(super) fn needed_bytes(program:&Value,b:&mut Budget,c:&AtomicBool)->Result<u64>{
+pub(super) struct RouteResources{pub resident_bytes:u64,pub record_peak_bytes:u64,pub one_field_write_bytes:u64}
+pub(super) fn needed_bytes(program:&Value,b:&mut Budget,c:&AtomicBool)->Result<u64>{Ok(route_resources(program,b,c)?.resident_bytes)}
+/// Same shape-only liveness traversal, with actual logical record storage
+/// and one field's writes. Values omit pinned other-page records,
+/// asynchronous workspace, physical cache overhead and Heun integration.
+pub(super) fn route_resources(program:&Value,b:&mut Budget,c:&AtomicBool)->Result<RouteResources>{
     let(nodes,inputs,parameters,outputs)=topology(program)?;
     let base=b.live_bytes;
     b.with_live_scope(|b|{
@@ -39,27 +44,30 @@ pub(super) fn needed_bytes(program:&Value,b:&mut Budget,c:&AtomicBool)->Result<u
         let mut refs=references(nodes,outputs)?;let mut live=BTreeMap::<String,u64>::new();let mut total=0u64;let mut peak=0u64;
         b.reserve(((nodes.len()+inputs.len()+parameters.len())as u64).checked_mul(192).ok_or("E_LIMIT: inference liveness index")?)?;
         for(name,v)in inputs{let n=bytes(&integers(&v["shape"])?,4)?;total=total.checked_add(n).ok_or("E_LIMIT: inference inputs")?;live.insert(name.clone(),n);}
-        peak=peak.max(total);
+        peak=peak.max(total);let mut record_peak=total;let mut written=total;
         while let Some(idx)=ready.candidates().first().copied(){
             let node=&nodes[idx];let id=field(node,"id")?;let ns=graph_inputs(node)?;let mut operands=0u64;
             for name in &ns{
                 b.charge(1,c)?;
                 if !live.contains_key(*name){
                     let d=parameters.get(*name).ok_or("E_MODEL: inference parameter edge")?;
-                    let n=bytes(&integers(&d["shape"])?,4)?;total=total.checked_add(n).ok_or("E_LIMIT: inference parameter residency")?;live.insert((*name).to_owned(),n);
+                    let n=bytes(&integers(&d["shape"])?,4)?;total=total.checked_add(n).ok_or("E_LIMIT: inference parameter residency")?;
+                    written=written.checked_add(n).ok_or("E_LIMIT: actual field parameter writes")?;live.insert((*name).to_owned(),n);
                 }
                 operands=operands.checked_add(live[*name]).ok_or("E_LIMIT: inference operand estimate")?;
             }
             let out=bytes(&integers(&node["shape"])?,4)?;
             peak=peak.max(total.checked_add(operands.checked_mul(3).ok_or("E_LIMIT: inference operand workspace")?).and_then(|n|n.checked_add(out.checked_mul(4)?)).ok_or("E_LIMIT: inference primitive peak")?);
-            total=total.checked_add(out).ok_or("E_LIMIT: inference output residency")?;live.insert(id.to_owned(),out);
+            total=total.checked_add(out).ok_or("E_LIMIT: inference output residency")?;
+            record_peak=record_peak.max(total);written=written.checked_add(out).ok_or("E_LIMIT: actual field node writes")?;live.insert(id.to_owned(),out);
             for name in ns{let n=refs.get_mut(name).ok_or("E_INVARIANT: graph reference")?;*n=n.checked_sub(1).ok_or("E_INVARIANT: graph reference underflow")?;
                 if *n==0{total=total.checked_sub(live.remove(name).ok_or("E_INVARIANT: graph liveness")?).ok_or("E_INVARIANT: graph residency")?;}}
             if !refs.contains_key(id){total=total.checked_sub(live.remove(id).ok_or("E_INVARIANT: unused graph result")?).ok_or("E_INVARIANT: graph residency")?;}
             ready.complete(idx)?;
         }
         ready.finish()?;
-        peak.checked_add(4<<20).and_then(|n|n.checked_add(b.live_bytes-base)).ok_or_else(||"E_LIMIT: inference resident requirement".into())
+        let resident_bytes=peak.checked_add(4<<20).and_then(|n|n.checked_add(b.live_bytes-base)).ok_or("E_LIMIT: inference resident requirement")?;
+        Ok(RouteResources{resident_bytes,record_peak_bytes:record_peak,one_field_write_bytes:written})
     })
 }
 pub(super) fn needs_spill(program:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
@@ -188,8 +196,10 @@ pub(super) fn execute(store:&dyn CheckpointStorage,program:&Value,inputs:&BTreeM
 /// Heun state, both velocity fields and the predictor live in authenticated
 /// private records. Keep exactly the f32 operations and rounding of integrate().
 pub(super) fn integrate(store:&dyn CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
-    state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,contexts:&[(Tensor,Tensor)],scoped:Option<&[Option<Vec<f32>>]>,global:Option<(&Tensor,f32)>,frame:Option<&artwork_frame::ArtworkFieldFrame>,cache_parameters:bool,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
-    if steps==0||steps.checked_mul(2).is_none()||state_name==time_name{return Err("E_MODEL: invalid paged flow integration".into());}
+    state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,contexts:&[(Tensor,Tensor)],scoped:Option<&[Option<Vec<f32>>]>,global:Option<(&Tensor,f32)>,frame:Option<&artwork_frame::ArtworkFieldFrame>,cache_parameters:bool,probe_time:Option<f32>,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
+    if state_name==time_name||probe_time.is_none()&&(steps==0||steps.checked_mul(2).is_none())||
+        probe_time.is_some_and(|t|!t.is_finite()||!(0.0..=1.0).contains(&t)||global.is_some()||frame.is_some()){
+        return Err("E_MODEL: invalid paged flow integration or exact velocity probe".into());}
     let original=inputs.get(state_name).ok_or("E_MODEL: initial flow state")?;
     let shape=&original.shape;let count=extent(shape)?;
     if let Some(weights)=scoped{
@@ -357,6 +367,19 @@ pub(super) fn integrate(store:&dyn CheckpointStorage,program:&Value,inputs:&BTre
                 Ok(result)
             })
         };
+        // A shared Foundation lattice owns the integration outside this
+        // window. Return the actual field at its one supplied state/time,
+        // using the same private immutable parameter bank across all
+        // context pages. Do NOT perform an extra local predictor/corrector
+        // step or report a locally integrated state as a raw velocity.
+        if let Some(time)=probe_time{
+            let velocity=eval(&state,time,&[&state],b)?;
+            b.reserve(metadata(&velocity,b)?)?;
+            let result=load(store,&velocity,b,c)?;
+            b.charge(1,c)?;store.retain_live(&[],b,c)?;
+            b.acceleration.record_paged("artwork-shared-velocity","exact-single-state-time");
+            return Ok(result);
+        }
         for step in 0..steps{
             b.charge((count as u64).checked_mul(6).ok_or("E_LIMIT: paged flow integration work")?,c)?;
             let replacement=b.with_live_scope(|b|{

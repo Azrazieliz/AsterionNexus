@@ -184,6 +184,15 @@ internal object NexusCreatorLabFeedback {
         }
         s.throwIfCanceled();NexusPhoneReview.save(record(c,pin.sha),measured);return measured
     }
+    /** K07 lives under independent taxonomy authority. Its exact read-only
+     * semantic pairs can teach a proposal, but never masquerade as a
+     * Creator-produced, downstream-qualified complete Knowledge file. */
+    fun taxonomyLesson(c:Context,s:CancellationSignal,learned:Set<String>,excluded:(String)->Boolean,
+                       fits:((JSONObject)->Boolean)?):JSONObject?=try{
+        NexusCreatorTaxonomyLessons.select(c,s,learned,excluded,fits)
+    }catch(stop:android.os.OperationCanceledException){throw stop}
+    catch(_:Exception){s.throwIfCanceled();null}
+
     fun testedConstructions(c:Context,s:CancellationSignal,maximum:Int,learned:Set<String> = emptySet(),
                             profile:String?=null):List<JSONObject>{
         require(maximum>0)

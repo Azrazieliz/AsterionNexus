@@ -418,17 +418,50 @@ impl NativeSession{
             };
             let shared=roster(&flow)?.intersection(&roster(&ordinary)?).cloned().collect::<BTreeSet<_>>();
             if shared.is_empty(){Value::Null}else{
-                let mut heads=serde_json::Map::new();
+                let context=self.canvas_program(&op("context"),b)?;
+                let source_policy=&context["artworkCorpusFlowProjection"]["selfSupervision"];
+                // These identities are admitted by exact immutable numeric
+                // curriculum markers, not inferred from names or arity.
+                let hierarchy=[
+                    ("globalSceneGrid",crate::owned_artwork_corpus::scene_grid::POLICY,crate::owned_artwork_corpus::scene_grid::ID),
+                    ("hierarchicalCoarseVelocity",crate::owned_artwork_corpus::coarse_velocity::POLICY,crate::owned_artwork_corpus::coarse_velocity::ID),
+                    ("hierarchicalFineVelocity",crate::owned_artwork_corpus::fine_velocity::POLICY,crate::owned_artwork_corpus::fine_velocity::ID)
+                ].into_iter().filter_map(|(key,policy,id)|if source_policy[key]==policy&&shared.contains(id){Some(id)}else{None}).collect::<BTreeSet<_>>();
+                let working=self.available_memory()?.min(b.limits.memory_bytes)/2;
+                let mut heads=serde_json::Map::new();let mut hierarchy_heads=serde_json::Map::new();let mut hierarchy_deferred=false;
                 for (name,program) in [("flow",&ordinary),("flow-source",&flow)]{
-                    let bytes=self.available_memory()?.min(b.limits.memory_bytes)/2;
-                    let mut numeric=crate::owned_inference::Budget::new(bytes,b.limits.work.saturating_sub(b.work));
-                    let (_,base)=crate::owned_inference::route_specialists(&program["field"],&json!([]),&mut numeric,b.cancellation())?;
-                    b.charge(numeric.work,0)?;
+                    let mut numeric=crate::owned_inference::Budget::new(working,b.limits.work.saturating_sub(b.work));
+                    let (base_graph,base)=crate::owned_inference::route_specialists(&program["field"],&json!([]),&mut numeric,b.cancellation())?;
                     heads.insert(name.to_owned(),json!({"totalParameterElements":base["totalParameterElements"],
                         "baseParameterElements":base["activeParameterElements"]}));
+                    if hierarchy.len()>=2&&!hierarchy_deferred{
+                        let qualified=numeric.with_live_scope(|numeric|->Result<Value>{
+                            let (composed,route)=crate::owned_inference::route_specialists(&program["field"],&json!(hierarchy),numeric,b.cancellation())?;
+                            let base_cost=crate::owned_inference::flow_route_resources(&base_graph,numeric,b.cancellation())?;
+                            let group_cost=crate::owned_inference::flow_route_resources(&composed,numeric,b.cancellation())?;
+                            Ok(json!({"activeParameterElements":route["activeParameterElements"],"activeNodes":route["activeNodes"],
+                                "baseResources":base_cost,"composedResources":group_cost}))
+                        });
+                        match qualified{
+                            Ok(actual)=>{hierarchy_heads.insert(name.to_owned(),actual);},
+                            Err(err) if err.to_string().contains("E_RESOURCE_EXHAUSTED")=>{hierarchy_deferred=true;},
+                            Err(err)=>return Err(err),
+                        }
+                    }
+                    b.charge(numeric.work,0)?;
                 }
-                json!({"schema":"asterion.artwork-specialist-catalog/1","shared":shared,"heads":heads,
-                    "availableWorkingBytes":self.available_memory()?.min(b.limits.memory_bytes)/2,"competenceVerified":false})
+                let mut catalog=json!({"schema":"asterion.artwork-specialist-catalog/1","shared":shared,"heads":heads,
+                    "availableWorkingBytes":working,"competenceVerified":false});
+                if hierarchy.len()>=2{
+                    if hierarchy_deferred{catalog["hierarchyStatus"]=json!("inspection-resource-deferred");catalog["hierarchyIdentities"]=json!(hierarchy);}
+                    else{
+                        let (storage,writes)=self.inference_scratch.as_ref().map_or((0,0),|grant|grant.declared_limits());
+                        let writes=writes.min(b.limits.output_bytes.saturating_sub(b.output_bytes));
+                        catalog["hierarchy"]=json!({"schema":"asterion.artwork-acquired-scene-hierarchy-route/1","identities":hierarchy,"heads":hierarchy_heads,
+                            "scratchStorageGrantBytes":storage,"scratchWriteGrantBytes":writes,"measuredDeviceExecution":false,"competenceVerified":false});
+                    }
+                }
+                catalog
             }
         }else{Value::Null};
         drop(flow);
@@ -544,7 +577,7 @@ impl NativeSession{
                 config["artworkAnalyticFoundation"]=json!(true);
             }
             if w%lw==0&&h%lh==0&&(lc as u64*lh as u64*lw as u64*8+65536)<=q["maximumWireBytes"].as_u64().unwrap_or(b.limits.output_bytes).min(b.limits.output_bytes){
-                config["artworkLattice"]=json!({"schema":"asterion.artwork-shared-heun/1","latentChannels":lc,"pixelStride":[w/lw,h/lh]});
+                config["artworkLattice"]=json!({"schema":"asterion.artwork-shared-heun/1","latentChannels":lc,"pixelStride":[w/lw,h/lh],"wholeFrameVelocity":"asterion.artwork-shared-global-velocity/1"});
             }
         }
         let relational_context=q["artworkRelationalContext"]==crate::native_session::initial_acquisition::RELATIONAL_PAGES;
@@ -863,6 +896,12 @@ impl NativeSession{
         }else{None};
         let lattice_velocity=lattice_kind==Some("velocity");
         let lattice_decode=lattice_kind==Some("decode");
+        let whole_frame_velocity=lattice.and_then(|row|row.get("wholeFrameVelocity"));
+        if let Some(mode)=whole_frame_velocity{
+            if mode!="asterion.artwork-shared-global-velocity/1"||!lattice_velocity||x!=0||y!=0||cw<w||ch<h||(cw==w&&ch==h){
+                return Err("E_SCOPE: exact source-free whole-frame velocity observation".into());
+            }
+        }
         let n=w*h;
         let reserve=(n*channels*240+lc*lh*lw*192+slots*dim*192+1048576)as u64;
         let _held=match self.reserve_external(reserve){Ok(v)=>v,Err(_)=>{
@@ -1092,7 +1131,7 @@ impl NativeSession{
             let bytes=(subjects as u64).checked_mul(lh as u64).and_then(|v|v.checked_mul(lw as u64)).and_then(|v|v.checked_mul(2*(std::mem::size_of::<Value>()as u64+4))).and_then(|v|v.checked_add(construction_pages.len()as u64*64)).ok_or("E_LIMIT: actual local appearance scope workspace")?;
             if bytes>0{_scoped_memory=Some(self.reserve_external(bytes)?);}
             let (pages,weights,proof)=if let Some(frame)=foundation_scope{
-                scoped_context::route_foundation(construction_pages,&q["artworkConstruction"],[x,y,w,h],[cw,ch],[lw,lh],frame,b)?
+                scoped_context::route_foundation(construction_pages,&q["artworkConstruction"],if whole_frame_velocity.is_some(){[0,0,cw,ch]}else{[x,y,w,h]},[cw,ch],[lw,lh],frame,b)?
             }else{scoped_context::route(construction_pages,&q["artworkConstruction"],[x,y,w,h],[cw,ch],[lw,lh],b)?};
             construction_pages=pages;scoped_receipt=proof;Some(weights)
         }else{
@@ -1115,6 +1154,7 @@ impl NativeSession{
             let velocity=lattice_wire(&result["outputs"]["state"].take(),lc,lh,lw,b)?;
             let mut answer=json!({"revision":self.source.revision(),"artworkHead":label,"artworkLattice":{"schema":"asterion.artwork-shared-heun/1",
                 "kind":"velocity","time":time,"shape":[1,lc,lh,lw],"inputWireSha256":digest,"velocity":velocity},"qualityAccepted":false});
+            if whole_frame_velocity.is_some(){answer["artworkLattice"]["wholeFrameVelocity"]=json!("asterion.artwork-shared-global-velocity/1");answer["artworkLattice"]["wholeFrame"]=json!([cw,ch]);}
             if specialist_selection.is_some(){answer["artworkSpecialistRouting"]=result["specialistRouting"].take();}
             if relational_context{answer["artworkRelationalContext"]=relation_receipt.clone();}
             if foundation_scope.is_some(){

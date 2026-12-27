@@ -25,7 +25,7 @@ internal object NexusArtworkSpecialistCandidates {
     }
     private fun wire(value:Set<String>?)=value?.let{JSONArray(it.sorted())}?:JSONObject.NULL
 
-    data class Catalog(val roster:Set<String>,val preferFull:Boolean){
+    data class Catalog(val roster:Set<String>,val preferFull:Boolean,val hierarchy:Set<String> = emptySet()){
         companion object{
             /** The exact signed plan outlives fluctuating memory and process
              * restarts. A current native inspection must still prove the
@@ -40,6 +40,17 @@ internal object NexusArtworkSpecialistCandidates {
                     val a=prior.getJSONObject("heads").getJSONObject(name)
                     val b=live.getJSONObject("heads").getJSONObject(name)
                     for(key in listOf("totalParameterElements","baseParameterElements"))require(a.getLong(key)==b.getLong(key))
+                }
+                // A historical work plan may predate group exploration.
+                // Never silently add it to a resumed candidate. When its
+                // exact hierarchy is recorded, verify actual topology/cost
+                // but retain the original observed resource preference.
+                prior.optJSONObject("hierarchy")?.let{a->
+                    val b=live.optJSONObject("hierarchy")
+                    if(b!=null)require(a.getString("schema")==b.getString("schema")&&ids(a.getJSONArray("identities"))==ids(b.getJSONArray("identities"))&&
+                        NexusCorpusProtocol.canonical(a.getJSONObject("heads"))==NexusCorpusProtocol.canonical(b.getJSONObject("heads")))
+                    else require(live.optString("hierarchyStatus")=="inspection-resource-deferred"&&
+                        ids(a.getJSONArray("identities"))==ids(live.getJSONArray("hierarchyIdentities")))
                 }
                 return prior
             }
@@ -58,7 +69,36 @@ internal object NexusArtworkSpecialistCandidates {
                     // explicit and paged routes remain available at any size.
                     total<=working/4
                 }
-                return Catalog(roster,fits)
+                val hierarchy=spec.optJSONObject("hierarchy")?.let{group->
+                    require(group.getString("schema")=="asterion.artwork-acquired-scene-hierarchy-route/1"&&group.get("measuredDeviceExecution")==false&&group.get("competenceVerified")==false)
+                    val actual=ids(group.getJSONArray("identities"))
+                    require(actual.size in 2..3&&roster.containsAll(actual)&&setOf("artwork-scene-grid","artwork-coarse-velocity","artwork-fine-velocity").containsAll(actual))
+                    val storage=group.getLong("scratchStorageGrantBytes");val writes=group.getLong("scratchWriteGrantBytes")
+                    require(storage>=0&&writes>=0)
+                    var eligible=true
+                    for(name in listOf("flow","flow-source")){
+                        val head=heads.getJSONObject(name);val cost=group.getJSONObject("heads").getJSONObject(name)
+                        val active=cost.getLong("activeParameterElements");val base=head.getLong("baseParameterElements")
+                        require(active in base..head.getLong("totalParameterElements")&&cost.getLong("activeNodes")>0)
+                        val baseCost=cost.getJSONObject("baseResources");val combined=cost.getJSONObject("composedResources")
+                        for(value in listOf(baseCost,combined)){
+                            require(value.getLong("residentBytes")>0&&value.getLong("recordPeakBytes")>0&&value.getLong("oneFieldWriteBytes")>0&&value.get("includesAllContextPages")==false)
+                        }
+                        val extraWeights=Math.multiplyExact(active-base,4L)
+                        // Shape-only actual liveness can select a compact
+                        // hierarchy even when the full acquired bank cannot
+                        // reside. Paged preference compares the real host
+                        // grant and leaves the storage fraction reserved by
+                        // the native cache. Per-page/runtime grants remain
+                        // independently authoritative; no quality claim.
+                        val resident=combined.getLong("residentBytes")<=working
+                        val paged=storage>0&&writes>0&&combined.getLong("recordPeakBytes")<=storage-storage/4&&
+                            extraWeights<=storage/4&&combined.getLong("oneFieldWriteBytes")<=writes
+                        eligible=eligible&&(resident||paged)
+                    }
+                    actual.takeIf{eligible}
+                }.orEmpty()
+                return Catalog(roster,fits,hierarchy)
             }
         }
     }
@@ -74,18 +114,43 @@ internal object NexusArtworkSpecialistCandidates {
         private val phase:Int,
         explicit:Set<String>?,
         previous:Winner?,
-        private val preferFull:Boolean=true
+        private val preferFull:Boolean=true,
+        hierarchy:Set<String> = emptySet()
     ){
         val roster=checked(signedRoster)
         private val explicit=explicit?.let(::checked)
         private val prior=previous?.active?.takeIf{roster.containsAll(it)}
         private val incumbent=prior?:roster
         private val ordered=roster.sorted()
-        init{require(count>0&&phase>=0)}
+        private val hierarchy=checked(hierarchy)
+        init{require(count>0&&phase>=0&&roster.containsAll(this.hierarchy)&&(this.hierarchy.isEmpty()||this.hierarchy.size>=2))}
         fun active(attempt:Int):Set<String>?{
             require(attempt in 0 until count)
             explicit?.let{return it}
             if(roster.isEmpty())return null
+            if(hierarchy.isNotEmpty()&&!preferFull){
+                // A verified topology group of actual scene/coarse/fine
+                // specialists is a coherent execution alternative rather
+                // than three unrelated names. Keep the actual incumbent
+                // and, where eligible, run their combined route without
+                // the unrelated nonresident bank. The baseline remains an
+                // independent candidate. No extra candidate is generated.
+                val first=prior?:hierarchy
+                if(attempt==0)return first
+                if(attempt==1)return if(first==hierarchy)emptySet()else hierarchy
+                if(attempt==2&&first.isNotEmpty()&&first!=hierarchy)return emptySet()
+                val independent=(roster-hierarchy).sorted()
+                if(independent.isNotEmpty())return setOf(independent[((phase.toLong()+attempt-2)%independent.size).toInt()])
+                val orderedHierarchy=hierarchy.sorted()
+                return hierarchy-orderedHierarchy[((phase.toLong()+attempt-2)%orderedHierarchy.size).toInt()]
+            }
+            if(hierarchy.isNotEmpty()&&preferFull&&hierarchy!=roster&&count>1){
+                if(attempt==0)return incumbent
+                if(attempt==1)return if(incumbent==hierarchy)roster else hierarchy
+                if(attempt==2&&incumbent!=hierarchy&&incumbent!=roster)return roster
+                val orderedHierarchy=hierarchy.sorted()
+                return hierarchy-orderedHierarchy[((phase.toLong()+attempt-2)%orderedHierarchy.size).toInt()]
+            }
             if(!preferFull){
                 // Full bank execution is a poor ordinary default when it
                 // cannot reside within the measured device envelope. Use one
@@ -133,7 +198,7 @@ internal object NexusArtworkSpecialistCandidates {
             require(total>=0&&used in 0..total&&omitted==total-used)
             val totalNodes=receipt.getLong("totalNodes")
             val activeNodes=receipt.getLong("activeNodes")
-            require(totalNodes>=0&&activeNodes in 0..total&&receipt.getLong("omittedNodes")==totalNodes-activeNodes)
+            require(totalNodes>=0&&activeNodes in 0..totalNodes&&receipt.getLong("omittedNodes")==totalNodes-activeNodes)
             require(receipt.opt("competenceVerified")==false)
             check(realized==null||realized==active)
             realized=active;calls=Math.addExact(calls,1L)

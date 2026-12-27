@@ -1,6 +1,7 @@
 //! Produce and read back one exact E06 phrase. Host concatenation can cross
 //! language boundaries only at explicit phrase breaks. No universal locale,
 //! speaker identity, intelligibility or correct pronunciation is inferred.
+use crate::native_program::voice_pronunciation_choice as pronunciation_choice;
 use super::*;
 use sha2::{Sha256,Digest as _};
 #[path="native_voice_condition_proof.rs"] mod condition_proof;
@@ -183,6 +184,7 @@ fn comparable_retake(a:&Value,z:&Value)->bool{
     let x=&a["performanceFit"];let y=&z["performanceFit"];
     if x["policy"]!=PERFORMANCE_POLICY||y["policy"]!=PERFORMANCE_POLICY||x["targetDigest"]!=y["targetDigest"]||
         a["knowledgeArticulationPolicy"]!=z["knowledgeArticulationPolicy"]||a["voiceDelivery"]!=z["voiceDelivery"]||
+        a["pronunciationChoice"]["pronunciationDigest"]!=z["pronunciationChoice"]["pronunciationDigest"]||
         (a["knowledgeArticulationPolicy"]==KNOWLEDGE_ARTICULATION&&
             (a["vocalConditionReadback"]!=z["vocalConditionReadback"]||a.get("articulationFit").is_none()||z.get("articulationFit").is_none()))||
         a["timeline"]!=z["timeline"]||a["language"]!=z["language"]||a["channels"]!=z["channels"]||a["sampleRate"]!=z["sampleRate"]||
@@ -562,6 +564,7 @@ impl NativeSession{
             let mut result=json!({"revision":self.source.revision(),"sampleRate":rate,"maximumSamples":samples,
                 "phoneCapacity":capacity,"textBytes":bytes,"inventory":entries,"independentAcceptance":false,
                 "nativePlanner":manifest.exports.contains_key("plan/voice")});
+            if config["pronunciationChoicePolicy"]==pronunciation_choice::POLICY{result["pronunciationChoicePolicy"]=json!(pronunciation_choice::POLICY);}
             if config["deliveryControlPolicy"]==delivery_control::POLICY{result["deliveryControlPolicy"]=json!(delivery_control::POLICY);}
             if config["acousticStressPolicy"]==delivery_control::ACOUSTIC_STRESS_POLICY{result["acousticStressPolicy"]=json!(delivery_control::ACOUSTIC_STRESS_POLICY);}
             if config["balancedDeliveryClockPolicy"]==delivery_control::BALANCED_CLOCK_POLICY{result["balancedDeliveryClockPolicy"]=json!(delivery_control::BALANCED_CLOCK_POLICY);}
@@ -677,6 +680,18 @@ impl NativeSession{
             if locale.is_empty()||*lang!=locale{return Err("E_SCOPE: corrections require one matching inventory language".into())}
         }
         if delivery.is_some()&&!notes.is_empty(){return Err("E_SCOPE: exact authored singing durations remain independent".into())}
+        let select_pronunciation=q["pronunciationChoicePolicy"]==pronunciation_choice::POLICY;
+        if q.get("pronunciationChoicePolicy").is_some()&&(!select_pronunciation||config["pronunciationChoicePolicy"]!=pronunciation_choice::POLICY||
+            q["reviewTransition"]==true||!phones.is_empty()||!notes.is_empty()){
+            return Err("E_SCOPE: acquired automatic literal Voice pronunciation unavailable".into())
+        }
+        let verify_pronunciation=|receipt:&Value,pronunciation:&Value,segments:&[Value],b:&mut Budget<'_>|->Result<()>{
+            let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+            let result=pronunciation_choice::verify(receipt,pronunciation,text,locale,&config["phoneInventory"],capacity,segments,&|n|{
+                b.check()?;let next=used.get().checked_add(n).ok_or("E_LIMIT: selected Voice pronunciation work")?;
+                if next>remaining{return Err("E_RESOURCE_EXHAUSTED: selected Voice pronunciation verification".into())}used.set(next);Ok(())
+            });b.charge(used.get(),0)?;result
+        };
         let mut duration=0usize;
         for note in notes{
             let _hz=note["frequency_hz"].as_f64().filter(|v|v.is_finite()&&*v>=1.&&*v<=rate as f64/2.).ok_or("E_RANGE: pitched note")?;
@@ -692,6 +707,7 @@ impl NativeSession{
                 Some(lexical::planning(row,text,positive("contextCapacity")?)?)
             }else{None};
             let mut input=json!({"instruction":text,"revision":self.source.revision(),"seed":seed,"phones":phones,"notes":notes});
+            if select_pronunciation{input["voicePronunciationChoice"]=json!(pronunciation_choice::POLICY);input["voicePronunciationLanguage"]=json!(locale);}
             if let Some(value)=delivery{input["voiceDelivery"]=value.clone();}
             if let Some(route)=learned_route{input["audioSpecialistRoute"]=route.clone();}
             if let Some((prior,_))=&contextual{input["voicePriorText"]=json!(prior);}
@@ -716,8 +732,10 @@ impl NativeSession{
                 cursor=next;
             }
             if cursor!=end{return Err("E_INCOMPLETE: acquired Voice plan coverage".into())}
+            if select_pronunciation{verify_pronunciation(&plan["pronunciationChoice"],&plan["pronunciation"],units,b)?;}
             let mut output=json!({"revision":self.source.revision(),"sampleRate":rate,"frames":end,
                 "phoneCount":units.len(),"planOnly":true,"speechQualityVerified":false});
+            if select_pronunciation{output["pronunciationChoice"]=plan["pronunciationChoice"].clone();}
             if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
             if let Some(value)=delivery{
             output["voiceDelivery"]=value.clone();
@@ -738,6 +756,7 @@ impl NativeSession{
         let features=causal.as_ref().and_then(continuity::State::features);
         let mut input=json!({"instruction":text,"revision":self.source.revision(),"seed":seed,"phones":phones,"notes":notes,
             "visualKnowledge":q["knowledge"]});
+        if select_pronunciation{input["voicePronunciationChoice"]=json!(pronunciation_choice::POLICY);input["voicePronunciationLanguage"]=json!(locale);}
         if let Some(value)=delivery{input["voiceDelivery"]=value.clone();}
         let actual_score=if let Some(source)=q.get("originalSingingSource"){
             if config["scoreConditioningPolicy"]!=score_condition::POLICY||q["reviewTransition"]==true{return Err("E_SCOPE: exact acquired score performance route unavailable".into())}
@@ -799,6 +818,7 @@ impl NativeSession{
             cursor=next;
         }
         if cursor!=end{return Err("E_INCOMPLETE: uncovered vocal frames".into())}
+        if select_pronunciation{verify_pronunciation(&payload["pronunciationChoice"],&payload["pronunciation"],segments,b)?;}
         let artifact=&result["artifacts"][0];
         let raw=artifact["bytes"].get("nativeBytes").unwrap_or(&artifact["bytes"]).as_array().filter(|v|artifact["mime"]=="audio/wav"&&v.len()>=44)
             .ok_or("E_TYPE: actual exported vocal WAV required")?;
@@ -876,6 +896,7 @@ impl NativeSession{
             "noteObservations":pitches,
             "language":language,"explicitCorrection":!phones.is_empty(),"timeline":timeline,"segmentRms":rms,
             "wavSha256":artifact["sha256"],"pcm24":pcm,"intelligibility":"unverified","canonicalIdentity":null});
+        if select_pronunciation{output["pronunciationChoice"]=payload["pronunciationChoice"].clone();}
         if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
         if let Some(value)=delivery{
             output["voiceDelivery"]=value.clone();
