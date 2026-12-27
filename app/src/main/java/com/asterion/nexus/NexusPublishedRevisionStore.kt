@@ -37,6 +37,50 @@ internal object NexusPublishedRevisionStore {
         return exact
     }
 
+    /** Only the private, content-addressed publication archive can share its
+     * inode with an integrated edition. The replaceable working target and
+     * arbitrary imported files are never admitted by this route. Existing
+     * archives are sealed by the caller after independent native readback. */
+    internal fun archiveSource(root:File,namespaceKey:String,sha:String,source:File,bytes:Long):Boolean =
+        source==archived(root,namespaceKey,sha)&&source.canonicalFile==source&&
+            Files.isRegularFile(source.toPath(),LinkOption.NOFOLLOW_LINKS)&&source.length()==bytes
+
+    /** No additional full package allocation. The archive is never edited in
+     * place: native publication replaces its separate working directory entry.
+     * This path returns false on filesystems without hardlink support; the
+     * ordinary independent-copy route remains available. */
+    internal fun linkArchive(source:File,target:File):Boolean{
+        require(source.canonicalFile==source&&target.canonicalFile==target&&
+            Files.isRegularFile(source.toPath(),LinkOption.NOFOLLOW_LINKS)&&!exists(target))
+        return try{
+            Files.createLink(target.toPath(),source.toPath())
+            require(Files.isSameFile(source.toPath(),target.toPath())&&source.length()==target.length())
+            true
+        }catch(_:java.nio.file.FileSystemException){false}
+        catch(_:UnsupportedOperationException){false}
+    }
+    /** Both paths have already passed complete digest verification under
+     * the host identity lease. Replace only the redundant directory entry,
+     * never rewrite either inode; running read-only handles remain valid. */
+    internal fun coalesceVerified(source:File,target:File,sync:(File)->Unit):Boolean{
+        require(Files.isRegularFile(source.toPath(),LinkOption.NOFOLLOW_LINKS)&&
+            Files.isRegularFile(target.toPath(),LinkOption.NOFOLLOW_LINKS)&&source.length()==target.length())
+        if(Files.isSameFile(source.toPath(),target.toPath()))return true
+        val directory=checkNotNull(target.parentFile)
+        val stage=normal(File(directory,"."+target.name+".immutable-alias"))
+        if(exists(stage)){
+            // An interrupted attempt only leaves an alias of its exact
+            // archive; unrelated data is never removed by this operation.
+            if(!Files.isRegularFile(stage.toPath(),LinkOption.NOFOLLOW_LINKS)||!Files.isSameFile(stage.toPath(),source.toPath()))return false
+        }else if(!linkArchive(source,stage))return false
+        try{
+            Files.move(stage.toPath(),target.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            sync(directory)
+            return Files.isSameFile(source.toPath(),target.toPath())
+        }catch(_:java.nio.file.AtomicMoveNotSupportedException){return false}
+        finally{if(exists(stage)&&Files.isSameFile(stage.toPath(),source.toPath()))Files.deleteIfExists(stage.toPath())}
+    }
     private fun ensureDirectory(dir:File,sync:(File)->Unit){
         val parent=checkNotNull(dir.parentFile)
         require(parent.isDirectory){"Private Creator directory is unavailable"}

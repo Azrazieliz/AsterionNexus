@@ -50,6 +50,30 @@ class NexusPublishedRevisionStoreTest {
         }
     }
 
+    @Test fun integratedAcceptedEditionsShareExactArchiveInodesAndSurviveUnvalidatedSuccessor(){
+        temporary{root->
+            val old=keep(root,first)
+            val dir=File(root,"integrated").apply{check(mkdir())}
+            val active=File(dir,NexusCorpusProtocol.digest(first)+".asterion")
+            assertTrue(NexusPublishedRevisionStore.archiveSource(root,key,NexusCorpusProtocol.digest(first),old,first.length.toLong()))
+            assertFalse(NexusPublishedRevisionStore.archiveSource(root,key,NexusCorpusProtocol.digest(first),file(root),first.length.toLong()))
+            assertTrue(old.setReadOnly())
+            assertTrue(NexusPublishedRevisionStore.linkArchive(old,active))
+            assertTrue(Files.isSameFile(old.toPath(),active.toPath()))
+            replace(root,second)
+            val next=keep(root,second);assertTrue(next.setReadOnly())
+            val current=File(dir,NexusCorpusProtocol.digest(second)+".asterion")
+            current.writeText(second) // simulate an old redundant verified copy
+            assertFalse(Files.isSameFile(next.toPath(),current.toPath()))
+            assertTrue(NexusPublishedRevisionStore.coalesceVerified(next,current,::sync))
+            assertTrue(Files.isSameFile(next.toPath(),current.toPath()))
+            replace(root,"unvalidated-third-revision")
+            assertEquals(first,active.readText());assertEquals(second,current.readText())
+            assertEquals(first,old.readText());assertEquals(second,next.readText())
+            assertFalse(Files.isSameFile(active.toPath(),current.toPath()))
+        }
+    }
+
     @Test fun interruptedReadbackCanRecoverExactStagedEditionAfterTargetMoves(){
         temporary{root->
             assertThrows(InterruptedIOException::class.java){

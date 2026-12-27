@@ -623,6 +623,26 @@ internal object NexusIntegratedExecutables {
                 signal.throwIfCanceled()
             } finally { signal.setOnCancelListener(null) }
         }
+        coalescePublication(c,file,selected,signal)
+    }
+    /** Existing pre-dedup accepted local publications can be compacted on
+     * their next exact reopen. No log, candidate, optimizer or predecessor
+     * is removed; unchanged hardlinks avoid repeat readback entirely. */
+    private fun coalescePublication(c:Context,file:File,selected:Revision,signal:CancellationSignal){
+        val pin=selected.binding
+        if(selected.creatorArtworkAdmission==null||file!=File(slot(c,pin.profile),pin.sha+".asterion"))return
+        try{
+            val root=File(c.noBackupFilesDir.canonicalFile,"nexus-native-creator")
+            val namespace=p.digest(pin.namespace)
+            val source=NexusPublishedRevisionStore.readback(root,namespace,pin.sha,pin.bytes)
+            if(!NexusPublishedRevisionStore.archiveSource(root,namespace,pin.sha,source,pin.bytes)||Files.isSameFile(source.toPath(),file.toPath()))return
+            if(digest(source,signal)!=pin.sha||!source.setReadOnly())return
+            signal.throwIfCanceled()
+            NexusPublishedRevisionStore.coalesceVerified(source,file){directory->
+                val fd=android.system.Os.open(directory.path,android.system.OsConstants.O_RDONLY,0)
+                try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+            }
+        }catch(_:Exception){signal.throwIfCanceled() /* Optional physical consolidation cannot invalidate an inspected edition. */}
     }
     // Only the signed report digest lives in the transaction. Preserve
     // support for earlier identities embedding their complete report.
@@ -997,6 +1017,22 @@ internal object NexusIntegratedExecutables {
         val target = File(directory, "$sha.asterion")
         require(target.canonicalFile==target)
         val adopt=prepared!=null&&!target.exists()
+        if (prepared==null&&!target.exists()) {
+            // The independently approved native publication is already an
+            // exact archive of the complete signed package. Sharing the
+            // sealed inode avoids a second massive allocation, without
+            // changing its identity, precision or any recovery dependency.
+            // External imports must still receive an independent copy.
+            val publication=creatorArtwork?.takeIf{proof->
+                proof.getString("candidateSha256")==sha&&proof.getLong("bytes")==source.length()&&
+                    NexusPublishedRevisionStore.archiveSource(File(c.noBackupFilesDir.canonicalFile,"nexus-native-creator"),
+                        p.digest(proof.getString("namespace")),sha,source,source.length())
+            }
+            if(publication!=null&&source.setReadOnly()&&NexusPublishedRevisionStore.linkArchive(source,target)){
+                val fd=android.system.Os.open(directory.path,android.system.OsConstants.O_RDONLY,0)
+                try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+            }
+        }
         if (prepared==null&&!target.exists()) {
             val staged = File(directory, "$sha.pending")
             try {

@@ -207,6 +207,26 @@ class NativeRecognitionReductionTests(unittest.TestCase):
         self.assertEqual(actual, {"term": "HL001", "imageOnly": None, "retiredOnly": None,
                                   "fallback": [legacy_unknown, unavailable]})
 
+    def test_visible_multivalued_observations_only_supply_collective_candidate_retrieval(self):
+        taxonomy={"canonicalIndex":{"namespaces":{"CH":{"state":"active"}}},
+            "subjectOrder":["HC","EC","SP"],"families":{k:{"scope":"subject"} for k in ("HC","EC","SP")},
+            "terms":{"HCblue":{"family":"HC"},"HCwhite":{"family":"HC"},"HCold":{"family":"HC","lifecycle":"retired"},
+                     "ECgreen":{"family":"EC"},"ECred":{"family":"EC"},"SPelf":{"family":"SP"}}}
+        def observation(family, values, **extra):
+            return {"family":family,"subject":"first","status":"accepted","visibility":"visible","applicability":"applicable",
+                "calibration":"fixture","values":values,**extra}
+        person={"identity":"first","region":0,"observations":{"HC":observation("HC",["HCblue","HCold","HCwhite","HCblue","SPelf"]),
+                "EC":observation("EC",["ECgreen","ECred"],visibility="occluded"),"SP":observation("SP",["SPelf"])}}
+        foreign={"identity":"second","region":1,"observations":person["observations"]}
+        unknown={**person,"observations":{"HC":observation("HC",["HCblue","HCwhite"],calibration=None)}}
+        actual=self.invoke(record(first=call("candidate.priority-groups",const(person),const(taxonomy)),
+            foreign=call("candidate.priority-groups",const(foreign),const(taxonomy)),
+            unknown=call("candidate.priority-groups",const(unknown),const(taxonomy))),
+            extra_functions=candidate_priority_functions())
+        self.assertEqual(actual["first"],{"observed":["SPelf"],"qualifiedLearned":[],"retrievalOnly":["HCblue","HCwhite"]})
+        self.assertEqual(actual["foreign"],{"observed":[],"qualifiedLearned":[],"retrievalOnly":[]})
+        self.assertEqual(actual["unknown"],{"observed":[],"qualifiedLearned":[],"retrievalOnly":[]})
+
     def test_multiple_subjects_keep_qualified_novel_attribute_and_weak_retrieval_separate(self):
         taxonomy={"canonicalIndex":{"namespaces":{"CH":{"state":"active"}}},
             "subjectOrder":["HC","SP","EC"],

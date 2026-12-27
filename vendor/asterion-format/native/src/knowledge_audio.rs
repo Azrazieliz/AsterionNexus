@@ -269,24 +269,89 @@ fn supported_bands(frames:usize,rate:u32,support:&[f64],mut sample:impl FnMut(us
     if coverage<(rate as f64)*0.03||!total.is_finite()||total<1e-10{return Ok(None)}
     Ok(Some(energy.map(|v|0.5*libm::log((v/total).max(1e-8)))))
 }
-pub(crate) fn periodic_voice_observation(samples:&[f64],rate:u32,b:&mut Budget<'_>)->Result<Option<Bands>>{
+pub(crate) const VOCAL_EFFORT_LAW:&str="asterion.knowledge-vocal-relative-effort/1";
+#[derive(Clone,Copy)]
+pub(crate) struct EffortObservation{targets:[Bands;2]}
+#[derive(Clone,Copy)]
+struct EffortHop{power:f64,bands:Bands,weight:f64}
+/// The softer and stronger *periodic* portions of each independent take,
+/// measured relative to that take. No timing, melody, absolute loudness or
+/// waveform is retained. A source without genuine dynamic contrast supplies
+/// no law. The same observation is made on the new vocal performance.
+fn effort_observation(frames:usize,rate:u32,support:&[f64],mut sample:impl FnMut(usize)->Result<f64>,b:&mut Budget<'_>)->Result<Option<(EffortObservation,Vec<f64>)>>{
+    let hop=rate as usize/100;
+    let count=frames.div_ceil(hop);
+    if (count as u64).saturating_mul(96)>b.limits.memory_bytes/4||
+        (frames as u64).saturating_mul(96).saturating_add((count as u64).saturating_mul(256))>b.limits.work.saturating_sub(b.work){return Ok(None)}
+    b.charge((frames as u64)*96+(count as u64)*256,0)?;
+    let mut rows=Vec::new();rows.try_reserve_exact(count)?;
+    let mut filter=split(rate);
+    let mut power=0.;let mut bands=[0.;4];let mut weight=0.;
+    for i in 0..frames{
+        if i%4096==0{b.check()?;}
+        let x=sample(i)?;let p=filter(x);let w=support_at(support,i,rate);
+        if w>0.5{power+=w*x*x;weight+=w;for k in 0..4{bands[k]+=w*p[k]*p[k];}}
+        if (i+1)%hop==0||i+1==frames{
+            rows.push(EffortHop{power:if weight>=hop as f64*0.5{power/weight}else{0.},bands,weight});
+            power=0.;bands=[0.;4];weight=0.;
+        }
+    }
+    let mut levels=rows.iter().filter(|r|r.power>1e-8).map(|r|0.5*libm::log(r.power)).collect::<Vec<_>>();
+    if levels.len()<12{return Ok(None)}
+    levels.sort_by(f64::total_cmp);
+    let low=levels[(levels.len()-1)/4];let high=levels[(levels.len()-1)*3/4];
+    if high-low<0.35{return Ok(None)}
+    let mut sums=[[0.;4];2];let mut weights=[0.;2];
+    let mut location=Vec::new();location.try_reserve_exact(count)?;
+    for row in rows{
+        if row.power<=1e-8{location.push(0.5);continue}
+        let level=0.5*libm::log(row.power);
+        location.push(((level-low)/(high-low)).clamp(0.,1.));
+        let bucket=if level<=low{Some(0)}else if level>=high{Some(1)}else{None};
+        if let Some(k)=bucket{
+            let total=row.bands.iter().sum::<f64>();
+            if total>1e-10{weights[k]+=row.weight;for j in 0..4{sums[k][j]+=row.weight*row.bands[j]/total;}}
+        }
+    }
+    if weights.iter().any(|w|*w<rate as f64*0.03){return Ok(None)}
+    let targets=std::array::from_fn(|k|sums[k].map(|v|0.5*libm::log((v/weights[k]).max(1e-8))));
+    Ok(Some((EffortObservation{targets},location)))
+}
+pub(crate) fn periodic_voice_observation(samples:&[f64],rate:u32,b:&mut Budget<'_>)->Result<(Option<Bands>,Option<EffortObservation>)>{
     let hop=(rate as usize/100).max(1);
     let work=(samples.len().div_ceil(hop)as u64).saturating_mul(850_000).saturating_add((samples.len()as u64).saturating_mul(80));
     // This additional evidence is optional. Preserve the ordinary broad
     // acoustic acquisition when the current physical grant cannot fit it.
-    if work>b.limits.work.saturating_sub(b.work)/2{return Ok(None)}
+    if work>b.limits.work.saturating_sub(b.work)/2{return Ok((None,None))}
     let support=voicing_with(samples.len(),rate,|i|Ok(samples[i]),b)?;
-    supported_bands(samples.len(),rate,&support,|i|Ok(samples[i]),b)
+    let bands=supported_bands(samples.len(),rate,&support,|i|Ok(samples[i]),b)?;
+    let effort=effort_observation(samples.len(),rate,&support,|i|Ok(samples[i]),b)?.map(|(observation,_)|observation);
+    Ok((bands,effort))
 }
-pub(crate) fn voice_with_periodic(rows:&[Bands],periodic:&[Option<Bands>])->Result<Value>{
+pub(crate) fn voice_with_periodic(rows:&[Bands],periodic:&[(Option<Bands>,Option<EffortObservation>)])->Result<Value>{
     let mut model=voice(rows)?;
     if periodic.len()!=rows.len(){return Err("E_INTEGRITY: matched vocal support observations".into())}
     // Every independent recording must actually support the region. Leave
     // the historical broad target intact when the evidence does not agree.
-    if let Some(supported)=periodic.iter().copied().collect::<Option<Vec<_>>>(){
+    if let Some(supported)=periodic.iter().map(|v|v.0).collect::<Option<Vec<_>>>(){
         if let Ok(fitted)=voice(&supported){
             model["periodicLaw"]=json!(PERIODIC_VOCAL_LAW);
             model["periodicTarget"]=fitted["target"].clone();
+            if let Some(efforts)=periodic.iter().map(|v|v.1).collect::<Option<Vec<_>>>(){
+                // Transfer only a consistently observed direction across
+                // independent takes. Preserve unlearned bands unchanged.
+                let mut offsets=[None;4];
+                for k in 0..4{
+                    let rows=efforts.iter().map(|v|v.targets[1][k]-v.targets[0][k]).collect::<Vec<_>>();
+                    let min=rows.iter().copied().fold(f64::INFINITY,f64::min);
+                    let max=rows.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+                    if max-min<=0.69&&(min>0.05||max< -0.05){offsets[k]=Some(rows.iter().sum::<f64>()/rows.len() as f64);}
+                }
+                if offsets.iter().any(Option::is_some){
+                    model["effortLaw"]=json!(VOCAL_EFFORT_LAW);
+                    model["effortOffsets"]=json!(offsets);
+                }
+            }
         }
     }Ok(model)
 }
@@ -530,6 +595,23 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
         let Some(observed)=supported_bands(n,rate,&periodic,|i|source.mono(i),b)?else{return Ok(tensor)};
         current=observed;
     }
+    let mut effort_delta=[0.;4];
+    let mut effort_location=Vec::new();
+    if conditional&&gain!=0.&&model.get("effortLaw").is_some(){
+        if model["effortLaw"]!=VOCAL_EFFORT_LAW{return Err("E_TYPE: exact relative vocal effort law".into())}
+        let offsets=model["effortOffsets"].as_array().filter(|v|v.len()==4).ok_or("E_TYPE: vocal effort offsets")?;
+        if (extent as u64).saturating_mul(48)<b.limits.work.saturating_sub(b.work)/2 {
+        if let Some((observed,location))=effort_observation(n,rate,&periodic,|i|source.mono(i),b)?{
+            b.charge((extent as u64).checked_mul(48).ok_or("E_LIMIT: vocal effort application")?,0)?;
+            for k in 0..4{
+                if offsets[k].is_null(){continue}
+                let target=offsets[k].as_f64().filter(|v|v.is_finite()&&v.abs()<=20.).ok_or("E_NUMERIC: vocal effort offset")?;
+                effort_delta[k]=(target-(observed.targets[1][k]-observed.targets[0][k])).clamp(-0.69,0.69);
+            }
+            effort_location=location;
+        }
+        }
+    }
     let params=model[if conditional{"periodicTarget"}else if vocal{"target"}else{"offset"}].as_array().filter(|a|a.len()==4).ok_or("E_TYPE: four band law")?;
     let mut gains=[1.;4];
     for k in 0..4{
@@ -557,6 +639,8 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
         }
         return Ok(tensor)
     }
+    let effort_gains=effort_location.iter().map(|&q|std::array::from_fn::<_,4,_>(|k|
+        libm::exp(gain*(q-0.5)*effort_delta[k]))).collect::<Vec<_>>();
     let step=(rate/100) as f64;
     for channel in values.chunks_exact_mut(n){
         let mut filter=split(rate);
@@ -565,7 +649,17 @@ pub(crate) fn apply(mut tensor:Value,models:&Value,rate:u32,vocal:bool,b:&mut Bu
             if i%4096==0{b.check()?}
             let y=filter(x.as_f64().ok_or("E_TYPE: audio")?);
             let scale=transfer_scale(i,rate,&levels,exponent,attack,if release==0.{0.}else{release*clock(i)});
-            let wet=scale*y.iter().zip(gains).map(|(a,g)|a*g).sum::<f64>();
+            let wet=if effort_gains.is_empty(){
+                scale*y.iter().zip(gains).map(|(a,g)|a*g).sum::<f64>()
+            }else{
+                let t=((i as f64+0.5)/step-0.5).clamp(0.,(effort_gains.len()-1)as f64);
+                let j=t as usize;let u=t-j as f64;
+                let a=effort_gains[j];let z=effort_gains[(j+1).min(effort_gains.len()-1)];
+                // Geometric-centred gain: only the difference between
+                // quieter and stronger voiced timbres is corrected. The
+                // original timing and pitch path are not resynthesized.
+                scale*(0..4).map(|k|y[k]*gains[k]*(a[k]*(1.-u)+z[k]*u)).sum::<f64>()
+            };
             let result=if vocal{
                 let t=((i as f64+0.5)/step-0.5).clamp(0.,(periodic.len()-1)as f64);
                 let j=t as usize;let u=t-j as f64;

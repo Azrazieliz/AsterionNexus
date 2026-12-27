@@ -141,13 +141,18 @@ def candidate_priority_functions():
     observation=var("candidate_observation")
     term=var("candidate_term")
     family=var("candidate_family")
-    safe_term=bind([
-        ("candidate_observation",at(get(subject,"/observations"),family)),
-        ("candidate_term",at(get(observation,"/values"),const(0))),
-    ],branch(compare("in",term,keys(get(definition,"/terms"))),bind([
+    # An accepted observation may describe more than one real attribute
+    # (or unresolved alternatives). Its calibration is on the whole
+    # observation, not a separately calibrated claim for every value.
+    # Singleton evidence retains its exact old priority. Multiple values
+    # participate only as retrieval cues, never individual observed facts.
+    active_term=branch(compare("in",term,keys(get(definition,"/terms"))),bind([
         ("indexed_term",at(get(definition,"/terms"),term)),
-    ],branch({"op":"and","items":[compare("eq",get(var("indexed_term"),"/family"),family),
-        compare("ne",get(var("indexed_term"),"/lifecycle","active"),const("retired"))]},term,const(None))),const(None)))
+    ],{"op":"and","items":[compare("eq",get(var("indexed_term"),"/family"),family),
+        compare("ne",get(var("indexed_term"),"/lifecycle","active"),const("retired"))]}),const(False))
+    safe_terms=bind([
+        ("candidate_observation",at(get(subject,"/observations"),family)),
+    ],filter_(get(observation,"/values",[]),"candidate_term",active_term))
     supported_family=filter_(get(definition,"/subjectOrder",[]),"candidate_family",branch(
         compare("in",family,keys(get(subject,"/observations"))),bind([
             ("candidate_observation",at(get(subject,"/observations"),family)),
@@ -158,7 +163,12 @@ def candidate_priority_functions():
             compare("eq",get(observation,"/visibility"),const("visible")),
             compare("eq",get(observation,"/applicability"),const("applicable")),
             compare("ne",get(observation,"/calibration",None),const(None)),
-            compare("eq",length(get(observation,"/values",[])),const(1))]}),const(False)))
+            compare("gt",length(get(observation,"/values",[])),const(0))]}),const(False)))
+    singleton=compare("eq",length(get(at(get(subject,"/observations"),family),"/values",[])),const(1))
+    def observation_cues(single):
+        rows=filter_(supported_family,"candidate_family",singleton if single else compare("eq",singleton,const(False)))
+        return {"op":"fold","value":map_(rows,"candidate_family",safe_terms),"initial":const([]),
+            "body":concat(var("acc"),var("item"))}
     learned=var("learned")
     learned_term=get(learned,"/term")
     # Learned proposals may increase retrieval recall, but only stable active
@@ -192,9 +202,9 @@ def candidate_priority_functions():
     unique=lambda value:{"op":"unique","value":value}
     functions["candidate.priority-groups"]=function(["subject","taxonomy_definition"],branch(
         compare("eq",get(definition,"/canonicalIndex/namespaces/CH/state",None),const("active")),
-        record(observed=unique(filter_(map_(supported_family,"candidate_family",safe_term),"priority_term",compare("ne",var("priority_term"),const(None)))),
+        record(observed=unique(observation_cues(True)),
             qualifiedLearned=unique(map_(filter_(supported_learned,"learned",qualified),"learned",learned_term)),
-            retrievalOnly=unique(map_(filter_(supported_learned,"learned",compare("eq",qualified,const(False))),"learned",learned_term))),
+            retrievalOnly=unique(concat(observation_cues(False),map_(filter_(supported_learned,"learned",compare("eq",qualified,const(False))),"learned",learned_term)))),
         record(observed=const([]),qualifiedLearned=const([]),retrievalOnly=const([]))))
     functions["candidate.priority-terms"]=function(["subject","taxonomy_definition"],bind([
         ("groups",call("candidate.priority-groups",subject,definition)),
