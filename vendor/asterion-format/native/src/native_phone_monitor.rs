@@ -52,6 +52,7 @@ fn result(q:&Value,a:&Authority,allocation:&Allocation,contract:&Contract,row:&V
     let revision=if side=="baseline"{&contract.baseline}else{&contract.candidate};
     let direct=!contract.dependencies_before.contains_key("E07")&&!contract.dependencies_after.contains_key("E07");
     let (field,role)=if direct&&contract.profile=="E06"{("directInput","asterion.voice.direct-input")}
+        else if direct&&contract.profile=="E08"{("directInput","asterion.identification.direct-input")}
         else if direct&&contract.profile=="E09"{("directInput","asterion.creator.direct-input")}else{("resolvedInput","asterion.request.resolve")};
     if observed["revision"]!=revision.as_str()||observed["canonicalWrite"]!=false||observed["qualityAccepted"]!=false||
         observed[field]!=baseline.output_digests.get(role).ok_or("E_INCOMPLETE: historical production input")?.as_str(){

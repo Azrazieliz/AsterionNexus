@@ -43,12 +43,24 @@ pub(crate) fn compose(previous:&[String],form:usize,score:usize,
 /// genre label, imposed accent or borrowed musical pattern.
 pub(crate) fn compose_extended(previous:&[String],form:usize,score:usize,
     choose:&mut dyn FnMut(&str,&[&str])->Result<(usize,Value)>)->Result<Value>{
+    compose_vocabulary(previous,form,score,false,choose)
+}
+pub(crate) fn compose_harmonic(previous:&[String],form:usize,score:usize,
+    choose:&mut dyn FnMut(&str,&[&str])->Result<(usize,Value)>)->Result<Value>{
+    compose_vocabulary(previous,form,score,true,choose)
+}
+fn compose_vocabulary(previous:&[String],form:usize,score:usize,harmonic:bool,
+    choose:&mut dyn FnMut(&str,&[&str])->Result<(usize,Value)>)->Result<Value>{
+    use crate::owned_sound_corpus::harmonic_language as music;
     const GROUPS:&[&[&str]]=&[
         &["strong level contrast"],&["frequent level rises","occasional level rises"],
         &["rapid sample variation","smooth sample variation"],&["narrow stereo difference","broad stereo difference"],
     ];
+    let mut groups=Vec::new();
+    if harmonic{groups.push(music::FOCUS);groups.push(music::CHANGE);}
+    groups.extend_from_slice(GROUPS);
     let mandatory="Sound, moderate level, falling dynamics, similar level to preceding".len();
-    let maximum=mandatory+GROUPS.iter().map(|g|g.iter().map(|s|s.len()+2).max().unwrap_or(0)).sum::<usize>();
+    let maximum=mandatory+groups.iter().map(|g|g.iter().map(|s|s.len()+2).max().unwrap_or(0)).sum::<usize>();
     // Retain room for the actual causal hierarchy input, rather than
     // spending the whole score tensor on adjectives.
     let capacity=score.saturating_sub(2+31+4).min(form.saturating_sub(2)).min(maximum);
@@ -70,7 +82,7 @@ pub(crate) fn compose_extended(previous:&[String],form:usize,score:usize,
     let mut goal=format!("Sound, {level}, {dynamic}{relation}");
     let mut proofs=Vec::new();let mut group=0usize;
     'clauses: loop{
-        let options=GROUPS.iter().enumerate().skip(group).flat_map(|(i,g)|g.iter().map(move|&s|(i,s)))
+        let options=groups.iter().enumerate().skip(group).flat_map(|(i,g)|g.iter().map(move|&s|(i,s)))
             .filter(|(_,s)|goal.len()+2+s.len()<=capacity).collect::<Vec<_>>();
         if options.is_empty(){break}
         // Compare EOS/new section with comma at the learned next-token row.
@@ -98,7 +110,7 @@ pub(crate) fn compose_extended(previous:&[String],form:usize,score:usize,
         let (index,clause)=candidates[0];
         goal.push_str(", ");goal.push_str(clause);group=index+1;
     }
-    Ok(json!({"policy":POLICY,"expressiveVocabularyPolicy":EXTENDED_POLICY,"goal":goal,"retainedPreviousSections":previous.len()-first,
+    Ok(json!({"policy":POLICY,"expressiveVocabularyPolicy":if harmonic{music::GOAL_POLICY}else{EXTENDED_POLICY},"goal":goal,"retainedPreviousSections":previous.len()-first,
         "levelDecision":level_proof,"dynamicDecision":dynamic_proof,"expressiveDecisions":proofs,
         "claimsObservedFuture":false,"independentMusicalQualityAccepted":false}))
 }
@@ -135,4 +147,19 @@ pub(crate) fn compose_extended(previous:&[String],form:usize,score:usize,
     assert_ne!(other["goal"],out["goal"]);assert_eq!(other["claimsObservedFuture"],false);
     Ok(())
  }
+ #[test]fn new_source_goal_can_select_generic_observed_harmonic_clause_from_actual_branch_callback()->Result<()>{
+    let out=compose_harmonic(&[],512,384,&mut|prefix,options|{
+        let i=if options==LEVELS {2} else if options==DYNAMICS {2}
+            else if options==["","\n",","]{if prefix.contains("stable pitch-class energy"){0}else{2}}
+            else if options.contains(&"f"){options.iter().position(|v|*v=="f").unwrap()}
+            else if options.contains(&"s"){options.iter().position(|v|*v=="s").unwrap()}
+            else if options.contains(&"t"){options.iter().position(|v|*v=="t").unwrap()}
+            else {0};
+        Ok((i,json!({"selected":i})))
+    })?;
+    assert_eq!(out["expressiveVocabularyPolicy"],crate::owned_sound_corpus::harmonic_language::GOAL_POLICY);
+    assert!(out["goal"].as_str().unwrap().contains("focused pitch-class energy"));
+    assert!(!out["claimsObservedFuture"].as_bool().unwrap());Ok(())
+ }
+
 }

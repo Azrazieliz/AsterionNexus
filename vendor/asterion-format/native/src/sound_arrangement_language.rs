@@ -11,6 +11,14 @@ pub(crate) const POLICY:&str="asterion.sound-observed-arrangement-language/1";
 /// that cannot be learned from shuffled isolated clips.
 pub(crate) fn observe(raw:&[f32],valid:&[f32],channels:usize,extent:usize,count:usize,rate:usize,room:usize,visit:u64,
     charge:&dyn Fn(u64)->Result<()>)->Result<Option<Observation>>{
+    observe_inner(raw,valid,channels,extent,count,rate,room,visit,None,charge)
+}
+pub(crate) fn observe_harmonic(raw:&[f32],valid:&[f32],channels:usize,extent:usize,count:usize,rate:usize,room:usize,visit:u64,memory:u64,
+    charge:&dyn Fn(u64)->Result<()>)->Result<Option<Observation>>{
+    observe_inner(raw,valid,channels,extent,count,rate,room,visit,Some(memory),charge)
+}
+fn observe_inner(raw:&[f32],valid:&[f32],channels:usize,extent:usize,count:usize,rate:usize,room:usize,visit:u64, harmonic:Option<u64>,
+    charge:&dyn Fn(u64)->Result<()>)->Result<Option<Observation>>{
     if !(1..=2).contains(&channels)||extent<count||count==0||rate==0||extent.checked_mul(channels).is_none_or(|n|n>raw.len()||n>valid.len()){
         return Err("E_SHAPE: observed arrangement source clock".into());
     }
@@ -18,13 +26,13 @@ pub(crate) fn observe(raw:&[f32],valid:&[f32],channels:usize,extent:usize,count:
     // All candidate phrases are at most 168 UTF-8 bytes, including newline.
     // This is a safe admission calculation for the exact byte tokenizer, not
     // a fixed number of arrangement intervals.
-    let spans=(count/desired).min(room.saturating_sub(2)/168);
+    let spans=(count/desired).min(room.saturating_sub(2)/if harmonic.is_some(){236}else{168});
     if spans<2{return Ok(None)}
     let mut previous=None;let mut text=String::new();let mut boundaries=Vec::with_capacity(spans+1);boundaries.push(0);
     for i in 0..spans{
         let start=(count as u128*i as u128/spans as u128)as usize;
         let end=(count as u128*(i+1)as u128/spans as u128)as usize;
-        let (row,rms)=describe(raw,valid,channels,extent,start,end,rate,previous,charge)?;
+        let (row,rms)=describe(raw,valid,channels,extent,start,end,rate,previous,harmonic,charge)?;
         previous=Some(rms);
         if !text.is_empty(){text.push('\n')}text.push_str(&row);boundaries.push(end);
     }
@@ -34,7 +42,7 @@ pub(crate) fn observe(raw:&[f32],valid:&[f32],channels:usize,extent:usize,count:
 /// Explicit target-goal lessons and lexical form acquisition share the same
 /// observable vocabulary. This helper never supplies the target to an ordinary
 /// continuation: the caller explicitly marks such rows as supervised controls.
-fn describe(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:usize,rate:usize,previous:Option<f64>,charge:&dyn Fn(u64)->Result<()>)->Result<(String,f64)>{
+fn describe(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:usize,rate:usize,previous:Option<f64>,harmonic:Option<u64>,charge:&dyn Fn(u64)->Result<()>)->Result<(String,f64)>{
     let step=(rate/50).max(1);let mut cells=Vec::new();let(mut sum,mut variation,mut pairs,mut stereo,mut joint)=(0f64,0f64,0usize,0f64,0f64);
     for at in (start..end).step_by(step){
         let stop=at.saturating_add(step).min(end);let mut local=0.;
@@ -66,7 +74,10 @@ fn describe(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:
         if r>0.35{", rapid sample variation"}else if r<0.08{", smooth sample variation"}else{""}
     }else{""};
     let side=if joint>1e-12{let ratio=stereo/(2.*joint);if ratio<0.08{", narrow stereo difference"}else if ratio>0.35{", broad stereo difference"}else{""}}else{""};
-    let row=format!("Sound, {levels}, {dynamic}{change}{contrast}{accent}{rough}{side}");
+    let harmonic=if let Some(memory)=harmonic{
+        crate::owned_sound_corpus::harmonic_language::clauses(raw,valid,channels,extent,start,end,rate,memory,charge)?.iter().map(|v|format!(", {v}")).collect::<String>()
+    }else{String::new()};
+    let row=format!("Sound, {levels}, {dynamic}{change}{harmonic}{contrast}{accent}{rough}{side}");
     Ok((row,rms))
 }
 /// Compact source-observed predecessor vocabulary. Keep complete clauses,
@@ -76,7 +87,7 @@ pub(crate) fn prior_context(raw:&[f32],valid:&[f32],channels:usize,extent:usize,
     if !(1..=2).contains(&channels)||extent.checked_mul(channels).is_none_or(|n|n>raw.len()||n>valid.len())||start>=end||end>extent||rate==0{
         return Err("E_CLOCK: exact preceding Sound lexical span".into());
     }
-    let (row,_)=describe(raw,valid,channels,extent,start,end,rate,None,charge)?;
+    let (row,_)=describe(raw,valid,channels,extent,start,end,rate,None,None,charge)?;
     let mut context=String::new();for clause in row.split(", "){
         if context.len()+clause.len()+2>96{break}
         if !context.is_empty(){context.push_str(", ");}context.push_str(clause);
@@ -84,11 +95,17 @@ pub(crate) fn prior_context(raw:&[f32],valid:&[f32],channels:usize,extent:usize,
     Ok(context)
 }
 pub(crate) fn goal(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:usize,rate:usize,charge:&dyn Fn(u64)->Result<()>)->Result<Option<String>>{
+    goal_inner(raw,valid,channels,extent,start,end,rate,None,charge)
+}
+pub(crate) fn goal_harmonic(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:usize,rate:usize,memory:u64,charge:&dyn Fn(u64)->Result<()>)->Result<Option<String>>{
+    goal_inner(raw,valid,channels,extent,start,end,rate,Some(memory),charge)
+}
+fn goal_inner(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usize,end:usize,rate:usize,harmonic:Option<u64>,charge:&dyn Fn(u64)->Result<()>)->Result<Option<String>>{
     if !(1..=2).contains(&channels)||extent.checked_mul(channels).is_none_or(|n|n>raw.len()||n>valid.len())||end>extent||rate==0{return Err("E_SHAPE: observed arrangement goal clock".into())}
     if end<=start||end-start<(rate/20).max(2){return Ok(None)}
     let prior=(start>=end-start).then(||start-(end-start));
-    let previous=if let Some(a)=prior{Some(describe(raw,valid,channels,extent,a,start,rate,None,charge)?.1)}else{None};
-    Ok(Some(describe(raw,valid,channels,extent,start,end,rate,previous,charge)?.0))
+    let previous=if let Some(a)=prior{Some(describe(raw,valid,channels,extent,a,start,rate,None,None,charge)?.1)}else{None};
+    Ok(Some(describe(raw,valid,channels,extent,start,end,rate,previous,harmonic,charge)?.0))
 }
 #[cfg(test)]mod tests{
  use super::*;
@@ -104,4 +121,20 @@ pub(crate) fn goal(raw:&[f32],valid:&[f32],channels:usize,extent:usize,start:usi
     assert_eq!(goal(&a,&valid,1,a.len(),600,1200,rate,&|_|Ok(()))?,one.text.lines().nth(1).map(str::to_owned));
     assert!(observe(&a,&valid,1,a.len(),200,rate,512,0,&|_|Ok(()))?.is_none());Ok(())
  }
+ #[test]fn harmonic_vocabulary_is_only_in_explicit_new_source_observations()->Result<()>{
+    let rate=8192;let count=8192;
+    // Generic constant-frequency nonmusical test signal. No score, note
+    // sequence, recording or pitch labels are supplied.
+    let a=(0..count).map(|i|(0.35*libm::sin(std::f64::consts::TAU*180.*i as f64/rate as f64))as f32).collect::<Vec<_>>();
+    let mask=vec![1.;count];let charge=|_|Ok(());
+    let old=observe(&a,&mask,1,count,count,rate,512,0,&charge)?.unwrap();
+    let fresh=observe_harmonic(&a,&mask,1,count,count,rate,512,0,1<<20,&charge)?.unwrap();
+    assert!(!old.text.contains("pitch-class energy"));
+    assert!(fresh.text.contains("focused pitch-class energy")&&fresh.text.contains("stable pitch-class energy"));
+    let goal=goal_harmonic(&a,&mask,1,count,count/2,count,rate,1<<20,&charge)?.unwrap();
+    assert_eq!(goal,fresh.text.lines().nth(1).unwrap());
+    // The ordinary historical prior is not silently changed by a new target.
+    assert!(!prior_context(&a,&mask,1,count,0,count/2,rate,&charge)?.contains("pitch-class energy"));Ok(())
+ }
+
 }

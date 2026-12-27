@@ -28,7 +28,7 @@ internal object NexusJointActivation {
         if(selection?.optString("schema")!=CHANGED)return
         require(changesAllowed(profile))
         val roles=old.keys().asSequence().toSet()+next.keys().asSequence().toSet()
-        require(old.has("E07")==next.has("E07")&&(old.has("E07")||profile in setOf("E06","E09"))){
+        require(old.has("E07")==next.has("E07")&&(old.has("E07")||profile in setOf("E06","E08","E09"))){
             "Compare two editions sharing the same direct Voice or interpreted operation."
         }
         for(role in roles)if(role!="E07"){
@@ -123,7 +123,9 @@ internal object NexusJointActivation {
         !journal.has("resolverCheckpoint")
     internal fun directCreator(profile:String,journal:JSONObject?):Boolean=profile=="E09"&&journal?.optBoolean("directCreatorOnly")==true&&
         !journal.has("resolverCheckpoint")
-    internal fun direct(profile:String,journal:JSONObject?)=directVoice(profile,journal)||directCreator(profile,journal)
+    internal fun directRecognition(profile:String,journal:JSONObject?):Boolean=profile=="E08"&&journal?.optBoolean("directRecognitionOnly")==true&&
+        !journal.has("resolverCheckpoint")
+    internal fun direct(profile:String,journal:JSONObject?)=directVoice(profile,journal)||directCreator(profile,journal)||directRecognition(profile,journal)
     private fun expected(c:Context,profile:String,owner:JSONObject,pins:JSONObject?,signal:CancellationSignal):JSONObject{
         val vector=if(pins==null)JSONObject() else open(c,profile,pins,signal)
         if(profile=="E07"){
@@ -155,7 +157,7 @@ internal object NexusJointActivation {
         val selection=pair(spec)
         val left=expected(c,profile,old,selection?.getJSONObject("before"),signal)
         val right=expected(c,profile,next,selection?.getJSONObject("after"),signal)
-        if(profile in setOf("E06","E09"))require(left.has("E07")==right.has("E07")){"Direct and interpreted editions require separate like-for-like evaluation."}
+        if(profile in setOf("E06","E08","E09"))require(left.has("E07")==right.has("E07")){"Direct and interpreted editions require separate like-for-like evaluation."}
         if(creator){
             require(selection==null)
             val controls=NexusCreatorReview.control(c,spec,signal)
@@ -230,7 +232,7 @@ internal object NexusJointActivation {
         }
         val before=old.getJSONObject("dependencies")
         val after=next.getJSONObject("dependencies")
-        if(profile in setOf("E06","E09"))require(before.has("E07")==after.has("E07")){"Direct and interpreted editions require separate like-for-like evaluation."}
+        if(profile in setOf("E06","E08","E09"))require(before.has("E07")==after.has("E07")){"Direct and interpreted editions require separate like-for-like evaluation."}
         matched(profile,selection,before,after)
         if(p.same(before,after))require(p.same(old,next)){"Same pins produced different Knowledge operators"}
         return JSONObject().put("baseline",old).put("candidate",next).put("suite",p.digest(spec))

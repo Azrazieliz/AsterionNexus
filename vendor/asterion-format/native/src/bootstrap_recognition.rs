@@ -308,15 +308,22 @@ fn production(
 }
 
 pub(super) fn compile(
-    target: Acquired<'_>,
-    resolver: Acquired<'_>,
-    scope_sha256: &str,
-    namespace: &str,
-    epoch: u64,
-    maximum: u64,
-    sink: &mut dyn FnMut(&[u8]) -> Result<()>,
-    b: &mut Budget<'_>,
-    c: &AtomicBool,
+    target: Acquired<'_>, resolver: Acquired<'_>, scope_sha256: &str, namespace: &str,
+    epoch: u64, maximum: u64, sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+    b: &mut Budget<'_>, c: &AtomicBool,
+) -> Result<Vec<u8>> {
+    compile_inner(target,Some((resolver,scope_sha256)),namespace,epoch,maximum,sink,b,c)
+}
+pub(super) fn compile_direct(
+    target: Acquired<'_>, namespace: &str, epoch: u64, maximum: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<()>, b: &mut Budget<'_>, c: &AtomicBool,
+) -> Result<Vec<u8>> {
+    compile_inner(target,None,namespace,epoch,maximum,sink,b,c)
+}
+fn compile_inner(
+    target: Acquired<'_>, interpreter: Option<(Acquired<'_>,&str)>, namespace: &str,
+    epoch: u64, maximum: u64, sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+    b: &mut Budget<'_>, c: &AtomicBool,
 ) -> Result<Vec<u8>> {
     if target.registry["profile"] != "E08"
         || target.request["profile"] != "E08"
@@ -415,19 +422,11 @@ pub(super) fn compile(
         boundaries.as_array_mut().ok_or("E_INTERNAL: E08 boundaries")?.push(json!(
             "Observed 2D regions, classes, knownness, boxes and visible points only. Depth and uncertainty are unobserved; no depth or variance prediction head is present."));
     }
-    finish::paired(
-        em,
-        resolver,
-        scope_sha256,
-        epoch,
-        &catalog,
-        &token_pin,
-        studies,
-        roots,
-        &boundaries,
-        b,
-        c,
-    )
+    if let Some((resolver,scope_sha256))=interpreter{
+        finish::paired(em,resolver,scope_sha256,epoch,&catalog,&token_pin,studies,roots,&boundaries,b,c)
+    }else{
+        finish::direct_recognition(em,epoch,&catalog,&token_pin,studies,roots,&boundaries,b,c)
+    }
 }
 
 #[cfg(test)]

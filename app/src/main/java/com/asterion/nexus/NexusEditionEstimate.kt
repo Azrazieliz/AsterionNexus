@@ -115,7 +115,7 @@ internal object NexusEditionEstimate {
         val target=checkNotNull(integrated.acquisition(c,profile))
         require(target.getBoolean("complete")&&target.getString("checkpointSha256")==checkpoint)
         val writing=NexusIntegratedLearning.writingFor(c,profile)
-        if(NexusIntegratedLearning.requiresWriting(profile))checkNotNull(writing){"Finish learning in Writing before estimating this pair."}
+        if(NexusIntegratedLearning.requiresRetainedWriting(c,profile))checkNotNull(writing){"Finish learning in Writing before estimating this pair."}
         val jobs=listOfNotNull(target.getString("job"),writing?.getString("job")).distinct().sorted()
         fun leased(i:Int):Suggestion{
             signal.throwIfCanceled()

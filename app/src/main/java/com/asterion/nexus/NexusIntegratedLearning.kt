@@ -172,19 +172,22 @@ internal object NexusIntegratedLearning {
     /** Direct Voice owns the acquired pronunciation and timing producer.
      * Other paired Executables retain their existing Writing prerequisite;
      * general Voice interpretation still uses a real E07 if retained. */
-    internal fun requiresWriting(profile:String)=profile !in setOf("E06","E07","E09")
+    internal fun requiresWriting(profile:String)=profile !in setOf("E06","E07","E08","E09")
     /** A direct E06 lineage stays direct after E07 becomes available. Preserve
      * the existing interpreted route only for an actual paired predecessor. */
     internal fun retainsWriting(profile:String,voice:JSONObject?):Boolean=when(profile){
         "E07"->false
         "E06"->voice?.has("resolverCheckpoint")==true&&!voice.optBoolean("directVoiceOnly")
+        "E08"->voice?.has("resolverCheckpoint")==true&&!voice.optBoolean("directRecognitionOnly")
         "E09"->voice?.has("resolverCheckpoint")==true&&!voice.optBoolean("directCreatorOnly")
         else->true
     }
-    internal fun writingFor(c:Context,profile:String):JSONObject?{
-        val prior=if(profile in setOf("E06","E09"))NexusIntegratedExecutables.operationalJournal(c,profile)else null
-        return if(retainsWriting(profile,prior))NexusIntegratedExecutables.operationalJournal(c,"E07")else null
+    internal fun requiresRetainedWriting(c:Context,profile:String):Boolean{
+        val prior=if(profile in setOf("E06","E08","E09"))NexusIntegratedExecutables.operationalJournal(c,profile)else null
+        return retainsWriting(profile,prior)
     }
+    internal fun writingFor(c:Context,profile:String):JSONObject?=
+        if(requiresRetainedWriting(c,profile))NexusIntegratedExecutables.operationalJournal(c,"E07")else null
 
     fun reconcile(c: Context, profile: String, signal: CancellationSignal,
                   allowance:NexusPhoneBudget.Edition?=null,
@@ -215,7 +218,7 @@ internal object NexusIntegratedLearning {
                     return
                 }
                 val resolver=writingFor(c,profile)
-                if(requiresWriting(profile)&&resolver==null){
+                if(requiresRetainedWriting(c,profile)&&resolver==null){
                     NexusIntegratedExecutables.learning(c,profile,learned.getString("job"),"learned",
                         "Checkpoint retained. Waiting for the integrated Writing interpreter’s learned state.",learned)
                     return
@@ -348,6 +351,9 @@ internal object NexusIntegratedLearning {
                         else if(profile=="E06"){
                             require(literal["discovery"]?.jsonObject?.get("directVoiceOnly")==JsonPrimitive(true))
                             history.put("directVoiceOnly",true)
+                        }else if(profile=="E08"){
+                            require(literal["discovery"]?.jsonObject?.get("directRecognitionOnly")==JsonPrimitive(true))
+                            history.put("directRecognitionOnly",true)
                         }else if(profile=="E09"){
                             require(literal["discovery"]?.jsonObject?.get("directCreatorOnly")==JsonPrimitive(true))
                             history.put("directCreatorOnly",true)

@@ -138,7 +138,7 @@ fn cost_group(name:&str)->&str{match name{
     "performance"|"singing-performance"=>"vocal-performance",
     "long-form"|"acoustic-form-likelihood"|"acoustic-form-hierarchy-likelihood"|
     "acoustic-transition-forecast"|"acoustic-macro-forecast"|"acoustic-macro-language-forecast"=>"acoustic-form",
-    "score-context"|"causal-history-score-context"|"rhythmic-clock-score-context"=>"sound-context",
+    "score-context"|"causal-history-score-context"|"rhythmic-clock-score-context"|"harmonic-goal-score-context"=>"sound-context",
     other=>other
 }}
 /// Compile costs once for the actual graph edges. The final chosen route

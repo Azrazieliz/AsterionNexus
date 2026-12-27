@@ -75,7 +75,7 @@ internal object NexusIdentificationReview {
     fun spatialArm(arm:JSONObject):Boolean{
         val pins=arm.getJSONObject("dependencies")
         return arm.getJSONArray("operators").length()==0&&arm.getJSONArray("comparisonEvidence").length()==0&&
-            pins.length()==1&&NexusCorpusProtocol.sha.matches(pins.getString("E07"))
+            (pins.length()==0||pins.length()==1&&NexusCorpusProtocol.sha.matches(pins.optString("E07")))
     }
 
     fun verify(rows:JSONArray,edition:JSONObject){

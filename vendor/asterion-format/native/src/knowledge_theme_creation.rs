@@ -6,6 +6,7 @@ use crate::operative::{self,Budget};
 #[path="knowledge_theme_interpretations.rs"]mod interpretations;
 #[path="knowledge_theme_scene.rs"]mod scene;
 #[path="knowledge_theme_heavy_atoms.rs"]mod heavy;
+#[path="knowledge_theme_affordance.rs"]mod affordance;
 
 /// Select independently from the authored lexical atom pool. User scores and
 /// binding keywords are carried forward but never influence the roulette.
@@ -31,6 +32,7 @@ pub(crate) fn plan(snapshot:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         nodes.get(id).and_then(|n|n["name"].as_str().or_else(||n["label"].as_str()))
             .is_some_and(|name|name.split_whitespace().count()==1)
     }).collect::<Vec<_>>();
+    let inheritance=affordance::Index::new(&nodes,&roots,b)?;
     if pool.len()<atoms{return Err("E_INFEASIBLE: the selected Methodology does not yet contain enough distinct eligible visual atoms".into());}
     let total=count.checked_mul(atoms).and_then(|n|n.checked_mul(interpretation_count)).ok_or("E_LIMIT: Theme selection extent")?;
     if total as u64>b.limits.work.saturating_sub(b.work){return Err("E_RESOURCE_EXHAUSTED: Theme population work".into());}
@@ -59,7 +61,13 @@ pub(crate) fn plan(snapshot:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
             let name=atom["name"].as_str().or_else(||atom["label"].as_str()).ok_or("E_TYPE: exact lexical atom")?;
             // The complete authored definition is retained, whether its
             // operational fragment is a string, map or typed native object.
-            let row=json!({"id":id,"name":name,"native":atom});
+            let mut row=json!({"id":id,"name":name,"native":atom});
+            if let Some(index)=&inheritance{
+                let inherited=index.resolve(id,b)?;
+                if inherited.as_object().is_some_and(|m|!m.is_empty()){
+                    row["inheritedAffordances"]=inherited;
+                }
+            }
             let extent=crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?;
             retained=retained.checked_add(extent+id.len()as u64+512).filter(|n|*n<=b.limits.memory_bytes/4)
                 .ok_or("E_RESOURCE_EXHAUSTED: frozen Theme atom population")?;
@@ -303,6 +311,55 @@ mod tests{
             }
         }
         assert_eq!(out["scores"],q["scores"]);
+    }
+    #[test]fn inherited_affordances_enact_new_lexical_atoms_without_rewriting_their_identity()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);
+        let mut snapshot=json!({"namespace":"method","revision":"r1","data":{"methodology":{
+            "taxonomy":{"roots":["root"],"nodes":{
+                "root":{"children":["emissive","reflective"],"leaves":[]},
+                "emissive":{"children":["refined"],"leaves":[],"inheritableAffordances":{"/fragment/role":"source","/fragment/bands":["amber"],"/fragment/power":4}},
+                "refined":{"children":[],"leaves":["lantern"],"inheritableAffordances":{"/fragment/power":9}},
+                "reflective":{"children":[],"leaves":["water"],"inheritableAffordances":{"/fragment/role":"receiver","/fragment/bands":["amber","blue"],"/fragment/power":2}}
+            },"entries":{"lantern":{"name":"lantern","sceneBinding":{"regionId":"emitter-region","boundsPath":"/emitter/bounds","scope":"image-plane"}},
+                "water":{"name":"water","sceneBinding":{"regionId":"receiver-region","boundsPath":"/receiver/bounds","scope":"image-plane"}}}},
+            "themeInterpretation":{"schema":"asterion.theme-interpretation-authority/1","relations":{"reflection":{
+                "semantic":"material-response","type":"reflects","ports":{"source":{"requires":{"/fragment/role":"source"}},"target":{"requires":{"/fragment/role":"receiver"}}},
+                "sceneEffect":{"schema":"asterion.theme-scene-effect/1","kind":"light-ratio","from":"target","to":"source","ratio":[0.25,0.8]},
+                "when":[{"op":"overlaps","left":{"port":"source","path":"/fragment/bands"},"right":{"port":"target","path":"/fragment/bands"}},
+                        {"op":"gt","left":{"port":"source","path":"/fragment/power"},"right":{"port":"target","path":"/fragment/power"}}]
+            }}}}}});
+        let q=json!({"expected":"r1","count":1,"atomCount":2,"seed":5,"scores":{"D":7},"interpretationCount":1});
+        let first=plan(&snapshot,&q,&mut b)?;
+        let row=&first["candidates"][0];let atom=&row["selection"]["atoms"]["lantern"];
+        assert!(atom["native"].get("fragment").is_none());
+        assert_eq!(atom["inheritedAffordances"]["/fragment/power"]["value"],9);
+        assert_eq!(atom["inheritedAffordances"]["/fragment/power"]["sources"][0]["ancestor"],"refined");
+        assert_eq!(row["interpretation"]["relations"][0]["type"],"reflects");
+        assert_eq!(row["interpretation"]["relations"][0]["ports"],json!({"source":"lantern","target":"water"}));
+        let first_plan=&row["interpretation"];
+        let composition=json!({"atoms":row["selection"]["atoms"],"scores":q["scores"],"heavyAtoms":{},
+            "molecule":{"components":["lantern","water"],"relations":first_plan["relations"]},
+            "sceneRealization":first_plan["sceneRealization"]});
+        let native=json!({"emitter":{"bounds":[0.1,0.2,0.3,0.4]},"receiver":{"bounds":[0.4,0.2,0.8,0.6]}});
+        let projected=project_scene(&composition,&native,&mut b)?.unwrap();
+        assert_eq!(projected["state"],"actual-source-bound-theme-realization");
+        let relation=&projected["artworkObservation"]["relations"][0];
+        assert_eq!(relation["kind"],"light-ratio");assert_eq!(relation["ratio"],json!([0.25,0.8]));
+        assert_eq!(relation["from"],"receiver-region");assert_eq!(relation["to"],"emitter-region");
+        // Another newly introduced leaf gains the already authored process,
+        // without changing any relation declaration or training the producer.
+        snapshot["data"]["methodology"]["taxonomy"]["nodes"]["refined"]["leaves"]=json!(["candle"]);
+        snapshot["data"]["methodology"]["taxonomy"]["entries"].as_object_mut().unwrap().remove("lantern");
+        snapshot["data"]["methodology"]["taxonomy"]["entries"]["candle"]=json!({"name":"candle","sceneBinding":{"regionId":"emitter-region","boundsPath":"/emitter/bounds","scope":"image-plane"}});
+        let second=plan(&snapshot,&q,&mut b)?;
+        assert_eq!(second["candidates"][0]["interpretation"]["relations"][0]["ports"],json!({"source":"candle","target":"water"}));
+        // The explicit source-specific property takes precedence over the
+        // inherited general case: a cold depiction cannot act as emitter.
+        snapshot["data"]["methodology"]["taxonomy"]["entries"]["candle"]["fragment"]=json!({"power":0});
+        let direct=plan(&snapshot,&q,&mut b)?;
+        assert_eq!(direct["candidates"][0]["interpretation"]["state"],"requires-owned-learned-construction");
+        assert!(direct["candidates"][0]["selection"]["atoms"]["candle"]["inheritedAffordances"].get("/fragment/power").is_none());
+        Ok(())
     }
     #[test]fn scores_and_circumstances_select_compatible_actual_relations_without_redrawing_atoms(){
         let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);

@@ -675,6 +675,12 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
         {let g=rhythmic["graph"].clone();crate::native_session::sound_sequence::specialists::routed_boundary(&mut rhythmic["contract"],&g)?;}
         out.insert("rhythmic-clock-score-context".into(),rhythmic);
     }
+    if arch["source"]["soundHarmonicLanguage"]==crate::owned_sound_corpus::harmonic_language::POLICY{
+        let mut harmonic=history.clone();let operation=format!("owned/{label}/harmonic-goal-score-context");
+        harmonic["operation"]=json!(operation);harmonic["contract"]=contract(&operation,&["tokens","native","native_mask"],&["context","mask"]);
+        {let g=harmonic["graph"].clone();crate::native_session::sound_sequence::specialists::routed_boundary(&mut harmonic["contract"],&g)?;}
+        out.insert("harmonic-goal-score-context".into(),harmonic);
+    }
     out.insert("causal-history-score-context".into(),history);
     Ok(Value::Object(out))
 }

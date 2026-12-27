@@ -23,6 +23,7 @@ internal object NexusArrangement {
     private const val HEADROOM_BRIDGE="asterion.sound-headroom-bridge/1"
     private const val EMERGENT_RHYTHM="asterion.sound-emergent-accent-conditioning/1"
     private const val TRANSITION_DRAW="asterion.sound-original-transition-draw/1"
+    private const val HARMONIC_GOAL="asterion.sound-acquired-harmonic-goal/1"
     private const val MACRO_REPRISE="asterion.sound-acoustic-macro-reprise/1"
     internal fun header(frames:Int,rate:Int,channels:Int)=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply{
         val stride=Math.multiplyExact(3,channels)
@@ -48,13 +49,14 @@ internal object NexusArrangement {
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
             seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,barMemory:Boolean=false,
-            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
+            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
         val sections=if(durationUs==null)NexusSoundEstimate.sections(lines,bpm,beats,bars) else NexusSoundEstimate.choices(lines)
         val count=sections.size*bars
         val route=NexusMeasuredProduction.current(c,pin,permit)
         require(sharedRhythmOrigin==null||sharedRhythmOrigin>=0&&durationUs==null&&!barMemory&&route==null&&approvedTask==null&&permit==null)
+        require(!harmonicGoal||autoGoal)
         require(!autoGoal||route==null&&approvedTask==null&&!search&&!barMemory&&sections.all{it.size==1}){"Automatic acoustic direction is only for an ordinary unarranged sound."}
         // Elapsed-time work is an ordinary native production path; signed
         // musical-task and measured review contracts keep their exact clocks.
@@ -107,6 +109,15 @@ internal object NexusArrangement {
         val expressiveVocabulary=previousVocabularyBasis!=null&&!NexusSoundGoalPin.has(c,previousVocabularyBasis)&&
             NexusSoundArrangementLookup.read(c,previousVocabularyBasis)==null
         if(expressiveVocabulary)record.put("automaticGoalVocabularyPolicy",originalVocabulary)
+        val oldHarmonicBasis=if(expressiveVocabulary&&harmonicGoal)NexusSoundWorkIdentity.lookup(p.copy(record),project,search)else null
+        // Preserve both previous seeded and unseeded expressive work.
+        val oldHarmonicSeeded=if(oldHarmonicBasis!=null)NexusSoundWorkIdentity.lookup(p.copy(record)
+            .put("automaticGoalSamplingPolicy","asterion.sound-seeded-acquired-goal/1"),project,search)else null
+        val harmonicVocabulary=oldHarmonicBasis!=null&&oldHarmonicSeeded!=null&&
+            !NexusSoundGoalPin.has(c,oldHarmonicBasis)&&NexusSoundArrangementLookup.read(c,oldHarmonicBasis)==null&&
+            !NexusSoundGoalPin.has(c,oldHarmonicSeeded)&&NexusSoundArrangementLookup.read(c,oldHarmonicSeeded)==null
+        val vocabulary=if(harmonicVocabulary)HARMONIC_GOAL else originalVocabulary
+        if(harmonicVocabulary)record.put("automaticGoalVocabularyPolicy",vocabulary)
         val samplingPolicy="asterion.sound-seeded-acquired-goal/1"
         val oldSamplingBasis=if(expressiveVocabulary)NexusSoundWorkIdentity.lookup(p.copy(record),project,search)else null
         val seededGoals=oldSamplingBasis!=null&&!NexusSoundGoalPin.has(c,oldSamplingBasis)&&
@@ -159,9 +170,12 @@ internal object NexusArrangement {
             }
             val layout=invoke(JSONObject().put("mode","inspect").put("chooseSpecialistRoute",route==null&&approvedTask==null&&learnedRoute==null).apply{
                 if(sharedRhythmOrigin!=null)put("describeSharedRhythm",true)
+                if(harmonicVocabulary)put("describeHarmonicGoals",true)
             })
             require(sharedRhythmOrigin==null||layout.optString("sharedRhythmPolicy")==NexusLayeredSound.SHARED_RHYTHM){"The selected Sound edition no longer exposes the shared master rhythm."}
             layout.remove("sharedRhythmPolicy")
+            require(!harmonicVocabulary||layout.optString("harmonicGoalPolicy")==HARMONIC_GOAL){"The selected edition no longer exposes acquired harmonic goal conditioning."}
+            layout.remove("harmonicGoalPolicy")
             if(dynamicsSource!=null){
                 conditionedBrief=NexusArtistReferenceDynamics.condition(brief,dynamicsSource,layout.getInt("contextCapacity"))
                 record.put("artistReferenceDynamicsConditioned",conditionedBrief!=brief)
@@ -181,13 +195,13 @@ internal object NexusArrangement {
                 sharedRhythmOrigin?.let{put("sharedPolicy",NexusLayeredSound.SHARED_RHYTHM).put("phaseOriginFrames",it)}
             }
             val macroAvailable=causalHistoryAvailable&&layout.optString("acousticMacroForecastPolicy")=="asterion.sound-acoustic-macro-forecast/1"
-            val sidecarAvailable=macroAvailable||learnedRoute!=null
+            val sidecarAvailable=macroAvailable||learnedRoute!=null||harmonicVocabulary
             val macroLanguageAvailable=layout.optString("acousticMacroLanguagePolicy")=="asterion.sound-acoustic-macro-language/1"
             val artistModel=knowledge.optJSONObject(0)?.optJSONObject("model")
             val artistMacro=artistModel?.optString("macroAccentPolicy")=="asterion.artist-macro-accent-relation/1"||
                 artistModel?.optString("macroTransitionPolicy")=="asterion.artist-acoustic-transition-grammar/1"
             val macroRecordMaximum=Math.addExact(
-                Math.addExact((if(macroLanguageAvailable)5120 else 4096)+(if(artistMacro)512 else 0)+(if(autoPartition)512 else 0)+(if(autoGoal&&macroAvailable)1024 else 0),
+                Math.addExact((if(macroLanguageAvailable)5120 else 4096)+(if(artistMacro)512 else 0)+(if(autoPartition)512 else 0)+(if(autoGoal&&macroAvailable)1024 else 0)+(if(harmonicVocabulary)1024 else 0),
                     if(autoPartition)Math.addExact(1536,Math.multiplyExact(6,p.utf8(brief).size)) else 0),
                 learnedRoute?.let{p.utf8(p.canonical(it)).size}?:0)
             val edition=NexusSoundEstimate.edition(layout,pin.revision)
@@ -253,12 +267,16 @@ internal object NexusArrangement {
                 val acquired=NexusSoundGoalPin.obtain(c,basis,pin.revision,learnedRoute,renderCount,edition.score,signal,if(seededGoals)p.digest(seed)else null){previous->
                     progress("Composing original acoustic direction · section ${previous.size+1} of ${renderCount}")
                     invoke(JSONObject().put("mode","compose-acoustic-goal").put("previous",JSONArray(previous)).apply{
-                        if(expressiveVocabulary)put("goalVocabularyPolicy",originalVocabulary)
+                        if(expressiveVocabulary)put("goalVocabularyPolicy",vocabulary)
                         if(seededGoals)put("goalSampling",JSONObject().put("policy",samplingPolicy).put("seed",p.digest(seed)).put("section",previous.size))
                     })
                 }
                 val rows=acquired.getJSONArray("goals")
-                for(i in 0 until rows.length())planned.add(rows.getJSONObject(i).getString("goal"))
+                for(i in 0 until rows.length()){
+                    val row=rows.getJSONObject(i)
+                    if(harmonicVocabulary)require(row.getString("expressiveVocabularyPolicy")==HARMONIC_GOAL)
+                    planned.add(row.getString("goal"))
+                }
                 record.put("acquiredAcousticGoals",rows)
             }else if(search&&measured!=null){
                 // Match native qualification exactly. Do not rank rounded
@@ -394,6 +412,29 @@ internal object NexusArrangement {
                             sectionRelations.put(receipt)
                         }
                         var history:JSONObject?=null
+                        var harmonicWindows=0L;var harmonicObserved=0L;var harmonicMatches=0L
+                        fun harmonicReceipt(receipt:JSONObject?,plannedFrames:Int,actualSha:String){
+                            if(harmonicVocabulary){
+                                val row=checkNotNull(receipt)
+                                require(row.getString("policy")==HARMONIC_GOAL&&p.sha.matches(row.getString("scoreDigest"))&&
+                                    row.getBoolean("nativeScoreContextExecuted")&&!row.getBoolean("usesObservedFuture")&&!row.getBoolean("independentMusicalQualityAccepted"))
+                                harmonicWindows=Math.addExact(harmonicWindows,1L)
+                                row.optJSONObject("readback")?.let{view->
+                                    val wanted=view.getJSONArray("wanted");val observed=view.getJSONArray("observed")
+                                    val a=(0 until wanted.length()).map(wanted::getString).toSet()
+                                    val z=(0 until observed.length()).map(observed::getString).toSet()
+                                    require(a.size==wanted.length()&&z.size==observed.length()&&a.isNotEmpty()&&a.size<=2&&z.size<=2&&
+                                        (a+z).all{it in setOf("focused pitch-class energy","distributed pitch-class energy","stable pitch-class energy","changing pitch-class energy")}&&
+                                        view.getInt("frames")==plannedFrames&&view.getString("pcmSha256")==actualSha&&
+                                        view.getString("source")=="delivered-quantized-pcm24"&&view.getInt("matched")==a.intersect(z).size)
+                                    fun concentration(label:String)=label.startsWith("focused")||label.startsWith("distributed")
+                                    harmonicObserved=Math.addExact(harmonicObserved,a.count{wantedLabel->
+                                        z.any{concentration(it)==concentration(wantedLabel)}
+                                    }.toLong())
+                                    harmonicMatches=Math.addExact(harmonicMatches,a.intersect(z).size.toLong())
+                                }
+                            }else require(receipt==null)
+                        }
                         val executed=JSONObject()
                         fun recordReceipts(rows:JSONObject?){
                             val planned=learnedRoute?:return
@@ -552,6 +593,7 @@ internal object NexusArrangement {
                                 chain=hash(data,proof,macroBytes)
                                 require(chain.contentEquals(expected)){"Arrangement journal differs from recorded samples"}
                                 recordReceipts(macroRow?.optJSONObject("receipts"))
+                                harmonicReceipt(macroRow?.optJSONObject("harmonicGoal"),n,macroPcmSha.orEmpty())
                                 sectionFeedback?.append(position.toLong(),data,signal::throwIfCanceled)
                                 completeWave.update(data)
                                 if(causalHistory){
@@ -602,6 +644,7 @@ internal object NexusArrangement {
                                 if(barMemory||ordinal%16==0)NexusPhoneBudget.ready(c,signal)
                                 val q=JSONObject().put("mode","continue").put("score",planned[section]).apply{
                                     if(harmonicJoin)put("harmonicJoinPolicy",HARMONIC_JOIN)
+                                    if(harmonicVocabulary)put("harmonicGoalPolicy",HARMONIC_GOAL)
                                     if(headroomBridge)put("headroomBridgePolicy",HEADROOM_BRIDGE)
                                     if(emergentRhythm)put("emergentRhythmPolicy",EMERGENT_RHYTHM)
                                     if(transitionDraw)put("transitionDrawPolicy",TRANSITION_DRAW)
@@ -646,6 +689,7 @@ internal object NexusArrangement {
                                 }
                                 pulse?.attach(q,checkNotNull(span),pcm)
                                 val r=invoke(q)
+                                val harmonicProof=r.optJSONObject("harmonicGoalConditioning")
                                 val sectionProof=r.optJSONObject("sectionRelationConditioning")
                                 retainSectionRelation(sectionProof,position,section)
                                 signal.throwIfCanceled()
@@ -693,6 +737,7 @@ internal object NexusArrangement {
                                         "The collected samples differ from the native Sound window"
                                     }
                                 }
+                                harmonicReceipt(harmonicProof,n,if(harmonicProof!=null)r.getJSONObject("delivery").getString("sha256") else "")
                                 if(causalHistory){
                                     val digest=p.hex(MessageDigest.getInstance("SHA-256").digest(data))
                                     history=observedHistory(r.getJSONObject("history"),position+n,digest)
@@ -711,6 +756,7 @@ internal object NexusArrangement {
                                         .put("plan",r.optJSONObject("acousticMacroPlan")?:JSONObject.NULL)
                                     history?.let{row.put("historyDigest",it.getString("digest"))}
                                     if(sectionProof!=null)row.put("sectionRelation",sectionProof)
+                                    if(harmonicProof!=null)row.put("harmonicGoal",harmonicProof)
                                     val witness=actualReprise(history,section)
                                     if(witness!=null)row.put("repriseWitness",witness)
                                     if(learnedRoute!=null){
@@ -772,6 +818,10 @@ internal object NexusArrangement {
                             .put("totalSelectionAxisDistance",repriseDistance).put("rawAudioReused",false)
                             .put("independentMusicalQualityAccepted",false))
                         if(learnedRoute!=null)record.put("actualAudioSpecialistReceipts",executed)
+                        if(harmonicVocabulary)record.put("actualHarmonicGoalConditioning",JSONObject()
+                            .put("policy",HARMONIC_GOAL).put("deliveredWindows",harmonicWindows)
+                            .put("observedRequestedAxes",harmonicObserved).put("matchedObservedAxes",harmonicMatches)
+                            .put("nativeScoreContextExecuted",true).put("independentMusicalQualityAccepted",false))
                         record.put("chain",p.hex(chain)).put("windows",ordinal)
                             .put("audioWork",key).put("waveSha256",p.hex(completeWave.digest()))
                         require(NexusPhoneBudget.spendable(dir)>=(if(oneCopy)0L else waveBytes)+NexusIntegratedResults.PUBLICATION_RESERVE){

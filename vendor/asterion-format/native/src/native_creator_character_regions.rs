@@ -99,6 +99,14 @@ fn locals(native:&Value,report:&Value,keyed:bool,b:&mut Budget,c:&AtomicBool)->R
     }
     Ok(result)
 }
+/// Exact acquired role apertures shared by Character and Style studies.
+/// The caller must independently establish the applicable original scope.
+pub(super) fn style_anchors(native:&Value,report:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let rows=locals(native,report,true,b,c)?;
+    Ok(json!(rows.into_iter().map(|((role,label),local)|json!({
+        "role":role,"label":label,"bounds":local.bounds,"window":local.window,
+        "fields":local.fields})).collect::<Vec<_>>()))
+}
 pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     summarize_policy(context,false,b,c)
 }

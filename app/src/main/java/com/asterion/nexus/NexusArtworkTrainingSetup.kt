@@ -235,6 +235,14 @@ internal object NexusArtworkTrainingSetup {
         if(explicit||automaticParent(c,profile,capture,latest))return latest
         return prior(c,account,capture,signal,profile)
     }
+    internal fun automaticCorpusParent(c:Context,profile:String,prior:Prior):Boolean=
+        prior.candidateSha!=null&&runCatching{NexusIntegratedExecutables.acceptedCorpusHead(c,profile)?.sha==prior.candidateSha}.getOrDefault(false)
+    internal fun exactPreparedParent(c:Context,choice:NexusLibraryPreparedTraining.Choice,prior:Prior?,signal:CancellationSignal):Boolean{
+        val row=NexusLibraryPreparedTraining.read(c,choice.id)?:return false
+        val grant=NexusNativeAcquisition.parse(NexusNativeMigration.readText(c,Uri.parse(row.getString("grantUri")),signal))
+        val parent=grant.request.optJSONObject("incrementalParent")
+        return if(prior==null)parent==null else parent!=null&&p.same(parent,prior.request())
+    }
     internal fun learnedDirection(asset:JSONObject):String{
         // Match the source-derived literal direction consumed by native E01.
         // Rating, path and inventory timestamps alone do not retrain an original.
@@ -522,7 +530,7 @@ internal object NexusArtworkTrainingSetup {
     }
 
     @Synchronized fun prepareAnimation(c:Context,scope:NexusCorpusConsent.Scope,catalogue:NexusLibraryInventory.PreparedObservation,
-        seed:NexusIndependentAnimationSeed.Edition,bound:Map<String,JSONObject>,signal:CancellationSignal,prior:Prior?=null):State{
+        seed:NexusIndependentAnimationSeed.Edition,bound:Map<String,JSONObject>,signal:CancellationSignal,prior:Prior?=null,automatic:Boolean=false):State{
         val approved=consent(c,scope.account,"E04")?:return State.NO_CONSENT
         val requestedAt=verified(approved).getLong("requestedAt")
         val stages=listOf("temporal-codec","temporal-flow","native-conditioning","spatial-motion","spatial-construction","artwork-correspondence","edit-localization")
@@ -542,7 +550,7 @@ internal object NexusArtworkTrainingSetup {
         val focus=if(fresh==0L&&prior!=null)partition.optJSONObject("sourceSelection")?.optJSONObject(NexusAnimationReplayFocus.FIELD)else null
         if(focus!=null){val parent=checkNotNull(prior);require(focus.getString("parentJob")==parent.job&&focus.getString("parentRequestDigest")==parent.requestDigest)}
         val group=focus?.getString("group")
-        val targeted=if(fresh==0L)prior?.let{NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,count,animationGroup=group)}?:return State.NO_NEW_ORIGINALS else null
+        val targeted=if(fresh==0L)prior?.let{if(automatic)NexusTrainingEvidencePriority.automaticReplayCount(c,it.job,count,!it.targetedCourse,animationGroup=group) else NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,count,animationGroup=group)}?:return State.NO_NEW_ORIGINALS else null
         val observedCount=targeted?:fresh
         val evidence=JSONArray();val references=minOf(8L,observedCount)
         for(i in 0 until references)evidence.put(JSONObject().put("corpus","animation").put("ordinal",i*(observedCount/references)+minOf(i,observedCount%references)))
@@ -610,7 +618,7 @@ internal object NexusArtworkTrainingSetup {
     }
 
     @Synchronized fun prepareSound(c:Context,scope:NexusCorpusConsent.Scope,catalogue:NexusLibraryInventory.PreparedObservation,
-        seed:NexusIndependentSoundSeed.Edition,bound:Map<String,JSONObject>,signal:CancellationSignal,prior:Prior?=null):State{
+        seed:NexusIndependentSoundSeed.Edition,bound:Map<String,JSONObject>,signal:CancellationSignal,prior:Prior?=null,automatic:Boolean=false):State{
         val approved=consent(c,scope.account,"E05")?:return State.NO_CONSENT
         val requestedAt=verified(approved).getLong("requestedAt")
         val stages=listOf("sound-structure","long-form-sound","audio-codec","audio-flow","audio-continuation","native-conditioning")
@@ -631,7 +639,7 @@ internal object NexusArtworkTrainingSetup {
         // focused optimizer course when new recordings still need all roles.
         val focus=if(fresh==0L&&prior!=null)partition.optJSONObject("sourceSelection")?.optJSONObject(NexusSoundReplayFocus.FIELD)else null
         val group=focus?.getString("group")
-        val targeted=if(fresh==0L)prior?.let{NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,count,group)}?:return State.NO_NEW_ORIGINALS else null
+        val targeted=if(fresh==0L)prior?.let{if(automatic)NexusTrainingEvidencePriority.automaticReplayCount(c,it.job,count,!it.targetedCourse,soundGroup=group) else NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,count,group)}?:return State.NO_NEW_ORIGINALS else null
         val observedCount=targeted?:fresh
         val evidence=JSONArray();val references=minOf(8L,observedCount)
         for(i in 0 until references)evidence.put(JSONObject().put("corpus","sound").put("ordinal",i*(observedCount/references)+minOf(i,observedCount%references)))

@@ -128,7 +128,7 @@ internal object NexusPhoneReview {
             val earlier=prior.getJSONArray("acquiredRoots")
             require(excluded.isNotEmpty()&&earlier.strings().all{it in excluded})
             val direct=NexusJointActivation.direct(pin.profile,journal)
-            if(pin.profile in setOf("E06","E09"))require(direct==NexusJointActivation.direct(pin.profile,prior)){
+            if(pin.profile in setOf("E06","E08","E09"))require(direct==NexusJointActivation.direct(pin.profile,prior)){
                 "Direct and interpreted editions require separate like-for-like evaluation."
             }
             if(pin.profile!="E07"&&!direct){

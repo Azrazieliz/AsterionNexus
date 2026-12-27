@@ -32,7 +32,7 @@ fn matching(atom:&Value,requirements:&Value,b:&mut Budget<'_>)->Result<bool>{
     for (pointer,value) in predicates{
         b.charge(pointer.len()as u64+1,0)?;
         if !pointer.starts_with('/')||pointer=="/"{return Err("E_TYPE: authored native atom affordance pointer".into());}
-        if atom["native"].pointer(pointer)!=Some(value){return Ok(false);}
+        if super::affordance::actual(atom,pointer)!=Some(value){return Ok(false);}
     }
     Ok(true)
 }
@@ -67,7 +67,7 @@ impl<'s> Operand<'s>{
             Operand::Context(key,path)=>context[*key].pointer(path),
             Operand::Port(role,path)=>{
                 let Some(id)=bound.get(*role)else{return Observed::Pending;};
-                let atom=*atoms.get(id.as_str()).unwrap();atom["native"].pointer(path)
+                let atom=*atoms.get(id.as_str()).unwrap();super::affordance::actual(atom,path)
             }
         };
         v.filter(|v|!v.is_null()).map_or(Observed::Missing,Observed::Value)
@@ -189,8 +189,16 @@ fn instances(authority:&Value,atoms:&BTreeMap<&str,&Value>,context:&Value,b:&mut
         if semantic=="causal"&&!orders.iter().any(|(axis,_,_)|axis=="time"){
             return Err("E_TYPE: causal interpretation needs its authored time order".into());
         }
-        if semantic=="spatial"&&!orders.iter().any(|(axis,_,_)|axis!="time"){
-            return Err("E_TYPE: ordered spatial interpretation needs its authored spatial axis".into());
+        // Some exact spatial relations are symmetry, enclosure, scale or
+        // interpolation, not directional strict order. Their *authored*
+        // geometric effect is the actual spatial constraint; adding a fake
+        // order would contradict mirrored or aligned roles. The effect
+        // must still be fully bound and validated by scene::effect.
+        let geometric=matches!(rule["sceneEffect"]["kind"].as_str(),
+            Some("left"|"above"|"separate-x"|"separate-y"|"inside-bounds"|"larger"|"touch"|
+                "align-x"|"align-y"|"mirror-x"|"mirror-y"|"interpolate-x"|"interpolate-y"));
+        if semantic=="spatial"&&!geometric&&!orders.iter().any(|(axis,_,_)|axis!="time"){
+            return Err("E_TYPE: spatial interpretation needs an authored spatial axis or geometric effect".into());
         }
         orders.sort();orders.dedup();
         enumerate(id,semantic,kind,&options,&orders,rule,&applicability,context,atoms,0,&mut BTreeMap::new(),&mut BTreeSet::new(),&mut result,&mut seen,&mut held,b)?;

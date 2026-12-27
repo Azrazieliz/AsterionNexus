@@ -880,6 +880,23 @@ pub(crate) fn structure_style_directional(context:Value,b:&mut Budget,c:&AtomicB
         Err(error)=>return Err(error)
     }Ok(result)
 }
+#[path="native_creator_style_regional.rs"]mod style_regional;
+pub(crate) fn structure_style_regional(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut result=structure_style_directional(context,b,c)?;
+    let computed=b.with_live_scope(|b|->Result<Value>{
+        let old=&result["task"]["styleReferenceSynthesis"];
+        let size=crate::native_program::value_bytes(old,b.max_bytes,0)?;
+        b.reserve(size.checked_add(256).ok_or("E_LIMIT: Style regional report clone")?)?;
+        let mut report=old.clone();style_regional::extend(&result,&mut report,b,c)?;Ok(report)
+    });
+    match computed{
+        Ok(report)if report["schema"]=="asterion.creator-style-reference-synthesis/4"=>{
+            let size=crate::native_program::value_bytes(&report,b.max_bytes,0)?;
+            if b.reserve(size.checked_add(256).ok_or("E_LIMIT: Style regional source report")?).is_ok(){result["task"]["styleReferenceSynthesis"]=report;}
+        },Ok(_)=>{},Err(e)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|p|e.to_string().starts_with(p))=>{},
+        Err(e)=>return Err(e)
+    }Ok(result)
+}
 #[path="native_creator_motion_clock.rs"]mod motion_clock;
 pub(crate) fn structure_motion(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut result=structure_multimodal(context,b,c)?;

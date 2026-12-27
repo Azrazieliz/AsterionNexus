@@ -8,10 +8,12 @@ const SCHEMA:&str="asterion.closed-production-matrix/1";
 const FAMILY:&str="asterion.crossed-family-effects/1";
 const RESOLVE:&str="asterion.request.resolve";
 const DIRECT_VOICE:&str="asterion.voice.direct-input";
+const DIRECT_RECOGNITION:&str="asterion.identification.direct-input";
 const DIRECT_CREATOR:&str="asterion.creator.direct-input";
 fn input_role(c:&Contract)->&'static str{
     if !c.dependencies_before.contains_key("E07")&&!c.dependencies_after.contains_key("E07"){
         if c.profile=="E06"{return DIRECT_VOICE}
+        if c.profile=="E08"{return DIRECT_RECOGNITION}
         if c.profile=="E09"{return DIRECT_CREATOR}
     }
     RESOLVE
@@ -28,7 +30,7 @@ fn shape<'a>(c:&'a Contract,p:&ReleasePolicy)->Result<&'a str>{
         cap.conditions!=p.metrics[0].strata||cap.exact_checks!=p.exact_checks||
         p.metrics[0].minimum_groups<12||p.metrics[0].loss_min!=0.||p.metrics[0].loss_max!=1.||
         cap.requirement!="improve"||!cap.critical||!cap.exact_checks.contains(MATRIX)||role==RESOLVE||
-        cap.exact_checks.len()<2||(!c.dependencies_before.contains_key("E07")&&!((input_role(c)==DIRECT_VOICE&&role=="produce/voice")||(input_role(c)==DIRECT_CREATOR&&role=="nativeVisualStudy/K03")))||
+        cap.exact_checks.len()<2||(!c.dependencies_before.contains_key("E07")&&!((input_role(c)==DIRECT_VOICE&&role=="produce/voice")||(input_role(c)==DIRECT_RECOGNITION&&role=="produce/identification")||(input_role(c)==DIRECT_CREATOR&&role=="nativeVisualStudy/K03")))||
         c.dependencies_before.contains_key("E07")!=c.dependencies_after.contains_key("E07"){
         return Err("E_SCOPE: matched production requires the complete original technical policy and exact request path".into())
     }

@@ -9,7 +9,7 @@ import org.json.JSONObject
 internal object NexusStyleReferenceEvidence {
     private val p=NexusCorpusProtocol
     fun context(report:JSONObject?,authority:JSONObject):JSONObject?{
-        if(report==null||report.optString("schema") !in setOf("asterion.creator-style-reference-synthesis/2","asterion.creator-style-reference-synthesis/3")||
+        if(report==null||report.optString("schema") !in setOf("asterion.creator-style-reference-synthesis/2","asterion.creator-style-reference-synthesis/3","asterion.creator-style-reference-synthesis/4")||
             report.optString("state")!="measured-conditional-style-source-statistics"||
             !report.optBoolean("fitOriginalGroupsDisjoint")||report.optBoolean("heldoutIncludedInFit",true)||
             report.optBoolean("independentStyleIdentityEstablished",true)||report.optBoolean("canonicalTruth",true))return null
@@ -46,7 +46,7 @@ internal object NexusStyleReferenceEvidence {
             .put("scope","Original opaque-raster source statistics; scene-dependent variation, not universal Style or required rendering values")
             .put("identityEstablished",false).put("qualityAccepted",false)
         val structure=report.optJSONObject("directionalStructure")
-        if(report.optString("schema")=="asterion.creator-style-reference-synthesis/3"&&structure!=null&&
+        if(report.optString("schema") in setOf("asterion.creator-style-reference-synthesis/3","asterion.creator-style-reference-synthesis/4")&&structure!=null&&
             structure.optBoolean("localTensorRotationInvariant")&&!structure.optBoolean("absoluteStrokeDirectionInferred",true)&&
             !structure.optBoolean("universalStyleLawEstablished",true)&&structure.optString("heldoutRoot")==held){
             val fit=structure.getJSONArray("fitRoots")
@@ -69,6 +69,49 @@ internal object NexusStyleReferenceEvidence {
                 if(descriptors.length()>0)result.put("directionalSourceStructure",JSONObject().put("fitOriginals",JSONArray(fitted))
                     .put("withheldOriginal",held).put("descriptors",descriptors)
                     .put("scope","Conditional rotation-invariant local luminance tensor coherence; no fixed stroke direction or width"))
+            }
+        }
+        if(report.optString("schema")=="asterion.creator-style-reference-synthesis/4"){
+            val regional=report.optJSONObject("regionalAppearanceRelations")
+            if(regional!=null&&regional.optString("schema")=="asterion.style-regional-appearance-relations/1"&&
+                regional.optString("heldoutRoot")==held&&regional.optBoolean("fitPredictionsExcludeHoldout")&&
+                !regional.optBoolean("universalStyleLawEstablished",true)){
+                val projected=JSONArray()
+                val surveyByRoot=(0 until roots.length()).associate{ roots.getJSONObject(it).let{r->r.getString("sourceRoot") to r.getString("surveyDigest")} }
+                val heldSurvey=report.optJSONObject("heldoutSource")?.optString("surveyDigest")
+                val records=regional.optJSONArray("relations")?:JSONArray()
+                for(i in 0 until records.length()){
+                    val row=records.getJSONObject(i)
+                    val label=row.optString("regionLabel");val role=row.optString("rolePath")
+                    if(label.isBlank()||role.isBlank()||row.optBoolean("samePhysicalRegionEstablished",true)||row.optBoolean("absolutePaletteCopied",true))continue
+                    val witnesses=row.optJSONArray("fitSourceWitnesses")?:continue
+                    val fitted=linkedSetOf<String>()
+                    fun valid(w:JSONObject,expectedSurvey:String?):Boolean=
+                        expectedSurvey!=null&&p.sha.matches(expectedSurvey)&&w.optString("surveyDigest")==expectedSurvey&&
+                        p.sha.matches(w.optString("acquiredOutputSha256"))&&w.optLong("acquiredWindow",-1)>=0&&
+                        w.optLong("insidePixels",0)>0&&w.optLong("outsidePixels",0)>0&&w.optBoolean("boundaryCellsExcluded")&&
+                        w.optJSONArray("values")?.length()==4
+                    val fitRows=(0 until witnesses.length()).map(witnesses::getJSONObject)
+                    if(fitRows.size<2||fitRows.any{w->val root=w.optString("sourceRoot");root !in actual||!fitted.add(root)||!valid(w,surveyByRoot[root])})continue
+                    val heldRow=row.optJSONObject("heldSourceWitness")?.takeIf{it.optString("sourceRoot")==held&&valid(it,heldSurvey)}
+                    val measurements=JSONArray()
+                    val metricNames=listOf("relativeLuminance","relativeLocalContrast","relativeRedGreen","relativeBlueGreen")
+                    metricNames.forEachIndexed{index,name->
+                        val scale=if(index<2)1.0 else 2.0
+                        val values=fitRows.map{it.getJSONArray("values").optDouble(index,Double.NaN)}.sorted()
+                        if(values.any{it !in -scale..scale})return@forEachIndexed
+                        val median=(values[(values.size-1)/2]+values[values.size/2])*0.5
+                        val descriptor=JSONObject().put("metric",name).put("fitMedian",median)
+                            .put("fitRange",JSONArray(listOf(values.first(),values.last())))
+                        heldRow?.getJSONArray("values")?.optDouble(index,Double.NaN)?.takeIf{it in -scale..scale}?.let{v->
+                            descriptor.put("heldMeasured",v).put("heldAbsoluteResidual",kotlin.math.abs(v-median))
+                                .put("heldDirectionAgrees",if(values.first()>0)v>0 else if(values.last()<0)v<0 else false)}
+                        measurements.put(descriptor)
+                    }
+                    if(measurements.length()>0)projected.put(JSONObject().put("acquiredRegionLabel",label).put("acquiredRolePath",role)
+                        .put("fitOriginals",JSONArray(fitted.toList())).put("withheldOriginal",held).put("conditionalRelativeAppearance",measurements))
+                }
+                if(projected.length()>0)result.put("roleConditionedRelativeAppearance",projected)
             }
         }
         return result

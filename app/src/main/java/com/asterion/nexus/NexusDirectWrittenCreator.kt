@@ -209,6 +209,7 @@ internal object NexusDirectWrittenCreator {
                     .put("schema","asterion.theme-interpretation-authority/1")
                     .put("relations","owner-authored relation IDs, each with type, semantic, port role predicates against native atom fragment pointers, and optional orders")
                     .put("portPredicates","ports[role].requires maps exact native-atom JSON pointers to authored values")
+                    .put("optionalSharedAffordances","Only where the selected Methodology explicitly establishes a reusable category property, declare taxonomy.nodes[branch].inheritableAffordances with exact semantic atom field pointers and source-supported values. Direct leaf facts override, branch null withholds, conflicting independent parents remain unresolved; never inherit identity or scene bindings.")
                     .put("orderAxes",JSONArray(listOf("time","horizontal","vertical","depth")))
                     .put("orderedRoles","orders entries name axis, before and after role; causal/spatial orders are authored")
                     .put("requiredRelations","only explicitly required authored relation IDs")

@@ -255,7 +255,7 @@ class NexusArrangementActivity:ComponentActivity(){
                             val saved=withContext(Dispatchers.IO){
                                 NexusArrangement.run(applicationContext,pin,direction,lines,options[0],options[1],options[2],
                                     fixedSeed,artist,signal,useSearch,limit,project=intent.getStringExtra("project"),
-                                    permit=permit,barMemory=useBarMemory,durationUs=time,autoGoal=autoGoal){step->
+                                    permit=permit,barMemory=useBarMemory,durationUs=time,autoGoal=autoGoal,harmonicGoal=autoGoal&&snapshot?.layout?.harmonicGoal==true){step->
                                     scope.launch(Dispatchers.Main){if(job===signal)status=step}
                                 }
                             }
