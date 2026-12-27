@@ -1,12 +1,9 @@
 package com.azrael.pixivdumpsync
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
@@ -21,9 +18,11 @@ object TeraboxSettings {
     private const val SCOPE_KEY = "publication_scope"
 
     internal class Session(val scope:String,val token:String,val directory:String,val generation:String=""){
+        internal var domains:TeraboxUploader.Domains?=null
         override fun toString()="Retained sandbox transfer"
     }
-    internal fun session(context:Context):Session?{
+    internal class Target(val scope:String,val directory:String,val generation:String)
+    internal fun retainedTarget(context:Context):Target?{
         val owner=com.openlocal.office.core.FgPermanentStorage.current(context)?:return null
         if(owner.expired||owner.paused)return null
         val values=context.getSharedPreferences(PREFS,0).all
@@ -31,8 +30,14 @@ object TeraboxSettings {
         val scope=values[SCOPE_KEY] as? String?:return null
         val folder=values[DIRECTORY_KEY] as? String?:return null
         if(!validDirectory(folder))return null
-        val token=decrypt(values[TOKEN_KEY] as? String?:return null)?:return null
-        return Session(scope,token,folder,owner.generation).takeIf{stillAuthorized(context,it)}
+        return Target(scope,folder,owner.generation)
+    }
+    internal fun session(context:Context):Session?{
+        val target=retainedTarget(context)?:return null
+        if(!CloudUploadQueue(context).use{it.hasDue(target,System.currentTimeMillis())})return null
+        val encoded=context.getSharedPreferences(PREFS,0).getString(TOKEN_KEY,null)?:return null
+        val token=decrypt(encoded)?:return null
+        return Session(target.scope,token,target.directory,target.generation).takeIf{stillAuthorized(context,it)}
     }
     internal fun stillAuthorized(context:Context,session:Session):Boolean=
         AppPower.enabled(context)&&NduSettings.configured(context)&&

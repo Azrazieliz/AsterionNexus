@@ -35,7 +35,7 @@ object NduSettings {
             check(ctx.getSharedPreferences(PREF,0).edit().putLong(PHONE_WAKE,epoch).commit())
     }
     @Synchronized internal fun setPaused(ctx:Context,paused:Boolean){
-        if(enabled(ctx)==!paused)return
+        if(enabled(ctx) == !paused)return
         if(paused){
             check(ctx.getSharedPreferences(PREF,0).edit().remove(PHONE_WAKE)
                 .putLong(UPLOAD_POLICY,Math.incrementExact(policyEpoch(ctx))).commit())

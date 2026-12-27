@@ -22,7 +22,7 @@ import kotlin.math.max
 internal class TeraboxUploader(private val context:Context,
     private val session:TeraboxSettings.Session,
     private val cancelled:()->Boolean={false}) {
-    private data class Domains(val api: String, val upload: String)
+    internal class Domains(val api:String,val upload:String,val until:Long)
     private data class LocalFile(val uri: Uri, val size: Long)
     private val TARGET_CHUNK = 8 * 1024 * 1024
     private fun requireAuthorization(){
@@ -243,6 +243,8 @@ internal class TeraboxUploader(private val context:Context,
     }
 
     private fun lookupDomains(token: String): Domains {
+        requireAuthorization()
+        session.domains?.takeIf{android.os.SystemClock.elapsedRealtime()<it.until}?.let{return it}
         val info = postFile(
             "www.terabox.com", "/oauth/tokeninfo", emptyMap(),
             "access_token", "access_token", token.toByteArray(Charsets.UTF_8),
@@ -263,7 +265,7 @@ internal class TeraboxUploader(private val context:Context,
         if (!safeHost(api) || !safeHost(upload)) {
             throw IOException("TeraBox tokeninfo did not provide approved API domains")
         }
-        return Domains(api, upload)
+        return Domains(api,upload,android.os.SystemClock.elapsedRealtime()+120_000L).also{session.domains=it}
     }
 
     private fun safeHost(host: String): Boolean =

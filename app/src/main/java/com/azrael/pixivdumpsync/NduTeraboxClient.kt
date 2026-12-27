@@ -122,9 +122,8 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
     private fun read(conn: HttpURLConnection,maximum:Int=1_000_000): String {
         try {
             val status=conn.responseCode
-            if(status==429)app.let{context->
-                throw FgProviderRateGate.throttle(context,conn.getHeaderField("Retry-After"))
-            }
+            val retry=conn.getHeaderField("Retry-After")
+            if(status==429||retry!=null&&status in 502..504)throw FgProviderRateGate.throttle(app,retry)
             if (status !in 200..299)
                 throw java.io.IOException("TeraBox HTTP $status")
             return conn.inputStream.bufferedReader(Charsets.UTF_8).use { input->
@@ -153,6 +152,21 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
     private fun request(path: String, method: String="GET",
                         query: Map<String,String> = emptyMap(),
                         fields: Map<String,String>? = null): JSONObject {
+        val result=requestOnce(path,method,query,fields)
+        if(path=="/api/check/login"||result.optString("errno") !in setOf("4000023","450016"))return result
+        // Explicit web-token rejection. Refresh the short-lived transport
+        // parameters without touching account identity or the NDUS. Only
+        // repeat reads here. Writes must re-enter their pinned recovery path.
+        synchronized(bootstrapLock){
+            if(shared?.generation==account.cipherIdentity&&shared?.js==jsToken)shared=null
+        }
+        connect()
+        if(method!="GET"&&fields?.get("method")!="query_task"&&path!="/api/webmaster/remoteupload/record")
+            throw UploadBootstrapUnavailable()
+        val refreshed=if("bdstoken" in query)query+("bdstoken" to bdstoken) else query
+        return requestOnce(path,method,refreshed,fields)
+    }
+    private fun requestOnce(path:String,method:String,query:Map<String,String>,fields:Map<String,String>?):JSONObject{
         val c=connection(urlFor(path,query),method,true)
         if (fields!=null) {
             c.doOutput=true
@@ -207,12 +221,13 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
      * request headers used by the API. Only the already authorized host and
      * its canonical www alias are eligible for a credentialed redirect.
      * API writes continue on the exact configured account host. */
-    private class BootstrapThrottled:java.io.IOException("TeraBox HTTP 429; upload bootstrap temporarily throttled")
     private fun webBootstrap(start:String,agent:String):String{
         var url=URL(base+start)
         val trusted=if(domain=="nephobox.com")setOf("nephobox.com","www.nephobox.com")
             else setOf("terabox.com","www.terabox.com")
         repeat(4){
+            requireCurrent()
+            FgProviderRateGate.admit(app)
             if(url.protocol!="https"||url.host.lowercase(Locale.ROOT) !in trusted||
                 url.userInfo!=null||url.port !in setOf(-1,443))throw java.io.IOException("Untrusted TeraBox web redirect")
             val web=url.openConnection() as HttpURLConnection
@@ -225,10 +240,6 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
             web.setRequestProperty("Accept-Encoding","identity")
             try{
                 val status=web.responseCode
-                if(status==429){
-                    app.let{throw FgProviderRateGate.throttle(it,web.getHeaderField("Retry-After"))}
-                    throw BootstrapThrottled()
-                }
                 if(status in setOf(301,302,303,307,308)){
                     val next=web.getHeaderField("Location")?.takeIf{it.length<=2048}
                         ?:throw java.io.IOException("Invalid TeraBox web redirect")
@@ -277,7 +288,7 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
                 ).firstNotNullOfOrNull { it.find(html)?.groupValues?.get(1) }?:bdstoken
                 if(jsToken.isNotBlank())return
             }catch(throttle:FgProviderRateGate.RateLimitedException){throw throttle}
-            catch(throttle:BootstrapThrottled){throw throttle}
+            catch(denied:SessionRejected){throw denied}
             catch(e:Exception){
                 if(Thread.currentThread().isInterrupted)throw e
                 cause=e
@@ -638,6 +649,7 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
                 "selected_idx" to "","save_path" to directory))
         val errno=response.optInt("errno",
             response.optInt("error_code",0))
+        if(errno in sessionCodes)reject(errno,false)
         check(errno==0){"TeraBox refused cloud torrent task ($errno)"}
         val data=response.optJSONObject("data")
         val task=listOf(response.optString("task_id"),
@@ -656,6 +668,7 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
                 "task_ids" to taskId))
         val error=response.optInt("errno",
             response.optInt("error_code",0))
+        if(error in sessionCodes)reject(error,false)
         check(error==0){"TeraBox torrent query failed ($error)"}
         return response
     }

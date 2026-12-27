@@ -48,6 +48,7 @@ object NduUploadEngine {
               stop:()->Boolean={false}, report:(String)->Unit={},
               manual:Boolean=false,nexusOnly:Boolean=false,scopedAll:Boolean=false,oneOff:Long=0L):Result {
         if(!AppPower.enabled(context)) return Result(0,0,0,"Downloader paused")
+        if(NduSettings.expired(context))return Result(0,0,0,"Waiting for storage access")
         if(oneOff!=0L){
             if(!scopedAll||manual||!NduSettings.allowsPass(context,oneOff))return Result(0,0,0,"One-time upload authorization unavailable")
         }else if(if(nexusOnly||scopedAll)!NduSettings.enabled(context)||!NduSettings.cloudOnly(context) else !NduSettings.configured(context)) return Result(0,0,0,"TeraBox publication disabled")

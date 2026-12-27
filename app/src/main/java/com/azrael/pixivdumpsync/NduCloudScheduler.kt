@@ -186,6 +186,8 @@ class NduCloudJobService : JobService() {
                         if(!stopped())queue.nextDueDelayMs()?.let{sooner(it.coerceAtLeast(30_000L))}
                     }
                 }catch(_:Exception){if(!stopped())sooner(120_000L)}
+                if(oneOff==0L&&!stopped()&&TeraboxSettings.retainedTarget(this)!=null)
+                    SyncEngine(this,cancelled=::stopped).resumeRetainedUploads()
             }catch(_:Exception){if(!stopped())sooner(120_000L)}
             finally{
                 main.post{

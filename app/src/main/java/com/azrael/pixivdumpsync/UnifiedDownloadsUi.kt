@@ -1714,7 +1714,7 @@ object UnifiedDownloadsUi {
             staged+waiting
         }.orEmpty()
         val openPlatform=sources.read("Retained uploads"){CloudUploadQueue(activity).use{queue->
-            val session=TeraboxSettings.session(activity)
+            val session=TeraboxSettings.retainedTarget(activity)
             queue.visibleRows().map{row->
                 val complete=row.state=="VERIFIED"&&row.receiptValid
                 val authorized=session!=null&&row.accountScope==session.scope&&row.destination==session.directory&&queue.authorized(row.accountScope,row.destination)

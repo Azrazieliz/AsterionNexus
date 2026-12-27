@@ -1051,8 +1051,19 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
         stats: Stats,
         progress: (String) -> Unit,
         maxItems: Int
-    ) {
-        if(!NduSettings.configured(context))return
+    ) = runRetained(stats,progress,maxItems,true)
+
+    internal fun resumeRetainedUploads(){
+        runRetained(Stats(),{},4,false)
+    }
+    // A provider sync and a connectivity wake cannot send the same retained
+    // file concurrently. Reuse the sandbox transport only for its own rows.
+    private fun runRetained(stats:Stats,progress:(String)->Unit,maxItems:Int,foreground:Boolean){
+        if(!NduSettings.configured(context)||cancelled()||!retainedDrain.compareAndSet(false,true))return
+        try{sendRetained(stats,progress,maxItems,foreground)}
+        finally{retainedDrain.set(false)}
+    }
+    private fun sendRetained(stats:Stats,progress:(String)->Unit,maxItems:Int,foreground:Boolean){
         val session=TeraboxSettings.session(context)?:return
         CloudUploadQueue(context).use { queue ->
             val uploads = queue.nextBatch(maxItems, System.currentTimeMillis(),session)
@@ -1061,12 +1072,12 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
                 return
             }
             for ((index, item) in uploads.withIndex()) {
-                if (!SyncControl.checkpoint()) return
+                if (cancelled()||!SyncControl.checkpoint()) return
                 if(!TeraboxSettings.stillAuthorized(context,session))return
                 if(!queue.isRunnable(item))continue
-                val client = TeraboxUploader(context,session){!queue.isRunnable(item)}
+                val client = TeraboxUploader(context,session){cancelled()||!queue.isRunnable(item)}
                 val message = "TeraBox upload ${index + 1}/${uploads.size}"
-                SyncControl.updateMessage(message)
+                if(foreground)SyncControl.updateMessage(message)
                 progress(message)
                 try {
                     val proof=if(item.state=="VERIFY_PENDING")
@@ -1080,10 +1091,10 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
                         t is SyncCancelledException || t is InterruptedException
                     ) return
                     val message = t.message ?: "Cloud upload failed"
-                    queue.failed(item, message)
+                    queue.failed(item, NexusPublicationIssue.storable(message))
                     stats.cloudErrors++
                     progress("TeraBox: $message")
-                    if (message.contains("token", ignoreCase = true) ||
+                    if (message.contains("identity unresolved")||message.contains("token", ignoreCase = true) ||
                         message.contains("HTTP 401") ||
                         message.contains("HTTP 403") ||
                         message.contains("domain", ignoreCase = true)) break
@@ -1137,6 +1148,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
         }
 
     companion object {
+        private val retainedDrain=AtomicBoolean(false)
         private const val MAX_PARALLEL_WORKS = 3
     }
 }

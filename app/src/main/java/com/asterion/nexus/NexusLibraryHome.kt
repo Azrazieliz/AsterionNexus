@@ -882,7 +882,7 @@ internal fun NexusLibraryHome(
                     verticalAlignment=Alignment.CenterVertically){
                     NexusActionMark("Cloud",NexusVisual.accent,24)
                     Column(Modifier.weight(1f).padding(horizontal=12.dp)){
-                        Text("TeraBox uploads",fontWeight=FontWeight.Medium)
+                        Text("Uploads",fontWeight=FontWeight.Medium)
                         Text(listOfNotNull(
                             "${work.waiting} pending".takeIf{work.waiting>0L},
                             "${work.checks} awaiting checks".takeIf{work.checks>0L},
@@ -1114,7 +1114,7 @@ internal fun NexusLibraryHome(
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())){
                         TextButton(onClick={onRoute("Library:DeviceFolders")}){Text("Browse device files")}
                         if(!homeAccounts.isNullOrEmpty())
-                            TextButton(onClick={onRoute("Folders")}){Text("TeraBox folders")}
+                            TextButton(onClick={onRoute("Folders")}){Text("Folders")}
                         TextButton(onClick=::refreshShelves){Text("Refresh")}
                     }
                 }
