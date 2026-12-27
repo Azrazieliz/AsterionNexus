@@ -17,6 +17,8 @@ internal object NexusArtworkSubjectLocalization {
     private val p=NexusCorpusProtocol
     const val POLICY="exact-original-query-localizer/1"
     private const val ARTIFACT="asterion.artwork-identity-localizer-acquisition/1"
+    const val TRANSFER="asterion.artwork-identity-localizer-transfer/1"
+    const val TRANSFER_POLICY="exact-original-held-identity-localizer/1"
     private const val RECEIPT="nexus.artwork-subject-localizer/1"
     private fun base(c:Context,pin:NexusPrivateReviewSource.Binding)=File(c.noBackupFilesDir.canonicalFile,
         "nexus-artwork-subject-localizer/"+pin.sha).also{
@@ -26,13 +28,15 @@ internal object NexusArtworkSubjectLocalization {
         require(p.sha.matches(digest))
         return AtomicFile(File(base(c,pin),"$digest.signed"))
     }
-    private fun head(c:Context,pin:NexusPrivateReviewSource.Binding)=AtomicFile(File(base(c,pin),"current.signed"))
+    private fun head(c:Context,pin:NexusPrivateReviewSource.Binding,transfer:Boolean=false)=AtomicFile(File(base(c,pin),if(transfer)"transfer-current.signed" else "current.signed"))
     private fun producer(pin:NexusPrivateReviewSource.Binding)=JSONObject().put("profile",pin.profile).put("namespace",pin.namespace)
         .put("revision",pin.revision).put("sha256",pin.sha).put("bytes",pin.bytes)
-    private fun partitions(artifact:JSONObject):List<Set<String>>{
+    internal fun partitions(artifact:JSONObject):List<Set<String>>{
         val rows=artifact.getJSONArray("sourcePartitions")
-        require(rows.length()==4)
-        val roles=listOf("construction","construction","development","sealed")
+        val transfer=artifact.getString("schema")==TRANSFER
+        val roles=if(transfer)listOf("construction","construction","development","development","sealed","sealed")
+            else listOf("construction","construction","development","sealed")
+        require(rows.length()==roles.size)
         return (0 until rows.length()).map{i->
             val row=rows.getJSONObject(i);require(row.getString("partition")==roles[i])
             val originals=row.getJSONArray("originals")
@@ -41,7 +45,8 @@ internal object NexusArtworkSubjectLocalization {
         }
     }
     private fun eligible(artifact:JSONObject):Boolean{
-        require(artifact.getString("schema")==ARTIFACT&&!artifact.getBoolean("claimsCanonicalTruth")&&!artifact.getBoolean("qualityAccepted")&&
+        val transfer=artifact.getString("schema")==TRANSFER
+        require(artifact.getString("schema") in setOf(ARTIFACT,TRANSFER)&&!artifact.getBoolean("claimsCanonicalTruth")&&!artifact.getBoolean("qualityAccepted")&&
             p.sha.matches(artifact.getString("codec"))&&p.sha.matches(artifact.getString("digest")))
         val report=artifact.getJSONObject("sealedReview")
         require(report.getString("schema")=="asterion.artwork-identity-localizer-sealed-review/1"&&!report.getBoolean("accepted")&&
@@ -52,6 +57,19 @@ internal object NexusArtworkSubjectLocalization {
         val other=report.getLong("reviewedOtherIdentityCells");val falseOther=report.getLong("falseOtherIdentityAssignments")
         require(listOf(observed,correct,wrong,unresolved,other,falseOther).all{it>=0}&&
             Math.addExact(Math.addExact(correct,wrong),unresolved)==observed&&falseOther<=other)
+        if(transfer){
+            fun identities(a:org.json.JSONArray)=(0 until a.length()).map(a::getString).toSet().also{require(it.size==a.length()&&it.none(String::isBlank))}
+            val novel=identities(artifact.getJSONArray("sealedQueryIdentities"));val dev=identities(artifact.getJSONArray("developmentQueryIdentities"))
+            require(novel.size>=2&&novel.size==artifact.getInt("queryCount")&&dev.size==novel.size&&novel.intersect(dev).isEmpty())
+            val parts=artifact.getJSONArray("sourcePartitions");require(parts.length()==6)
+            val all=mutableSetOf<String>()
+            for(i in 0 until 6 step 2){
+                val cohort=identities(parts.getJSONObject(i).getJSONArray("identities"))+identities(parts.getJSONObject(i+1).getJSONArray("identities"))
+                require(cohort.intersect(all).isEmpty());all.addAll(cohort)
+            }
+            require(all==identities(artifact.getJSONArray("excludedIdentities"))&&
+                novel.all{report.getJSONObject("identityCoverage").getJSONArray(it).getLong(1)>0})
+        }
         // Positive independently measured evidence with no observed false
         // assignments enables a *tentative alternate*, never quality approval.
         return correct>0&&other>0&&wrong==0L&&falseOther==0L
@@ -65,7 +83,8 @@ internal object NexusArtworkSubjectLocalization {
         if(!eligible(artifact))return null
         require(NexusIntegratedExecutables.acceptedCorpusHead(c,pin.profile)==pin)
         val split=partitions(artifact)
-        val audit=NexusCorpusPartition.auditLocalizer(c,split,s)
+        val transfer=artifact.getString("schema")==TRANSFER
+        val audit=if(transfer)NexusCorpusPartition.auditLocalizerTransfer(c,split,s) else NexusCorpusPartition.auditLocalizer(c,split,s)
         val digest=artifact.getString("digest")
         val body=JSONObject().put("schema",RECEIPT).put("producer",producer(pin)).put("artifactJson",actualNativeArtifact)
             .put("artifactSha256",p.digest(actualNativeArtifact)).put("partitionAudit",audit).put("tentativeGuidanceOnly",true)
@@ -76,7 +95,7 @@ internal object NexusArtworkSubjectLocalization {
         require(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
         val bytes=p.utf8(p.canonical(body)).size.toLong()
         if(NexusPhoneBudget.spendable(dir)<bytes*2L)throw NexusResidentBudget.MemoryPressure()
-        val incumbent=selection(c,pin)
+        val incumbent=selection(c,pin,transfer)
         if(incumbent!=null&&incumbent!=digest){
             // Compare only on the same exact independent sealed cohort:
             // do not promote a new head merely because it saw easier cases.
@@ -88,14 +107,29 @@ internal object NexusArtworkSubjectLocalization {
                 next.getLong("correctAssignments")<=old.getLong("correctAssignments"))return null
         }
         NexusPhoneReview.save(file(c,pin,digest),body)
-        NexusPhoneReview.save(head(c,pin),JSONObject().put("schema",RECEIPT).put("producer",producer(pin)).put("digest",digest))
+        NexusPhoneReview.save(head(c,pin,transfer),JSONObject().put("schema",RECEIPT).put("producer",producer(pin)).put("digest",digest))
         return digest
     }
-    fun selection(c:Context,pin:NexusPrivateReviewSource.Binding):String?{
+    fun selection(c:Context,pin:NexusPrivateReviewSource.Binding,transfer:Boolean=false):String?{
         if(pin.kind!="integrated"||pin.profile !in setOf("E01","E02"))return null
-        val row=NexusPhoneReview.load(head(c,pin))?:return null
+        val row=NexusPhoneReview.load(head(c,pin,transfer))?:return null
         require(row.getString("schema")==RECEIPT&&p.same(row.getJSONObject("producer"),producer(pin)))
         return row.getString("digest").also{read(c,pin,it)}
+    }
+    /** Prefer independently qualified closed guidance for covered IDs.
+     * Whole-identity transfer is a separate certificate, never substitutes
+     * an incomparable empirical result for the retained closed edition. */
+    fun forCharacters(c:Context,pin:NexusPrivateReviewSource.Binding,ids:Set<String>):String?{
+        if(ids.size<2)return null
+        val closed=selection(c,pin)
+        if(closed!=null){
+            val q=read(c,pin,closed).artifact.getJSONArray("queries")
+            val established=(0 until q.length()).map{q.getJSONObject(it).getString("identity")}.toSet()
+            if(established.containsAll(ids))return closed
+        }
+        val open=selection(c,pin,true)?:return null
+        val a=read(c,pin,open).artifact;val excluded=a.getJSONArray("excludedIdentities")
+        return open.takeIf{a.getInt("queryCount")==ids.size&&(0 until excluded.length()).none{excluded.getString(it) in ids}}
     }
     fun read(c:Context,pin:NexusPrivateReviewSource.Binding,digest:String):Wire{
         val row=checkNotNull(NexusPhoneReview.load(file(c,pin,digest))){"The exact retained subject localization specialist is unavailable"}
@@ -110,7 +144,7 @@ internal object NexusArtworkSubjectLocalization {
         val manifest=p.copy(audit).apply{remove("auditSha256");remove("complete");remove("labelsExposed")}
         require(p.digest(manifest)==audit.getString("auditSha256"))
         val groups=audit.getJSONArray("partitions")
-        require(groups.length()==4&&partitions(artifact)==(0 until groups.length()).map{i->
+        require(groups.length()==partitions(artifact).size&&partitions(artifact)==(0 until groups.length()).map{i->
             val a=groups.getJSONObject(i).getJSONArray("originals");(0 until a.length()).map{a.getString(it)}.toSet()
         })
         return Wire(artifact,raw)

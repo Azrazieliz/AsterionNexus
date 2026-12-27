@@ -474,6 +474,17 @@ internal object NexusProgressiveCanvas {
             require(privateReview==null&&measurement==null&&route==null&&artwork!=null&&pin.kind=="integrated")
             NexusArtworkSubjectLocalization.read(c,pin,digest)
         }
+        // Acquire exact K01 rosters before the long-lived producer session
+        // opens. Nested Knowledge sessions would replace its cancellation
+        // listener and compete with the resident image codec.
+        val transferOriginals=if(localizer?.artifact?.optString("schema")==NexusArtworkSubjectLocalization.TRANSFER&&
+            nativeArtwork!=null&&NexusArtworkIdentityReference.subjects(nativeArtwork.construction)==null){
+            try{
+                val requested=selected.filter{it.optString("profile")=="K01"}
+                val verified=requested.mapNotNull{NexusArtworkKnowledge.localizerOriginals(c,it,signal)}.toMap()
+                verified.takeIf{it.size==requested.size}
+            }catch(error:Exception){signal.throwIfCanceled();null}
+        }else null
         val rules=nativeArtwork?.rules?:route?.operators(c,signal)?:NexusVisualKnowledge.production(c,pin.profile,selected,signal)
         checkSignedConditioning?.invoke(rules)
         NexusSceneGoals.compose(scene,rules)
@@ -847,6 +858,8 @@ internal object NexusProgressiveCanvas {
                     fun styleUse():JSONObject?=styleFrame?.let{p.copy(it).apply{remove("counts");put("verifiedNativeWindows",styleWindows)}}
                     var tentativeSupport:JSONObject?=null
                     var tentativeWindows=0L
+                    var localizerReferences:NexusArtworkLocalizerReferences.Prepared?=null
+                    var localizerReferencesAttempted=false
                     fun localize(parent:Layer,parentSha:String):JSONObject?{
                         val retained=localizer?:return null
                         val construction=nativeArtwork?.construction?:return null
@@ -858,7 +871,13 @@ internal object NexusProgressiveCanvas {
                         val identities=(0 until characters.length()).map{characters.getJSONObject(it).getString("id")}
                         val queries=retained.artifact.getJSONArray("queries")
                         val available=(0 until queries.length()).map{queries.getJSONObject(it).getString("identity")}.toSet()
-                        if(identities.size<2||identities.distinct()!=identities||!available.containsAll(identities))return null
+                        val transfer=retained.artifact.getString("schema")==NexusArtworkSubjectLocalization.TRANSFER
+                        if(identities.size<2||identities.distinct()!=identities)return null
+                        if(transfer){
+                            val excluded=retained.artifact.getJSONArray("excludedIdentities")
+                            if(cap.optString("transferPolicy")!=NexusArtworkSubjectLocalization.TRANSFER_POLICY||
+                                identities.size!=retained.artifact.getInt("queryCount")||(0 until excluded.length()).any{excluded.getString(it) in identities})return null
+                        }else if(!available.containsAll(identities))return null
                         val artifact=retained.artifact.getString("digest")
                         val key=p.digest(parentSha+"/"+artifact)
                         val stored=AtomicFile(File(dir,"artwork-tentative-support-$key.signed"))
@@ -871,6 +890,11 @@ internal object NexusProgressiveCanvas {
                                 p.sha.matches(result.getString("digest"))&&p.sha.matches(result.getString("projectionSha256"))&&
                                 p.canonical(result.getJSONArray("canvas"))==p.canonical(JSONArray(listOf(parent.w,parent.h)))&&
                                 p.canonical(result.getJSONArray("identities"))==p.canonical(JSONArray(identities)))
+                            if(transfer){
+                                require(result.getBoolean("referenceConditionedTransfer"))
+                                val refs=result.getJSONArray("referenceOriginals")
+                                require(refs.length()==identities.size&&(0 until refs.length()).all{p.sha.matches(refs.getString(it))})
+                            }
                             val grid=result.getJSONArray("grid");require(grid.length()==2)
                             val w=grid.getInt(0);val h=grid.getInt(1);val cells=result.getJSONArray("cells")
                             require(w>0&&h>0&&Math.multiplyExact(w,h)==cells.length())
@@ -890,11 +914,35 @@ internal object NexusProgressiveCanvas {
                             .put("artworkConstruction",construction).put("candidate",JSONObject().put("parentRasterSha256",parentSha)
                                 .put("projectionSha256",projection).put("canvas",JSONArray(listOf(parent.w,parent.h))).put("width",tw)
                                 .put("height",th).put("rgba",p.hex(rgba)))
+                        if(transfer){
+                            if(!localizerReferencesAttempted){
+                                localizerReferencesAttempted=true
+                                val latent=spec.getJSONArray("latent")
+                                val grid=NexusArtworkLocalizerEvaluation.Grid(tw,th,latent.getInt(0),latent.getInt(1),spec.getString("artworkHead"),
+                                    cap.getString("codec"),retained.artifact.getJSONObject("head").getInt("width"))
+                                localizerReferences=try{
+                                    transferOriginals?.let{NexusArtworkLocalizerReferences.prepare(c,native,pin,retained.artifact,it,grid,signal)}
+                                }catch(error:Exception){
+                                    signal.throwIfCanceled()
+                                    // An unavailable or stale optional acquisition must not
+                                    // interrupt the authored/global production route.
+                                    null
+                                }finally{signal.setOnCancelListener(native::cancel)}
+                            }
+                            val references=localizerReferences?:return null
+                            q.put("referenceSources",references.entries).put("selectedOriginals",references.selectedOriginals)
+                        }
                         val wire=q.toString()
                         var reason:String?=null
                         val observed=if(p.utf8(wire).size.toLong()>JNI_REQUEST_BYTES){reason="transport-capacity";null}else try{
                             signal.throwIfCanceled()
-                            verify(JSONObject(native.request(wire))).also{require(it.getString("projectionSha256")==projection)}
+                            verify(JSONObject(native.request(wire))).also{
+                                require(it.getString("projectionSha256")==projection)
+                                if(transfer){
+                                    val refs=it.getJSONArray("referenceOriginals")
+                                    require((0 until refs.length()).map(refs::getString).toSet()==checkNotNull(localizerReferences).originals)
+                                }
+                            }
                         }catch(error:Exception){
                             signal.throwIfCanceled()
                             val message=error.message.orEmpty()

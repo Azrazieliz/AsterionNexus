@@ -215,7 +215,13 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
             val rigs=if(take.shots.any{it.surface?.skin!=null||it.surface?.generalRigClip!=null}){
                 progress("Saving the reusable animated model to Library");NexusAnimationLibrary.publishRig(c,pin,result,signal,::progress)
             }else emptyList()
-            NexusAnimationStudioJobs.update(c,id,generation,"complete",if(rigs.isEmpty())"Animation saved to Library" else "Video and animated model saved to Library");Result.success()
+            val omitted=if(q.optJSONObject("pendingRig")?.has("motionSource")==true){
+                val surface=checkNotNull(take.shots.first().surface)
+                val clip=NexusAnimationGeneralRig.open(c,pin,checkNotNull(surface.generalRigClip),surface.sha,signal,if(surface.ownerOriginal)E04OriginalModel(surface.sha,surface.size)else null)
+                clip.receipt.getJSONObject("witness").getJSONObject("motion").getJSONArray("unresolvedOriginalChannels").length()
+            }else 0
+            NexusAnimationStudioJobs.update(c,id,generation,"complete",(if(rigs.isEmpty())"Animation saved to Library" else "Video and animated model saved to Library")+
+                if(omitted>0)" · $omitted original motion channels could not be transferred" else "");Result.success()
         }}catch(e:NexusAnimationStudioJobs.Busy){Result.retry()}catch(e:Exception){
             if(isStopped||NexusAnimationStudioJobs.current(c,id,generation)==null)Result.success()
             else if(signal.isCanceled||NexusResidentBudget.retryablePressure(e)){

@@ -9,10 +9,11 @@ import kotlin.math.sqrt
  * as the enrolled lexical Sound arrangement, over whole planned sections.
  * Replaying authenticated windows reproduces the same exact receipt. */
 internal class NexusSoundSectionFeedback(private val ends:LongArray,private val rate:Int,
-    private val channels:Int,private val goals:List<String>){
+    private val channels:Int,private val goals:List<String>,ensembleMacro:Boolean=false){
     companion object{const val POLICY="asterion.sound-acoustic-section-readback/1"}
     init{require(ends.size==goals.size&&ends.isNotEmpty()&&ends.first()>0&&ends.asList().zipWithNext().all{it.first<it.second}&&rate>0&&channels>0)}
     private val step=maxOf(1,rate/50)
+    private val macro=if(ensembleMacro)NexusEnsembleMacroTrajectory.Observer(rate)else null
     private var section=0;private var position=0L
     private var samples=0L;private var sum=0.0;private var local=0.0;private var localFrames=0
     private var cell=0L;private var first=0.0;private var second=0.0
@@ -42,6 +43,7 @@ internal class NexusSoundSectionFeedback(private val ends:LongArray,private val 
             if(localFrames==step||position==ends[section]){
                 sum+=local
                 val rms=sqrt(local/(localFrames.toDouble()*channels))
+                macro?.cell(position,localFrames,rms)
                 if(cell<cells()/2)first+=rms else second+=rms
                 local=0.0;localFrames=0;cell++
             }
@@ -65,6 +67,6 @@ internal class NexusSoundSectionFeedback(private val ends:LongArray,private val 
     fun complete():JSONObject{
         require(section==ends.size&&position==ends.last())
         return JSONObject().put("policy",POLICY).put("sections",rows).put("actualSampleFrames",position)
-            .put("claimsMusicalQuality",false).put("rawAudioReused",false)
+            .put("claimsMusicalQuality",false).put("rawAudioReused",false).apply{macro?.let{put("ensembleMacroTrajectory",it.complete(position))}}
     }
 }

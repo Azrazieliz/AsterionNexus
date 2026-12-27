@@ -52,7 +52,7 @@ internal object NexusE08RawApertures{
         val reviewDigest=sameRows(rows)
         NexusPhoneReview.load(store(c),maximumBytes=NexusJournalWire.request.toLong()+1024)?.takeIf{it.getString("checkpoint")==head.getString("checkpointSha256")&&
             it.getString("reviewDigest")==reviewDigest&&p.same(it.getJSONObject("taxonomy"),stamp(taxonomy))&&
-            it.optJSONObject("result")?.optBoolean("spatialContrastAttempted")==true&&current(c,it,signal)}?.let{return it.getString("message")}
+            it.optJSONObject("result")?.optString("spatialContrastEdition")=="group-modes/1"&&current(c,it,signal)}?.let{return it.getString("message")}
         val maximum=NexusJournalWire.request.toLong()
         val originals=mutableListOf<JSONObject>()
         val pins=JSONArray()

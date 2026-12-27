@@ -409,11 +409,13 @@ internal object NexusWritingSequence {
         }else false
         val causalRetake=if(signed==null&&route==null&&plan.creative!=null){
             val file=AtomicFile(File(base,"$id.causal-retake-policy"))
-            val expected=JSONObject().put("schema","nexus.writing-causal-retake/1").put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
+            fun expected(version:String)=JSONObject().put("schema","nexus.writing-causal-retake/$version").put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
             val retained=NexusPhoneReview.load(file)
-            if(retained!=null){require(p.same(retained,expected));true}
-            else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
-        }else false
+            if(retained!=null){
+                val version=retained.getString("schema").substringAfterLast("/").also{require(it in setOf("1","2"))}
+                require(p.same(retained,expected(version)));"scoped-causal-temporal-repair/$version"
+            }else if(!olderPlan){current();NexusPhoneReview.save(file,expected("2"));"scoped-causal-temporal-repair/2"}else null
+        }else null
         if(signed==null)remember(base,id,owner) else archive(base,id,owner)
         val original=JSONArray()
         val vm=Runtime.getRuntime()
@@ -629,7 +631,7 @@ internal object NexusWritingSequence {
                 if(narrativeTrajectories)request.put("manuscriptTrajectoryPolicy","source-state-trajectories/1")
                 if(narrativeAgenda!=null)request.put("manuscriptAgendaPolicy",narrativeAgenda)
                 if(temporalFrontier&&mode=="continue")request.put("temporalFrontierPolicy","scoped-transitive-repair/1")
-                if(causalRetake&&mode=="continue")request.put("causalRetakePolicy","scoped-causal-temporal-repair/1")
+                if(causalRetake!=null&&mode=="continue")request.put("causalRetakePolicy",causalRetake)
                 fun grantKey()=p.digest(JSONObject().put("schema",SCHEMA).put("section",index).put("request",request)
                     .apply{if(provenance!=null)put("signedTask",provenance)})
                 var key=grantKey()
@@ -701,7 +703,7 @@ internal object NexusWritingSequence {
                 }
                 if(request.has("causalRetakePolicy")){
                     val receipt=observed.getJSONObject("causalRetakeEvidence")
-                    require(receipt.getString("schema")=="asterion.writing-causal-retake/1"&&
+                    require(receipt.getString("schema")=="asterion.writing-causal-retake/"+request.getString("causalRetakePolicy").substringAfterLast("/")&&
                         receipt.getString("selectedCaptureSha256")==observed.getString("capturedSha256")&&
                         !receipt.getBoolean("qualityAccepted")&&!receipt.getBoolean("canonicalWrite"))
                     existing?.optJSONObject("causalRetakeEvidence")?.let{require(p.same(it,receipt))}

@@ -64,6 +64,9 @@ fn validate_macro(row:&Value,position:u64,rate:u64)->Result<Value>{
         "relativeCategorySupport":support,"usesFutureTarget":false,"independentQualityAccepted":false});
     if let Some(reference)=row.get("reprise"){result["reprise"]=reference.clone();}
     if let Some(draw)=row.get("transitionDraw"){result["transitionDraw"]=draw.clone();}
+    if let Some(companion)=row.get("ensembleMacroCompanion"){
+        super::ensemble_goal::macro_offset(companion,start,end-start)?;result["ensembleMacroCompanion"]=companion.clone();
+    }
     if let Some(artist)=row.get("artistMacro"){
         result["artistMacro"]=artist.clone();
     }
@@ -94,7 +97,7 @@ fn verify_artist_macro(plan:&Value,q:&Value)->Result<()>{
 }
 fn verify_transition_draw(plan:&Value,q:&Value,root:&str,enabled:bool)->Result<()>{
     if enabled!=plan.get("transitionDraw").is_some(){return Err("E_SCOPE: retained original Sound transition draw changed".into())}
-    if !enabled{return Ok(())}
+    if !enabled{if plan.get("ensembleMacroCompanion").is_some(){return Err("E_SCOPE: original ensemble macro requires original learned transition draw".into())}return Ok(())}
     use crate::knowledge_audio::macro_grammar as grammar;
     let prior=if let Some(artist)=plan.get("artistMacro"){
         if artist["policy"]==grammar::TRANSITION_POLICY{
@@ -106,7 +109,10 @@ fn verify_transition_draw(plan:&Value,q:&Value,root:&str,enabled:bool)->Result<(
         None
     };
     let reference=plan.get("reprise").map(|r|->Result<char>{operative::field(r,"actualCategory")?.chars().next().ok_or_else(||"E_TYPE: reprise actual category".into())}).transpose()?;
-    super::transition_draw::verify(plan,root,plan["plannedAt"].as_u64().ok_or("E_CLOCK: original transition origin")?,prior,reference)
+    let origin=plan["plannedAt"].as_u64().ok_or("E_CLOCK: original transition origin")?;
+    let span=plan["expiresAt"].as_u64().and_then(|v|v.checked_sub(origin)).ok_or("E_CLOCK: original transition span")?;
+    let ensemble=plan.get("ensembleMacroCompanion").map(|v|super::ensemble_goal::macro_offset(v,origin,span)).transpose()?;
+    super::transition_draw::verify_with_ensemble(plan,root,origin,prior,reference,ensemble)
 }
 #[derive(Clone)]
 pub(super) struct State{
@@ -361,6 +367,8 @@ impl State{
             verify_transition_draw(&plan,q,&self.root,self.draw)?;
             let origin=plan["plannedAt"].as_u64().unwrap();
             if origin==self.history.frames{
+                if plan.get("ensembleMacroCompanion")!=q.get("ensembleMacroCompanion"){
+                    return Err("E_INTEGRITY: exact prior original ensemble macro witness changed".into())}
                 let artist=&plan["artistMacro"];
                 if artist["policy"]==crate::knowledge_audio::macro_grammar::TRANSITION_POLICY&&
                     prior_actual.map(|c|c.to_string()).as_deref()!=artist["previousActualCategory"].as_str(){

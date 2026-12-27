@@ -41,6 +41,28 @@ impl<'a> Companion<'a>{
  }
  pub(super) fn receipt(&self)->Value{self.row.clone()}
 }
+/// Same-position, already completed original ensemble stems provide only
+/// coarse aggregate activity. A rising role receives a soft incentive against
+/// piling on another rise; an active dense role favours complementary activity.
+/// No musical events, pitch, rhythm sequence or audio are transferred.
+pub(super) const MACRO_POLICY:&str="asterion.sound-original-ensemble-macro/1";
+pub(super) fn macro_offset(row:&Value,origin:u64,span:u64)->Result<[f64;9]>{
+    let sha=|v:&Value|v.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)));
+    if row.as_object().is_none_or(|o|o.len()!=8)||row["policy"]!=MACRO_POLICY||row["origin"]!=origin||row["span"]!=span||
+        row["precedingStems"].as_u64().is_none_or(|v|v==0)||!sha(&row["evidenceDigest"]){
+        return Err("E_INTEGRITY: exact original ensemble macro witness".into())}
+    let energy=row["energy"].as_f64().filter(|v|v.is_finite()&&*v>=0.).ok_or("E_NUMERIC: original ensemble activity")?;
+    let level=row["levelChange"].as_f64().filter(|v|v.is_finite()&&v.abs()<=1.).ok_or("E_NUMERIC: original ensemble level change")?;
+    let accent=row["accentChange"].as_f64().filter(|v|v.is_finite()&&v.abs()<=1.).ok_or("E_NUMERIC: original ensemble accent change")?;
+    // Relative contrast controls the direction; absolute audibility keeps a
+    // nearly silent fluctuation from dominating the independent learned logits.
+    // The enrolled quiet-to-moderate RMS boundary supplies the scale.
+    let weight=(energy.sqrt()/0.2).clamp(0.,1.);
+    Ok(std::array::from_fn(|i|{
+        let level_axis=(i/3)as f64-1.;let accent_axis=(i%3)as f64-1.;
+        -std::f64::consts::LN_2*weight*(level*level_axis+accent*accent_axis)
+    }))
+}
 #[cfg(test)]mod tests{
  use super::*;
  #[test]fn actual_companion_changes_only_soft_concurrent_level_and_direction()->Result<()>{
@@ -51,4 +73,16 @@ impl<'a> Companion<'a>{
     let (direction,_)=companion.adjust(&["rising dynamics","falling dynamics","steady dynamics"],&logits[..3])?;assert!(direction[0].1<direction[1].1);
     assert!(Companion::open(&q,3).is_err());let (other,proof)=companion.adjust(&["a","b","c","d"],&logits)?;assert_eq!(other,logits);assert!(proof.is_none());Ok(())
  }
+ #[test]fn macro_interdependence_is_relative_and_abstains_for_silence()->Result<()>{
+    let mut row=json!({"policy":MACRO_POLICY,"origin":2400,"span":1200,"precedingStems":2,
+        "energy":0.04,"levelChange":0.8,"accentChange":0.6,"evidenceDigest":"a".repeat(64)});
+    let costs=macro_offset(&row,2400,1200)?;
+    assert!(costs[0]>costs[4]&&costs[4]>costs[8]);
+    assert!(macro_offset(&row,2401,1200).is_err());
+    row["energy"]=json!(0.);assert_eq!(macro_offset(&row,2400,1200)?,[0.;9]);
+    row["energy"]=json!(0.04);row["levelChange"]=json!(-0.8);
+    assert!(macro_offset(&row,2400,1200)?[6]>macro_offset(&row,2400,1200)?[0]);
+    Ok(())
+ }
+
 }

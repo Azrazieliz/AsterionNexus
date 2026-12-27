@@ -934,9 +934,14 @@ public final class NexusCorpusStore implements Closeable {
      * Review semantics and rights are checked again by the caller/native
      * source. No original is opened and no evaluator partition is accepted. */
     public synchronized JSONArray selectedReviewedConstructionAssets(String inventory,String snapshotId,long first,int limit)throws IOException{
+        return selectedReviewedAssets(inventory,snapshotId,"construction",first,limit);
+    }
+    /** Exact independently admitted role; never crosses the selected population. */
+    public synchronized JSONArray selectedReviewedAssets(String inventory,String snapshotId,String role,long first,int limit)throws IOException{
         try{
             JSONObject state=admission(inventory,snapshotId);
-            NexusCorpusClient.require(state.getBoolean("complete")&&"construction".equals(state.getJSONObject("artworkPartition").getString("role"))&&
+            NexusCorpusClient.require(("construction".equals(role)||"development".equals(role)||"sealed".equals(role))&&
+                state.getBoolean("complete")&&role.equals(state.getJSONObject("artworkPartition").getString("role"))&&
                 first>=0&&first<=state.getLong("count")&&limit>0&&limit<=512,"E_PERMISSION: exact reviewed construction selection page");
             long end=Math.min(state.getLong("count"),Math.addExact(first,limit));
             final String sql="SELECT s.ordinal,a.payload FROM observed_selection s JOIN assets a ON a.snapshot=s.snapshot AND a.id=s.asset WHERE s.run=? AND s.snapshot=? AND s.ordinal>=? AND s.ordinal<? AND EXISTS(SELECT 1 FROM json_each(a.payload,'$.observations') v WHERE json_extract(v.value,'$.scope')='reviewed-region' AND json_extract(v.value,'$.sourceTable')='fusion_e08_region_teaching' AND json_extract(v.value,'$.record.positive')=1) ORDER BY s.ordinal";
@@ -970,6 +975,33 @@ public final class NexusCorpusStore implements Closeable {
                 return result;
             }
         }catch(IOException e){throw e;}catch(Exception e){throw storageFailure("E_STORAGE: selected reviewed construction metadata",e);}
+    }
+
+    /** Locate an explicitly selected signed K01 original by exact SHA within
+     * an already authorized snapshot. Return bounded metadata only; no original
+     * access and no guessed filename/identity matching. */
+    public synchronized JSONArray selectedReviewedOriginal(String inventory,String snapshotId,String role,String sha)throws IOException{
+        try{
+            JSONObject state=admission(inventory,snapshotId);
+            NexusCorpusClient.require(("construction".equals(role)||"development".equals(role)||"sealed".equals(role))&&
+                state.getBoolean("complete")&&role.equals(state.getJSONObject("artworkPartition").getString("role"))&&sha.matches("[0-9a-f]{64}"),
+                "E_PERMISSION: exact reviewed selected original lookup");
+            final String sql="SELECT s.ordinal,a.payload FROM observed_selection s JOIN assets a ON a.snapshot=s.snapshot AND a.id=s.asset WHERE s.run=? AND s.snapshot=? AND json_extract(a.payload,'$.originalSha256')=? AND EXISTS(SELECT 1 FROM json_each(a.payload,'$.observations') v WHERE json_extract(v.value,'$.scope')='reviewed-region' AND json_extract(v.value,'$.sourceTable')='fusion_e08_region_teaching' AND json_extract(v.value,'$.record.positive')=1) ORDER BY s.ordinal";
+            final String[] args={inventory,snapshotId,sha};
+            try(ForeignMemory.Lease projection=ForeignMemory.reserve(projectedJsonBytes(db,sql,args))){
+                JSONArray result=new JSONArray();
+                try(Cursor c=db.rawQuery(sql,args)){
+                    while(c.moveToNext())result.put(new JSONObject().put("ordinal",c.getLong(0)).put("asset",new JSONObject(c.getString(1))));
+                }
+                return result;
+            }catch(android.database.sqlite.SQLiteException unsupported){
+                String why=String.valueOf(unsupported.getMessage());
+                if(!why.contains("no such function")&&!why.contains("no such table")&&!why.contains("no such module"))throw unsupported;
+                // Older SQLite without exact JSON selection can still Create
+                // normally; don't repeatedly scan the entire Library per K01.
+                return new JSONArray();
+            }
+        }catch(IOException e){throw e;}catch(Exception e){throw storageFailure("E_STORAGE: selected reviewed original metadata",e);}
     }
 
     /** Size the exact indexed projection before opening its payload cursor.

@@ -670,13 +670,16 @@ impl NativeSession{
                         let reference=if macro_eligible{state.as_ref().map(|state|state.reprise_reference(q,&context_digest)).transpose()?.flatten()}else{None};
                         let preceding=if macro_eligible{state.as_ref().and_then(history::State::actual_transition)}else{None};
                         let prefix_digest=operative::digest("acoustic-forecast-prefix",&json!(prefix))?;
+                        let ensemble=if macro_eligible&&q["transitionDrawPolicy"]==transition_draw::POLICY{
+                            q.get("ensembleMacroCompanion").map(|v|ensemble_goal::macro_offset(v,origin,horizon)).transpose()?
+                        }else{None};
                         let (label,support,artist,conditional_artist,draw)=if q["transitionDrawPolicy"]==transition_draw::POLICY{
                             use crate::knowledge_audio::macro_grammar as grammar;
                             let conditional=preceding.map(|previous|grammar::conditioned_prior(&q["knowledge"],previous)).transpose()?.flatten();
                             let prior=if conditional.is_some(){conditional}else if macro_eligible{grammar::prior(&q["knowledge"])?}else{None};
                             let root=operative::field(&q["stream"],"root")?;
                             let history_digest=operative::field(history_receipt.as_ref().ok_or("E_EVIDENCE: prior Sound history")?,"stateDigest")?;
-                            let (label,support,draw)=transition_draw::choose(&candidates,prior,reference,root,origin,history_digest,&prefix_digest)?;
+                            let (label,support,draw)=transition_draw::choose_with_ensemble(&candidates,prior,reference,root,origin,history_digest,&prefix_digest,ensemble)?;
                             let artist=prior.map(|(v,strength)|(label,support,v[(label as u8-b'a')as usize]*strength));
                             (label,support,artist,conditional.is_some(),Some(draw))
                         }else{
@@ -694,6 +697,7 @@ impl NativeSession{
                             "prefixDigest":prefix_digest,
                             "usesFutureTarget":false,"independentQualityAccepted":false});
                         if let Some(draw)=draw{proof["transitionDraw"]=draw;}
+                        if ensemble.is_some(){proof["ensembleMacroCompanion"]=q["ensembleMacroCompanion"].clone();}
                         if local_replan{proof["replannedAfterMacroRealization"]=json!(true);}
                         if let Some((_,_,offset))=artist{
                             proof["artistMacro"]=json!({"policy":crate::knowledge_audio::macro_grammar::POLICY,

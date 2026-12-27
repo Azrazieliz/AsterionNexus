@@ -56,6 +56,21 @@ internal object NexusArtworkKnowledge {
             require(reply.getString("namespace")==source.pin.getString("namespace")&&reply.getString("revision")==source.pin.getString("revision"))
             reply
         }
+    /** Exact selected K01 original roster, not its derived previews or
+     * generated visual references. Reviewed pixel support is resolved separately. */
+    fun localizerOriginals(c:Context,row:JSONObject,signal:CancellationSignal):Pair<String,Set<String>>?{
+        val selected=source(c,row,signal)
+        require(selected.pin.getString("profile")=="K01")
+        if("character.observations" !in selected.exports)return null
+        val identity=selected.data.getJSONObject("character").getJSONObject("identity").getString("canonicalForm")
+        require(identity==(NexusCharacterReceipt.identity(row)?:row.getString("title")))
+        val actual=invoke(c,selected,"character.observations",JSONObject(),signal).getJSONObject("result").getJSONObject("observations")
+        require(actual.getString("schema")=="asterion.character-regions/1")
+        val originals=actual.getJSONArray("originals")
+        if(originals.length()==0)return null
+        require(originals.getJSONObject(0).getString("canonicalResourceSha256")==originals.getJSONObject(0).getString("sha256"))
+        return identity to (0 until originals.length()).map{originals.getJSONObject(it).getString("sha256")}.toSet().also{require(it.all(p.sha::matches))}
+    }
     /** Retain the actual semantic feature labels, typed values and roles;
      * geometry and source-image resources remain exact native references,
      * rather than serializing millions of mesh/raster samples as text tokens. */

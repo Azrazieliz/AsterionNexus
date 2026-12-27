@@ -563,10 +563,12 @@ Complete draft to revise:
     fn causal_retake(&self,q:&Value,request:&Value,base_capture:&str,mut observed:Value,mut captured:String,
         guidance:&Value,mut method_evidence:Option<Value>,carriage:Option<&Value>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)
         ->Result<(Value,String,Option<Value>,Option<Value>)>{
-        if q["causalRetakePolicy"]!="scoped-causal-temporal-repair/1"||q["mode"]!="continue"{
+        let policy=q["causalRetakePolicy"].as_str().unwrap_or("");
+        let joint=policy=="scoped-causal-temporal-repair/2";
+        if (!joint&&policy!="scoped-causal-temporal-repair/1")||q["mode"]!="continue"{
             return Ok((observed,captured,method_evidence,None))
         }
-        let schema="asterion.writing-causal-retake/1";
+        let schema=if joint{"asterion.writing-causal-retake/2"}else{"asterion.writing-causal-retake/1"};
         let base_digest=captured.clone();
         let base_operation=operative::digest_metered("production-probe",&observed["result"],&mut|n|b.charge(n,0))?;
         let first=observed["result"]["values"].as_array().and_then(|r|r.first()).ok_or("E_INCOMPLETE: actual Writing candidate")?;
@@ -588,7 +590,7 @@ Complete draft to revise:
             if observed["result"]["complete"]!=true{stop="incomplete-result";break}
             let current=observed["result"]["values"].as_array().and_then(|r|r.first()).ok_or("E_INCOMPLETE: actual corrective subject")?;
             let literal=text(&current["value"],"text")?;
-            let diagnosis=match b.with_memory_cap(b.limits.memory_bytes/3,|b|causal_retake::diagnose(current,carriage,b)){
+            let diagnosis=match b.with_memory_cap(b.limits.memory_bytes/3,|b|causal_retake::diagnose(current,carriage,joint,b)){
                 Ok(Some(v))=>v,Ok(None)=>break,
                 Err(e)if resource(&e.to_string())&&replay.is_none()=>{stop="resource-pending";break},Err(e)=>return Err(e)
             };
@@ -605,12 +607,19 @@ Complete draft to revise:
                 if replay.is_some(){return Err("E_RESOURCE_EXHAUSTED: exact causal retake context replay".into())}
                 stop="actual-context-capacity-pending";break
             }
-            let correction=format!("{base_capture}
+            let correction=if joint{
+                format!("{base_capture}
+Review only actual opposing scoped event relationships below. Earlier facts and current draft can jointly create a temporal loop even when no individual new statement reverses an earlier path. Find the implicated relation and explicitly repair it where appropriate to the owner's intended plot, preserving unaffected current and earlier facts, quotations, voice and Methodology. Intentional time loops, non-linear narration and unreliable speakers remain possible. Do not equate causal dependence with chronology or infer direct transitive cause.
+Actual acquired source and current draft paths:
+{wire}
+Complete draft:
+{literal}")
+            }else{format!("{base_capture}
 Revise the complete draft only where appropriate to the current owner's direction. An acquired same-scope temporal or causal relation reverses a previously observed explicit event path. Preserve all other narrative, quotations, speaker perspectives, facts, voice and authored Methodology. If an intentional nonlinear plot change or unreliable narration is intended, preserve that intention. Never infer direct causation from an indirect causal chain or infer chronology from causation.
 Actual acquired prior source paths:
 {wire}
 Complete draft:
-{literal}");
+{literal}")};
             let bound=match self.probe_input_slots("produce/document","tokens",b){
                 Ok(v)=>v,Err(e)if resource(&e.to_string())&&replay.is_none()=>{stop="resource-pending";break},Err(e)=>return Err(e)
             };

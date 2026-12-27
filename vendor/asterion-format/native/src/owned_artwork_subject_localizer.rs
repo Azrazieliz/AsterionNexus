@@ -640,8 +640,13 @@ pub(crate) fn infer_transfer(codec:&str,artifact:&serde_json::Value,candidate:&s
     }
     let mut queries:Vec<Query>=serde_json::from_value(artifact["queries"].clone())?;
     let refroots=roster(&parts[0],"originals")?;let fitroots=roster(&parts[1],"originals")?;
-    if queries.len()<2||queries.iter().any(|q|q.original_sha256.iter().any(|root|!refroots.contains(root)))||
-        head.fitted_originals.iter().any(|root|!fitroots.contains(root)){
+    let actual_reference_roots=queries.iter().flat_map(|q|q.original_sha256.iter().cloned()).collect::<BTreeSet<_>>();
+    let development_refs=roster(&parts[2],"originals")?;let sealed_refs=roster(&parts[4],"originals")?;
+    if queries.len()<2||!actual_reference_roots.is_subset(&refroots)||
+        head.fitted_originals.iter().any(|root|!fitroots.contains(root))||
+        head.fitted_reference_originals!=actual_reference_roots||
+        cal.reference_originals!=actual_reference_roots.union(&development_refs).cloned().collect::<BTreeSet<_>>()||
+        roster(sealed,"referenceOriginals")?!=actual_reference_roots.union(&sealed_refs).cloned().collect::<BTreeSet<_>>(){
         return Err("E_EVIDENCE: actual fitted confuser/reference bank".into());
     }
     let mut reference=courses(reference_rows,codec,b)?;
@@ -712,4 +717,49 @@ pub(crate) fn reviewed_targets(source:&serde_json::Value,original:&str,observati
         assert!(head.calibrate(&codec,&[(&source,&latent,&q,&teacher)],&mut b).is_err());
         Ok(())
     }
+    #[test]fn frozen_reference_transfer_measures_distinct_held_identities_without_refitting()->Result<()>{
+        // Numerical contract fixture only: never a claim about a real
+        // Character, learned artwork competence or device qualification.
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:100_000_000,..Default::default()},&cancel);
+        let codec=d('a');let hash=|n:u64|format!("{n:064x}");
+        let mut head=Head::new(codec.clone(),2,&mut b)?;
+        head.weights=vec![0.,0.,-1.,-1.,1.];head.steps=1;
+        head.fitted_originals.insert(hash(3));head.fitted_reference_originals.extend([hash(1),hash(2)]);
+        let confusers=vec![Query{identity:"fit-a".into(),original_sha256:vec![hash(1)],reference:vec![2.,2.]},
+            Query{identity:"fit-b".into(),original_sha256:vec![hash(2)],reference:vec![-2.,-2.]}];
+        let parts=serde_json::json!([
+            {"partition":"construction","originals":[hash(1),hash(2)],"groups":["ref-a","ref-b"],"identities":["fit-a","fit-b"]},
+            {"partition":"construction","originals":[hash(3)],"groups":["fit"],"identities":["fit-a","fit-b"]}]);
+        let mut frozen=serde_json::json!({"schema":"asterion.artwork-identity-localizer-frozen-fit/1","codec":codec,"head":head,
+            "sourcePartitions":parts,"evaluationAccessed":false,"queries":confusers});
+        frozen["digest"]=serde_json::json!(transfer_digest("artwork-identity-localizer-frozen-fit/1",&frozen,&mut b)?);
+        let row=|id:&str,role:&str,n:u64,v:[f32;2],b:&mut Budget<'_>|->Result<serde_json::Value>{
+            let root=hash(n);let latent=Tensor::new(vec![1,2,1,1],v.to_vec())?;
+            course(&codec,&root,&serde_json::json!({"metadataRevision":hash(n+100)}),&serde_json::json!({"window":{}}),
+                &serde_json::json!({"sampleDigest":root,"groups":[format!("work-{n}")],"evidence":[root],"partition":role}),&latent,&[id.to_owned()],&[0],b)
+        };
+        let dev_refs=vec![row("dev-a","development",4,[2.,-2.],&mut b)?,row("dev-b","development",5,[-2.,2.],&mut b)?];
+        let dev_probes=vec![row("dev-a","development",6,[2.,-2.],&mut b)?,row("dev-b","development",7,[-2.,2.],&mut b)?,
+            row("dev-other","development",8,[0.,0.],&mut b)?];
+        let calibration=evaluate_transfer(&codec,&frozen,"development",&dev_refs,&dev_probes,None,&mut b)?.expect("complete configured transfer fixture");
+        let sealed_refs=vec![row("test-a","sealed",9,[2.,-2.],&mut b)?,row("test-b","sealed",10,[-2.,2.],&mut b)?];
+        let sealed_probes=vec![row("test-a","sealed",11,[2.,-2.],&mut b)?,row("test-b","sealed",12,[-2.,2.],&mut b)?,
+            row("test-other","sealed",13,[0.,0.],&mut b)?];
+        let artifact=evaluate_transfer(&codec,&frozen,"sealed",&sealed_refs,&sealed_probes,Some(&calibration),&mut b)?.expect("separate configured held identities");
+        assert_eq!(artifact["sealedReview"]["correctAssignments"],2);
+        assert_eq!(artifact["sealedReview"]["falseOtherIdentityAssignments"],0);
+        let serving=vec![row("new-a","serving-reference",14,[2.,-2.],&mut b)?,row("new-b","serving-reference",15,[-2.,2.],&mut b)?];
+        let selected=vec!["new-a".into(),"new-b".into()];let allowed=serde_json::json!({"new-a":[hash(14)],"new-b":[hash(15)]});
+        let candidate=Tensor::new(vec![1,2,1,3],vec![2.,-2.,0.,-2.,2.,0.])?;
+        let result=infer_transfer(&codec,&artifact,&hash(16),&candidate,&selected,&serving,&allowed,&mut b)?;
+        assert_eq!(result["cells"],serde_json::json!([0,1,null]));
+        assert_eq!(artifact["head"],frozen["head"]); // no evaluation optimizer.
+        assert!(infer_transfer(&codec,&artifact,&hash(16),&candidate,&["dev-a".into(),"new-b".into()],&serving,&allowed,&mut b).is_err());
+        let mut overlapping=artifact["sourcePartitions"].as_array().unwrap().clone();
+        overlapping[4]["identities"]=serde_json::json!(["dev-a","test-b"]);
+        assert!(independent_transfer(&overlapping,6).is_err());
+        Ok(())
+    }
+
 }

@@ -146,6 +146,11 @@ internal object NexusCorpusPartition {
         auditLocalizerRoles(c,listOf("reference","fit","calibration","sealed"),partitions,signal)
     @Synchronized fun auditLocalizerConstruction(c:Context,reference:Set<String>,fit:Set<String>,signal:CancellationSignal):JSONObject =
         auditLocalizerRoles(c,listOf("reference","fit"),listOf(reference,fit),signal)
+    private val transferRoles=listOf("reference","fit","development-reference","development-probe","sealed-reference","sealed-probe")
+    @Synchronized fun auditLocalizerTransfer(c:Context,partitions:List<Set<String>>,signal:CancellationSignal):JSONObject =
+        auditLocalizerRoles(c,transferRoles,partitions,signal)
+    @Synchronized fun auditLocalizerTransferReferences(c:Context,qualification:List<Set<String>>,references:List<Set<String>>,signal:CancellationSignal):JSONObject =
+        auditLocalizerRoles(c,transferRoles+references.indices.map{"query-$it"},qualification+references,signal)
     private fun auditLocalizerRoles(c:Context,roles:List<String>,partitions:List<Set<String>>,signal:CancellationSignal):JSONObject{
         require(partitions.size==roles.size&&partitions.all{it.isNotEmpty()&&it.all(P.sha::matches)}&&
             partitions.sumOf{it.size.toLong()}==partitions.flatten().distinct().size.toLong())

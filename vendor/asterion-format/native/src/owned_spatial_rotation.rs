@@ -30,6 +30,11 @@ pub(crate) fn sample(times:&[f32],values:&[[f32;4]],scheme:&str,time:f64)->Resul
     if times.is_empty()||times.iter().any(|v|!v.is_finite())||times.windows(2).any(|r|r[0]>=r[1]){return Err("E_CLOCK: actual authored quaternion keys".into());}
     let factor=if scheme=="CUBICSPLINE"{3}else if matches!(scheme,"STEP"|"LINEAR"){1}else{return Err("E_TYPE: actual quaternion interpolation".into());};
     if times.len().checked_mul(factor)!=Some(values.len()){return Err("E_SHAPE: actual quaternion channel sample incidence".into());}
+    sample_checked(times,values,scheme,time,factor)
+}
+/// Only call after confirming the immutable key ordering, finite values,
+/// interpolation scheme and exact output incidence once.
+pub(crate) fn sample_checked(times:&[f32],values:&[[f32;4]],scheme:&str,time:f64,factor:usize)->Result<Q>{
     let at=|i:usize|values[i*factor+usize::from(factor==3)].map(f64::from);
     let upper=times.partition_point(|v|f64::from(*v)<=time);
     if upper==0{return normalize(at(0));}if upper==times.len(){return normalize(at(upper-1));}

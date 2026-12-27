@@ -116,14 +116,87 @@ fn fit(originals:&[Original],b:&mut Budget<'_>)->Result<BTreeMap<String,Term>>{
     }
     Ok(terms)
 }
-fn prototypes(term:&Term)->Result<Option<(Vec<f64>,Vec<f64>)>>{
-    let mut p=Direction::default();let mut n=Direction::default();
-    let mut groups=BTreeSet::new();
-    for ((group,positive),d) in &term.directions{
-        if let Some(v)=d.mean(){groups.insert(group);if *positive{p.add(&v,1)?;}else{n.add(&v,1)?;}}
+struct Contrast{
+    centroid:Option<(Vec<f64>,Vec<f64>)>,
+    modes:Option<(Vec<Vec<f64>>,Vec<Vec<f64>>)>,
+    fit_comparison:Value,
+}
+fn cosine(x:&[f64],y:&[f64])->Option<f64>{
+    if x.is_empty()||x.len()!=y.len(){return None;}
+    let v=x.iter().zip(y).map(|(a,b)|a*b).sum::<f64>();v.is_finite().then_some(v)
+}
+fn mode_score(x:&[f64],positive:&[Vec<f64>],negative:&[Vec<f64>])->Option<f64>{
+    let p=positive.iter().filter_map(|v|cosine(x,v)).reduce(f64::max)?;
+    let n=negative.iter().filter_map(|v|cosine(x,v)).reduce(f64::max)?;
+    Some(p-n)
+}
+impl Contrast{
+    fn margin(&self,row:&[f64])->Option<f64>{
+        if let Some((p,n))=&self.modes{return mode_score(row,p,n);}
+        self.centroid.as_ref().and_then(|(p,n)|decision(row,p,n))
     }
-    if groups.len()<2{return Ok(None);}
-    Ok(p.mean().zip(n.mean()))
+    fn work(&self,channels:usize)->Result<u64>{
+        let comparisons=self.modes.as_ref().map_or(2,|(p,n)|p.len()+n.len());
+        (comparisons as u64).checked_mul(channels as u64).and_then(|v|v.checked_add(1)).ok_or_else(||"E_LIMIT: local contrast work".into())
+    }
+}
+/// Variant retrieval keeps one acquired direction per independent source
+/// group, not synthetic transformations or a fixed number of prototypes.
+/// Decide between a single centroid and a nearest-group representation
+/// using only leave-one-fit-group-out comparisons. The later held labels
+/// never choose a model, and a cancelled global centroid does not destroy
+/// independently supported opposite appearance modes.
+fn prototypes(term:&Term,b:&mut Budget<'_>)->Result<Option<Contrast>>{
+    let mut p=Direction::default();let mut n=Direction::default();
+    let mut groups=BTreeSet::new();let mut bank=Vec::new();
+    for ((group,positive),d) in &term.directions{
+        if let Some(v)=d.mean(){groups.insert(group);if *positive{p.add(&v,1)?;}else{n.add(&v,1)?;}
+            bank.push((group,*positive,v));}
+    }
+    if groups.len()<2||bank.is_empty(){return Ok(None);}
+    let centroid=p.mean().zip(n.mean());
+    let channel=bank[0].2.len()as u64;
+    let nrows=bank.len()as u64;
+    let work=nrows.checked_mul(nrows).and_then(|v|v.checked_mul(channel.checked_mul(8)?.checked_add(8)?));
+    let bytes=nrows.checked_mul(channel.checked_mul(8).and_then(|v|v.checked_add(128)).ok_or("E_LIMIT: independent modes")?).ok_or("E_LIMIT: independent modes")?;
+    // This is an optional representation comparison. If real residual
+    // device resources cannot compare all genuine groups, preserve the
+    // centroid instead of learning from a silently truncated mode bank.
+    if work.is_none_or(|v|v>b.limits.work.saturating_sub(b.work))||bytes>b.limits.memory_bytes{
+        return Ok(centroid.map(|centroid|Contrast{centroid:Some(centroid),modes:None,
+            fit_comparison:json!({"state":"resource-deferred","heldLabelsUsed":false,"selected":"centroid"})}));
+    }
+    b.charge(work.unwrap(),0)?;
+    let mut counts=[0u64;2];let mut ordinary=[0u64;2];let mut varied=[0u64;2];
+    for (group,truth,x) in &bank{
+        b.check()?;
+        let mut p=Direction::default();let mut n=Direction::default();
+        let mut positive=None::<f64>;let mut negative=None::<f64>;
+        for (other,label,y) in &bank{
+            // All polarities from the same original work group are held
+            // together, including multiple reviewed subjects.
+            if other==group{continue;}
+            if *label{
+                p.add(y,1)?;if let Some(v)=cosine(x,y){positive=Some(positive.map_or(v,|z|z.max(v)));}
+            }else{
+                n.add(y,1)?;if let Some(v)=cosine(x,y){negative=Some(negative.map_or(v,|z|z.max(v)));}
+            }
+        }
+        let Some((positive,negative))=positive.zip(negative) else{continue;};
+        let at=usize::from(*truth);counts[at]+=1;
+        if sign(p.mean().zip(n.mean()).and_then(|(p,n)|decision(x,&p,&n)))==Some(*truth){ordinary[at]+=1;}
+        if sign(Some(positive-negative))==Some(*truth){varied[at]+=1;}
+    }
+    let use_modes=counts.iter().all(|n|*n>0)&&(0..2).all(|i|varied[i]>=ordinary[i])&&(0..2).any(|i|varied[i]>ordinary[i]);
+    let modes=if use_modes{
+        let mut p=Vec::new();let mut n=Vec::new();
+        for (_,truth,x) in bank{if truth{p.push(x);}else{n.push(x);}}
+        if p.is_empty()||n.is_empty(){None}else{Some((p,n))}
+    }else{None};
+    if centroid.is_none()&&modes.is_none(){return Ok(None);}
+    Ok(Some(Contrast{centroid,modes,fit_comparison:json!({"state":"fit-only-leave-one-group-out",
+        "polarityOrder":[false,true],"observedGroups":counts,"centroidAgreement":ordinary,"groupModeAgreement":varied,
+        "heldLabelsUsed":false,"selected":if use_modes{"independent-group-modes"}else{"centroid"}})}))
 }
 /// Explicit held labels are tested against the frozen local model and the
 /// very same model's whole-image control. Agreement is measured only on
@@ -135,25 +208,26 @@ pub(super) fn acquire(originals:&[Original],edition:&str,b:&mut Budget<'_>)->Res
     if originals.iter().filter(|o|o.held).any(|o|fit_groups.contains(&o.group)){return Err("E_EVIDENCE: spatial held groups overlap fit".into());}
     let fitted=fit(originals,b)?;
     let mut models=BTreeMap::new();let mut sources=BTreeMap::new();
-    for (term,bank) in &fitted{b.charge(1,0)?;if let Some((p,n))=prototypes(bank)?{models.insert(term.clone(),(p,n));sources.insert(term.clone(),bank.sources.clone());}}
+    for (term,bank) in &fitted{b.charge(1,0)?;if let Some(model)=prototypes(bank,b)?{models.insert(term.clone(),model);sources.insert(term.clone(),bank.sources.clone());}}
     let mut measured=BTreeMap::<(String,String,bool),Score>::new();
     for original in originals.iter().filter(|o|o.held){
         let c=cells(&original.field,b)?;
         for review in &original.reviews{
-            let Some((p,n))=models.get(&review.term) else{continue;};
+            let Some(model)=models.get(&review.term) else{continue;};
             if review.counts.len()!=c.cells.len(){return Err("E_SHAPE: held reviewed spatial support".into());}
             sources.get_mut(&review.term).ok_or("E_INTEGRITY: fitted term sources")?.insert(original.sha.clone(),original.group.clone());
-            let whole=sign(c.whole.as_ref().and_then(|x|decision(x,p,n)));
+            let whole=sign(c.whole.as_ref().and_then(|x|model.margin(x)));
+            let work=model.work(c.channels)?;
             let value=measured.entry((review.term.clone(),original.group.clone(),review.positive)).or_default();
             for (row,count) in c.cells.iter().zip(review.counts.iter()){
                 if *count==0{continue;}
-                b.charge(c.channels as u64+1,0)?;
-                value.add(*count,sign(decision(row,p,n)),whole,review.positive)?;
+                b.charge(work,0)?;
+                value.add(*count,sign(model.margin(row)),whole,review.positive)?;
             }
         }
     }
     let mut result=Vec::new();
-    for (term,(positive,negative)) in models{
+    for (term,model) in models{
         let mut summary=Vec::new();let mut group_scores=Vec::new();
         for polarity in [true,false]{
             let (mut local,mut whole,mut groups,mut known)=(0.,0.,0u64,0u64);
@@ -171,7 +245,10 @@ pub(super) fn acquire(originals:&[Original],edition:&str,b:&mut Budget<'_>)->Res
         // control without reducing its agreement for either observed class.
         // Ordinary Analyze is not blocked by an unmeasured/negative result.
         let eligible=group_scores.len()==2&&group_scores.iter().all(|(a,z)|a>=z)&&group_scores.iter().any(|(a,z)|a>z);
-        result.push(json!({"term":term,"positive":positive,"negative":negative,"heldLabels":summary,
+        result.push(json!({"term":term,"positive":model.centroid.as_ref().map(|(p,_)|p),
+            "negative":model.centroid.as_ref().map(|(_,n)|n),
+            "positiveModes":model.modes.as_ref().map(|(p,_)|p),"negativeModes":model.modes.as_ref().map(|(_,n)|n),
+            "fitOnlyModeComparison":model.fit_comparison,"heldLabels":summary,
             "eligibleForTentativeRegions":eligible,"observedSourceGroups":sources.remove(&term).unwrap_or_default(),
             "calibrated":false,"canonicalWrite":false}));
     }
@@ -202,12 +279,22 @@ pub(super) fn suggest(model:&Value,edition:&str,sha:&str,group:&str,field:&Tenso
         if term["eligibleForTentativeRegions"]!=true{continue;}
         let sources=term["observedSourceGroups"].as_object().ok_or("E_TYPE: spatial source groups")?;
         if sources.contains_key(sha)||sources.values().any(|v|v.as_str()==Some(group)){continue;}
-        let p:Vec<f64>=serde_json::from_value(term["positive"].clone())?;
-        let n:Vec<f64>=serde_json::from_value(term["negative"].clone())?;
-        if p.len()!=c.channels||n.len()!=c.channels||p.iter().chain(&n).any(|x|!x.is_finite()){return Err("E_SHAPE: frozen local direction".into());}
+        let valid=|row:&Vec<f64>|row.len()==c.channels&&row.iter().all(|x|x.is_finite());
+        let centroid:Option<(Vec<f64>,Vec<f64>)>=serde_json::from_value::<Option<Vec<f64>>>(term["positive"].clone())?
+            .zip(serde_json::from_value::<Option<Vec<f64>>>(term["negative"].clone())?);
+        if centroid.as_ref().is_some_and(|(p,n)|!valid(p)||!valid(n)){return Err("E_SHAPE: frozen local direction".into());}
+        let modes=if term["fitOnlyModeComparison"]["selected"]=="independent-group-modes"{
+            if term["fitOnlyModeComparison"]["heldLabelsUsed"]!=false{return Err("E_EVIDENCE: local mode selection used held labels".into());}
+            let p:Vec<Vec<f64>>=serde_json::from_value(term["positiveModes"].clone())?;
+            let n:Vec<Vec<f64>>=serde_json::from_value(term["negativeModes"].clone())?;
+            if p.is_empty()||n.is_empty()||p.iter().chain(&n).any(|row|!valid(row)){return Err("E_SHAPE: frozen acquired local groups".into());}
+            Some((p,n))
+        }else{None};
+        if centroid.is_none()&&modes.is_none(){return Err("E_EVIDENCE: no frozen acquired local representation".into());}
+        let model=Contrast{centroid,modes,fit_comparison:Value::Null};
         let mut scores=Vec::with_capacity(c.cells.len());
-        b.charge(c.cells.len()as u64*(c.channels as u64+1),0)?;
-        for row in &c.cells{scores.push(decision(row,&p,&n).filter(|v|*v>0.));}
+        b.charge((c.cells.len()as u64).checked_mul(model.work(c.channels)?).ok_or("E_LIMIT: local variant query")?,0)?;
+        for row in &c.cells{scores.push(model.margin(row).filter(|v|*v>0.));}
         let mut seen=vec![false;scores.len()];
         for seed in 0..scores.len(){
             if seen[seed]||scores[seed].is_none(){continue;}
@@ -260,6 +347,21 @@ mod tests{
         assert!(suggest(&model,&edition,&rows[0].sha,&rows[0].group,&q.field,[1,7],&mut b)?["regions"].as_array().unwrap().is_empty());
         let overlap=vec![source('a',false,true,false)?,source('a',true,false,false)?];
         assert!(acquire(&overlap,&edition,&mut b).is_err());
+        Ok(())
+    }
+    #[test]fn fit_only_group_mode_retains_opposite_independent_variants()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&stop);
+        let mut bank=Term::default();
+        for (i,(truth,x)) in [(true,[1.,0.]),(true,[1.,0.]),(true,[-1.,0.]),(true,[-1.,0.]),
+            (false,[0.,1.]),(false,[0.,1.]),(false,[0.,-1.]),(false,[0.,-1.])].into_iter().enumerate(){
+            bank.directions.entry((format!("source-{i}"),truth)).or_default().add(&x,1)?;
+        }
+        let model=prototypes(&bank,&mut b)?.unwrap();
+        assert!(model.centroid.is_none());
+        assert_eq!(model.fit_comparison["selected"],"independent-group-modes");
+        assert_eq!(model.fit_comparison["heldLabelsUsed"],false);
+        assert!(model.margin(&[-1.,0.]).unwrap()>0.);
+        assert!(model.margin(&[0.,-1.]).unwrap()<0.);
         Ok(())
     }
     #[test]fn positive_only_does_not_invent_negative_background()->Result<()>{

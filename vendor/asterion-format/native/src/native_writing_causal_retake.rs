@@ -56,11 +56,60 @@ fn path(graph:&Graph,e:&Edge,reverse:bool,b:&mut Budget<'_>)->Result<Option<Vec<
         }
     }Ok(None)
 }
+// A cycle may require two or more new relations before it contradicts
+// an earlier event order. A per-edge prior-only check cannot discover
+// it. Search the exact scoped union, remembering whether the path used
+// both retained and current-only edges; leave prior-only/candidate-only
+// loops to their own interpretation. Causation is deliberately excluded:
+// a causal feedback loop does not itself imply impossible chronology.
+fn mixed_reverse(prior:&Graph,current:&Graph,e:&Edge,b:&mut Budget<'_>)->Result<Option<Vec<(String,String,bool,Value)>>>{
+    if e.1!="temporal"{return Ok(None)}
+    let key=(e.0.clone(),e.1.clone());
+    let old=prior.get(&key);let new=current.get(&key);
+    if old.is_none()||new.is_none(){return Ok(None)}
+    type Node=(String,u8);
+    let start=(e.3.clone(),0u8);
+    let mut previous=BTreeMap::<Node,Option<(Node,bool,Value)>>::from([(start.clone(),None)]);
+    let mut queue=VecDeque::from([start]);let mut extent=0u64;
+    while let Some(node)=queue.pop_front(){
+        b.charge(1,0)?;
+        if node.0==e.2&&node.1==3{
+            let mut out=Vec::new();let mut at=node;
+            while let Some((from,retained,anchor))=&previous[&at]{
+                out.push((from.0.clone(),at.0.clone(),*retained,anchor.clone()));at=from.clone();
+            }
+            out.reverse();return Ok(Some(out));
+        }
+        // Once the reverse endpoint is reached, extra loops do not furnish
+        // new evidence for that path.
+        if node.0==e.2{continue}
+        let mut next=BTreeMap::<&str,(bool,&Value)>::new();
+        for (z,anchor) in old.and_then(|m|m.get(&node.0)).into_iter().flatten(){b.charge(1,0)?;next.insert(z,(true,anchor));}
+        for (z,anchor) in new.and_then(|m|m.get(&node.0)).into_iter().flatten(){
+            b.charge(1,0)?;
+            if node.0==e.2&&z==&e.3{continue}
+            // A repeated exact earlier relationship is prior evidence,
+            // not two independent observations or a new edge.
+            next.entry(z).or_insert((false,anchor));
+        }
+        for(z,(retained,anchor))in next{
+            let target=(z.to_owned(),node.1|if retained{1}else{2});
+            if previous.contains_key(&target){continue}
+            extent=extent.checked_add(crate::native_program::value_bytes(anchor,b.limits.memory_bytes,0)?
+                .saturating_add((node.0.len()+z.len())as u64+384)).filter(|n|*n<=b.limits.memory_bytes/3)
+                .ok_or("E_RESOURCE_EXHAUSTED: exact mixed chronological path")?;
+            previous.insert(target.clone(),Some((node.clone(),retained,anchor.clone())));queue.push_back(target);
+        }
+    }
+    Ok(None)
+}
 fn claim_key(claim:&Value,b:&mut Budget<'_>)->Result<String>{operative::digest_metered("writing-causal-retake-claim/1",
     &json!({"atom":claim["atom"],"speaker":claim["speaker"],"commitment":claim["commitment"]}),&mut|n|b.charge(n,0))}
-struct Reading{edges:BTreeSet<Edge>,graph:Graph,claims:BTreeMap<String,Value>,conflicts:BTreeMap<Edge,Vec<String>>}
-fn reading(obs:&Value,prior:&Graph,b:&mut Budget<'_>)->Result<Reading>{
-    let mut out=Reading{edges:BTreeSet::new(),graph:Graph::new(),claims:BTreeMap::new(),conflicts:BTreeMap::new()};let mut extent=0u64;
+struct Reading{edges:BTreeSet<Edge>,graph:Graph,claims:BTreeMap<String,Value>,conflicts:BTreeMap<Edge,Vec<String>>,
+    joint:BTreeMap<Edge,Vec<(String,String,bool,Value)>>}
+fn reading(obs:&Value,prior:&Graph,b:&mut Budget<'_>)->Result<Reading>{reading_policy(obs,prior,false,b)}
+fn reading_policy(obs:&Value,prior:&Graph,joint:bool,b:&mut Budget<'_>)->Result<Reading>{
+    let mut out=Reading{edges:BTreeSet::new(),graph:Graph::new(),claims:BTreeMap::new(),conflicts:BTreeMap::new(),joint:BTreeMap::new()};let mut extent=0u64;
     for claim in obs["claims"].as_array().into_iter().flatten(){
         b.branch()?;let normalized=json!({"atom":claim["atom"],"speaker":claim["speaker"],"commitment":claim["commitment"]});
         extent=extent.checked_add(crate::native_program::value_bytes(&normalized,b.limits.memory_bytes,0)?.saturating_add(256))
@@ -68,24 +117,40 @@ fn reading(obs:&Value,prior:&Graph,b:&mut Budget<'_>)->Result<Reading>{
         out.claims.insert(claim_key(claim,b)?,normalized);
         if let Some(e)=edge(claim){
             if !out.edges.insert(e.clone()){continue}
-            insert(&mut out.graph,&e,Value::Null,b)?;
+            let anchor=if joint{json!({"sourceLiteralSha256":obs["literalSha256"],"span":claim["span"],"spanSha256":claim["spanSha256"],"predicate":claim["atom"]["predicate"]})}else{Value::Null};
+            insert(&mut out.graph,&e,anchor,b)?;
             if let Some(reverse)=path(prior,&e,true,b)?{
                 // Only exclusive contrary source paths. A prior cycle or
                 // mutually asserted order is a real ambiguity, not a fix.
                 if path(prior,&e,false,b)?.is_none(){out.conflicts.insert(e,reverse);}
             }
         }
-    }Ok(out)
+    }
+    if joint{
+        let mut retained=0u64;
+        for e in &out.edges{
+            if out.conflicts.contains_key(e)||path(prior,e,false,b)?.is_some()||path(prior,e,true,b)?.is_some(){continue}
+            if let Some(reverse)=mixed_reverse(prior,&out.graph,e,b)?{
+                for(a,z,_,anchor)in &reverse{
+                    retained=retained.checked_add(crate::native_program::value_bytes(anchor,b.limits.memory_bytes,0)?
+                        .saturating_add((a.len()+z.len())as u64+256)).filter(|n|*n<=b.limits.memory_bytes/3)
+                        .ok_or("E_RESOURCE_EXHAUSTED: joint chronological conflict witnesses")?;
+                }
+                out.joint.insert(e.clone(),reverse);
+            }
+        }
+    }
+    Ok(out)
 }
-pub(super) struct Diagnosis{parser:Value,prior:Graph,current:Reading,pub feedback:Value}
-pub(super) fn diagnose(row:&Value,carriage:&Value,b:&mut Budget<'_>)->Result<Option<Diagnosis>>{
+pub(super) struct Diagnosis{parser:Value,prior:Graph,current:Reading,pub feedback:Value,joint:bool}
+pub(super) fn diagnose(row:&Value,carriage:&Value,joint:bool,b:&mut Budget<'_>)->Result<Option<Diagnosis>>{
     if carriage["schema"]!="asterion.writing-narrative-carriage/1"||carriage["independentAcceptance"]!=false||carriage["canonicalWrite"]!=false{return Ok(None)}
     let literal=text(&row["value"],"text")?;
     let Some(observation)=compact_narrative_observation(literal,&row["semanticReadback"],b)?else{return Ok(None)};
     let parser=observation["parserProgramDigest"].clone();
     let prior=prior_graph(carriage,&parser,b)?;
-    let current=reading(&observation,&prior,b)?;
-    if current.conflicts.is_empty(){return Ok(None)}
+    let current=reading_policy(&observation,&prior,joint,b)?;
+    if current.conflicts.is_empty()&&current.joint.is_empty(){return Ok(None)}
     let mut conflicts=Vec::new();
     for(e,reverse)in &current.conflicts{
         let links=&prior[&(e.0.clone(),e.1.clone())];
@@ -93,9 +158,17 @@ pub(super) fn diagnose(row:&Value,carriage:&Value,b:&mut Budget<'_>)->Result<Opt
         conflicts.push(json!({"scope":e.0,"relationFamily":e.1,"candidateDirectedRelation":[e.2,e.3],
             "earlierAcquiredPath":anchors,"explicitCausalEdgesAreNotDirectTransitiveCause":true}));
     }
-    let feedback=json!({"schema":"asterion.writing-scoped-causal-retake-diagnosis/1","currentLiteralSha256":sha_text(literal),
+    let mut feedback=json!({"schema":"asterion.writing-scoped-causal-retake-diagnosis/1","currentLiteralSha256":sha_text(literal),
         "parserProgramDigest":parser,"opposingEarlierScopedRelations":conflicts,"intentionalPlotRevisionPossible":true,"canonicalContradictionEstablished":false});
-    Ok(Some(Diagnosis{parser,prior,current,feedback}))
+    if joint{
+        feedback["schema"]=json!("asterion.writing-scoped-causal-retake-diagnosis/2");
+        feedback["jointTemporalConflicts"]=json!(current.joint.iter().map(|(e,reverse)|json!({
+            "scope":e.0,"candidateDirectedRelation":[e.2,e.3],
+            "opposingPath":reverse.iter().map(|(from,to,earlier,source)|json!({"from":from,"to":to,"earlierSource":earlier,"source":source})).collect::<Vec<_>>(),
+            "atLeastOneEarlierAndOneNewEdge":true,"whichNewRelationIsIncorrectEstablished":false
+        })).collect::<Vec<_>>());
+    }
+    Ok(Some(Diagnosis{parser,prior,current,feedback,joint}))
 }
 pub(super) fn compare(d:&Diagnosis,row:&Value,b:&mut Budget<'_>)->Result<Value>{
     let unchanged=||json!({"improved":false,"state":"no-comparable-exact-acquired-reading"});
@@ -105,11 +178,11 @@ pub(super) fn compare(d:&Diagnosis,row:&Value,b:&mut Budget<'_>)->Result<Value>{
     compare_observation(d,&obs,b)
 }
 fn compare_observation(d:&Diagnosis,obs:&Value,b:&mut Budget<'_>)->Result<Value>{
-    let next=reading(obs,&d.prior,b)?;
+    let next=reading_policy(obs,&d.prior,d.joint,b)?;
     let mut missing=Vec::new();let mut opposing_unrelated=Vec::new();
     for(key,claim)in &d.current.claims{
         b.branch()?;
-        if let Some(e)=edge(claim){if d.current.conflicts.contains_key(&e){continue}}
+        if let Some(e)=edge(claim){if d.current.conflicts.contains_key(&e)||d.current.joint.contains_key(&e){continue}}
         if let Some(negative)=claim["atom"]["negative"].as_bool(){
             let mut contrary=claim.clone();contrary["atom"]["negative"]=json!(!negative);
             let digest=claim_key(&contrary,b)?;
@@ -119,6 +192,7 @@ fn compare_observation(d:&Diagnosis,obs:&Value,b:&mut Budget<'_>)->Result<Value>
         if next.claims.get(key)!=Some(claim){missing.push(key.clone());}
     }
     let newly_opposing=next.conflicts.keys().filter(|e|!d.current.conflicts.contains_key(*e)).count();
+    let newly_joint=next.joint.keys().filter(|e|!d.current.joint.contains_key(*e)).count();
     let(mut repaired,mut unsupported_removal)=(0usize,0usize);
     for(e,prior_path)in &d.current.conflicts{
         b.branch()?;if next.conflicts.contains_key(e){continue}
@@ -129,15 +203,62 @@ fn compare_observation(d:&Diagnosis,obs:&Value,b:&mut Budget<'_>)->Result<Value>
             else{prior_path.windows(2).all(|p|next.edges.contains(&(e.0.clone(),e.1.clone(),p[0].clone(),p[1].clone())))};
         if explicit{repaired+=1;}else{unsupported_removal+=1;}
     }
-    Ok(json!({"improved":repaired>0&&newly_opposing==0&&missing.is_empty()&&opposing_unrelated.is_empty()&&unsupported_removal==0&&next.conflicts.len()<d.current.conflicts.len(),
+    // If a joint path disappears because a different implicated edge was
+    // corrected, the remaining exact claim need not itself be reversed.
+    // Every removed implicated claim must have an explicit contrary temporal
+    // path in the actual revised prose. Merely deleting one cycle edge is
+    // not demonstrated improvement.
+    for e in d.current.joint.keys(){
+        if next.edges.contains(e){continue}
+        if path(&next.graph,e,true,b)?.is_some()&&!next.joint.contains_key(e){repaired+=1}
+        else{unsupported_removal+=1}
+    }
+    let initial_count=d.current.conflicts.len()+d.current.joint.len();
+    let next_count=next.conflicts.len()+next.joint.len();
+    let mut result=json!({"improved":repaired>0&&newly_opposing==0&&newly_joint==0&&missing.is_empty()&&opposing_unrelated.is_empty()&&unsupported_removal==0&&next_count<initial_count,
         "initialOpposingRelations":d.current.conflicts.len(),"remainingOpposingRelations":next.conflicts.len(),"explicitlyRepaired":repaired,
         "unverifiedRemovedRelations":unsupported_removal,"newOpposingRelations":newly_opposing,"missingUnrelatedClaimDigests":missing,"newlyNegatedUnrelatedClaimDigests":opposing_unrelated,
-        "causalOrderDoesNotEstablishChronology":true,"canonicalTruthEstablished":false,"qualityAccepted":false}))
+        "causalOrderDoesNotEstablishChronology":true,"canonicalTruthEstablished":false,"qualityAccepted":false});
+    if d.joint{
+        result["initialJointTemporalRelations"]=json!(d.current.joint.len());
+        result["remainingJointTemporalRelations"]=json!(next.joint.len());
+        result["newJointTemporalRelations"]=json!(newly_joint);
+    }
+    Ok(result)
 }
 
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn jointly_opposing_temporal_path_requires_explicit_correction_and_preserves_other_edges()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let claim=|predicate:&str,a:&str,z:&str,scope:&str|json!({"atom":{"predicate":predicate,"arguments":[
+            {"type":"event","entity":a},{"type":"event","entity":z}],"scope":scope,"negative":false},
+            "commitment":"asserted","speaker":null,"span":[0,8],"spanSha256":"exact-span"});
+        let ab=claim("before","A","B","city");let bc=claim("before","B","C","city");
+        let ca=claim("before","C","A","city");let ba_causal=claim("causes","B","A","city");
+        let quote=claim("before","B","A","dream");
+        let current=json!({"literalSha256":"draft","claims":[bc,ca,ba_causal,quote]});
+        let prior=json!({"sources":[{"section":1,"parserProgramDigest":"same","literalSha256":"earlier","claims":[ab]}]});
+        let graph=prior_graph(&prior,&json!("same"),&mut b)?;
+        let legacy=reading_policy(&current,&graph,false,&mut b)?;
+        assert!(legacy.conflicts.is_empty()&&legacy.joint.is_empty());
+        let next=reading_policy(&current,&graph,true,&mut b)?;
+        assert!(next.conflicts.is_empty());
+        assert_eq!(next.joint.len(),2);
+        for path in next.joint.values(){assert!(path.iter().any(|(_,_,earlier,a)|*earlier&&a["sourceLiteralSha256"]=="earlier"));
+            assert!(path.iter().any(|(_,_,earlier,a)|!*earlier&&a["sourceLiteralSha256"]=="draft"));}
+        let d=Diagnosis{parser:json!("same"),prior:graph,current:next,feedback:Value::Null,joint:true};
+        let corrected=claim("before","A","C","city");
+        assert_eq!(compare_observation(&d,&json!({"claims":[bc,ba_causal,quote]}),&mut b)?["improved"],false);
+        assert_eq!(compare_observation(&d,&json!({"claims":[corrected,bc,quote]}),&mut b)?["improved"],false);
+        let obs=json!({"claims":[corrected,bc,quote,ba_causal]});
+        let repaired=compare_observation(&d,&obs,&mut b)?;
+        assert_eq!(repaired["improved"],true);
+        assert_eq!(repaired["remainingJointTemporalRelations"],0);
+        assert_eq!(repaired["explicitlyRepaired"],1);
+        Ok(())
+    }
     #[test]fn causal_chain_repair_requires_actual_path_not_indirect_direct_cause()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);
         let claim=|predicate:&str,a:&str,z:&str,scope:&str|json!({"atom":{"predicate":predicate,"arguments":[{"type":"event","entity":a},{"type":"event","entity":z}],"scope":scope,"negative":false},"commitment":"asserted","speaker":null});
@@ -148,7 +269,7 @@ fn compare_observation(d:&Diagnosis,obs:&Value,b:&mut Budget<'_>)->Result<Value>
         let graph=prior_graph(&prior,&json!("same"),&mut b)?;
         let current=reading(&json!({"claims":[reverse,quote,temporal]}),&graph,&mut b)?;
         assert_eq!(current.conflicts.len(),1);
-        let d=Diagnosis{parser:json!("same"),prior:graph,current,feedback:Value::Null};
+        let d=Diagnosis{parser:json!("same"),prior:graph,current,feedback:Value::Null,joint:false};
         let direct=claim("causes","arrival","farewell","city");
         assert_eq!(compare_observation(&d,&json!({"claims":[direct,quote,temporal]}),&mut b)?["improved"],false);
         assert_eq!(compare_observation(&d,&json!({"claims":[quote,temporal]}),&mut b)?["improved"],false);

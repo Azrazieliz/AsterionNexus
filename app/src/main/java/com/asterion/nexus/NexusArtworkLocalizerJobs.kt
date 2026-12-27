@@ -70,19 +70,22 @@ internal object NexusArtworkLocalizerJobs {
             return
         }
         val fit=p.digest(frozen.getString("frozenReceipt"))
-        if(NexusPhoneReview.load(file(c,pin.sha,fit))!=null)return
-        val work=OneTimeWorkRequestBuilder<NexusArtworkLocalizerWorker>().setInputData(workDataOf(
-            "profile" to profile,"producer" to pin.sha,"row" to row.getString("id"),"fit" to fit))
-            .addTag(tag(profile))
-            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
-                .setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
-        WorkManager.getInstance(c).enqueueUniqueWork("nexus-artwork-localizer:"+pin.sha+":"+fit,ExistingWorkPolicy.KEEP,work)
+        for(transfer in listOf(false,true)){
+            val outcomeKey=if(transfer)p.digest("$fit/whole-held-identity/1") else fit
+            if(NexusPhoneReview.load(file(c,pin.sha,outcomeKey))!=null)continue
+            val work=OneTimeWorkRequestBuilder<NexusArtworkLocalizerWorker>().setInputData(workDataOf(
+                "profile" to profile,"producer" to pin.sha,"row" to row.getString("id"),"fit" to fit,"transfer" to transfer))
+                .addTag(tag(profile))
+                .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
+                    .setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+            WorkManager.getInstance(c).enqueueUniqueWork("nexus-artwork-localizer:"+pin.sha+":"+outcomeKey,ExistingWorkPolicy.KEEP,work)
+        }
     }
-    fun run(c:Context,profile:String,sha:String,rowId:String,fit:String,s:CancellationSignal){
+    fun run(c:Context,profile:String,sha:String,rowId:String,fit:String,s:CancellationSignal,transfer:Boolean=false){
         if(!NexusArtworkLearning.enabled(c,profile))return
         val pin=NexusIntegratedExecutables.acceptedCorpusHead(c,profile)?:return
         if(pin.sha!=sha)return
-        val outcome=file(c,sha,fit)
+        val outcome=file(c,sha,if(transfer)p.digest("$fit/whole-held-identity/1")else fit)
         if(NexusPhoneReview.load(outcome)!=null)return
         val row=NexusNativeAcquisitionJobs.read(c,rowId)?:return
         require(row.getString("targetDerivative")==profile&&candidate(row)?.getString("sha256")==sha)
@@ -91,12 +94,12 @@ internal object NexusArtworkLocalizerJobs {
         val source=frozen.getString("frozenReceipt")
         require(p.digest(source)==fit)
         s.throwIfCanceled()
-        val artifact=NexusArtworkLocalizerEvaluation.evaluate(c,pin,g,source,s)
+        val artifact=NexusArtworkLocalizerEvaluation.evaluate(c,pin,g,source,s,transfer)
         s.throwIfCanceled()
         if(!NexusArtworkLearning.enabled(c,profile)||NexusIntegratedExecutables.acceptedCorpusHead(c,profile)!=pin)return
         val admitted=artifact?.let{NexusArtworkSubjectLocalization.retain(c,pin,it,s)}
         NexusPhoneReview.save(outcome,JSONObject().put("schema","nexus.artwork-localizer-evaluation-outcome/1")
-            .put("producer",sha).put("fit",fit).put("nativeJob",g.job).put("tentativeArtifact",admitted?:JSONObject.NULL)
+            .put("producer",sha).put("fit",fit).put("nativeJob",g.job).put("wholeIdentityTransfer",transfer).put("tentativeArtifact",admitted?:JSONObject.NULL)
             .put("productionQualityAccepted",false).put("state",if(admitted==null)"not-qualified" else "tentative-guidance"))
     }
 }
@@ -114,7 +117,7 @@ class NexusArtworkLocalizerWorker(c:Context,p:WorkerParameters):Worker(c,p){
         return try{
             demand.promoteIfLong{setForegroundAsync(NexusBackgroundLearningDemand.foreground(c,producer,profile))}
             NexusIntegratedExecutables.learningLease(c,profile){
-                NexusArtworkLocalizerJobs.run(c,profile,producer,row,fit,signal)
+                NexusArtworkLocalizerJobs.run(c,profile,producer,row,fit,signal,inputData.getBoolean("transfer",false))
             }
             Result.success()
         }catch(error:Exception){

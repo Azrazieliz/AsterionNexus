@@ -13,17 +13,17 @@ import java.io.File
 internal object NexusOriginalEnsemble{
     const val POLICY="asterion.sound-original-ensemble-context/1"
     private val p=NexusCorpusProtocol
-    data class Plan(val brief:String,val roles:List<String>,val bpm:Int,val beats:Int,val bars:Int,val seed:String,val artistSha:String?){
+    data class Plan(val brief:String,val roles:List<String>,val bpm:Int,val beats:Int,val bars:Int,val seed:String,val artistSha:String?,val macro:Boolean=true){
         init{require(brief.isNotBlank()&&roles.size>=2&&roles.distinct().size==roles.size&&roles.all{it.isNotBlank()}&&
             bpm in 30..300&&beats in 1..16&&bars>0&&seed.isNotBlank()&&(artistSha==null||p.sha.matches(artistSha)))}
         fun wire()=JSONObject().put("policy",POLICY).put("brief",brief).put("roles",JSONArray(roles)).put("bpm",bpm)
-            .put("beats",beats).put("bars",bars).put("seed",seed).put("artistSha",artistSha?:JSONObject.NULL)
+            .put("beats",beats).put("bars",bars).put("seed",seed).put("artistSha",artistSha?:JSONObject.NULL).apply{if(macro)put("macroPolicy",NexusEnsembleMacroTrajectory.POLICY)}
         companion object{
             fun read(q:JSONObject):Plan{
-                require(q.getString("policy")==POLICY)
+                require(q.getString("policy")==POLICY&&(!q.has("macroPolicy")||q.getString("macroPolicy")==NexusEnsembleMacroTrajectory.POLICY))
                 val roles=q.getJSONArray("roles")
                 return Plan(q.getString("brief"),List(roles.length(),roles::getString),q.getInt("bpm"),q.getInt("beats"),
-                    q.getInt("bars"),q.getString("seed"),q.optString("artistSha").takeUnless{q.isNull("artistSha")})
+                    q.getInt("bars"),q.getString("seed"),q.optString("artistSha").takeUnless{q.isNull("artistSha")},q.optString("macroPolicy")==NexusEnsembleMacroTrajectory.POLICY)
             }
         }
     }
@@ -85,15 +85,17 @@ internal object NexusOriginalEnsemble{
         briefs.forEach{layout.checkText(it,listOf(listOf("Original acoustic ensemble part")))}
         check(prefs(c,pin,project).edit().putString("plan",plan.wire().toString()).commit())
         val stems=mutableListOf<NexusIntegratedResults.Saved>();val observations=mutableListOf<Witness>();val inputs=mutableListOf<NexusRetainedSoundMix.Layer>()
+        val trajectories=mutableListOf<NexusEnsembleMacroTrajectory.Source>()
         // All roles use the common sample clock. Equal base gain avoids
         // assigning foreground priority to a particular named instrument.
         val level=1.0/kotlin.math.sqrt(plan.roles.size.toDouble())
         for(i in plan.roles.indices){
             current();progress("Part ${i+1}/${plan.roles.size} · ${plan.roles[i]}")
             val support=if(i==0)null else companion(observations,ends)
+            val trajectory=if(plan.macro&&trajectories.isNotEmpty())NexusEnsembleMacroTrajectory.Context(trajectories,layout.rate,clock.frames)else null
             val saved=NexusArrangement.run(c,pin,briefs[i],listOf("Original acoustic ensemble part"),plan.bpm,plan.beats,plan.bars,
                 p.digest("$identity/role/$i"),artist,signal,maximumWave=maximum,project=project,autoGoal=true,
-                sharedRhythmOrigin=0,harmonicGoal=true,wholeForm=true,ensembleCompanions=support,timbreGoal=layout.timbreGoal){status->
+                sharedRhythmOrigin=0,harmonicGoal=true,wholeForm=true,ensembleCompanions=support,timbreGoal=layout.timbreGoal,ensembleMacro=plan.macro,ensembleTrajectory=trajectory){status->
                     progress("Part ${i+1}/${plan.roles.size} · $status")
                 }
             val sound=E04Sound.approve(c,saved,signal,project)
@@ -111,6 +113,7 @@ internal object NexusOriginalEnsemble{
                 outcome.getLong("actualSampleFrames")==clock.frames&&!outcome.getBoolean("rawAudioReused"))
             val sections=outcome.getJSONArray("sections");require(sections.length()==ends.size)
             observations+=Witness(sound,sections,level)
+            if(plan.macro)trajectories+=NexusEnsembleMacroTrajectory.Source(sound,outcome.getJSONObject("ensembleMacroTrajectory"),level)
             // Validate all exact section clocks before retaining another role.
             companion(observations,ends)
             NexusSoundLibrary.publish(c,saved,signal)

@@ -111,7 +111,7 @@ internal object NexusArtworkJobs {
         // controlled variations cannot silently acquire a later sidecar.
         if(privateReview==null&&selected.count{it.optString("profile")=="K01"}>=2&&requestedPlan.scopedAppearanceContext){
             val localizer=if(variation!=null)variation.localizerDigest else try{
-                NexusArtworkSubjectLocalization.selection(c,pin)
+                NexusArtworkSubjectLocalization.forCharacters(c,pin,selected.filter{it.optString("profile")=="K01"}.map{NexusCharacterReceipt.identity(it)?:it.getString("title")}.toSet())
             }catch(error:Exception){signal.throwIfCanceled();null}
             localizer?.let{request.put("subjectLocalizerDigest",it)}
         }

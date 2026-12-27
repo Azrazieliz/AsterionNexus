@@ -45,6 +45,11 @@ pub(crate) fn sample(times:&[f32],values:&[[f32;3]],scheme:&str,time:f64)->Resul
         values.iter().flatten().any(|v|!v.is_finite()){return Err("E_CLOCK: actual authored local translations".into());}
     let factor=if scheme=="CUBICSPLINE"{3}else if matches!(scheme,"STEP"|"LINEAR"){1}else{return Err("E_TYPE: translation interpolation".into());};
     if times.len().checked_mul(factor)!=Some(values.len()){return Err("E_SHAPE: actual translation keys".into());}
+    sample_checked(times,values,scheme,time,factor)
+}
+/// Only call after confirming the immutable key ordering, finite values,
+/// interpolation scheme and exact output incidence once.
+pub(crate) fn sample_checked(times:&[f32],values:&[[f32;3]],scheme:&str,time:f64,factor:usize)->Result<V>{
     let at=|i:usize|values[i*factor+usize::from(factor==3)].map(f64::from);
     let upper=times.partition_point(|v|f64::from(*v)<=time);
     if upper==0{return Ok(at(0));}if upper==times.len(){return Ok(at(upper-1));}

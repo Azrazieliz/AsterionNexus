@@ -23,9 +23,9 @@ internal object NexusArtworkLocalizerEvaluation {
     private val mimes=setOf("image/png","image/jpeg","image/webp","image/gif","image/tiff","image/bmp","image/x-ms-bmp")
     private val roles=listOf("development","sealed")
 
-    private data class Grid(val width:Int,val height:Int,val latentWidth:Int,val latentHeight:Int,val head:String,val codec:String,val features:Int)
+    internal data class Grid(val width:Int,val height:Int,val latentWidth:Int,val latentHeight:Int,val head:String,val codec:String,val features:Int)
     private fun memberStrings(rows:JSONArray)= (0 until rows.length()).map(rows::getString).toSet()
-    private fun identityRoster(asset:JSONObject):Set<String> = buildSet{
+    internal fun identityRoster(asset:JSONObject):Set<String> = buildSet{
         val associations=asset.getJSONArray("canonicalAssociations")
         for(i in 0 until associations.length()){
             val row=associations.getJSONObject(i)
@@ -44,6 +44,12 @@ internal object NexusArtworkLocalizerEvaluation {
         }
     }
 
+    /** Match native related-work semantics, not provider memberships. */
+    internal fun sourceGroups(asset:JSONObject):Set<String> = buildSet{
+        addAll(NexusCorpusEvidence.groupingKeys(asset))
+        asset.optJSONObject("provenance")?.let{q->for(name in listOf("source_group","work_group","sourceWork"))q.optString(name).takeIf{it.isNotBlank()}?.let(::add)}
+        asset.optJSONArray("sourceGroups")?.let{groups->for(i in 0 until groups.length())(groups.opt(i) as? String)?.takeIf{it.isNotBlank()}?.let(::add)}
+    }
     /** Select a genuinely supported original pixel (weighted median) from
      * the authenticated compressed run roster. Never invent a bbox or infer
      * unreviewed background to be a negative. Native independently decodes
@@ -140,7 +146,7 @@ internal object NexusArtworkLocalizerEvaluation {
         }
         return null
     }
-    private fun assetWindow(asset:JSONObject,grid:Grid,queries:Set<String>,s:CancellationSignal):List<JSONObject>{
+    internal fun assetWindow(asset:JSONObject,grid:Grid,queries:Set<String>,s:CancellationSignal):List<JSONObject>{
         if(asset.optJSONObject("metadata")?.optString("knowledgeStatus")!="exact-source-and-digest-bound"||
             asset.optString("mime") !in mimes)return emptyList()
         val original=asset.getString("originalSha256");require(p.sha.matches(original))
@@ -226,9 +232,113 @@ internal object NexusArtworkLocalizerEvaluation {
         // A source may support both classes in exactly the same window.
         return JSONArray(selected.values.distinctBy{it.getString("originalSha256")+":"+it.getJSONArray("origin")})
     }
+    private data class TransferPlan(val windows:JSONArray,val identities:Set<String>,val roots:Set<String>,val groups:Set<String>){
+        val queryCount:Int get()=(windows.length()-1)/2
+        /** Prefix selected before opening any media, retaining the actual
+         * separate known-other probe. No model result influences cohort size. */
+        fun commonCount(count:Int):JSONArray{
+            require(count in 2..queryCount)
+            return JSONArray().also{result->
+                for(i in 0 until count*2)result.put(windows.getJSONObject(i))
+                result.put(windows.getJSONObject(windows.length()-1))
+            }
+        }
+    }
+    private fun windows(a:JSONArray)= (0 until a.length()).map(a::getJSONObject)
+    private fun rootSplit(plan:JSONArray,reference:Boolean)=windows(plan)
+        .filter{it.getBoolean("transferReference")==reference}.map{it.getString("originalSha256")}.toSet()
+
+    /** Metadata-only plan. A whole novel identity is admitted only after two
+     * independent positive reviewed originals (reference and probe) exist.
+     * Known-other support is a separately reviewed original identity, never
+     * omitted background. No model result is used to choose this cohort. */
+    private fun chooseTransfer(c:Context,client:NexusCorpusClient,store:NexusCorpusStore,binding:JSONObject,role:String,
+                               grid:Grid,target:Int,excludedIdentities:Set<String>,excludedRoots:Set<String>,excludedGroups:Set<String>,
+                               g:NexusNativeAcquisition.Grant,s:CancellationSignal):TransferPlan?{
+        verifyAdmission(c,client,store,binding,role,s)
+        val inventory=binding.getString("inventoryId");val snapshot=binding.getString("snapshotId")
+        val count=binding.getLong("selectionCount");if(count==0L||target<2)return null
+        data class Candidate(val window:JSONObject,val ids:Set<String>,val groups:Set<String>)
+        val firsts=linkedMapOf<String,Candidate>()
+        val usedIds=excludedIdentities.toMutableSet();val roots=excludedRoots.toMutableSet();val groups=excludedGroups.toMutableSet()
+        val pairs=mutableListOf<Pair<Candidate,Candidate>>()
+        val memory=minOf(NexusResidentBudget.unclaimed(c),g.trust.resources.getLong("memory_bytes"))
+        val disk=minOf(g.trust.maximumStoreBytes,NexusPhoneBudget.spendable(c.cacheDir),g.trust.resources.getLong("read_bytes"))
+        var bytes=0L;var pendingBytes=0L
+        fun valid(row:Candidate)=row.window.getString("originalSha256") !in roots&&row.groups.none{it in groups}&&
+            row.ids.none{it in usedIds}&&row.window.getLong("originalBytes")>0
+        fun retain(row:Candidate){
+            require(valid(row));roots.add(row.window.getString("originalSha256"));groups.addAll(row.groups);usedIds.addAll(row.ids)
+            bytes=Math.addExact(bytes,row.window.getLong("originalBytes"))
+        }
+        fun complete(other:Candidate):TransferPlan{
+            val all=JSONArray();for((reference,probe) in pairs){
+                all.put(reference.window.put("transferReference",true));all.put(probe.window.put("transferReference",false))
+            }
+            all.put(other.window.put("transferReference",false));retain(other)
+            return TransferPlan(all,usedIds-excludedIdentities,roots-excludedRoots,groups-excludedGroups)
+        }
+        val starting=p.digest(binding.getString("selectionDigest")+"/held-identity/"+grid.codec+"/"+role).take(15).toLong(16)%count
+        var searched=0L
+        while(searched<count){
+            s.throwIfCanceled()
+            val ordinal=if(searched<count-starting)starting+searched else searched-(count-starting)
+            val extent=minOf(64L,count-ordinal,count-searched).toInt()
+            val rows=store.selectedReviewedAssets(inventory,snapshot,role,ordinal,extent)
+            searched+=extent
+            for(i in 0 until rows.length()){
+                s.throwIfCanceled();val indexed=rows.getJSONObject(i);val asset=indexed.getJSONObject("asset")
+                val sha=asset.getString("originalSha256");val ids=identityRoster(asset)
+                val cohort=sourceGroups(asset)
+                if(sha in roots||ids.isEmpty()||ids.any{it in usedIds}||cohort.isEmpty()||cohort.any{it in groups})continue
+                val size=asset.getLong("originalBytes")
+                if(size<=0||size>disk-bytes)continue
+                val review=assetWindow(asset,grid,emptySet(),s)
+                for(window in review){
+                    if(window.getLong("maximumPixels")>g.trust.resources.getLong("work"))continue
+                    window.put("ordinal",indexed.getLong("ordinal")).put("assetId",asset.getString("assetId"))
+                        .put("assetRevision",asset.getString("assetRevision")).put("metadataRevision",asset.getString("metadataRevision"))
+                        .put("originalSha256",sha).put("originalBytes",size).put("mime",asset.getString("mime"))
+                    val next=Candidate(window,ids,cohort)
+                    if(!valid(next))continue
+                    if(pairs.size==target)return complete(next)
+                    val identity=window.getString("identity")
+                    val old=firsts[identity]
+                    if(old!=null&&valid(old)&&old.window.getString("originalSha256")!=sha&&old.groups.none{it in cohort}&&
+                        Math.addExact(size,old.window.getLong("originalBytes"))<=disk-bytes){
+                        // Reference + probe may share identities only within this pair.
+                        pairs+=old to next
+                        roots.add(old.window.getString("originalSha256"));roots.add(sha)
+                        groups.addAll(old.groups);groups.addAll(cohort);usedIds.addAll(old.ids);usedIds.addAll(ids)
+                        bytes=Math.addExact(bytes,Math.addExact(size,old.window.getLong("originalBytes")))
+                        // Unrelated pending candidates can now conflict with the selected actual groups.
+                        val iterator=firsts.entries.iterator()
+                        while(iterator.hasNext()){val entry=iterator.next();if(!valid(entry.value)){
+                            pendingBytes-=p.utf8(entry.value.window.toString()).size.toLong();iterator.remove()
+                        }}
+                        break
+                    }
+                    if(old==null||!valid(old)){
+                        val nextBytes=p.utf8(window.toString()).size.toLong()
+                        if(pendingBytes+nextBytes<=memory/8){
+                            if(old!=null)pendingBytes-=p.utf8(old.window.toString()).size.toLong()
+                            firsts[identity]=next;pendingBytes+=nextBytes
+                        }
+                    }
+                }
+            }
+        }
+        // The authorized population may contain fewer wholly unseen pairs
+        // than the construction confuser bank. Keep the actual independent
+        // paired cohort rather than declaring it impossible. A pending
+        // unmatched reviewed identity can supply the separate other probe.
+        val other=firsts.values.firstOrNull{valid(it)&&it.window.getLong("originalBytes")<=disk-bytes}
+        return if(pairs.size>=2&&other!=null)complete(other)else null
+    }
+
     private fun stage(c:Context,native:NativePackage,pin:NexusPrivateReviewSource.Binding,g:NexusNativeAcquisition.Grant,
                       binding:JSONObject,role:String,grid:Grid,windows:JSONArray,queries:Set<String>,
-                      receipt:String,calibration:String?,s:CancellationSignal):String?{
+                      receipt:String,calibration:String?,s:CancellationSignal,transfer:Boolean=false):String?{
         return NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use stageStore@{store->
             verifyAdmission(c,client,store,binding,role,s)
             var lease=store.snapshot(binding.getString("snapshotId"))
@@ -236,7 +346,7 @@ internal object NexusArtworkLocalizerEvaluation {
             require(lease.getString("id")==binding.getString("snapshotId")&&lease.getString("revision")==binding.getString("snapshotRevision"))
             val inputs=linkedMapOf<String,JSONObject>()
             val importedAssetBySha=mutableMapOf<String,String>()
-            val entries=JSONArray()
+            val entries=JSONArray();val references=JSONArray()
             try{
                 for(i in 0 until windows.length()){
                     s.throwIfCanceled()
@@ -245,7 +355,7 @@ internal object NexusArtworkLocalizerEvaluation {
                     val existing=importedAssetBySha.putIfAbsent(sha,id);require(existing==null||existing==id)
                     val asset=store.selectedAssets(binding.getString("inventoryId"),binding.getString("snapshotId"),row.getLong("ordinal"),1).getJSONObject(0)
                     require(listOf("assetId","assetRevision","metadataRevision","originalSha256","originalBytes","mime").all{p.canonical(asset.get(it))==p.canonical(row.get(it))})
-                    require(assetWindow(asset,grid,queries,s).any{p.canonical(it.getJSONArray("origin"))==p.canonical(row.getJSONArray("origin"))&&
+                    require(assetWindow(asset,grid,if(transfer)emptySet() else queries,s).any{p.canonical(it.getJSONArray("origin"))==p.canonical(row.getJSONArray("origin"))&&
                         it.getLong("maximumPixels")==row.getLong("maximumPixels")&&it.getString("reviewDigest")==row.getString("reviewDigest")})
                     val input=inputs[sha]?:run{
                         val bytes=row.getLong("originalBytes")
@@ -258,7 +368,7 @@ internal object NexusArtworkLocalizerEvaluation {
                             observed.getString("state")=="observed_input"&&observed.getBoolean("receiverUnchanged"))
                         inputs[sha]=observed;observed
                     }
-                    entries.put(JSONObject().put("input",input).put("origin",row.getJSONArray("origin"))
+                    (if(transfer&&row.getBoolean("transferReference"))references else entries).put(JSONObject().put("input",input).put("origin",row.getJSONArray("origin"))
                         .put("snapshotId",binding.getString("snapshotId")).put("snapshotRevision",binding.getString("snapshotRevision"))
                         .put("maximumPixels",row.getLong("maximumPixels")).put("ordinal",row.getLong("ordinal")))
                 }
@@ -266,6 +376,7 @@ internal object NexusArtworkLocalizerEvaluation {
                 val request=JSONObject().put("method","nativeCanvas").put("mode","artworkSubjectLocalizerEvaluate")
                     .put("stage",role).put("artworkStudio",true).put("artworkHead",grid.head).put("expected",pin.revision)
                     .put("frozenReceipt",receipt).put("sources",entries)
+                if(transfer){require(references.length()>0&&entries.length()>0);request.put("transfer",true).put("referenceSources",references)}
                 calibration?.let{request.put("calibration",it)}
                 val reply=try{JSONObject(native.request(request.toString()))}
                 catch(e:java.io.IOException){
@@ -294,7 +405,7 @@ internal object NexusArtworkLocalizerEvaluation {
     }
 
     @Synchronized fun evaluate(c:Context,pin:NexusPrivateReviewSource.Binding,g:NexusNativeAcquisition.Grant,
-                               frozenReceipt:String,s:CancellationSignal):String?{
+                               frozenReceipt:String,s:CancellationSignal,transfer:Boolean=false):String?{
         require(pin.kind=="integrated"&&pin.profile in setOf("E01","E02")&&g.sourceProfile==pin.profile)
         require(NexusIntegratedExecutables.acceptedCorpusHead(c,pin.profile)==pin)
         val receipt=JSONObject(frozenReceipt)
@@ -311,6 +422,13 @@ internal object NexusArtworkLocalizerEvaluation {
         val training=(0 until parts.length()).flatMap{
             memberStrings(parts.getJSONObject(it).getJSONArray("originals"))
         }.toSet()
+        if(transfer&&(0 until parts.length()).any{!parts.getJSONObject(it).has("identities")})return null
+        val trainingIdentities=if(transfer)(0 until parts.length()).flatMap{
+            memberStrings(parts.getJSONObject(it).getJSONArray("identities"))
+        }.toSet() else emptySet()
+        val trainingGroups=if(transfer)(0 until parts.length()).flatMap{
+            memberStrings(parts.getJSONObject(it).getJSONArray("groups"))
+        }.toSet() else emptySet()
         val bindings=JSONObject()
         for(role in roles){
             val binding=g.evaluationBindings.optJSONObject(role)?.optJSONObject("artwork")?:return null
@@ -318,6 +436,7 @@ internal object NexusArtworkLocalizerEvaluation {
         }
         val scope=JSONObject().put("schema",SCHEMA).put("producer",pin.sha).put("revision",pin.revision)
             .put("fitSha256",p.digest(frozenReceipt)).put("bindings",bindings)
+            .also{if(transfer)it.put("wholeIdentityTransfer",true)}
         val directory=File(c.noBackupFilesDir.canonicalFile,"nexus-artwork-localizer-evaluation").also{
             require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
         }
@@ -340,26 +459,48 @@ internal object NexusArtworkLocalizerEvaluation {
             if(state.has("grid"))require(p.same(state.getJSONObject("grid"),gridWire))else state.put("grid",gridWire)
             val plans=state.optJSONObject("plans")?:run{
                 NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
-                    val development=choose(c,client,store,bindings.getJSONObject("development"),"development",grid,queries,training,g,s)
-                        ?:return@read null
-                    val dev=(0 until development.length()).map{development.getJSONObject(it).getString("originalSha256")}.toSet()
-                    val sealed=choose(c,client,store,bindings.getJSONObject("sealed"),"sealed",grid,queries,training+dev,g,s)
-                        ?:return@read null
-                    JSONObject().put("development",development).put("sealed",sealed)
+                    if(transfer){
+                        val memory=minOf(NexusResidentBudget.unclaimed(c),g.trust.resources.getLong("memory_bytes"))
+                        val perCourse=Math.addExact(Math.multiplyExact(Math.multiplyExact(grid.latentWidth.toLong(),grid.latentHeight.toLong()),
+                            Math.addExact(Math.multiplyExact(grid.features.toLong(),32L),128L)),65536L)
+                        // The measured fitted query roster and actual working
+                        // grant determine how many independent novel pairs
+                        // can be qualified, never a permanent product ceiling.
+                        val capacity=memory/4/perCourse
+                        val target=minOf(queries.size.toLong(),((capacity-1L).coerceAtLeast(0L))/2L).toInt()
+                        val dev=chooseTransfer(c,client,store,bindings.getJSONObject("development"),"development",grid,target,
+                            trainingIdentities,training,trainingGroups,g,s)?:return@read null
+                        val sealed=chooseTransfer(c,client,store,bindings.getJSONObject("sealed"),"sealed",grid,dev.queryCount,
+                            trainingIdentities+dev.identities,training+dev.roots,trainingGroups+dev.groups,g,s)?:return@read null
+                        val development=dev.commonCount(sealed.queryCount)
+                        val split=(0 until parts.length()).map{memberStrings(parts.getJSONObject(it).getJSONArray("originals"))}+
+                            listOf(rootSplit(development,true),rootSplit(development,false),rootSplit(sealed.windows,true),rootSplit(sealed.windows,false))
+                        // Audit the entire actual transitive work graph before
+                        // opening any held pixels, not after selecting results.
+                        val audit=NexusCorpusPartition.auditLocalizerTransfer(c,split,s)
+                        JSONObject().put("development",development).put("sealed",sealed.windows).put("transferAudit",audit)
+                    }else{
+                        val development=choose(c,client,store,bindings.getJSONObject("development"),"development",grid,queries,training,g,s)
+                            ?:return@read null
+                        val dev=(0 until development.length()).map{development.getJSONObject(it).getString("originalSha256")}.toSet()
+                        val sealed=choose(c,client,store,bindings.getJSONObject("sealed"),"sealed",grid,queries,training+dev,g,s)
+                            ?:return@read null
+                        JSONObject().put("development",development).put("sealed",sealed)
+                    }
                 }}.also{state.put("plans",it);save(state)}
             }
             val calibration=state.optString("calibrationJson").takeIf{it.isNotBlank()}?:run{
                 val raw=stage(c,native,pin,g,bindings.getJSONObject("development"),"development",grid,plans.getJSONArray("development"),queries,
-                    frozenReceipt,null,s)?:run{state.put("inconclusive",true).put("inconclusiveStage","development");save(state);return@read null}
-                val actual=JSONObject(raw);require(actual.getString("schema")=="asterion.artwork-identity-localizer-calibrated-fit/1"&&
+                    frozenReceipt,null,s,transfer)?:run{state.put("inconclusive",true).put("inconclusiveStage","development");save(state);return@read null}
+                val actual=JSONObject(raw);require(actual.getString("schema")== (if(transfer)"asterion.artwork-identity-localizer-transfer-calibration/1" else "asterion.artwork-identity-localizer-calibrated-fit/1")&&
                     actual.getString("frozenDigest")==frozen.getString("digest"))
                 state.put("calibrationJson",raw).put("calibrationSha256",p.digest(raw));save(state);raw
             }
             require(p.digest(calibration)==state.getString("calibrationSha256"))
             val output=state.optString("artifactJson").takeIf{it.isNotBlank()}?:run{
                 val raw=stage(c,native,pin,g,bindings.getJSONObject("sealed"),"sealed",grid,plans.getJSONArray("sealed"),queries,
-                    frozenReceipt,calibration,s)?:run{state.put("inconclusive",true).put("inconclusiveStage","sealed");save(state);return@read null}
-                val actual=JSONObject(raw);require(actual.getString("schema")=="asterion.artwork-identity-localizer-acquisition/1"&&
+                    frozenReceipt,calibration,s,transfer)?:run{state.put("inconclusive",true).put("inconclusiveStage","sealed");save(state);return@read null}
+                val actual=JSONObject(raw);require(actual.getString("schema")== (if(transfer)"asterion.artwork-identity-localizer-transfer/1" else "asterion.artwork-identity-localizer-acquisition/1")&&
                     !actual.getBoolean("qualityAccepted")&&!actual.getBoolean("claimsCanonicalTruth"))
                 state.put("artifactJson",raw).put("artifactSha256",p.digest(raw));save(state);raw
             }

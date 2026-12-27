@@ -51,7 +51,7 @@ internal object NexusArrangement {
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
             seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,barMemory:Boolean=false,
-            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,wholeForm:Boolean=false,ensembleCompanions:JSONArray?=null,timbreGoal:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved{
+            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,wholeForm:Boolean=false,ensembleCompanions:JSONArray?=null,timbreGoal:Boolean=false,ensembleMacro:Boolean=false,ensembleTrajectory:NexusEnsembleMacroTrajectory.Context?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
         val sections=if(durationUs==null)NexusSoundEstimate.sections(lines,bpm,beats,bars) else NexusSoundEstimate.choices(lines)
@@ -62,6 +62,8 @@ internal object NexusArrangement {
         require(!wholeForm||autoGoal&&harmonicGoal)
         require(!timbreGoal||autoGoal&&harmonicGoal&&wholeForm)
         require(ensembleCompanions==null||autoGoal&&harmonicGoal&&wholeForm&&sharedRhythmOrigin!=null)
+        require(!ensembleMacro||autoGoal&&harmonicGoal&&wholeForm&&sharedRhythmOrigin!=null)
+        require(ensembleTrajectory==null||ensembleMacro&&ensembleCompanions!=null)
         require(!autoGoal||route==null&&approvedTask==null&&!search&&!barMemory&&sections.all{it.size==1}){"Automatic acoustic direction is only for an ordinary unarranged sound."}
         // Elapsed-time work is an ordinary native production path; signed
         // musical-task and measured review contracts keep their exact clocks.
@@ -104,6 +106,8 @@ internal object NexusArrangement {
         if(sharedRhythmOrigin!=null)record.put("sharedRhythmPolicy",NexusLayeredSound.SHARED_RHYTHM).put("phaseOriginFrames",sharedRhythmOrigin)
         if(autoGoal)record.put("acousticGoalPolicy",NexusSoundGoalPin.POLICY)
         ensembleCompanions?.let{record.put("ensembleCompanions",it)}
+        if(ensembleMacro)record.put("ensembleMacroPolicy",NexusEnsembleMacroTrajectory.POLICY)
+        ensembleTrajectory?.let{record.put("ensembleMacroSourceDigest",it.sourceDigest)}
         // Do not change any already-retained pre-partition automatic work.
         // New blank-score takes get their own exact internal clock identity.
         val formerAutoBasis=if(autoGoal)NexusSoundWorkIdentity.lookup(p.copy(record),project,search)else null
@@ -227,7 +231,7 @@ internal object NexusArrangement {
             val artistMacro=artistModel?.optString("macroAccentPolicy")=="asterion.artist-macro-accent-relation/1"||
                 artistModel?.optString("macroTransitionPolicy")=="asterion.artist-acoustic-transition-grammar/1"
             val macroRecordMaximum=Math.addExact(
-                Math.addExact((if(macroLanguageAvailable)5120 else 4096)+(if(artistMacro)512 else 0)+(if(autoPartition)512 else 0)+(if(autoGoal&&macroAvailable)1024 else 0)+(if(harmonicVocabulary)1792 else 0)+(if(timbreVocabulary)1024 else 0)+(if(globalForm)512 else 0),
+                Math.addExact((if(macroLanguageAvailable)5120 else 4096)+(if(artistMacro)512 else 0)+(if(ensembleTrajectory!=null)512 else 0)+(if(autoPartition)512 else 0)+(if(autoGoal&&macroAvailable)1024 else 0)+(if(harmonicVocabulary)1792 else 0)+(if(timbreVocabulary)1024 else 0)+(if(globalForm)512 else 0),
                     if(autoPartition)Math.addExact(1536,Math.multiplyExact(6,p.utf8(brief).size)) else 0),
                 learnedRoute?.let{p.utf8(p.canonical(it)).size}?:0)
             val edition=NexusSoundEstimate.edition(layout,pin.revision)
@@ -453,7 +457,7 @@ internal object NexusArrangement {
                         pcm.seek(0);pcm.write(waveHeader)
                         val completeWave=MessageDigest.getInstance("SHA-256").apply{update(waveHeader)}
                         var position=0;var section=0;var ordinal=0
-                        val sectionFeedback=if(autoPartition)NexusSoundSectionFeedback(renderEnds,rate,channels,planned)else null
+                        val sectionFeedback=if(autoPartition)NexusSoundSectionFeedback(renderEnds,rate,channels,planned,ensembleMacro)else null
                         val sectionRelations=JSONArray()
                         fun sectionClock(i:Int)=JSONObject().put("policy",SECTION_RELATION).put("index",i)
                             .put("start",end(i)).put("end",end(i+1))
@@ -633,6 +637,16 @@ internal object NexusArrangement {
                                     }
                                 })
                         }
+                        var ensembleMacroDecisions=0L
+                        fun countEnsembleMacro(plan:JSONObject?,position:Int){
+                            if(plan==null||plan.getLong("plannedAt")!=position.toLong())return
+                            val actual=plan.optJSONObject("ensembleMacroCompanion")
+                            val expected=if(transitionDraw)ensembleTrajectory?.witness(position.toLong())else null
+                            require((actual==null&&expected==null)||(actual!=null&&expected!=null&&p.same(actual,expected))){
+                                "Original ensemble macro did not bind the exact preceding rendered parts."
+                            }
+                            if(actual!=null)ensembleMacroDecisions=Math.addExact(ensembleMacroDecisions,1L)
+                        }
                         var repriseDecisions=0L;var repriseMatches=0L;var repriseDistance=0L
                         fun countReprise(plan:JSONObject?,position:Int){
                             if(!macroReprise||plan==null||plan.getLong("plannedAt")!=position.toLong())return
@@ -699,8 +713,10 @@ internal object NexusArrangement {
                                     if(macroFeedback)observation.put("macroRealizationPolicy",MACRO_REALIZATION)
                                     if(macroReprise)observation.put("macroReprisePolicy",MACRO_REPRISE)
                                     macroRow?.optJSONObject("plan")?.let{
-                                        countReprise(it,position)
+                                        countReprise(it,position);countEnsembleMacro(it,position)
                                         observation.put("acousticMacroPlan",it)
+                                        if(transitionDraw&&it.getLong("plannedAt")==position.toLong())
+                                            ensembleTrajectory?.witness(position.toLong())?.let{w->observation.put("ensembleMacroCompanion",w)}
                                         if(macroFeedback&&it.getLong("plannedAt")==position.toLong())macroPrior(observation,position)
                                     }
                                     val replayed=invoke(observation)
@@ -757,6 +773,8 @@ internal object NexusArrangement {
                                     // compact exact prior moments across all later calls.
                                     if(position.toLong()>=macroSpan&&(cachedPlan==null||!sameSection))macroPrior(q,position)
                                 }
+                                if(transitionDraw&&position.toLong()>=macroSpan&&(cachedPlan==null||!sameSection))
+                                    ensembleTrajectory?.witness(position.toLong())?.let{q.put("ensembleMacroCompanion",it)}
                                 if(macroReprise){
                                     q.put("macroReprisePolicy",MACRO_REPRISE)
                                     if(cachedPlan==null||!sameSection)attachReprise(q,position,section)
@@ -805,7 +823,7 @@ internal object NexusArrangement {
                                     require(macroLanguageAvailable&&prior.getString("policy")=="asterion.sound-acoustic-macro-language/1"&&prior.getLong("observedThrough")==plan.getLong("plannedAt")&&
                                         prior.getLong("observedFrames")==macroSpan&&p.sha.matches(prior.getString("pcmSha256"))&&!prior.getBoolean("usesFutureTarget")&&!prior.getBoolean("rawAudioReused"))
                                 }}
-                                countReprise(r.optJSONObject("acousticMacroPlan"),position)
+                                countReprise(r.optJSONObject("acousticMacroPlan"),position);countEnsembleMacro(r.optJSONObject("acousticMacroPlan"),position)
                                 val proof=pulse?.evidence(q,r,checkNotNull(span))
                                 require(r.optBoolean("recalled",false)==recall)
                                 val codes=r.getJSONArray("pcm24")
@@ -893,6 +911,7 @@ internal object NexusArrangement {
                         pcm.setLength(waveBytes);pcm.fd.sync();log.fd.sync()
                         signal.throwIfCanceled()
                         if(sectionFeedback!=null)record.put("actualAcousticSectionOutcomes",sectionFeedback.complete())
+                        if(ensembleMacro)record.put("actualEnsembleMacroDecisions",ensembleMacroDecisions)
                         if(sectionRelation)record.put("actualSectionRelationConditioning",sectionRelations)
                         if(pulseLog!=null)record.put("barDecisions",pulseLog.complete(ordinal))
                         if(causalHistory)record.put("causalHistory",checkNotNull(history))

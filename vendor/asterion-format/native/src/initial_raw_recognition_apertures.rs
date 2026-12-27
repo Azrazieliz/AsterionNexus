@@ -327,7 +327,7 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
         "automaticFilingAuthority":false,"heldLabelsConsumedByFit":false,"heldEncoderPreviouslyStudied":seen_in_encoder,
         "semanticCoverage":"explicit-aperture-labels-only","subjectSegmentationQualified":false});
     if query{reply.as_object_mut().unwrap().remove("model");}
-    if !query{reply["spatialContrastAttempted"]=json!(true);}
+    if !query{reply["spatialContrastAttempted"]=json!(true);reply["spatialContrastEdition"]=json!("group-modes/1");}
     if !spatial_result.is_null(){reply["tentativeSpatialReview"]=spatial_result;}
     if let Err(e)=b.output(&reply){
         if (reply.get("tentativeSpatialReview").is_some()||reply["model"].get("spatialContrast").is_some())&&

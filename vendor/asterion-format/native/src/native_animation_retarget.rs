@@ -198,14 +198,14 @@ impl Channel{
     fn value(&self,from:Local,to:Local,time:f64)->Result<Option<Vec<f32>>>{
         match &self.samples{
             Samples::Rotation(keys)=>{
-                let q=rotation::relative(from.rotation,rotation::sample(&self.times,keys,self.scheme,time)?)?;
+                let q=rotation::relative(from.rotation,rotation::sample_checked(&self.times,keys,self.scheme,time,if self.scheme=="CUBICSPLINE"{3}else{1})?)?;
                 let Some(q)=self.axes.quaternion(q)else{return Ok(None)};
                 let actual=rotation::compose(to.rotation,q)?;
                 Ok(Some(actual.map(|v|v as f32).to_vec()))
             },
             Samples::Translation(keys)=>{
                 let (sm,tm)=self.metric.ok_or("E_EVIDENCE: original retarget translation metric")?;
-                let source=travel::sample(&self.times,keys,self.scheme,time)?;
+                let source=travel::sample_checked(&self.times,keys,self.scheme,time,if self.scheme=="CUBICSPLINE"{3}else{1})?;
                 let Some(v)=self.axes.vector(scale(sub(source,from.translation),1./sm))else{return Ok(None)};
                 Ok(Some(travel::compose(to.translation,tm,v)?.map(|v|v as f32).to_vec()))
             }
@@ -264,6 +264,13 @@ pub(super) fn produce(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:
                 b.reserve((v.len()as u64).checked_mul(12).ok_or("E_LIMIT: actual motion source travel buffer")?)?;(Samples::Translation(v.collect()),3)
             },_=>return Err("E_TYPE: exact original transform output accessor".into())
         };
+        let factor=if scheme=="CUBICSPLINE"{3}else{1};
+        let count=match &samples{
+            Samples::Rotation(v)=>{if v.iter().flatten().any(|x|!x.is_finite()){return Err("E_NUMERIC: original quaternion channel".into());}v.len()},
+            Samples::Translation(v)=>{if v.iter().flatten().any(|x|!x.is_finite()){return Err("E_NUMERIC: original translation channel".into());}v.len()},
+        };
+        b.charge((count as u64).checked_mul(width as u64*8).ok_or("E_LIMIT: actual source key validation")?,c)?;
+        if times.len().checked_mul(factor)!=Some(count){return Err("E_SHAPE: actual source motion input/output incidence".into());}
         let track=Track{node:target_node,path,times:Vec::new(),values:Vec::new(),width};
         channels.push(Channel{source:s,target:t,axes,times,scheme,samples,metric,track});
     }
@@ -272,21 +279,22 @@ pub(super) fn produce(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:
     // Axial-only transfers with unsupported components stay absent for the
     // entire track, not a mixture of made-up and observed local motion.
     let mut accepted=Vec::new();
+    b.reserve((channels.len()as u64).checked_mul(frames as u64).and_then(|n|n.checked_mul(16)).ok_or("E_LIMIT: actual preflight pose workset")?)?;
     for ch in channels{
         let from=a.animated[a.joints[ch.source]].unwrap();let to=z.animated[z.joints[ch.target]].unwrap();
-        let mut complete=true;let mut first=None;let mut last=None;
+        let mut complete=true;let mut sampled=Vec::<[f32;4]>::new();sampled.try_reserve_exact(frames)?;
         for frame in 0..frames{b.charge(96,c)?;let phase=frame as f64/(frames-1)as f64;
             let Some(v)=ch.value(from,to,lo+(hi-lo)*phase)?else{complete=false;break;};
-            if first.is_none(){first=Some(v.clone());}last=Some(v);
+            let mut packed=[0.;4];packed[..v.len()].copy_from_slice(&v);sampled.push(packed);
         }
         if !complete{omitted.push(json!({"sourceNode":a.joints[ch.source],"path":ch.track.path,"reason":"unresolved-motion-components-in-axial-frame"}));continue;}
         if closed {
-            let from=first.as_ref().unwrap();let to=last.as_ref().unwrap();
+            let from=&sampled.first().unwrap()[..ch.track.width];let to=&sampled.last().unwrap()[..ch.track.width];
             let agrees=if ch.track.path=="rotation"{from.iter().zip(to).map(|(a,z)|f64::from(*a)*f64::from(*z)).sum::<f64>().abs()>=1.-AXIS_EPS}
                 else{from.iter().zip(to).all(|(a,z)|(f64::from(*a)-f64::from(*z)).abs()<=AXIS_EPS*f64::from(a.abs().max(z.abs())).max(f64::MIN_POSITIVE))};
             if !agrees{return Err("E_EVIDENCE: the selected original retarget channels are not closed; choose finite playback".into());}
         }
-        accepted.push(ch);
+        accepted.push((ch,sampled));
     }
     if accepted.is_empty(){return Err("E_EVIDENCE: no actual original motion channels with supported rest-frame transfer".into());}
     b.reserve((accepted.len()as u64).checked_mul(frames as u64).and_then(|n|n.checked_mul(40)).ok_or("E_LIMIT: actual retarget key workset")?)?;
@@ -294,22 +302,22 @@ pub(super) fn produce(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:
     let rest=vec![QID;z.joints.len()];b.reserve((z.locals.len()as u64).checked_mul(1536).ok_or("E_LIMIT: actual retarget pose hierarchy")?)?;
     let mut posed=z.clone();let mut checked=0usize;let mut moved=false;let mut first_values=BTreeMap::<(usize,&str),Vec<f32>>::new();
     for frame in 0..frames{
-        let phase=if closed&&frame==frames-1{0.}else{frame as f64/(frames-1)as f64};
+        let sample=if closed&&frame==frames-1{0}else{frame};
         let mut pose=rest.clone();
-        for ch in &mut accepted{
+        for (ch,values) in &mut accepted{
             b.charge(128,c)?;
-            let from=a.animated[a.joints[ch.source]].unwrap();let to=z.animated[z.joints[ch.target]].unwrap();
-            let values=ch.value(from,to,lo+(hi-lo)*phase)?.ok_or("E_INTEGRITY: previously verified actual transfer changed")?;
-            let first=first_values.entry((ch.target,ch.track.path)).or_insert_with(||values.clone());
+            let to=z.animated[z.joints[ch.target]].unwrap();
+            let values=&values[sample][..ch.track.width];
+            let first=first_values.entry((ch.target,ch.track.path)).or_insert_with(||values.to_vec());
             if ch.track.path=="rotation"{
                 let target_q=qnormalize([f64::from(values[0]),f64::from(values[1]),f64::from(values[2]),f64::from(values[3])])?;
                 pose[ch.target]=qnormalize(qmul(target_q,[-to.rotation[0],-to.rotation[1],-to.rotation[2],to.rotation[3]]))?;
-                moved|=first!=&values&&first.iter().zip(&values).any(|(a,z)|*a!= -*z);
+                moved|=first.as_slice()!=values&&first.iter().zip(values).any(|(a,z)|*a!= -*z);
             }else{
                 posed.animated[z.joints[ch.target]]=Some(Local{translation:[f64::from(values[0]),f64::from(values[1]),f64::from(values[2])],..to});
-                moved|=first!=&values;
+                moved|=first.as_slice()!=values;
             }
-            ch.track.push(frame,fps,&values,frame+1==frames)?;
+            ch.track.push(frame,fps,values,frame+1==frames)?;
         }
         if let Some(bank)=bank.as_ref(){
             if !bank.nonworse(&z,&rest,&posed,&pose,b,c)?{return Err("E_EVIDENCE: original motion transfer introduced an independently checked skinned-face collapse".into());}
@@ -317,9 +325,9 @@ pub(super) fn produce(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:
         }
     }
     if !moved{return Err("E_EVIDENCE: actual transferred channels contain no changing motion".into());}
-    let applied=accepted.iter().map(|ch|json!({"sourceNode":a.joints[ch.source],"targetNode":z.joints[ch.target],"path":ch.track.path,
+    let applied=accepted.iter().map(|(ch,_)|json!({"sourceNode":a.joints[ch.source],"targetNode":z.joints[ch.target],"path":ch.track.path,
         "frameBasis":ch.axes.label(),"originalInterpolation":ch.scheme,"originalKeyCount":ch.times.len()})).collect::<Vec<_>>();
-    let tracks=accepted.into_iter().map(|ch|ch.track).collect::<Vec<_>>();
+    let tracks=accepted.into_iter().map(|(ch,_)|ch.track).collect::<Vec<_>>();
     let output=append_tracks(raw,&tdoc,&tjson,target_bin,&z,tracks,b,c)?;
     let pairs=map.slots.iter().map(|(&s,&t)|json!({"sourceNode":a.joints[s],"targetNode":z.joints[t],"evidence":map.evidence[&s]})).collect::<Vec<_>>();
     Ok((output,json!({"rig":z.description(),"motion":{"schema":SCHEMA,"targetSha256":target_sha,"donorSha256":donor_sha,"originalClipOrdinal":clip.index(),

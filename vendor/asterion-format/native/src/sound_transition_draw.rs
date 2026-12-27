@@ -15,6 +15,10 @@ fn read(v:&Value)->Result<f64>{
 }
 pub(super) fn choose(rows:&[(char,f64)],prior:Option<([f64;9],f64)>,reference:Option<char>,
     root:&str,position:u64,history:&str,prefix:&str)->Result<(char,f64,Value)>{
+    choose_with_ensemble(rows,prior,reference,root,position,history,prefix,None)
+}
+pub(super) fn choose_with_ensemble(rows:&[(char,f64)],prior:Option<([f64;9],f64)>,reference:Option<char>,
+    root:&str,position:u64,history:&str,prefix:&str,ensemble:Option<[f64;9]>)->Result<(char,f64,Value)>{
     let _=future_plan::choose(rows)?;
     if !sha(root)||!sha(history)||!sha(prefix){return Err("E_TYPE: original transition causal identity".into())}
     let top=rows.iter().map(|(_,v)|*v).fold(f64::NEG_INFINITY,f64::max);
@@ -24,7 +28,7 @@ pub(super) fn choose(rows:&[(char,f64)],prior:Option<([f64;9],f64)>,reference:Op
         native[i]=libm::exp(logit-top);
         let prior=prior.map(|(shift,strength)|shift[i]*strength).unwrap_or(0.);
         let reprise=reference.map(|c|future_plan::distance(c,label)).transpose()?.unwrap_or(0);
-        adjusted[i]=logit+prior-std::f64::consts::LN_2*f64::from(reprise);
+        adjusted[i]=logit+prior-std::f64::consts::LN_2*f64::from(reprise)+ensemble.map(|v|v[i]).unwrap_or(0.);
         if !adjusted[i].is_finite(){return Err("E_NUMERIC: original acoustic transition prior".into())}
     }
     let high=adjusted.iter().copied().fold(f64::NEG_INFINITY,f64::max);
@@ -46,12 +50,15 @@ pub(super) fn choose(rows:&[(char,f64)],prior:Option<([f64;9],f64)>,reference:Op
     Ok((rows[i].0,native[i]/native_sum,receipt))
 }
 pub(super) fn verify(plan:&Value,root:&str,position:u64,prior:Option<([f64;9],f64)>,reference:Option<char>)->Result<()>{
+    verify_with_ensemble(plan,root,position,prior,reference,None)
+}
+pub(super) fn verify_with_ensemble(plan:&Value,root:&str,position:u64,prior:Option<([f64;9],f64)>,reference:Option<char>,ensemble:Option<[f64;9]>)->Result<()>{
     let draw=&plan["transitionDraw"];
     let logits=draw["nativeLogits"].as_array().filter(|v|v.len()==9).ok_or("E_TYPE: original transition roll logits")?;
     let rows=logits.iter().zip(future_plan::LABELS).map(|(v,c)|Ok((*c as char,read(v)?))).collect::<Result<Vec<_>>>()?;
     let history=plan["historyStateDigest"].as_str().ok_or("E_TYPE: original transition history")?;
     let prefix=plan["prefixDigest"].as_str().ok_or("E_TYPE: original transition prefix")?;
-    let(label,support,actual)=choose(&rows,prior,reference,root,position,history,prefix)?;
+    let(label,support,actual)=choose_with_ensemble(&rows,prior,reference,root,position,history,prefix,ensemble)?;
     if actual!=*draw||plan["category"]!=label.to_string()||plan["relativeCategorySupport"].as_f64().is_none_or(|v|(v-support).abs()>1e-12){
         return Err("E_INTEGRITY: retained original acoustic transition selection".into())
     }
@@ -75,4 +82,22 @@ pub(super) fn verify(plan:&Value,root:&str,position:u64,prior:Option<([f64;9],f6
         verify(&plan,&root,2400,prior,Some('f'))?;
         plan["transitionDraw"]["drawBits"]=json!("0".repeat(14));assert!(verify(&plan,&root,2400,prior,Some('f')).is_err());Ok(())
     }
+    #[test]fn ensemble_changes_acquired_draw_without_changing_original_mass()->Result<()>{
+        let rows=future_plan::LABELS.iter().map(|c|(*c as char,0.)).collect::<Vec<_>>();
+        let h="b".repeat(64);let p="c".repeat(64);let offset=[1.,1.,1.,0.,0.,0.,-1.,-1.,-1.];
+        let mut totals=[0usize;3];let mut neutral=[0usize;3];
+        for seed in 0..256{
+            let root=format!("{seed:064x}");let old=choose(&rows,None,None,&root,2400,&h,&p)?;
+            neutral[(old.0 as u8-b'a')as usize/3]+=1;
+            let chosen=choose_with_ensemble(&rows,None,None,&root,2400,&h,&p,Some(offset))?;
+            assert!((chosen.1-1./9.).abs()<1e-12);
+            totals[(chosen.0 as u8-b'a')as usize/3]+=1;
+            let plan=json!({"historyStateDigest":h,"prefixDigest":p,"category":chosen.0.to_string(),
+                "relativeCategorySupport":chosen.1,"transitionDraw":chosen.2});
+            verify_with_ensemble(&plan,&root,2400,None,None,Some(offset))?;
+        }
+        assert!(totals[0]>neutral[0]&&totals[2]<neutral[2]);
+        Ok(())
+    }
+
 }
