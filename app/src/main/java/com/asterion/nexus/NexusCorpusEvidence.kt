@@ -216,6 +216,16 @@ internal object NexusCorpusEvidence {
         require(item.sourceKind in setOf("nexus-geometry",NexusGeometryLabDataset.KIND)&&P.sha.matches(test)&&P.sha.matches(approval))
         require((item.sourceKind==NexusGeometryLabDataset.KIND)==(origin=="authored-independent-exercise"))
         require(origin in setOf("authored-independent-exercise","verified-own-output"))
+        retainLaboratoryOriginal(c,item,work,test,approval,origin,signal)
+    }
+    @Synchronized internal fun retainLaboratoryAnimation(c:Context,item:NexusRegistry.Item,work:String,test:String,
+        approval:String,origin:String,signal:android.os.CancellationSignal){
+        require(item.sourceKind==NexusAnimationLabDataset.KIND&&origin in setOf("authored-independent-exercise","verified-own-output")&&
+            P.sha.matches(test)&&P.sha.matches(approval))
+        retainLaboratoryOriginal(c,item,work,test,approval,origin,signal)
+    }
+    private fun retainLaboratoryOriginal(c:Context,item:NexusRegistry.Item,work:String,test:String,
+        approval:String,origin:String,signal:android.os.CancellationSignal){
         signal.throwIfCanceled()
         require(NexusRegistry(c).verifyOriginal(item))
         val id=NexusRegisteredSource.id(item.locationId);val rev=NexusRegisteredSource.revision(item.locationId,item.sha256,item.length)

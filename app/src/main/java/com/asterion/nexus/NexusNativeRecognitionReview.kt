@@ -57,6 +57,7 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
             require(value.getString("schema")=="nexus.signed-k07-subject-term/1"&&value.getString("scope")=="subject"&&
                 value.get("canonicalWrite")==false&&value.getString("namespace").isNotBlank()&&
                 hex.matches(value.getString("revision"))&&hex.matches(value.getString("sha256"))&&hex.matches(value.getString("entryDigest"))&&
+                (!value.has("semanticDigest")||hex.matches(value.getString("semanticDigest")))&&
                 family.matches(Regex("[A-Za-z]+"))&&family!="CH"&&family!="SE"&&term.startsWith(family)&&
                 term.matches(Regex("[A-Za-z][A-Za-z0-9._:-]*"))&&value.getString("name").isNotBlank())
         }
@@ -465,7 +466,8 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
             digest(receipt.getJSONObject("subject"))==digest(fresh.subject.offer)&&
             receipt.getString("choice")== (if(positive)"confirm-observation" else "reject"))
         require(selection.getString("observationDigest")==digest(row)&&term in observedAttributeTerms(family,row)){"Reviewed attribute evidence changed"}
-        return teachingRows(fresh,original,receipt,listOf(term to positive))
+        val taxonomy=pointer(fresh.output.id,"/payload/taxonomy") as? JSONObject
+        return teachingRows(fresh,original,receipt,listOf(term to positive)).map{it.put("reviewedTaxonomySource",taxonomy?:JSONObject.NULL)}
     }
 
     /** New taxonomy entries are intentionally teachable before the native
@@ -520,7 +522,11 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
         if(!visible(after))return emptyList()
         fun terms(row:JSONObject)=row.optJSONArray("values")?.let{a->(0 until a.length()).map{a.getString(it)}.toSet()}.orEmpty()
         val new=terms(after);val old=if(visible(before))terms(before) else emptySet()
-        return teachingRows(actual.baseline,original,receipt,new.map{it to true}+(old-new).map{it to false})
+        val baselineTaxonomy=pointer(actual.baseline.output.id,"/payload/taxonomy") as? JSONObject
+        val alternativeTaxonomy=pointer(actual.alternative.id,"/payload/taxonomy") as? JSONObject
+        return teachingRows(actual.baseline,original,receipt,new.map{it to true}+(old-new).map{it to false}).map{row->
+            row.put("reviewedTaxonomySource",(if(row.getBoolean("positive"))alternativeTaxonomy else baselineTaxonomy)?:JSONObject.NULL)
+        }
     }
 
     /** Reacquire the exact historical checkpoint and native observation before

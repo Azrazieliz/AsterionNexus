@@ -18,6 +18,7 @@ const REALISTIC_PROJECTION:&str="asterion.e02-native-corpus-codec-flow/1";
 #[path="owned_artwork_typed_observation.rs"] pub(crate) mod typed_observation;
 #[path="owned_artwork_codec_radiance.rs"] pub(crate) mod codec_radiance;
 #[path="owned_artwork_latent_detail.rs"] pub(crate) mod latent_detail;
+#[path="owned_artwork_stochastic_detail.rs"] pub(crate) mod stochastic_detail;
 #[path="owned_artwork_flow_detail.rs"] pub(crate) mod flow_detail;
 #[path="owned_artwork_foundation.rs"] pub(crate) mod foundation;
 #[path="owned_artwork_foundation_context.rs"] pub(crate) mod foundation_context;
@@ -55,7 +56,7 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     }
     if let Some(policy)=value.get("selfSupervision"){
         let schema=if architecture["profile"]=="E02"{"asterion.e02-same-original-interventions/1"}else{"asterion.e01-same-original-interventions/1"};
-        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=20).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"|"foundationNativeContext"|"globalSceneGrid"|"preciseNumericFields"|"hierarchicalCoarseVelocity"|"hierarchicalFineVelocity"|"subjectPartitionFields"|"latentSubpixelDecoder"|"latentDetailEndpoint"))) ||
+        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=21).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"|"foundationNativeContext"|"globalSceneGrid"|"preciseNumericFields"|"hierarchicalCoarseVelocity"|"hierarchicalFineVelocity"|"subjectPartitionFields"|"latentSubpixelDecoder"|"latentDetailEndpoint"|"independentDetailFlow"))) ||
             policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none()||
             policy.get("localDetail").is_some_and(|v|v!=LOCAL_DETAIL||architecture["source"]["imageProfile"].get("artworkTextureCurriculum").is_none())||
             policy.get("reviewedRegions").is_some_and(|v|v!=reviewed_regions::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
@@ -71,6 +72,7 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
             policy.get("subjectPartitionFields").is_some_and(|v|v!=typed_observation::SUBJECT_POLICY||policy["preciseNumericFields"]!=typed_observation::NUMERIC_POLICY||policy["reviewedSpatialFields"]!=typed_observation::SPATIAL_POLICY||policy["foundationNativeContext"]!=foundation_context::POLICY)||
             policy.get("radiancePyramid").is_some_and(|v|v!=radiance::POLICY||policy["regions"]!=true)||
             policy.get("foundationEndpoint").is_some_and(|v|v!=foundation::POLICY||policy["regions"]!=true)||
+            policy.get("independentDetailFlow").is_some_and(|v|v!=stochastic_detail::POLICY||policy["latentSubpixelDecoder"]!=latent_detail::POLICY)||
             policy.get("latentDetailEndpoint").is_some_and(|v|v!=flow_detail::POLICY||policy["latentSubpixelDecoder"]!=latent_detail::POLICY||policy["foundationEndpoint"]!=foundation::POLICY||policy["radiancePyramid"]!=radiance::POLICY||policy["refinementSource"]!=refinement::POLICY)||
             policy.get("latentSubpixelDecoder").is_some_and(|v|v!=latent_detail::POLICY||policy["codecRadiance"]!=codec_radiance::POLICY)||
             policy.get("codecRadiance").is_some_and(|v|v!=codec_radiance::POLICY||policy["regions"]!=true||architecture["source"]["imageProfile"]["artworkDetailPacking"].get("interiorWeight").is_none()){
@@ -168,6 +170,7 @@ pub(crate) fn admit(architecture:&Value,recipe:&Value,graphs:&BTreeMap<String,Va
         if role=="codec"{
             codec_radiance::verify_objectives(&architecture["source"]["imageProfile"],codec,stage,b)?;
             latent_detail::verify_objectives(&architecture["source"]["imageProfile"],stage)?;
+            stochastic_detail::verify_objectives(&architecture["source"]["imageProfile"],stage)?;
             if !has("l1","reconstruction","/media","/media_valid")||!has("l1","row_delta","/row_delta","/row_delta_valid")||
                 !has("l1","column_delta","/column_delta","/column_delta_valid")||
                 objectives.iter().any(|v|v["output"]=="reconstruction"&&(v["target"]!="/media"||v["validity"]!="/media_valid")){
@@ -573,6 +576,17 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
             let observed=radiance::targets(&media,&valid,b)?;
             additions.insert(radiance::EXTENT,record(&observed.extent.shape,observed.extent.values)?);
             for (port,target,coverage) in observed.outputs{structure_additions.insert(port.clone(),record(&target.shape,target.values)?);structure_additions.insert(format!("{port}_valid"),record(&coverage.shape,coverage.values)?);}
+        }
+        if stochastic_detail::enabled(&architecture["source"]["imageProfile"]){
+            let seed=json!({"schema":stochastic_detail::POLICY,"step":checkpoint["step"],"source":checkpoint["sourceRevision"],"stage":name,
+                "original":hash,"ordinal":ordinal,"seed":checked.recipe["seed"]});
+            let(state,t,velocity,support)=stochastic_detail::targets(codec,&media,&valid,&mask,&seed,b)?;
+            additions.insert(stochastic_detail::STATE,record(&state.shape,state.values)?);
+            additions.insert(stochastic_detail::TIME,record(&[1],vec![t])?);
+            additions.insert(stochastic_detail::TARGET,record(&velocity.shape,velocity.values)?);
+            additions.insert(stochastic_detail::VALIDITY,record(&support.shape,support.values)?);
+            row["artworkIndependentDetailObservation"]=json!({"schema":stochastic_detail::POLICY,"originalSha256":hash,
+                "stateIsIndependentOriginalHighbandBridge":true,"allObservedSubcellPixelsUsed":true,"generatedTeacher":false});
         }
         additions.insert("media_valid",record(&media.shape,mask.clone())?);
         for (axis,port,vport) in [(2,"row_delta","row_delta_valid"),(3,"column_delta","column_delta_valid")]{

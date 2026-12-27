@@ -106,7 +106,7 @@ fn wrap_head(arch:&Value,profile:&Value,lex:&Value,domain:&str,name:&str,key:&st
             // Native flow steps and optional packed/flow specialists use the
             // kernel's existing tensor/controls envelope. A flat-only signed
             // precondition would reject that actual execution before dispatch.
-            if matches!(key,"flow"|"flow-source"|"texture-detail"){
+            if matches!(key,"flow"|"flow-source"|"detail-flow"|"texture-detail"){
                 boundary["preconditions"]=json!(inputs.iter().map(|name|json!({"op":"or","terms":[
                     {"op":"present","value":{"path":format!("/{name}")}},
                     {"op":"present","value":{"path":format!("/tensors/{name}")}}]})).collect::<Vec<_>>());
@@ -125,11 +125,12 @@ fn wrap_head(arch:&Value,profile:&Value,lex:&Value,domain:&str,name:&str,key:&st
                     boundary(&["text"], &["context", "mask", "tokenCount"]),
                 )
             }
-            "flow" | "flow-source" => {
+            "flow" | "flow-source" | "detail-flow" => {
                 let c = boundary(&ports("inputs")?, &["state"]);
                 let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
                     "owned_architecture":graph["owned_architecture"],"integration":{"state":"state","time":"time","timeShape":[1],
                     "velocity":"velocity","output":"state","steps":profile["steps"],"maximumSteps":profile["maximum_steps"],"method":"heun"}});
+                if key=="detail-flow"{p["artworkIndependentDetailFlow"]=crate::owned_artwork_corpus::stochastic_detail::serving_geometry(&arch["programs"]["codec"])?;}
                 p["field"] = graph;
                 (p, "tensor.flow", c)
             }

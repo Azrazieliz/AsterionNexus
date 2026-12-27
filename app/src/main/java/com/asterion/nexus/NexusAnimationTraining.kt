@@ -133,11 +133,13 @@ class NexusAnimationTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
     }
 }
 @Composable internal fun NexusAnimationTrainAction(host:Activity,requested:String,onClose:()->Unit){
-    val app=host.applicationContext;val scope=rememberCoroutineScope();var account by remember{mutableStateOf<String?>(null)};var error by remember{mutableStateOf("")};var choose by remember{mutableStateOf(false)};var busy by remember{mutableStateOf(true)};var automatic by remember{mutableStateOf(false)}
-    LaunchedEffect(requested){try{account=withContext(Dispatchers.IO){NexusAnimationTraining.begin(app,requested)};if(account==null)error="Connect the original Library account" else automatic=NexusAnimationTraining.automatic(app,account!!)}catch(e:Exception){error=e.message?:"Animation Train unavailable"}finally{busy=false}}
+    val app=host.applicationContext;val scope=rememberCoroutineScope();var account by remember{mutableStateOf<String?>(null)};var error by remember{mutableStateOf("")};var choose by remember{mutableStateOf(false)};var busy by remember{mutableStateOf(true)};var automatic by remember{mutableStateOf(false)};var local by remember{mutableStateOf(false)}
+    LaunchedEffect(requested){try{account=withContext(Dispatchers.IO){NexusAnimationTraining.begin(app,requested)};if(account==null)local=true else automatic=NexusAnimationTraining.automatic(app,account!!)}catch(e:Exception){error=e.message?:"Animation Train unavailable"}finally{busy=false}}
     val status by produceState<NexusAnimationTraining.Status?>(null,account){val exact=account?:return@produceState;while(true){value=withContext(Dispatchers.IO){NexusAnimationTraining.status(app,exact)};delay(1500)}}
-    if(choose)NexusLibraryNativeTrainingChoice(host,account?:requested,"E04",onClose)
+    if(local)NexusSelfTrainingAction(host,"E04",account?:requested,onClose)
+    else if(choose)NexusLibraryNativeTrainingChoice(host,account?:requested,"E04",onClose)
     else AlertDialog(onDismissRequest=onClose,title={Text("Train Animation")},text={Text(error.ifBlank{status?.message?:"Checking the original video and GIF Library…"})},confirmButton={TextButton(onClick=onClose){Text(if(busy||status?.pending==true)"Continue in background" else "Close")}},dismissButton={if(!busy) androidx.compose.foundation.layout.Row{
+        TextButton(onClick={val selected=account;scope.launch{withContext(Dispatchers.IO){selected?.let{NexusAnimationTraining.stopFuture(app,it)}};local=true}}){Text("Train locally")}
         if(status?.choice==true)TextButton(onClick={choose=true}){Text("View retained training")}
         if(automatic)TextButton(onClick={val selected=account;automatic=false;scope.launch(Dispatchers.IO){selected?.let{NexusAnimationTraining.stopFuture(app,it)}}}){Text("Stop future training")}
     }})

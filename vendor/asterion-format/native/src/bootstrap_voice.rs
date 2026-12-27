@@ -431,6 +431,11 @@ fn window(
         templates["productionContract"]["inputs"]["voiceContinuity"]=super::finish::contract("e06","produce/voice",&["voiceContinuity"],&[])["inputs"]["voiceContinuity"].clone();
         templates["productionContract"]["inputs"]["voiceCausalRows"]=super::finish::contract("e06","produce/voice",&["voiceCausalRows"],&[])["inputs"]["voiceCausalRows"].clone();
     }
+    let pitch_realization=measured_performance&&src["voicePitchContour"]=="asterion.voice-observed-relative-pitch-contour/1";
+    if pitch_realization{
+        crate::native_program::voice_pitch_realization::bind(&mut program,rate)?;
+        templates["productionContract"]["inputs"]["voicePitchRealizationPolicy"]=contract("e06","produce/voice",&["voicePitchRealizationPolicy"],&[])["inputs"]["voicePitchRealizationPolicy"].clone();
+    }
     let spectral_realization=measured_performance&&src["voiceSpectralEnvelope"]=="asterion.voice-observed-spectral-envelope/1";
     if spectral_realization{
         crate::native_program::voice_spectral_realization::bind(&mut program,rate)?;
@@ -525,6 +530,7 @@ fn window(
         if matches!(src["voicePitchContour"].as_str(),Some("asterion.voice-observed-pitch-contour/1"|"asterion.voice-observed-relative-pitch-contour/1")){
             if dimension(&spec["context_width"])?<96{return Err("E_MODEL: acquired Voice expressive pitch bank extent".into())}
             production_card["prosodyPitchProjection"]=src["voicePitchContour"].clone();
+            if pitch_realization{production_card["pitchRealizationPolicy"]=json!(crate::native_program::voice_pitch_realization::POLICY);}
         }
         if src["voiceSpectralEnvelope"]=="asterion.voice-observed-spectral-envelope/1"{
             if dimension(&spec["context_width"])?<128{return Err("E_MODEL: acquired Voice spectral envelope bank extent".into())}

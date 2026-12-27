@@ -1098,7 +1098,7 @@ pub(super) fn compile(
         "title":"Writing","actions":{"produce":"produce/document"},
         "actionLabels":{"produce":"Write a document"},"inputSlots":[],
         "parameterControls":[{"id":"captured_context","label":"Writing brief","type":"text"}],
-        "nativeStateRetained":true,"tokenCapacity":tokens,"contextCapacity":contexts,
+        "nativeStateRetained":true,"tokenCapacity":tokens,"contextCapacity":contexts,"writingControllerPolicy":"asterion.writing-source-bridge-controller/1",
         "mechanism":document_id}),
         b,
     )?;

@@ -151,6 +151,8 @@ internal object NexusIntegratedLearning {
      * nor a completed workload report needs to be produced a second time. */
     private fun reviewCandidate(c:Context,profile:String,learned:JSONObject,
                                 retained:NexusIntegratedExecutables.Revision,signal:CancellationSignal){
+        if(profile=="E07"&&learned.has(NexusWriterControllerRefresh.FIELD)&&retained.candidate&&
+            NexusIntegratedExecutables.qualification(c,retained.binding)==null)return
         if(retained.candidate&&!NexusImprovementCampaign.defersComparison(c,profile,learned)){
             val stored=NexusIntegratedExecutables.comparison(c,retained.binding)
             if(stored!=null){
@@ -210,7 +212,9 @@ internal object NexusIntegratedLearning {
             require(info.getString("revision")==selected.revision&&
                 (info.optString("pronunciationChoicePolicy")!=NexusVoicePronunciationChoice.POLICY||
                     source.optString("voiceSpectralEnvelope")=="asterion.voice-observed-spectral-envelope/1"&&
-                    info.optString("spectralRealizationPolicy")!=NexusVoiceSpectralRealization.POLICY)){
+                    info.optString("spectralRealizationPolicy")!=NexusVoiceSpectralRealization.POLICY||
+                    source.optString("voicePitchContour")=="asterion.voice-observed-relative-pitch-contour/1"&&
+                    info.optString("pitchRealizationPolicy")!=NexusVoicePitchRealization.POLICY)){
                 "The accepted Voice controller already exposes its current acquired production capabilities."
             }
             val terminal=NexusCreatorDrafts(c,prior.getString("job")).exclusive{checkNotNull(NexusCreatorTraining.fullTerminal(c,prior.getString("job"),"E06",signal))}
@@ -218,6 +222,28 @@ internal object NexusIntegratedLearning {
                 terminal.approval==prior.getString("approvalBinding"))
             NexusIntegratedExecutables.stageVoiceControllerRefresh(c,NexusIntegratedExecutables.BindingRefresh(selected.sha,selected.revision),suite)
             reconcile(c,"E06",signal,allowCampaignBudget=false)
+        }
+    }
+
+    fun refreshWriterController(c:Context,suite:JSONObject,signal:CancellationSignal){
+        NexusIntegratedExecutables.learningLease(c,"E07"){
+            val selected=checkNotNull(NexusIntegratedExecutables.current(c,"E07",signal)).binding
+            val prior=checkNotNull(NexusIntegratedExecutables.operationalJournal(c,"E07"))
+            val pending=NexusIntegratedExecutables.acquisition(c,"E07")
+            if(pending!=null&&NexusWriterControllerRefresh.matches(pending,selected.sha,selected.revision,prior,suite)){
+                reconcile(c,"E07",signal,allowCampaignBudget=false);return@learningLease
+            }
+            require(NexusCreatorTraining.architectureSelectionSource(c,"E07").baselineSha256==selected.sha)
+            require(NexusWriterControllerRefresh.controller(c,selected,signal)!=NexusWriterControllerRefresh.CONTROLLER){
+                "The accepted Writer already exposes the current source-bridge controller."
+            }
+            val terminal=NexusCreatorDrafts(c,prior.getString("job")).exclusive{
+                checkNotNull(NexusCreatorTraining.fullTerminal(c,prior.getString("job"),"E07",signal))
+            }
+            require(terminal.requestSha==prior.getString("requestSha256")&&terminal.checkpointSha==prior.getString("checkpointSha256")&&
+                terminal.approval==prior.getString("approvalBinding"))
+            NexusIntegratedExecutables.stageWriterControllerRefresh(c,NexusIntegratedExecutables.BindingRefresh(selected.sha,selected.revision),suite)
+            reconcile(c,"E07",signal,allowCampaignBudget=false)
         }
     }
 
@@ -239,8 +265,8 @@ internal object NexusIntegratedLearning {
                 val sourceIndex=File(dir,"chunks.pending.runs")
                 for(temp in listOf(source,sourceIndex))require(temp.canonicalFile==temp&&(!temp.exists()||
                     Files.isRegularFile(temp.toPath(),NOFOLLOW_LINKS)&&temp.delete())){"Could not release the previous source pack"}
-                val refresh=profile=="E06"&&learned.optJSONObject(NexusVoiceControllerRefresh.FIELD)?.optString("baseline")==
-                    NexusIntegratedExecutables.preparationHead(c,profile)?.sha&&learned.has(NexusVoiceControllerRefresh.FIELD)
+                val refresh=NexusControllerRefresh.marker(learned)?.let{field->learned.getJSONObject(field).optString("baseline")==
+                    NexusIntegratedExecutables.preparationHead(c,profile)?.sha}==true
                 if(!refresh&&(committed(marker,digest)||NexusIntegratedExecutables.isCurrentCheckpoint(c,profile,digest)))return
                 NexusIntegratedExecutables.preparedTrial(c,profile,learned,signal)?.let{retained->
                     NexusCreatorDrafts(c,learned.getString("job")).exclusive{
@@ -363,7 +389,7 @@ internal object NexusIntegratedLearning {
                         if(refresh){
                             val bound=checkNotNull(baseline).binding
                             val prior=checkNotNull(NexusIntegratedExecutables.operationalJournal(c,profile))
-                            require(NexusVoiceControllerRefresh.matches(history,bound.sha,bound.revision,prior,
+                            require(NexusControllerRefresh.matches(history,bound.sha,bound.revision,prior,
                                 checkNotNull(NexusIntegratedExecutables.probeReview(c,profile))))
                         }else if(profile !in setOf("E01","E02")){
                             val known=linkedSetOf<String>()

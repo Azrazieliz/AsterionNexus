@@ -37,6 +37,7 @@ internal object NexusIndependentAnimationSeed {
         return if(tier==null)!NexusIntegratedExecutables.hasRetainedState(c,"E04")&&NexusIntegratedExecutables.acquisition(c,"E04")==null
             else tier.endsWith("-spatial-rotation-v2")||tier.endsWith("-spatial-travel-v3")||tier.endsWith("-appearance-memory-v1")&&!active(c)
     }
+    @Synchronized fun currentSourceRevision(c:Context):String?=read(record(c))?.optString("revision")?.takeIf{p.sha.matches(it)}
     @Synchronized fun spatialCoursePending(c:Context,priorRevision:String?):Boolean{
         val row=read(record(c))?:return false
         val tier=row.optString("spatialSourceTier")

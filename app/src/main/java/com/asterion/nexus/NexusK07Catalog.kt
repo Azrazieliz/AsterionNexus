@@ -16,7 +16,7 @@ internal object NexusK07Catalog {
     private val p=NexusCorpusProtocol
     private const val LIMIT=16*1024
     private fun store(c:Context,kind:String,key:String):AtomicFile{
-        require(p.sha.matches(key)&&kind in setOf("address","research"))
+        require(p.sha.matches(key)&&kind in setOf("address","research","revision"))
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-k07-pins")
         require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdir()||dir.isDirectory))
         val file=File(dir,"$kind-$key.json")
@@ -56,8 +56,27 @@ internal object NexusK07Catalog {
         return JSONObject().put("schema","nexus-k07-retained-prefix/1").put("source",source(state))
             .put("revision",row.getString("revision")).put("sha256",row.getString("sha256")).put("bytes",row.getLong("bytes"))
     }
-    fun remember(c:Context,state:JSONObject,row:JSONObject)=
-        keep(store(c,"address",row.getString("sha256")),address(state,row))
+    fun remember(c:Context,state:JSONObject,row:JSONObject){
+        val exact=address(state,row)
+        keep(store(c,"address",row.getString("sha256")),exact)
+        keep(store(c,"revision",row.getString("revision")),exact)
+    }
+    /** Old retained task handles contain a revision rather than a full
+     * byte-commit digest. Resolve only the already remembered signed prefix.
+     * Old address-only journals are indexed once without rescanning the K07. */
+    fun selectedRevision(c:Context,state:JSONObject,revision:String):JSONObject?{
+        val current=state.getJSONObject("catalog");if(current.getString("revision")==revision)return p.copy(current)
+        val index=store(c,"revision",revision)
+        read(index)?.let{require(it.getString("revision")==revision);return restore(state,it.getString("sha256"),it)}
+        val directory=checkNotNull(index.baseFile.parentFile);val candidates=linkedMapOf<String,JSONObject>()
+        java.nio.file.Files.newDirectoryStream(directory.toPath(),"address-*.json").use{files->for(path in files){
+            val file=path.toFile();if(file.canonicalFile!=file||!file.name.matches(Regex("address-[a-f0-9]{64}\\.json")))continue
+            val row=runCatching{read(AtomicFile(file))}.getOrNull()?:continue
+            if(row.optString("revision")==revision&&row.optString("source")==source(state))candidates[row.getString("sha256")]=row
+        }}
+        require(candidates.size<=1){"Ambiguous retained K07 revision address"}
+        return candidates.values.singleOrNull()?.let{keep(index,it);restore(state,it.getString("sha256"),it)}
+    }
     internal fun restore(state:JSONObject,sha:String,pin:JSONObject):JSONObject{
         val current=state.getJSONObject("catalog")
         val restored=p.copy(current).put("sha256",sha).put("revision",pin.getString("revision")).put("bytes",pin.getLong("bytes"))

@@ -95,9 +95,9 @@ pub(crate) fn verify_tail(p:&Value,g:&Value,start:usize,b:&mut Budget<'_>)->Resu
     }
     let(layout,latent,base)=grid(g)?;let (nodes,out)=branch(layout,&latent,&base,start,b)?;
     let params=declarations(layout)?;
-    if rs.get(start..)!=Some(nodes.as_slice())||g["outputs"][OUTPUT]!=out||params.iter().any(|(name,d)|g["parameters"][name]!=desc(name,d))||
+    if rs.get(start..start+nodes.len())!=Some(nodes.as_slice())||g["outputs"][OUTPUT]!=out||params.iter().any(|(name,d)|g["parameters"][name]!=desc(name,d))||
         g["parameters"].as_object().is_none_or(|m|m.keys().any(|k|k.starts_with(PREFIX)&&!params.contains_key(k))){return Err("E_MODEL: exact acquired latent pixel decoder".into());}
-    Ok(())
+    super::stochastic_detail::verify_tail(p,g,start+nodes.len(),b)
 }
 pub(crate) fn verify(a:&Value)->Result<()>{
     let p=&a["source"]["imageProfile"];

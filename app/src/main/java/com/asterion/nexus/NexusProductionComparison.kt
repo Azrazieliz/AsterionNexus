@@ -332,7 +332,7 @@ internal object NexusProductionComparison {
         val spec=store.probeReview(c,pin.profile)
         val journal=candidate.getJSONObject("journal")
         if(spec==null||!spec.optBoolean("automatic")||spec.getString("baseline")!=baseline||
-            NexusVoiceControllerRefresh.comparison(journal)!=p.digest(spec))return verdict("incomplete","No matching prospective comparison was frozen before learning.")
+            NexusControllerRefresh.comparison(journal)!=p.digest(spec))return verdict("incomplete","No matching prospective comparison was frozen before learning.")
         val current=checkNotNull(store.current(c,pin.profile,signal)).binding
         if(current.sha!=baseline||current.namespace!=pin.namespace)
             return verdict("incomplete","The active revision or signing namespace differs from the trial baseline.")
@@ -341,13 +341,14 @@ internal object NexusProductionComparison {
             .getString("certificateDigest")==expectedCertificate){"The campaign qualification changed before measurement"}
         val prior=store.learningEvidence(store.evidence(c,current))
         val transition=NexusVoiceTopologyTransition.matchesJournal(journal,current,prior)
-        val refresh=prior!=null&&pin.profile=="E06"&&NexusVoiceControllerRefresh.matches(journal,current.sha,current.revision,prior,spec)
-        if(journal.has(NexusVoiceControllerRefresh.FIELD)&&!refresh)return verdict("incomplete","The exact Voice controller refresh source changed.")
+        val refreshField=NexusControllerRefresh.marker(journal)
+        val refresh=prior!=null&&NexusControllerRefresh.matches(journal,current.sha,current.revision,prior,spec)
+        if(refreshField!=null&&!refresh)return verdict("incomplete","The exact controller refresh source changed.")
         if(prior==null||!transition&&!refresh&&prior.getString("checkpointSha256")!=journal.optString("parentCheckpoint"))
             return verdict("incomplete","The exact learning parent or authorized Voice topology comparison baseline could not be established.")
         report.put("specification",p.digest(spec)).put("parentCheckpoint",prior.getString("checkpointSha256"))
         if(transition)report.put("voiceTopologyTransition",journal.getJSONObject("voiceTopologyTransition"))
-        if(refresh)report.put(NexusVoiceControllerRefresh.FIELD,journal.getJSONObject(NexusVoiceControllerRefresh.FIELD))
+        if(refresh)report.put(checkNotNull(refreshField),journal.getJSONObject(checkNotNull(refreshField)))
         if(!refresh)report.put("capacityMigration",journal.optJSONObject("capacityMigration"))
         if(spec.optString("policy")!=NexusPairedDecision.policy)
             return verdict("incomplete","Reserve a fresh suite with the current measurement policy.")
@@ -372,9 +373,11 @@ internal object NexusProductionComparison {
         report.put("frozenCases",p.copy(spec)).put("independence","Frozen inputs and known source digests checked. Related works, paraphrases and historical overlap are unverified.")
         try{
             if(refresh){
-                val terminal=checkNotNull(NexusCreatorTraining.fullTerminal(c,journal.getString("job"),"E06",signal))
+                val terminal=checkNotNull(NexusCreatorTraining.fullTerminal(c,journal.getString("job"),pin.profile,signal))
                 require(terminal.requestSha==journal.getString("requestSha256")&&terminal.checkpointSha==journal.getString("checkpointSha256")&&
                     terminal.approval==journal.getString("approvalBinding"))
+                if(pin.profile=="E07")require(NexusWriterControllerRefresh.controller(c,pin,signal)==NexusWriterControllerRefresh.CONTROLLER&&
+                    NexusWriterControllerRefresh.controller(c,current,signal)!=NexusWriterControllerRefresh.CONTROLLER)
             }else NexusCreatorTraining.verifyTrial(c,journal,pin.profile,signal)
             if(pin.profile=="E06"&&!refresh)journal.optJSONObject(NexusVoiceSupervisedCorrection.FIELD)?.let{marker->
                 report.put(NexusVoiceSupervisedCorrection.FIELD,p.copy(marker))
@@ -397,8 +400,8 @@ internal object NexusProductionComparison {
                         val seed=m.getString("seed")
                         val case=indexed.getValue(m.getString("case"))
                         val output=progress?.observe(name,"probe",revision,case,seed){
-                            probe(c,revision,native,case,seed,signal,spec,knowledge,refresh)
-                        }?:probe(c,revision,native,case,seed,signal,spec,knowledge,refresh)
+                            probe(c,revision,native,case,seed,signal,spec,knowledge,refresh&&pin.profile=="E06")
+                        }?:probe(c,revision,native,case,seed,signal,spec,knowledge,refresh&&pin.profile=="E06")
                         m.put(name,output)
                     }
                 }
@@ -428,7 +431,9 @@ internal object NexusProductionComparison {
             return verdict("regression","Measured regression on ${adverse.size} paired dimensions. "+report.getString("strategy"))
         }
         if(result.getString("decision")=="beneficial")
-            return verdict("beneficial","Repeated gains on ${result.getInt("novelWins")} unfamiliar cases under the approved workload. Overall quality remains unverified.")
+            return verdict("beneficial",if(report.has(NexusWriterControllerRefresh.FIELD))
+                "Entailment preserved; independently sealed complete-document comparison established a gain on the refreshed controller. Literary quality remains unverified."
+            else "Repeated gains on ${result.getInt("novelWins")} unfamiliar cases under the approved workload. Overall quality remains unverified.")
         return verdict("inconclusive",when{
             result.getJSONArray("critical").length()>0->"Critical defects remain."
             !result.getBoolean("coverage")->"Need two cases of each kind and modality coverage."

@@ -675,6 +675,18 @@ pub(super) fn probe(q:&Value,row:&Value,a:&Authority,side:&str,historical:bool,b
     }
     if p=="E07"&&!historical&&q.get("edition").is_some(){
         for key in ["writing","relation","writingTruth","textBytes"]{probe[key]=row[key].clone();}
+        if let Some(policy)=q["edition"].get("writerControllerPolicy"){
+            let mut left=q["edition"]["baseline"]["dependencies"].clone();
+            let mut right=q["edition"]["candidate"]["dependencies"].clone();
+            let own_left=left.as_object_mut().and_then(|v|v.remove("E07"));
+            let own_right=right.as_object_mut().and_then(|v|v.remove("E07"));
+            if !matches!(policy.as_str(),Some("nexus.writer-controller-refresh/1"|"nexus.writer-semantic-documents/1"))||
+                policy=="nexus.writer-controller-refresh/1"&&(left!=right||
+                own_left.as_ref()!=Some(&q["target"]["baselineSha256"])||own_right.as_ref()!=Some(&q["target"]["candidateSha256"])){
+                return Err("E_SCOPE: exact matched Writer controller document comparison".into())
+            }
+            probe["writerControllerPolicy"]=policy.clone();
+        }
     }
     if p=="E04"&&!historical&&q.get("edition").is_some(){
         probe["direction"]=row["direction"].clone();

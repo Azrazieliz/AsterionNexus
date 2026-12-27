@@ -497,6 +497,7 @@ internal object NexusProgressiveCanvas {
             if(artwork.relationalContext&&artwork.foundationSubjectContext)record.put("artworkFoundationSubjectContextProtocol",NexusArtworkGlobalField.FOUNDATION_SUBJECT_CONTEXT)
             if(artwork.foundationGlobalBand)record.put("artworkFoundationGlobalVelocityProtocol",NexusArtworkLattice.GLOBAL_BAND)
             if(artwork.latentDetailDecode)record.put("artworkLatentDetailProtocol",LATENT_DETAIL)
+            if(artwork.independentDetailFlow)record.put("artworkIndependentDetailFlowProtocol",INDEPENDENT_DETAIL_FLOW)
             if(artwork.globalContextFusion&&artwork.globalBandVelocity&&artwork.renderingProtocol=="coverage-native/2")
                 record.put("artworkGlobalBandProtocol",NexusArtworkGlobalField.BAND)
             if(artwork.lateGlobalRefinement&&record.has("artworkGlobalFieldProtocol"))record.put("artworkLateGlobalProtocol","asterion.artwork-late-global-field/1")
@@ -628,6 +629,8 @@ internal object NexusProgressiveCanvas {
                     var activeArtworkRoute=artwork?.activeSpecialists
                     var currentSpecialistCandidate:NexusArtworkSpecialistCandidates.Candidate?=null
                     var latentDetailActive=false
+                    var independentDetailActive=false
+                    var independentDetailCalls=0L;var independentDetailDeferred=0L
                     var latentDetailCalls=0L;var latentDetailDeferred=0L
                     var retainedSpecialistWinner:NexusArtworkSpecialistCandidates.Winner?=null
                     val flowPlanFile=AtomicFile(File(dir,"artwork-flow-route-plan.signed"))
@@ -654,6 +657,7 @@ internal object NexusProgressiveCanvas {
                         }
                     }
                     val spec=JSONObject(native.request(request("inspect").toString()))
+                    val independentDetailField=spec.optJSONObject("artworkIndependentDetailFlow")?.takeIf{it.optString("schema")==INDEPENDENT_DETAIL_FLOW}
                     val pinnedFlowCatalog=NexusArtworkSpecialistCandidates.Catalog.retained(spec.optJSONObject("artworkSpecialistCatalog"),
                         publishedFlowCatalog?:privateFlowCatalog)
                     val specialistCatalog=NexusArtworkSpecialistCandidates.Catalog.native(pinnedFlowCatalog)
@@ -670,6 +674,9 @@ internal object NexusProgressiveCanvas {
                         // existing Foundation/Fine alternative uses the acquired latent head.
                         latentDetailActive=attempt==1&&phase in setOf(0,NexusArtworkPlan.Phase.FINE_CONSTRUCTION.ordinal)&&
                             record.optString("artworkLatentDetailProtocol")==LATENT_DETAIL&&spec.optString("artworkLatentDetail")==LATENT_DETAIL
+                        independentDetailActive=attempt==1&&phase in setOf(0,NexusArtworkPlan.Phase.FINE_CONSTRUCTION.ordinal)&&
+                            record.optString("artworkIndependentDetailFlowProtocol")==INDEPENDENT_DETAIL_FLOW&&independentDetailField!=null
+                        independentDetailCalls=0L;independentDetailDeferred=0L
                         latentDetailCalls=0L;latentDetailDeferred=0L
                         currentSpecialistCandidate=plan.candidate(attempt,seed)
                         activeArtworkRoute=currentSpecialistCandidate?.requested
@@ -685,6 +692,23 @@ internal object NexusProgressiveCanvas {
                             }
                         }else require(!r.has("artworkLatentDetail"))
                     }
+                    fun observeIndependentDetail(q:JSONObject,r:JSONObject){
+                        if(q.optString("artworkIndependentDetailFlow")==INDEPENDENT_DETAIL_FLOW){
+                            val field=checkNotNull(independentDetailField);val proof=r.getJSONObject("artworkIndependentDetailFlow");val f=field.getInt("pixelCell")
+                            require(proof.getString("schema")==INDEPENDENT_DETAIL_FLOW&&p.canonical(proof.getJSONObject("field"))==p.canonical(field)&&f>1&&
+                                q.getInt("x")%f==0&&q.getInt("y")%f==0&&p.canonical(proof.getJSONArray("actualGlobalPhase"))==p.canonical(JSONArray(listOf(q.getInt("x")/f,q.getInt("y")/f)))&&
+                                proof.getBoolean("independentState")&&!proof.getBoolean("sourceRasterInput")&&!proof.getBoolean("teacherTargetsAllocated")&&
+                                proof.getBoolean("baseCellColorMeanRetained")&&proof.getBoolean("baseCoverageRetained")&&!proof.getBoolean("qualityAccepted"))
+                            when(proof.getString("state")){
+                                "actual-independent-latent-flow"->independentDetailCalls++
+                                "resource-deferred-base"->independentDetailDeferred++
+                                else->error("Unproved independent detail field execution")
+                            }
+                        }else require(!r.has("artworkIndependentDetailFlow"))
+                    }
+                    fun independentDetailUse():JSONObject?=if(independentDetailActive)JSONObject().put("schema",INDEPENDENT_DETAIL_FLOW).put("field",independentDetailField)
+                        .put("actualNativeWindowsThisRun",independentDetailCalls).put("resourceDeferredBaseWindowsThisRun",independentDetailDeferred)
+                        .put("baseCandidateRetained",true).put("artisticAcceptance","unreviewed")else null
                     fun latentDetailUse():JSONObject?=if(latentDetailActive)JSONObject().put("schema",LATENT_DETAIL).put("actualNativeWindowsThisRun",latentDetailCalls)
                         .put("resourceDeferredBaseWindowsThisRun",latentDetailDeferred).put("baseCandidateRetained",true).put("artisticAcceptance","unreviewed")else null
                     fun finishSpecialistCandidate(seed:String,sha:String,flow:Boolean=true):NexusArtworkSpecialistCandidates.Winner?{
@@ -1057,6 +1081,7 @@ internal object NexusProgressiveCanvas {
                             nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
                             if(!textureCodec)relationalContext(q)
                             if(latentDetailActive&&!textureCodec&&phase in setOf("foundation","fine-construction")&&artwork.renderingProtocol=="coverage-native/2")q.put("artworkLatentDetail",LATENT_DETAIL)
+                            if(independentDetailActive&&!textureCodec&&phase in setOf("foundation","fine-construction")&&artwork.renderingProtocol=="coverage-native/2")q.put("artworkIndependentDetailFlow",INDEPENDENT_DETAIL_FLOW)
                             if(textureCodec){q.put("artworkTextureCodec",true);if(packedTexture){q.put("artworkTexturePacked",true)
                                 packedRoute?.let{q.put("artworkTextureSpecialists",it.wire())}}}
                             else artwork.steps?.let{q.put("artworkSteps",it)}
@@ -1117,7 +1142,7 @@ internal object NexusProgressiveCanvas {
                                 (if(textureCodec)r.optBoolean("artworkTextureCodec")&&r.optBoolean("artworkTexturePacked")==packedTexture&&r.getInt("artworkSteps")==0 else artwork.steps==null||r.getInt("artworkSteps")==artwork.steps)&&
                                 (artwork.renderingProtocol=="legacy/1"||r.getString("artworkCompositor")==artwork.renderingProtocol))
                             verifyRelationalContext(q.has("artworkRelationalContext"),r)
-                            observeLatentDetail(q,r)
+                            observeLatentDetail(q,r);observeIndependentDetail(q,r)
                             if(q.has("artworkScopedContext")){
                                 val scope=r.getJSONObject("artworkScopedContext")
                                 val global=scope.getLong("globalPages");val scoped=scope.getLong("scopedPages");val skipped=scope.getLong("noExclusiveSupportPages");val total=scope.getLong("sourcePages")
@@ -1528,7 +1553,7 @@ internal object NexusProgressiveCanvas {
                                 if(kind=="velocity"){
                                     relationalContext(q);subjectScope?.let{q.put("artworkFoundationSubjectContext",it)}
                                 }
-                                if(kind=="decode"){styleFrame?.let{q.put("artworkStyleRankFrame",it)};if(latentDetailActive)q.put("artworkLatentDetail",LATENT_DETAIL)}
+                                if(kind=="decode"){styleFrame?.let{q.put("artworkStyleRankFrame",it)};if(latentDetailActive)q.put("artworkLatentDetail",LATENT_DETAIL);if(independentDetailActive)q.put("artworkIndependentDetailFlow",INDEPENDENT_DETAIL_FLOW)}
                                 // The latent receptive frame may be padded for a portrait crop.
                                 // Its exact dimensions are independently bound, not the final raster.
                                 q.put("progressiveFrame",JSONObject().put("schema","asterion.progressive-frame/1")
@@ -1580,7 +1605,7 @@ internal object NexusProgressiveCanvas {
                             val pixels=NexusArtworkLattice.decode(g,final.values,signal::throwIfCanceled){tile,state->
                                 val (q,hash)=observation(tile,state,"decode")
                                 val pixels=journal.next(q.toString()){wire->
-                                    val answer=JSONObject(native.request(wire));checked(answer,hash,"decode");observeLatentDetail(q,answer)
+                                    val answer=JSONObject(native.request(wire));checked(answer,hash,"decode");observeLatentDetail(q,answer);observeIndependentDetail(q,answer)
                                     require(answer.getInt("width")==tw&&answer.getInt("height")==th&&answer.getInt("artworkSteps")==0)
                                     q.optJSONObject("artworkStyleRankFrame")?.let{NexusArtworkStyleRank.verify(it,answer.getJSONObject("artworkStyleTransport"))}
                                     rgba(answer.getString("rgba"))
@@ -1611,6 +1636,7 @@ internal object NexusProgressiveCanvas {
                                     .put("sameStateAndTime",true).put("latentSha256",NexusArtworkLattice.digest(final.values))
                                     .also{row->styleUse()?.let{row.put("globalStyleRank",it)}
                                         latentDetailUse()?.let{row.put("acquiredLatentDetail",it)}
+                                        independentDetailUse()?.let{row.put("acquiredIndependentDetail",it)}
                                         if(wholeField)row.put("globalVelocity",JSONObject().put("schema",NexusArtworkLattice.GLOBAL_BAND).put("actualNativeWholeFrameCallsThisRun",wholeCalls)
                                             .put("completedStepCount",final.step).put("exactAreaStateRestriction",true).put("sameHeunTime",true).put("localWithinMacroBlockDifferencesRetained",true).put("artisticAcceptance","unreviewed"))
                                         subjectScope?.let{scope->row.put("authoredSubjectScope",p.copy(scope).put("actualVelocityCallsThisRun",scopedVelocityCalls)
@@ -1774,7 +1800,7 @@ internal object NexusProgressiveCanvas {
                                     .put("observation",measured).put("change",change).also{row->proposal.framing?.let{framing->
                                         val copy=p.copy(framing);copy.optJSONObject("analyticConstruction")?.remove("nativeConstruction")
                                         row.put("framing",copy)
-                                    };latentDetailUse()?.takeIf{physical==null&&analytic==null}?.let{row.put("acquiredLatentDetail",it)}}
+                                    };latentDetailUse()?.takeIf{physical==null&&analytic==null}?.let{row.put("acquiredLatentDetail",it)};independentDetailUse()?.takeIf{physical==null&&analytic==null}?.let{row.put("acquiredIndependentDetail",it)}}
                                 val choose=if(artwork==null)change.getBoolean("prefer")else {
                                     val phase=NexusArtworkPlan.Phase.FOUNDATION
                                     val better=artwork.compare(phase,observation,measured)
@@ -1903,6 +1929,12 @@ internal object NexusProgressiveCanvas {
                                     val packing=trainedTexturePhase(spec.optInt("artworkPackedBasePhase",1))
                                     physicalPackedPhase=if(physicalFine!=null&&artwork.physicalPackedResidual&&packing in 2..minOf(tw,th)&&
                                         NexusArtworkPackedGrid.origins(width,tw,packing).aligned&&NexusArtworkPackedGrid.origins(height,th,packing).aligned)packing else 1
+                                    val independentPacking=if(independentDetailActive){
+                                        val f=checkNotNull(independentDetailField).getInt("pixelCell")
+                                        val aligned=NexusArtworkPackedGrid.phase(listOf(physicalPackedPhase,f).filter{it>=2},minOf(tw,th))
+                                        if(aligned>1&&NexusArtworkPackedGrid.origins(width,tw,aligned).aligned&&NexusArtworkPackedGrid.origins(height,th,aligned).aligned)aligned
+                                        else{independentDetailActive=false;physicalPackedPhase}
+                                    }else physicalPackedPhase
                                     beginPhysicalDetail(physicalFine)
                                     val contextScale=if(identityPlans==null&&artwork.globalContextFusion&&attempt>0&&artwork.renderingProtocol=="coverage-native/2"&&
                                         phase in setOf(NexusArtworkPlan.Phase.IDENTITY_GEOMETRY,NexusArtworkPlan.Phase.MATERIAL_LIGHT))if(attempt%2==1)1.5 else 2.0 else null
@@ -1935,7 +1967,7 @@ internal object NexusProgressiveCanvas {
                                         }else null
                                     }else null
                                     val overlap=if(artwork.overlapEvidence&&artwork.renderingProtocol=="coverage-native/2")NexusArtworkOverlapEvidence()else null
-                                    refine(parent,trial,tw,th,journal,null,signal,{message->progress("${phase.label} · $message")},artwork.renderingProtocol=="coverage-native/2",contextScale,overlap,packingPhase=physicalPackedPhase,wholeParent=whole){x,y,data,view->
+                                    refine(parent,trial,tw,th,journal,null,signal,{message->progress("${phase.label} · $message")},artwork.renderingProtocol=="coverage-native/2",contextScale,overlap,packingPhase=independentPacking,wholeParent=whole){x,y,data,view->
                                         generate(journal,"refine",width,height,x,y,data,view)
                                     }
                                     val measured=observe(trial,parentObservation)
@@ -1950,7 +1982,7 @@ internal object NexusProgressiveCanvas {
                                             whole?.whole?.let{view->row.put(if(view.getString("schema")==NexusArtworkPhysicalReference.VIEW)"authoredPhysicalField" else "globalParentField",p.copy(view).apply{remove("rgba");put("requestBoundWindows",wholeRequests)
                                                 put("nativeObservedWindowsThisRun",wholeObserved);put("reusedEncoderWindowsThisRun",wholeReused);wholeKey?.let{put("encoderKey",it)};wholeLatent?.let{put("latentSha256",it)}
                                                 wholeRegistration?.let{put("actualSceneRegistration",it)};wholeLightRegistration?.let{put("actualLightRegistration",it)};wholeStyleRegistration?.let{put("actualStyleRegistration",it)}})}
-                                            specialist?.let{row.put("specialistMaterialization",it.receipt())};latentDetailUse()?.let{row.put("acquiredLatentDetail",it)};styleUse()?.let{row.put("globalStyleRank",it)};styleDetailUse()?.let{row.put("matchedStyleDetail",it)};identityUse()?.let{row.put("k01ReferenceConditioning",it)}
+                                            specialist?.let{row.put("specialistMaterialization",it.receipt())};latentDetailUse()?.let{row.put("acquiredLatentDetail",it)};independentDetailUse()?.let{row.put("acquiredIndependentDetail",it)};styleUse()?.let{row.put("globalStyleRank",it)};styleDetailUse()?.let{row.put("matchedStyleDetail",it)};identityUse()?.let{row.put("k01ReferenceConditioning",it)}
                                             referenceFeedback?.let{row.put("k01ObservedAppearance",it)}
                                             physicalFine?.let{row.put("authoredPhysicalDetail",JSONObject().put("schema",NexusArtworkPhysicalReference.DETAIL).put("source",it.getJSONObject("authority"))
                                                 .also{proof->if(jointFine)proof.put("subjectPartition",NexusArtworkPhysicalReference.PARTITION)

@@ -1,0 +1,282 @@
+//! Independently generated native high-band state. The base latent cannot
+//! encode every original pixel phase; this conditional rectified flow learns
+//! a distinct stochastic detail field from actual visible original samples.
+//! It observes every pixel in each small subcell, not a low-resolution proxy
+//! image or a generated target. The old codec, flow and decoder stay intact.
+use crate::{Result,operative::Budget,owned_inference::{self,Tensor}};
+use serde_json::{json,Value};
+use std::collections::{BTreeMap,BTreeSet};
+use sha2::{Digest,Sha256};
+pub(crate) const POLICY:&str="exact-original-independent-detail-flow/1";
+pub(crate) const ID:&str="detail-flow";
+pub(crate) const STATE:&str="detail_flow_state";
+pub(crate) const TIME:&str="detail_flow_time";
+pub(crate) const TARGET:&str="detail_flow_target";
+pub(crate) const VALIDITY:&str="detail_flow_valid";
+pub(crate) const OUTPUT:&str="observed_detail_flow_velocity";
+const PREFIX:&str="parameter/codec.stochastic_detail.";
+pub(crate) fn enabled(p:&Value)->bool{p["corpusFlowProjection"]["selfSupervision"]["independentDetailFlow"]==POLICY}
+fn rows(g:&Value)->Result<&Vec<Value>>{g["nodes"].as_array().ok_or("E_MODEL: actual independent detail flow graph".into())}
+fn edge(i:usize)->String{format!("value/{i:08}")}
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub(crate) struct Grid{pub(crate) c:usize,pub(crate) h:usize,pub(crate) w:usize,l:usize,pub(crate) lh:usize,pub(crate) lw:usize,pub(crate) f:usize,pub(crate) sub:usize,r:usize}
+impl Grid{
+    fn phase(self)->usize{self.f/self.sub}
+    fn p(self)->Result<usize>{self.phase().checked_mul(self.phase()).and_then(|v|v.checked_mul(3)).ok_or("E_LIMIT: independent visual phase extent".into())}
+    fn state(self)->Result<Vec<usize>>{Ok(vec![1,self.p()?,self.lh,self.lw])}
+    fn offset(self,c:usize,py:usize,px:usize,cy:usize,cx:usize)->usize{(((c*self.phase()+py)*self.phase()+px)*self.lh+cy)*self.lw+cx}
+}
+fn grid(g:&Value)->Result<(Grid,String)>{
+    let seq=rows(g)?;let cut=seq.iter().position(|r|r["op"]=="conv"&&r["inputs"][1]=="parameter/codec.decoder.0.weight").filter(|v|*v>0).ok_or("E_MODEL: exact acquired detail conditioning cut")?;
+    let latent=seq[cut]["inputs"][0].as_str().ok_or("E_MODEL: actual base detail conditioning latent")?;
+    if seq[cut-1]["id"]!=latent{return Err("E_MODEL: exact source codec latent".into());}
+    let [1,c,h,w]:[usize;4]=serde_json::from_value(g["inputs"]["media"]["shape"].clone())? else{return Err("E_SHAPE: actual source image".into());};
+    let [1,l,lh,lw]:[usize;4]=serde_json::from_value(seq[cut-1]["shape"].clone())? else{return Err("E_SHAPE: actual acquired latent".into());};
+    let mut f=1usize;for row in &seq[..cut]{if row["op"]=="conv"{let [y,x]:[usize;2]=serde_json::from_value(row["attrs"]["stride"].clone())?;
+        if y!=x||x==0{return Err("E_MODEL: actual codec stride".into());}f=f.checked_mul(x).ok_or("E_LIMIT: exact codec stride")?;}}
+    let r=g["parameters"]["parameter/codec.encoder.0.weight"]["shape"][0].as_u64().and_then(|v|usize::try_from(v).ok()).ok_or("E_MODEL: actual codec detail rank")?;
+    // A second, finer independent latent at two-pixel observed incidence,
+    // retaining the deterministic decoder's within-subcell pixel detail.
+    // This is a versioned representation, not a user's resolution ceiling.
+    let sub=if f>=4&&f%2==0{2}else{1};
+    if !matches!(c,3|4)||[h,w,l,lh,lw,r].contains(&0)||f<=1||h.div_ceil(f)!=lh||w.div_ceil(f)!=lw{return Err("E_MODEL: exact independent detail grid".into());}
+    let g=Grid{c,h,w,l,lh,lw,f,sub,r};owned_inference::extent(&g.state()?)?;Ok((g,latent.into()))
+}
+fn declarations(g:Grid)->Result<BTreeMap<String,Value>>{
+    let p=g.p()?;let fan=p.checked_add(g.l).and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: independent detail lift")?;
+    let directional=g.r.checked_mul(3).ok_or("E_LIMIT: independent detail spatial fan")?;
+    let mut m=BTreeMap::new();for(name,shape,fanin,zero)in [
+        ("lift.weight",json!([g.r,fan,1,1]),fan,false),
+        ("horizontal.weight",json!([g.r,g.r,1,3]),directional,false),
+        ("vertical.weight",json!([g.r,g.r,3,1]),directional,false),
+        ("project.weight",json!([p,g.r,1,1]),g.r,true)]{
+        m.insert(format!("{PREFIX}{name}"),json!({"dtype":"f32le","shape":shape,"trainable":true,"initializer":if zero{json!({"kind":"constant","value":0.0})}else{json!({"kind":"normal","mean":0.0,"standard_deviation":1./libm::sqrt(fanin as f64)})}}));
+    }Ok(m)
+}
+fn desc(name:&str,d:&Value)->Value{json!({"shape":d["shape"],"dtype":"f32le","owned_name":name.strip_prefix("parameter/").unwrap()})}
+fn inputs(g:Grid)->Result<BTreeMap<String,Value>>{Ok(BTreeMap::from([(STATE.into(),json!({"shape":g.state()?,"dtype":"f32le"})),(TIME.into(),json!({"shape":[1],"dtype":"f32le"}))]))}
+fn branch(g:Grid,latent:&str,start:usize,b:&mut Budget<'_>)->Result<(Vec<Value>,String)>{
+    let mut nodes=Vec::new();let mut add=|op:&str,args:Vec<String>,shape:Value,attrs:Value|->Result<String>{
+        b.branch()?;owned_inference::extent(&owned_inference::integers(&shape)?)?;
+        let id=edge(start.checked_add(nodes.len()).ok_or("E_LIMIT: independent detail field ordinal")?);
+        nodes.push(json!({"id":id,"op":op,"inputs":args,"shape":shape,"attrs":attrs}));Ok(id)
+    };
+    let hidden=json!([1,g.r,g.lh,g.lw]);let clock=json!([1,1,g.lh,g.lw]);
+    let t=add("reshape",vec![TIME.into()],json!([1,1,1,1]),json!({"shape":[1,1,1,1]}))?;
+    let t=add("expand",vec![t],clock.clone(),json!({"shape":clock}))?;
+    let z=add("concat",vec![STATE.into(),latent.into(),t],json!([1,g.p()?+g.l+1,g.lh,g.lw]),json!({"axis":1}))?;
+    let param=|s:&str|format!("{PREFIX}{s}");
+    let x=add("conv",vec![z,param("lift.weight")],hidden.clone(),json!({"stride":[1,1],"padding":[0,0]}))?;
+    let x=add("silu",vec![x],hidden.clone(),json!({}))?;
+    let y=add("conv",vec![x.clone(),param("horizontal.weight")],hidden.clone(),json!({"stride":[1,1],"padding":[0,1]}))?;
+    let y=add("silu",vec![y],hidden.clone(),json!({}))?;
+    let y=add("conv",vec![y,param("vertical.weight")],hidden.clone(),json!({"stride":[1,1],"padding":[1,0]}))?;
+    let y=add("silu",vec![y],hidden.clone(),json!({}))?;
+    let z=add("add",vec![x,y],hidden,json!({}))?;
+    let out=add("conv",vec![z,param("project.weight")],json!(g.state()?),json!({"stride":[1,1],"padding":[0,0]}))?;
+    Ok((nodes,out))
+}
+fn objective()->Value{json!({"kind":"mse","output":OUTPUT,"target":TARGET,"validity":VALIDITY,"weight":1.0})}
+pub(crate) fn verify_tail(p:&Value,g:&Value,start:usize,b:&mut Budget<'_>)->Result<()>{
+    let rs=rows(g)?;let params=g["parameters"].as_object().ok_or("E_MODEL: actual independent detail roster")?;
+    if !enabled(p){if rs.len()!=start||g["outputs"].get(OUTPUT).is_some()||g["inputs"].get(STATE).is_some()||g["inputs"].get(TIME).is_some()||params.keys().any(|v|v.starts_with(PREFIX)){return Err("E_MODEL: undeclared independent detail flow".into());}return Ok(());}
+    let(layout,latent)=grid(g)?;let (nodes,out)=branch(layout,&latent,start,b)?;let names=declarations(layout)?;
+    if rs.get(start..)!=Some(nodes.as_slice())||g["outputs"][OUTPUT]!=out||inputs(layout)?.iter().any(|(k,v)|g["inputs"][k]!=*v)||
+        names.iter().any(|(k,d)|params.get(k)!=Some(&desc(k,d)))||params.keys().any(|v|v.starts_with(PREFIX)&&!names.contains_key(v)){
+        return Err("E_MODEL: exact independent acquired detail field".into());
+    }Ok(())
+}
+pub(crate) fn verify(a:&Value)->Result<()>{
+    let p=&a["source"]["imageProfile"];let params=a["parameters"].as_object().ok_or("E_MODEL: independent detail parameter catalog")?;
+    if enabled(p)&&!super::latent_detail::enabled(p){return Err("E_MODEL: independent detail acquisition preserves original codec detail".into());}
+    let names=if enabled(p){declarations(grid(&a["programs"]["codec"])?.0)?}else{BTreeMap::new()};
+    if names.iter().any(|(k,d)|params.get(k)!=Some(d)||a["source"]["parameterNames"][k]!=k.strip_prefix("parameter/").unwrap())||
+        params.keys().any(|k|k.starts_with(PREFIX)&&!names.contains_key(k)){return Err("E_MODEL: actual independent detail learned slots".into());}Ok(())
+}
+pub(crate) fn verify_objectives(p:&Value,stage:&Value)->Result<()>{
+    let rows=stage["objectives"].as_array().ok_or("E_MODEL: actual detail flow curriculum")?;
+    let count=rows.iter().filter(|r|r["output"]==OUTPUT||r["target"]==format!("/{TARGET}")||r["validity"]==format!("/{VALIDITY}")).count();
+    if !enabled(p){if count!=0||stage["inputs"].get(STATE).is_some()||stage["inputs"].get(TIME).is_some(){return Err("E_MODEL: undeclared independent detail teaching".into());}return Ok(());}
+    let mut o=objective();o["target"]=json!(format!("/{TARGET}"));o["validity"]=json!(format!("/{VALIDITY}"));
+    if count!=1||!rows.contains(&o)||stage["inputs"][STATE]!=format!("/{STATE}")||stage["inputs"][TIME]!=format!("/{TIME}"){
+        return Err("E_MODEL: exact original independent highband targets".into());}Ok(())
+}
+pub(crate) fn serving_cut(g:&Value)->Result<(usize,usize,String,String)>{
+    let(_,latent)=grid(g)?;let rs=rows(g)?;
+    let start=rs.iter().position(|r|r["op"]=="reshape"&&r["inputs"]==json!([TIME])).ok_or("E_MODEL: exact independent detail clock cut")?;
+    let output=g["outputs"][OUTPUT].as_str().ok_or("E_MODEL: actual independent detail velocity")?.to_owned();
+    let end=rs.iter().position(|r|r["id"]==output).ok_or("E_MODEL: exact independent detail output")?+1;
+    Ok((start,end,latent,output))
+}
+pub(crate) fn teacher_input(g:&Value,name:&str,d:&Value)->Result<bool>{
+    if !matches!(name,STATE|TIME)||g["outputs"].get(OUTPUT).is_none(){return Ok(false);}
+    let expected=inputs(grid(g)?.0)?;Ok(expected.get(name)==Some(d))
+}
+pub(crate) fn construct(old:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let a=&old["architecture"];let p=&a["source"]["imageProfile"];
+    if !matches!(a["profile"].as_str(),Some("E01"|"E02"))||!super::latent_detail::enabled(p)||p["corpusFlowProjection"]["selfSupervision"].get("independentDetailFlow").is_some(){return Ok(None);}
+    verify(a)?;crate::native_session::verify_artwork_corpus_heads(a,b)?;
+    let codec=&a["programs"]["codec"];let(g,latent)=grid(codec)?;let(nodes,out)=branch(g,&latent,rows(codec)?.len(),b)?;
+    let bytes=crate::native_program::value_bytes(old,b.limits.memory_bytes,0)?;
+    if bytes.checked_mul(4).and_then(|v|v.checked_add(65536)).is_none_or(|v|v>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: exact independent highband metadata".into());}
+    let mut next=old.clone();let a=&mut next["architecture"];let id=a["profile"].as_str().ok_or("E_MODEL: actual detail profile")?.to_owned();
+    for(k,d)in declarations(g)?{
+        if a["parameters"].get(&k).is_some(){return Err("E_CONFLICT: independent detail slot identity".into());}
+        a["parameters"][&k]=d.clone();a["source"]["parameterNames"][&k]=json!(k.strip_prefix("parameter/").unwrap());
+        a["programs"]["codec"]["parameters"][&k]=desc(&k,&d);
+    }
+    for(k,d)in inputs(g)?{
+        a["programs"]["codec"]["inputs"][&k]=d;let mut boundary=a["boundaries"]["codec"]["inputs"]["media"].clone();
+        boundary["semantic_id"]=json!(format!("asterion:{id}/{k}"));a["boundaries"]["codec"]["inputs"][&k]=boundary;
+    }
+    let codec=&mut a["programs"]["codec"];codec["nodes"].as_array_mut().ok_or("E_MODEL: actual detail codec")?.extend(nodes);codec["outputs"][OUTPUT]=json!(out);
+    let mut port=a["boundaries"]["codec"]["outputs"]["reconstruction"].clone();port["semantic_id"]=json!(format!("asterion:{id}/{OUTPUT}"));a["boundaries"]["codec"]["outputs"][OUTPUT]=port;
+    a["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["independentDetailFlow"]=json!(POLICY);
+    a["limits"]=super::packed_growth::exact_resource_limits(a,&a["source"]["imageProfile"]["architectureLimits"],b)?;
+    let stage=next["acquisition"]["stages"].as_array_mut().and_then(|v|v.iter_mut().find(|r|r["entry"]=="codec")).ok_or("E_MODEL: actual detail course")?;
+    stage["inputs"][STATE]=json!(STATE);stage["inputs"][TIME]=json!(TIME);stage["objectives"].as_array_mut().ok_or("E_MODEL: actual detail objective")?.push(objective());
+    verify(&next["architecture"])?;crate::native_session::verify_artwork_corpus_heads(&next["architecture"],b)?;Ok(Some(next))
+}
+pub(crate) fn exact_successor(old:&Value,new:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    if construct(old,b)?.as_ref()!=Some(new){return Err("E_INCOMPATIBLE: independent detail evolution modified inherited weight or objective".into());}
+    Ok(declarations(grid(&new["architecture"]["programs"]["codec"])?.0)?.into_keys().collect())
+}
+pub(crate) fn capacity(old:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let codec=&old["architecture"]["programs"]["codec"];let(g,l)=grid(codec)?;
+    let elems=|v:&Value|->Result<u64>{Ok(u64::try_from(owned_inference::extent(&owned_inference::integers(v)?)?)?)};
+    let learned=declarations(g)?.values().try_fold(0u64,|s,d|->Result<u64>{Ok(s.checked_add(elems(&d["shape"])?).ok_or("E_LIMIT: detail field weights")?)})?;
+    let (nodes,_)=branch(g,&l,rows(codec)?.len(),b)?;
+    let mut total=0u64;let mut largest=0u64;for r in nodes{let n=elems(&r["shape"])?;total=total.checked_add(n).ok_or("E_LIMIT: detail field activations")?;largest=largest.max(n);}
+    let state=owned_inference::extent(&g.state()?)? as u64;
+    Ok(json!({"schema":POLICY,"identity":ID,"stateShape":g.state()?,"pixelCell":g.f,"subcell":g.sub,"newParameters":learned,"masterAndAdamBytes":learned.checked_mul(20).ok_or("E_LIMIT: detail field durable bytes")?,
+        "retainedAndRollbackBytes":learned.checked_mul(40).ok_or("E_LIMIT: detail field rollback")?,"sumOfNewNodeF32Bytes":total.checked_mul(4).ok_or("E_LIMIT: detail field activation")?,
+        "largestNewNodeF32Bytes":largest.checked_mul(4).ok_or("E_LIMIT: detail field tensor")?,"newForwardDenseMultiplyAccumulates":u64::try_from(g.lh as u128*g.lw as u128*learned as u128)?,
+        "derivedStateTargetSupportBytes":state.checked_mul(24).ok_or("E_LIMIT: exact prepared detail field")?,"fullTrainingWorkspaceMeasured":false,"qualityVerified":false}))
+}
+/// Same normalized grid for original supervision and serving projection.
+pub(crate) fn geometry(media:&[usize],state:&[usize],latent:&[usize],f:usize,sub:usize)->Result<Grid>{
+    let [1,c,h,w]=media else{return Err("E_SHAPE: actual base detail raster".into());};let [1,l,lh,lw]=latent else{return Err("E_SHAPE: actual base detail latent".into());};
+    if !matches!(*c,3|4)||[*h,*w,*l,*lh,*lw].contains(&0)||f<2||sub==0||f%sub!=0||h.div_ceil(f)!=*lh||w.div_ceil(f)!=*lw{return Err("E_SHAPE: actual independent detail geometry".into());}
+    let g=Grid{c:*c,h:*h,w:*w,l:*l,lh:*lh,lw:*lw,f,sub,r:1};
+    if g.state()?.as_slice()!=state{return Err("E_SHAPE: exact independent detail output state".into());}Ok(g)
+}
+pub(crate) fn serving_geometry(codec:&Value)->Result<Value>{let(g,_)=grid(codec)?;Ok(json!({"schema":POLICY,"state":g.state()?,"pixelCell":g.f,"subcell":g.sub}))}
+fn alpha(g:Grid,media:&Tensor,at:usize)->f64{if g.c==4{(f64::from(media.values[3*g.h*g.w+at])+1.)*0.5}else{1.}}
+/// Exact original observed subcell mean relative to its acquired-latent
+/// cell mean. Transparent, padding and unobserved pixels do not teach RGB.
+pub(crate) fn targets(codec:&Value,media:&Tensor,extent:&Tensor,mask:&[f32],seed:&Value,b:&mut Budget<'_>)->Result<(Tensor,f32,Tensor,Tensor)>{
+    let(g,_)=grid(codec)?;let shape=g.state()?;let count=owned_inference::extent(&shape)?;
+    if media.shape!=vec![1,g.c,g.h,g.w]||media.values.len()!=mask.len()||extent.shape!=media.shape||extent.values.len()!=mask.len(){return Err("E_SHAPE: original detail image and support".into());}
+    let work=(media.values.len()as u64).checked_mul(32).ok_or("E_LIMIT: original highband preparation")?;b.charge(work,0)?;
+    let mem=(count as u64).checked_mul(24).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: original detail flow workspace")?;
+    if mem>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: exact observed independent detail targets".into());}
+    let mut target=vec![0f32;count];let mut valid=vec![0f32;count];let phase=g.phase();let area=g.h*g.w;
+    for c in 0..3{for cy in 0..g.lh{b.check()?;for cx in 0..g.lw{
+        let mut sums=vec![0f64;phase*phase];let mut mass=vec![0f64;phase*phase];let mut emphasis=vec![0f64;phase*phase];let mut total=0.;let mut weight=0.;
+        for dy in 0..g.f.min(g.h-cy*g.f){for dx in 0..g.f.min(g.w-cx*g.f){
+            let at=(cy*g.f+dy)*g.w+cx*g.f+dx;let i=c*area+at;
+            let m=f64::from(extent.values[i])*alpha(g,media,at);let e=f64::from(mask[i])*alpha(g,media,at);if !m.is_finite()||!e.is_finite()||!(0.0..=1.0).contains(&m)||e<0.||e>m{return Err("E_EVIDENCE: exact visible original detail support".into());}
+            let p=dy/g.sub*phase+dx/g.sub;let v=f64::from(media.values[i]);
+            if m>0.{sums[p]+=m*v;mass[p]+=m;emphasis[p]+=e;total+=m*v;weight+=m;}
+        }}
+        if weight>0.{let mean=total/weight;for py in 0..phase{for px in 0..phase{
+            let p=py*phase+px;let at=g.offset(c,py,px,cy,cx);
+            if mass[p]>0.{target[at]=(sums[p]/mass[p]-mean)as f32;valid[at]=(emphasis[p]/(g.sub*g.sub)as f64)as f32;}
+        }}}
+    }}}
+    let mut numeric=owned_inference::Budget::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));let c=b.cancellation();
+    let result=crate::owned_artwork_flow::coordinates(Tensor::new(shape.clone(),target)?,seed,&mut numeric,c);
+    b.record_observed(numeric.work,0,false)?;let (state,t,velocity)=result?;
+    Ok((state,t,velocity,Tensor::new(shape,valid)?))
+}
+/// Independent exact global coordinate noise; overlapping aligned windows
+/// observe the same phase state at each shared latent cell.
+pub(crate) fn noise(g:Grid,seed:&[u8],x:usize,y:usize,canvas:[usize;2],b:&mut Budget<'_>)->Result<Tensor>{
+    if x%g.f!=0||y%g.f!=0{return Err("E_SCOPE: independent detail must use aligned global pixel phases".into());}
+    let shape=g.state()?;let mut values=Vec::with_capacity(owned_inference::extent(&shape)?);
+    let mut prefix=Sha256::new();prefix.update(b"asterion.independent-original-highband-noise/1");prefix.update(seed);
+    for v in canvas{prefix.update((v as u64).to_le_bytes());}
+    for c in 0..g.p()?{for j in 0..g.lh{b.check()?;b.charge((g.lw as u64)*128,0)?;for i in 0..g.lw{
+        let mut hash=prefix.clone();for v in [c,x/g.f+i,y/g.f+j]{hash.update((v as u64).to_le_bytes());}
+        let h=hash.finalize();let unit=|i:usize|(u32::from_le_bytes(h[i..i+4].try_into().unwrap())as f64+0.5)/4294967296.;
+        values.push((libm::sqrt(-2.*libm::log(unit(0)))*libm::cos(std::f64::consts::TAU*unit(4)))as f32);
+    }}}
+    Tensor::new(shape,values)
+}
+/// Replace only the inter-subcell RGB detail. The actual decoder's
+/// intra-subcell spatial detail, weighted coarse cell mean and alpha remain;
+/// scaling within signed-unit gamut preserves the coarse mean without clip.
+pub(crate) fn apply(g:Grid,base:&Tensor,detail:&Tensor,b:&mut Budget<'_>)->Result<Tensor>{
+    if base.shape!=vec![1,g.c,g.h,g.w]||detail.shape!=g.state()?{return Err("E_SHAPE: exact acquired independent detail field".into());}
+    let n=base.values.len();b.charge((n as u64).checked_mul(72).ok_or("E_LIMIT: actual native detail composition")?,0)?;
+    let mut out=base.clone();let phase=g.phase();let area=g.h*g.w;
+    for c in 0..3{for cy in 0..g.lh{b.check()?;for cx in 0..g.lw{
+        let mut sum=vec![0.;phase*phase];let mut mass=vec![0.;phase*phase];let mut total=0.;let mut weight=0.;
+        let(h,w)=(g.f.min(g.h-cy*g.f),g.f.min(g.w-cx*g.f));
+        for dy in 0..h{for dx in 0..w{let at=(cy*g.f+dy)*g.w+cx*g.f+dx;let p=dy/g.sub*phase+dx/g.sub;
+            let m=alpha(g,base,at);let v=f64::from(base.values[c*area+at]);if m>0.{sum[p]+=m*v;mass[p]+=m;total+=m*v;weight+=m;}
+        }}
+        if weight<=0.{continue;}
+        let mean=total/weight;let mut new=vec![0.;phase*phase];let mut center=0.;
+        for py in 0..phase{for px in 0..phase{let p=py*phase+px;if mass[p]>0.{sum[p]/=mass[p];new[p]=f64::from(detail.values[g.offset(c,py,px,cy,cx)]);center+=mass[p]*new[p];}}}
+        center/=weight;
+        let mut scale=1.0f64;
+        let residual=|dx:usize,dy:usize|{let at=(cy*g.f+dy)*g.w+cx*g.f+dx;let p=dy/g.sub*phase+dx/g.sub;(at,f64::from(base.values[c*area+at])-sum[p]+new[p]-center)};
+        for dy in 0..h{for dx in 0..w{let(at,r)=residual(dx,dy);if alpha(g,base,at)>0.{
+            if r>0.{scale=scale.min((1.-mean)/r);}else if r<0.{scale=scale.min((-1.-mean)/r);}
+        }}}
+        for dy in 0..h{for dx in 0..w{let(at,r)=residual(dx,dy);if alpha(g,base,at)>0.{out.values[c*area+at]=(mean+scale.clamp(0.,1.)*r).clamp(-1.,1.)as f32;}}}
+    }}}
+    Ok(out)
+}
+
+#[cfg(test)]mod tests{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    #[test]fn native_independent_detail_field_is_exactly_new_and_recoverable()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:200_000_000,..Default::default()},&stop);
+        use crate::owned_artwork_corpus as lesson;
+        for id in ["E01","E02"]{
+            let mut old=lesson::growth::seed_fixture(id)?;
+            old["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]=json!({"schema":format!("asterion.{}-same-original-interventions/1",id.to_lowercase()),"regions":true,"contours":id=="E01"});
+            let old=lesson::interior::construct(&old,&mut b)?.unwrap();
+            let old=lesson::codec_radiance::construct(&old,&mut b)?.unwrap();
+            let old=lesson::latent_detail::construct(&old,&mut b)?.unwrap();
+            let next=construct(&old,&mut b)?.unwrap();assert_eq!(exact_successor(&old,&next,&mut b)?.len(),4);
+            let a=&old["architecture"];let z=&next["architecture"];let prior=&a["programs"]["codec"];let g=&z["programs"]["codec"];
+            assert_eq!(rows(g)?.get(..rows(prior)?.len()),Some(rows(prior)?.as_slice()));
+            assert!(a["parameters"].as_object().unwrap().iter().all(|(k,v)|z["parameters"][k]==*v));
+            assert_eq!(a["programs"]["native-conditioning"],z["programs"]["native-conditioning"]);
+            assert_eq!(g["inputs"][STATE]["shape"],json!([1,192,32,32]));
+            let cut=serving_cut(g)?;assert_eq!(cut.0,rows(prior)?.len());
+            let head=crate::native_session::initial_acquisition::artwork_corpus_publication_heads(z,&mut b)?;
+            let actual=&head[ID]["program"];
+            assert_eq!(actual["field"]["inputs"]["latent"]["shape"],json!([1,16,32,32]));
+            assert_eq!(actual["field"]["inputs"]["state"]["shape"],json!([1,192,32,32]));
+            assert_eq!(actual["field"]["parameters"].as_object().unwrap().len(),4);
+            assert_eq!(capacity(&old,&mut b)?["newParameters"],50240);
+            let mut tamper=next.clone();
+            tamper["architecture"]["programs"]["codec"]["nodes"][cut.0+2]["inputs"][1]=json!("texture_source");
+            assert!(crate::native_session::verify_artwork_corpus_heads(&tamper["architecture"],&mut b).is_err());
+        }Ok(())
+    }
+    #[test]fn independent_phase_state_is_globally_aligned_and_preserves_coarse_visible_mean()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let g=geometry(&[1,4,5,7],&[1,12,2,2],&[1,2,2,2],4,2)?;
+        let a=noise(g,b"same seed",0,0,[16,16],&mut b)?;
+        let z=noise(g,b"same seed",4,0,[16,16],&mut b)?;
+        for c in 0..12{for y in 0..2{assert_eq!(a.values[(c*2+y)*2+1].to_bits(),z.values[(c*2+y)*2].to_bits());}}
+        let area=35;let mut pixels=vec![0.0f32;area*4];
+        for i in 0..area{for c in 0..3{pixels[c*area+i]=(i%7)as f32*0.1-0.35;}pixels[3*area+i]=if i==0{-1.}else if i%5==0{0.}else{1.};}
+        let base=Tensor::new(vec![1,4,5,7],pixels)?;
+        let changed=apply(g,&base,&a,&mut b)?;
+        assert_eq!(base.values[3*area..],changed.values[3*area..]);assert_eq!(base.values[0],changed.values[0]);
+        assert!(changed.values!=base.values);
+        for c in 0..3{for cy in 0..2{for cx in 0..2{
+            let mut old=0.;let mut new=0.;for y in cy*4..((cy+1)*4).min(5){for x in cx*4..((cx+1)*4).min(7){
+                let i=y*7+x;let m=alpha(g,&base,i);old+=m*f64::from(base.values[c*area+i]);new+=m*f64::from(changed.values[c*area+i]);
+            }}assert!((old-new).abs()<1e-6);
+        }}}
+        Ok(())
+    }
+}

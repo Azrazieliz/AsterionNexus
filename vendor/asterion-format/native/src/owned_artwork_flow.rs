@@ -161,6 +161,7 @@ fn encoder_root(graph:&Value,shape:&Value,prefix:&str)->Result<Value>{
             let mut expected=media.clone();expected["shape"]=json!([1,1,dims[2],dims[3]]);
             if descriptor==&expected&&graph["outputs"].as_object().is_some_and(|m|m.keys().any(|k|k.starts_with("observed_radiance_"))){continue;}
         }
+        if prefix=="parameter/codec."&&crate::owned_artwork_corpus::stochastic_detail::teacher_input(graph,name,descriptor)?{continue;}
         return Err("E_MODEL: unrelated acquired codec input".into());
     }
     let parameter_prefix=format!("{prefix}encoder.");

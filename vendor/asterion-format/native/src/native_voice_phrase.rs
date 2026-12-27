@@ -1,7 +1,7 @@
 //! Produce and read back one exact E06 phrase. Host concatenation can cross
 //! language boundaries only at explicit phrase breaks. No universal locale,
 //! speaker identity, intelligibility or correct pronunciation is inferred.
-use crate::native_program::{voice_pronunciation_choice as pronunciation_choice,voice_spectral_realization as spectral_realization};
+use crate::native_program::{voice_pronunciation_choice as pronunciation_choice,voice_spectral_realization as spectral_realization,voice_pitch_realization as pitch_realization};
 use super::*;
 use sha2::{Sha256,Digest as _};
 #[path="native_voice_condition_proof.rs"] mod condition_proof;
@@ -565,6 +565,7 @@ impl NativeSession{
                 "phoneCapacity":capacity,"textBytes":bytes,"inventory":entries,"independentAcceptance":false,
                 "nativePlanner":manifest.exports.contains_key("plan/voice")});
             if config["pronunciationChoicePolicy"]==pronunciation_choice::POLICY{result["pronunciationChoicePolicy"]=json!(pronunciation_choice::POLICY);}
+            if config["pitchRealizationPolicy"]==pitch_realization::POLICY{result["pitchRealizationPolicy"]=json!(pitch_realization::POLICY);}
             if config["spectralRealizationPolicy"]==spectral_realization::POLICY{result["spectralRealizationPolicy"]=json!(spectral_realization::POLICY);}
             if config["deliveryControlPolicy"]==delivery_control::POLICY{result["deliveryControlPolicy"]=json!(delivery_control::POLICY);}
             if config["acousticStressPolicy"]==delivery_control::ACOUSTIC_STRESS_POLICY{result["acousticStressPolicy"]=json!(delivery_control::ACOUSTIC_STRESS_POLICY);}
@@ -681,6 +682,11 @@ impl NativeSession{
             if locale.is_empty()||*lang!=locale{return Err("E_SCOPE: corrections require one matching inventory language".into())}
         }
         if delivery.is_some()&&!notes.is_empty(){return Err("E_SCOPE: exact authored singing durations remain independent".into())}
+        let realize_pitch=q["pitchRealizationPolicy"]==pitch_realization::POLICY;
+        if q.get("pitchRealizationPolicy").is_some()&&(!realize_pitch||config["pitchRealizationPolicy"]!=pitch_realization::POLICY||
+            config["prosodyPitchProjection"]!=prosody::RELATIVE_PITCH_POLICY||q["reviewTransition"]==true||planning||!phones.is_empty()||!notes.is_empty()){
+            return Err("E_SCOPE: acquired own-wave expressive pitch realization unavailable".into())
+        }
         let realize_spectrum=q["spectralRealizationPolicy"]==spectral_realization::POLICY;
         if q.get("spectralRealizationPolicy").is_some()&&(!realize_spectrum||config["spectralRealizationPolicy"]!=spectral_realization::POLICY||
             config["prosodySpectralProjection"]!=prosody::SPECTRAL_POLICY||q["reviewTransition"]==true||planning||!phones.is_empty()||!notes.is_empty()){
@@ -762,6 +768,7 @@ impl NativeSession{
         let features=causal.as_ref().and_then(continuity::State::features);
         let mut input=json!({"instruction":text,"revision":self.source.revision(),"seed":seed,"phones":phones,"notes":notes,
             "visualKnowledge":q["knowledge"]});
+        if realize_pitch{input["voicePitchRealizationPolicy"]=json!(pitch_realization::POLICY);}
         if realize_spectrum{input["voiceSpectralRealizationPolicy"]=json!(spectral_realization::POLICY);}
         if select_pronunciation{input["voicePronunciationChoice"]=json!(pronunciation_choice::POLICY);input["voicePronunciationLanguage"]=json!(locale);}
         if let Some(value)=delivery{input["voiceDelivery"]=value.clone();}
@@ -856,6 +863,7 @@ impl NativeSession{
             power[k]+=(code as f64/8388608.).powi(2);pcm.push(code);
         }
         if pcm.len()!=end*channels{return Err("E_INCOMPLETE: vocal waveform truncated".into())}
+        if realize_pitch{pitch_realization::verify(&payload["pitchRealization"],end,channels)?;}
         if realize_spectrum{spectral_realization::verify(&payload["spectralRealization"],end,channels)?;}
         let rms=power.into_iter().zip(segments).map(|(x,s)|{
             let frames=s["end"].as_u64().unwrap_or(0)-s["start"].as_u64().unwrap_or(0);
@@ -905,6 +913,7 @@ impl NativeSession{
             "language":language,"explicitCorrection":!phones.is_empty(),"timeline":timeline,"segmentRms":rms,
             "wavSha256":artifact["sha256"],"pcm24":pcm,"intelligibility":"unverified","canonicalIdentity":null});
         if select_pronunciation{output["pronunciationChoice"]=payload["pronunciationChoice"].clone();}
+        if realize_pitch{output["pitchRealization"]=payload["pitchRealization"].clone();}
         if realize_spectrum{output["spectralRealization"]=payload["spectralRealization"].clone();}
         if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
         if let Some(value)=delivery{

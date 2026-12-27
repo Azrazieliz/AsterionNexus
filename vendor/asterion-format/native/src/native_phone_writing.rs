@@ -166,6 +166,8 @@ pub(super) fn observe(session:&NativeSession,q:&Value,mut draft:File,b:&mut Budg
         session.writing_section(&request,b,cancel.clone())
     };
     let allowance=b.limits.memory_bytes/24;
+    let controller=matches!(q["writerControllerPolicy"].as_str(),Some("nexus.writer-controller-refresh/1"|"nexus.writer-semantic-documents/1"));
+    let mut opening_semantic=Value::Null;let mut previous_semantic=Value::Null;let mut recall_semantic=Value::Null;
     for i in 0..events.len(){
         let closing=i+1==events.len();
         let mut request=if i==0{json!({"mode":"open"})}else{
@@ -177,7 +179,38 @@ pub(super) fn observe(session:&NativeSession,q:&Value,mut draft:File,b:&mut Budg
             request["sectionOrdinal"]=json!(i+1);
             Some(excerpt)
         }else{None};
+        if controller{
+            // Exercise the normal acquired semantic readback and actual
+            // continuity context on both arms; prior source's signed
+            // controller determines whether it can recover bridge claims.
+            // The private chronology/recall answer never enters generation.
+            request["retainNarrativeSemantic"]=json!(true);
+            if i>0{
+                let mut carried=BTreeMap::<usize,Value>::new();
+                if !opening_semantic.is_null(){carried.insert(1,opening_semantic.clone());}
+                if !previous_semantic.is_null(){carried.insert(i,previous_semantic.clone());}
+                if recall_source.is_some()&&!recall_semantic.is_null(){if let Some(at)=recall{carried.insert(at,recall_semantic.clone());}}
+                if !carried.is_empty(){
+                    request["sectionOrdinal"]=json!(i+1);
+                    request["manuscriptSemantic"]=json!(carried.into_iter().map(|(section,observation)|json!({"section":section,"observation":observation})).collect::<Vec<_>>());
+                    request["manuscriptAgendaPolicy"]=json!("character-objective-recall/5");
+                    request["manuscriptTrajectoryPolicy"]=json!("source-state-trajectories/1");
+                    request["temporalFrontierPolicy"]=json!("scoped-transitive-repair/1");
+                }
+            }
+        }
         let result=render(request,b)?;
+        if controller{
+            let observed=result.get("narrativeObservation").cloned().unwrap_or(Value::Null);
+            if !observed.is_null(){
+                let n=crate::native_program::value_bytes(&observed,b.limits.memory_bytes,0)?;
+                if n.checked_mul(3).is_none_or(|n|n>b.limits.memory_bytes/4){return Err("E_RESOURCE_EXHAUSTED: actual matched Writer semantic carry".into())}
+                b.charge(n,0)?;
+            }
+            if i==0{opening_semantic=observed.clone();}
+            if recall==Some(i+1){recall_semantic=observed.clone();}
+            previous_semantic=observed;
+        }
         if let Some(source)=recall_source{
             if !readback(&source,&result,operative::field(truth,"recall")?,b)?{recall_failures+=1;}
             operations.update(operative::digest_metered("phone-writing-earlier-excerpt/1",
@@ -285,6 +318,7 @@ pub(super) fn observe(session:&NativeSession,q:&Value,mut draft:File,b:&mut Budg
     errors["contradictions"]=json!(original.violations+selected.violations);
     errors["missedConclusion"]=json!(original.closure+selected.closure);
     errors["failedRevision"]=json!(failures);errors["verifiedExport"]=json!(1);
+    if controller{errors["writerControllerComparison"]=q["writerControllerPolicy"].clone();}
     if let Some(at)=recall{
         errors["earlierSection"]=json!(at);
         errors["failedRecall"]=json!(recall_failures);

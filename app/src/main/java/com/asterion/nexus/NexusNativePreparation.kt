@@ -84,8 +84,11 @@ internal object NexusNativePreparation {
     }
     private fun schedule(c:Context,id:String,generation:Long){
         val conditions=Constraints.Builder().setRequiresStorageNotLow(true)
-        if(read(c,id)?.let{it.optBoolean("automaticArtwork")||it.optBoolean("animationOriginalPreparation")||it.optBoolean("soundOriginalPreparation")||it.optBoolean("writingOriginalPreparation")}==true)conditions.setRequiresBatteryNotLow(true)
-            .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+        val job=read(c,id)
+        if(job?.let{it.optBoolean("automaticArtwork")||it.optBoolean("animationOriginalPreparation")||it.optBoolean("soundOriginalPreparation")||it.optBoolean("writingOriginalPreparation")}==true){
+            conditions.setRequiresBatteryNotLow(true)
+            if(job?.has("animationLabPopulation")!=true)conditions.setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+        }
         val request=OneTimeWorkRequestBuilder<NexusNativePreparationWorker>()
             .setInputData(workDataOf("id" to id,"generation" to generation))
             .setConstraints(conditions.build())
@@ -198,6 +201,20 @@ internal object NexusNativePreparation {
             .put("inventoryKey",UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
             .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis())
             .put("geometryOriginalPreparation",true).put("geometryLabDigest",digest).put("geometryLabPopulation",population)
+        write(c,job);schedule(c,id,1);return id
+    }
+    @Synchronized fun startAnimationLab(c:Context,population:JSONObject):String{
+        require(population.getString("schema")=="nexus.animation-lab-population/1"&&NexusCorpusProtocol.sha.matches(population.getString("approval")))
+        require(population.getJSONArray("items").length()>=3)
+        val owner=NexusPartnerBridge.embeddedOwner(c);val scope=NexusCorpusConsent.scopes(c,owner).single{it.kind=="registry-all"}
+        val digest=NexusCorpusProtocol.digest(population)
+        records(c).firstOrNull{!it.has("artworkPartitionRole")&&it.optString("animationLabDigest")==digest&&
+            it.optString("state") in setOf("queued","running","prepared","paused","blocked")}?.let{return it.getString("id")}
+        val id=UUID.randomUUID().toString()
+        val job=JSONObject().put("id",id).put("collection",scope.id).put("mimes",JSONArray().put("model/gltf-binary"))
+            .put("inventoryKey",UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
+            .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis())
+            .put("animationOriginalPreparation",true).put("animationLabDigest",digest).put("animationLabPopulation",population)
         write(c,job);schedule(c,id,1);return id
     }
     /** Geometry uses the same retained incremental Library inventory, but

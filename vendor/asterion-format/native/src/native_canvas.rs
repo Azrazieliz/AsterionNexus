@@ -489,6 +489,23 @@ impl NativeSession{
             return Err("E_CAPACITY: regional flow needs a usable 8+ pixel learned grid and bounded working set".into())
         }
         let texture_requested=q["artworkTextureCodec"]==true;
+        use crate::owned_artwork_corpus::stochastic_detail as independent_detail;
+        let independent_requested=q["artworkIndependentDetailFlow"]==independent_detail::POLICY;
+        let independent_config=if studio&&(q["mode"]=="inspect"||independent_requested)&&manifest.exports.contains_key(&op("detail-flow")){
+            let program=self.canvas_program(&op("detail-flow"),b)?;
+            let declared=&program["artworkIndependentDetailFlow"];
+            if declared["schema"]!=independent_detail::POLICY||program["field"]["inputs"]["latent"]["shape"]!=json!([1,lc,lh,lw])||
+                declared["state"]!=program["field"]["inputs"]["state"]["shape"]||program["field"]["outputs"]["velocity"].as_str().is_none(){return Err("E_INTEGRITY: actual signed independent detail flow".into());}
+            let state=crate::owned_inference::integers(&declared["state"])?;
+            let f=usize::try_from(declared["pixelCell"].as_u64().ok_or("E_MODEL: actual detail flow pixel cell")?)?;
+            let sub=usize::try_from(declared["subcell"].as_u64().ok_or("E_MODEL: actual detail flow subcell")?)?;
+            Some((declared.clone(),independent_detail::geometry(&[1,channels,h,w],&state,&[1,lc,lh,lw],f,sub)?))
+        }else{None};
+        if q.get("artworkIndependentDetailFlow").is_some()&&(!independent_requested||independent_config.is_none()||texture_requested||correction||
+            !creative_coverage||!matches!(artwork,Some(ArtworkPhase::Foundation|ArtworkPhase::FineConstruction))||q["artworkLattice"]["kind"]=="velocity"){
+            return Err("E_SCOPE: actual independent detail production candidate".into());
+        }
+
         let latent_detail_requested=q["artworkLatentDetail"]==crate::owned_artwork_corpus::latent_detail::POLICY;
         let latent_detail_available=if studio&&(q["mode"]=="inspect"||latent_detail_requested)&&manifest.exports.contains_key(&op("latent-detail")){
             let graph=self.canvas_program(&op("latent-detail"),b)?;
@@ -579,6 +596,7 @@ impl NativeSession{
                 "sceneBaseWorkPerPixel":512,"scenePartWorkPerPixel":256,"sceneLinkWorkPerPixel":32}});
         if studio{
             config["artworkHead"]=json!(label);
+            if let Some((declared,_))=&independent_config{config["artworkIndependentDetailFlow"]=declared.clone();}
             if latent_detail_available{config["artworkLatentDetail"]=json!(crate::owned_artwork_corpus::latent_detail::POLICY);}
             if !specialist_catalog.is_null(){config["artworkSpecialistCatalog"]=specialist_catalog;}
             if let Some(scale)=texture_scale{config["artworkTextureCodec"]=json!(true);config["artworkTextureScale"]=json!(scale);}
@@ -1474,7 +1492,8 @@ impl NativeSession{
         state
         };
         let mut latent_detail_receipt=Value::Null;
-        let raw=if let Some(media)=packed_raster{media}else{
+        let independent_latent=independent_requested.then(||state.clone());
+        let mut raw=if let Some(media)=packed_raster{media}else{
             let detail_state=if latent_detail_requested{Some(state.clone())}else{None};
             let mut decoded=call("decode",json!({"latent":state}),b)?;
             let base=decoded["outputs"]["media"].take();
@@ -1504,6 +1523,40 @@ impl NativeSession{
             }else{base}
         };
         if raw["shape"]!=json!([1,channels,h,w]){return Err("E_SHAPE: actual decoded region".into())}
+        let mut independent_receipt=Value::Null;
+        if let(Some(latent),Some((declared,g)))=(independent_latent,independent_config){
+            if x%g.f!=0||y%g.f!=0{return Err("E_SCOPE: actual global independent detail phase alignment".into());}
+            let state_shape=crate::owned_inference::integers(&declared["state"])?;
+            let state_count=crate::owned_inference::extent(&state_shape)? as u64;
+            let workspace=state_count.checked_mul(96).ok_or("E_LIMIT: independent detail native state")?;
+            // Preserve actual decoded baseline and final application grant.
+            // Any failure of model resources leaves the original candidate
+            // rather than inventing noise/sharpening or discarding the base.
+            let memory=workspace.checked_add((n as u64).checked_mul(channels as u64).and_then(|v|v.checked_mul(48)).ok_or("E_LIMIT: independent detail baseline")?).ok_or("E_LIMIT: detail flow workspace")?;
+            let tail=(n as u64).checked_mul(4096).ok_or("E_LIMIT: final detail candidate work")?;
+            let mut state="resource-deferred-base";
+            if tail<b.limits.work.saturating_sub(b.work){
+                if let Ok(_hold)=self.reserve_external(memory){
+                    let before=b.limits.work;b.limits.work=before-tail;
+                    let attempt=(||->Result<Value>{
+                        let seed=bytes(operative::field(q,"seed")?,32)?;
+                        let initial=independent_detail::noise(g,&seed,x,y,[cw,ch],b)?;
+                        let args=json!({"tensors":{"latent":latent,"state":crate::native_kernels::compact_f32_record(&initial.shape,initial.values)?,"time":{"shape":[1],"values":[0.0]}},"controls":{"steps":steps.unwrap_or(regional_steps)}});
+                        let mut observed=call("detail-flow",args,b)?;
+                        let generated=crate::native_kernels::tensor_for(&observed["outputs"]["state"].take(),&Value::Null)?;
+                        let base=crate::native_kernels::tensor_for(&raw,&Value::Null)?;
+                        let refined=independent_detail::apply(g,&base,&generated,b)?;
+                        Ok(json!({"shape":refined.shape,"values":refined.values,"dtype":"float32"}))
+                    })();b.limits.work=before;
+                    match attempt{Ok(v)=>{raw=v;state="actual-independent-latent-flow";},Err(e)=>{
+                        b.check()?;let message=e.to_string();if !["E_RESOURCE","E_BUDGET","E_PENDING","E_UNAVAILABLE"].iter().any(|s|message.contains(s)){return Err(e);}
+                    }}
+                }
+            }
+            independent_receipt=json!({"schema":independent_detail::POLICY,"state":state,"field":declared,"actualGlobalPhase":[x/g.f,y/g.f],
+                "independentState":true,"sourceRasterInput":false,"teacherTargetsAllocated":false,"baseCellColorMeanRetained":true,"baseCoverageRetained":true,"qualityAccepted":false});
+        }
+
         let global_style=if let Some(frame)=q.get("artworkStyleRankFrame"){
             if !studio||!creative_coverage||!(stage=="refine"||lattice_decode)||artwork.is_none(){return Err("E_SCOPE: global K04 rank belongs to actual progressive Artwork or shared foundation decode".into());}
             Some(crate::visual_transfer::style_rank::GlobalToneRanks::parse(frame,&q["knowledge"],b)?)
@@ -1731,6 +1784,7 @@ impl NativeSession{
         let mut answer=json!({"revision":self.source.revision(),"rgba":out,"width":w,"height":h,
             "detailChangeRms":libm::sqrt(innovation/(3*n)as f64),"qualityAccepted":false});
         if !latent_detail_receipt.is_null(){answer["artworkLatentDetail"]=latent_detail_receipt;}
+        if !independent_receipt.is_null(){answer["artworkIndependentDetailFlow"]=independent_receipt;}
         if !executed_specialist_route.is_null(){answer["artworkSpecialistRouting"]=executed_specialist_route;}
         if !executed_packed_route.is_null(){answer["artworkTextureSpecialistRouting"]=executed_packed_route;}
         if let Some(actual)=reference_applied{

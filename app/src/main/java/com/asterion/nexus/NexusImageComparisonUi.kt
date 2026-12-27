@@ -569,6 +569,12 @@ internal fun NexusProbeUi(profile:String){
                 checkNotNull(NexusIntegratedExecutables.probeReview(c,"E06"))
             }
         }){Text("Review upgraded Voice controller without retraining")}
+        if(frozen&&profile=="E07")OutlinedButton(enabled=pending==null,onClick={
+            update(saved={message="Retained Writer controller comparison prepared. Compare complete documents through independent review; the accepted edition remains in use."}){signal->
+                NexusIntegratedLearning.refreshWriterController(c,old,signal)
+                checkNotNull(NexusIntegratedExecutables.probeReview(c,"E07"))
+            }
+        }){Text("Review upgraded Writer controller without retraining")}
         if(!frozen)Button(enabled=pending==null,onClick={update{NexusProductionComparison.configure(c,profile,old,true,allow)}}){
             Text("Freeze and compare the next trial")
         }

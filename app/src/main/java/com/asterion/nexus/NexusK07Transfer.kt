@@ -194,6 +194,12 @@ internal object NexusK07Transfer {
             }
         }
     }
+    internal fun byRevision(c:Context,namespace:String,revision:String):JSONObject?=exclusive(c){
+        val saved=read(c)
+        if(saved?.optString("phase")=="local-k07"&&saved.getJSONObject("owner").getString("namespace")==namespace)
+            NexusK07Catalog.selectedRevision(c,saved,revision)?.let{return@exclusive it}
+        NexusFirstFiles.entries(c).singleOrNull{it.optString("profile")=="K07"&&it.optString("namespace")==namespace&&it.optString("revision")==revision}
+    }
     internal fun working(c:Context,row:JSONObject,signal:CancellationSignal):File=exclusive(c){
         val state=requireNotNull(read(c))
         val file=retainedFile(c,state,signal)

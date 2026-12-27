@@ -7,8 +7,9 @@ import org.json.JSONArray
  * reference/Index witness even if some K01 graph comparisons are unavailable. */
 object CoreE08ReviewPriority{
     data class Hint(val identity:String,val reviewedRetrieval:Boolean,val agreeingIdentifiedRegions:Int,
-                    val unscoredReferenceRegions:Int=0,val independentIndexRegions:Int=0){
+                    val unscoredReferenceRegions:Int=0,val independentIndexRegions:Int=0,val indexedReferenceRegions:Int=0){
         fun explanation()=when{
+            indexedReferenceRegions>0->"reference geometry and independently authored K07 attributes; calibrated comparison unavailable"
             independentIndexRegions>0 && unscoredReferenceRegions>0->"K07 attributes, reference geometry and reviewed visual contrast; some comparisons unavailable"
             independentIndexRegions>0->"K07 attributes and reviewed visual contrast; linked Character reference unavailable"
             unscoredReferenceRegions>0->"reference geometry and reviewed visual contrast; calibrated comparison unavailable"
@@ -25,6 +26,7 @@ object CoreE08ReviewPriority{
         var identified=0
         var unscored=0
         var index=0
+        var indexedReference=0
         for(i in 0 until members.length()){
             val member=members.getJSONObject(i)
             val chosen=if(member.optString("status")=="identified-inferred"&&member.opt("canonical_write")==false&&
@@ -49,19 +51,20 @@ object CoreE08ReviewPriority{
                         when(basis){
                             "unscored-reference-and-reviewed-retrieval"->unscored++
                             "independent-index-and-reviewed-contrast"->index++
+                            "reference-geometry-and-signed-index"->indexedReference++
                             else->return null
                         }
                     }
                     else->return null
                 }
                 reviewHints++
-                reviewedRetrieval=reviewedRetrieval||basis!="geometry-only"
+                reviewedRetrieval=reviewedRetrieval||basis in setOf("geometry-and-reviewed-retrieval","unscored-reference-and-reviewed-retrieval","independent-index-and-reviewed-contrast")
                 view.optString("identity").takeIf{it.isNotBlank()}
             }?:return null
             if(identity!=null&&identity!=chosen)return null
             identity=chosen
         }
         // Never create another Review for an already fully identified group.
-        return identity?.takeIf{reviewHints>0}?.let{Hint(it,reviewedRetrieval,identified,unscored,index)}
+        return identity?.takeIf{reviewHints>0}?.let{Hint(it,reviewedRetrieval,identified,unscored,index,indexedReference)}
     }
 }

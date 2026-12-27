@@ -746,7 +746,7 @@ impl NativeSession{
             // Prospective controller-refresh comparison uses actual signed
             // capabilities on each arm, not caller-selected phonemes or
             // reference audio. Historical replay and ordinary probes are exact.
-            let mut pronunciation_refresh=false;let mut spectral_refresh=false;
+            let mut pronunciation_refresh=false;let mut spectral_refresh=false;let mut pitch_refresh=false;
             if let Some(marker)=q.get("voiceControllerRefresh"){
                 if marker!="nexus.voice-controller-refresh/1"||profile!=6||q["method"]!="nativeProductionProbe"||replay||preview||development.is_none(){
                     return Err("E_SCOPE: ordinary signed Voice controller refresh comparison".into())
@@ -756,9 +756,12 @@ impl NativeSession{
                     let pr=self.source.record("objects",&pid,b)?.ok_or("E_INCOMPLETE: signed Voice profile object")?;
                     let id=pr["payload"]["content"]["executable.production"][0].as_str().ok_or("E_INCOMPLETE: signed Voice production")?;
                     let card=self.source.record("objects",id,b)?.ok_or("E_INCOMPLETE: signed Voice controller")?;
-                    use crate::native_program::{voice_pronunciation_choice as choice,voice_spectral_realization as spectrum};
+                    use crate::native_program::{voice_pronunciation_choice as choice,voice_spectral_realization as spectrum,voice_pitch_realization as pitch};
                     if card["payload"]["pronunciationChoicePolicy"]==choice::POLICY{
                         input["voicePronunciationChoice"]=json!(choice::POLICY);input["voicePronunciationLanguage"]=json!("");pronunciation_refresh=true;
+                    }
+                    if card["payload"]["pitchRealizationPolicy"]==pitch::POLICY{
+                        input["voicePitchRealizationPolicy"]=json!(pitch::POLICY);pitch_refresh=true;
                     }
                     if card["payload"]["spectralRealizationPolicy"]==spectrum::POLICY{
                         input["voiceSpectralRealizationPolicy"]=json!(spectrum::POLICY);spectral_refresh=true;
@@ -789,6 +792,9 @@ impl NativeSession{
             if !p.is_object(){return Err("E_INCOMPLETE: missing operational observation".into())}
             if pronunciation_refresh&&p["pronunciationChoice"]["policy"]!=crate::native_program::voice_pronunciation_choice::POLICY{
                 return Err("E_INTEGRITY: actual acquired pronunciation refresh not executed".into())
+            }
+            if pitch_refresh&&p["pitchRealization"]["policy"]!=crate::native_program::voice_pitch_realization::POLICY{
+                return Err("E_INTEGRITY: actual acquired pitch refresh not executed".into())
             }
             if spectral_refresh&&p["spectralRealization"]["policy"]!=crate::native_program::voice_spectral_realization::POLICY{
                 return Err("E_INTEGRITY: actual acquired spectral refresh not executed".into())

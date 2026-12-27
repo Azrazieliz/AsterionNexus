@@ -369,7 +369,11 @@ internal object NexusArtworkPartitions {
         require(parentJob.optBoolean("animationOriginalPreparation")&&parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole"))
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
-        val selection=NexusTrainingEvidencePriority.selection(c,NexusArtworkTrainingSetup.animationSelection(c),prior)
+        val lab=parentJob.optJSONObject("animationLabPopulation")
+        val permitted=lab?.getJSONArray("items")?.let{items->(0 until items.length()).associate{items.getJSONObject(it).getString("sha256") to items.getJSONObject(it)}}
+        val base=if(lab==null)NexusArtworkTrainingSetup.animationSelection(c)else JSONObject().put("kind","animation-local-laboratory")
+            .put("lab",p.digest(lab)).put("labOriginals",JSONArray(checkNotNull(permitted).keys.sorted())).put("sourceRevision",seed.revision)
+        val selection=NexusTrainingEvidencePriority.selection(c,base,prior)
         val travelCourse=prior!=null&&seed.enrollmentSuccessor?.optString("parentRevision")==prior.revision&&
             seed.profile.getJSONObject("animationProfile").optString("nativeSpatialTranslation")=="actual-authored-local-metric-translation/3"
         if(travelCourse)selection.put("spatialTravelCurriculum",true)
@@ -400,6 +404,10 @@ internal object NexusArtworkPartitions {
                         try{for((ordinal,id)in pending){
                             signal.throwIfCanceled();val asset=store.selectedAssets(inventory,snapshot,ordinal,1).getJSONObject(0)
                             require(asset.getString("assetId")==id);val sha=asset.getString("originalSha256");require(p.sha.matches(sha))
+                            if(permitted!=null&&sha !in permitted){
+                                db.execSQL("INSERT OR IGNORE INTO animation_role_census(plan,asset,eligible,proof) VALUES(?,?,?,?)",
+                                    arrayOf(plan.id,id,0,p.digest("not-selected-lab:"+sha)));continue
+                            }
                             val priorReceipt=db.rawQuery("SELECT eligible,proof FROM animation_role_receipts WHERE pin=? AND sha=?",arrayOf(pin,sha)).use{r->if(r.moveToFirst())r.getInt(0) to r.getString(1)else null}
                             val result=priorReceipt?:run{
                                 var eligible=0

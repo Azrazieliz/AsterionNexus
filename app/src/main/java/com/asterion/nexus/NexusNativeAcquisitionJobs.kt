@@ -208,7 +208,7 @@ internal object NexusNativeAcquisitionJobs {
         require((creatorGrantUri==null)==(creator==null))
         require((localMaterialization==null)==(localLab==null))
         if(localLab!=null){
-            require(P.uuid.matches(localLab)&&preparedLibrary==null&&creator==null&&startInBackground&&g.sourceProfile=="E03")
+            require(P.uuid.matches(localLab)&&preparedLibrary==null&&creator==null&&startInBackground&&g.sourceProfile in setOf("E03","E04"))
             require(grantUri.authority==c.packageName+".artwork-training"&&grantUri.pathSegments.size==2)
             val setup=NexusArtworkTrainingSetup.stored(c,grantUri.pathSegments.first())
             val identity=setup.getJSONObject("identity")
@@ -1014,7 +1014,7 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                 if(saved&&!incomplete&&outcome.receipt.optJSONObject("privateCandidate")?.optString("profile")=="E03")
                     runCatching{NexusGeometryHeldoutTrial.enqueue(c,id)}
                 if(saved&&!incomplete&&outcome.receipt.optJSONObject("privateCandidate")?.optString("profile")=="E04")
-                    runCatching{NexusAnimationHeldoutTrial.enqueue(c,id)}
+                    if(NexusNativeAcquisitionJobs.read(c,id)?.has("localLab")!=true)runCatching{NexusAnimationHeldoutTrial.enqueue(c,id)}
                 if(saved&&!incomplete&&outcome.receipt.optJSONObject("privateCandidate")?.optString("profile") in setOf("E01","E02"))
                     runCatching{NexusArtworkPackedHeldoutTrial.enqueue(c,id)}
                 Result.success()

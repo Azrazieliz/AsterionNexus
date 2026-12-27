@@ -524,7 +524,8 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         NexusCreatorPersonalVault.enforceBoundaries(activity.applicationContext,setOf(now.sha256),emptySet(),cancel)
         val ref=com.ailm.android.runtime.CoreOwnerArtworkAnalysis.Ref(
             NexusCorpusProtocol.digest("core-native-e08:"+pin.sha+":"+pin.revision),1L)
-        com.ailm.android.runtime.StandaloneRuntime.retainNativeE08RegionTeaching(ref,observations)
+        val sourceBound=NexusCoreRecognitionNative(activity.applicationContext).pinReviewedAttributes(observations,cancel)
+        com.ailm.android.runtime.StandaloneRuntime.retainNativeE08RegionTeaching(ref,sourceBound)
         return true
     }
     private fun save(d:NexusNativeRecognitionReview.Decision,choice:String,candidate:NexusNativeRecognitionReview.Candidate?){

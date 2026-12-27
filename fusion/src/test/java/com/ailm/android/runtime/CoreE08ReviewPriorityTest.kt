@@ -37,4 +37,11 @@ class CoreE08ReviewPriorityTest{
         assertNull(CoreE08ReviewPriority.consensus(JSONArray(listOf(index.put("pageScanComplete",false)))))
         assertNull(CoreE08ReviewPriority.consensus(JSONArray(listOf(reference.put("status","unknown-perceptual-domain")))))
     }
+    @Test fun unseenIdentityReferenceGeometryWithExactIndexSurvivesGroupedCoreReview(){
+        val reference=unavailable("CH1","reference-geometry-and-signed-index")
+        val grouped=CoreE08ReviewPriority.consensus(JSONArray(listOf(reference,accepted("CH1"))))
+        assertEquals("CH1",grouped?.identity);assertEquals(1,grouped?.indexedReferenceRegions);assertEquals(1,grouped?.agreeingIdentifiedRegions)
+        assertNull(CoreE08ReviewPriority.consensus(JSONArray(listOf(reference,accepted("CH2")))))
+        assertNull(CoreE08ReviewPriority.consensus(JSONArray(listOf(reference.put("pageScanComplete",false)))))
+    }
 }

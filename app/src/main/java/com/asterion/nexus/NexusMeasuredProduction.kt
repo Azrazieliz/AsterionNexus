@@ -48,7 +48,7 @@ internal object NexusMeasuredProduction {
         val role=if(composition)NexusCreatorReview.ROLE else NexusJointActivation.operation(profile)
         require(contract.getString("profile")==profile&&contract.getString("activation")=="whole_revision")
         val cap=contract.getJSONObject("capabilities").getJSONObject(role)
-        val checks=values(cap.getJSONArray("exactChecks"))-NexusProductionMatrix.CHECK
+        val checks=values(cap.getJSONArray("exactChecks"))-NexusProductionMatrix.CHECK-(if(profile=="E07")setOf(NexusWriterControllerRefresh.CHECK)else emptySet())
         val metrics=values(cap.getJSONArray("metrics"))
         val conditions=values(cap.getJSONArray("conditions"))
         if(NexusCreatorReview.PROPOSALS in checks){
@@ -130,7 +130,7 @@ internal object NexusMeasuredProduction {
         val cap=contract.optJSONObject("capabilities")?.optJSONObject(NexusJointActivation.operation("E07"))?:return false
         val expected=checkNotNull(domain("E07"))
         val conditions=values(cap.getJSONArray("conditions"))
-        val checks=values(cap.getJSONArray("exactChecks"))-NexusProductionMatrix.CHECK
+        val checks=values(cap.getJSONArray("exactChecks"))-NexusProductionMatrix.CHECK-NexusWriterControllerRefresh.CHECK
         return approvedEarlierWriting(contract)||(
             conditions==expected.conditions+NexusWritingConsequences.CONDITION&&
                 checks.containsAll(setOf(expected.check,NexusWritingConsequences.CHECK))&&
@@ -145,7 +145,7 @@ internal object NexusMeasuredProduction {
         val expected=checkNotNull(domain("E07"))
         return values(cap.getJSONArray("conditions"))==expected.conditions+NexusWritingConsequences.CONDITION+
                 NexusWritingContinuity.CONDITION&&
-            values(cap.getJSONArray("exactChecks"))==setOf(expected.check,NexusWritingConsequences.CHECK,
+            (values(cap.getJSONArray("exactChecks"))-NexusWriterControllerRefresh.CHECK)==setOf(expected.check,NexusWritingConsequences.CHECK,
                 NexusWritingContinuity.CHECK,NexusProductionMatrix.CHECK)&&
             values(cap.getJSONArray("metrics"))==setOf(expected.metric)
     }

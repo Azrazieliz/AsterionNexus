@@ -1,0 +1,76 @@
+package com.asterion.nexus
+
+import com.ailm.android.runtime.CoreOwnerArtworkAnalysis.ConceptSnapshot
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Owner teaching belongs to the exact K07 meaning seen at Review. A new
+ * taxonomy revision is not by itself an invalidation: rebind only the
+ * actually taught term. Changed/retired meanings remain retained history,
+ * not numerical examples for a different current concept. No canonical or
+ * filing state is written and no new visual decoding/training is required
+ * when the same meaning survives an unrelated catalog change. */
+internal object NexusE08TaxonomyReviewScope {
+    private val p=NexusCorpusProtocol
+    internal data class Head(val namespace:String,val revision:String,val sha:String)
+    private data class Cached(val head:Head,val original:String,val projected:String,val digest:String)
+    @Volatile private var cached:Cached?=null
+
+    /** Exclude maintenance, display aliases and broader retrieval edges.
+     * A real definition identifies the meaning even after a display rename;
+     * without a definition the exact canonical label is meaningful. */
+    fun semanticDigest(term:JSONObject):String{
+        val definition=term.opt("definition")?.takeUnless{it==JSONObject.NULL||it is String&&it.isBlank()}
+        return p.digest(JSONObject().put("schema","nexus.k07-reviewed-term-meaning/1")
+            .put("family",term.getString("canonicalNamespace")).put("term",term.getString("canonicalId"))
+            .put("scope",term.getString("taxonomyScope")).put("meaning",definition?:term.getString("canonicalName"))
+            .put("explicitDefinition",definition!=null))
+    }
+    private fun exact(row:JSONObject?,term:String,family:String):JSONObject?=row?.takeIf{
+        it.optString("canonicalNamespace")==family&&it.optString("canonicalId")==term&&it.optString("lifecycle")=="active"&&
+            it.optString("taxonomyScope")=="subject"&&p.sha.matches(it.optString("entryDigest"))&&it.optString("canonicalName").isNotBlank()
+    }
+    internal fun compatible(pin:JSONObject,head:Head,term:String,scope:String,current:JSONObject?,historical:()->JSONObject?):Boolean{
+        val family=pin.optString("family")
+        if(pin.optString("schema")!="nexus.signed-k07-subject-term/1"||pin.optString("namespace")!=head.namespace||pin.optString("scope")!="subject"||
+            pin.opt("canonicalWrite")!=false||scope!="subject"||pin.optString("term")!=term||!term.startsWith(family)||family.isBlank()||
+            !listOf("revision","sha256","entryDigest").all{p.sha.matches(pin.optString(it))})return false
+        if(pin.getString("revision")==head.revision&&pin.getString("sha256")!=head.sha)return false
+        val entry=exact(current,term,family)?:return false
+        if(pin.getString("entryDigest")==entry.getString("entryDigest")){
+            // A current semantic witness may additionally cover effective
+            // live term definitions; a changed one must not learn stale meaning.
+            if(!pin.has("semanticDigest"))return true
+            return p.sha.matches(pin.optString("semanticDigest"))&&pin.getString("semanticDigest")==semanticDigest(entry)
+        }
+        if(pin.has("semanticDigest"))return p.sha.matches(pin.optString("semanticDigest"))&&pin.getString("semanticDigest")==semanticDigest(entry)
+        // Legacy pins can be rebound from the exact retained historical
+        // source, never by guessing what its old display label meant.
+        val old=exact(historical(),term,family)?:return false
+        return old.getString("entryDigest")==pin.getString("entryDigest")&&semanticDigest(old)==semanticDigest(entry)
+    }
+    @Synchronized fun project(snapshot:ConceptSnapshot,head:Head,current:(String,String)->JSONObject?,historical:(JSONObject)->JSONObject?,check:()->Unit={}):ConceptSnapshot{
+        check()
+        cached?.takeIf{it.head==head&&it.original==snapshot.reviewedRows}?.let{return ConceptSnapshot(it.projected,it.digest,snapshot.population)}
+        val rows=JSONArray(snapshot.reviewedRows);val result=JSONArray();val live=hashMapOf<Pair<String,String>,JSONObject?>();val history=hashMapOf<String,JSONObject?>()
+        for(i in 0 until rows.length()){
+            check();val row=rows.getJSONObject(i);val pin=row.optJSONObject("taxonomyTermPin")
+            // Preexisting review contracts without an explicit taxonomy
+            // pin retain their incumbent exact scope. Do not manufacture
+            // a historical meaning for them.
+            if(pin==null){result.put(row);continue}
+            val term=row.getString("term");val family=pin.optString("family");val scope=row.getString("scope")
+            val key=family to term
+            if(!live.containsKey(key))live[key]=if(family.matches(Regex("[A-Za-z]+"))&&family !in setOf("CH","SE")&&term.startsWith(family)&&pin.optString("schema")=="nexus.signed-k07-subject-term/1"&&pin.optString("namespace")==head.namespace)current(family,term) else null
+            if(compatible(pin,head,term,scope,live[key]){
+                val k=p.canonical(pin);if(!history.containsKey(k))history[k]=historical(pin);history[k]
+            })result.put(row)
+        }
+        // Unchanged rows are deliberately byte-identical to the existing
+        // fit input, so the model group reuse does not rerun acquisition.
+        val projected=if(result.length()==rows.length())snapshot.reviewedRows else result.toString()
+        val digest=if(projected==snapshot.reviewedRows)snapshot.reviewDigest else p.digest(projected)
+        cached=Cached(head,snapshot.reviewedRows,projected,digest)
+        return ConceptSnapshot(projected,digest,snapshot.population)
+    }
+}

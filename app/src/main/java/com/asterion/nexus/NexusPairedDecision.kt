@@ -149,14 +149,20 @@ internal object NexusPairedDecision {
                 else->true
             }
         val corrected=corrective==null||correctiveWins.values.all{it.size>=2}
+        val writerRefresh=profile=="E07"&&report.has(NexusWriterControllerRefresh.FIELD)
+        val documentGain=if(writerRefresh)NexusWriterControllerRefresh.documentGain(report)else null
+        val preservation=if(writerRefresh)measured.all{row->
+            p.same(row.getJSONObject("before").getJSONObject("errors"),row.getJSONObject("after").getJSONObject("errors"))
+        }else true
         val result=when{
             adverse.length()>0->"regression"
-            veto.length()>0||!coverage||!corrected||qualified.size<2||!NexusCompetenceQualification.covers(report)||
+            veto.length()>0||!coverage||!corrected||(!writerRefresh&&qualified.size<2)||(writerRefresh&&(!preservation||documentGain==null))||!NexusCompetenceQualification.covers(report)||
                 spec.optString("policy")!=policy||!spec.optBoolean("activate")->"inconclusive"
             else->"beneficial"
         }
         return JSONObject().put("decision",result).put("coverage",coverage).put("regressions",adverse)
             .put("critical",veto).put("gains",gains).put("novelWins",qualified.size).put("intervals",trace).apply{
+                if(writerRefresh)put("writerControllerDocumentGain",documentGain?:JSONObject.NULL).put("unchangedEntailmentErrors",preservation)
                 if(corrective!=null)put("correctiveCoverage",corrected).put("correctiveNovelWins",JSONObject(correctiveWins.mapValues{(_,cases)->JSONArray(cases.sorted())}))
             }
     }

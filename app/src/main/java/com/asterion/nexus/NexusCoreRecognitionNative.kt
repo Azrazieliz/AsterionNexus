@@ -191,8 +191,9 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         open(ref,signal,current){_,_,card,_,_->card.maximum}
 
     fun trainReviewed(ref:CoreOwnerArtworkAnalysis.Ref,examples:String,signal:CancellationSignal,current:()->Unit):JSONObject =
-        open(ref,signal,current){native,pin,_,_,_->
-            NexusE08ConceptEvidence.fit(native,pin.revision,ref.edition,examples,retryPendingIdentityMetric=true)
+        open(ref,signal,current){native,pin,_,_,rows->
+            val snapshot=admissibleConcepts(rows,reviewSnapshot(examples),signal,current)
+            NexusE08ConceptEvidence.fitSnapshot(native,pin.revision,ref.edition,snapshot,retryPendingIdentityMetric=true)
         }
 
     /** The source inference and all exact original measurements already
@@ -268,9 +269,12 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             // The new signed E08 task consumes the exact learned numerical
             // concept state before K07 shortlist traversal. Older editions
             // remain usable and retain their original request contract.
+            val scopedConcepts=try{
+                (original.reviewedConceptSnapshot?:original.reviewedConceptExamples?.let(::reviewSnapshot))?.let{admissibleConcepts(rows,it,signal,current)}
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();current();null}
             val conceptModel=if(card.reviewedConceptInput)try{
-                original.reviewedConceptSnapshot?.let{NexusE08ConceptEvidence.fitSnapshot(native,pin.revision,ref.edition,it)}
-                    ?:original.reviewedConceptExamples?.let{NexusE08ConceptEvidence.fit(native,pin.revision,ref.edition,it)}
+                scopedConcepts?.let{NexusE08ConceptEvidence.fitSnapshot(native,pin.revision,ref.edition,it)}
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(_:Exception){signal.throwIfCanceled();current();null}
             else null
@@ -329,9 +333,9 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                         if(conceptModel!=null)retainedProposals=NexusE08RetainedProposalReuse.singletons(groups,original.sha)
                     }
                     evidence.put("learnedFeatures",learned)
-                    if(original.reviewedConceptExamples!=null||original.reviewedConceptSnapshot!=null){
-                        val proposals=NexusE08ConceptEvidence.proposals(native,pin.revision,ref.edition,original.sha,original.reviewedConceptExamples,
-                            learned,signal,conceptModel,retainedProposals,original.reviewedConceptSnapshot)
+                    if(scopedConcepts!=null){
+                        val proposals=NexusE08ConceptEvidence.proposals(native,pin.revision,ref.edition,original.sha,null,
+                            learned,signal,conceptModel,retainedProposals,scopedConcepts)
                         evidence.put("learnedConceptProposals",activeConceptProposals(rows,proposals,signal,current))
                     }
                 }catch(cancel:android.os.OperationCanceledException){throw cancel}
@@ -408,7 +412,8 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
      * an obsolete Fusion label list. Unknown/retired terms remain retained
      * training history but never appear as live suggestions. */
     private fun <T> readCatalog(catalog:NexusPrivateReviewSource.Binding,signal:CancellationSignal,
-                                block:(NativePackage)->T):T{
+                                block:(NativePackage)->T):T=openCatalog(catalog,signal).use(block)
+    private fun openCatalog(catalog:NexusPrivateReviewSource.Binding,signal:CancellationSignal):NativePackage{
         val receipt=if(catalog.kind=="knowledge")knowledge.metadata(c,catalog)else NexusK07Transfer.resolve(c,catalog.namespace,catalog.sha)
         val file=if(catalog.kind=="knowledge")knowledge.file(c,catalog)
             else if(receipt.optBoolean("workingK07"))NexusK07Transfer.working(c,receipt,signal)
@@ -419,7 +424,83 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             .put("sha256",catalog.sha).put("bytes",catalog.bytes))
         else options.put("preservedBaselineSha256",catalog.sha)
         NexusNativeTaskOptions.applyOpeningGrant(options,admission)
-        return NativePackage.openEmbedded(file,options.toString(),NexusNativeHost.workspaceLibrary(c)).use(block)
+        return NativePackage.openEmbedded(file,options.toString(),NexusNativeHost.workspaceLibrary(c))
+    }
+
+    private fun reviewSnapshot(examples:String):CoreOwnerArtworkAnalysis.ConceptSnapshot{
+        val input=org.json.JSONTokener(examples).nextValue()
+        val rows=if(input is JSONObject)input.getJSONArray("examples").toString()else (input as JSONArray).toString()
+        val population=if(input is JSONObject)input.optJSONObject("population")?:JSONObject()else JSONObject()
+        return CoreOwnerArtworkAnalysis.ConceptSnapshot(rows,p.digest(rows),population.toString())
+    }
+    private fun semanticTerm(reader:NativePackage,catalog:NexusPrivateReviewSource.Binding,family:String,term:String,signal:CancellationSignal,current:()->Unit):JSONObject?{
+        signal.throwIfCanceled();current()
+        val q=JSONObject().put("method","nativeQuery").put("operation","canonicalCatalog").put("mode","creator-study-term")
+            .put("namespace",catalog.namespace).put("revision",catalog.revision).put("canonicalNamespace",family).put("canonicalId",term)
+        val answer=JSONObject(reader.request(q.toString()))
+        require(answer.getString("canonicalAuthority")=="pinned-signed-K07"&&answer.getString("namespace")==catalog.namespace&&
+            answer.getString("revision")==catalog.revision&&answer.getBoolean("complete")&&answer.get("ownerWrite")==false&&answer.get("canonicalWrite")==false)
+        val values=answer.getJSONArray("entries")
+        return values.optJSONObject(0)?.takeIf{values.length()==1&&it.optString("canonicalId")==term&&it.optString("canonicalNamespace")==family}
+    }
+    private fun admissibleConcepts(rows:List<NexusPrivateReviewSource.Binding>,snapshot:CoreOwnerArtworkAnalysis.ConceptSnapshot,signal:CancellationSignal,current:()->Unit):CoreOwnerArtworkAnalysis.ConceptSnapshot{
+        val catalog=rows.single{it.profile=="K07"}
+        val head=NexusE08TaxonomyReviewScope.Head(catalog.namespace,catalog.revision,catalog.sha)
+        // Most Library originals share immutable review rows. The projection
+        // itself caches exact head+row text; only open a signed reader if a
+        // genuinely new point lookup is actually needed.
+        var reader:NativePackage?=null
+        try{
+            fun lookup(family:String,term:String):JSONObject?{
+                val active=reader?:openCatalog(catalog,signal).also{reader=it}
+                // Exact point lookups on one signed reader avoid repeating
+                // the catalog opening for every revised teaching concept.
+                return semanticTerm(active,catalog,family,term,signal,current)
+            }
+            return NexusE08TaxonomyReviewScope.project(snapshot,head,::lookup,{pin->
+                try{
+                    val retained=NexusK07Transfer.resolve(c,pin.getString("namespace"),pin.getString("sha256"))
+                    val historical=NexusFirstFiles.binding(retained)
+                    require(historical.profile=="K07"&&historical.namespace==pin.getString("namespace")&&historical.sha==pin.getString("sha256")&&historical.revision==pin.getString("revision"))
+                    readCatalog(historical,signal){r->semanticTerm(r,historical,pin.getString("family"),pin.getString("term"),signal,current)}
+                }catch(cancel:android.os.OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();current();null}
+            },{signal.throwIfCanceled()})
+        }finally{reader?.close()}
+    }
+
+    private fun termPin(catalog:NexusPrivateReviewSource.Binding,row:JSONObject):JSONObject{
+        require(row.getString("lifecycle")=="active"&&row.getString("taxonomyScope")=="subject"&&p.sha.matches(row.getString("entryDigest")))
+        return JSONObject().put("semanticDigest",NexusE08TaxonomyReviewScope.semanticDigest(row)).put("schema","nexus.signed-k07-subject-term/1").put("namespace",catalog.namespace)
+            .put("revision",catalog.revision).put("sha256",catalog.sha).put("entryDigest",row.getString("entryDigest"))
+            .put("term",row.getString("canonicalId")).put("family",row.getString("canonicalNamespace"))
+            .put("name",row.getString("canonicalName")).put("scope","subject").put("canonicalWrite",false)
+    }
+    /** An observed attribute confirmation or a protected correction is
+     * taught against the taxonomy of the actual retained decision, not the
+     * newest spelling of the term. Positive and disproved old terms may
+     * independently refer to their original verified source editions. */
+    fun pinReviewedAttributes(observations:List<JSONObject>,signal:CancellationSignal):List<JSONObject>{
+        if(observations.none{it.has("reviewedTaxonomySource")})return observations
+        val catalogRows=knowledge.entries(c,signal).filter{it.optString("profile")=="K07"}.map(knowledge::binding)+NexusK07Transfer.catalogs(c,signal).map(NexusFirstFiles::binding)
+        val resolved=hashMapOf<Pair<String,String>,NexusPrivateReviewSource.Binding>()
+        val pins=hashMapOf<Triple<String,String,String>,JSONObject>()
+        return observations.map{row->
+            if(!row.has("reviewedTaxonomySource"))row else{
+                val source=row.optJSONObject("reviewedTaxonomySource")?:error("The reviewed observation has no retained taxonomy source")
+                val namespace=source.getString("namespace");val revision=source.getString("revision");require(p.sha.matches(revision))
+                val catalog=resolved.getOrPut(namespace to revision){
+                    val choices=catalogRows.filter{it.namespace==namespace&&it.revision==revision}.distinctBy{it.sha}
+                    if(choices.size==1)choices.single()else{
+                        require(choices.isEmpty());NexusFirstFiles.binding(checkNotNull(NexusK07Transfer.byRevision(c,namespace,revision)))
+                    }.also{require(it.profile=="K07"&&it.namespace==namespace&&it.revision==revision)}
+                }
+                val term=row.getString("term");val family=Regex("^[A-Za-z]+").find(term)?.value?:error("Exact reviewed attribute family unavailable")
+                val pin=pins.getOrPut(Triple(namespace,revision,term)){
+                    readCatalog(catalog,signal){reader->termPin(catalog,checkNotNull(semanticTerm(reader,catalog,family,term,signal,signal::throwIfCanceled)))}
+                }
+                p.copy(row).put("taxonomyTermPin",pin).apply{remove("reviewedTaxonomySource")}
+            }
+        }
     }
 
     /** Explicit owner teaching resolves the same active signed K07 that
@@ -442,10 +523,9 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 (0 until entries.length()).map{index->
                     val row=entries.getJSONObject(index)
                     require(row.getString("lifecycle")=="active"&&p.sha.matches(row.getString("entryDigest")))
-                    JSONObject().put("schema","nexus.signed-k07-subject-term/1").put("namespace",catalog.namespace)
-                        .put("revision",catalog.revision).put("sha256",catalog.sha).put("entryDigest",row.getString("entryDigest"))
-                        .put("term",row.getString("canonicalId")).put("family",row.getString("canonicalNamespace"))
-                        .put("name",row.getString("canonicalName")).put("scope","subject").put("canonicalWrite",false)
+                    val term=checkNotNull(semanticTerm(reader,catalog,row.getString("canonicalNamespace"),row.getString("canonicalId"),signal,current))
+                    require(term.getString("entryDigest")==row.getString("entryDigest")&&term.getString("taxonomyScope")=="subject"&&term.getString("lifecycle")=="active")
+                    termPin(catalog,term)
                 }.also{current()}
             }
         }

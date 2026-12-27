@@ -288,6 +288,15 @@ internal object NexusVoicePhrases {
         }else false
         val spectralRealization=!oldSpectralRetained&&choiceInfo?.optString("spectralRealizationPolicy")==NexusVoiceSpectralRealization.POLICY
         if(spectralRealization)identity.put("spectralRealizationPolicy",NexusVoiceSpectralRealization.POLICY)
+        val oldPitch=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/${p.digest(identity)}")
+        val oldPitchRetained=if(oldPitch.isDirectory){
+            require(oldPitch.canonicalFile==oldPitch)
+            File(oldPitch,"0.json").isFile||File(oldPitch,"0.json.bak").isFile||
+                File(oldPitch,"phrases.wav").length()>44L||File(oldPitch,"audio-publication.signed").isFile||
+                File(oldPitch,"audio-publication.signed.bak").isFile
+        }else false
+        val pitchRealization=!oldPitchRetained&&choiceInfo?.optString("pitchRealizationPolicy")==NexusVoicePitchRealization.POLICY
+        if(pitchRealization)identity.put("pitchRealizationPolicy",NexusVoicePitchRealization.POLICY)
         val key=p.digest(identity)
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/$key")
         require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
@@ -302,6 +311,15 @@ internal object NexusVoicePhrases {
                     require(record.getString(field)==identity.getString(field))
                 if(approvedTask!=null)require(p.same(approvedTask.witness(),record.getJSONObject("signedTask")))
                 delivery?.let{require(p.same(it.wire(),record.getJSONObject("voiceDelivery")))}
+                if(pitchRealization){
+                    require(record.getString("pitchRealizationPolicy")==NexusVoicePitchRealization.POLICY)
+                    val retained=NexusVoiceTimeline.open(c,record,signal::throwIfCanceled)
+                    require(retained.size==lines.size)
+                    for(i in lines.indices)if(NexusVoicePronunciationChoice.automatic(lines[i])){
+                        val phrase=retained.row(i)
+                        NexusVoicePitchRealization.verify(phrase,phrase.getJSONObject("timeline").getInt("end"),phrase.getInt("channels"))
+                    }
+                }
                 if(spectralRealization){
                     require(record.getString("spectralRealizationPolicy")==NexusVoiceSpectralRealization.POLICY)
                     val retained=NexusVoiceTimeline.open(c,record,signal::throwIfCanceled)
@@ -484,6 +502,7 @@ internal object NexusVoicePhrases {
             }
             val limits=invoke(JSONObject().put("mode","inspect"))
             require(delivery==null||limits.optString("deliveryControlPolicy")==NexusVoiceDelivery.POLICY){"The selected Voice edition has no acquired delivery control."}
+            require(!pitchRealization||limits.optString("pitchRealizationPolicy")==NexusVoicePitchRealization.POLICY){"The selected Voice edition has no acquired pitch realization."}
             require(!spectralRealization||limits.optString("spectralRealizationPolicy")==NexusVoiceSpectralRealization.POLICY){"The selected Voice edition has no acquired spectral realization."}
             require(!pronunciationChoice||limits.optString("pronunciationChoicePolicy")==NexusVoicePronunciationChoice.POLICY){"The selected Voice edition has no acquired literal pronunciation selector."}
             val continuityAvailable=limits.optString("continuityPolicy")=="asterion.voice-causal-continuity/1"&&
@@ -524,6 +543,8 @@ internal object NexusVoicePhrases {
                     val checkpoint=AtomicFile(File(dir,"$index.json"))
                     val request=p.copy(line).put("mode","produce").put("knowledge",knowledge)
                         .put("seed",if(route==null)JSONArray(p.digest("$key/$index").chunked(2).map{it.toInt(16)})else JSONArray(List(32){0}))
+                    val realizePitch=pitchRealization&&NexusVoicePronunciationChoice.automatic(line)
+                    if(realizePitch)request.put("pitchRealizationPolicy",NexusVoicePitchRealization.POLICY)
                     val realizeSpectrum=spectralRealization&&NexusVoicePronunciationChoice.automatic(line)
                     if(realizeSpectrum)request.put("spectralRealizationPolicy",NexusVoiceSpectralRealization.POLICY)
                     val choosePronunciation=pronunciationChoice&&NexusVoicePronunciationChoice.automatic(line)
@@ -556,6 +577,7 @@ internal object NexusVoicePhrases {
                         invoke(request)
                     }else null
                     val record=prior?:checkNotNull(fresh)
+                    if(realizePitch)NexusVoicePitchRealization.verify(record,record.getJSONObject("timeline").getInt("end"),record.getInt("channels"))
                     if(realizeSpectrum)NexusVoiceSpectralRealization.verify(record,record.getJSONObject("timeline").getInt("end"),record.getInt("channels"))
                     if(choosePronunciation)NexusVoicePronunciationChoice.verify(record,line.getString("text"),record.getString("language"),
                         record.getJSONObject("timeline").getJSONArray("segments").length())

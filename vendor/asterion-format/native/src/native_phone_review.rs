@@ -210,6 +210,12 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
         checks.insert(modalities::ROSTER_CHECK.into());
     }
     if q.get("productionMatrix").is_some(){checks.insert(crate::native_competence::MATRIX.into());}
+    if let Some(policy)=q["edition"].get("writerControllerPolicy"){
+        if sensor.profile!="E07"||!sensor.whole||!matches!(policy.as_str(),Some("nexus.writer-controller-refresh/1"|"nexus.writer-semantic-documents/1"))||q.get("productionMatrix").is_none(){
+            return Err("E_SCOPE: exact matched Writer controller review".into())
+        }
+        checks.insert("compare-actual-writer-controller-documents/1".into());
+    }
     if modalities::emission(&sensor,rows)?{checks.insert(modalities::publication(sensor.profile).into());}
     if modalities::material_views(&sensor,rows)?{
         if q["productionMatrix"]!="sealed-matched-axes/1"{return Err("E_SCOPE: matched material review required".into())}
@@ -563,6 +569,10 @@ fn trial(a:&Authority,allocation:&Allocation,contract:&Contract,row:&Value,index
     }
     modalities::check_export(row,observation)?;
     let errors=&observation["errors"];
+    if sensor.profile=="E07"&&contract.capabilities.get(sensor.role).is_some_and(|cap|cap.exact_checks.contains("compare-actual-writer-controller-documents/1"))&&
+        !matches!(errors["writerControllerComparison"].as_str(),Some("nexus.writer-controller-refresh/1"|"nexus.writer-semantic-documents/1")){
+        return Err("E_INTEGRITY: missing actual matched Writer controller document observation".into())
+    }
     value.losses.insert(sensor.metric.into(),modalities::loss(&sensor,errors,row)?);
     value.output_digests.insert(sensor.role.into(),operative::field(observation,"outputDigest")?.into());
     value.completed=true;Ok((value,errors.clone()))

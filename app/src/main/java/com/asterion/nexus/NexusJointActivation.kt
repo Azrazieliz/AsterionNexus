@@ -201,7 +201,7 @@ internal object NexusJointActivation {
         val spec=checkNotNull(if(visual)store.imageReview(c,profile)else store.probeReview(c,profile)){"Freeze the production workload before learning"}
         val candidate=store.evidence(c,pin)
         require(spec.optBoolean("automatic")&&spec.getString("baseline")==base.sha&&
-            NexusVoiceControllerRefresh.comparison(candidate.getJSONObject(if(visual)"imageEvidence" else "journal"))==p.digest(spec)){
+            NexusControllerRefresh.comparison(candidate.getJSONObject(if(visual)"imageEvidence" else "journal"))==p.digest(spec)){
             "This trial does not have a matching prospective production workload"
         }
         val selection=pair(spec)
@@ -236,7 +236,20 @@ internal object NexusJointActivation {
         matched(profile,selection,before,after)
         if(p.same(before,after))require(p.same(old,next)){"Same pins produced different Knowledge operators"}
         return JSONObject().put("baseline",old).put("candidate",next).put("suite",p.digest(spec))
-            .apply{if(controls!=null)put("composition",controls)}
+            .apply{
+                if(controls!=null)put("composition",controls)
+                if(profile=="E07"&&candidate.getJSONObject("journal").has(NexusWriterControllerRefresh.FIELD)){
+                    val prior=checkNotNull(store.learningEvidence(store.evidence(c,base)))
+                    require(NexusWriterControllerRefresh.matches(candidate.getJSONObject("journal"),base.sha,base.revision,prior,spec)&&
+                        NexusWriterControllerRefresh.controller(c,pin,signal)==NexusWriterControllerRefresh.CONTROLLER&&
+                        NexusWriterControllerRefresh.sameExternal(before,after,base.sha,pin.sha))
+                    put("writerControllerPolicy",NexusWriterControllerRefresh.POLICY)
+                }else if(profile=="E07"&&NexusWriterControllerRefresh.previouslyReviewed(c,base)){
+                    // Keep the previously qualified actual semantic
+                    // document operation in later ordinary learning.
+                    put("writerControllerPolicy",NexusWriterControllerRefresh.PRESERVE_POLICY)
+                }
+            }
     }
 
     fun proposals(c:Context,profile:String):List<JSONObject>{

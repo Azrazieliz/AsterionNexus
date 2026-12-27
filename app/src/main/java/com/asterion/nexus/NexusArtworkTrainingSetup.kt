@@ -79,9 +79,9 @@ internal object NexusArtworkTrainingSetup {
         return envelope
     }
     /** Owner Train's separate local laboratory authority. */
-    internal fun geometryLabApproval(requestedAt:Long,lab:String):JSONObject{
-        require(requestedAt>0&&p.uuid.matches(lab))
-        return signed(JSONObject().put("schema",APPROVAL).put("account","").put("profile","E03")
+    internal fun geometryLabApproval(requestedAt:Long,lab:String,profile:String="E03"):JSONObject{
+        require(requestedAt>0&&p.uuid.matches(lab)&&profile in setOf("E03","E04"))
+        return signed(JSONObject().put("schema",APPROVAL).put("account","").put("profile",profile)
             .put("purpose","train_owned_candidate").put("requestedAt",requestedAt).put("privateCandidateOnly",true)
             .put("source","local-self-laboratory").put("lab",lab))
     }
@@ -195,13 +195,24 @@ internal object NexusArtworkTrainingSetup {
                 ?.optJSONObject("sourceSelection")?.let{selection->val stable=p.copy(selection);if(profile in setOf("E04","E05"))stable.remove("census");stable.remove(NexusTrainingEvidencePriority.FIELD);if(profile=="E05")stable.remove(NexusSoundReplayFocus.FIELD);if(profile=="E04"){stable.remove(NexusAnimationReplayFocus.FIELD);stable.remove("spatialTravelCurriculum");stable.remove("spatialTravelReplayCount")};p.same(stable,expected)}==true
         }
     }
+    internal fun animationPriorForJob(c:Context,job:String,signal:CancellationSignal):Prior{
+        val row=checkNotNull(NexusNativeAcquisitionJobs.read(c,job));require(row.optString("targetDerivative")=="E04"&&row.optString("state")=="boundary")
+        val candidate=row.getJSONObject("receipt").getJSONObject("privateCandidate");require(candidate.getBoolean("signedCandidateReopened")&&candidate.getString("profile")=="E04")
+        val b=candidate.getJSONObject("binding");val g=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,row,signal)
+        require(b.getString("job")==g.job&&b.getString("sourceNamespace")==g.namespace&&b.getString("sourceRevision")==g.revision&&b.getString("targetNamespace")==g.request.getString("namespace"))
+        val u=Uri.parse(row.getString("grantUri"));require(u.authority==c.packageName+".artwork-training"&&u.pathSegments.size==2)
+        val identity=stored(c,u.pathSegments.first()).getJSONObject("identity")
+        return Prior(JSONObject().put("job",g.job).put("requestDigest",b.getString("requestDigest")).put("creatorSha",identity.getString("creator"))
+            .put("sourceNamespace",g.namespace).put("sourceRevision",g.revision).put("targetNamespace",g.request.getString("namespace"))
+            .put("construction",p.copy(g.bindings.getJSONObject("animation"))),candidate.getString("sha256"),row.optJSONObject("preparedLibrary")?.optString("capturePin"))
+    }
     internal fun prior(c:Context,account:String,capturePin:String,signal:CancellationSignal,profile:String="E01",includeCurrent:Boolean=false):Prior?{
         require(profile in setOf("E01","E02","E04","E05"))
         val latest=NexusNativeAcquisitionJobs.records(c).firstOrNull{
             it.optString("targetDerivative")==profile&&it.optJSONObject("preparedLibrary")?.optString("account")==account&&
             (includeCurrent||it.optJSONObject("preparedLibrary")?.optString("capturePin")!=capturePin||!sameSelection(c,it,profile,account))&&it.optString("state")=="boundary"&&
             it.optJSONObject("receipt")?.optString("phase")=="complete"
-        }?:return null
+        }?:return if(profile=="E04")NexusSelfTraining.animationIncumbent(c)?.optString("nativeJob")?.takeIf{it.isNotBlank()}?.let{animationPriorForJob(c,it,signal)}else null
         signal.throwIfCanceled()
         val row=if(profile=="E04")NexusAnimationReplayFocus.retainedParent(c,latest,signal)else latest
         val candidate=row.getJSONObject("receipt").optJSONObject("privateCandidate")?:error("The earlier Artwork learning is retained; finish its candidate recovery before adding more originals")
@@ -232,7 +243,8 @@ internal object NexusArtworkTrainingSetup {
         // different objective has comparable paired losses. Do not retry
         // a deferred resource grant or replay the completed objective.
         if(!prior.curriculumDeferred&&visual?.optString("latentSubpixelDecoder")=="exact-original-latent-subpixel-decoder/1"&&
-            visual.optString("latentDetailEndpoint")!="exact-flow-original-latent-detail-endpoint/1")
+            (visual.optString("latentDetailEndpoint")!="exact-flow-original-latent-detail-endpoint/1"||
+                visual.optString("independentDetailFlow")!="exact-original-independent-detail-flow/1"))
             return NexusTrainingEvidencePriority.targetedReplayCount(c,prior.job,count)
         return NexusTrainingEvidencePriority.automaticReplayCount(c,prior.job,count,!prior.targetedCourse)
     }
@@ -333,7 +345,10 @@ internal object NexusArtworkTrainingSetup {
         val roster=NexusNativeAcquisition.reviewRoster(c,parsed,signal)
         val key=uri(c,id,"key");val grantUri=uri(c,id,"grant")
         val candidate=NexusLibraryPreparedTraining.materialization(c,parsed,uri(c,id,"target"),key,signal)
-        NexusLibraryPreparedTraining.save(c,source,parsed,grantUri,key,emptyList(),roster,signal,candidate)
+        if(identity.optString("trainingSource")=="local-self-laboratory"){
+            NexusNativeAcquisitionJobs.enqueue(c,source,parsed,grantUri,key,emptyList(),startInBackground=true,
+                reviewed=roster,signal=signal,localMaterialization=candidate,localLab=identity.getString("lab"))
+        }else NexusLibraryPreparedTraining.save(c,source,parsed,grantUri,key,emptyList(),roster,signal,candidate)
         return true
     }
     /** Count the retained logical span names without reading any model bytes.
@@ -585,9 +600,13 @@ internal object NexusArtworkTrainingSetup {
         return State.PREPARED
     }
 
-    @Synchronized fun prepareAnimation(c:Context,scope:NexusCorpusConsent.Scope,catalogue:NexusLibraryInventory.PreparedObservation,
-        seed:NexusIndependentAnimationSeed.Edition,bound:Map<String,JSONObject>,signal:CancellationSignal,prior:Prior?=null,automatic:Boolean=false):State{
-        val approved=consent(c,scope.account,"E04")?:return State.NO_CONSENT
+    @Synchronized fun prepareAnimation(c:Context,scope:NexusCorpusConsent.Scope,catalogue:NexusLibraryInventory.PreparedObservation?,
+        seed:NexusIndependentAnimationSeed.Edition,bound:Map<String,JSONObject>,signal:CancellationSignal,prior:Prior?=null,automatic:Boolean=false,lab:JSONObject?=null,labApproval:JSONObject?=null):State{
+        require((lab==null)==(labApproval==null))
+        val approved=if(lab==null)consent(c,scope.account,"E04")?:return State.NO_CONSENT else checkNotNull(labApproval).also{
+            val body=verified(it);require(scope.kind=="registry-all"&&body.getString("source")=="local-self-laboratory"&&
+                body.getString("profile")=="E04"&&lab.getString("approval")==p.digest(body))
+        }
         val requestedAt=verified(approved).getLong("requestedAt")
         val stages=listOf("temporal-codec","temporal-flow","native-conditioning","spatial-motion","spatial-construction","artwork-correspondence","edit-localization")
         require(bound.keys==roles.toSet())
@@ -609,10 +628,10 @@ internal object NexusArtworkTrainingSetup {
         val sourceSelection=partition.optJSONObject("sourceSelection")
         val travelCourse=bridge!=null&&sourceSelection?.optBoolean("spatialTravelCurriculum")==true
         val spatialReplay=if(travelCourse)sourceSelection!!.getLong("spatialTravelReplayCount").also{require(it in 0..count-fresh)}else 0L
-        val focus=if(fresh==0L&&prior!=null&&bridge==null)partition.optJSONObject("sourceSelection")?.optJSONObject(NexusAnimationReplayFocus.FIELD)else null
+        val focus=if(lab==null&&fresh==0L&&prior!=null&&bridge==null)partition.optJSONObject("sourceSelection")?.optJSONObject(NexusAnimationReplayFocus.FIELD)else null
         if(focus!=null){val parent=checkNotNull(prior);require(focus.getString("parentJob")==parent.job&&focus.getString("parentRequestDigest")==parent.requestDigest)}
         val group=focus?.getString("group")
-        val targeted=if(fresh==0L&&spatialReplay>0)spatialReplay else if(fresh==0L)prior?.let{if(automatic)NexusTrainingEvidencePriority.automaticReplayCount(c,it.job,count,!it.targetedCourse,animationGroup=group) else NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,count,animationGroup=group)}?:return State.NO_NEW_ORIGINALS else null
+        val targeted=if(lab!=null&&fresh==0L)count else if(fresh==0L&&spatialReplay>0)spatialReplay else if(fresh==0L)prior?.let{if(automatic)NexusTrainingEvidencePriority.automaticReplayCount(c,it.job,count,!it.targetedCourse,animationGroup=group) else NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,count,animationGroup=group)}?:return State.NO_NEW_ORIGINALS else null
         val observedCount=targeted?:fresh
         val evidence=JSONArray();val references=minOf(8L,observedCount)
         for(i in 0 until references)evidence.put(JSONObject().put("corpus","animation").put("ordinal",i*(observedCount/references)+minOf(i,observedCount%references)))
@@ -625,8 +644,9 @@ internal object NexusArtworkTrainingSetup {
             .put("purposes",JSONArray().put("train_owned_candidate")).put("notBefore",requestedAt/1000).put("expires",Long.MAX_VALUE)
             .put("preparations",JSONArray().put(original).put(metadata)))
         val identity=JSONObject().put("schema",RECORD).put("sourceProfile","E04").put("approval",p.digest(approved)).put("account",scope.account)
-            .put("capture",NexusLibraryPreparedTraining.capture(scope,catalogue).capturePin).put("creator",seed.sha).put("revision",seed.revision).put("signer",signer).put("target",target)
+            .put("capture",if(lab==null)NexusLibraryPreparedTraining.capture(scope,checkNotNull(catalogue)).capturePin else p.digest(lab)).put("creator",seed.sha).put("revision",seed.revision).put("signer",signer).put("target",target)
             .put("construction",bindings).put("development",development).put("sealed",sealed).put("trainingSource",animationSelection(c)).put("animationCurriculumRevision",2)
+        if(lab!=null)identity.put("trainingSource","local-self-laboratory").put("lab",verified(approved).getString("lab"))
         if(prior!=null)identity.put("incrementalParent",prior.proof).put("freshConstructionCount",fresh)
         if(bridge!=null)identity.put("sourceEnrollmentSuccessor",bridge)
         if(travelCourse)identity.put("spatialTravelReplayCount",spatialReplay)
@@ -641,7 +661,7 @@ internal object NexusArtworkTrainingSetup {
         // bounded replay from the existing construction population. Do not
         // revisit the whole video library on every incremental training run.
         val trainingCount=if(prior==null)count else targeted?:Math.addExact(fresh,if(travelCourse)spatialReplay else minOf(count-fresh,(fresh/4).coerceAtLeast(1L)))
-        val steps=if(group==null)Math.multiplyExact(trainingCount,stages.size.toLong())else NexusAnimationReplayFocus.steps(trainingCount,group)
+        val steps=if(group==null)Math.multiplyExact(Math.multiplyExact(trainingCount,stages.size.toLong()),if(lab!=null)2L else 1L)else NexusAnimationReplayFocus.steps(trainingCount,group)
         val optimizer=seed.profile.getJSONObject("optimizer");require(optimizer.getString("kind")=="adamw")
         val rate=optimizer.getDouble("learningRate");val decay=optimizer.getDouble("weightDecay");val clip=optimizer.getDouble("gradientClip");val numericalSeed=id.take(15).toLong(16)
         fun range(v:Double)=JSONArray().put(v).put(v)
@@ -677,7 +697,9 @@ internal object NexusArtworkTrainingSetup {
         val previous=read(record(c,id));if(previous!=null)require(p.same(previous,row))else{write(AtomicFile(partFile(c,id,"grant")),grant);write(AtomicFile(partFile(c,id,"target")),material);write(record(c,id),row)}
         val parsed=NexusNativeAcquisition.parse(grant.toString());val roster=NexusNativeAcquisition.reviewRoster(c,parsed,signal);val key=uri(c,id,"key");val grantUri=uri(c,id,"grant")
         val candidate=NexusLibraryPreparedTraining.materialization(c,parsed,uri(c,id,"target"),key,signal)
-        NexusLibraryPreparedTraining.save(c,seed.file,parsed,grantUri,key,emptyList(),roster,signal,candidate)
+        if(lab==null)NexusLibraryPreparedTraining.save(c,seed.file,parsed,grantUri,key,emptyList(),roster,signal,candidate)
+        else NexusNativeAcquisitionJobs.enqueue(c,seed.file,parsed,grantUri,key,emptyList(),startInBackground=true,
+            reviewed=roster,signal=signal,localMaterialization=candidate,localLab=verified(approved).getString("lab"))
         return State.PREPARED
     }
 

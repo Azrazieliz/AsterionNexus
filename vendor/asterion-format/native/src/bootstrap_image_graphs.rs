@@ -43,6 +43,11 @@ fn split(heads: &mut Heads, g: &Value, role: &str, foundation_typed:bool, b: &mu
             &[("media", raster)],
             b,
         )?;
+        if g["outputs"].get(crate::owned_artwork_corpus::stochastic_detail::OUTPUT).is_some(){
+            use crate::owned_artwork_corpus::stochastic_detail as detail;
+            let(begin,end,latent,output)=detail::serving_cut(g)?;
+            extract(heads,g,"detail-flow","codec.independent-detail-flow",begin,end,&[("latent",&latent),("state",detail::STATE),("time",detail::TIME)],&[("velocity",&output)],b)?;
+        }
         if g["outputs"].get(crate::owned_artwork_corpus::latent_detail::OUTPUT).is_some(){
             let (begin,end,latent,base,output)=crate::owned_artwork_corpus::latent_detail::serving_cut(g)?;
             extract(heads,g,"latent-detail","codec.latent-detail",begin,end,&[("latent",&latent),("base",&base)],&[("media",&output)],b)?;
@@ -263,6 +268,7 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
     crate::owned_artwork_corpus::foundation::verify_graph(profile,&arch["programs"][flow],&arch["programs"]["codec"],b)?;
     crate::owned_artwork_corpus::codec_radiance::verify_graph(profile,&arch["programs"]["codec"],b)?;
     crate::owned_artwork_corpus::latent_detail::verify(arch)?;
+    crate::owned_artwork_corpus::stochastic_detail::verify(arch)?;
     crate::owned_artwork_corpus::flow_detail::verify(arch,b)?;
     crate::owned_artwork_corpus::scene_grid::verify(arch,b)?;
     crate::owned_artwork_corpus::coarse_velocity::verify(arch,b)?;
@@ -310,6 +316,10 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
         return Err("E_MODEL: exactly selected packed Artwork detail production head".into());
     }
     if crate::owned_artwork_corpus::latent_detail::enabled(profile)!=heads.contains_key("latent-detail")||heads.get("latent-detail").is_some_and(|g|g["inputs"]["latent"]["shape"]!=shape||g["inputs"]["base"]["shape"]!=raster||g["inputs"].as_object().is_none_or(|v|v.len()!=2)||g["outputs"].as_object().is_none_or(|v|v.len()!=1)){return Err("E_MODEL: actual latent detail production cut".into());}
+    if crate::owned_artwork_corpus::stochastic_detail::enabled(profile)!=heads.contains_key("detail-flow")||heads.get("detail-flow").is_some_and(|g|
+        g["inputs"]["latent"]["shape"]!=shape||g["inputs"]["time"]["shape"]!=json!([1])||g["inputs"].as_object().is_none_or(|m|m.len()!=3)||g["outputs"].as_object().is_none_or(|m|m.len()!=1)){
+        return Err("E_MODEL: actual independent detail production field cut".into());
+    }
     if text < 3
         || *input("context", "tokens") != json!([1, text])
         || *input("source-encode", "media") != raster

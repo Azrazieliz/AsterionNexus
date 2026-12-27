@@ -1169,6 +1169,23 @@ internal object NexusIntegratedExecutables {
         write(File(dir,"identity.json"),identity)
         next
     }
+    internal fun stageWriterControllerRefresh(c:Context,baseline:BindingRefresh,suite:JSONObject):JSONObject=locked(c,"E07"){dir->
+        val identity=state(dir,"E07")
+        val revisions=identity.getJSONArray("revisions")
+        require(revisions.length()>0&&revisions.getString(revisions.length()-1)==baseline.sha&&
+            (identity.optJSONArray("candidates")?.length()?:0)==0&&identity.optJSONObject("learning")==null)
+        val prior=read(File(dir,baseline.sha+".json")).getJSONObject("journal")
+        require(p.same(suite,identity.getJSONObject("probeReview")))
+        val marker=NexusWriterControllerRefresh.record(baseline.sha,baseline.revision,prior,suite)
+        val acquisition=identity.getJSONObject("acquisition")
+        require(acquisition.getString("checkpointSha256")==prior.getString("checkpointSha256")&&
+            acquisition.getString("requestSha256")==prior.getString("requestSha256"))
+        val next=p.copy(prior).put(NexusWriterControllerRefresh.FIELD,marker)
+        identity.put("acquisition",next).put("learning",JSONObject().put("job",next.getString("job"))
+            .put("state","learned").put("detail","Preparing a new signed Writer controller from the same learned checkpoint."))
+        write(File(dir,"identity.json"),identity)
+        next
+    }
     internal data class BindingRefresh(val sha:String,val revision:String)
     private fun loweringFile(c:Context,profile:String)=
         File(c.noBackupFilesDir.canonicalFile,"nexus-integrated-lowering/$profile/candidate.pending.asterion")
@@ -1678,7 +1695,7 @@ internal object NexusIntegratedExecutables {
         // The signed report and candidate identity remain unchanged. An
         // independent gain can be divided only by measurements of the exact
         // journal that produced this candidate, never by declared capacity.
-        row.optJSONObject("journal")?.takeIf{it.optBoolean("complete")}?.let{journal->
+        row.optJSONObject("journal")?.takeIf{it.optBoolean("complete")&&NexusControllerRefresh.marker(it)==null}?.let{journal->
             runCatching{NexusTrainingTelemetry.efficiency(c,pin.profile,journal.getString("job"),certificate,verified)
                 ?.let{write(File(dir,pin.sha+".learning-efficiency.json"),it)}}
         }
@@ -1707,7 +1724,7 @@ internal object NexusIntegratedExecutables {
                 next.getBoolean("automatic")&&next.getString("baseline")==baseline&&pin.namespace==current.binding.namespace&&
                 journal.getString("checkpointSha256")==identity.getJSONObject("acquisition").getString("checkpointSha256")&&
                 learning.getString("state")=="learned"&&learning.getString("job")==journal.getString("job")&&candidates.length()==1)
-            require(NexusVoiceControllerRefresh.comparison(journal)==p.digest(next)&&journal.getBoolean("complete"))
+            require(NexusControllerRefresh.comparison(journal)==p.digest(next)&&journal.getBoolean("complete"))
             val predecessor=read(File(dir,"$baseline.json"))
             val prior=checkNotNull(learningEvidence(predecessor)){"The predecessor's acquired provenance is unavailable"}
             val priorReport=File(dir,baseline+".comparison.json")
@@ -1729,9 +1746,9 @@ internal object NexusIntegratedExecutables {
                 }
                 requirePreservedScope(c,dir,identity,pin.profile,route,signal)
             }
-            val refresh=NexusVoiceControllerRefresh.matches(journal,baseline,current.binding.revision,prior,next)
-            require(!journal.has(NexusVoiceControllerRefresh.FIELD)||refresh&&
-                report.optJSONObject(NexusVoiceControllerRefresh.FIELD)?.let{p.same(it,journal.getJSONObject(NexusVoiceControllerRefresh.FIELD))}==true)
+            val refresh=NexusControllerRefresh.matches(journal,baseline,current.binding.revision,prior,next)
+            val refreshField=NexusControllerRefresh.marker(journal)
+            require(refreshField==null||refresh&&report.optJSONObject(refreshField)?.let{p.same(it,journal.getJSONObject(refreshField))}==true)
             val transition=NexusVoiceTopologyTransition.matchesJournal(journal,current.binding,prior)
             if(transition)require(report.has("voiceTopologyTransition")&&p.same(report.getJSONObject("voiceTopologyTransition"),journal.getJSONObject("voiceTopologyTransition")))
             else if(!refresh)require(journal.getString("parentCheckpoint")==prior.getString("checkpointSha256"))
