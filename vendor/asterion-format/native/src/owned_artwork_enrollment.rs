@@ -59,7 +59,7 @@ pub(crate) fn patch_records(profile:&str,profile_record:&Value,mechanism_id:&str
     Ok(next_record)
 }
 
-fn refs(reader:&Reader,table:&str,b:&mut Budget<'_>)->Result<BTreeMap<Vec<u8>,Digest>>{
+pub(crate) fn refs(reader:&Reader,table:&str,b:&mut Budget<'_>)->Result<BTreeMap<Vec<u8>,Digest>>{
     let map=MerkleMap{root:reader.manifest().manifest.semantic_roots.get(table).copied()};
     let memory=b.limits.memory_bytes;let maximum=usize::try_from(b.limits.work.saturating_sub(b.work))?;
     let cancel=b.cancellation();let store=reader.checked(|reference|{b.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;Ok(memory)},cancel);
@@ -76,18 +76,18 @@ fn refs(reader:&Reader,table:&str,b:&mut Budget<'_>)->Result<BTreeMap<Vec<u8>,Di
     }
     Ok(result)
 }
-fn record(reader:&Reader,hash:Digest,kind:ChunkKind,b:&mut Budget<'_>)->Result<Value>{
+pub(crate) fn record(reader:&Reader,hash:Digest,kind:ChunkKind,b:&mut Budget<'_>)->Result<Value>{
     let reference=reader.reference(hash)?;b.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
     let chunk=reader.get_bounded(hash,b.limits.memory_bytes,b.cancellation())?;reference.verify(&chunk)?;
     if chunk.kind!=kind{return Err("E_INTEGRITY: actual source semantic record kind".into());}
     decode_projection(&chunk.bytes,b.limits.memory_bytes)
 }
-fn native_hash(value:&Value,kind:ChunkKind,b:&mut Budget<'_>)->Result<Digest>{
+pub(crate) fn native_hash(value:&Value,kind:ChunkKind,b:&mut Budget<'_>)->Result<Digest>{
     let bytes=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;
     b.charge(bytes.div_ceil(16)+1,0)?;
     Ok(Digest::chunk(kind,&cbor::encode(&native_value(value)?,Default::default())?))
 }
-fn closure(reader:&Reader,digest:Digest,b:&mut Budget<'_>)->Result<Closure>{
+pub(crate) fn closure(reader:&Reader,digest:Digest,b:&mut Budget<'_>)->Result<Closure>{
     let reference=reader.reference(digest)?;b.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
     let chunk=reader.get_bounded(digest,b.limits.memory_bytes,b.cancellation())?;reference.verify(&chunk)?;
     if chunk.kind!=ChunkKind::CLOSURE{return Err("E_INTEGRITY: actual source closure descriptor".into());}
@@ -129,7 +129,7 @@ fn patch(old:&Reader,b:&mut Budget<'_>)->Result<Patch>{
     Ok(Patch{profile,program_id,old_program,new_program,new_program_hash,marker})
 }
 
-fn protected_manifest(before:&neutral::identity::RevisionManifest,after:&neutral::identity::RevisionManifest)->bool{
+pub(crate) fn protected_manifest(before:&neutral::identity::RevisionManifest,after:&neutral::identity::RevisionManifest)->bool{
     before.namespace==after.namespace&&before.genesis==after.genesis&&before.profile==after.profile&&
         before.type_root==after.type_root&&before.contract_root==after.contract_root&&before.owned_roots==after.owned_roots&&
         before.evidence_roots==after.evidence_roots&&before.dependencies==after.dependencies&&before.validation_receipts.is_empty()&&

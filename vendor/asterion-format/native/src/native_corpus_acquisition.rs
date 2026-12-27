@@ -91,7 +91,8 @@ fn retained_parent_proposal<'a>(prior:&'a Value,current:&Value)->Result<std::bor
     let proposal=effective_proposal(prior);
     if prior["baseline"]==current["baseline"]{return Ok(std::borrow::Cow::Borrowed(proposal));}
     let receipt=&current["incrementalLineage"]["enrollmentSuccessor"];
-    if receipt["schema"]!="asterion.verified-image-source-enrollment/1"||
+    let spatial=receipt["schema"]==crate::owned_spatial_enrollment::RECEIPT&&prior["request"]["derivative"]=="E03";
+    if (!spatial&&receipt["schema"]!="asterion.verified-image-source-enrollment/1")||
         receipt["actualSourceTopologyUnchanged"]!=true||receipt["checkpointTransferred"]!=false||
         receipt["parentRevision"]!=prior["baseline"]||receipt["successorRevision"]!=current["baseline"]||
         proposal["architecture"]["source"]["revision"]!=prior["baseline"]{
@@ -99,6 +100,14 @@ fn retained_parent_proposal<'a>(prior:&'a Value,current:&Value)->Result<std::bor
     }
     let mut rebound=proposal.clone();
     rebound["architecture"]["source"]["revision"]=current["baseline"].clone();
+    if spatial{
+        if rebound["architecture"]["source"]["nativeSourceBriefTraining"]!="actual-authored-and-measured-surface-brief/7"||
+            rebound["architecture"]["source"].get("nativeHierarchyTraining").is_some()||
+            receipt["enrollment"]["exactChangedCurriculum"]!=crate::owned_geometry_hierarchy::MARKER{
+            return Err("E_INTEGRITY: exact geometry source curriculum predecessor".into());
+        }
+        rebound["architecture"]["source"]["nativeHierarchyTraining"]=json!(crate::owned_geometry_hierarchy::MARKER);
+    }
     Ok(std::borrow::Cow::Owned(rebound))
 }
 fn check_incremental_topology(old:&Value,new:&Value)->Result<()> {
@@ -2252,8 +2261,9 @@ impl NativeSession{
             // Admit both independent missing global mechanisms together
             // whenever the real device grant allows. No forced intermediate
             // edition. The existing exact grid-only lineage remains valid.
-            for kind in ["scene-grid","coarse-velocity","fine-velocity"]{
-                let extension=match if kind=="scene-grid"{crate::owned_artwork_corpus::scene_grid::construct(&candidate,b)}
+            for kind in ["latent-detail","scene-grid","coarse-velocity","fine-velocity"]{
+                let extension=match if kind=="latent-detail"{crate::owned_artwork_corpus::latent_detail::construct(&candidate,b)}
+                    else if kind=="scene-grid"{crate::owned_artwork_corpus::scene_grid::construct(&candidate,b)}
                     else if kind=="coarse-velocity"{crate::owned_artwork_corpus::coarse_velocity::construct(&candidate,b)}
                     else{crate::owned_artwork_corpus::fine_velocity::construct(&candidate,b)}{
                     Ok(value)=>value,
@@ -2263,7 +2273,10 @@ impl NativeSession{
                     Err(error)=>return Err(error),
                 };
                 let Some(next)=extension else{continue;};
-                let (capacity,slots)=if kind=="scene-grid"{
+                let (capacity,slots)=if kind=="latent-detail"{
+                    (crate::owned_artwork_corpus::latent_detail::capacity(&candidate,b)?,
+                        crate::owned_artwork_corpus::latent_detail::exact_successor(&candidate,&next,b)?)
+                }else if kind=="scene-grid"{
                     (crate::owned_artwork_corpus::scene_grid::capacity(&candidate,b)?,
                         crate::owned_artwork_corpus::scene_grid::exact_successor(&candidate,&next,b)?)
                 }else if kind=="coarse-velocity"{
@@ -2308,7 +2321,7 @@ impl NativeSession{
                 let sparse_course=if inherited{Some(sparse_specialist_course(&base,&mut candidate,&combined,b)?)}else{None};
                 let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
                 let growth_kind=if plans.len()>1{"scene-hierarchy"}else if plans.contains_key("scene-grid"){"scene-grid"}
-                    else if plans.contains_key("coarse-velocity"){"coarse-velocity"}else{"fine-velocity"};
+                    else if plans.contains_key("coarse-velocity"){"coarse-velocity"}else if plans.contains_key("fine-velocity"){"fine-velocity"}else{"latent-detail"};
                 let plan=if plans.len()==1{plans.values().next().unwrap().clone()}else{Value::Object(plans.clone())};
                 receipt["actualIndependentImageHierarchy"]=json!({"schema":"asterion.independent-image-hierarchy/1",
                     "learnedIncumbentSlotsUnchanged":true,"newSlots":new_slots,"stages":plans,"qualityVerified":false});
@@ -2851,7 +2864,9 @@ impl NativeSession{
     /// is deliberately not reused for new originals; the successor has its
     /// own current immutable acquisition grant.
     fn image_enrollment_receipt(&self,parent_revision:&str,state:&Value,b:&mut Budget<'_>)->Result<Value>{
-        if !matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02"))||
+        let spatial=state["request"]["derivative"]=="E03";
+        let schema=if spatial{crate::owned_spatial_enrollment::RECEIPT}else{"asterion.verified-image-source-enrollment/1"};
+        if !matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02"|"E03"))||
             state["baseline"]!=self.source.revision()||
             self.source.reader.manifest().manifest.parents!=vec![parent_revision.parse::<Digest>()?]{
             return Err("E_REBASE_REQUIRED: prior numerical bank requires exact direct image enrollment succession".into());
@@ -2861,7 +2876,7 @@ impl NativeSession{
         // never the caller's request. Its immutable source/namespace binding
         // is independently checked on every subsequent opening.
         if let Some(value)=state["incrementalLineage"].get("enrollmentSuccessor"){
-            if value["schema"]!="asterion.verified-image-source-enrollment/1"||
+            if value["schema"]!=schema||
                 value["actualSourceTopologyUnchanged"]!=true||value["checkpointTransferred"]!=false||
                 value["namespace"]!=self.source.namespace()||
                 value["profile"]!=state["request"]["derivative"]||value["parentRevision"]!=parent_revision||
@@ -2871,7 +2886,8 @@ impl NativeSession{
             return Ok(value.clone())
         }
         let old=memory::open_reader(&self.path,Some(parent_revision),false,&self.trust,self.resident_bytes()?,b)?;
-        crate::owned_artwork_corpus::enrollment::validate(&old,&self.source.reader,b)
+        if spatial{crate::owned_spatial_enrollment::validate(&old,&self.source.reader,b)}
+        else{crate::owned_artwork_corpus::enrollment::validate(&old,&self.source.reader,b)}
     }
     fn artwork_parent(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>)->Result<(Work,Value,Option<Value>)>{
         let reference=incremental_parent(&state["request"],operative::field(state,"id")?)?.ok_or("E_SCOPE: Artwork predecessor not requested")?;
@@ -3128,18 +3144,20 @@ impl NativeSession{
             };
             let mut fresh=compatible(base,b)?;
             if json!(fresh)!=growth["packedParameters"]{return Err("E_INTEGRITY: exact packed growth roster".into());}
-            let hierarchical=matches!(growth["growthKind"].as_str(),Some("scene-grid"|"coarse-velocity"|"fine-velocity"|"scene-grid-and-coarse"|"scene-hierarchy"));
+            let hierarchical=matches!(growth["growthKind"].as_str(),Some("latent-detail"|"scene-grid"|"coarse-velocity"|"fine-velocity"|"scene-grid-and-coarse"|"scene-hierarchy"));
             let (mut rebuilt,deep)=if hierarchical{
                 if !image{return Err("E_INTEGRITY: only actual image hierarchy may use scene growth".into());}
                 let both=growth["growthKind"]=="scene-grid-and-coarse";
                 let multiple=growth["growthKind"]=="scene-hierarchy";
-                if multiple&&growth["plan"].as_object().is_none_or(|m|m.len()<2||m.keys().any(|k|!matches!(k.as_str(),"scene-grid"|"coarse-velocity"|"fine-velocity"))){
+                if multiple&&growth["plan"].as_object().is_none_or(|m|m.len()<2||m.keys().any(|k|!matches!(k.as_str(),"latent-detail"|"scene-grid"|"coarse-velocity"|"fine-velocity"))){
                     return Err("E_INTEGRITY: exact staged image hierarchy roster".into());}
                 let mut rebuilt=base.clone();let mut slots=BTreeSet::new();
-                for kind in ["scene-grid","coarse-velocity","fine-velocity"]{
-                    if both&&kind=="fine-velocity"||multiple&&growth["plan"].get(kind).is_none()||!both&&!multiple&&growth["growthKind"]!=kind{continue;}
+                for kind in ["latent-detail","scene-grid","coarse-velocity","fine-velocity"]{
+                    if both&&!matches!(kind,"scene-grid"|"coarse-velocity")||multiple&&growth["plan"].get(kind).is_none()||!both&&!multiple&&growth["growthKind"]!=kind{continue;}
                     let expected=if both||multiple{&growth["plan"][kind]}else{&growth["plan"]};
-                    let (plan,next)=if kind=="scene-grid"{
+                    let (plan,next)=if kind=="latent-detail"{
+                        (crate::owned_artwork_corpus::latent_detail::capacity(&rebuilt,b)?,crate::owned_artwork_corpus::latent_detail::construct(&rebuilt,b)?)
+                    }else if kind=="scene-grid"{
                         (crate::owned_artwork_corpus::scene_grid::capacity(&rebuilt,b)?,crate::owned_artwork_corpus::scene_grid::construct(&rebuilt,b)?)
                     }else if kind=="coarse-velocity"{
                         (crate::owned_artwork_corpus::coarse_velocity::capacity(&rebuilt,b)?,crate::owned_artwork_corpus::coarse_velocity::construct(&rebuilt,b)?)
@@ -3148,7 +3166,8 @@ impl NativeSession{
                     };
                     if &plan!=expected{return Err("E_INTEGRITY: exact recorded hierarchical capacity".into());}
                     let next=next.ok_or("E_INTEGRITY: recorded independent hierarchy unavailable")?;
-                    let names=if kind=="scene-grid"{crate::owned_artwork_corpus::scene_grid::exact_successor(&rebuilt,&next,b)?}
+                    let names=if kind=="latent-detail"{crate::owned_artwork_corpus::latent_detail::exact_successor(&rebuilt,&next,b)?}
+                        else if kind=="scene-grid"{crate::owned_artwork_corpus::scene_grid::exact_successor(&rebuilt,&next,b)?}
                         else if kind=="coarse-velocity"{crate::owned_artwork_corpus::coarse_velocity::exact_successor(&rebuilt,&next,b)?}
                         else{crate::owned_artwork_corpus::fine_velocity::exact_successor(&rebuilt,&next,b)?};
                     if names.iter().any(|name|slots.contains(name)){return Err("E_INTEGRITY: duplicate independent hierarchy slot".into());}

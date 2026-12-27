@@ -43,6 +43,10 @@ fn split(heads: &mut Heads, g: &Value, role: &str, foundation_typed:bool, b: &mu
             &[("media", raster)],
             b,
         )?;
+        if g["outputs"].get(crate::owned_artwork_corpus::latent_detail::OUTPUT).is_some(){
+            let (begin,end,latent,base,output)=crate::owned_artwork_corpus::latent_detail::serving_cut(g)?;
+            extract(heads,g,"latent-detail","codec.latent-detail",begin,end,&[("latent",&latent),("base",&base)],&[("media",&output)],b)?;
+        }
         if g["outputs"].get("packed_texture_reconstruction").is_some(){
             let first=nodes.iter().position(|row|row["op"]=="conv"&&row["inputs"][1].as_str().is_some_and(|v|v.starts_with("parameter/codec.texture_detail.")&&v.ends_with(".in.weight")))
                 .ok_or("E_MODEL: packed Artwork detail learned input")?;
@@ -258,6 +262,7 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
     crate::owned_artwork_corpus::radiance::verify_graph(profile,&arch["programs"]["native-conditioning"],b)?;
     crate::owned_artwork_corpus::foundation::verify_graph(profile,&arch["programs"][flow],&arch["programs"]["codec"],b)?;
     crate::owned_artwork_corpus::codec_radiance::verify_graph(profile,&arch["programs"]["codec"],b)?;
+    crate::owned_artwork_corpus::latent_detail::verify(arch)?;
     crate::owned_artwork_corpus::scene_grid::verify(arch,b)?;
     crate::owned_artwork_corpus::coarse_velocity::verify(arch,b)?;
     crate::owned_artwork_corpus::fine_velocity::verify(arch,b)?;
@@ -303,6 +308,7 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
         head["inputs"]["media"]["shape"]!=raster||head["outputs"]["media"].as_str().is_none()||head["outputs"]["residual"].as_str().is_none()){
         return Err("E_MODEL: exactly selected packed Artwork detail production head".into());
     }
+    if crate::owned_artwork_corpus::latent_detail::enabled(profile)!=heads.contains_key("latent-detail")||heads.get("latent-detail").is_some_and(|g|g["inputs"]["latent"]["shape"]!=shape||g["inputs"]["base"]["shape"]!=raster||g["inputs"].as_object().is_none_or(|v|v.len()!=2)||g["outputs"].as_object().is_none_or(|v|v.len()!=1)){return Err("E_MODEL: actual latent detail production cut".into());}
     if text < 3
         || *input("context", "tokens") != json!([1, text])
         || *input("source-encode", "media") != raster

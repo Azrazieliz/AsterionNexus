@@ -431,6 +431,11 @@ fn window(
         templates["productionContract"]["inputs"]["voiceContinuity"]=super::finish::contract("e06","produce/voice",&["voiceContinuity"],&[])["inputs"]["voiceContinuity"].clone();
         templates["productionContract"]["inputs"]["voiceCausalRows"]=super::finish::contract("e06","produce/voice",&["voiceCausalRows"],&[])["inputs"]["voiceCausalRows"].clone();
     }
+    let spectral_realization=measured_performance&&src["voiceSpectralEnvelope"]=="asterion.voice-observed-spectral-envelope/1";
+    if spectral_realization{
+        crate::native_program::voice_spectral_realization::bind(&mut program,rate)?;
+        templates["productionContract"]["inputs"]["voiceSpectralRealizationPolicy"]=contract("e06","produce/voice",&["voiceSpectralRealizationPolicy"],&[])["inputs"]["voiceSpectralRealizationPolicy"].clone();
+    }
     crate::knowledge_media::bind(&mut program,&mut templates["productionContract"],
         super::finish::contract("e06","produce/voice",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone(),
         "audio","voice.envelope")?;
@@ -524,6 +529,7 @@ fn window(
         if src["voiceSpectralEnvelope"]=="asterion.voice-observed-spectral-envelope/1"{
             if dimension(&spec["context_width"])?<128{return Err("E_MODEL: acquired Voice spectral envelope bank extent".into())}
             production_card["prosodySpectralProjection"]=src["voiceSpectralEnvelope"].clone();
+            if spectral_realization{production_card["spectralRealizationPolicy"]=json!(crate::native_program::voice_spectral_realization::POLICY);}
         }
         // The acquired acoustic alignment CTC is a separate observer of
         // actual delivered PCM, not a phonology target replay. Sign its

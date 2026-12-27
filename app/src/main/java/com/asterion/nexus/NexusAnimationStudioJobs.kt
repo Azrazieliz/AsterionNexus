@@ -42,17 +42,19 @@ internal object NexusAnimationStudioJobs {
     @Synchronized fun enqueue(c:Context,project:String?,mode:NexusAnimationStudioPlan.Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
                               format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null):String{
         require(knowledge.all{NexusVisualKnowledge.accepts(it,"E04")&&it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}})
-        require(mode==NexusAnimationStudioPlan.Mode.RIG||knowledge.none(NexusResponsiveMotion::accepts)){"This responsive screen Motion is enacted on the selected rig."}
+        require(mode!=NexusAnimationStudioPlan.Mode.PLANNED||knowledge.none(NexusResponsiveMotion::accepts)){"Choose an illustration or rig for authored screen Motion."}
+        val authoredMotion=mode==NexusAnimationStudioPlan.Mode.REFERENCE&&knowledge.any(NexusResponsiveMotion::accepts)
+        if(authoredMotion)require(references.size==1&&knowledge.all(NexusResponsiveMotion::accepts)&&steps==null){"Direct authored screen Motion uses one illustration and Motion Knowledge; no learned scene or integration-step control."}
         require(knowledge.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank()||rigModel!=null){"Choose Knowledge, a plan or an original illustration"}
         val producer=NexusOrdinaryVisualEdition.open(c,"E04",signal)
-        val layout=NexusVisualKnowledge.read(c,producer,signal){native->
+        val layout=if(authoredMotion)JSONObject().put("width",references.single().width).put("height",references.single().height).put("contextCapacity",2) else NexusVisualKnowledge.read(c,producer,signal){native->
             val info=JSONObject(native.request(JSONObject().put("method","nativeAnimationSequence").put("mode","inspect").put("studioControls",true).put("expected",producer.revision).toString()))
             require(info.getString("revision")==producer.revision&&info.getString("namespace")==producer.namespace)
             info
         }
         if(steps!=null)require(steps in 1..layout.getInt("maximumFlowSteps")){"The selected learned edition supports up to "+layout.getInt("maximumFlowSteps")+" integration steps"}
         val detail=resolution?.takeUnless{it.first==layout.getInt("width")&&it.second==layout.getInt("height")}
-        detail?.let{val expanded=NexusAnimationDetail.layout(layout,it.first,it.second);require(expanded.memory()<Runtime.getRuntime().maxMemory()/2){"The selected resolution exceeds available working memory"}}
+        if(!authoredMotion)detail?.let{val expanded=NexusAnimationDetail.layout(layout,it.first,it.second);require(expanded.memory()<Runtime.getRuntime().maxMemory()/2){"The selected resolution exceeds available working memory"}}
         require(format!=NexusAnimationStudioPlan.Format.APNG||sounds.isEmpty()){"Choose video format to keep the selected synchronized sound"}
         val chosen=JSONArray(knowledge.map{row->val selected=NexusKnowledgeFiles.requireStudySelection(c,row)
             JSONObject().put("uri",NexusPrivateReviewSource.uri(c,selected).toString()).put("manifest",row.getString("manifestChunk"))})

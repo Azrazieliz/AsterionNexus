@@ -119,7 +119,8 @@ internal data class E04Take(
     val studioRigGuidance:String?=null,
     val studioRigTimeline:Boolean=false,
     val studioMotionTimeline:Boolean=false,
-    val studioKeyContinuity:Boolean=false
+    val studioKeyContinuity:Boolean=false,
+    val studioAuthoredMotion:Boolean=false
 ) {
     fun json():JSONObject=JSONObject().put("project",project).put("sequence",sequence).put("name",name)
         .put("parent",parent).put("fps",fps).put("seed",seed).put("shots",JSONArray(shots.map{it.json()}))
@@ -128,7 +129,7 @@ internal data class E04Take(
         .put("repair",repair?.json())
         .apply{if(shotMotion)put("motionClock",MOTION_CLOCK)}
         .put("signedTask",signedTask)
-        .apply{if(studioBrief!=null)put("studioBrief",studioBrief);if(studioLoop)put("studioLoop",true);studioSteps?.let{put("studioSteps",it)};studioResolution?.let{put("studioResolution",JSONArray(listOf(it.first,it.second)))};studioRigGuidance?.let{put("studioRigGuidance",it)};if(studioRigTimeline)put("studioRigTimeline","shared-clip-clock/1");if(studioMotionTimeline)put("studioMotionTimeline",FILM_MOTION_CLOCK);if(studioKeyContinuity)put("studioKeyContinuity",KEY_CONTINUITY)}
+        .apply{if(studioBrief!=null)put("studioBrief",studioBrief);if(studioLoop)put("studioLoop",true);studioSteps?.let{put("studioSteps",it)};studioResolution?.let{put("studioResolution",JSONArray(listOf(it.first,it.second)))};studioRigGuidance?.let{put("studioRigGuidance",it)};if(studioRigTimeline)put("studioRigTimeline","shared-clip-clock/1");if(studioMotionTimeline)put("studioMotionTimeline",FILM_MOTION_CLOCK);if(studioKeyContinuity)put("studioKeyContinuity",KEY_CONTINUITY);if(studioAuthoredMotion)put("studioAuthoredMotion",AUTHORED_SCREEN)}
     val mixRate:Int get()=maxOf(48000,cues.maxOfOrNull{it.sound.rate}?:0)
     fun check():Int {
         require(NexusCorpusProtocol.uuid.matches(sequence)&&name.isNotBlank()&&seed.isNotBlank()){"Name the sequence"}
@@ -138,6 +139,13 @@ internal data class E04Take(
             (shots.all{it.surface?.phaseBindings.isNullOrEmpty()}||brief==null&&signedTask==null)){"Select the exact Motion Knowledge for each explicitly scheduled pivot action."}
         require(knowledge.all{NexusCorpusProtocol.sha.matches(it)}&&knowledge.distinct().size==knowledge.size)
         if(studioMotionTimeline)require(studioBrief!=null&&shotMotion&&!studioRigTimeline)
+        if(studioAuthoredMotion){
+            require(studioBrief!=null&&studioResolution!=null&&knowledge.isNotEmpty()&&shots.size==1&&shots.single().let{shot->
+                shot.surface==null&&shot.layers.isEmpty()&&shot.focus==null&&shot.cameraKeys.isEmpty()&&shot.from==E04Shot.neutral&&shot.to==E04Shot.neutral&&
+                    shot.transport==null&&shot.writing==null&&shot.originalKeys.isNotEmpty()&&shot.originalKeys.all{it.original==shot.originalKeys.first().original}&&
+                    shot.keyIn==null&&shot.keyOut==null&&shot.drawings.isEmpty()&&shot.frames>=2}&&
+                !shotMotion&&!studioMotionTimeline&&!studioRigTimeline&&!studioKeyContinuity&&studioSteps==null&&parent==null&&reference==null&&repair==null&&signedTask==null&&brief==null)
+        }
         if(studioKeyContinuity)require(studioBrief!=null)
         if(shotMotion)require(knowledge.isNotEmpty()){"Select Motion before enabling the continuous shot clock"}
         require(listOfNotNull(parent,brief,signedTask).all{NexusCorpusProtocol.sha.matches(it)})
@@ -193,6 +201,7 @@ internal data class E04Take(
         const val MOTION_CLOCK="e04.shot/1"
         const val FILM_MOTION_CLOCK="e04.film-motion/1"
         const val KEY_CONTINUITY="e04.registered-drawing-residual/1"
+        const val AUTHORED_SCREEN="asterion.e04-authored-screen-motion/1"
         fun read(doc:JSONObject):E04Take {
             val rows=doc.getJSONArray("shots");val selected=doc.getJSONArray("knowledge")
             val cues=if(doc.has("cues"))doc.getJSONArray("cues") else JSONArray()
@@ -201,11 +210,12 @@ internal data class E04Take(
             require(!doc.has("studioRigTimeline")||doc.get("studioRigTimeline")=="shared-clip-clock/1")
             require(!doc.has("studioMotionTimeline")||doc.get("studioMotionTimeline")==FILM_MOTION_CLOCK)
             require(!doc.has("studioKeyContinuity")||doc.get("studioKeyContinuity")==KEY_CONTINUITY)
+            require(!doc.has("studioAuthoredMotion")||doc.get("studioAuthoredMotion")==AUTHORED_SCREEN)
             return E04Take(doc.getString("project"),doc.getString("sequence"),doc.getString("name"),
                 value("parent"),doc.getInt("fps"),doc.getString("seed"),List(rows.length()){E04Shot.read(rows.getJSONObject(it))},
                 List(selected.length()){selected.getString(it)},doc.optJSONObject("reference")?.let{E04Artwork.read(it)},doc.getDouble("recall"),value("reviseOnly"),value("brief"),
                 List(cues.length()){E04Cue.read(cues.getJSONObject(it))},doc.optJSONObject("repair")?.let{E04Repair.read(it)},
-                doc.has("motionClock"),value("signedTask"),value("studioBrief"),doc.optBoolean("studioLoop",false),if(doc.has("studioSteps"))doc.getInt("studioSteps")else null,doc.optJSONArray("studioResolution")?.let{require(it.length()==2);it.getInt(0) to it.getInt(1)},value("studioRigGuidance"),doc.has("studioRigTimeline"),doc.has("studioMotionTimeline"),doc.has("studioKeyContinuity")).also{it.check()}
+                doc.has("motionClock"),value("signedTask"),value("studioBrief"),doc.optBoolean("studioLoop",false),if(doc.has("studioSteps"))doc.getInt("studioSteps")else null,doc.optJSONArray("studioResolution")?.let{require(it.length()==2);it.getInt(0) to it.getInt(1)},value("studioRigGuidance"),doc.has("studioRigTimeline"),doc.has("studioMotionTimeline"),doc.has("studioKeyContinuity"),doc.has("studioAuthoredMotion")).also{it.check()}
         }
     }
 }

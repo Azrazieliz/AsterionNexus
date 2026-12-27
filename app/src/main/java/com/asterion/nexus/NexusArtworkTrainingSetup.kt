@@ -484,6 +484,41 @@ internal object NexusArtworkTrainingSetup {
         val keys=seed.admission.trust.getJSONObject("trustedKeys").getJSONArray(seed.namespace);require(keys.length()==1)
         val signer=keys.getString(0);require(NexusExecutableKeys.retainedPublicKey(c)==signer)
         val target=NexusIntegratedExecutables.identity(c,"E03")
+        // A source curriculum upgrade is not a new numerical model.
+        // Prefer the explicitly accepted self-lab parent; otherwise use
+        // an actually completed retained acquisition from this source lineage.
+        val bridge=seed.enrollmentSuccessor
+        var parentRequest=labPrior?:if(bridge!=null)NexusSelfTraining.geometryIncumbent(c)?.optJSONObject("acquisition")else null
+        val candidates=NexusNativeAcquisitionJobs.records(c).filter{
+            it.optString("targetDerivative")=="E03"&&it.optString("state")=="boundary"&&it.optJSONObject("receipt")?.optString("phase")=="complete"
+        }
+        var parentRevision:String?=null
+        if(parentRequest!=null||bridge!=null){
+            val old=if(parentRequest!=null)candidates.firstOrNull{r->
+                r.optJSONObject("receipt")?.optJSONObject("privateCandidate")?.optJSONObject("binding")?.let{
+                    it.optString("job")==parentRequest?.optString("job")&&it.optString("requestDigest")==parentRequest?.optString("requestDigest")
+                }==true
+            }?:error("The actual retained Geometry numerical parent is unavailable")else candidates.firstOrNull{r->
+                r.optJSONObject("receipt")?.optJSONObject("privateCandidate")?.optJSONObject("binding")?.let{
+                    it.optString("sourceNamespace")==seed.namespace&&it.optString("sourceRevision") in setOf(seed.revision,bridge?.optString("parentRevision"))
+                }==true
+            }
+            if(old!=null){
+                val binding=old.getJSONObject("receipt").getJSONObject("privateCandidate").getJSONObject("binding")
+                val g=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,old,signal)
+                require(g.namespace==seed.namespace&&g.sourceProfile=="E03"&&g.request.getString("namespace")==target&&
+                    binding.getString("job")==g.job&&binding.getString("sourceRevision")==g.revision&&binding.getString("sourceNamespace")==g.namespace)
+                if(g.revision!=seed.revision){
+                    val u=Uri.parse(old.getString("grantUri"));require(u.authority==c.packageName+".artwork-training"&&u.pathSegments.size==2)
+                    val previousSha=stored(c,u.pathSegments.first()).getJSONObject("identity").getString("creator")
+                    require(bridge!=null&&NexusIndependentGeometrySeed.matchesEnrollment(bridge,seed.namespace,g.revision,previousSha,seed.revision,seed.sha))
+                }
+                parentRevision=g.revision
+                parentRequest=JSONObject().put("job",g.job).put("requestDigest",binding.getString("requestDigest"))
+            }
+        }
+        val sourceTransition=parentRevision!=null&&parentRevision!=seed.revision
+        require(!sourceTransition||labFocus==null){"A new original hierarchy curriculum needs the full role course; previous local correction remains retained"}
         val bindings=JSONObject();val development=JSONObject();val sealed=JSONObject();val declarations=JSONObject();val corpora=JSONObject();val evidence=JSONArray()
         for(stage in stages){val banks=bound.getValue(stage);val construction=banks.getValue("construction");bindings.put(stage,construction);development.put(stage,banks.getValue("development"));sealed.put(stage,banks.getValue("sealed"))
             corpora.put(stage,stage);evidence.put(JSONObject().put("corpus",stage).put("ordinal",0))
@@ -494,13 +529,14 @@ internal object NexusArtworkTrainingSetup {
             .put("capture",if(lab==null)NexusLibraryPreparedTraining.capture(scope,checkNotNull(catalogue)).capturePin else p.digest(lab)).put("creator",seed.sha).put("revision",seed.revision).put("signer",signer).put("target",target)
             .put("construction",bindings).put("development",development).put("sealed",sealed)
         if(lab!=null)identity.put("trainingSource","local-self-laboratory").put("lab",verified(approved).getString("lab"))
-        if(labPrior!=null){require(lab!=null);identity.put("incrementalParent",labPrior)}
+        if(parentRequest!=null)identity.put("incrementalParent",parentRequest)
+        if(sourceTransition)identity.put("sourceEnrollmentSuccessor",bridge)
         if(labFocus!=null)identity.put("geometryLabFocus",labFocus)
         val id=p.digest(identity);val job="geometry-"+id;val family=NexusAcquisitionReceipts.identity(seed.namespace,seed.revision,job,seed.file.name)
         if(NexusNativeAcquisitionJobs.hasTrainingHistory(c,family))return State.ALREADY_STARTED
         if(resumePrepared(c,id,identity,approved,seed.file,seed.namespace,signal))return State.PREPARED
         val trust=trust(seed.admission);val resources=trust.getJSONObject("resources");val store=trust.getLong("maximumStoreBytes");val sampleBytes=resources.getLong("memory_bytes")/4
-        val logicalJournal=Math.addExact(store,labPrior?.getString("job")?.let{parentJournalSpanBytes(c,seed.revision,it,signal)}?:0L)
+        val logicalJournal=Math.addExact(store,parentRequest?.getString("job")?.let{parentJournalSpanBytes(c,checkNotNull(parentRevision),it,signal)}?:0L)
         val steps=Math.multiplyExact(Math.multiplyExact(stages.maxOf{bindings.getJSONObject(it).getLong("selectionCount")},stages.size.toLong()),if(labFocus!=null)1L else 4L)
         val optimizer=seed.profile.getJSONObject("optimizer");require(optimizer.getString("kind")=="adamw")
         val rate=optimizer.getDouble("learningRate");val decay=optimizer.getDouble("weightDecay");val clip=optimizer.getDouble("gradientClip");val numericalSeed=id.take(15).toLong(16)
@@ -518,7 +554,7 @@ internal object NexusArtworkTrainingSetup {
             .put("architectureObjective",JSONObject().put("goals",goals).put("constraints",JSONObject())).put("constructionObjective",JSONObject().put("namespace",target).put("identity","Geometry")
                 .put("profile_contract",seed.profile.getJSONObject("profileContract")).put("export_policy",seed.profile.getJSONObject("exportPolicy")).put("goals",JSONObject().put("profile","E03")).put("constraints",JSONObject()).put("nativeInputs",JSONObject()))
             .put("seed",numericalSeed).put("evidence",evidence)
-        if(labPrior!=null)request.put("incrementalParent",labPrior)
+        if(parentRequest!=null)request.put("incrementalParent",parentRequest)
         if(labFocus!=null)request.put("geometryLabFocus",labFocus)else progressiveDomainGrowth(seed.profile,resources,request)
         val grant=JSONObject().put("trust",trust).put("namespace",seed.namespace).put("revision",seed.revision).put("acquisition",configuration).put("sourceProfile","E03")
             .put("preparedBindings",bindings).put("job",job).put("request",request).put("pageSize",64).put("sourceChunkBytes",MIB)
@@ -715,6 +751,7 @@ internal object NexusArtworkTrainingSetup {
         require(NexusArtworkLearning.enabled(c,profile));val approved=consent(c,scope.account,profile)?:return State.NO_CONSENT
         val capture=NexusLibraryPreparedTraining.capture(scope,catalogue).capturePin
         val explicit=NexusArtworkLearning.explicitTrain(c,profile)
+        if(!explicit&&NexusArtworkLearning.pendingCandidate(c,profile)!=null)return State.ALREADY_STARTED
         val parent=artworkCourseParent(c,scope.account,capture,signal,profile)
         val automatic=automaticParent(c,profile,capture,parent)
         val canTarget=(explicit||automatic)&&parent?.let{NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,Long.MAX_VALUE)!=null}==true

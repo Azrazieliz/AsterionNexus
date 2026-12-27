@@ -206,9 +206,9 @@ internal object NexusArtworkLearning {
         .sortedByDescending{it.optLong("updated")}.mapNotNull{row->
             val receipt=row.optJSONObject("receipt")?.optJSONObject("privateCandidate")?:return@mapNotNull null
             if(receipt.optString("protocol")!="nexus-private-acquired-candidate/1"||receipt.opt("signedCandidateReopened")!=true||
-                receipt.opt("accepted")!=false||receipt.opt("published")!=false||receipt.optString("sha256")==accepted)return@mapNotNull null
+                receipt.opt("accepted")!=false||receipt.opt("published")!=false)return@mapNotNull null
             PendingCandidate(row.getString("id"),receipt.getString("namespace"),receipt.getString("revision"),receipt.getString("sha256"),receipt.getLong("bytes"))
-        }.firstOrNull()
+        }.firstOrNull()?.takeUnless{it.sha==accepted}
     }
     fun reviewCandidate(c:Context,shown:PendingCandidate,signal:CancellationSignal,profile:String="E01"):Pair<JSONObject,NexusPrivateAcquiredCandidate.Grant>{
         require(pendingCandidate(c,profile)==shown){"Artwork training result changed; refresh its review"}
@@ -297,6 +297,10 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 it.optString("state") in setOf("queued","running","waiting")}
             if(active!=null){NexusArtworkLearning.consumeTrain(c,profile);update(
                 NexusNativeAdvancePolicy.initializationText(active.optJSONObject("receipt"))?:"Training from Library");return Result.success()}
+            if(!NexusArtworkLearning.explicitTrain(c,profile)&&NexusArtworkLearning.pendingCandidate(c,profile)!=null){
+                update("A learned Artwork candidate is ready for review; the accepted edition remains available")
+                return Result.success()
+            }
             val available=NexusLibraryNativeTraining.available(c,source,signal,profile)
             val matchingChoices=available.choices.filter{choice->
                 val row=NexusNativeAcquisitionJobs.read(c,choice.job.id)?:return@filter false

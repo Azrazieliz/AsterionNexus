@@ -564,10 +564,18 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             "body":{"op":"let","bindings":[{"name":"encoded","value":invocation("context-record",json!({"captured_context":{"op": "input","path":"/captured_context"}}))}],
                 "body":{"op":"merge","replace":true,"args":[invocation("construction-window",json!({"context_tensor":get(encoded.clone(),"/context"),"context_mask":get(encoded,"/mask"),
                     "value_schema":constant(schema)})),constant(json!({"proposalOnly":true,"canonicalWrite":false}))]}}});
+        let mut view_program=program.clone();
+        let decoded=view_program["body"].take();
+        view_program["body"]=json!({"op":"creator.taxonomy-draft-view","decoded":decoded,"context":{"op":"input","path":"/captured_context"}});
         routing::bind(&mut program,&routed_heads,None,b)?;
+        routing::bind(&mut view_program,&routed_heads,None,b)?;
         let name="creator/propose-taxonomy";
         em.mechanism(name,program,"native.program",contract("e09",name,&["captured_context"],&["complete","values","decode_policy","bounded_search","proposalOnly","canonicalWrite"]),true,b)?;
         let roots=em.exports[name]["closureRoots"].as_array_mut().ok_or("E_MODEL: taxonomy proposal closure")?;
+        for key in ["context-record","construction-window"]{roots.push(json!({"table":"mechanisms","id":nonempty(ids,key)?}));}
+        let view="creator/propose-taxonomy-view";
+        em.mechanism(view,view_program,"native.program",contract("e09",view,&["captured_context"],&["schema","complete","proposalOnly","canonicalWrite","qualityAccepted","selectedFamily","actualDecoderDigest","proposals","unresolvedCandidates"]),true,b)?;
+        let roots=em.exports[view]["closureRoots"].as_array_mut().ok_or("E_MODEL: taxonomy draft view closure")?;
         for key in ["context-record","construction-window"]{roots.push(json!({"table":"mechanisms","id":nonempty(ids,key)?}));}
     }
     Ok(())

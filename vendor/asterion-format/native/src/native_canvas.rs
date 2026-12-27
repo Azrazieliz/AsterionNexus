@@ -489,6 +489,16 @@ impl NativeSession{
             return Err("E_CAPACITY: regional flow needs a usable 8+ pixel learned grid and bounded working set".into())
         }
         let texture_requested=q["artworkTextureCodec"]==true;
+        let latent_detail_requested=q["artworkLatentDetail"]==crate::owned_artwork_corpus::latent_detail::POLICY;
+        let latent_detail_available=if studio&&(q["mode"]=="inspect"||latent_detail_requested)&&manifest.exports.contains_key(&op("latent-detail")){
+            let graph=self.canvas_program(&op("latent-detail"),b)?;
+            graph["artworkLatentDetail"]==crate::owned_artwork_corpus::latent_detail::POLICY&&
+                graph["inputs"]["latent"]["shape"]==json!([1,lc,lh,lw])&&graph["inputs"]["base"]["shape"]==json!([1,channels,h,w])&&
+                graph["inputs"].as_object().is_some_and(|r|r.len()==2)&&graph["outputs"]["media"].is_string()
+        }else{false};
+        if q.get("artworkLatentDetail").is_some()&&(!latent_detail_requested||!latent_detail_available||!creative_coverage||texture_requested||correction||artwork.is_none()||q["artworkLattice"]["kind"]=="velocity"){
+            return Err("E_SCOPE: actual enrolled latent detail decoder".into());
+        }
         let physical_packed_requested=q["artworkPhysicalDetail"]["packedResidual"]==physical_packed::SCHEMA;
         if q["artworkPhysicalDetail"].get("packedResidual").is_some()&&!physical_packed_requested{return Err("E_SCOPE: actual packed physical detail protocol".into());}
         let texture_scale=if studio&&(q["mode"]=="inspect"||texture_requested||physical_packed_requested){
@@ -569,6 +579,7 @@ impl NativeSession{
                 "sceneBaseWorkPerPixel":512,"scenePartWorkPerPixel":256,"sceneLinkWorkPerPixel":32}});
         if studio{
             config["artworkHead"]=json!(label);
+            if latent_detail_available{config["artworkLatentDetail"]=json!(crate::owned_artwork_corpus::latent_detail::POLICY);}
             if !specialist_catalog.is_null(){config["artworkSpecialistCatalog"]=specialist_catalog;}
             if let Some(scale)=texture_scale{config["artworkTextureCodec"]=json!(true);config["artworkTextureScale"]=json!(scale);}
             if packed_available{config["artworkPackedTextureDetail"]=json!(true);config["artworkPackedBasePhase"]=json!(packed_base_phase);}
@@ -1455,9 +1466,35 @@ impl NativeSession{
         if stage=="flowProbe"{return emit("state",state,b)}
         state
         };
+        let mut latent_detail_receipt=Value::Null;
         let raw=if let Some(media)=packed_raster{media}else{
+            let detail_state=if latent_detail_requested{Some(state.clone())}else{None};
             let mut decoded=call("decode",json!({"latent":state}),b)?;
-            decoded["outputs"]["media"].take()
+            let base=decoded["outputs"]["media"].take();
+            if let Some(latent)=detail_state{
+                let memory=(channels as u64).checked_mul(n as u64).and_then(|v|v.checked_mul(64)).ok_or("E_LIMIT: actual latent detail base retention")?;
+                // Keep the independently decoded baseline alive. The native
+                // learned detail operation consumes only that same state and
+                // baseline; neither a Knowledge image nor a training target.
+                let outcome=if let Ok(_held)=self.reserve_external(memory){
+                    let tail=(n as u64).checked_mul(4096).ok_or("E_LIMIT: final materialization work")?;
+                    if tail<b.limits.work.saturating_sub(b.work){
+                        let before=b.limits.work;b.limits.work=before-tail;
+                        let result=call("latent-detail",json!({"latent":latent,"base":base.clone()}),b);b.limits.work=before;
+                        match result{
+                            Ok(mut r)=>Some(r["outputs"]["media"].take()),
+                            Err(e)=>{b.check()?;let msg=e.to_string();if !(msg.contains("E_RESOURCE")||msg.contains("E_BUDGET")){return Err(e);}None}
+                        }
+                    }else{None}
+                }else{None};
+                if let Some(media)=outcome{
+                    if media["shape"]!=json!([1,channels,h,w]){return Err("E_SHAPE: actual learned latent detail raster".into());}
+                    latent_detail_receipt=json!({"schema":crate::owned_artwork_corpus::latent_detail::POLICY,"state":"actual-acquired-latent-detail","sourceRasterInput":false,"teacherTargetsAllocated":false,"qualityAccepted":false});
+                    media
+                }else{
+                    latent_detail_receipt=json!({"schema":crate::owned_artwork_corpus::latent_detail::POLICY,"state":"resource-deferred-base","sourceRasterInput":false,"teacherTargetsAllocated":false,"qualityAccepted":false});base
+                }
+            }else{base}
         };
         if raw["shape"]!=json!([1,channels,h,w]){return Err("E_SHAPE: actual decoded region".into())}
         let global_style=if let Some(frame)=q.get("artworkStyleRankFrame"){
@@ -1686,6 +1723,7 @@ impl NativeSession{
         if let Some(receipt)=physical_detail_receipt.as_mut(){if let Some(proof)=receipt.get_mut("packedResidual"){proof["actualChangedSamples"]=json!(physical_packed_changed);}}
         let mut answer=json!({"revision":self.source.revision(),"rgba":out,"width":w,"height":h,
             "detailChangeRms":libm::sqrt(innovation/(3*n)as f64),"qualityAccepted":false});
+        if !latent_detail_receipt.is_null(){answer["artworkLatentDetail"]=latent_detail_receipt;}
         if !executed_specialist_route.is_null(){answer["artworkSpecialistRouting"]=executed_specialist_route;}
         if !executed_packed_route.is_null(){answer["artworkTextureSpecialistRouting"]=executed_packed_route;}
         if let Some(actual)=reference_applied{

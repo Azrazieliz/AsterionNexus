@@ -141,13 +141,15 @@ internal object NexusAnimationStudioPlan {
         val exact=knowledge.map{it.getString("sha256")};require(exact.all(p.sha::matches)&&exact.distinct().size==exact.size)
         require(knowledge.map{it.getString("namespace")}.distinct().size==knowledge.size)
         require((mode==Mode.RIG)==(surface!=null));require(mode!=Mode.REFERENCE||references.isNotEmpty()){ "Choose at least one illustration to animate" }
-        val clock=authoredClock(mode,plan,knowledge,references,total,loop,contextCapacity,mode==Mode.RIG&&surface?.generalRigClip!=null,rigAuthoredClock)
+        val authoredMotion=mode==Mode.REFERENCE&&knowledge.any(NexusResponsiveMotion::accepts)
+        if(authoredMotion)require(references.size==1&&knowledge.all(NexusResponsiveMotion::accepts)&&plan.isBlank()&&steps==null){"For direct authored screen Motion, choose one original illustration and its Motion files. Use a learned animation for additional scene generation."}
+        val clock=authoredClock(mode,plan,knowledge,references,total,loop,if(authoredMotion)null else contextCapacity,mode==Mode.RIG&&surface?.generalRigClip!=null,rigAuthoredClock)
         val brief=clock.brief;val direction=clock.direction;val sections=clock.sections;val assigned=clock.assigned;val frames=clock.frames;val lastExtra=clock.lastExtra
         val shots=sections.mapIndexed{i,section->
             val items=assigned[i]
             val keys=if(lastExtra&&i==sections.lastIndex&&items.size==1){listOf(E04OriginalKey(0,items[0]),E04OriginalKey(frames[i]-1,items[0]))}
                 else referenceKeys(items,frames[i],sections.size==1&&loop)
-            val guide=if(automaticTransport&&mode!=Mode.RIG&&keys.size>=2&&keys.last().frame==frames[i]-1&&frames[i]>keys.size)
+            val guide=if(!authoredMotion&&automaticTransport&&mode!=Mode.RIG&&keys.size>=2&&keys.last().frame==frames[i]-1&&frames[i]>keys.size)
                 E04Transport(70) else null
             E04Shot(instruction=section+direction,frames=frames[i],originalKeys=keys,surface=surface,transport=guide)
         }
@@ -165,9 +167,9 @@ internal object NexusAnimationStudioPlan {
         var active=0;var overlap=1;for((_,change)in events){active+=change;overlap=maxOf(overlap,active)}
         val cues=rawCues.map{it.copy(gain=1.0/overlap)}
         val take=E04Take(project.orEmpty(),name=when(mode){Mode.PLANNED->"Animated sequence";Mode.REFERENCE->"Animated illustration";Mode.RIG->"Animated 3D model"},
-            fps=fps,shots=shots,knowledge=exact,cues=cues,shotMotion=mode!=Mode.RIG&&knowledge.any(NexusMotionPhaseCooperation::hasTrajectory),
-            studioBrief=brief,studioLoop=loop,studioSteps=steps,studioResolution=resolution,studioRigGuidance=rigGuidance,studioRigTimeline=mode==Mode.RIG&&surface?.generalRigClip!=null&&sections.size>1,
-            studioMotionTimeline=mode!=Mode.RIG&&knowledge.any(NexusMotionPhaseCooperation::hasTrajectory),studioKeyContinuity=true)
+            fps=fps,shots=shots,knowledge=exact,cues=cues,shotMotion=!authoredMotion&&mode!=Mode.RIG&&knowledge.any(NexusMotionPhaseCooperation::hasTrajectory),
+            studioBrief=brief,studioLoop=loop,studioSteps=steps,studioResolution=if(authoredMotion)resolution?:references.single().let{it.width to it.height}else resolution,studioRigGuidance=rigGuidance,studioRigTimeline=mode==Mode.RIG&&surface?.generalRigClip!=null&&sections.size>1,
+            studioMotionTimeline=!authoredMotion&&mode!=Mode.RIG&&knowledge.any(NexusMotionPhaseCooperation::hasTrajectory),studioKeyContinuity=!authoredMotion,studioAuthoredMotion=authoredMotion)
         require(take.check()==total);return take
     }
 }

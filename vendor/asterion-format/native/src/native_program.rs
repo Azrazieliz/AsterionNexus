@@ -25,6 +25,7 @@ use sha2::{Digest,Sha256};
 #[path="native_vocal_alignment.rs"]mod vocal_alignment;
 #[path="voice_delivery_clock.rs"]mod voice_delivery_clock;
 #[path="voice_pronunciation_choice.rs"]pub(crate) mod voice_pronunciation_choice;
+#[path="voice_spectral_realization.rs"]pub(crate) mod voice_spectral_realization;
 #[path="native_lyric_scansion.rs"]mod lyric_scansion;
 #[path="native_vocal_identity_evidence.rs"]mod vocal_identity_evidence;
 #[path="native_singing.rs"]mod singing;
@@ -36,6 +37,7 @@ use sha2::{Digest,Sha256};
 #[path="native_pregraph_identity_likelihood.rs"]mod pregraph_identity_likelihood;
 #[path="native_linguistic_acquisition.rs"]mod linguistic_acquisition;
 #[path="native_creator_composition.rs"]mod creator_composition;
+#[path="native_creator_taxonomy_draft.rs"]mod creator_taxonomy_draft;
 #[path="native_creator_grounding.rs"]mod creator_grounding;
 #[path="native_creator_semantics.rs"]pub(crate) mod creator_semantics;
 #[path="native_creator_physical.rs"]pub(crate) mod creator_physical;
@@ -286,8 +288,8 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|"statistics.row-correlation"|"statistics.row-path"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"numeric.repeat"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"linear.rowProjection"|"knowledge.fit-domain"|"knowledge.evaluate-written"|"knowledge.evaluate-control"|"value.map-markers"|"geometry.proportions"|"appearance.compare"|"artist.transfer"|"voice.envelope"|"animation.transfer"|"image.transfer"|"image.rgba8"|"image.tileSlice"|"image.protectedMask"|"image.extentMask"|"image.textureCondition"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|"linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.refine-reference-texture"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"geometry.projected-footprint"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"numeric.bound-motion-curve"|"motion.sample-authored-finite"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"|"statistics.fit-pregraph-group-likelihood"|"statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"statistics.reviewed-concept-proposals"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.assemble-attached-material"|"geometry.reference-correspondence-schema"|"geometry.refine-reference-correspondence"|"geometry.refine-reference-texture"|"geometry.refine-generated-skin"|"geometry.diagnose-proposal"|"geometry.assemble-learned-pages"|"geometry.prepare-retained-surface"|"geometry.prepare-style-cage"|"geometry.apply-style-cage"|"geometry.construct-axis-assembly"|"geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-events"|"geometry.prepare-acquisition-views"|"geometry.prepare-acquisition-surface"|"geometry.prepare-acquisition-texture"|"geometry.prepare-acquisition-motion"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.bind-character-element-rig"|"geometry.edit-original-glb"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.observe-reopened-depth-color"|"geometry.recover-depth-bearing"|"geometry.recover-depth-color"|"geometry.acquire-volume-absorption"|"geometry.acquire-volume-affine"|"geometry.acquire-thin-sheet"|"geometry.acquire-uv-conductor"|"geometry.acquire-ideal-mirror"|"geometry.acquire-dielectric-slab"|"geometry.acquire-participating-medium"|"geometry.prepare-metered-clip-lighting"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.observe-stereo-motion-hinge"|
-                    "creator.partition-context"|"creator.partition-context-v2"|"creator.partition-context-v3"|"creator.compose-proposals"|"creator.compose-proposals-v2"|"creator.compose-proposals-v3"|"creator.compose-proposals-v4"|"creator.compose-proposals-v5"|"creator.compose-proposals-v6"|"creator.compose-proposals-v7"|"creator.reconcile-proposals"|"creator.ground-proposals"|"creator.ground-proposals-v2"|"creator.ground-proposals-v3"|"creator.ground-proposals-v4"|"creator.ground-proposals-v5"|"creator.ground-proposals-v6"|"creator.ground-proposals-v7"|"creator.ground-proposals-v8"|"creator.ground-proposals-v9"|"creator.ground-proposals-v10"|"creator.ground-proposals-v11"|"creator.ground-proposals-v12"|"creator.choose-grounded"|"creator.structure-evidence"|"creator.structure-evidence-v2"|"creator.structure-evidence-v3"|"creator.structure-evidence-v4"|"creator.structure-evidence-v5"|"creator.structure-evidence-v6"|"creator.structure-evidence-v7"|"creator.structure-evidence-v8"|"creator.structure-evidence-v9"|"creator.structure-evidence-v10"|"creator.structure-evidence-v11"|"creator.structure-evidence-v12"|"creator.structure-evidence-v13"|"creator.structure-evidence-v14"|"creator.structure-evidence-v15"|"creator.structure-evidence-v16"|"creator.structure-evidence-v17"|"creator.structure-evidence-v18"|"image.recognition-relations"|"recognition.select-pinned-handles"|"bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
-                    "call"|"match"|"patch"|"semantic.reason"|"semantic.observe"|"semantic.compose"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"|"voice.balance-delivery-clock"|"voice.select-acquired-pronunciation"=>{},
+                    "creator.taxonomy-draft-view"|"creator.partition-context"|"creator.partition-context-v2"|"creator.partition-context-v3"|"creator.compose-proposals"|"creator.compose-proposals-v2"|"creator.compose-proposals-v3"|"creator.compose-proposals-v4"|"creator.compose-proposals-v5"|"creator.compose-proposals-v6"|"creator.compose-proposals-v7"|"creator.reconcile-proposals"|"creator.ground-proposals"|"creator.ground-proposals-v2"|"creator.ground-proposals-v3"|"creator.ground-proposals-v4"|"creator.ground-proposals-v5"|"creator.ground-proposals-v6"|"creator.ground-proposals-v7"|"creator.ground-proposals-v8"|"creator.ground-proposals-v9"|"creator.ground-proposals-v10"|"creator.ground-proposals-v11"|"creator.ground-proposals-v12"|"creator.choose-grounded"|"creator.structure-evidence"|"creator.structure-evidence-v2"|"creator.structure-evidence-v3"|"creator.structure-evidence-v4"|"creator.structure-evidence-v5"|"creator.structure-evidence-v6"|"creator.structure-evidence-v7"|"creator.structure-evidence-v8"|"creator.structure-evidence-v9"|"creator.structure-evidence-v10"|"creator.structure-evidence-v11"|"creator.structure-evidence-v12"|"creator.structure-evidence-v13"|"creator.structure-evidence-v14"|"creator.structure-evidence-v15"|"creator.structure-evidence-v16"|"creator.structure-evidence-v17"|"creator.structure-evidence-v18"|"image.recognition-relations"|"recognition.select-pinned-handles"|"bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
+                    "call"|"match"|"patch"|"semantic.reason"|"semantic.observe"|"semantic.compose"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"|"voice.balance-delivery-clock"|"voice.select-acquired-pronunciation"|"voice.realize-learned-spectrum"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
                 }
                 if operation=="call"{
@@ -545,12 +547,20 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 self.finish_numerical(&numerical,result)
             },
             "numeric.sum"|"numeric.bound-motion-curve"|"numeric.compare-sums"=>self.eval_numeric(op,e,scope,depth),
-            "text.resolve-pronunciation"|"text.acquire-pronunciation"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"voice.balance-delivery-clock"|"voice.select-acquired-pronunciation"|
+            "text.resolve-pronunciation"|"text.acquire-pronunciation"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"voice.balance-delivery-clock"|"voice.select-acquired-pronunciation"|"voice.realize-learned-spectrum"|
             "text.scan-artist-lyrics"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"|"text.align-singing"|
             "signal.fit-nasal-branch"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"signal.fit-acoustics"|
             "signal.fit-room-decay"=>self.eval_voice(op,e,scope,depth),
             "statistics.row-path"|"statistics.row-correlation"|"statistics.fit-recognition-calibration"|"statistics.fit-pregraph-group-likelihood"|
             "statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"|"statistics.reviewed-concept-proposals"=>self.eval_statistics(op,e,scope,depth),
+            "creator.taxonomy-draft-view"=>{
+                let decoded=self.eval(&e["decoded"],scope,depth+1)?;let context=self.eval(&e["context"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE: taxonomy draft live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=creator_taxonomy_draft::view(&decoded,&context,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)
+            },
             "creator.partition-context"|"creator.partition-context-v2"|"creator.partition-context-v3"|"creator.compose-proposals"|"creator.compose-proposals-v2"|"creator.compose-proposals-v3"|"creator.compose-proposals-v4"|"creator.compose-proposals-v5"|"creator.compose-proposals-v6"|"creator.compose-proposals-v7"|"creator.reconcile-proposals"=>self.eval_creator_composition(op,e,scope,depth),
             "creator.ground-proposals"|"creator.ground-proposals-v2"|"creator.ground-proposals-v3"|"creator.ground-proposals-v4"|"creator.ground-proposals-v5"|"creator.ground-proposals-v6"|"creator.ground-proposals-v7"|"creator.ground-proposals-v8"|"creator.ground-proposals-v9"|"creator.ground-proposals-v10"|"creator.ground-proposals-v11"|"creator.ground-proposals-v12"|"creator.choose-grounded"=>self.eval_creator_grounding(op,e,scope,depth),
             "creator.structure-evidence"|"creator.structure-evidence-v2"|"creator.structure-evidence-v3"|"creator.structure-evidence-v4"|"creator.structure-evidence-v5"|"creator.structure-evidence-v6"|"creator.structure-evidence-v7"|"creator.structure-evidence-v8"|"creator.structure-evidence-v9"|"creator.structure-evidence-v10"|"creator.structure-evidence-v11"|"creator.structure-evidence-v12"|"creator.structure-evidence-v13"|"creator.structure-evidence-v14"|"creator.structure-evidence-v15"|"creator.structure-evidence-v16"|"creator.structure-evidence-v17"|"creator.structure-evidence-v18"=>self.eval_creator_semantics(e,scope,depth),
@@ -2106,6 +2116,30 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
     #[inline(never)]
     fn eval_voice(&mut self,op:&str,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
         Ok(match op{
+            "voice.realize-learned-spectrum"=>{
+                let request=self.eval(&e["request"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: Voice spectral realization memory")?;
+                let (workspace,estimate)=voice_spectral_realization::requirements(&request)?;
+                let allowance=self.budget.limits.work.saturating_sub(self.budget.work)/2;
+                if workspace>available||estimate>allowance{
+                    voice_spectral_realization::fallback(&request,"insufficient-actual-correction-resources")
+                }else{
+                    self.memory.reserve(workspace)?;self.account_memory_work()?;
+                    let allowance=allowance.min(self.budget.limits.work.saturating_sub(self.budget.work)/2);
+                    let used=std::cell::Cell::new(0u64);
+                    let correction=voice_spectral_realization::realize(&request,workspace,&|n|{
+                        self.budget.check()?;let next=used.get().checked_add(n).ok_or("E_LIMIT: Voice spectral realization work")?;
+                        if next>allowance{return Err("E_RESOURCE_EXHAUSTED: optional Voice spectral realization".into())}
+                        used.set(next);Ok(())
+                    });self.budget.charge(used.get(),0)?;
+                    match correction{
+                        Ok(value)=>value,
+                        Err(error) if error.to_string().contains("E_RESOURCE_EXHAUSTED")=>voice_spectral_realization::fallback(&request,"insufficient-actual-correction-resources"),
+                        Err(error)=>return Err(error)
+                    }
+                }
+            }
             "voice.select-acquired-pronunciation"=>{
                 let request=self.eval(&e["request"],scope,depth+1)?;
                 let rows=list(&request["decoded"]["values"])?.len() as u64;
@@ -2661,6 +2695,16 @@ mod tests{
         let total=out.as_array().unwrap()[..3].iter().map(|x|(x.as_f64().unwrap()*160.).ceil()as u64).sum::<u64>();
         let original=input["durations"].as_array().unwrap()[..3].iter().map(|x|(x.as_f64().unwrap()*160.).ceil()as u64).sum::<u64>();
         assert_eq!(total,(original as f64/1.25).ceil()as u64);assert_eq!(out[3],8.);Ok(())
+    }
+    #[test]fn native_acquired_spectral_realization_retains_dry_signal_without_target_support()->Result<()>{
+        let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
+            "body":{"op":"voice.realize-learned-spectrum","request":{"op":"input","path":""}}});
+        let input=json!({"policy":voice_spectral_realization::POLICY,"tensor":{"shape":[1,1,512],"values":vec![0.;512]},
+            "sampleRate":16000,"timeline":{"end":512,"segments":[{"phone":1,"start":0,"end":512}]},
+            "performance":{"acoustic":{"shape":[1,1,128],"values":vec![0.;128]}}});
+        let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
+        let out=execute(&program,&input,&mut b,&mut|_,_,_,_|Err("no effects".into()))?;
+        assert_eq!(out["audio"],input["tensor"]);assert_eq!(out["proof"]["applied"],false);Ok(())
     }
     #[test]fn acquired_pronunciation_native_dispatch_selects_complete_unicode_candidate_with_unresolved_alternatives()->Result<()>{
         let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",

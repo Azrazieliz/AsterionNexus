@@ -68,6 +68,11 @@ class NexusNativeMigrationActivity:ComponentActivity(){
         var tagDefinition by remember{mutableStateOf("")}
         var tagAliases by remember{mutableStateOf("")}
         var tagBroader by remember{mutableStateOf("")}
+        // Imported text is only an editable draft. Preserve exact lists
+        // including comma-containing aliases until the owner edits them.
+        var importedAliases by remember{mutableStateOf<List<String>?>(null)}
+        var importedBroader by remember{mutableStateOf<List<String>?>(null)}
+
         var watchedSeries by remember{mutableStateOf("")}
         var sourceItem by remember{mutableStateOf("")}
         var watchHours by remember{mutableStateOf("24")}
@@ -83,6 +88,35 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                 finally{if(running===signal)running=null;busy=false}
             }
         }
+        var creatorDraftPending by remember{mutableStateOf(intent.hasExtra("creatorDraftFamily"))}
+        suspend fun prefillCreatorDraft(signal:CancellationSignal){
+            if(!creatorDraftPending)return
+            creatorDraftPending=false
+            val code=intent.getStringExtra("creatorDraftFamily")?:return
+                val prepared=withContext(Dispatchers.IO){
+                    val offered=NexusCreatorTaxonomyDraft.families(applicationContext,signal).singleOrNull{it.code==code&&
+                        it.pin.namespace==intent.getStringExtra("creatorDraftNamespace")&&it.pin.revision==intent.getStringExtra("creatorDraftRevision")&&
+                        it.pin.sha==intent.getStringExtra("creatorDraftSha256")}
+                        ?:error("The draft's exact Identification family revision changed. Draft again against the current index.")
+                    val opening=NexusK07LivingIndex.opening(applicationContext,signal)
+                    require(opening.grant.namespace==offered.pin.namespace)
+                    val response=NexusK07LivingIndex.request(applicationContext,opening,JSONObject().put("operation","families"),signal)
+                    require(response.getString("revision")==offered.pin.revision)
+                    val rows=response.getJSONArray("entries")
+                    val actual=(0 until rows.length()).map(rows::getJSONObject).filter{
+                        it.optString("state")=="active"&&it.optJSONObject("definition")?.optString("kind")=="tag"
+                    }
+                    require(actual.any{it.optString("canonicalNamespace")==offered.code})
+                    actual
+                }
+                livingFamilies=prepared;family=code
+                newTag=intent.getStringExtra("creatorDraftName").orEmpty()
+                tagDefinition=intent.getStringExtra("creatorDraftDefinition").orEmpty()
+                importedAliases=intent.getStringArrayListExtra("creatorDraftAliases")?.toList().orEmpty()
+                importedBroader=intent.getStringArrayListExtra("creatorDraftBroader")?.toList().orEmpty()
+                tagAliases=importedAliases.orEmpty().joinToString(", ");tagBroader=importedBroader.orEmpty().joinToString(", ")
+                message="Unadmitted Creator draft opened for editing. No tag was added."
+        }
         fun refreshFiles(){run{signal->
             val result=withContext(Dispatchers.IO){
                 NexusNativeMigration.workingPackages(applicationContext) to
@@ -90,6 +124,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
             }
             files=result.first;characterIntake=result.second
             intakePosition=0;verifiedIntake=null;intakePreview=null;intakeSeries=""
+            prefillCreatorDraft(signal)
         }}
         fun operation(action:(File,NexusNativeMigration.Grant,Uri,CancellationSignal)->JSONObject){
             val target=local?:return
@@ -243,21 +278,21 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                         for(row in livingFamilies){
                             val code=row.getString("canonicalNamespace")
                             val title=row.optJSONObject("definition")?.optJSONArray("names")?.optString(0).orEmpty().ifBlank{code}
-                            DropdownMenuItem(text={Text("$title · $code")},onClick={family=code;tagBroader="";refineTag=null;refineBroader="";familyMenu=false})
+                            DropdownMenuItem(text={Text("$title · $code")},onClick={family=code;importedBroader=null;tagBroader="";refineTag=null;refineBroader="";familyMenu=false})
                         }
                     }
                 }
                 OutlinedTextField(newTag,{newTag=it},label={Text("New tag")},singleLine=true)
                 OutlinedTextField(tagDefinition,{tagDefinition=it},label={Text("Definition (optional)")})
-                OutlinedTextField(tagAliases,{tagAliases=it},label={Text("Aliases (optional, comma separated)")})
+                OutlinedTextField(tagAliases,{tagAliases=it;importedAliases=null},label={Text("Aliases (optional, comma separated)")})
                 val subjectFamily=livingFamilies.firstOrNull{it.optString("canonicalNamespace")==family}
                     ?.optJSONObject("definition")?.optJSONObject("authorityContract")?.optJSONObject("recognitionFamily")?.optString("scope")=="subject"
-                if(subjectFamily)OutlinedTextField(tagBroader,{tagBroader=it},label={Text("Broader subject tags (optional)")},
+                if(subjectFamily)OutlinedTextField(tagBroader,{tagBroader=it;importedBroader=null},label={Text("Broader subject tags (optional)")},
                     supportingText={Text("Existing tag names, comma separated")})
                 Button(enabled=!busy&&family.isNotBlank()&&newTag.isNotBlank(),onClick={run{signal->
                     val response=withContext(Dispatchers.IO){NexusK07LivingIndex.addTag(applicationContext,family,newTag,tagDefinition,
-                        tagAliases.split(",").map(String::trim).filter(String::isNotEmpty),signal,
-                        if(subjectFamily)tagBroader.split(",").map(String::trim).filter(String::isNotEmpty) else emptyList())}
+                        importedAliases?:tagAliases.split(",").map(String::trim).filter(String::isNotEmpty),signal,
+                        if(subjectFamily)importedBroader?:tagBroader.split(",").map(String::trim).filter(String::isNotEmpty) else emptyList())}
                     val receipt=response.optJSONObject("canonicalMaintenance")?:response
                     message=when(receipt.optString("state")){
                         "added"->"Tag added · "+receipt.optString("canonicalId")
@@ -265,7 +300,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                         "broader-tag-review-required"->"Choose an exact existing broader tag: "+receipt.optString("name")
                         else->"Tag not changed · "+receipt.optString("state")
                     }
-                    if(receipt.optString("state")=="added"){newTag="";tagDefinition="";tagAliases="";tagBroader=""}
+                    if(receipt.optString("state")=="added"){newTag="";tagDefinition="";tagAliases="";tagBroader="";importedAliases=null;importedBroader=null}
                 }}){Text("Add tag")}
                 if(subjectFamily){
                     Text("Refine existing tag relationships",style=MaterialTheme.typography.titleSmall)

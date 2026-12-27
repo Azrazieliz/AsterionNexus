@@ -58,7 +58,7 @@ import org.json.JSONObject
         }catch(e:Exception){status=e.message?:"Original audio unavailable"}finally{if(busy===signal)busy=null}}
     }
     fun create(){if(!idle)return;val n=seconds.toIntOrNull();val rate=fps.toIntOrNull();if(n==null||rate==null||n<=0||rate<=0){status="Enter a positive duration and frame rate";return}
-        val chosenSteps=steps.takeIf{it.isNotBlank()}?.toIntOrNull();if(steps.isNotBlank()&&(chosenSteps==null||chosenSteps<=0)){status="Enter a positive integration step count or leave Automatic";return}
+        val direct=mode==NexusAnimationStudioPlan.Mode.REFERENCE&&selected.values.any(NexusResponsiveMotion::accepts);val chosenSteps=steps.takeIf{!direct&&it.isNotBlank()}?.toIntOrNull();if(!direct&&steps.isNotBlank()&&(chosenSteps==null||chosenSteps<=0)){status="Enter a positive integration step count or leave Automatic";return}
         val chosenResolution=if(resolution.isBlank())null else {
             val parts=resolution.trim().split(Regex("[xX×]"));val w=parts.getOrNull(0)?.trim()?.toIntOrNull();val h=parts.getOrNull(1)?.trim()?.toIntOrNull()
             if(parts.size!=2||w==null||h==null||w<=0||h<=0){status="Enter a resolution such as 1280 × 720, or leave Automatic";return};w to h
@@ -70,9 +70,9 @@ import org.json.JSONObject
     }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
         Text("Animation Studio",style=MaterialTheme.typography.headlineSmall)
-        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){for(option in NexusAnimationStudioPlan.Mode.entries)FilterChip(mode==option,{mode=option;if(option!=NexusAnimationStudioPlan.Mode.RIG)selected=selected.filterValues{!NexusResponsiveMotion.accepts(it)}},enabled=idle,label={Text(option.label)})}
+        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){for(option in NexusAnimationStudioPlan.Mode.entries)FilterChip(mode==option,{mode=option;if(option==NexusAnimationStudioPlan.Mode.PLANNED)selected=selected.filterValues{!NexusResponsiveMotion.accepts(it)}},enabled=idle,label={Text(option.label)})}
         if(mode==NexusAnimationStudioPlan.Mode.PLANNED)OutlinedTextField(plan,{plan=it},enabled=idle,label={Text("Authored plan (optional with Knowledge)")},minLines=3,modifier=Modifier.fillMaxWidth())
-        else if(mode==NexusAnimationStudioPlan.Mode.REFERENCE)Text("Choose an illustration. E04 constructs its motion using the selected references and Knowledge.")
+        else if(mode==NexusAnimationStudioPlan.Mode.REFERENCE)Text(if(selected.values.any(NexusResponsiveMotion::accepts))"Direct authored Motion animates one original illustration at its actual resolution by default. Select only Motion Knowledge for this source-preserving route." else "Choose an illustration. E04 constructs its motion using the selected references and Knowledge.")
         else{
             Text("Choose a rigged 3D model. E04 can use Motion Knowledge or construct a motion guide from your plan and illustrations.")
             OutlinedTextField(plan,{plan=it},enabled=idle,label={Text("Action or pose plan (optional with Knowledge)")},minLines=2,modifier=Modifier.fillMaxWidth())
@@ -89,7 +89,7 @@ import org.json.JSONObject
                 Column(Modifier.fillMaxWidth()){Text(title,style=MaterialTheme.typography.labelLarge);Text(chosen.joinToString(", ",transform=::label).ifBlank{"Choose"})}}
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){OutlinedTextField(seconds,{seconds=it},enabled=idle,singleLine=true,label={Text("Seconds")},modifier=Modifier.weight(1f));OutlinedTextField(fps,{fps=it},enabled=idle,singleLine=true,label={Text("FPS")},modifier=Modifier.weight(1f))}
-        OutlinedTextField(steps,{steps=it},enabled=idle,singleLine=true,label={Text("Integration steps (Automatic if empty)")},modifier=Modifier.fillMaxWidth())
+        OutlinedTextField(steps,{steps=it},enabled=idle&&!(mode==NexusAnimationStudioPlan.Mode.REFERENCE&&selected.values.any(NexusResponsiveMotion::accepts)),singleLine=true,label={Text("Integration steps (Automatic if empty)")},modifier=Modifier.fillMaxWidth())
         OutlinedTextField(resolution,{resolution=it},enabled=idle,label={Text("Resolution (Automatic if empty)")},singleLine=true,modifier=Modifier.fillMaxWidth())
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){for(option in NexusAnimationStudioPlan.Format.entries)FilterChip(format==option,{format=option},enabled=idle&&(option!=NexusAnimationStudioPlan.Format.APNG||sounds.isEmpty()),label={Text(option.label)})}
         Row{Checkbox(loop,{loop=it},enabled=idle);Text("Loop")}
@@ -113,7 +113,7 @@ import org.json.JSONObject
     if(training)NexusExecutableTrainingChoice(activity,"E04",project=project.orEmpty()){training=false}
     picker?.let{role->AlertDialog(onDismissRequest={picker=null},title={Text(labels.getValue(role))},text={Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
         OutlinedTextField(filter,{filter=it},label={Text("Find Knowledge")},singleLine=true);val rows=all.orEmpty().filter{it.optString("profile")==role&&label(it).contains(filter,true)&&
-            (mode==NexusAnimationStudioPlan.Mode.RIG||!NexusResponsiveMotion.accepts(it))}
+            (mode!=NexusAnimationStudioPlan.Mode.PLANNED||!NexusResponsiveMotion.accepts(it))}
         if(rows.isEmpty())Text(if(all==null)"Loading Knowledge…" else "No matching saved Knowledge")
         LazyColumn(Modifier.heightIn(max=360.dp)){items(rows,key={it.getString("namespace")}){row->val id=row.getString("namespace");TextButton(onClick={selected=if(id in selected)selected-id else if(role in setOf("K01","K06"))selected+(id to row) else selected.filterValues{it.optString("profile")!=role}+(id to row);if(role !in setOf("K01","K06"))picker=null}){Text((if(id in selected)"✓ " else "")+label(row))}}}
     }},confirmButton={TextButton(onClick={picker=null}){Text("Done")}})}

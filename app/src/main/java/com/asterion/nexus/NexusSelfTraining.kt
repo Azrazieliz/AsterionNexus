@@ -25,6 +25,7 @@ internal object NexusSelfTraining {
     private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-self-training").also{require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))}
     private fun file(c:Context,profile:String)=AtomicFile(File(root(c),"$profile.signed").also{require(profile in profiles&&it.canonicalFile==it)})
     private fun accepted(c:Context,profile:String)=AtomicFile(File(root(c),"$profile-accepted.signed"))
+    internal fun geometryIncumbent(c:Context)=NexusPhoneReview.load(accepted(c,"E03"))
     private fun directory(c:Context,id:String)=File(root(c),id).also{require(p.uuid.matches(id)&&it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))}
     fun status(c:Context,profile:String)=NexusPhoneReview.load(file(c,profile),
         maximumBytes=if(profile=="E09")maxOf(9L shl 20,4L*NexusJournalWire.request)else 9L shl 20,
@@ -119,11 +120,17 @@ internal object NexusSelfTraining {
         val populationIdentity=NexusGeometryLabDiagnosis.populationIdentity(population)
         val unchanged=parent?.optString("populationIdentity")==populationIdentity
         val previous=parent?.optJSONObject("acquisition")
-        val focus=parent?.optJSONObject("geometryLabFocus")
-        val courseIdentity=focus?.let(p::digest)?:"no-focus"
+        val previousRevision=previous?.optString("sourceRevision")?.takeIf{it.isNotBlank()}?:parent?.optString("nativeJob")?.takeIf{it.isNotBlank()}?.let{id->
+            NexusNativeAcquisitionJobs.records(c).firstOrNull{it.optString("id")==id}?.let{
+                NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,it,s).revision
+            }
+        }
+        val migration=NexusIndependentGeometrySeed.hierarchyCoursePending(c,previousRevision)
+        val focus=parent?.optJSONObject("geometryLabFocus")?.takeUnless{migration}
+        val courseIdentity=if(migration)"geometry-hierarchy-v8"else focus?.let(p::digest)?:"no-focus"
         val focusAlreadyAttempted=parent?.optString("attemptedGeometryFocus")==courseIdentity&&
             parent?.optString("attemptedGeometryPopulationIdentity")==populationIdentity
-        if(previous!=null&&(unchanged&&focus==null||focusAlreadyAttempted)&&row.optString("nativeJob").isBlank()&&
+        if(previous!=null&&(unchanged&&focus==null&&!migration||focusAlreadyAttempted)&&row.optString("nativeJob").isBlank()&&
             NexusNativeAcquisitionJobs.records(c).none{it.optString("localLab")==id}){
             record(c,row,"complete",if(focusAlreadyAttempted)"The same local correction did not improve the incumbent and no new original is available; retained previous usable Geometry."
                 else "No new source geometry or independently observed local defect; retained previous usable Geometry without retraining.",s)
@@ -182,7 +189,7 @@ internal object NexusSelfTraining {
         if(acceptedCandidate){
             val receipt=existing.getJSONObject("receipt");val g=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,existing,s)
             // Numerical parent only; this does not promote or accept artistic quality.
-            val lineage=JSONObject().put("job",g.job).put("requestDigest",receipt.getJSONObject("privateCandidate").getJSONObject("binding").getString("requestDigest"))
+            val lineage=JSONObject().put("job",g.job).put("requestDigest",receipt.getJSONObject("privateCandidate").getJSONObject("binding").getString("requestDigest")).put("sourceRevision",g.revision)
             require(p.sha.matches(lineage.getString("requestDigest")))
             val next=JSONObject().put("lab",id).put("nativeJob",nativeId).put("acquisition",lineage).put("evidence",p.digest(proof))
                 .put("populationIdentity",populationIdentity).put("development",development)

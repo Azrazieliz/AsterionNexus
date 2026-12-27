@@ -31,6 +31,7 @@ internal object NexusAnimationSilentMovie {
                 val reply=NexusVisualKnowledge.read(c,pin,signal){native->
                     val q=JSONObject().put("method","nativeAnimationSequence").put("mode","movie-silent").put("expected",pin.revision).put("fps",codec.fps).put("pngBytes",sizes)
                     if(saved.take.studioResolution!=null)q.put("outputWidth",codec.w).put("outputHeight",codec.h)
+                    if(saved.take.studioAuthoredMotion)q.put("authoredScreenMotion",true)
                     JSONObject(native.request(q.toString()))
                 }
                 require(reply.getString("revision")==pin.revision&&reply.getString("format")=="quicktime-png/1"&&reply.getInt("fps")==codec.fps&&reply.getLong("audioOffset")==end&&reply.getLong("audioFrames")==0L)

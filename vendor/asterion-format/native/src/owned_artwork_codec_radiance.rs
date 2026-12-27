@@ -28,10 +28,10 @@ pub(crate) fn verify_tail(profile:&Value,g:&Value,start:usize,b:&mut Budget<'_>)
         return Ok(());
     }
     let source=view(g);let (expected,ports)=radiance::suffix(&source,start,b)?;
-    if rows.get(start..)!=Some(expected.as_slice())||count!=ports.len()||g["inputs"][radiance::EXTENT]!=radiance::extent_descriptor(&source)?||
+    if rows.get(start..start+expected.len())!=Some(expected.as_slice())||count!=ports.len()||g["inputs"][radiance::EXTENT]!=radiance::extent_descriptor(&source)?||
         ports.iter().any(|(port,wire)|g["outputs"][port]!=*wire){
         return Err("E_MODEL: actual shared codec radiance teacher graph".into());}
-    Ok(())
+    super::latent_detail::verify_tail(profile,g,start+expected.len(),b)
 }
 pub(crate) fn verify_graph(profile:&Value,g:&Value,b:&mut Budget<'_>)->Result<()>{
     if enabled(profile){return verify_tail(profile,g,base_end(profile,g)?,b)}

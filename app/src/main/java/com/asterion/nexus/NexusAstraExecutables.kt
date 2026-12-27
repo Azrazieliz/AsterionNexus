@@ -118,6 +118,8 @@ internal object NexusCreatorEntry {
 @Composable
 internal fun NexusTaxonomyActions(activity: Activity, close: () -> Unit = {}) {
     val type = MaterialTheme.typography
+    var creatorDraft by remember{mutableStateOf(false)}
+    if(creatorDraft)NexusCreatorTaxonomyDraftDialog(activity){creatorDraft=false}
     fun open(intent: Intent) {
         close()
         activity.startActivity(intent)
@@ -129,6 +131,8 @@ internal fun NexusTaxonomyActions(activity: Activity, close: () -> Unit = {}) {
         TextButton(onClick={open(NexusKnowledgeQuestionsActivity.catalogHome(activity))}){
             Text("Open Identification index")
         }
+        TextButton(onClick={creatorDraft=true}){Text("Draft a new tag with Creator")}
+
         TextButton(onClick = { open(NexusCreatorActivity.forType(activity, "K07")) }) {
             Text("Review E08 reference pairs")
         }

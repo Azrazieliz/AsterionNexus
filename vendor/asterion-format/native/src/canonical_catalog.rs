@@ -1346,7 +1346,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         memory.checked_sub(held.get()).map(|n|n/4).filter(|n|*n>=65536).ok_or_else(||"E_RESOURCE_EXHAUSTED: canonical query memory".into())},cancel);
     // For this point/range query, verify each candidate against the signed
     // object tree below. A full population sweep would defeat the index.
-    if !matches!(q["mode"].as_str(),Some("recognition-postings"|"recognition-shortlist"|"character-source"|"roster-source"|"roster-bindings-page"|"roster-postings-page"|"roster-legacy-checks"|"creator-study-page"|"creator-study-families"|"creator-study-term"))&&
+    if !matches!(q["mode"].as_str(),Some("recognition-postings"|"recognition-shortlist"|"character-source"|"roster-source"|"roster-bindings-page"|"roster-postings-page"|"roster-legacy-checks"|"creator-study-page"|"creator-study-families"|"creator-study-term"|"creator-study-resolve"))&&
         !(q["mode"]=="questionLookup"&&q["subjectTermsOnly"]==true){
         reader.verify_semantic_index("objects",&store,maximum,usize::try_from(memory/4)?,cancel)?;
     }
@@ -1434,7 +1434,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         count=entries.len()as u64;
     }else{
         let code=operative::field(q,"canonicalNamespace")?;let n=catalog.namespace(code,true)?;count=n.count;
-        if matches!(mode,"creator-study-page"|"creator-study-term")&&n.definition.kind!="tag"{return Err("E_SCOPE: Creator taxonomy study is typed term structure only".into());}
+        if matches!(mode,"creator-study-page"|"creator-study-term"|"creator-study-resolve")&&n.definition.kind!="tag"{return Err("E_SCOPE: Creator taxonomy study is typed term structure only".into());}
         if mode=="allocation"{
             let parent=q["parentId"].as_str();
             if let Some(parent)=parent{let(_,row)=catalog.entry(&store,&Reference{canonical_namespace:code.into(),canonical_id:parent.into()})?.ok_or("E_RELATION: allocation parent missing")?;
@@ -1453,14 +1453,14 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                 let admissible=bindings.len()==1&&active(&row)&&crate::native_session::k07_evolution::belongs(&row["payload"],operative::field(q,"series")?);
                 json!({"canonicalId":row["payload"]["canonicalId"],"entryDigest":hash.to_string(),"sourceBindings":bindings,"admissible":admissible})
             }else{public_entry(hash,&row,&n.definition)};
-            if matches!(mode,"get"|"creator-study-term"|"creator-study-page")&&n.definition.kind=="tag"{
+            if matches!(mode,"get"|"creator-study-term"|"creator-study-page"|"creator-study-resolve")&&n.definition.kind=="tag"{
                 let family=named(&taxonomy["families"],code);
                 let term=named(&taxonomy["terms"],operative::field(&row["payload"],"canonicalId")?);
                 if term.is_some_and(|term|term["family"]==code&&term["lifecycle"]!="retired"){
                     if let Some(scope)=family.and_then(|f|f["scope"].as_str()).filter(|s|matches!(*s,"subject"|"image")){
                         entry["taxonomyScope"]=json!(scope);
                     }
-                    if matches!(mode,"creator-study-term"|"creator-study-page"){
+                    if matches!(mode,"creator-study-term"|"creator-study-page"|"creator-study-resolve"){
                         // The signed live term projection contains owner
                         // refines and imported relations that may not be
                         // duplicated on the canonical entry's raw payload.
@@ -1471,7 +1471,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                     }
                 }
             }
-            if matches!(mode,"creator-study-term"|"creator-study-page"){
+            if matches!(mode,"creator-study-term"|"creator-study-page"|"creator-study-resolve"){
                 // Exact read-only semantic projection excludes evidence
                 // payloads, maintenance authority, and Character associations.
                 if entry["definition"].is_null(){
@@ -1488,7 +1488,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         };
         match mode{
             "get"|"creator-study-term"=>{let reference=action_reference(q)?;if let Some((hash,row))=catalog.entry(&store,&reference)?{push(hash,row)?;}},
-            "resolve"=>{
+            "resolve"|"creator-study-resolve"=>{
                 let name=operative::field(q,"name")?;let loc=q["locale"].as_str().unwrap_or("und");let scope=q["scope"].as_str().unwrap_or("");
                 let ids=catalog.resolve(&store,code,name,loc,scope,cancel)?;
                 for id in ids{
@@ -1802,13 +1802,13 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         }
         drop(push);
         if matches!(mode,"get"|"creator-study-term"|"character-source"|"roster-source"){count=entries.len()as u64;}
-        if mode=="resolve"{state=match entries.len(){0=>"not-found",1=>if entries[0]["lifecycle"]=="retired"{"retired"}else{"resolved"},_=>"ambiguous"};}
+        if matches!(mode,"resolve"|"creator-study-resolve"){state=match entries.len(){0=>"not-found",1=>if entries[0]["lifecycle"]=="retired"{"retired"}else{"resolved"},_=>"ambiguous"};}
         else if entries.is_empty(){state="not-found";}
     }
     drop(store);
     let mut result=json!({"namespace":namespace.to_string(),"revision":revision,"state":state,"entries":entries,"next":next,"complete":next.is_null(),
         "count":count,"canonicalAuthority":"pinned-signed-K07","ownerWrite":false});
-    if matches!(mode,"creator-study-page"|"creator-study-families"|"creator-study-term"){
+    if matches!(mode,"creator-study-page"|"creator-study-families"|"creator-study-term"|"creator-study-resolve"){
         result["scope"]=json!("read-only-creator-semantic-teaching");result["canonicalWrite"]=json!(false);
     }
     if mode=="questionLookup"&&q["subjectTermsOnly"]==true{

@@ -12,6 +12,7 @@ use sha2::{Digest as _, Sha256};
 #[path="native_animation_boundary_motion.rs"]mod boundary_motion;
 #[path="native_animation_key_residual.rs"]mod key_residual;
 #[path="native_animation_general_rig.rs"]mod general_rig;
+#[path="native_authored_screen_motion.rs"]mod authored_screen;
 
 fn positive(v:&Value)->Result<usize>{
     Ok(usize::try_from(v.as_u64().filter(|n|*n>0).ok_or("E_SHAPE: positive Animation dimension")?)?)
@@ -286,6 +287,18 @@ impl NativeSession{
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
             q["expected"]!=self.source.revision()||!m.dependencies.is_empty()||m.profile!=Some(Profile::Executable(4)){
             return Err("E_PERMISSION: current signed self-contained E04 required".into())
+        }
+        if q["mode"]=="authored-screen-motion"||matches!(q["mode"].as_str(),Some("movie"|"movie-silent"))&&q["authoredScreenMotion"]==true{
+            // Explicit native authored screen motion has no acquired flow
+            // prerequisite. Actual output dimensions and memory govern it.
+            let (w,h)=(positive(&q["outputWidth"])?,positive(&q["outputHeight"])?);
+            if w>65535||h>65535{return Err("E_SHAPE: authored picture format extent".into())}
+            let result=json!({"schema":"asterion.e04-window/1","revision":self.source.revision(),"namespace":self.source.namespace(),"width":w,"height":h,"frames":1,"qualityAccepted":false});
+            if q["mode"]!="authored-screen-motion"{return self.animation_movie(q,w,h,result,b)}
+            let memory=u64::try_from(product(&[w,h,64])?.checked_add(65536).ok_or("E_LIMIT: authored screen memory")?)?;
+            if memory>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: authored screen memory".into())}
+            let _held=self.reserve_external(memory)?;
+            return authored_screen::page(q,w,h,result,b)
         }
         let profile=m.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed E04 profile")?.object.to_string();
         let root=self.source.record("objects",&profile,b)?.ok_or("E_INCOMPLETE: E04 profile")?;

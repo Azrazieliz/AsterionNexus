@@ -242,7 +242,7 @@ pub(crate) fn construct_owned_metered(q:&Value,cancel:&AtomicBool,key:&SigningKe
 }
 fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>)->Result<Value>{
     if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: explicit host construction grant".into());}
-    if q.get("standaloneImageEnrollmentSuccessor").is_some()||q.get("imageEnrollmentCandidate").is_some(){
+    if q.get("standaloneImageEnrollmentSuccessor").is_some()||q.get("imageEnrollmentCandidate").is_some()||q.get("standaloneSpatialEnrollmentSuccessor").is_some()||q.get("spatialEnrollmentCandidate").is_some(){
         return Err("E_PERMISSION: image source enrollment succession is a private staged candidate only".into());
     }
     construct_variant(q,Path::new(operative::field(q,"path")?),cancel,key,budget,None)
@@ -865,6 +865,10 @@ fn stage_candidate_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut
         let prepared=crate::native_session::standalone_geometry_seed_plan(q,budget).map_err(|e|format!("E03 signed source planning: {e}"))?;
         return stage_variant(&prepared,cancel,key,budget,None).map_err(|e|format!("E03 signed source materialization: {e}").into());
     }
+    if q["standaloneSpatialEnrollmentSuccessor"]==true{
+        let prepared=crate::owned_spatial_enrollment::stage_plan(q,budget)?;
+        return stage_variant(&prepared,cancel,key,budget,None);
+    }
     if q["standaloneImageEnrollmentSuccessor"]==true{
         let prepared=crate::owned_artwork_corpus::enrollment::stage_plan(q,budget)?;
         return stage_variant(&prepared,cancel,key,budget,None);
@@ -895,7 +899,7 @@ fn stage_variant(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operati
             crate::native_storage::materialize(&reader,scratch,&trust,budget,maximum)?;
         }
         let mut result=construct_variant(q,scratch,cancel,key,budget,clinical)?;
-        if q["imageEnrollmentCandidate"]==true{
+        if q["imageEnrollmentCandidate"]==true||q["spatialEnrollmentCandidate"]==true{
             // The staged container itself must retain the exact trusted old
             // revision. Validate both actual signed snapshots before its
             // filename can become visible; the user's old source is untouched.
@@ -904,7 +908,8 @@ fn stage_variant(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operati
             let limits=crate::native_storage::limits(budget.limits.memory_bytes)?;
             let old=crate::native_open::reader(scratch,limits,Some(previous),Some(&trust),budget)?;
             let new=crate::native_open::reader(scratch,limits,Some(next),Some(&trust),budget)?;
-            result["imageEnrollmentSuccessor"]=crate::owned_artwork_corpus::enrollment::validate(&old,&new,budget)?;
+            if q["spatialEnrollmentCandidate"]==true{result["spatialEnrollmentSuccessor"]=crate::owned_spatial_enrollment::validate(&old,&new,budget)?;}
+            else{result["imageEnrollmentSuccessor"]=crate::owned_artwork_corpus::enrollment::validate(&old,&new,budget)?;}
         }
         let (hash,bytes)=file_hash(scratch,maximum,budget)?;
         Ok((result,hash,bytes))

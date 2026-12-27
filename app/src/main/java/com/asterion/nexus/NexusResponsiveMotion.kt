@@ -138,7 +138,7 @@ internal object NexusResponsiveMotion {
     fun context(parents:List<Int>,positions:List<List<Double>>,frames:Int,fps:Int,source:JSONObject):JSONObject{
         require(parents.size==positions.size&&parents.isNotEmpty()&&parents.indices.all{i->parents[i] in -1 until i&&positions[i].size==3&&positions[i].all(Double::isFinite)})
         val value=source.optJSONObject("context")?.let(p::copy)?:JSONObject()
-        require(!value.has("rig")&&!value.has("shot")){"Authored Motion context collides with actual receiver context"}
+        require(!value.has("rig")&&!value.has("shot")&&!value.has("screen")){"Authored Motion context collides with actual receiver context"}
         value.put("rig",JSONObject().put("frame","receiver-bind-space")
             .put("parents",JSONArray(parents))
             .put("positions",JSONArray(positions.map{JSONArray(it)})))
@@ -158,7 +158,7 @@ internal object NexusResponsiveMotion {
             val row=rows.getJSONObject(i);require(row.get("time") is Number);val time=row.getDouble("time")
             require(time.isFinite()&&time>=0.0&&time>prior){"Motion context events need an exact strictly increasing source clock"}
             val context=row.getJSONObject("context")
-            require(!context.has("rig")&&!context.has("shot")){"Authored context cannot overwrite actual receiver geometry or clock"}
+            require(!context.has("rig")&&!context.has("shot")&&!context.has("screen")){"Authored context cannot overwrite actual receiver geometry or clock"}
             prior=time;ContextEvent(time,context)
         }
     }
@@ -257,6 +257,18 @@ internal object NexusResponsiveMotion {
         return open(c,row,tree.parents.toList(),List(tree.count){i->List(3){tree.point(i,it)}},frames,fps,loop,signal)
     }
     fun open(c:Context,row:JSONObject,parents:List<Int>,positions:List<List<Double>>,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal):Field{
+        return openWithContext(c,row,frames,fps,loop,signal){motion->context(parents,positions,frames,fps,motion)}
+    }
+    fun openScreen(c:Context,row:JSONObject,width:Int,height:Int,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal):Field{
+        require(width>0&&height>0)
+        return openWithContext(c,row,frames,fps,loop,signal){motion->
+            val value=motion.optJSONObject("context")?.let(p::copy)?:JSONObject()
+            require(!value.has("rig")&&!value.has("shot")&&!value.has("screen"))
+            value.put("screen",JSONObject().put("frame","normalised-screen-xy-down").put("width",width).put("height",height))
+                .put("shot",JSONObject().put("fps",fps).put("frames",frames).put("duration",(frames-1).toDouble()/fps))
+        }
+    }
+    private fun openWithContext(c:Context,row:JSONObject,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal,receiver:(JSONObject)->JSONObject):Field{
         require(accepts(row));val exact=NexusKnowledgeFiles.requireStudySelection(c,row)
         return NexusVisualKnowledge.read(c,exact,signal){native->
             fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
@@ -276,7 +288,7 @@ internal object NexusResponsiveMotion {
             fun invoke(operation:String,inputs:JSONObject)=JSONObject(native.request(JSONObject().put("method","nativeInvoke").put("operation",operation)
                 .put("inputs",inputs).toString())).getJSONObject("result")
             val responsive=if(exports.has("motion.respond")&&hasResponsive(drivers)){
-                sample(drivers,context(parents,positions,frames,fps,motion),frames,fps,loop,signal::throwIfCanceled,motion.optJSONObject("contextTimeline")){inputs->invoke("motion.respond",inputs)}
+                sample(drivers,receiver(motion),frames,fps,loop,signal::throwIfCanceled,motion.optJSONObject("contextTimeline")){inputs->invoke("motion.respond",inputs)}
             }else null
             val temporal=if(exports.has("motion.sample-timeline")&&hasTemporal(drivers)){
                 sampleTemporal(drivers,frames,fps,loop,signal::throwIfCanceled){inputs->invoke("motion.sample-timeline",inputs)}

@@ -32,6 +32,15 @@ class NexusAnimationStudioPlanTest {
         assertEquals(images.first(),take.shots.single().originalKeys.last().original);assertEquals(95,take.shots.single().originalKeys.last().frame)
         assertEquals(2,take.knowledge.size);assertEquals(take,E04Take.read(take.json()))
     }
+    @Test fun explicitAuthoredMotionRendersOriginalResolutionWithoutLearnedScreenClock(){
+        val source=E04Original("b".repeat(64),100,4096,2160,"image/png")
+        val motion=knowledge('d',"K06","Authored motion").put("temporalMotion",true).put("visual",false)
+        val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.REFERENCE,"",listOf(motion),listOf(source),4,24,true,automaticTransport=true)
+        assertTrue(take.studioAuthoredMotion);assertFalse(take.shotMotion);assertFalse(take.studioKeyContinuity)
+        assertEquals(4096 to 2160,take.studioResolution);assertEquals(96,take.check());assertNull(take.shots.single().transport)
+        assertEquals(take,E04Take.read(take.json()));assertEquals(E04Take.AUTHORED_SCREEN,take.json().getString("studioAuthoredMotion"))
+        assertEquals(source,take.shots.single().originalKeys.last().original)
+    }
     @Test fun authoredCutsShareOneExactMotionPhaseWithoutChangingOldTakeWire(){
         val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,
             "The traveler begins walking.\n\nCut 2: A new camera sees the ongoing walk.",
