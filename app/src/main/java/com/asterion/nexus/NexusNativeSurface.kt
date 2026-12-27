@@ -98,7 +98,7 @@ internal class NexusNativeSurface(
     private val canChooseCooperators get()=if(savedCreativeKnowledge)active?.durableTasks!=true else !compute
     private var pendingImprovement=false
     @Volatile private var approvedKnowledge:JSONObject?=null
-    @Volatile private var measured:NexusMeasuredProduction.Route?=null
+    @Volatile private var measured:List<NexusMeasuredProduction.Route> = emptyList()
     private var busy=false
     private var compute=false
     private var productionTrust:NexusNativeOpeningSettings.Saved?=null
@@ -382,16 +382,16 @@ internal class NexusNativeSurface(
                 val previous=active;active=null
                 previous?.close()
                 cancellation.throwIfCanceled()
-                measured=null
+                measured=emptyList()
                 if(ownedKnowledge)NexusKnowledgeFiles.metadata(applicationContext,checkNotNull(privateReview))
                 if(savedCreativeKnowledge&&durable)
                     NexusNativeOpeningSettings.rememberDependencies(applicationContext,source,checkNotNull(expected),productionProject,dependencies)
                 if(integratedExecutable)
                     pendingImprovement=NexusIntegratedExecutables.retained(applicationContext,checkNotNull(privateReview)).candidate
                 approvedKnowledge=privateReview?.takeIf{it.kind=="integrated"}?.let{pin->
-                    val branch=NexusIntegratedExecutables.measuredRoute(applicationContext,pin.profile)
-                    require(branch?.pin!=pin){"Open the measured route from the main workspace, not as a general edition."}
-                    measured=branch?.takeIf{it.general==pin.sha}
+                    val all=NexusIntegratedExecutables.measuredRoutes(applicationContext,pin.profile,includeSuperseded=true)
+                    require(all.none{it.pin==pin}){"Open the measured route from the main workspace, not as a general edition."}
+                    measured=NexusMeasuredProduction.retainedCombination(all).filter{it.general==pin.sha}
                     NexusIntegratedExecutables.productionKnowledge(applicationContext,pin)
                 }
                 cancellation.throwIfCanceled()
@@ -627,7 +627,7 @@ internal class NexusNativeSurface(
             }
         }
         view=surface
-        measured?.takeIf{it.general==privateReview?.sha}?.let{route->
+        measured.filter{it.general==privateReview?.sha}.forEach{route->
             val target=when(route.pin.profile){
                 "E01","E02"->NexusCanvasActivity::class.java
                 "E03"->NexusMeasuredGeometryActivity::class.java

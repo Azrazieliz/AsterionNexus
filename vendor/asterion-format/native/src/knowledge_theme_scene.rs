@@ -109,6 +109,7 @@ pub(super) fn manifest(relations:&[Value],b:&mut Budget<'_>)->Result<Option<Valu
 pub(super) fn validate(composition:&Value,b:&mut Budget<'_>)->Result<()>{
     let m=&composition["sceneRealization"];if m.is_null(){return Ok(());}
     if m["schema"]!=SCHEMA||m["artisticQualityVerified"]!=false{return Err("E_TYPE: exact authored scene realization".into());}
+    if m.get("layoutPolicy").is_some()&&m["layoutPolicy"]!="least-source-displacement/1"{return Err("E_TYPE: authored scene layout policy".into());}
     let atoms=super::map(&composition["atoms"],b)?;
     let regions=m["regions"].as_object().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual scene realization bindings")?;
     for (id,row)in regions{
@@ -218,7 +219,52 @@ fn layout(regions:&mut BTreeMap<String,Region>,effects:&serde_json::Map<String,V
 /// linear in the three variables per region. We project the original scene
 /// onto the authored halfspaces, not a rescaled physical scene. Fixed
 /// coordinates are substituted as constants, never numerically modified.
-fn scalable_layout(regions:&mut BTreeMap<String,Region>,effects:&serde_json::Map<String,Value>,b:&mut Budget<'_>)->Result<bool>{
+/// Dykstra projections retain an exact feasible incumbent while seeking
+/// lower squared movement from the actual authored centers/scale. This is
+/// source preservation, not aesthetic scoring. Fixed coordinates were
+/// substituted before constructing the sparse planes.
+fn nearer_layout(original:&[f64],incumbent:&[f64],planes:&[(Vec<(usize,f64)>,f64)],b:&mut Budget<'_>)->Result<(Vec<f64>,Value)>{
+    let loss=|x:&[f64]|x.iter().zip(original).map(|(a,z)|(a-z).powi(2)).sum::<f64>();
+    let baseline=loss(incumbent);let mut best=incumbent.to_vec();let mut best_loss=baseline;
+    let mut current=original.to_vec();let mut dual=vec![0.;planes.len()];let mut sweeps=0u64;
+    let operands=planes.iter().try_fold(0u64,|n,(terms,_)|n.checked_add(terms.len()as u64).ok_or("E_LIMIT: layout refinement operands"))?;
+    let sweep=operands.checked_mul(5).and_then(|n|n.checked_add(current.len()as u64*4+planes.len()as u64+1)).ok_or("E_LIMIT: exact layout refinement work")?;
+    // Leave real independent scene-witness work for the returned placement.
+    let leave=operands.checked_mul(8).and_then(|n|n.checked_add(current.len()as u64*32+65536)).ok_or("E_LIMIT: layout delivery work")?;
+    let mut converged=false;
+    loop{
+        b.check()?;
+        if b.work.checked_add(sweep).and_then(|n|n.checked_add(leave)).is_none_or(|n|n>b.limits.work){break}
+        b.charge(current.len()as u64*4+planes.len()as u64+1,0)?;
+        let prior=current.clone();
+        for (index,(terms,upper)) in planes.iter().enumerate(){
+            b.charge(terms.len()as u64*4,0)?;
+            // Normalized halfspace: project x+p, then retain p as the
+            // normal correction rather than forgetting previous planes.
+            let norm=terms.iter().map(|(_,w)|w*w).sum::<f64>();
+            if !norm.is_finite()||norm<=0.{return Err("E_INTEGRITY: nonzero normalized layout plane".into())}
+            let over=((terms.iter().map(|(i,w)|current[*i]*w).sum::<f64>()+dual[index]*norm-upper)/norm).max(0.);
+            let delta=dual[index]-over;
+            for (i,w)in terms{current[*i]+=delta*w;}
+            dual[index]=over;
+        }
+        if current.iter().chain(&dual).any(|v|!v.is_finite()){break}
+        let mut residual=0.0_f64;
+        for(terms,upper)in planes{
+            b.charge(terms.len()as u64,0)?;
+            residual=residual.max(terms.iter().map(|(i,w)|current[*i]*w).sum::<f64>()-upper);
+        }
+        sweeps+=1;
+        let objective=loss(&current);
+        if residual<=1e-12&&objective<best_loss{best=current.clone();best_loss=objective;}
+        if residual<=1e-12&&current.iter().zip(prior).all(|(a,z)|(a-z).abs()<=1e-12){converged=true;break}
+    }
+    Ok((best,json!({"policy":"least-source-displacement/1","baselineSquaredDisplacement":baseline,
+        "selectedSquaredDisplacement":best_loss,"derivedFromAuthoredOriginalCoordinates":true,"refinementSweeps":sweeps,
+        "convergenceObserved":converged,"globalAestheticQualityVerified":false})))
+}
+fn scalable_layout_policy(regions:&mut BTreeMap<String,Region>,effects:&serde_json::Map<String,Value>,least:bool,
+    report:&mut Option<Value>,b:&mut Budget<'_>)->Result<bool>{
     let memory=(regions.len() as u64).checked_mul(1024).and_then(|n|
         (effects.len() as u64).checked_mul(1024).and_then(|m|n.checked_add(m))).ok_or("E_LIMIT: scalable layout storage")?;
     if memory>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: scalable layout memory".into());}
@@ -287,6 +333,7 @@ fn scalable_layout(regions:&mut BTreeMap<String,Region>,effects:&serde_json::Map
     // Cyclic orthogonal projections over sparse planes. Each operation is
     // metered. No arbitrary iteration cap, no guessed feasibility from the
     // convergence process: independently check every plane on the result.
+    let original=variables.clone();
     let mut prior=variables.clone();
     loop{
         let mut residual=0.0_f64;
@@ -304,6 +351,10 @@ fn scalable_layout(regions:&mut BTreeMap<String,Region>,effects:&serde_json::Map
         if variables.iter().zip(&prior).all(|(a,z)|(a-z).abs()<=1e-14){return Ok(false);}
         if variables.iter().any(|v|!v.is_finite()){return Ok(false);}
     }
+    if least{
+        let (selected,receipt)=nearer_layout(&original,&variables,&planes,b)?;
+        variables=selected;*report=Some(receipt);
+    }
     for (i,id) in ids.iter().enumerate(){
         let r=regions.get_mut(id).unwrap();if !r.free{continue;}
         let v=3*i;let scale=variables[v+2];
@@ -315,6 +366,9 @@ fn scalable_layout(regions:&mut BTreeMap<String,Region>,effects:&serde_json::Map
         }
     }
     Ok(true)
+}
+#[cfg(test)]fn scalable_layout(regions:&mut BTreeMap<String,Region>,effects:&serde_json::Map<String,Value>,b:&mut Budget<'_>)->Result<bool>{
+    scalable_layout_policy(regions,effects,false,&mut None,b)
 }
 pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     validate(composition,b)?;
@@ -342,7 +396,8 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
     }
     let effects=plan["effects"].as_object().unwrap();
     let scalable=regions.values().any(|r|r.scale.is_some());
-    let resolved=if scalable{scalable_layout(&mut regions,effects,b)?}else{layout(&mut regions,effects,0,b)?&&layout(&mut regions,effects,1,b)?};
+    let least=plan["layoutPolicy"]=="least-source-displacement/1";let mut preservation=None;
+    let resolved=if scalable||least{scalable_layout_policy(&mut regions,effects,least,&mut preservation,b)?}else{layout(&mut regions,effects,0,b)?&&layout(&mut regions,effects,1,b)?};
     if !resolved{return Ok(Some(json!({"state":"unresolved-authored-layout","qualityAccepted":false,"canonicalWrite":false})));}
     let mut witnesses=Vec::new();let mut relations=Vec::new();
     for (id,row)in effects{
@@ -404,9 +459,11 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
             else{relations.push(row.clone());}
         }
     }
-    Ok(Some(json!({"state":"actual-source-bound-theme-realization","artworkObservation":{"schema":"asterion.theme-raster-observation/1","regions":projected,"relations":relations},
+    let mut result=json!({"state":"actual-source-bound-theme-realization","artworkObservation":{"schema":"asterion.theme-raster-observation/1","regions":projected,"relations":relations},
         "effects":witnesses,"independentImagePlaneRegionsRestaged":moved,"independentImagePlaneRegionsUniformlyScaled":scaled,"physicalSceneUnchanged":true,
-        "artisticQualityVerified":false,"qualityAccepted":false,"canonicalWrite":false})))
+        "artisticQualityVerified":false,"qualityAccepted":false,"canonicalWrite":false});
+    if let Some(receipt)=preservation{result["layoutPreservation"]=receipt;}
+    Ok(Some(result))
 }
 
 #[cfg(test)]mod tests{
@@ -415,6 +472,24 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
         json!({"id":id,"name":id,"native":{"fragment":{"role":"prop"},"sceneBinding":{"regionId":id,
             "boundsPath":format!("/props/{path}/bounds"),"swatchPath":format!("/props/{path}/swatch"),
             "scope":"visible-region","layout":layout,"swatchInvariant":true}}})
+    }
+    #[test]fn fresh_layout_balances_required_separation_and_preserves_fixed_geometry(){
+        let c=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&c);
+        let make=|bounds,free|Region{source:Value::Null,bounds,free,scale:None};
+        let original=BTreeMap::from([("a".into(),make([0.35,0.2,0.55,0.6],true)),
+            ("z".into(),make([0.45,0.2,0.65,0.6],true)),("fixed".into(),make([0.7,0.1,0.9,0.3],false))]);
+        let effects=json!({"separation":{"kind":"left","minimum":0.4,"from":{"regionId":"a"},"to":{"regionId":"z"}}});
+        let effects=effects.as_object().unwrap();
+        let mut old=original.clone();assert!(layout(&mut old,effects,0,&mut b).unwrap());
+        let mut fresh=original.clone();let mut proof=None;
+        assert!(scalable_layout_policy(&mut fresh,effects,true,&mut proof,&mut b).unwrap());
+        let displacement=|rows:&BTreeMap<String,Region>|rows.iter().map(|(id,r)|{
+            let prior=original[id].bounds;((r.bounds[0]+r.bounds[2]-prior[0]-prior[2])*0.5).powi(2)
+        }).sum::<f64>();
+        assert!(displacement(&fresh)<displacement(&old));
+        assert!((fresh["a"].bounds[0]-0.2).abs()<1e-9);assert!((fresh["z"].bounds[0]-0.6).abs()<1e-9);
+        assert_eq!(fresh["fixed"].bounds,original["fixed"].bounds);
+        assert_eq!(proof.unwrap()["derivedFromAuthoredOriginalCoordinates"],true);
     }
     #[test]fn same_atoms_have_distinct_actual_image_plane_placement_and_fixed_world_geometry(){
         let cancel=std::sync::atomic::AtomicBool::new(false);

@@ -369,6 +369,7 @@ fn refine(authority:&Value,all:&[Instance],atoms:&[&str],seeds:Vec<Vec<usize>>,d
                     if meanings.insert(key.clone()){
                         emit_graph(authority,all,atoms,&seed,0,&mut results,&mut held,b)?;
                         let row=results.last_mut().unwrap();row["plannedEffectiveMeaningDigest"]=json!(key);
+                        if row["sceneRealization"].is_object(){row["sceneRealization"]["layoutPolicy"]=json!("least-source-displacement/1");}
                     }
                 }
                 pending.push_back((seed,0,0));advanced=true;
@@ -396,7 +397,8 @@ fn refine(authority:&Value,all:&[Instance],atoms:&[&str],seeds:Vec<Vec<usize>>,d
                 }else if let Some(key)=effective_key(all,atoms,&next,b)?{
                     if meanings.insert(key.clone()){
                         emit_graph(authority,all,atoms,&next,depth+1,&mut results,&mut held,b)?;
-                        results.last_mut().unwrap()["plannedEffectiveMeaningDigest"]=json!(key);
+                        let row=results.last_mut().unwrap();row["plannedEffectiveMeaningDigest"]=json!(key);
+                        if row["sceneRealization"].is_object(){row["sceneRealization"]["layoutPolicy"]=json!("least-source-displacement/1");}
                     }
                 }
                 // Equivalent raw graphs may still have unvisited authored
@@ -533,7 +535,8 @@ pub(super) fn witness(value:&Value,expected:&Value,b:&mut Budget<'_>)->Result<Va
             return Err("E_INTEGRITY: exact planned Theme relation graph".into());
         }
         let planned=expected["relations"].as_array().ok_or("E_TYPE: planned Theme relationships")?;
-        if let Some(scene)=super::scene::manifest(planned,b)?{
+        if let Some(mut scene)=super::scene::manifest(planned,b)?{
+            if expected["sceneRealization"]["layoutPolicy"]=="least-source-displacement/1"{scene["layoutPolicy"]=json!("least-source-displacement/1");}
             if expected["sceneRealization"]!=scene||value["sceneRealization"]!=scene{
                 return Err("E_INCOMPLETE: Theme realization lost its exact authored scene effects".into());}
             super::scene::validate(value,b)?;

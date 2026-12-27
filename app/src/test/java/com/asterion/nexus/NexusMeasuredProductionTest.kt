@@ -15,6 +15,27 @@ class NexusMeasuredProductionTest {
             .put("capabilities",JSONObject().put(NexusJointActivation.operation(profile),cap))
     }
 
+    @Test fun distinctMeasuredCompetenceSurvivesNewerNarrowBranchAndOnlyDirectCoverageSupersedes(){
+        fun route(ch:Char,baseline:Char,conditions:List<String>,dependency:String="one"):NexusMeasuredProduction.Route{
+            val pin=NexusPrivateReviewSource.Binding("integrated","owner","owner","E07",ch.toString().repeat(64),ch.toString().repeat(64),1)
+            val cap=JSONObject().put("conditions",JSONArray(conditions)).put("exactChecks",JSONArray().put("actual-check"))
+                .put("metrics",JSONArray().put("actual-metric"))
+            val deps=JSONObject().put("K02",dependency)
+            val contract=JSONObject().put("capabilities",JSONObject().put("produce/document",cap))
+                .put("dependenciesBefore",deps).put("dependenciesAfter",deps)
+            return NexusMeasuredProduction.Route(pin,"certificate", "general",null,
+                coverage=NexusMeasuredProduction.coverage(contract),comparedBaseline=baseline.toString().repeat(64))
+        }
+        val rare=route('a','0',listOf("report","earlier-recall"))
+        val narrow=route('b','a',listOf("report"))
+        assertEquals(listOf(narrow,rare),NexusMeasuredProduction.retainedCombination(listOf(narrow,rare)))
+        val covers=route('c','a',listOf("report","earlier-recall","revision"))
+        assertEquals(listOf(covers),NexusMeasuredProduction.retainedCombination(listOf(covers,rare)))
+        val different=route('d','a',listOf("report","earlier-recall"),"other")
+        assertEquals(listOf(different,rare),NexusMeasuredProduction.retainedCombination(listOf(different,rare)))
+        val notCompared=route('e','b',listOf("report","earlier-recall"))
+        assertEquals(listOf(notCompared,rare),NexusMeasuredProduction.retainedCombination(listOf(notCompared,rare)))
+    }
     @Test fun wholeRevisionIsNotTheSameAsUnrestrictedUse(){
         for(profile in listOf("E01","E02","E04","E05","E07","E08")){
             val c=contract(profile)

@@ -212,7 +212,7 @@ internal object NexusMeasuredProduction {
     data class Route(val pin:NexusPrivateReviewSource.Binding,val certificate:String,val general:String,val pins:JSONObject?,
                      val carriedWriting:Boolean=false,val drawnInterval:Boolean=false,val openSetRoster:Boolean=false,
                      val earlierWriting:Boolean=false,val fullArrangement:Boolean=false,val spatialOnly:Boolean=false,
-                     val phraseSequence:Boolean=false){
+                     val phraseSequence:Boolean=false,val coverage:JSONObject?=null,val comparedBaseline:String?=null){
         val title get()=when{
             fullArrangement->"Sound · priority, search and bar memory"
             phraseSequence->"Voice · linked speech and singing phrases"
@@ -243,13 +243,42 @@ internal object NexusMeasuredProduction {
                 .put("general",general).put("scope",title).put("resultQualified",false))
         }
     }
+    /** Exact signed contract coverage and dependencies, not model size or
+     * recency. A newer limited route can replace an earlier route only if
+     * it actually covers every earlier measured condition/check/metric with
+     * the same effective dependencies. Distinct capabilities remain usable. */
+    internal fun coverage(contract:JSONObject):JSONObject?{
+        val before=contract.optJSONObject("dependenciesBefore")?:return null
+        val after=contract.optJSONObject("dependenciesAfter")?:return null
+        return JSONObject().put("capabilities",NexusCorpusProtocol.copy(contract.getJSONObject("capabilities")))
+            .put("before",NexusCorpusProtocol.copy(before)).put("dependencies",NexusCorpusProtocol.copy(after))
+    }
+    internal fun covers(newer:Route,older:Route):Boolean{
+        if(newer.pin.profile!=older.pin.profile||newer.comparedBaseline!=older.pin.sha||newer.spatialOnly!=older.spatialOnly||
+            !NexusCorpusProtocol.same(newer.pins?:JSONObject(),older.pins?:JSONObject()))return false
+        val a=newer.coverage?:return false;val z=older.coverage?:return false
+        if(!NexusCorpusProtocol.same(a.getJSONObject("before"),z.getJSONObject("dependencies"))||
+            !NexusCorpusProtocol.same(a.getJSONObject("dependencies"),z.getJSONObject("dependencies")))return false
+        val offered=a.getJSONObject("capabilities");val prior=z.getJSONObject("capabilities")
+        return prior.keys().asSequence().all{role->
+            val next=offered.optJSONObject(role)?:return@all false
+            val old=prior.getJSONObject(role)
+            listOf("conditions","exactChecks","metrics").all{key->
+                values(next.getJSONArray(key)).containsAll(values(old.getJSONArray(key)))}
+        }
+    }
+    internal fun retainedCombination(newestFirst:List<Route>):List<Route>{
+        val retained=mutableListOf<Route>()
+        for(candidate in newestFirst)if(retained.none{covers(it,candidate)})retained.add(candidate)
+        return retained
+    }
     fun current(c:Context,pin:NexusPrivateReviewSource.Binding,permit:String?):Route?{
-        val active=NexusIntegratedExecutables.measuredRoute(c,pin.profile)
+        val active=NexusIntegratedExecutables.measuredRoutes(c,pin.profile,includeSuperseded=permit==null)
         if(permit==null){
-            require(active?.pin!=pin){"Use this edition only through its reviewed production conditions."}
+            require(active.none{it.pin==pin}){"Use this edition only through its reviewed production conditions."}
             return null
         }
-        return checkNotNull(active?.takeIf{it.certificate==permit&&it.pin==pin}){
+        return checkNotNull(active.singleOrNull{it.certificate==permit&&it.pin==pin}){
             "This reviewed route is no longer active. Reopen the workspace."
         }
     }

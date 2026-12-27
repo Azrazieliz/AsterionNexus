@@ -24,13 +24,13 @@ internal object NexusCreatorProposals {
     }
 
     fun current(c:Context):NexusMeasuredProduction.Route?{
-        val route=store.measuredRoute(c,"E09")?:return null
-        val report=store.comparison(c,route.pin)?:return null
-        val approved=report.getJSONObject("qualification")
-        val contract=approved.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract")
-        return route.takeIf{route.pins==null&&report.getString("state")=="beneficial"&&
-            approved.getJSONObject("verification").getString("certificateDigest")==route.certificate&&
-            NexusCreatorReview.complete(contract)}
+        return store.measuredRoutes(c,"E09").firstOrNull{route->
+            val report=store.comparison(c,route.pin)?:return@firstOrNull false
+            val approved=report.getJSONObject("qualification")
+            val contract=approved.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract")
+            route.pins==null&&report.getString("state")=="beneficial"&&
+                approved.getJSONObject("verification").getString("certificateDigest")==route.certificate&&NexusCreatorReview.complete(contract)
+        }
     }
 
     internal fun request(pin:NexusPrivateReviewSource.Binding,resolver:String,kind:String,text:String,draft:Draft?):JSONObject{

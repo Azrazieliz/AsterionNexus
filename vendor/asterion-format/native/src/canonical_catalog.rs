@@ -163,6 +163,11 @@ struct Namespace{definition:Definition,count:u64,state:String,source:Value}
 #[derive(Default)]
 struct Catalog{ids:MerkleMap,names:MerkleMap,counters:MerkleMap,incoming:MerkleMap,history:MerkleMap,namespaces:BTreeMap<String,Namespace>}
 fn key(namespace:&str,id:&str)->Vec<u8>{format!("{namespace}\0{id}").into_bytes()}
+fn roster_posting_range(work:&str)->(Vec<u8>,Vec<u8>){
+    let start=key("RosterSource",&format!("wikidata-roster:{work}:"));
+    let mut end=start.clone();*end.last_mut().expect("nonempty exact roster prefix")=b';';
+    (start,end)
+}
 fn name_prefix(namespace:&str,name:&str)->Result<Vec<u8>>{
     // This is a disposable internal lookup key. The externally meaningful
     // canonical ID and every exact name remain unmodified in signed records.
@@ -1307,7 +1312,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         memory.checked_sub(held.get()).map(|n|n/4).filter(|n|*n>=65536).ok_or_else(||"E_RESOURCE_EXHAUSTED: canonical query memory".into())},cancel);
     // For this point/range query, verify each candidate against the signed
     // object tree below. A full population sweep would defeat the index.
-    if !matches!(q["mode"].as_str(),Some("recognition-postings"|"recognition-shortlist"|"character-source"|"roster-source"|"roster-bindings-page"))&&
+    if !matches!(q["mode"].as_str(),Some("recognition-postings"|"recognition-shortlist"|"character-source"|"roster-source"|"roster-bindings-page"|"roster-postings-page"|"roster-legacy-checks"))&&
         !(q["mode"]=="questionLookup"&&q["subjectTermsOnly"]==true){
         reader.verify_semantic_index("objects",&store,maximum,usize::try_from(memory/4)?,cancel)?;
     }
@@ -1405,7 +1410,14 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         let mut push=|hash:Digest,row:Value|->Result<()>{
             validate_record(&n.definition,&row,namespace)?;let id=SemanticId::from_str(operative::field(&row,"id")?)?;
             if objects.get(&store,&id.key())?!=Some(hash){return Err("E_INTEGRITY: canonical index differs from signed semantic record".into());}
-            lease.select(&id.to_string(),"")?;let entry=public_entry(hash,&row,&n.definition);let size=crate::native_program::value_bytes(&entry,memory,0)?;
+            lease.select(&id.to_string(),"")?;
+            let entry=if matches!(mode,"roster-postings-page"|"roster-legacy-checks"){
+                let prefix=format!("wikidata-roster:{}:",operative::field(q,"work")?);
+                let bindings=crate::native_session::k07_evolution::roster_bindings(&row["payload"]).into_iter().filter(|source|source.starts_with(&prefix)).collect::<Vec<_>>();
+                let admissible=bindings.len()==1&&active(&row)&&crate::native_session::k07_evolution::belongs(&row["payload"],operative::field(q,"series")?);
+                json!({"canonicalId":row["payload"]["canonicalId"],"entryDigest":hash.to_string(),"sourceBindings":bindings,"admissible":admissible})
+            }else{public_entry(hash,&row,&n.definition)};
+            let size=crate::native_program::value_bytes(&entry,memory,0)?;
             held.set(held.get().checked_add(size+1024).filter(|v|*v<=memory/2).ok_or("E_RESOURCE_EXHAUSTED: canonical result page")?);entries.push(entry);Ok(())
         };
         match mode{
@@ -1422,6 +1434,45 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                     }
                     push(hash,row)?;
                 }
+            },
+            "roster-legacy-checks"=>{
+                if code!="CH"{return Err("E_SCOPE: legacy roster binding verification".into());}
+                let ids=q["canonicalIds"].as_array().ok_or("E_TYPE: exact legacy roster candidates")?;
+                let mut seen=BTreeSet::new();
+                for id in ids{
+                    let id=id.as_str().ok_or("E_TYPE: exact legacy Character")?;n.definition.parse(id)?;
+                    if !seen.insert(id){continue;}
+                    if let Some((hash,row))=catalog.entry(&store,&Reference{canonical_namespace:code.into(),canonical_id:id.into()})?{push(hash,row)?;}
+                }
+            },
+            "roster-postings-page"=>{
+                if code!="CH"{return Err("E_SCOPE: actual Character roster source range".into());}
+                let work=operative::field(q,"work")?;let series=operative::field(q,"series")?;
+                let prefix=format!("wikidata-roster:{work}:");
+                let (start,end)=roster_posting_range(work);
+                let limit=q["limit"].as_u64().filter(|n|(1..=MAX_PAGE as u64).contains(n)).ok_or("E_LIMIT: roster posting page")?as usize;
+                let plan=operative::digest("signed-roster-postings-page/1",&json!({"revision":revision,"work":work,"series":series,
+                    "root":catalog.incoming.root.map(|h|h.to_string()),"lease":lease.fingerprint()?}))?;
+                let cursor=q.get("cursor").filter(|c|!c.is_null()).map(|c|->Result<RangeCursor>{
+                    if c["revision"]!=revision||c["query"]!=plan{return Err("E_STALE: roster posting continuation".into());}
+                    let after=operative::field(c,"after")?.as_bytes();
+                    if after<=start.as_slice()||after>=end.as_slice()||!after.starts_with(&start){return Err("E_SCOPE: roster continuation left exact work".into());}
+                    Ok(RangeCursor{root:catalog.incoming.root,after:after.to_vec(),end_exclusive:Some(end.clone())})
+                }).transpose()?;
+                let page=catalog.incoming.range(&store,&start,Some(&end),cursor.as_ref(),limit,maximum,cancel)?;
+                for(bytes,posting)in page.entries{
+                    let binding=raw_json(&store,posting)?;
+                    if binding["role"]!="$roster-source"{return Err("E_INTEGRITY: actual roster source posting".into());}
+                    let reference:Reference=serde_json::from_value(binding["source"].clone())?;
+                    if reference.canonical_namespace!="CH"{return Err("E_INTEGRITY: roster posting Character owner".into());}
+                    let(hash,row)=catalog.entry(&store,&reference)?.ok_or("E_INTEGRITY: roster posting target")?;
+                    let key=std::str::from_utf8(&bytes)?.split_once('\0').and_then(|(_,tail)|tail.split_once('\0')).map(|(source,_)|source).ok_or("E_INTEGRITY: roster posting key")?;
+                    if !key.starts_with(&prefix)||!crate::native_session::k07_evolution::roster_bindings(&row["payload"]).contains(key){
+                        return Err("E_INTEGRITY: roster posting differs from signed Character".into());
+                    }
+                    push(hash,row)?;
+                }
+                if let Some(cursor)=page.next{next=json!({"revision":revision,"query":plan,"after":std::str::from_utf8(&cursor.after)?});}
             },
             "roster-source"=>{
                 if code!="CH"{return Err("E_SCOPE: Character roster source lookup".into());}
@@ -1749,6 +1800,17 @@ mod tests{
         assert_eq!(def.next(None,catalog.high(&store,"CH","").unwrap()+1).unwrap(),"CH000072");
     }
 
+    #[test]
+    fn roster_posting_range_reaches_only_the_exact_work_prefix(){
+        let (start,end)=roster_posting_range("Q100");
+        let posting=|source:&str|{let mut p=key("RosterSource",source);p.push(0);p.extend_from_slice(b"member");p};
+        for source in ["wikidata-roster:Q100:Q1","wikidata-roster:Q100:Q9999"]{
+            let p=posting(source);assert!(p>=start&&p<end);
+        }
+        for source in ["wikidata-roster:Q10:Q1","wikidata-roster:Q1000:Q1","wikidata-roster:Q101:Q1","wikidata-roster:Q10:Q100"]{
+            let p=posting(source);assert!(p<start||p>=end);
+        }
+    }
     #[test]
     fn exact_roster_source_posting_preserves_same_character_across_rename_and_retires_on_evidence_removal(){
         let namespace=NamespaceId::mint().unwrap();let mut store=MemoryStore::new(32<<20);

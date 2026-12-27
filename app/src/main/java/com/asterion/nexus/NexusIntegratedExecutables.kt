@@ -673,7 +673,7 @@ internal object NexusIntegratedExecutables {
     }
 
     private data class Routing(val general:Revision,val approved:JSONObject?,val limited:NexusMeasuredProduction.Route?,
-                               val unchangedExternalOperators:Boolean=true)
+                               val unchangedExternalOperators:Boolean=true,val allMeasured:List<NexusMeasuredProduction.Route> = emptyList())
 
     // Walk authenticated predecessor links, not the chronological list (which
     // can include restored or withdrawn revisions). An unavailable ancestor
@@ -695,7 +695,7 @@ internal object NexusIntegratedExecutables {
         var report=activation(dir,s,head.binding.sha)
         val pins=approvedKnowledge(s,report)
         var previousPins=pins
-        var limited:NexusMeasuredProduction.Route?=null
+        val measured=mutableListOf<NexusMeasuredProduction.Route>()
         var isolated=true
         while(true){
             val pin=selected.binding
@@ -712,15 +712,13 @@ internal object NexusIntegratedExecutables {
             val previous=report.getString("baseline")
             require(previous==row.getString("baselineSha256")&&contract.getString("baselineSha256")==previous&&
                 previous in accepted&&previous !in seen)
-            if(limited==null){
-                val token=check.getString("certificateDigest")
-                require(p.sha.matches(token)&&token==link.getString("competenceProfile"))
-                limited=NexusMeasuredProduction.Route(head.binding,token,previous,pins,
-                    NexusMeasuredProduction.carriedWriting(contract),NexusMeasuredProduction.drawnInterval(contract),
-                    NexusMeasuredProduction.openSetRoster(contract),NexusMeasuredProduction.approvedEarlierWriting(contract),
-                    profile=="E05"&&NexusSoundReview.fullArrangement(contract),NexusMeasuredProduction.spatialIdentification(contract),
-                    profile=="E06"&&NexusVoiceReview.phraseSequence(contract))
-            }
+            val token=check.getString("certificateDigest")
+            require(p.sha.matches(token)&&(measured.isNotEmpty()||token==link.getString("competenceProfile")))
+            measured.add(NexusMeasuredProduction.Route(pin,token,previous,previousPins,
+                NexusMeasuredProduction.carriedWriting(contract),NexusMeasuredProduction.drawnInterval(contract),
+                NexusMeasuredProduction.openSetRoster(contract),NexusMeasuredProduction.approvedEarlierWriting(contract),
+                profile=="E05"&&NexusSoundReview.fullArrangement(contract),NexusMeasuredProduction.spatialIdentification(contract),
+                profile=="E06"&&NexusVoiceReview.phraseSequence(contract),NexusMeasuredProduction.coverage(contract),previous))
             selected=revision(dir,previous,profile)
             require(selected.binding.namespace==head.binding.namespace&&selected.binding.revision==check.getString("baseline"))
             previousPins=null
@@ -731,12 +729,22 @@ internal object NexusIntegratedExecutables {
                 report.has("qualification"))
             previousPins=NexusJointActivation.active(report,s.optJSONObject("competenceAuthorities"))
         }
-        return Routing(selected,previousPins,limited?.copy(general=selected.binding.sha),isolated)
+        val routes=measured.map{it.copy(general=selected.binding.sha)}
+        return Routing(selected,previousPins,routes.firstOrNull(),isolated,routes)
     }
 
     fun measuredRoute(c:Context,profile:String):NexusMeasuredProduction.Route?{
         if(NexusMeasuredProduction.domain(profile)==null)return null
         return locked(c,profile){dir->routing(dir,state(dir,profile),profile)?.limited}
+    }
+    /** Keep distinct independently qualified scopes from accepted ancestors;
+     * a pending or archived trial can never enter this combination. */
+    fun measuredRoutes(c:Context,profile:String,includeSuperseded:Boolean=false):List<NexusMeasuredProduction.Route>{
+        if(NexusMeasuredProduction.domain(profile)==null)return emptyList()
+        return locked(c,profile){dir->
+            val all=routing(dir,state(dir,profile),profile)?.allMeasured.orEmpty()
+            if(includeSuperseded)all else NexusMeasuredProduction.retainedCombination(all)
+        }
     }
     internal class OrdinaryEditionChanged:IllegalStateException("The active edition changed. Reopen the tool and choose Knowledge for that edition.")
 

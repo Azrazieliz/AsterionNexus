@@ -42,12 +42,19 @@ internal object NexusRetainedSoundMix {
             .put("sampleRate",clock.rate).put("frames",clock.frames).put("quantization","pcm24-stereo")
             .put("sources",JSONArray(layers.map{JSONObject().put("sound",it.sound.json()).put("startUs",it.startUs).put("level",it.level)}))
             .apply{if(voiceBalance)put("mixPolicy",NexusVoiceBalance.POLICY)}
-        val key=NexusCorpusProtocol.digest(spec)
-        val identity="sound-mix/1/$key"
         val extent=44+6*clock.frames
         val registry=NexusRegistry(c)
         val folder=File(c.noBackupFilesDir.canonicalFile,"nexus-sound-mixes")
         require(folder.canonicalFile==folder&&(folder.isDirectory||folder.mkdirs()||folder.isDirectory))
+        val formerKey=NexusCorpusProtocol.digest(spec)
+        val formerJournal=File(folder,"$formerKey.json")
+        val former=registry.findSourceIdentity("nexus-sound","device","sound-mix/1/$formerKey")
+        // Retain the exact already delivered global-balance mix. New
+        // requests use frequency-selective balance under its own identity.
+        val spectralBalance=voiceBalance&&former==null&&!formerJournal.exists()&&!File(formerJournal.path+".bak").exists()
+        if(spectralBalance)spec.put("mixPolicy",NexusVoiceSpectralSpace.POLICY)
+        val key=NexusCorpusProtocol.digest(spec)
+        val identity="sound-mix/1/$key"
         val journal=AtomicFile(File(folder,"$key.json"))
         val previous=registry.findSourceIdentity("nexus-sound","device",identity)
         if(previous!=null&&(journal.baseFile.exists()||File(journal.baseFile.path+".bak").exists())){
@@ -77,7 +84,7 @@ internal object NexusRetainedSoundMix {
                     out.write(NexusArrangement.header(clock.frames.toInt(),clock.rate,2))
                     var written=44L
                     var nextCheck=0L
-                    NexusAnimationSound.render24(clock.placements,files,clock.rate,clock.frames,signal::throwIfCanceled,voiceBalance){data,count->
+                    NexusAnimationSound.render24(clock.placements,files,clock.rate,clock.frames,signal::throwIfCanceled,voiceBalance,spectralBalance){data,count->
                         signal.throwIfCanceled()
                         if(written>=nextCheck){
                             require(extent-written<=NexusPhoneBudget.spendable(c.cacheDir)){"Not enough storage to finish this mix."}

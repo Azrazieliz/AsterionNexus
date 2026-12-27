@@ -194,7 +194,59 @@ class NexusK07RosterWatchWorker(context:Context,parameters:WorkerParameters):Wor
                             }while(cursor!=null)
                             ledger.finishScan(id,work.id)
                         }
-                        val roster=NexusK07Wikidata.roster(c,work,locale,signal){external->if(ledger.bindings(id,work.id,external).size>1)0L else ledger.seen(id,work.id,external)?.revision?:0L}
+                        // The legacy full scan above remains one-time only.
+                        // Every subsequent check uses the actual signed
+                        // incoming exact-work prefix, not all Characters.
+                        var reusePostings=false
+                        var currentCursor:JSONObject?=null
+                        var revision:String?=null
+                        val prefix="wikidata-roster:${work.id}:"
+                        do{
+                            val page=request(JSONObject().put("operation","roster-postings-page")
+                                .put("work",work.id).put("series",code).put("cursor",currentCursor?:JSONObject.NULL))
+                            val current=page.getString("revision")
+                            require(revision==null||revision==current){"Signed roster changed during its prefix scan"}
+                            if(revision==null){
+                                if(ledger.snapshotRevision(id,work.id)==current){revision=current;reusePostings=true;break}
+                                ledger.beginPostings(id,work.id)
+                            }
+                            revision=current
+                            val entries=page.getJSONArray("entries")
+                            val staged=ArrayList<NexusK07RosterLedger.Posting>()
+                            for(i in 0 until entries.length()){
+                                val row=entries.getJSONObject(i)
+                                val sources=row.getJSONArray("sourceBindings")
+                                for(j in 0 until sources.length()){
+                                    val source=sources.getString(j)
+                                    require(source.startsWith(prefix))
+                                    staged.add(NexusK07RosterLedger.Posting(source.removePrefix(prefix),row.getString("canonicalId"),row.getBoolean("admissible")))
+                                }
+                            }
+                            ledger.stagePage(id,work.id,staged)
+                            currentCursor=page.optJSONObject("next")
+                            require(currentCursor!=null||page.optBoolean("complete")){"Incomplete signed roster prefix"}
+                        }while(currentCursor!=null)
+                        active()
+                        if(!reusePostings)ledger.finishPostings(id,work.id,checkNotNull(revision))
+                        for(batch in ledger.legacySeen(id,work.id).chunked(128)){
+                            val checked=request(JSONObject().put("operation","roster-legacy-checks").put("work",work.id)
+                                .put("series",code).put("canonicalIds",JSONArray(batch.map{it.canonical}.distinct())))
+                            require(checked.getString("revision")==revision&&checked.optBoolean("complete")){"Signed roster changed during residual verification"}
+                            val entries=checked.getJSONArray("entries")
+                            val byIdentity=(0 until entries.length()).associate{entries.getJSONObject(it).getString("canonicalId") to entries.getJSONObject(it)}
+                            for(legacy in batch){
+                                val row=byIdentity[legacy.canonical]
+                                val bindings=row?.optJSONArray("sourceBindings")
+                                if(row?.optBoolean("admissible")!=true||bindings==null||
+                                    (0 until bindings.length()).none{bindings.getString(it)==prefix+legacy.external}){
+                                    ledger.blockLegacy(id,work.id,legacy.external)
+                                }
+                            }
+                        }
+                        val roster=NexusK07Wikidata.roster(c,work,locale,signal,
+                            blocked={external->ledger.blocked(id,work.id,external)}){external->
+                            if(ledger.bindings(id,work.id,external).size>1)0L else ledger.seen(id,work.id,external)?.revision?:0L
+                        }
                         var added=0;var known=roster.alreadyKnown;var ambiguous=roster.ambiguous+roster.unlabeled
                         for(batch in roster.members.chunked(32)){
                             active()
@@ -209,7 +261,8 @@ class NexusK07RosterWatchWorker(context:Context,parameters:WorkerParameters):Wor
                                     "added","existing","update"->{
                                         if(canonicalId.isBlank()){ambiguous++}
                                         else{
-                                            ledger.remember(id,work.id,action.getJSONObject("source").getString("character"),canonicalId,action.getJSONObject("source").optLong("characterRevision"))
+                                            ledger.remember(id,work.id,action.getJSONObject("source").getString("character"),canonicalId,action.getJSONObject("source").optLong("characterRevision"),
+                                                indexed=receipt.optString("state")!="existing")
                                             if(receipt.optString("state")=="added")added++ else known++
                                         }
                                     }

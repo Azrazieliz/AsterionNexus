@@ -26,7 +26,7 @@ fn aliases(v:&Value)->Result<Vec<String>>{
     }
     Ok(out)
 }
-fn belongs(row:&Value,series:&str)->bool{
+pub(crate) fn belongs(row:&Value,series:&str)->bool{
     row["scope"]==series||row["series_code"]==series||row["series"]==series||
         row["relationships"].as_array().is_some_and(|rows|rows.iter().any(|r|r["target"]["canonicalNamespace"]=="SE"&&r["target"]["canonicalId"]==series))
 }
@@ -122,6 +122,8 @@ impl NativeSession{
             "families"=>return query(self,json!({"mode":"namespaces"}),b),
             "resolve-series"=>return resolve_series(self,&label(request,"series")?,b),
             "roster-bindings-page"=>return query(self,json!({"canonicalNamespace":"CH","mode":"roster-bindings-page","work":qid(request,"work")?,"limit":128,"cursor":request["cursor"]}),b),
+            "roster-postings-page"=>return query(self,json!({"canonicalNamespace":"CH","mode":"roster-postings-page","work":qid(request,"work")?,"series":label(request,"series")?,"limit":128,"cursor":request["cursor"]}),b),
+            "roster-legacy-checks"=>return query(self,json!({"canonicalNamespace":"CH","mode":"roster-legacy-checks","work":qid(request,"work")?,"series":label(request,"series")?,"canonicalIds":request["canonicalIds"]}),b),
             "get-character"=>return query(self,json!({"canonicalNamespace":"CH","mode":"get","canonicalId":label(request,"canonicalId")?}),b),
             _=>{}
         }
