@@ -23,6 +23,8 @@ internal object NexusAnimationRigGuide {
                selected:List<JSONObject>,refs:List<E04Original>,fps:Int,loop:Boolean,steps:Int?,targetFrames:Int,signal:CancellationSignal,
                modelAnchor:NexusAnimationGeneralRig.Opening?=null,visibilityGuidance:Boolean=false,report:(String)->Unit={}):Guide=NexusPhoneBudget.exclusive(c,signal){
         val cap=layout.getInt("contextCapacity");val w=layout.getInt("width");val h=layout.getInt("height");val frames=layout.getInt("frames")
+        val stride=Math.multiplyExact(Math.multiplyExact(w,h),4)
+        val characterAnchors=NexusAnimationSequence.characterAnchorRoster(c,selected,w,h,stride,layout,signal,true)
         val exact=selected.map{it.getString("sha256")};val text=plan.trim().ifBlank{"Animate the selected 3D model using the selected references and Knowledge."}
         require(targetFrames>=2&&fps>0)
         // The native observer supports up to 240 presentation samples/s.
@@ -34,13 +36,14 @@ internal object NexusAnimationRigGuide {
             .put("project",project).put("plan",text).put("knowledge",JSONArray(exact)).put("references",JSONArray(refs.map{it.json()})).put("fps",fps).put("loop",loop).put("steps",steps)
             .put("targetFrames",targetFrames).put("guideFrames",guideFrames).put("guideFps",actualFps)
             .apply{modelAnchor?.let{put("actualModelAnchorSha256",NexusAnimationSequence.sha(it.rgba));put("actualModelOpeningRegistration",p.digest(it.registration))}}
+        if(characterAnchors.length()>0)identity.put("characterAppearanceSources",JSONArray((0 until characterAnchors.length()).map{JSONObject(characterAnchors.getJSONObject(it).toString()).apply{remove("rgba")}}))
         val id=p.digest(identity);val folder=store.directory(store.base(c,pin),"rig-guidance");val file=File(folder,id);require(file.canonicalFile==file)
         if(file.isFile){val row=JSONObject(file.readText());require(row.getString("identity")==id&&p.digest(row.getJSONObject("request"))==id&&row.getString("receipt")==p.digest(JSONObject(row.toString()).apply{remove("receipt")}));
             val law=row.getJSONObject("guide").getJSONObject("law");if(refs.isEmpty()&&modelAnchor!=null){val registration=law.getJSONObject("registeredOpening");require(registration.getString("guideOpeningSha256")==NexusAnimationSequence.sha(modelAnchor.rgba)&&
                 p.same(JSONObject(registration.toString()).apply{remove("guideOpeningSha256")},modelAnchor.registration))}
             if(visibilityGuidance)NexusAnimationVisibilityBank.resolve(c,pin,law.getJSONObject("visibilityBank"),signal)
             return@exclusive Guide(id,row.getJSONObject("guide"))}
-        val windows=store.directory(folder,id+"-windows");val stride=Math.multiplyExact(Math.multiplyExact(w,h),4);var anchor=refs.firstOrNull()?.sample(c,w,h,signal)?:modelAnchor?.rgba?.also{require(it.size==stride)}
+        val windows=store.directory(folder,id+"-windows");var anchor=refs.firstOrNull()?.sample(c,w,h,signal)?:modelAnchor?.rgba?.also{require(it.size==stride)}
         val opening=if(refs.isEmpty())modelAnchor else null
         var firstGuideDigest:String?=null
         if(anchor==null)selected.singleOrNull{it.optString("profile")=="K01"}?.let{character->val original=NexusVisualKnowledge.animationAnchor(c,character,w,h,signal);anchor=NexusAnimationSequence.unpack(original.getString("rgba"),stride)}
@@ -60,10 +63,12 @@ internal object NexusAnimationRigGuide {
                     require(checkpoint.canonicalFile==checkpoint)
                     val visibilityChunk=File(windows,checkpoint.name+"-visibility");require(visibilityChunk.canonicalFile==visibilityChunk)
                     val row=if(checkpoint.isFile){JSONObject(checkpoint.readText()).also{saved->
-                        require(saved.getString("scope")==checkpoint.name&&saved.getString("receipt")==p.digest(JSONObject(saved.toString()).apply{remove("receipt")}))}}
+                        require(saved.getString("scope")==checkpoint.name&&saved.getString("receipt")==p.digest(JSONObject(saved.toString()).apply{remove("receipt")}))
+                        if(characterAnchors.length()>0)NexusAnimationSequence.verifyCharacterAnchorReceipt(characterAnchors,saved.getJSONArray("characterMemoryPages"))}}
                     else{
                         val q=JSONObject().put("mode","generate").put("instruction",direction.text).put("seed",seed).put("knowledge",knowledge)
                         steps?.let{q.put("steps",it)};scene?.let{q.put("animationConstruction",it)}
+                        if(characterAnchors.length()>0)q.put("characterAnchors",characterAnchors)
                         val chosenReference=if(refs.size>1)refs[(offset.toLong()*(refs.size-1)/(guideFrames-1)).toInt()].sample(c,w,h,signal)else anchor
                         chosenReference?.let{q.put("anchor",NexusAnimationSequence.hex(it))};previous?.let{q.put("previous",NexusAnimationSequence.hex(it)).put("recall",0.25)}
                         // For actual E03 source registration, establish the
@@ -72,7 +77,8 @@ internal object NexusAnimationRigGuide {
                         // decoder's first generated frame equals it.
                         if(offset==0&&opening!=null)q.put("keys",JSONObject().put("from",NexusAnimationSequence.hex(opening.rgba))
                             .put("duration",minOf(frames,direction.end)).put("offset",0))
-                        val result=invoke(q);val n=frames-result.getInt("splice");require(n>0)
+                        val result=invoke(q);if(characterAnchors.length()>0)NexusAnimationSequence.verifyCharacterAnchorReceipt(characterAnchors,result.getJSONObject("appearanceMemoryReceipt").getJSONArray("pages"))
+                        val n=frames-result.getInt("splice");require(n>0)
                         val actual=NexusAnimationSequence.unpack(result.getString("orderedRgba"),Math.multiplyExact(n,stride));require(NexusAnimationSequence.sha(actual)==result.getString("sha256"))
                         val used=minOf(n,direction.end-offset);require(used>0)
                         // Only actual consumed samples enter the observer:
@@ -111,6 +117,7 @@ internal object NexusAnimationRigGuide {
                             .put("source",JSONObject().put("sourceSha256",observed.getString("sourceSha256")).put("observedFrames",count).put("usedFrames",used)
                                 .put("evidenceDigest",evidenceDigest))
                         if(offset==0)saved.put("first",NexusAnimationSequence.hex(usedBytes.copyOfRange(0,stride)))
+                        if(characterAnchors.length()>0)saved.put("characterMemoryPages",result.getJSONObject("appearanceMemoryReceipt").getJSONArray("pages"))
                         saved.put("receipt",p.digest(saved));store.write(checkpoint,p.utf8(saved.toString()));saved
                     }
                     val used=row.getInt("used");require(row.getInt("offset")==offset&&used in 1..minOf(frames,direction.end-offset))

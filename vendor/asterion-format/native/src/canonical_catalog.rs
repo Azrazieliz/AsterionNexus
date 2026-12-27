@@ -627,6 +627,10 @@ fn install_taxonomy_projection(taxonomy:&mut Value,catalog:&Catalog,record:&Valu
             }
         }
         if let Some(fields)=record["payload"]["attributes"].as_object(){for(key,value)in fields{term[key]=value.clone();}}
+        // Explicit current signed canonical relationship edits supersede an older imported attribute projection.
+        if record["payload"]["recognitionBroaderAuthority"]=="owner-refinement"{
+            if let Some(edges)=record["payload"].get("recognitionBroader"){term["recognitionBroader"]=edges.clone();}
+        }
         for field in ["canonicalName","aliases","lifecycle","evidence"]{term[field]=record["payload"][field].clone();}
         term["canonicalID"]=json!(id);term["id"]=json!(id);term["family"]=json!(definition.code);term["name"]=record["payload"]["canonicalName"].clone();
         term["nativeObject"]=record["id"].clone();term["canonicalNamespace"]=json!(definition.code);
@@ -925,6 +929,21 @@ pub(crate) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
                     if !matches!(k.as_str(),"canonicalName"|"locale"|"scope"|"aliases"|"attributes"|"relationships"|"evidence"){
                         return Err("E_PERMISSION: canonical identity, source and allocation fields are immutable".into());
                     }next["payload"][k]=v.clone();
+                }
+                if let Some(edges)=action.get("recognitionBroaderChange"){
+                    if def.kind!="tag"||changes.keys().any(|key|key!="evidence"){
+                        return Err("E_SCOPE: exact owner broader-term refinement".into());
+                    }
+                    let evidence=action["evidence"].as_array().ok_or("E_EVIDENCE: broader-term owner evidence")?;
+                    if !edges.as_array().is_some_and(|rows|rows.iter().all(|edge|edge["evidence"].as_array().is_some_and(|w|!w.is_empty()&&w.iter().all(|v|evidence.contains(v))))){
+                        return Err("E_EVIDENCE: each current broader link needs its exact owner correction evidence".into());
+                    }
+                    let memory=store.budget.borrow().limits.memory_bytes/8;
+                    recognition_hierarchy::validate_replacement(taxonomy,&reference.canonical_id,edges,memory,|work|store.budget.borrow_mut().charge(work,0))?;
+                    // Rebinding the definition changes only the current
+                    // term's explicit links. The previous signed entry
+                    // remains available through ordinary history.
+                    next["payload"]["recognitionBroader"]=edges.clone();next["payload"]["recognitionBroaderAuthority"]=json!("owner-refinement");
                 }
                 if let Some(change)=action.get("independentAttributeChange"){
                     if def.kind!="character"||changes.keys().any(|key|key!="evidence"){

@@ -143,8 +143,9 @@ internal object NexusArrangement {
             val macroAvailable=causalHistoryAvailable&&layout.optString("acousticMacroForecastPolicy")=="asterion.sound-acoustic-macro-forecast/1"
             val sidecarAvailable=macroAvailable||learnedRoute!=null
             val macroLanguageAvailable=layout.optString("acousticMacroLanguagePolicy")=="asterion.sound-acoustic-macro-language/1"
+            val artistMacro=knowledge.optJSONObject(0)?.optJSONObject("model")?.optString("macroAccentPolicy")=="asterion.artist-macro-accent-relation/1"
             val macroRecordMaximum=Math.addExact(
-                Math.addExact(if(macroLanguageAvailable)5120 else 4096,
+                Math.addExact((if(macroLanguageAvailable)5120 else 4096)+(if(artistMacro)512 else 0),
                     if(autoPartition)Math.addExact(1536,Math.multiplyExact(6,p.utf8(brief).size)) else 0),
                 learnedRoute?.let{p.utf8(p.canonical(it)).size}?:0)
             val edition=NexusSoundEstimate.edition(layout,pin.revision)
@@ -473,6 +474,7 @@ internal object NexusArrangement {
                                     val observation=JSONObject().put("mode","history-observe").put("stream",historyStream(position,n))
                                         .put("pcm24Hex",p.hex(data)).put("sha256",digest)
                                     history?.let{observation.put("history",it)}
+                                    if(artistMacro)observation.put("knowledge",knowledge)
                                     if(macroFeedback)observation.put("macroRealizationPolicy",MACRO_REALIZATION)
                                     if(macroReprise)observation.put("macroReprisePolicy",MACRO_REPRISE)
                                     macroRow?.optJSONObject("plan")?.let{

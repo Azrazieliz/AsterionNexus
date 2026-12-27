@@ -426,8 +426,9 @@ internal object NexusVisualKnowledge {
     // Walk exact revisions, never the latest head. Reopen sequentially to
     // avoid retaining nested readers or sharing cancellation listeners.
     fun resolve(c:Context,selected:List<JSONObject>,signal:CancellationSignal,wires:MutableMap<String,String>?=null,
-                motionStack:Boolean=false,writingStack:Boolean=false):JSONArray{
+                motionStack:Boolean=false,writingStack:Boolean=false,characterStack:Boolean=false):JSONArray{
         val motions=sortedMapOf<String,JSONObject>()
+        val characters=linkedMapOf<String,JSONObject>()
         val path=mutableSetOf<String>()
         val seen=mutableMapOf<String,JSONObject>()
         val byRole=mutableMapOf<String,JSONObject>()
@@ -463,6 +464,9 @@ internal object NexusVisualKnowledge {
                 // role. They retain independent hashes in the output closure.
                 require(path.isEmpty()&&parents.length()==0){"Motion must be an independent screen study"}
                 motions[pin.namespace]=current.rule
+            }else if(characterStack&&pin.profile=="K01"){
+                require(path.isEmpty()&&parents.length()==0){"Each Character appearance source must be independently reopened"}
+                characters[pin.namespace]=current.rule
             }else if(!writingStack)require(byRole.put(pin.profile,current.rule)==null){"Choose one revision per visual role, including embedded dependencies"}
             seen[pin.namespace]=current.rule
             return current.rule
@@ -470,7 +474,7 @@ internal object NexusVisualKnowledge {
         selected.forEach{visit(it)}
         if(writingStack)return JSONArray(seen.values.toList())
         return JSONArray(roles.keys.flatMap{role->
-            if(motionStack&&role=="K06")motions.values.toList() else listOfNotNull(byRole[role])
+            if(motionStack&&role=="K06")motions.values.toList() else if(characterStack&&role=="K01")characters.values.toList() else listOfNotNull(byRole[role])
         })
     }
 
@@ -738,7 +742,7 @@ internal object NexusVisualKnowledge {
             require(rules.isNotEmpty()){"No retained writing relations or authored Methodology are available in these Knowledge editions"}
             return JSONArray(rules.values.toList())
         }
-        if(consumer!="E06")return resolve(c,if(consumer=="E04")selected.filterNot(NexusResponsiveMotion::accepts)else selected,signal,motionStack=consumer=="E04")
+        if(consumer!="E06")return resolve(c,if(consumer=="E04")selected.filterNot(NexusResponsiveMotion::accepts)else selected,signal,motionStack=consumer=="E04",characterStack=consumer=="E04")
         val row=selected.singleOrNull()?:error("Choose one Character voice")
         val pin=files.binding(row)
         require(pin.profile=="K01")

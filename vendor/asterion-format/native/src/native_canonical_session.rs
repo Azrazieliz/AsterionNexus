@@ -330,6 +330,10 @@ impl NativeSession{
     // Internal callers must establish the exact captured owner authorization before entering this transaction.
     pub(super) fn maintain_canonical_inner(&mut self,expected:&str,action:&Value,budget:&mut Budget<'_>)->Result<Value>{
         let cancel=budget.cancellation();let namespace=self.source.reader.manifest().manifest.namespace;
+        if action.get("recognitionBroaderChange").is_some()&&self.task_runtime.as_ref().and_then(|v|v.get("k07LivingIndex"))
+            .is_none_or(|v|v["write"]!=true||v["request"]["operation"]!="refine-tag-relationships"||v["request"]["canonicalId"]!=action["canonicalId"]||v["request"]["family"]!=action["canonicalNamespace"]){
+            return Err("E_PERMISSION: exact owner-selected K07 broader relationship correction".into());
+        }
         if action.get("independentAttributeChange").is_some()&&self.task_runtime.as_ref().and_then(|v|v.get("k07LivingIndex"))
             .is_none_or(|v|v["write"]!=true||v["request"]["operation"]!="set-character-attribute"||v["request"]["canonicalId"]!=action["canonicalId"]){
             return Err("E_PERMISSION: exact owner-selected independent K07 attribute correction".into());

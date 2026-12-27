@@ -106,6 +106,9 @@ fn digest(value:&Value,b:&mut Budget<'_>)->Result<String>{
         let rows=canonical["local"]["cells"].as_array_mut().ok_or("E_SHAPE: actual K01 local field")?;
         for row in rows{let values=row["delta"].as_array().ok_or("E_SHAPE: typed K01 local field")?.iter().map(finite).collect::<Result<Vec<_>>>()?;row["delta"]=json!(values);}
     }
+    if let Some(rows)=canonical.get_mut("local").and_then(|v|v.get_mut("recovery")).and_then(|v|v.get_mut("witnesses")).and_then(Value::as_array_mut){
+        for row in rows{row["heldOutResidualCells"]=json!(finite(&row["heldOutResidualCells"])?);}
+    }
     if let Some(rows)=canonical.get_mut("local").and_then(|v|v.get_mut("assessment")).and_then(|v|v.get_mut("cells")).and_then(Value::as_array_mut){
         for row in rows{for key in ["low","high","scale","confidence"]{row[key]=json!(finite(&row[key])?);}}
     }
@@ -144,6 +147,13 @@ pub(super) fn seal_local_assessed(identity:&str,knowledge:&Value,parent:&Value,v
     let mut value=seal(identity,knowledge,parent,views,bounds,delta,revision,head,style,b)?;
     if references.len()!=views.len(){return Err("E_EVIDENCE: exact K01 local source roster".into());}
     value["schema"]=json!(LOCAL_PLAN);value["local"]=local::plan_assessed(references,parent_map,b)?;
+    local::Field::parse(&value["local"],c,views.len())?;
+    value["digest"]=json!(digest(&value,b)?);Ok(value)
+}
+pub(super) fn seal_local_recovered(identity:&str,knowledge:&Value,parent:&Value,views:&[Value],bounds:[f64;4],delta:Vec<f64>,references:&[LocalMap],parent_map:&LocalMap,revision:&str,head:&str,style:&Value,assess:bool,b:&mut Budget<'_>)->Result<Value>{
+    let c=delta.len();let mut value=seal(identity,knowledge,parent,views,bounds,delta,revision,head,style,b)?;
+    if references.len()!=views.len(){return Err("E_EVIDENCE: exact K01 local source roster".into());}
+    value["schema"]=json!(LOCAL_PLAN);value["local"]=local::plan_recovered(references,parent_map,assess,b)?;
     local::Field::parse(&value["local"],c,views.len())?;
     value["digest"]=json!(digest(&value,b)?);Ok(value)
 }

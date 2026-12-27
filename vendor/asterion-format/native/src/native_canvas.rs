@@ -663,7 +663,15 @@ impl NativeSession{
             // independently observed K01 source maps are retained.
             let(parent,parent_map,parent_support,_)=observe(&q["parent"],false,b)?;
             let delta=identity_reference::direction(&observed,&parent)?;
-            let result=if local_protocol{let seal=if feedback&&q["referenceLocalAssessment"]==true{identity_reference::seal_local_assessed}else{identity_reference::seal_local};seal(identity,&q["knowledgePin"],&q["parent"],&proofs,bounds,delta,&local_views,&parent_map.ok_or("E_EVIDENCE: exact K01 parent local feature bank")?,self.source.revision(),label,&style,b)?}
+            let result=if local_protocol{
+                let parent_map=parent_map.ok_or("E_EVIDENCE: exact K01 parent local feature bank")?;
+                if feedback&&q["referenceLocalGeometry"]==true{
+                    identity_reference::seal_local_recovered(identity,&q["knowledgePin"],&q["parent"],&proofs,bounds,delta,&local_views,&parent_map,self.source.revision(),label,&style,q["referenceLocalAssessment"]==true,b)?
+                }else{
+                    let seal=if feedback&&q["referenceLocalAssessment"]==true{identity_reference::seal_local_assessed}else{identity_reference::seal_local};
+                    seal(identity,&q["knowledgePin"],&q["parent"],&proofs,bounds,delta,&local_views,&parent_map,self.source.revision(),label,&style,b)?
+                }
+            }
                 else{identity_reference::seal(identity,&q["knowledgePin"],&q["parent"],&proofs,bounds,delta,self.source.revision(),label,&style,b)?};
             let result=if feedback{identity_reference::seal_feedback(result,&observed,parent_support,b)?}else{result};
             drop(_retained_local);

@@ -143,6 +143,18 @@ impl NativeSession{
             "roster-postings-page"=>return query(self,json!({"canonicalNamespace":"CH","mode":"roster-postings-page","work":qid(request,"work")?,"series":label(request,"series")?,"limit":128,"cursor":request["cursor"]}),b),
             "roster-legacy-checks"=>return query(self,json!({"canonicalNamespace":"CH","mode":"roster-legacy-checks","work":qid(request,"work")?,"series":label(request,"series")?,"canonicalIds":request["canonicalIds"]}),b),
             "get-character"=>return query(self,json!({"canonicalNamespace":"CH","mode":"get","canonicalId":label(request,"canonicalId")?}),b),
+            "get-tag"=>{
+                let family=label(request,"family")?;let canonical=label(request,"canonicalId")?;
+                let mut answer=query(self,json!({"canonicalNamespace":family,"mode":"get","canonicalId":canonical}),b)?;
+                if let Some(rows)=answer["entries"].as_array_mut(){
+                    for row in rows{
+                        if row["kind"]=="tag"&&row["canonicalId"]==canonical&&taxonomy["terms"][&canonical]["family"]==family{
+                            row["recognitionBroader"]=taxonomy["terms"][&canonical]["recognitionBroader"].clone();
+                        }
+                    }
+                }
+                return Ok(answer);
+            },
             _=>{}
         }
         if grant["write"]!=true{return Err("E_PERMISSION: K07 write not selected".into());}
@@ -186,6 +198,47 @@ impl NativeSession{
                     if definition.len()>8192{return Err("E_LIMIT: tag definition".into());}
                     action["entry"]["definition"]=json!(definition);
                 }
+            },
+            "refine-tag-relationships"=>{
+                let family=label(request,"family")?;
+                let canonical=label(request,"canonicalId")?;
+                let reply=query(self,json!({"canonicalNamespace":family,"mode":"get","canonicalId":canonical}),b)?;
+                let rows=reply["entries"].as_array().ok_or("E_TYPE: selected canonical tag")?;
+                let terms=&taxonomy["terms"];
+                let active_term=|id:&str|terms.get(id).filter(|row|row["family"]==family&&row["lifecycle"]!="retired");
+                if rows.len()!=1||rows[0]["kind"]!="tag"||active_term(&canonical).is_none()||
+                    taxonomy["families"].get(&family).is_none_or(|row|row["scope"]!="subject"){
+                    return Ok(json!({"state":"tag-review-required","published":false}));
+                }
+                let row=&rows[0];
+                if request["expectedEntryDigest"]!=row["entryDigest"]{
+                    return Ok(json!({"state":"tag-revision-changed","canonicalId":canonical,"published":false}));
+                }
+                let mut parents=std::collections::BTreeSet::new();
+                for raw in request["broader"].as_array().ok_or("E_TYPE: explicit broader relationship roster")?{
+                    b.charge(1,0)?;
+                    let name=label(&json!({"term":raw}),"term")?;
+                    if active_term(&name).is_some(){parents.insert(name);continue;}
+                    let matches=query(self,json!({"canonicalNamespace":family,"mode":"resolve","name":name,"scope":"*","locale":"*"}),b)?;
+                    let candidates=matches["entries"].as_array().ok_or("E_TYPE: actual broader subject concept")?;
+                    if candidates.len()!=1||candidates[0]["lifecycle"]=="retired"{
+                        return Ok(json!({"state":"broader-tag-review-required","name":name,"candidates":candidates,"published":false}));
+                    }
+                    parents.insert(label(&candidates[0],"canonicalId")?);
+                }
+                let current=active_term(&canonical).ok_or("E_INTEGRITY: actual signed current tag projection")?;
+                let edges=current["recognitionBroader"].as_array();
+                let previous=edges.into_iter().flatten().filter_map(|edge|edge["term"].as_str()).collect::<std::collections::BTreeSet<_>>();
+                let valid=edges.is_none_or(|rows|rows.iter().all(|edge|edge["evidence"].as_array().is_some_and(|e|!e.is_empty()&&e.iter().all(|w|current["evidence"].as_array().is_some_and(|r|r.contains(w))))));
+                if valid&&previous==parents.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>(){
+                    return Ok(json!({"state":"existing","canonicalId":canonical,"published":false}));
+                }
+                let edges=parents.into_iter().map(|term|json!({"term":term,"evidence":action["evidence"]})).collect::<Vec<_>>();
+                let mut retained=row["evidence"].as_array().ok_or("E_TYPE: signed tag evidence")?.clone();
+                for evidence in action["evidence"].as_array().unwrap(){if !retained.contains(evidence){retained.push(evidence.clone());}}
+                action["operation"]=json!("update");action["canonicalNamespace"]=json!(family);
+                action["canonicalId"]=json!(canonical);action["expectedEntryDigest"]=row["entryDigest"].clone();
+                action["changes"]=json!({"evidence":retained});action["recognitionBroaderChange"]=json!(edges);
             },
             "set-character-attribute"=>{
                 let canonical=label(request,"canonicalId")?;

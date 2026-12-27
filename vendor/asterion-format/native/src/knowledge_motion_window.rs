@@ -4,7 +4,18 @@
 use super::*;
 
 pub(crate) fn animation_plate(tensor:Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
-    let models=&q["knowledge"];
+    let original=&q["knowledge"];
+    // Several Character-specific global color/shape transforms would
+    // sequentially repaint the same pixels as different identities. These
+    // selected K01s already have separate acquired appearance pages and
+    // structured construction. Apply no global Character transfer to an
+    // unidentified multi-character plate. Other exact visual/motion rules
+    // still apply as before.
+    let isolated=q.get("characterAnchors").map(|_|->Result<Value>{
+        let rows=original.as_array().ok_or("E_TYPE: exact selected Character operators")?;
+        Ok(Value::Array(rows.iter().filter(|v|v["profile"]!="K01").cloned().collect()))
+    }).transpose()?;
+    let models=isolated.as_ref().unwrap_or(original);
     if q.get("motionClock").is_none(){return animation(tensor,models,b)}
     let ops=models.as_array().ok_or("E_TYPE: directorial Motion roster")?;
     let bytes=crate::native_program::value_bytes(models,b.limits.memory_bytes/4,0)?;

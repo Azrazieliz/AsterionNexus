@@ -481,7 +481,9 @@ impl NativeSession{
                             candidates.push((label,score));
                         }
                         let reference=if macro_eligible{state.as_ref().map(|state|state.reprise_reference(q,&context_digest)).transpose()?.flatten()}else{None};
-                        let (label,support)=if let Some(reference)=reference{crate::owned_sound_corpus::macro_reprise::choose(&candidates,reference)?}else{plan::choose(&candidates)?};
+                        let artist=if macro_eligible{crate::knowledge_audio::macro_grammar::choose(&candidates,reference,&q["knowledge"])?}else{None};
+                        let (label,support)=if let Some((label,support,_))=artist{(label,support)}
+                            else if let Some(reference)=reference{crate::owned_sound_corpus::macro_reprise::choose(&candidates,reference)?}else{plan::choose(&candidates)?};
                         let base=if macro_eligible{plan::macro_conditioned(history,label,&conditioning_phrase)?}else{plan::conditioned(history,label,&conditioning_phrase)?};
                         let next=if let Some(witness)=&lexical{crate::owned_sound_corpus::macro_language::condition(&base,operative::field(witness,"context")?)?}else{base};
                         let mut proof=json!({"policy":if macro_eligible{plan::MACRO_POLICY}else{plan::POLICY},
@@ -490,6 +492,11 @@ impl NativeSession{
                             "prefixDigest":operative::digest("acoustic-forecast-prefix",&json!(prefix))?,
                             "usesFutureTarget":false,"independentQualityAccepted":false});
                         if local_replan{proof["replannedAfterMacroRealization"]=json!(true);}
+                        if let Some((_,_,offset))=artist{
+                            proof["artistMacro"]=json!({"policy":crate::knowledge_audio::macro_grammar::POLICY,
+                                "knowledgeDigest":operative::digest("sound-accent-knowledge",&q["knowledge"])?,"selectedLogPrior":offset,
+                                "nativeProbabilityUnadjusted":true,"rawAudioReused":false});
+                        }
                         if let Some(reference)=reference{
                             proof["reprise"]=json!({"policy":crate::owned_sound_corpus::macro_reprise::POLICY,"request":q["macroReprise"],
                                 "actualCategory":reference.to_string(),"chosenCategory":label.to_string(),"axisDistance":plan::distance(reference,label)?,

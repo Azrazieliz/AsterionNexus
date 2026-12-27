@@ -62,6 +62,45 @@ impl Hierarchy{
         Ok(seen==degree.len())
     }
 }
+/// Replacing an active term's broader links must not create a directed
+/// cycle through existing independently evidenced ancestors. Unrelated old
+/// imported cycles do not prevent the owner from repairing this term.
+pub(super) fn validate_replacement(taxonomy:&Value,child:&str,edges:&Value,memory:u64,
+    mut charge:impl FnMut(u64)->Result<()>)->Result<()>{
+    let family=recognition_term(taxonomy,child)?;
+    let edges=edges.as_array().ok_or("E_TYPE: explicit broader relationship replacement")?;
+    let mut pending=VecDeque::new();let mut seen=BTreeSet::new();let mut held=0u64;
+    let mut reserve=|id:&str|->Result<()>{held=held.checked_add(id.len()as u64+128).filter(|n|*n<=memory).ok_or("E_RESOURCE_EXHAUSTED: broader replacement traversal")?;Ok(())};
+    for edge in edges{
+        charge(1)?;
+        let parent=edge["term"].as_str().ok_or("E_TYPE: actual broader parent")?;
+        if parent==child||recognition_term(taxonomy,parent)?!=family||edge["evidence"].as_array().is_none_or(|v|v.is_empty()){
+            return Err("E_SCOPE: active distinct same-family broader parent and source evidence".into());
+        }
+        reserve(parent)?;pending.push_back(parent.to_owned());
+    }
+    while let Some(current)=pending.pop_front(){
+        charge(1)?;
+        if current==child{return Err("E_RELATION: broader relationship would create a cycle".into());}
+        if !seen.insert(current.clone()){continue;}
+        let row=taxonomy["terms"].get(&current).ok_or("E_INTEGRITY: actual broader term")?;
+        let Some(retained)=row["evidence"].as_array()else{continue;};
+        for edge in row["recognitionBroader"].as_array().into_iter().flatten(){
+            charge(1)?;
+            let Some(parent)=edge["term"].as_str()else{continue;};
+            if recognition_term(taxonomy,parent).ok()!=Some(family){continue;}
+            let Some(evidence)=edge["evidence"].as_array().filter(|v|!v.is_empty())else{continue;};
+            let mut witnessed=true;
+            for witness in evidence{
+                let mut found=false;
+                for actual in retained{charge(1)?;if actual==witness{found=true;break;}}
+                if !found{witnessed=false;break;}
+            }
+            if witnessed&&!seen.contains(parent){reserve(parent)?;pending.push_back(parent.to_owned());}
+        }
+    }
+    Ok(())
+}
 /// The exact term entry may optionally declare
 /// recognitionBroader: [{term: same-family active canonical ID, evidence:
 /// [already retained exact term evidence IDs]}]. This is deliberately not
@@ -230,6 +269,31 @@ pub(super) fn rank_tiered(counts:&BTreeMap<String,TierSupport>,reviewed:&BTreeSe
         let mut conflicting=taxonomy.clone();conflicting["terms"]["broad"]["evidence"]=json!(["cycle"]);
         conflicting["terms"]["broad"]["recognitionBroader"]=json!([{"term":"deep","evidence":["cycle"]}]);
         assert_eq!(expand(&conflicting,&terms,1<<20,|_|Ok(())).unwrap()["HC"],BTreeMap::from([("warm".into(),true)]));
+    }
+    #[test]fn owner_refinement_changes_current_compatible_postings_without_sibling_or_cycle_claims(){
+        let mut taxonomy=json!({"families":{"HC":{"scope":"subject"},"EX":{"scope":"image"}},"terms":{
+            "warm":{"family":"HC"},"cool":{"family":"HC"},"red":{"family":"HC","evidence":["old"],
+                "recognitionBroader":[{"term":"warm","evidence":["old"]}]},
+            "scarlet":{"family":"HC","evidence":["old"],"recognitionBroader":[{"term":"red","evidence":["old"]}]},
+            "unrelated":{"family":"HC","evidence":["old"],"recognitionBroader":[{"term":"cool","evidence":["old"]}]},
+            "image":{"family":"EX"}
+        }});
+        let observed=BTreeMap::from([("HC".to_owned(),BTreeSet::from(["red".to_owned()]))]);
+        assert_eq!(expand(&taxonomy,&observed,1<<20,|_|Ok(())).unwrap()["HC"],
+            BTreeMap::from([("red".into(),true),("warm".into(),false),("scarlet".into(),false)]));
+        let change=json!([{"term":"cool","evidence":["owner-correction"]}]);
+        assert!(validate_replacement(&taxonomy,"red",&change,1<<20,|_|Ok(())).is_ok());
+        assert!(validate_replacement(&taxonomy,"red",&json!([{"term":"scarlet","evidence":["owner-correction"]}]),1<<20,|_|Ok(())).is_err());
+        assert!(validate_replacement(&taxonomy,"red",&json!([{"term":"image","evidence":["owner-correction"]}]),1<<20,|_|Ok(())).is_err());
+        taxonomy["terms"]["red"]["recognitionBroader"]=change;taxonomy["terms"]["red"]["evidence"]=json!(["old","owner-correction"]);
+        update_index(&mut taxonomy,"red","HC",|_|Ok(())).unwrap();
+        assert_eq!(expand(&taxonomy,&observed,1<<20,|_|Ok(())).unwrap()["HC"],
+            BTreeMap::from([("red".into(),true),("cool".into(),false),("scarlet".into(),false)]));
+        assert!(validate_replacement(&taxonomy,"red",&json!([]),1<<20,|_|Ok(())).is_ok());
+        taxonomy["terms"]["red"]["recognitionBroader"]=json!([]);
+        update_index(&mut taxonomy,"red","HC",|_|Ok(())).unwrap();
+        assert_eq!(expand(&taxonomy,&observed,1<<20,|_|Ok(())).unwrap()["HC"],
+            BTreeMap::from([("red".into(),true),("scarlet".into(),false)]));
     }
     #[test]fn weak_family_support_never_outranks_exact_or_double_counts_family(){
         let set=|rows:&[&str]|rows.iter().map(|s|s.to_string()).collect::<BTreeSet<_>>();

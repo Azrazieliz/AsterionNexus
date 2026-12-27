@@ -216,9 +216,9 @@ internal object NexusNativeMigration {
             }
             if(living!=null){
                 val operation=living.getString("operation")
-                require(operation in setOf("families","resolve-series","get-character","roster-bindings-page","roster-postings-page","roster-legacy-checks","set-character-attribute","add-tag","add-series","refresh-series-source","register-character"))
+                require(operation in setOf("families","resolve-series","get-character","get-tag","roster-bindings-page","roster-postings-page","roster-legacy-checks","refine-tag-relationships","set-character-attribute","add-tag","add-series","refresh-series-source","register-character"))
                 host.put("k07LivingIndex",JSONObject().put("namespace",grant.namespace).put("request",living)
-                    .put("write",operation in setOf("add-tag","add-series","refresh-series-source","register-character","set-character-attribute")))
+                    .put("write",operation in setOf("add-tag","add-series","refresh-series-source","register-character","set-character-attribute","refine-tag-relationships")))
             }
             val options=JSONObject(grant.trust.trust.toString()).put("edit",true).put("compute",true)
                 .put("signingKeyFile",keyPath.path).put("taskRuntime",host)

@@ -21,6 +21,35 @@ internal object NexusAnimationSequence {
         return ByteArray(size){i->((data[i*2].digitToInt(16) shl 4) or data[i*2+1].digitToInt(16)).toByte()}
     }
     internal fun sha(bytes:ByteArray)=p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+    internal fun characterAnchorRoster(c:Context,selected:List<JSONObject>,width:Int,height:Int,stride:Int,layout:JSONObject,signal:CancellationSignal,ordinary:Boolean):JSONArray{
+        val result=JSONArray();val characters=selected.filter{it.optString("profile")=="K01"}
+        if(!ordinary||characters.size<2)return result
+        require(layout.optString("appearanceMemory")=="observed-causal-appearance-regions/1"){"This Animation edition has not acquired independent Character appearance pages yet."}
+        val available=Runtime.getRuntime().let{it.maxMemory()-it.totalMemory()+it.freeMemory()}
+        val retained=Math.multiplyExact(characters.size.toLong(),Math.multiplyExact(stride.toLong(),6L))
+        require(retained<available){"The actual Character reference bank needs more available memory."}
+        for(character in characters){
+            signal.throwIfCanceled()
+            val source=NexusVisualKnowledge.animationAnchor(c,character,width,height,signal)
+            val data=unpack(source.getString("rgba"),stride)
+            result.put(JSONObject().put("characterSha256",character.getString("sha256"))
+                .put("canonicalResourceSha256",source.getString("canonicalResourceSha256")).put("projectionSha256",sha(data)).put("rgba",source.getString("rgba")))
+        }
+        return result
+    }
+    internal fun verifyCharacterAnchorReceipt(request:JSONArray,pages:JSONArray){
+        val observed=mutableSetOf<String>()
+        for(i in 0 until pages.length()){
+            val page=pages.getJSONObject(i)
+            if(page.optString("role")=="character-reference"){
+                val character=page.getString("characterSha256")
+                val matching=(0 until request.length()).map{request.getJSONObject(it)}.single{it.getString("characterSha256")==character}
+                require(observed.add(character)&&page.getString("firstSha256")==matching.getString("projectionSha256")&&
+                    page.getString("canonicalResourceSha256")==matching.getString("canonicalResourceSha256"))
+            }
+        }
+        require(observed.size==request.length())
+    }
     private data class Window(val bytes:ByteArray,val frames:Int,val id:String)
 
     /** Address the unframed plate by only its content inputs. Changing a
@@ -33,17 +62,21 @@ internal object NexusAnimationSequence {
         val key=p.digest(request)
         val index=File(store.directory(base,"index"),key)
         val appearance=request.optJSONObject("layout")?.optString("appearanceMemory")=="observed-causal-appearance-regions/1"&&
-            (request.has("anchor")||request.has("previous")||request.has("keys"))
+            (request.has("anchor")||request.has("previous")||request.has("keys")||request.has("characterAnchors"))
         val studio=request.has("animationConstruction")||request.has("steps")||appearance
         fun appearanceReceipt(row:JSONObject){
             val result=row.getJSONObject("appearanceMemoryReceipt")
             require(result.getString("schema")=="observed-causal-appearance-regions/1"&&!result.getBoolean("futureFramesUsed")&&!result.getBoolean("identityEstablished"))
-            val pages=result.getJSONArray("pages");require(pages.length() in 1..2)
+            val pages=result.getJSONArray("pages");val characters=request.optJSONArray("characterAnchors")
+            val count=characters?.length()?:0
+            require(pages.length() in maxOf(1,count)..Math.addExact(2,count))
+            verifyCharacterAnchorReceipt(characters?:JSONArray(),pages)
             for(i in 0 until pages.length()){
                 val page=pages.getJSONObject(i);require(p.sha.matches(page.getString("firstSha256"))&&page.getInt("knownFrames") in 1..2)
                 if(page.getInt("knownFrames")==2)require(p.sha.matches(page.getString("secondSha256")))
             }
         }
+        val receiptExtent=Math.addExact(8192L,Math.multiplyExact((request.optJSONArray("characterAnchors")?.length()?:0).toLong(),1024L))
         val blobs=store.directory(base,"plates")
         fun checked(data:ByteArray,id:String):Window {
             require(sha(data)==id&&data.size%stride==0){"A saved Animation window changed"}
@@ -54,7 +87,7 @@ internal object NexusAnimationSequence {
         if(index.exists()){
             require(index.isFile&&index.canonicalFile==index)
             val id=if(transport!=null){
-                require(index.length() in 1..8192L)
+                require(index.length() in 1..receiptExtent)
                 val row=JSONObject(index.readText())
                 val blob=row.getString("blob")
                 val receipt=row.remove("receipt")
@@ -64,7 +97,7 @@ internal object NexusAnimationSequence {
                 writing?.observe(row.getJSONObject("writing"))
                 blob
             }else if(studio&&writing==null){
-                require(index.length() in 1..8192L)
+                require(index.length() in 1..receiptExtent)
                 val row=JSONObject(index.readText());val receipt=row.remove("receipt")
                 require(row.getString("scope")==key&&receipt==p.digest(row))
                 if(request.has("steps"))require(row.getInt("steps")==request.getInt("steps"))
@@ -75,7 +108,7 @@ internal object NexusAnimationSequence {
                 require(index.length()==64L)
                 index.readText()
             }else{
-                require(index.length() in 1..4096L)
+                require(index.length() in 1..receiptExtent)
                 val row=JSONObject(index.readText())
                 require(row.get("scope")==key)
                 val evidence=row.getJSONObject("writing")
@@ -350,6 +383,9 @@ internal object NexusAnimationSequence {
                         .put("canonicalResourceSha256",source.getString("canonicalResourceSha256")).put("projectionSha256",sha(data)))
                 }
             }
+            val characterAnchors=characterAnchorRoster(c,selected,width,height,stride,layout,signal,take.studioBrief!=null)
+            if(characterAnchors.length()>0)record.put("knowledgeCharacterAppearanceAnchors",JSONArray(
+                (0 until characterAnchors.length()).map{JSONObject(characterAnchors.getJSONObject(it).toString()).apply{remove("rgba")}}))
             val scripts=NexusAnimationWriting.Selection(c,take.project,signal)
             val pulses=E04PulseSession.Sources(c,take,total,signal)
             val shotEvidence=JSONArray()
@@ -464,6 +500,7 @@ internal object NexusAnimationSequence {
                         if(take.shotMotion)source.put("motionClock",JSONObject().put("offset",offset)
                             .put("frames",shot.frames).put("fps",take.fps))
                         identity?.let{source.put("anchor",hex(it))}
+                        if(characterAnchors.length()>0)source.put("characterAnchors",characterAnchors)
                         keys.attach(source,offset)
                         shot.transport?.let{source.put("transport",it.json())}
                         previous?.let{source.put("previous",hex(it)).put("recall",take.recall)}

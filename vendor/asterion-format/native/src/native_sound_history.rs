@@ -62,8 +62,24 @@ fn validate_macro(row:&Value,position:u64,rate:u64)->Result<Value>{
         "contextDigest":row["contextDigest"],"prefixDigest":row["prefixDigest"],"historyStateDigest":row["historyStateDigest"],
         "relativeCategorySupport":support,"usesFutureTarget":false,"independentQualityAccepted":false});
     if let Some(reference)=row.get("reprise"){result["reprise"]=reference.clone();}
+    if let Some(artist)=row.get("artistMacro"){
+        result["artistMacro"]=artist.clone();
+    }
     if let Some(language)=row.get("acousticPrior"){crate::owned_sound_corpus::macro_language::verify(language,rate,start)?;result["acousticPrior"]=language.clone();}
     Ok(result)
+}
+fn verify_artist_macro(plan:&Value,q:&Value)->Result<()>{
+    let Some(artist)=plan.get("artistMacro")else{return Ok(())};
+    let knowledge=&q["knowledge"];
+    let (prior,strength)=crate::knowledge_audio::macro_grammar::prior(knowledge)?.ok_or("E_SCOPE: retained Artist macro relation")?;
+    let label=plan["category"].as_str().and_then(|s|s.as_bytes().first()).copied().filter(|c|(b'a'..=b'i').contains(c)).ok_or("E_TYPE: retained Artist macro category")?;
+    if artist.as_object().is_none_or(|v|v.len()!=5)||artist["policy"]!=crate::knowledge_audio::macro_grammar::POLICY||
+        artist["knowledgeDigest"]!=operative::digest("sound-accent-knowledge",knowledge)?||
+        artist["selectedLogPrior"].as_f64().is_none_or(|v|(v-strength*prior[(label-b'a')as usize]).abs()>1e-12)||
+        artist["nativeProbabilityUnadjusted"]!=true||artist["rawAudioReused"]!=false{
+        return Err("E_INTEGRITY: exact selected Artist macro relative prior".into())
+    }
+    Ok(())
 }
 #[derive(Clone)]
 pub(super) struct State{
@@ -112,6 +128,7 @@ impl State{
         let macro_plan=body.get("macroPlan").map(|v|validate_macro(v,position,layout.rate as u64)).transpose()?;
         if feedback!=(body["macroRealizationPolicy"]==realization::POLICY)||reprise!=(body["macroReprisePolicy"]==reprise::POLICY){return Err("E_INTEGRITY: retained macro realization route changed".into())}
         if let Some(plan)=&macro_plan{
+            verify_artist_macro(plan,q)?;
             if let Some(reference)=plan.get("reprise"){
                 if !reprise{return Err("E_SCOPE: retained Sound reprise requires its actual route".into())}
                 let context=operative::field(plan,"contextDigest")?;
@@ -254,6 +271,7 @@ impl State{
         self.outcome=None;
         if let Some(raw)=raw{
             let plan=validate_macro(raw,self.history.frames,self.rate)?;
+            verify_artist_macro(&plan,q)?;
             let origin=plan["plannedAt"].as_u64().unwrap();
             if origin==self.history.frames{
                 if let Some(reference)=plan.get("reprise"){

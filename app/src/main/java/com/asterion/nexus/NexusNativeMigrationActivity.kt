@@ -61,6 +61,9 @@ class NexusNativeMigrationActivity:ComponentActivity(){
         var familyMenu by remember{mutableStateOf(false)}
         var newTag by remember{mutableStateOf("")}
         var attributeCharacter by remember{mutableStateOf("")}
+        var refineTagId by remember{mutableStateOf("")}
+        var refineBroader by remember{mutableStateOf("")}
+        var refineTag by remember{mutableStateOf<JSONObject?>(null)}
         var attributeTerms by remember{mutableStateOf("")}
         var tagDefinition by remember{mutableStateOf("")}
         var tagAliases by remember{mutableStateOf("")}
@@ -240,7 +243,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                         for(row in livingFamilies){
                             val code=row.getString("canonicalNamespace")
                             val title=row.optJSONObject("definition")?.optJSONArray("names")?.optString(0).orEmpty().ifBlank{code}
-                            DropdownMenuItem(text={Text("$title · $code")},onClick={family=code;tagBroader="";familyMenu=false})
+                            DropdownMenuItem(text={Text("$title · $code")},onClick={family=code;tagBroader="";refineTag=null;refineBroader="";familyMenu=false})
                         }
                     }
                 }
@@ -265,6 +268,27 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                     if(receipt.optString("state")=="added"){newTag="";tagDefinition="";tagAliases="";tagBroader=""}
                 }}){Text("Add tag")}
                 if(subjectFamily){
+                    Text("Refine existing tag relationships",style=MaterialTheme.typography.titleSmall)
+                    OutlinedTextField(refineTagId,{refineTagId=it;refineTag=null;refineBroader=""},label={Text("Existing tag code")},singleLine=true)
+                    TextButton(enabled=!busy&&directWriter!=null&&refineTagId.isNotBlank(),onClick={run{signal->
+                        refineTag=withContext(Dispatchers.IO){NexusK07LivingIndex.getTag(applicationContext,family,refineTagId.trim(),signal)}
+                        val tag=refineTag
+                        val parents=tag?.optJSONArray("recognitionBroader")?:tag?.optJSONObject("attributes")?.optJSONArray("recognitionBroader")
+                        refineBroader=if(parents==null)"" else (0 until parents.length()).mapNotNull{parents.optJSONObject(it)?.optString("term")}.joinToString(", ")
+                        message=tag?.optString("canonicalName")?.let{"Editing relationships for $it"}?:"No active tag matches that code."
+                    }}){Text("Load tag relationships")}
+                    refineTag?.let{current->
+                        OutlinedTextField(refineBroader,{refineBroader=it},label={Text("Broader subject tags (names or codes)")},
+                            supportingText={Text("Empty removes the current broader links. Other tag facts remain unchanged.")})
+                        Button(enabled=!busy,onClick={run{signal->
+                            val names=refineBroader.split(",").map(String::trim).filter(String::isNotEmpty).distinct()
+                            val result=withContext(Dispatchers.IO){NexusK07LivingIndex.refineTagRelationships(applicationContext,family,
+                                current.getString("canonicalId"),current.getString("entryDigest"),names,signal)}
+                            val receipt=result.optJSONObject("canonicalMaintenance")?:result
+                            message="Tag relationships · "+receipt.optString("state")
+                            refineTag=null
+                        }}){Text("Save relationships")}
+                    }
                     Text("Character attributes · selected family",style=MaterialTheme.typography.titleSmall)
                     OutlinedTextField(attributeCharacter,{attributeCharacter=it},label={Text("Character CH code")},singleLine=true)
                     OutlinedTextField(attributeTerms,{attributeTerms=it},label={Text("Existing tag codes, comma separated")})

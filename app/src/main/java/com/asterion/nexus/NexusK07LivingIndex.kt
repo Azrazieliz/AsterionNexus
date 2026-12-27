@@ -46,6 +46,13 @@ internal object NexusK07LivingIndex {
         return (0 until answer.length()).map{answer.getJSONObject(it)}
             .filter{it.optString("state")=="active"&&it.optJSONObject("definition")?.optString("kind")=="tag"}
     }
+    fun getTag(c:Context,family:String,id:String,s:CancellationSignal):JSONObject?{
+        val entries=request(c,opening(c,s),JSONObject().put("operation","get-tag").put("family",family).put("canonicalId",id),s).getJSONArray("entries")
+        return entries.optJSONObject(0)?.takeIf{entries.length()==1&&it.optString("kind")=="tag"&&it.optString("lifecycle")=="active"}
+    }
+    fun refineTagRelationships(c:Context,family:String,id:String,expected:String,broader:List<String>,s:CancellationSignal):JSONObject=
+        request(c,opening(c,s),JSONObject().put("operation","refine-tag-relationships").put("family",family)
+            .put("canonicalId",id).put("expectedEntryDigest",expected).put("broader",org.json.JSONArray(broader)),s)
     fun setCharacterAttribute(c:Context,id:String,family:String,values:List<String>,clear:Boolean,s:CancellationSignal):JSONObject=
         request(c,opening(c,s),JSONObject().put("operation","set-character-attribute").put("canonicalId",id)
             .put("family",family).put("values",org.json.JSONArray(values)).put("clear",clear),s)

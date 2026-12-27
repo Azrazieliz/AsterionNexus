@@ -6,6 +6,7 @@ use serde_json::{json,Value};
 #[path="knowledge_audio_colour.rs"] mod colour;
 #[path="knowledge_audio_space.rs"] pub(super) mod space;
 #[path="knowledge_voice_resonance.rs"] mod resonance;
+#[path="knowledge_artist_macro.rs"] pub(crate) mod macro_grammar;
 #[path="knowledge_audio_stream.rs"] pub(crate) mod stream;
 type Bands=[f64;4];
 pub(crate) struct Recording{pub samples:Vec<f64>,pub rate:u32}

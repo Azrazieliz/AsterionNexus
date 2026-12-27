@@ -115,7 +115,7 @@ import org.json.JSONObject
         OutlinedTextField(filter,{filter=it},label={Text("Find Knowledge")},singleLine=true);val rows=all.orEmpty().filter{it.optString("profile")==role&&label(it).contains(filter,true)&&
             (mode==NexusAnimationStudioPlan.Mode.RIG||!NexusResponsiveMotion.accepts(it))}
         if(rows.isEmpty())Text(if(all==null)"Loading Knowledge…" else "No matching saved Knowledge")
-        LazyColumn(Modifier.heightIn(max=360.dp)){items(rows,key={it.getString("namespace")}){row->val id=row.getString("namespace");TextButton(onClick={selected=if(id in selected)selected-id else if(role=="K06")selected+(id to row) else selected.filterValues{it.optString("profile")!=role}+(id to row);if(role!="K06")picker=null}){Text((if(id in selected)"✓ " else "")+label(row))}}}
+        LazyColumn(Modifier.heightIn(max=360.dp)){items(rows,key={it.getString("namespace")}){row->val id=row.getString("namespace");TextButton(onClick={selected=if(id in selected)selected-id else if(role in setOf("K01","K06"))selected+(id to row) else selected.filterValues{it.optString("profile")!=role}+(id to row);if(role !in setOf("K01","K06"))picker=null}){Text((if(id in selected)"✓ " else "")+label(row))}}}
     }},confirmButton={TextButton(onClick={picker=null}){Text("Done")}})}
 }
 private fun NexusAnimationOriginalsCapture(c:android.content.Context,uri:android.net.Uri,signal:CancellationSignal)=E04Original.capture(c,uri,signal)

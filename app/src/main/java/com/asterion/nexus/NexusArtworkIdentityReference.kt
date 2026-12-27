@@ -197,6 +197,29 @@ internal object NexusArtworkIdentityReference {
             val witnesses=row.getJSONArray("witnesses");val distinct=mutableSetOf<Int>();require(witnesses.length()>=2)
             for(j in 0 until witnesses.length()){val pair=witnesses.getJSONArray(j);val v=pair.getInt(0);val cell=pair.getLong(1);require(pair.length()==2&&v in 0 until reference.length()&&distinct.add(v)&&cell>=0&&cell<grid(reference.getJSONArray(v)))}
         }
+        local.optJSONObject("recovery")?.let{recovery->
+            require(recovery.getString("schema")=="asterion.artwork-k01-local-affine-recovery/1"&&recovery.getString("status") in setOf("measured","resource-deferred"))
+            val witnesses=recovery.getJSONArray("witnesses");if(recovery.getString("status")=="resource-deferred")require(witnesses.length()==0)
+            val incidence=mutableSetOf<Triple<Long,Int,Long>>()
+            for(table in listOfNotNull(cells,local.optJSONObject("assessment")?.optJSONArray("cells"))){
+                for(i in 0 until table.length()){val row=table.getJSONObject(i);val entries=row.getJSONArray("witnesses")
+                    for(j in 0 until entries.length()){val pair=entries.getJSONArray(j);incidence.add(Triple(row.getLong("index"),pair.getInt(0),pair.getLong(1)))}}
+            }
+            val seen=mutableSetOf<Pair<Long,Int>>()
+            val width=local.getJSONArray("grid").getLong(0)
+            for(i in 0 until witnesses.length()){
+                val row=witnesses.getJSONObject(i);val index=row.getLong("index");val view=row.getInt("view");val cell=row.getLong("cell")
+                val residual=row.getDouble("heldOutResidualCells");val anchors=row.getJSONArray("anchors")
+                require(index in 0L until extent&&view in 0 until reference.length()&&cell in 0L until extent&&seen.add(index to view)&&
+                    Triple(index,view,cell) in incidence&&residual.isFinite()&&residual in 0.0..1.000000000001&&anchors.length()>=4)
+                val parents=mutableSetOf<Long>();val sources=mutableSetOf<Long>()
+                for(a in 0 until anchors.length()){
+                    val pair=anchors.getJSONArray(a);val x=pair.getLong(0);val y=pair.getLong(1)
+                    require(pair.length()==2&&x in 0L until extent&&y in 0L until extent&&x!=index&&y!=cell&&parents.add(x)&&sources.add(y)&&
+                        kotlin.math.abs(x%width-index%width)<=1&&kotlin.math.abs(x/width-index/width)<=1)
+                }
+            }
+        }
     }
     const val ACQUISITION="asterion.artwork-k01-reference-acquisition/1"
     const val FINE="asterion.artwork-current-parent-local-detail/1"

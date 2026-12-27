@@ -313,6 +313,21 @@ internal object NexusArtworkTrainingSetup {
         }
         return bytes
     }
+    /** The exact original/media preparation is reusable across compatible
+     * stage teachers and subsequent signed incremental courses. The cache
+     * uses the native journal's actual metadata and physical private-storage
+     * grants, never determines which originals or roles may be learned. */
+    private fun preparationCache(configuration:JSONObject,store:Long,originals:Long,roles:Int){
+        require(store>0&&originals>0&&roles>0)
+        val metadata=configuration.getLong("maximumStateBytes")/2048
+        // 8192 is the existing signed disposable cache wire extent. It is
+        // not a corpus limit; misses/evictions execute the original teacher.
+        val useful=maxOf(32L,minOf(originals,8192L)*minOf(roles,8192).toLong())
+        val entries=minOf(8192L,metadata,useful)
+        val bytes=store/8
+        if(entries>0&&bytes>0)configuration.put("preparedObservationCache",JSONObject()
+            .put("maximumEntries",entries).put("maximumBytes",bytes))
+    }
     private fun domainArchitectureGrant(profile:JSONObject,resources:JSONObject,store:Long):JSONObject{
         val offered=profile.getJSONObject("architectureLimits")
         val base=profile.optJSONObject("baseArchitectureLimits")?:offered
@@ -399,6 +414,7 @@ internal object NexusArtworkTrainingSetup {
             .put("corpora",JSONObject().put("artwork",declaration)).put("protectedGroups",JSONArray()).put("graphAcquisition",graph)
             .put("derivatives",JSONArray().put(profile)).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(maxOf(64*MIB,mem/8),store))
             .put("maximumJournalBytes",logicalJournal).put("acquisitionRollbackGenerations",2)
+        preparationCache(configuration,store,trainingCount,stages.size)
         localizedReplay?.let{require(targetedReplay!=null&&it.getString("schema")==NexusArtworkLocalizedReplay.POLICY&&it.getString("sourceRevision")==revision);configuration.put("artworkLocalizedReplay",p.copy(it))}
         val evidence=JSONArray();val initialCount=if(fresh==0L)trainingCount else fresh?:count;val references=minOf(8L,initialCount)
         for(i in 0 until references)evidence.put(JSONObject().put("corpus","artwork").put("ordinal",i*(initialCount/references)+minOf(i,initialCount%references)))
@@ -461,6 +477,7 @@ internal object NexusArtworkTrainingSetup {
                 .put("maximumSteps",steps).put("maximumSampleBytes",sampleBytes).put("maximumStages",stages.size).put("maximumScheduleWeight",if(seed.profile.has("baseArchitectureLimits")||labFocus!=null)steps else stages.size.toLong())
                 .put("learningRateRange",range(rate)).put("weightDecayRange",range(decay)).put("gradientClipRange",range(clip)))
             .put("derivatives",JSONArray().put("E03")).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(maxOf(64*MIB,resources.getLong("memory_bytes")/8),store)).put("maximumJournalBytes",logicalJournal).put("acquisitionRollbackGenerations",2)
+        preparationCache(configuration,store,stages.maxOf{bindings.getJSONObject(it).getLong("selectionCount")},stages.size)
         val goals=JSONObject().put("schema","asterion.e03-native-corpus-objective/1").put("corpora",corpora).put("steps",steps).put("numericalSeed",numericalSeed).put("stepsPerCheckpoint",1)
             .put("learningRate",rate).put("weightDecay",decay).put("gradientClip",clip).put("maximumSampleBytes",sampleBytes).put("device","native")
         val request=JSONObject().put("derivative","E03").put("namespace",target).put("identity","Geometry").put("mode","original")
@@ -548,8 +565,7 @@ internal object NexusArtworkTrainingSetup {
         // several independent teachers. Allocate a disposable signed cache
         // according to the actual course, metadata and retained disk grant.
         // Missing/evicted slots still execute the original full teacher.
-        val cacheEntries=minOf(8192L,configuration.getLong("maximumStateBytes")/2048,maxOf(32L,minOf(trainingCount,1024L)*8))
-        if(cacheEntries>0)configuration.put("preparedObservationCache",JSONObject().put("maximumEntries",cacheEntries).put("maximumBytes",store/8))
+        preparationCache(configuration,store,trainingCount,stages.size+1)
         val goals=JSONObject().put("schema","asterion.e04-native-corpus-objective/1").put("corpora",corpora).put("steps",steps).put("numericalSeed",numericalSeed).put("stepsPerCheckpoint",1)
             .put("learningRate",rate).put("weightDecay",decay).put("gradientClip",clip).put("maximumSampleBytes",sampleBytes).put("device","native")
         val request=JSONObject().put("derivative","E04").put("namespace",target).put("identity","Animation").put("mode","original")
@@ -634,6 +650,7 @@ internal object NexusArtworkTrainingSetup {
                 .put("maximumSteps",steps).put("maximumSampleBytes",sampleBytes).put("maximumStages",stages.size).put("maximumScheduleWeight",if(focus!=null||seed.profile.has("baseArchitectureLimits"))steps else stages.size.toLong())
                 .put("learningRateRange",range(rate)).put("weightDecayRange",range(decay)).put("gradientClipRange",range(clip)))
             .put("derivatives",JSONArray().put("E05")).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(maxOf(64*MIB,resources.getLong("memory_bytes")/8),store)).put("maximumJournalBytes",logicalJournal).put("acquisitionRollbackGenerations",2)
+        preparationCache(configuration,store,trainingCount,stages.size)
         val goals=JSONObject().put("schema","asterion.e05-native-corpus-objective/1").put("corpora",corpora).put("steps",steps).put("numericalSeed",numericalSeed).put("stepsPerCheckpoint",1)
             .put("learningRate",rate).put("weightDecay",decay).put("gradientClip",clip).put("maximumSampleBytes",sampleBytes).put("device","native")
         val request=JSONObject().put("derivative","E05").put("namespace",target).put("identity","Sound").put("mode","original")
