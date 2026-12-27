@@ -36,7 +36,8 @@ fn feature(g:&Value,b:&mut Budget<'_>)->Result<(String,Value)>{
         .ok_or("E_SHAPE: shared Artwork latent token width")?;
     let n=dimensions[1].as_u64().unwrap();let width=dimensions[2].as_u64().unwrap();
     let velocity=g["outputs"]["velocity"].as_str().ok_or("E_MODEL: exact acquired Artwork velocity")?;
-    let (out,out_shape)=edge(g,velocity)?;
+    let (combined,out_shape)=edge(g,velocity)?;
+    let out=if super::coarse_velocity::graph_has_branch(g){super::coarse_velocity::base_output(g,b)?}else{combined};
     let input=rows.iter().position(|r|r["op"]=="conv"&&r["inputs"][1]=="parameter/input.weight").ok_or("E_MODEL: actual Artwork flow input")?;
     // The chosen feature is internal to the flow on both branches. It
     // cannot cross context encoding, the detached codec, or the protected

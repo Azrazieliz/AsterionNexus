@@ -568,7 +568,7 @@ impl NativeSession{
             if config["lexicalContinuationPolicy"]==lexical::POLICY&&manifest.exports.contains_key("plan/voice-contextual"){
                 result["contextualPlanningPolicy"]=json!(lexical::PLANNING_POLICY);
             }
-            if config["automaticSinging"]["policy"]==singing::POLICY{result["automaticSingingPolicy"]=json!(singing::POLICY);result["originalFormPolicy"]=json!(original_form::POLICY);}
+            if config["automaticSinging"]["policy"]==singing::POLICY{result["automaticSingingPolicy"]=json!(singing::POLICY);result["originalFormPolicy"]=json!(original_form::CUMULATIVE_POLICY);}
             if config["lexicalContinuationPolicy"]==lexical::POLICY&&(condition.is_none()||knowledge_continuity){
                 result["lexicalContinuationPolicy"]=json!(lexical::POLICY);result["lexicalHistoryPolicy"]=json!(lexical::HISTORY_POLICY);
             }

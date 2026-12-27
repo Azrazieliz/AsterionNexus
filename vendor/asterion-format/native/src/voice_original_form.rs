@@ -5,7 +5,9 @@
 use crate::Result;
 use serde_json::{json,Value};
 use super::singing;
+#[path="voice_original_music_memory.rs"]mod musical;
 pub(super) const POLICY:&str="asterion.voice-original-form-continuity/1";
+pub(super) const CUMULATIVE_POLICY:&str="asterion.voice-original-form-continuity/2";
 fn summary(score:&Value)->Result<[i64;4]>{
     let notes=score["notes"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: original vocal form notes")?;
     let (mut total,mut register,mut dynamic,mut effort)=(0.,0.,0.,0.);
@@ -23,18 +25,19 @@ fn summary(score:&Value)->Result<[i64;4]>{
     Ok([(register/total).round()as i64,bin(notes.last().unwrap())?.round()as i64,
         (16.*dynamic/total).round()as i64,(16.*effort/total).round()as i64])
 }
-pub(super) struct Form<'a>{ordinal:u64,revision:&'a str,previous:Option<[i64;4]>,prior:Value}
+pub(super) struct Form<'a>{ordinal:u64,revision:&'a str,previous:Option<[i64;4]>,prior:Value,policy:&'static str,musical:Option<musical::Memory>}
 impl<'a> Form<'a>{
     pub(super) fn open(request:&Value,revision:&'a str)->Result<Option<Self>>{
         let Some(row)=request.get("originalForm")else{return Ok(None)};
         let ordinal=row["ordinal"].as_u64().ok_or("E_CLOCK: original vocal form ordinal")?;
-        if row["policy"]!=POLICY||row.as_object().is_none_or(|v|v.len()!=3){return Err("E_SCOPE: original vocal form policy".into())}
+        let policy=match row["policy"].as_str(){Some(POLICY)=>POLICY,Some(CUMULATIVE_POLICY)=>CUMULATIVE_POLICY,_=>return Err("E_SCOPE: original vocal form policy".into())};
+        if row.as_object().is_none_or(|v|v.len()!=3){return Err("E_SCOPE: original vocal form policy fields".into())}
         let prior=row["previous"].clone();
         let previous=if ordinal==0{
             if !prior.is_null(){return Err("E_CLOCK: opening original vocal form has no prior".into())}None
         }else{
             let body=&prior["body"];
-            if body["policy"]!=POLICY||body["revision"]!=revision||body["through"]!=ordinal||body.as_object().is_none_or(|v|v.len()!=4)||
+            if body["policy"]!=policy||body["revision"]!=revision||body["through"]!=ordinal||body.as_object().is_none_or(|v|v.len()!=if policy==CUMULATIVE_POLICY{5}else{4})||
                 prior["digest"]!=crate::operative::digest("original-vocal-form",body)?{
                 return Err("E_INTEGRITY: retained original vocal form".into())
             }
@@ -42,7 +45,10 @@ impl<'a> Form<'a>{
             let mut s=[0i64;4];for(i,v)in values.iter().enumerate(){s[i]=v.as_i64().filter(|n|if i<2{(-40..=64).contains(n)}else{(0..=16).contains(n)}).ok_or("E_TYPE: original vocal form statistics")?;}
             Some(s)
         };
-        Ok(Some(Self{ordinal,revision,previous,prior}))
+        let musical=if policy==CUMULATIVE_POLICY{
+            Some(if ordinal==0{musical::Memory::default()}else{musical::Memory::open(&prior["body"]["musical"],ordinal)?})
+        }else{None};
+        Ok(Some(Self{ordinal,revision,previous,prior,policy,musical}))
     }
     pub(super) fn rank(&self,rows:&[Value],text:&str,rate:usize,capacity:usize,maximum:usize)->Result<Vec<(usize,f64,f64)>>{
         let mut ranked=Vec::new();
@@ -61,15 +67,17 @@ impl<'a> Form<'a>{
                 0.06*((current[0]-previous[0]).abs() as f64/4.+(first-previous[1]).abs()as f64/4.)
                     +0.025*((current[2]-previous[2]).abs()+(current[3]-previous[3]).abs())as f64/16.
             }else{0.};
+            let penalty=penalty+self.musical.as_ref().map(|m|m.penalty(score)).transpose()?.unwrap_or(0.);
             ranked.push((i,nll,penalty));
         }
         ranked.sort_by(|a,z|(a.1+a.2).total_cmp(&(z.1+z.2)).then_with(||a.0.cmp(&z.0)));Ok(ranked)
     }
     pub(super) fn receipt(&self,score:&Value,rank:(usize,f64,f64),tried:usize)->Result<Value>{
-        let body=json!({"policy":POLICY,"revision":self.revision,"through":self.ordinal.checked_add(1).ok_or("E_LIMIT: original vocal form ordinal")?,
+        let mut body=json!({"policy":self.policy,"revision":self.revision,"through":self.ordinal.checked_add(1).ok_or("E_LIMIT: original vocal form ordinal")?,
             "summary":summary(score)?});
+        if let Some(musical)=&self.musical{body["musical"]=musical.updated(score)?;}
         let next=json!({"digest":crate::operative::digest("original-vocal-form",&body)?,"body":body});
-        Ok(json!({"policy":POLICY,"ordinal":self.ordinal,"previous":self.prior,"next":next,
+        Ok(json!({"policy":self.policy,"ordinal":self.ordinal,"previous":self.prior,"next":next,
             "nativeScoreCandidate":rank.0,"meanTokenNll":rank.1,"continuityPrior":rank.2,"alignmentCandidatesTried":tried,
             "claimsIndependentMusicalQuality":false}))
     }
@@ -93,4 +101,26 @@ impl<'a> Form<'a>{
         let mut tamper=req.clone();tamper["originalForm"]["previous"]["body"]["summary"][0]=json!(33);
         assert!(Form::open(&tamper,&r).is_err());Ok(())
     }
+    #[test]fn cumulative_native_alternatives_use_actual_original_history_without_changing_score()->Result<()>{
+        let r="c".repeat(64);let mut prior=Value::Null;
+        let source=candidate(180.,-10.);
+        for ordinal in 0..12{
+            let form=Form::open(&json!({"originalForm":{"policy":CUMULATIVE_POLICY,"ordinal":ordinal,"previous":prior}}),&r)?.unwrap();
+            prior=form.receipt(&source["value"],(0,0.1,0.),1)?["next"].clone();
+        }
+        let req=json!({"originalForm":{"policy":CUMULATIVE_POLICY,"ordinal":12,"previous":prior}});
+        let form=Form::open(&req,&r)?.unwrap();
+        // Both generic single-frequency alternatives have the same native
+        // token likelihood; the aggregate own-score memory prefers coherent
+        // pitch class without altering the candidate or its exact clock.
+        let alternatives=[candidate(188.,-9.9),candidate(180.,-10.)];
+        let exact=alternatives[1].clone();
+        let ranked=form.rank(&alternatives,"a",16000,8,16000)?;assert_eq!(ranked[0].0,1);
+        let receipt=form.receipt(&alternatives[1]["value"],ranked[0],1)?;
+        assert_eq!(alternatives[1],exact);
+        assert_eq!(receipt["next"]["body"]["musical"]["notes"],13);
+        let mut tamper=req;tamper["originalForm"]["previous"]["body"]["musical"]["pitch"][0]=json!(1);
+        assert!(Form::open(&tamper,&r).is_err());Ok(())
+    }
+
 }

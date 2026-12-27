@@ -341,7 +341,7 @@ internal object NexusTrainingEvidencePriority {
      * size follows the actual objective-specific observed source population
      * and prioritizes the above-average cases. No fixed corpus/image ceiling,
      * no automatic repeated exhaustive passes. */
-    fun targetedReplayCount(c:Context,job:String,available:Long,soundGroup:String?=null,animationGroup:String?=null):Long?{
+    fun targetedReplayCount(c:Context,job:String,available:Long,soundGroup:String?=null,animationGroup:String?=null,allowTiedDiagnostic:Boolean=true):Long?{
         if(available<=0)return null
         val localizedTarget=NexusArtworkLocalizedReplay.targetCount(c,job,available)
         return runCatching{Database(c).use{h->
@@ -366,22 +366,28 @@ internal object NexusTrainingEvidencePriority {
             }
             // Even a tied observed slate permits one explicitly requested
             // fresh viewpoint. The exact signed ordering breaks ties.
-            minOf(available,priority.coerceAtLeast(1L))
+            minOf(available,if(allowTiedDiagnostic)priority.coerceAtLeast(1L) else priority).takeIf{it>0}
         }}.getOrNull()?:localizedTarget
     }
     /** Unattended courses need current-course same-objective, same-view
      * evidence of improvement rather than historical improvements or tied
      * difficulty. Reuse the exact objective roster; never restart a full
      * population purely because the Library is unchanged. */
-    fun automaticReplayCount(c:Context,job:String,available:Long):Long?{
+    fun automaticReplayCount(c:Context,job:String,available:Long,firstCourse:Boolean=false):Long?{
         if(available<=1)return null
         val useful=runCatching{Database(c).use{h->
             val db=h.readableDatabase;val lineage=bank(db,job)?:return@use 0L
             db.rawQuery("SELECT COUNT(DISTINCT d.sha) FROM course_direction d JOIN current_objective o ON o.bank=? AND d.name=o.name AND d.objective=o.objective WHERE d.job=? AND d.paired>0 AND d.gain>d.regression AND d.gain>0",
                 arrayOf(lineage,job)).use{require(it.moveToFirst());it.getLong(0)}
         }}.getOrNull()?:return null
-        if(useful<=0)return null
-        val directed=targetedReplayCount(c,job,available)?:return null
+        // The first complete pass may not revisit enough identical views
+        // to provide a directional estimate. Admit a single actual
+        // above-average difficulty diagnostic on this accepted population;
+        // once that targeted course has run, historical difficulty alone
+        // cannot spend another night. Subsequent courses need fresh paired
+        // gains from the just-completed course.
+        val directed=targetedReplayCount(c,job,available,allowTiedDiagnostic=false)?:return null
+        if(useful<=0)return if(firstCourse)minOf(directed,available-1).takeIf{it>0}else null
         return minOf(useful,directed,available-1).takeIf{it>0}
     }
 

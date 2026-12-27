@@ -2132,72 +2132,92 @@ impl NativeSession{
         // learn exact authored x/y composition. Use this specific course
         // before considering unrelated deep specialist expansion.
         if image&&state["request"].get("specialistCapacityGrowth").is_some(){
-            let extension=match crate::owned_artwork_corpus::scene_grid::construct(&base,b){
-                Ok(value)=>value,
-                Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
-                    interior_deferred=Some(error.to_string());None
-                },
-                Err(error)=>return Err(error),
-            };
-            if let Some(mut candidate)=extension{
-                let capacity=crate::owned_artwork_corpus::scene_grid::capacity(&base,b)?;
-                let new_slots=crate::owned_artwork_corpus::scene_grid::exact_successor(&base,&candidate,b)?;
-                let current=declared_parameters(&base)?;let actual=declared_parameters(&candidate)?;
-                let params=capacity["newParameters"].as_u64().ok_or("E_LIMIT: actual 2-D scene learned extent")?;
-                if actual.checked_sub(current)!=Some(params)||new_slots.iter().any(|name|earlier_fresh.contains(name)){
-                    return Err("E_INTEGRITY: independently declared 2-D spatial slots differ from actual expansion".into());
-                }
-                let logical=capacity["retainedAndRollbackBytes"].as_u64().ok_or("E_LIMIT: scene retained bytes")?;
-                let forward_bytes=capacity["sumOfNewNodeF32Bytes"].as_u64().ok_or("E_LIMIT: scene measured forward extents")?;
-                let forward_macs=capacity["newForwardDenseMultiplyAccumulates"].as_u64().ok_or("E_LIMIT: scene dense forward work")?;
-                // Conservative admission, not measured peak or timing:
-                // reserve forward intermediates plus adjoints and backward
-                // work; the actual native numerical grant remains binding.
-                let activation=forward_bytes.checked_mul(4).ok_or("E_LIMIT: scene training workspace estimate")?;
-                let operation=forward_macs.checked_mul(8).and_then(|v|v.checked_add(forward_bytes.checked_mul(8)?)).ok_or("E_LIMIT: scene training work estimate")?;
-                let occupied=work.storage_footprint(b)?.bytes;
-                let inherited=state["request"].get("incrementalParent").is_some();
-                let base_reserve=if inherited{0}else{current.checked_mul(40).ok_or("E_LIMIT: direct retained checkpoint and rollback")?};
-                let additional=work.storage.saturating_sub(occupied).saturating_sub(base_reserve)
-                    .min(self.task_runtime.as_ref().and_then(|v|v["retainedAcquisitionWriteBytes"].as_u64()).unwrap_or(u64::MAX));
-                let available=self.available_memory()?.min(b.limits.memory_bytes)/2;
-                let maximum_work=state["request"]["specialistCapacityGrowth"]["maximumTrainingWork"].as_u64()
-                    .ok_or("E_TYPE: actual scene specialist work grant")?;
-                if logical<=additional&&activation<=available&&operation<=maximum_work{
-                    let mut combined=earlier_fresh.clone();combined.extend(new_slots.iter().cloned());
-                    let sparse_course=if inherited{Some(sparse_specialist_course(&base,&mut candidate,&combined,b)?)}else{None};
-                    let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
-                    match self.admit_corpus_proposal(configuration,profile,&enrollment,&candidate,b){
-                        Ok(_)=>{
-                            let base_digest=operative::digest_metered("native-progressive-image-base-proposal",&base,&mut |n|b.charge(n,0))?;
-                            let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
-                            receipt["originalIndependentTwoAxisSceneAttention"]=json!({"schema":crate::owned_artwork_corpus::scene_grid::POLICY,
-                                "learnedIncumbentSlotsUnchanged":true,"newSlots":new_slots,"capacity":capacity,"qualityVerified":false});
-                            // A completely fresh model seeds every declared
-                            // slot through the ordinary independent native
-                            // initializer. Only a real inherited checkpoint
-                            // has a specialist migration lineage.
-                            if !inherited{return Ok((Some(candidate),retention,None,None));}
-                            let record=json!({"schema":"asterion.progressive-image-specialist-growth/1","family":Value::Null,
-                                "growthKind":"scene-grid","selectionEvidence":{"mode":"actual-missing-horizontal-and-vertical-context","qualityVerified":false},
-                                "sparseCourse":sparse_course,"interiorTeacherApplied":interior_applied,"codecRadianceTeacherApplied":codec_radiance_applied,
-                                "coarseParentTeacherApplied":refinement_applied,"typedObservationTeacherApplied":typed_observation_applied,
-                                "relationalTypedTeacherApplied":relational_typed_applied,"reviewedSpatialTeacherApplied":reviewed_spatial_applied,
-                                "radianceTeacherApplied":radiance_applied,"foundationTeacherApplied":foundation_applied,
-                                "foundationNativeContextTeacherApplied":foundation_context_applied,"preciseNumericTeacherApplied":precise_numeric_applied,"plan":capacity,"baseProposalDigest":base_digest,
-                                "newParameters":combined,"deepParameters":new_slots,"packedParameters":earlier_fresh,
-                                "previousDeclaredParameters":current,"actualDeclaredParameters":actual,"target":actual,
-                                "branchMasterAndMomentBytes":params.checked_mul(20).ok_or("E_LIMIT: scene numerical storage")?,
-                                "branchActivationEstimate":activation,"branchOperationEstimate":operation,"fullTrainingWorkspaceMeasured":false,
-                                "qualityVerified":false});
-                            return Ok((Some(candidate),retention,Some(record),None));
-                        }
-                        Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
-                            interior_deferred=Some(error.to_string());
-                        }
-                        Err(error)=>return Err(error)
+            let current=declared_parameters(&base)?;
+            let occupied=work.storage_footprint(b)?.bytes;
+            let inherited=state["request"].get("incrementalParent").is_some();
+            let base_reserve=if inherited{0}else{current.checked_mul(40).ok_or("E_LIMIT: direct retained checkpoint and rollback")?};
+            let additional=work.storage.saturating_sub(occupied).saturating_sub(base_reserve)
+                .min(self.task_runtime.as_ref().and_then(|v|v["retainedAcquisitionWriteBytes"].as_u64()).unwrap_or(u64::MAX));
+            let available=self.available_memory()?.min(b.limits.memory_bytes)/2;
+            let maximum_work=state["request"]["specialistCapacityGrowth"]["maximumTrainingWork"].as_u64()
+                .ok_or("E_TYPE: actual hierarchical scene work grant")?;
+            let mut candidate=base.clone();
+            let mut plans=serde_json::Map::new();
+            let mut new_slots=BTreeSet::new();
+            let(mut params,mut logical,mut activation,mut operation)=(0u64,0u64,0u64,0u64);
+            // Admit both independent missing global mechanisms together
+            // whenever the real device grant allows. No forced intermediate
+            // edition. The existing exact grid-only lineage remains valid.
+            for kind in ["scene-grid","coarse-velocity"]{
+                let extension=match if kind=="scene-grid"{crate::owned_artwork_corpus::scene_grid::construct(&candidate,b)}
+                    else{crate::owned_artwork_corpus::coarse_velocity::construct(&candidate,b)}{
+                    Ok(value)=>value,
+                    Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                        interior_deferred=Some(error.to_string());None
                     }
-                }else{interior_deferred=Some("Actual resource grant cannot yet admit the independent two-axis scene branch".into());}
+                    Err(error)=>return Err(error),
+                };
+                let Some(next)=extension else{continue;};
+                let (capacity,slots)=if kind=="scene-grid"{
+                    (crate::owned_artwork_corpus::scene_grid::capacity(&candidate,b)?,
+                        crate::owned_artwork_corpus::scene_grid::exact_successor(&candidate,&next,b)?)
+                }else{
+                    (crate::owned_artwork_corpus::coarse_velocity::capacity(&candidate,b)?,
+                        crate::owned_artwork_corpus::coarse_velocity::exact_successor(&candidate,&next,b)?)
+                };
+                let n=capacity["newParameters"].as_u64().ok_or("E_LIMIT: actual hierarchical learned extent")?;
+                if declared_parameters(&next)?.checked_sub(declared_parameters(&candidate)?)!=Some(n)||
+                    slots.iter().any(|name|earlier_fresh.contains(name)||new_slots.contains(name)){
+                    return Err("E_INTEGRITY: independently declared hierarchy differs from actual expansion".into());
+                }
+                let storage=capacity["retainedAndRollbackBytes"].as_u64().ok_or("E_LIMIT: actual hierarchy retained bytes")?;
+                let bytes=capacity["sumOfNewNodeF32Bytes"].as_u64().ok_or("E_LIMIT: actual hierarchy forward extents")?;
+                let macs=capacity["newForwardDenseMultiplyAccumulates"].as_u64().ok_or("E_LIMIT: actual hierarchy dense forward work")?;
+                let a=bytes.checked_mul(4).ok_or("E_LIMIT: hierarchy training workspace estimate")?;
+                let o=macs.checked_mul(8).and_then(|v|v.checked_add(bytes.checked_mul(8)?)).ok_or("E_LIMIT: hierarchy training work estimate")?;
+                let total_bytes=logical.checked_add(storage).ok_or("E_LIMIT: cumulative hierarchy retained bytes")?;
+                let total_memory=activation.checked_add(a).ok_or("E_LIMIT: cumulative hierarchy activation")?;
+                let total_work=operation.checked_add(o).ok_or("E_LIMIT: cumulative hierarchy work")?;
+                if total_bytes>additional||total_memory>available||total_work>maximum_work{
+                    interior_deferred=Some(format!("Actual resource grant cannot yet admit the {kind} branch"));continue;
+                }
+                let mut selected=earlier_fresh.clone();selected.extend(new_slots.iter().cloned());selected.extend(slots.iter().cloned());
+                let mut proposal=next.clone();
+                if inherited{sparse_specialist_course(&base,&mut proposal,&selected,b)?;}
+                let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+                match self.admit_corpus_proposal(configuration,profile,&enrollment,&proposal,b){
+                    Ok(_)=>{params=params.checked_add(n).ok_or("E_LIMIT: cumulative hierarchy parameters")?;
+                        logical=total_bytes;activation=total_memory;operation=total_work;
+                        plans.insert(kind.into(),capacity);new_slots.extend(slots);candidate=next;},
+                    Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{interior_deferred=Some(error.to_string());},
+                    Err(error)=>return Err(error),
+                }
+            }
+            if !new_slots.is_empty(){
+                let actual=declared_parameters(&candidate)?;
+                if actual.checked_sub(current)!=Some(params){return Err("E_INTEGRITY: cumulative hierarchy extent".into());}
+                let mut combined=earlier_fresh.clone();combined.extend(new_slots.iter().cloned());
+                let sparse_course=if inherited{Some(sparse_specialist_course(&base,&mut candidate,&combined,b)?)}else{None};
+                let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
+                let growth_kind=if plans.len()==2{"scene-grid-and-coarse"}else if plans.contains_key("scene-grid"){"scene-grid"}else{"coarse-velocity"};
+                let plan=if plans.len()==1{plans.values().next().unwrap().clone()}else{Value::Object(plans.clone())};
+                receipt["actualIndependentImageHierarchy"]=json!({"schema":"asterion.independent-image-hierarchy/1",
+                    "learnedIncumbentSlotsUnchanged":true,"newSlots":new_slots,"stages":plans,"qualityVerified":false});
+                if !inherited{return Ok((Some(candidate),retention,None,interior_deferred));}
+                let base_digest=operative::digest_metered("native-progressive-image-base-proposal",&base,&mut |n|b.charge(n,0))?;
+                let record=json!({"schema":"asterion.progressive-image-specialist-growth/1","family":Value::Null,
+                    "growthKind":growth_kind,"selectionEvidence":{"mode":"actual-missing-independent-hierarchical-generation","qualityVerified":false},
+                    "sparseCourse":sparse_course,"interiorTeacherApplied":interior_applied,"codecRadianceTeacherApplied":codec_radiance_applied,
+                    "coarseParentTeacherApplied":refinement_applied,"typedObservationTeacherApplied":typed_observation_applied,
+                    "relationalTypedTeacherApplied":relational_typed_applied,"reviewedSpatialTeacherApplied":reviewed_spatial_applied,
+                    "radianceTeacherApplied":radiance_applied,"foundationTeacherApplied":foundation_applied,
+                    "foundationNativeContextTeacherApplied":foundation_context_applied,"preciseNumericTeacherApplied":precise_numeric_applied,"plan":plan,"baseProposalDigest":base_digest,
+                    "newParameters":combined,"deepParameters":new_slots,"packedParameters":earlier_fresh,
+                    "previousDeclaredParameters":current,"actualDeclaredParameters":actual,"target":actual,
+                    "branchMasterAndMomentBytes":params.checked_mul(20).ok_or("E_LIMIT: hierarchical numerical storage")?,
+                    "branchActivationEstimate":activation,"branchOperationEstimate":operation,"fullTrainingWorkspaceMeasured":false,
+                    "qualityVerified":false});
+                return Ok((Some(candidate),retention,Some(record),interior_deferred));
             }
         }
         if let Some(focus)=geometry_lab_focus::validate(&state["request"])?{
@@ -2980,22 +3000,40 @@ impl NativeSession{
             };
             let mut fresh=compatible(base,b)?;
             if json!(fresh)!=growth["packedParameters"]{return Err("E_INTEGRITY: exact packed growth roster".into());}
-            let scene_grid=growth["growthKind"]=="scene-grid";
-            let mut rebuilt=if scene_grid{
-                    if !image||crate::owned_artwork_corpus::scene_grid::capacity(base,b)?!=growth["plan"]{
-                        return Err("E_INTEGRITY: exact recorded two-axis scene capacity".into());}
-                    crate::owned_artwork_corpus::scene_grid::construct(base,b)?.ok_or("E_INTEGRITY: recorded independent two-axis scene branch unavailable")?
-                }else if growth["growthKind"]=="packed-detail"{crate::owned_artwork_corpus::packed_growth::construct(base,&growth["plan"],b)?}
-                else{super::initial_acquisition::construct_architecture(base,&growth["plan"],b)?};
-            let deep=if scene_grid{crate::owned_artwork_corpus::scene_grid::exact_successor(base,&rebuilt,b)?}
-                else if growth["growthKind"]=="packed-detail"{crate::owned_artwork_corpus::packed_growth::exact_successor(base,next,b)?}
-                else if image{crate::owned_artwork_corpus::growth::exact_successor(base,next,&rebuilt,b)?}
-                else{domain_growth::exact_successor(base,next,&rebuilt,b)?};
+            let hierarchical=matches!(growth["growthKind"].as_str(),Some("scene-grid"|"coarse-velocity"|"scene-grid-and-coarse"));
+            let (mut rebuilt,deep)=if hierarchical{
+                if !image{return Err("E_INTEGRITY: only actual image hierarchy may use scene growth".into());}
+                let both=growth["growthKind"]=="scene-grid-and-coarse";
+                let mut rebuilt=base.clone();let mut slots=BTreeSet::new();
+                for kind in ["scene-grid","coarse-velocity"]{
+                    if !both&&growth["growthKind"]!=kind{continue;}
+                    let expected=if both{&growth["plan"][kind]}else{&growth["plan"]};
+                    let (plan,next)=if kind=="scene-grid"{
+                        (crate::owned_artwork_corpus::scene_grid::capacity(&rebuilt,b)?,crate::owned_artwork_corpus::scene_grid::construct(&rebuilt,b)?)
+                    }else{
+                        (crate::owned_artwork_corpus::coarse_velocity::capacity(&rebuilt,b)?,crate::owned_artwork_corpus::coarse_velocity::construct(&rebuilt,b)?)
+                    };
+                    if &plan!=expected{return Err("E_INTEGRITY: exact recorded hierarchical capacity".into());}
+                    let next=next.ok_or("E_INTEGRITY: recorded independent hierarchy unavailable")?;
+                    let names=if kind=="scene-grid"{crate::owned_artwork_corpus::scene_grid::exact_successor(&rebuilt,&next,b)?}
+                        else{crate::owned_artwork_corpus::coarse_velocity::exact_successor(&rebuilt,&next,b)?};
+                    if names.iter().any(|name|slots.contains(name)){return Err("E_INTEGRITY: duplicate independent hierarchy slot".into());}
+                    slots.extend(names);rebuilt=next;
+                }
+                (rebuilt,slots)
+            }else{
+                let trial=if growth["growthKind"]=="packed-detail"{crate::owned_artwork_corpus::packed_growth::construct(base,&growth["plan"],b)?}
+                    else{super::initial_acquisition::construct_architecture(base,&growth["plan"],b)?};
+                let deep=if growth["growthKind"]=="packed-detail"{crate::owned_artwork_corpus::packed_growth::exact_successor(base,next,b)?}
+                    else if image{crate::owned_artwork_corpus::growth::exact_successor(base,next,&trial,b)?}
+                    else{domain_growth::exact_successor(base,next,&trial,b)?};
+                (trial,deep)
+            };
             if growth["sparseCourse"].is_object(){
                 let mut selected=fresh.clone();selected.extend(deep.iter().cloned());
                 let course=sparse_specialist_course(base,&mut rebuilt,&selected,b)?;
                 if course!=growth["sparseCourse"]||rebuilt!=*next{return Err("E_INTEGRITY: exact resource-efficient focused curriculum changed".into());}
-            }else if scene_grid&&rebuilt!=*next{return Err("E_INTEGRITY: exact scene branch or original acquisition course changed".into());}
+            }else if hierarchical&&rebuilt!=*next{return Err("E_INTEGRITY: exact scene branch or original acquisition course changed".into());}
             if json!(deep)!=growth["deepParameters"]||deep.iter().any(|name|fresh.contains(name)){
                 return Err("E_INTEGRITY: exact deep growth roster".into());
             }

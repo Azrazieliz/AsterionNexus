@@ -328,3 +328,23 @@ mod cumulative_clock_tests{
         row["acquisition"]["updates"]=json!(1);row["acquisition"]["evidence"]=json!([]);assert!(!acquired_clock(&row));
     }
 }
+
+#[cfg(test)]mod codec_radiance_cut_tests{
+    use super::*;
+    #[test]fn shared_codec_radiance_does_not_become_a_flow_encoder_operand()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=crate::operative::Budget::new(crate::operative::Limits{work:100_000_000,..Default::default()},&cancel);
+        use crate::owned_artwork_corpus as lesson;
+        for id in ["E01","E02"]{
+            let mut seed=lesson::growth::seed_fixture(id)?;
+            seed["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]=json!({"schema":format!("asterion.{}-same-original-interventions/1",id.to_lowercase()),"regions":true,"contours":id=="E01"});
+            let seed=lesson::interior::construct(&seed,&mut b)?.unwrap();
+            let learned=lesson::codec_radiance::construct(&seed,&mut b)?.unwrap();
+            let old=&seed["architecture"]["programs"]["codec"];let actual=&learned["architecture"]["programs"]["codec"];
+            let role=if id=="E01"{"image-flow"}else{"realistic-image-flow"};
+            let shape=&seed["architecture"]["programs"][role]["inputs"]["state"]["shape"];
+            assert_eq!(encoder(old,shape)?,encoder(actual,shape)?);
+            let mut tampered=actual.clone();tampered["nodes"][0]["inputs"][0]=json!(lesson::radiance::EXTENT);
+            assert!(encoder(&tampered,shape).is_err());
+        }Ok(())
+    }
+}

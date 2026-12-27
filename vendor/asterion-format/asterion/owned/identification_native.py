@@ -209,7 +209,11 @@ def candidate_priority_functions():
         {"op":"or","items":[positive_metric("/attributeProjectionMargin"),{"op":"and","items":[
             compare("eq",get(learned,"/attributeApertureEvidence/support",None),const("two-independent-reviewed-source-groups")),
             compare("eq",get(learned,"/attributeApertureEvidence/confidenceCalibrated",None),const(False)),
-            positive_metric("/attributeApertureEvidence/margin")]}]}]}
+            positive_metric("/attributeApertureEvidence/margin")]},{
+            "op":"and","items":[compare("eq",get(learned,"/attributeIdentityTransferEvidence/identityDisjoint",None),const(True)),
+            compare("eq",get(learned,"/attributeIdentityTransferEvidence/confidenceCalibrated",None),const(False)),
+            compare("eq",get(learned,"/attributeIdentityTransferEvidence/exclusionAuthority",None),const(False)),
+            positive_metric("/attributeIdentityTransferEvidence/margin")]}]}]}
     unique=lambda value:{"op":"unique","value":value}
     functions["candidate.priority-groups"]=function(["subject","taxonomy_definition"],branch(
         compare("eq",get(definition,"/canonicalIndex/namespaces/CH/state",None),const("active")),

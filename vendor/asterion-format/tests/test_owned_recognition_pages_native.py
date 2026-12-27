@@ -321,7 +321,7 @@ class NativeRecognitionReductionTests(unittest.TestCase):
             "subjectOrder":["HC","SP","EC"],
             "families":{"HC":{"scope":"subject"},"SP":{"scope":"subject"},"EC":{"scope":"subject"},"EX":{"scope":"image"}},
             "terms":{"HCblue":{"family":"HC"},"HCwhite":{"family":"HC"},"SPelf":{"family":"SP"},
-                "ECred":{"family":"EC"},"EX001":{"family":"EX"},"SPretired":{"family":"SP","lifecycle":"retired"}}}
+                "ECred":{"family":"EC"},"ECnew":{"family":"EC"},"ECinvalid":{"family":"EC"},"EX001":{"family":"EX"},"SPretired":{"family":"SP","lifecycle":"retired"}}}
         def proposal(term,subject,region,**extra):
             return {"term":term,"subject":subject,"region":region,"scope":"subject",
                 "status":"learned-concept-proposal","calibrated":False,"exclusionAuthority":False,**extra}
@@ -331,6 +331,8 @@ class NativeRecognitionReductionTests(unittest.TestCase):
             proposal("HCwhite","first",0,attributeProjectionMargin=.2,competingNegativeEvidence=True),
             proposal("SPelf","first",0,attributeApertureEvidence={"margin":.3,"support":"two-independent-reviewed-source-groups","confidenceCalibrated":False}),
             proposal("ECred","first",0,status="learned-positive-retrieval"),
+            proposal("ECnew","first",0,attributeIdentityTransferEvidence={"margin":.3,"identityDisjoint":True,"confidenceCalibrated":False,"exclusionAuthority":False}),
+            proposal("ECinvalid","first",0,attributeIdentityTransferEvidence={"margin":.3,"identityDisjoint":False,"confidenceCalibrated":False,"exclusionAuthority":False}),
             proposal("SPretired","first",0,attributeProjectionMargin=.9),
             proposal("EX001","first",0,attributeProjectionMargin=.9),
             proposal("ECred","second",1,attributeProjectionMargin=.9),
@@ -341,7 +343,7 @@ class NativeRecognitionReductionTests(unittest.TestCase):
             firstIds=call("candidate.priority-identities",const(first),const(taxonomy)),
             secondIds=call("candidate.priority-identities",const(second),const(taxonomy))),
             extra_functions=candidate_priority_functions())
-        self.assertEqual(actual["first"],{"observed":["HCblue"],"qualifiedLearned":["HCwhite","SPelf"],"retrievalOnly":["ECred"]})
+        self.assertEqual(actual["first"],{"observed":["HCblue"],"qualifiedLearned":["HCwhite","SPelf","ECnew"],"retrievalOnly":["ECred","ECinvalid"]})
         self.assertEqual(actual["second"],{"observed":[],"qualifiedLearned":["ECred"],"retrievalOnly":[]})
         self.assertEqual(actual["firstIds"],["CH000001"]);self.assertEqual(actual["secondIds"],["CH000002"])
 

@@ -141,8 +141,8 @@ pub(crate) fn verify_graph(profile:&Value,g:&Value,b:&mut Budget<'_>)->Result<()
     if !enabled(profile){if end!=rows.len()||count!=0||g["inputs"].get(EXTENT).is_some(){return Err("E_MODEL: undeclared Artwork radiance teacher".into());}return Ok(());}
     if g["inputs"][EXTENT]!=extent_descriptor(g)?{return Err("E_MODEL: exact radiance observed extent input".into());}
     let (expected,ports)=suffix(g,end,b)?;
-    if rows.get(end..)!=Some(expected.as_slice())||count!=ports.len()||ports.iter().any(|(port,wire)|g["outputs"][port]!=*wire){return Err("E_MODEL: actual same-original radiance teacher graph".into());}
-    Ok(())
+    if rows.get(end..end+expected.len())!=Some(expected.as_slice())||count!=ports.len()||ports.iter().any(|(port,wire)|g["outputs"][port]!=*wire){return Err("E_MODEL: actual same-original radiance teacher graph".into());}
+    super::coarse_velocity::verify_tail(profile,g,end+expected.len(),b)
 }
 pub(crate) fn verify_objectives(profile:&Value,g:&Value,stage:&Value)->Result<()>{
     let rows=stage["objectives"].as_array().ok_or("E_MODEL: actual Artwork radiance objectives")?;
