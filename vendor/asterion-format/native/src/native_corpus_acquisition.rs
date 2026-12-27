@@ -50,6 +50,14 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
             "target":growth["target"],"family":growth["family"],"growthKind":growth["growthKind"],
             "sparseCourse":growth["sparseCourse"],"branchMasterAndMomentBytes":growth["branchMasterAndMomentBytes"],"branchOperationEstimate":growth["branchOperationEstimate"],"qualityVerified":false});
     }
+    if matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02")){
+        if let Some(fields)=effective_proposal(state)["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"].as_object(){
+            let markers=["latentSubpixelDecoder","latentDetailEndpoint","subjectPartitionFields","globalSceneGrid",
+                "hierarchicalCoarseVelocity","hierarchicalFineVelocity"].into_iter()
+                .filter_map(|name|fields.get(name).map(|value|(name.to_owned(),value.clone()))).collect::<serde_json::Map<_,_>>();
+            result["visualCurriculum"]=Value::Object(markers);
+        }
+    }
     if state["request"]["derivative"]=="E05"{
         if let Some(edition)=effective_proposal(state)["architecture"]["source"]["soundCapacityEdition"].as_str(){
             result["soundCurriculum"]=json!(edition);
@@ -91,7 +99,7 @@ fn retained_parent_proposal<'a>(prior:&'a Value,current:&Value)->Result<std::bor
     let proposal=effective_proposal(prior);
     if prior["baseline"]==current["baseline"]{return Ok(std::borrow::Cow::Borrowed(proposal));}
     let receipt=&current["incrementalLineage"]["enrollmentSuccessor"];
-    let spatial=receipt["schema"]==crate::owned_spatial_enrollment::RECEIPT&&prior["request"]["derivative"]=="E03";
+    let spatial=receipt["schema"]==crate::owned_spatial_enrollment::RECEIPT&&matches!(prior["request"]["derivative"].as_str(),Some("E03"|"E04"));
     if (!spatial&&receipt["schema"]!="asterion.verified-image-source-enrollment/1")||
         receipt["actualSourceTopologyUnchanged"]!=true||receipt["checkpointTransferred"]!=false||
         receipt["parentRevision"]!=prior["baseline"]||receipt["successorRevision"]!=current["baseline"]||
@@ -100,13 +108,22 @@ fn retained_parent_proposal<'a>(prior:&'a Value,current:&Value)->Result<std::bor
     }
     let mut rebound=proposal.clone();
     rebound["architecture"]["source"]["revision"]=current["baseline"].clone();
-    if spatial{
+    if spatial&&prior["request"]["derivative"]=="E03"{
         if rebound["architecture"]["source"]["nativeSourceBriefTraining"]!="actual-authored-and-measured-surface-brief/7"||
             rebound["architecture"]["source"].get("nativeHierarchyTraining").is_some()||
             receipt["enrollment"]["exactChangedCurriculum"]!=crate::owned_geometry_hierarchy::MARKER{
             return Err("E_INTEGRITY: exact geometry source curriculum predecessor".into());
         }
         rebound["architecture"]["source"]["nativeHierarchyTraining"]=json!(crate::owned_geometry_hierarchy::MARKER);
+    }else if spatial{
+        let profile=&mut rebound["architecture"]["source"]["animationProfile"];
+        let label=operative::field(profile,"id")?.to_owned();
+        if !label.ends_with(crate::owned_animation_corpus::appearance_memory::FAMILY_SUFFIX)||
+            profile.get("nativeSpatialMotion").is_some()||receipt["enrollment"]["exactChangedCurriculum"]!=crate::owned_spatial_rotation::MARKER{
+            return Err("E_INTEGRITY: exact appearance-memory E04 source predecessor".into());
+        }
+        profile["id"]=json!(format!("{label}{}",crate::owned_spatial_rotation::SUFFIX));
+        profile["nativeSpatialMotion"]=json!(crate::owned_spatial_rotation::MARKER);
     }
     Ok(std::borrow::Cow::Owned(rebound))
 }
@@ -270,6 +287,53 @@ fn sparse_specialist_course(base:&Value,next:&mut Value,selected:&BTreeSet<Strin
     }
     Ok(json!({"schema":"asterion.native-sparse-specialist-course/1","originalSteps":steps,"scheduledSteps":next_steps,
         "activeRoles":active_roles,"roleVisits":role_visits,"omittedRedundantVisits":steps-next_steps,"qualityVerified":false}))
+}
+/// An exact focused flow repair retains the upstream codec and all
+/// unrelated learned roles. Re-teach the existing terminal field and actual
+/// independent spatial specialists through the new original-derived loss.
+fn flow_detail_course_parameters(proposal:&Value,b:&mut Budget<'_>)->Result<(BTreeSet<String>,BTreeSet<String>)>{
+    let a=&proposal["architecture"];
+    let roles=BTreeSet::from([if a["profile"]=="E01"{"image-flow".to_owned()}else if a["profile"]=="E02"{"realistic-image-flow".to_owned()}
+        else{return Err("E_SCOPE: actual image flow detail course".into())},"native-conditioning".to_owned()]);
+    let programs=a["programs"].as_object().ok_or("E_MODEL: actual detail course programs")?;
+    let masters=a["parameters"].as_object().ok_or("E_MODEL: actual detail course learned catalog")?;
+    let mut selected=BTreeSet::new();let mut unrelated=BTreeSet::new();
+    for stage in proposal["acquisition"]["stages"].as_array().ok_or("E_MODEL: actual detail course roles")?{
+        let name=operative::field(stage,"entry")?;
+        let graph=programs.get(name).ok_or("E_MODEL: actual detail course graph")?;
+        for key in graph["parameters"].as_object().ok_or("E_MODEL: actual graph parameters")?.keys(){
+            b.branch()?;
+            if !roles.contains(name){unrelated.insert(key.clone());continue;}
+            if (matches!(key.as_str(),"parameter/output.weight"|"parameter/output_norm.weight")||
+                key.starts_with("parameter/evolution.artwork-scene-grid.")||key.starts_with("parameter/evolution.artwork-coarse-velocity.")||
+                key.starts_with("parameter/evolution.artwork-fine-velocity."))&&masters.get(key).is_some_and(|row|row["trainable"]==true){
+                selected.insert(key.clone());
+            }
+        }
+    }
+    selected.retain(|key|!unrelated.contains(key));
+    if !selected.contains("parameter/output.weight")||selected.iter().any(|k|k.starts_with("parameter/codec.")){
+        return Err("E_MODEL: retained flow terminal and independent hierarchy parameters not actually shared".into());
+    }
+    Ok((selected,roles))
+}
+
+/// Image hierarchy plan wire records actual capacities, not the generic
+/// expansion-plan object. Select the actual optional branches from signed
+/// graphs rather than handing a capacity map to the generic route parser.
+/// Keep the complementary prior macro branch in the same flow path, even
+/// during focused updates to just a new fine/codec component.
+fn configure_image_hierarchy_routes(checked:&mut crate::owned_graph::Checked,b:&mut Budget<'_>)->Result<()>{
+    let known=BTreeSet::from([crate::owned_artwork_corpus::scene_grid::ID,
+        crate::owned_artwork_corpus::coarse_velocity::ID,crate::owned_artwork_corpus::fine_velocity::ID]);
+    let mut actual=BTreeSet::new();
+    for graph in checked.graphs.values(){for node in graph["nodes"].as_array().ok_or("E_MODEL: actual hierarchy teaching graph")?{
+        b.branch()?;if let Some(id)=node["attrs"]["optionalSpecialist"].as_str().filter(|id|known.contains(id)){
+            actual.insert(id.to_owned());
+        }
+    }}
+    let components=actual.into_iter().map(|id|json!({"id":id,"optionalSpecialist":true})).collect::<Vec<_>>();
+    super::initial_acquisition::configure_sparse_specialist_training(checked,&json!({"components":components}),b)
 }
 fn next_capacity_target(current:u64)->Result<u64>{
     [600_000_000u64,1_500_000_000,3_000_000_000,5_000_000_000,8_000_000_000,12_000_000_000,20_000_000_000,35_000_000_000,50_000_000_000]
@@ -2239,6 +2303,45 @@ impl NativeSession{
                 }
             }
         }
+        // A retained latent-detail decoder needs its exact learned flow
+        // endpoint corrected using the actual existing field masters, not a
+        // second newly initialized image bank. Preserve the already taught
+        // codec and unrelated roles while teaching both actual flow paths.
+        if image&&state["request"].get("incrementalParent").is_some()&&earlier_fresh.is_empty()&&
+            state["request"].get("specialistCapacityGrowth").is_some(){
+            let extension=match crate::owned_artwork_corpus::flow_detail::construct(&base,b){
+                Ok(value)=>value,
+                Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                    interior_deferred=Some(error.to_string());None
+                }
+                Err(error)=>return Err(error)
+            };
+            if let Some(mut next)=extension{
+                let capacity=crate::owned_artwork_corpus::flow_detail::capacity(&base,b)?;
+                let bytes=capacity["sumOfNewNodeF32Bytes"].as_u64().ok_or("E_LIMIT: actual flow detail activation")?;
+                let macs=capacity["newForwardDenseMultiplyAccumulates"].as_u64().ok_or("E_LIMIT: actual flow detail work")?;
+                let memory=bytes.checked_mul(4).ok_or("E_LIMIT: flow detail training activation")?;
+                let work=macs.checked_mul(8).and_then(|v|v.checked_add(bytes.checked_mul(8)?)).ok_or("E_LIMIT: flow detail training work")?;
+                let maximum=state["request"]["specialistCapacityGrowth"]["maximumTrainingWork"].as_u64().ok_or("E_TYPE: actual flow teacher grant")?;
+                if memory<=self.available_memory()?.min(b.limits.memory_bytes)/2&&work<=maximum{
+                    if !crate::owned_artwork_corpus::flow_detail::exact_successor(&base,&next,b)?.is_empty(){return Err("E_INTEGRITY: flow detail teacher introduced new parameters".into());}
+                    let (selected,roles)=flow_detail_course_parameters(&next,b)?;
+                    let course=sparse_specialist_course(&base,&mut next,&selected,b)?;
+                    if course["activeRoles"]!=json!(roles){return Err("E_INTEGRITY: exact flow detail teaching roles".into());}
+                    let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+                    match self.admit_corpus_proposal(configuration,profile,&enrollment,&next,b){
+                        Ok(_)=>{
+                            let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
+                            receipt["flowDetailCourse"]=json!({"schema":crate::owned_artwork_corpus::flow_detail::POLICY,
+                                "capacity":capacity,"selected":selected,"roles":roles,"course":course,"qualityVerified":false});
+                            return Ok((Some(next),retention,None,None));
+                        }
+                        Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{interior_deferred=Some(error.to_string());}
+                        Err(error)=>return Err(error),
+                    }
+                }else{interior_deferred=Some("Current measured resource grant cannot admit the acquired flow detail course".into());}
+            }
+        }
         // A genuine missing 2-D global relation mechanism is an explicit
         // independently teachable branch, not indiscriminate width growth.
         // Its zero terminal preserves the incumbent while the new slots
@@ -2261,8 +2364,10 @@ impl NativeSession{
             // Admit both independent missing global mechanisms together
             // whenever the real device grant allows. No forced intermediate
             // edition. The existing exact grid-only lineage remains valid.
-            for kind in ["latent-detail","scene-grid","coarse-velocity","fine-velocity"]{
-                let extension=match if kind=="latent-detail"{crate::owned_artwork_corpus::latent_detail::construct(&candidate,b)}
+            for kind in ["latent-detail","scene-grid","coarse-velocity","fine-velocity","flow-detail-endpoint"]{
+                if kind=="flow-detail-endpoint"&&inherited{continue;}
+                let extension=match if kind=="flow-detail-endpoint"{crate::owned_artwork_corpus::flow_detail::construct(&candidate,b)}
+                    else if kind=="latent-detail"{crate::owned_artwork_corpus::latent_detail::construct(&candidate,b)}
                     else if kind=="scene-grid"{crate::owned_artwork_corpus::scene_grid::construct(&candidate,b)}
                     else if kind=="coarse-velocity"{crate::owned_artwork_corpus::coarse_velocity::construct(&candidate,b)}
                     else{crate::owned_artwork_corpus::fine_velocity::construct(&candidate,b)}{
@@ -2273,7 +2378,10 @@ impl NativeSession{
                     Err(error)=>return Err(error),
                 };
                 let Some(next)=extension else{continue;};
-                let (capacity,slots)=if kind=="latent-detail"{
+                let (capacity,slots)=if kind=="flow-detail-endpoint"{
+                    (crate::owned_artwork_corpus::flow_detail::capacity(&candidate,b)?,
+                        crate::owned_artwork_corpus::flow_detail::exact_successor(&candidate,&next,b)?)
+                }else if kind=="latent-detail"{
                     (crate::owned_artwork_corpus::latent_detail::capacity(&candidate,b)?,
                         crate::owned_artwork_corpus::latent_detail::exact_successor(&candidate,&next,b)?)
                 }else if kind=="scene-grid"{
@@ -2314,7 +2422,7 @@ impl NativeSession{
                     Err(error)=>return Err(error),
                 }
             }
-            if !new_slots.is_empty(){
+            if !new_slots.is_empty()||!inherited&&plans.contains_key("flow-detail-endpoint"){
                 let actual=declared_parameters(&candidate)?;
                 if actual.checked_sub(current)!=Some(params){return Err("E_INTEGRITY: cumulative hierarchy extent".into());}
                 let mut combined=earlier_fresh.clone();combined.extend(new_slots.iter().cloned());
@@ -2546,6 +2654,19 @@ impl NativeSession{
             checked.recipe["exclusiveParameters"]=json!(selected);checked.recipe["refinementGraphs"]=json!(actual);
             checked.recipe["refinementGroup"]=json!(corpora);checked.recipe["refinementFocus"]=json!("source-bound-local-geometry-defect/1");
         }
+        if let Some(proof)=state["topologyRetention"].get("flowDetailCourse"){
+            let (selected,roles)=flow_detail_course_parameters(effective_proposal(state),b)?;
+            let course=&proof["course"];
+            if proof["schema"]!=crate::owned_artwork_corpus::flow_detail::POLICY||proof["selected"]!=json!(selected)||proof["roles"]!=json!(roles)||
+                course["activeRoles"]!=json!(roles)||course["scheduledSteps"]!=checked.recipe["steps"]||state.get("specialistGrowthLineage").is_some(){
+                return Err("E_INTEGRITY: actual retained flow teacher schedule or parameter roster".into());}
+            let groups=checked.recipe["stages"].as_array().ok_or("E_MODEL: actual flow detail stages")?.iter()
+                .filter(|row|row["graph"].as_str().is_some_and(|name|roles.contains(name)))
+                .map(|row|operative::field(row,"corpus").map(str::to_owned)).collect::<Result<BTreeSet<_>>>()?;
+            checked.recipe["exclusiveParameters"]=json!(selected);checked.recipe["refinementGraphs"]=json!(roles);
+            checked.recipe["refinementFocus"]=json!("source-bound-image-detail-endpoint/1");checked.recipe["refinementGroup"]=json!(groups);
+            configure_image_hierarchy_routes(&mut checked,b)?;
+        }
         crate::owned_artwork_corpus::replay::configure(configuration,&state["request"],&mut checked.recipe,&checked.graphs,b)?;
         if animation_replay_focus::validate(&state["request"])?{
             animation_replay_focus::bind_source(&state["request"],configuration)?;
@@ -2606,6 +2727,8 @@ impl NativeSession{
                     let selected=growth["plan"].as_array().ok_or("E_MODEL: exact packed growth route")?.iter()
                         .map(|row|json!({"id":row["id"],"optionalSpecialist":true})).collect::<Vec<_>>();
                     super::initial_acquisition::configure_sparse_specialist_training(&mut checked,&json!({"components":selected}),b)?;
+                }else if matches!(growth["growthKind"].as_str(),Some("latent-detail"|"scene-grid"|"coarse-velocity"|"fine-velocity"|"scene-grid-and-coarse"|"scene-hierarchy")){
+                    configure_image_hierarchy_routes(&mut checked,b)?;
                 }else{super::initial_acquisition::configure_sparse_specialist_training(&mut checked,&growth["plan"],b)?;}
             }
         }
@@ -2864,9 +2987,9 @@ impl NativeSession{
     /// is deliberately not reused for new originals; the successor has its
     /// own current immutable acquisition grant.
     fn image_enrollment_receipt(&self,parent_revision:&str,state:&Value,b:&mut Budget<'_>)->Result<Value>{
-        let spatial=state["request"]["derivative"]=="E03";
+        let spatial=matches!(state["request"]["derivative"].as_str(),Some("E03"|"E04"));
         let schema=if spatial{crate::owned_spatial_enrollment::RECEIPT}else{"asterion.verified-image-source-enrollment/1"};
-        if !matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02"|"E03"))||
+        if !matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02"|"E03"|"E04"))||
             state["baseline"]!=self.source.revision()||
             self.source.reader.manifest().manifest.parents!=vec![parent_revision.parse::<Digest>()?]{
             return Err("E_REBASE_REQUIRED: prior numerical bank requires exact direct image enrollment succession".into());
@@ -2947,6 +3070,21 @@ impl NativeSession{
             "parameterCount":count,"verifiedParameters":0,"prepared":false,"optimizerMomentsPreserved":true});
             let source_transition=successor.is_some();
             if let Some(receipt)=successor{state["incrementalLineage"]["enrollmentSuccessor"]=receipt;}
+            if state["request"]["derivative"]=="E03"{
+                let retained=crate::owned_geometry_hierarchy_evidence::inherited(&prior["consumedCorpus"]["geometryHierarchyTeachers"],
+                    &prior["incrementalLineage"]["retainedGeometryHierarchyTeachers"],checkpoint);
+                if retained.as_object().is_some_and(|rows|!rows.is_empty()){state["incrementalLineage"]["retainedGeometryHierarchyTeachers"]=retained;}
+            }
+            if state["request"]["derivative"]=="E04"{
+                let current=&prior["consumedCorpus"]["authoredSpatialMotion"];
+                let retained=&prior["incrementalLineage"]["retainedAuthoredSpatialTeacher"];
+                let evidence=&checkpoint["parameters"]["parameter/spatial_plan.logits.weight"]["acquisition"]["evidence"];
+                if let Some(teacher)=[current,retained].into_iter().find(|teacher|
+                    teacher["schema"]==crate::owned_spatial_rotation::MARKER&&
+                    evidence.as_array().is_some_and(|rows|rows.contains(&teacher["sampleDigest"]))){
+                    state["incrementalLineage"]["retainedAuthoredSpatialTeacher"]=teacher.clone();
+                }
+            }
             let maximum=configuration["maximumStateBytes"].as_u64().unwrap_or(0);
             let held=crate::native_program::value_bytes(state,b.limits.memory_bytes,0)?;
             if let Some(inherited)=prepared_cache::parent_index(&prior,maximum.saturating_sub(held).min(maximum/8),b)?{
@@ -3093,6 +3231,17 @@ impl NativeSession{
                     let teacher=crate::owned_artwork_corpus::typed_observation::construct_subject(&base,b)?.ok_or("E_INTEGRITY: recorded subject partition unavailable")?;
                     if !crate::owned_artwork_corpus::typed_observation::exact_subject_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: subject partition changed learned slots".into());}
                     base=teacher;
+                }
+                if let Some(proof)=state["topologyRetention"].get("flowDetailCourse"){
+                    let capacity=crate::owned_artwork_corpus::flow_detail::capacity(&base,b)?;
+                    let mut next=crate::owned_artwork_corpus::flow_detail::construct(&base,b)?.ok_or("E_INTEGRITY: recorded flow detail teacher unavailable")?;
+                    if !crate::owned_artwork_corpus::flow_detail::exact_successor(&base,&next,b)?.is_empty(){return Err("E_INTEGRITY: recorded flow teacher changed parameter roster".into());}
+                    let (selected,roles)=flow_detail_course_parameters(&next,b)?;
+                    let course=sparse_specialist_course(&base,&mut next,&selected,b)?;
+                    if proof!=&json!({"schema":crate::owned_artwork_corpus::flow_detail::POLICY,"capacity":capacity,
+                        "selected":selected,"roles":roles,"course":course,"qualityVerified":false})||&next!=z{
+                        return Err("E_INTEGRITY: retained detail endpoint teacher or exact learning schedule changed".into());}
+                    return Ok(fresh);
                 }
                 if &base==z{return Ok(fresh);}
             }

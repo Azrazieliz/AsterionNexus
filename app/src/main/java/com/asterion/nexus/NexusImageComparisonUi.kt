@@ -563,6 +563,12 @@ internal fun NexusProbeUi(profile:String){
             Checkbox(checked=allow,onCheckedChange={allow=it},enabled=pending==null)
             Text("Activate only after two unfamiliar wins, no measured regressions and independent qualification of the affected operations and dependencies.")
         }
+        if(frozen&&profile=="E06")OutlinedButton(enabled=pending==null,onClick={
+            update(saved={message="Retained Voice controller comparison prepared. The accepted edition remains in use unless the new candidate passes review."}){signal->
+                NexusIntegratedLearning.refreshVoiceController(c,old,signal)
+                checkNotNull(NexusIntegratedExecutables.probeReview(c,"E06"))
+            }
+        }){Text("Review upgraded Voice controller without retraining")}
         if(!frozen)Button(enabled=pending==null,onClick={update{NexusProductionComparison.configure(c,profile,old,true,allow)}}){
             Text("Freeze and compare the next trial")
         }

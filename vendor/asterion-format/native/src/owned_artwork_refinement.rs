@@ -87,10 +87,10 @@ pub(crate) fn coarse(media:&Tensor,valid:&Tensor,mask:&[f32],factor:usize,hash:&
     Ok(Coarse{source,protected:Tensor::new(media.shape.clone(),protected)?,observation})
 }
 fn objective()->Value{json!({"kind":"l1","output":"protected_endpoint","target":"media","validity":VALIDITY,"weight":WEIGHT})}
-pub(crate) fn verify_objective(stage:&Value)->Result<()>{
+pub(crate) fn verify_objective(stage:&Value,detail:bool)->Result<()>{
     let rows=stage["objectives"].as_array().ok_or("E_MODEL: actual Artwork refinement objectives")?;
     let mut expected=objective();expected["target"]=json!("/media");expected["validity"]=json!(format!("/{VALIDITY}"));
-    if rows.iter().filter(|r|r["validity"]==expected["validity"]).count()!=1||!rows.contains(&expected){return Err("E_MODEL: actual full original Artwork refinement endpoint objective".into());}Ok(())
+    if rows.iter().filter(|r|r["validity"]==expected["validity"]&&!(detail&&super::flow_detail::is_port(&r["output"]))).count()!=1||!rows.contains(&expected){return Err("E_MODEL: actual full original Artwork refinement endpoint objective".into());}Ok(())
 }
 /// Exact source-only teacher extension. All parameter slots and every graph
 /// body remain unchanged; ordinary signed producer/optimizer identity stays.

@@ -146,7 +146,7 @@ pub(crate) fn verify_graph(profile:&Value,g:&Value,b:&mut Budget<'_>)->Result<()
 }
 pub(crate) fn verify_objectives(profile:&Value,g:&Value,stage:&Value)->Result<()>{
     let rows=stage["objectives"].as_array().ok_or("E_MODEL: actual Artwork radiance objectives")?;
-    let count=rows.iter().filter(|r|r["output"].as_str().is_some_and(|v|v.starts_with("observed_radiance_"))||r["target"].as_str().is_some_and(|v|v.starts_with("/observed_radiance_"))).count();
+    let count=rows.iter().filter(|r|!(super::flow_detail::enabled(profile)&&super::flow_detail::is_port(&r["output"]))&&(r["output"].as_str().is_some_and(|v|v.starts_with("observed_radiance_"))||r["target"].as_str().is_some_and(|v|v.starts_with("/observed_radiance_")))).count();
     if !enabled(profile){if count!=0||stage["inputs"].get(EXTENT).is_some(){return Err("E_MODEL: undeclared radiance target supervision".into());}return Ok(());}
     let(_,h,w)=graph_shape(g)?;let levels=levels(h,w);
     if stage["inputs"][EXTENT]!=format!("/{EXTENT}")||count!=levels.len(){return Err("E_MODEL: actual observed radiance extent and objectives".into());}

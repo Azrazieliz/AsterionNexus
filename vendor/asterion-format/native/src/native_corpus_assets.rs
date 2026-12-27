@@ -505,7 +505,9 @@ impl NativeSession{
             }
         }
         if crate::owned_geometry_corpus_flow::enabled(architecture){
-            let heads=crate::native_session::initial_acquisition::geometry_corpus_publication_heads(architecture,b)?;
+            let hierarchy=crate::owned_geometry_hierarchy_evidence::eligible(&state["consumedCorpus"]["geometryHierarchyTeachers"],
+                &state["incrementalLineage"]["retainedGeometryHierarchyTeachers"],&state["acquisitionCheckpoint"]);
+            let heads=crate::native_session::initial_acquisition::geometry_corpus_publication_heads(architecture,hierarchy,b)?;
             let workspace=crate::native_program::value_bytes(&heads,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: actual geometry production projection")?;
             let _head_workspace=self.reserve_external(workspace)?;
             for(name,head)in heads.as_object().ok_or("E_MODEL: actual acquired geometry production roster")?{
@@ -526,7 +528,7 @@ impl NativeSession{
                     "publication":{"schema":"asterion.acquired-geometry-production-head/1","operation":head["operation"],"kernel":kernel,
                         "program":program,"contract":head["contract"]}}));
             }
-            let auxiliaries=crate::native_session::initial_acquisition::geometry_corpus_auxiliary_operations(architecture,b)?;
+            let auxiliaries=crate::native_session::initial_acquisition::geometry_corpus_auxiliary_operations(architecture,hierarchy,b)?;
             for(name,publication)in auxiliaries.as_object().ok_or("E_MODEL: actual geometry ordinary production operations")?{
                 let entry=format!("geometry-production/{name}");
                 graphs.insert(format!("{model}/{entry}"),json!({"program":publication["program"],"contract":publication["contract"],
@@ -540,10 +542,11 @@ impl NativeSession{
             let _head_workspace=self.reserve_external(workspace)?;
             for(name,head)in heads.as_object().ok_or("E_MODEL: actual acquired animation production roster")?{
                 if name=="spatial-rotation" {
-                    let teacher=&state["consumedCorpus"]["authoredSpatialMotion"];
+                    let current=&state["consumedCorpus"]["authoredSpatialMotion"];
+                    let inherited=&state["incrementalLineage"]["retainedAuthoredSpatialTeacher"];
                     let actual=&state["acquisitionCheckpoint"]["parameters"]["parameter/spatial_plan.logits.weight"]["acquisition"]["evidence"];
-                    if teacher["schema"]!=crate::owned_spatial_rotation::MARKER||
-                        !actual.as_array().is_some_and(|roots|roots.contains(&teacher["sampleDigest"])){continue;}
+                    if ![current,inherited].into_iter().any(|teacher|teacher["schema"]==crate::owned_spatial_rotation::MARKER&&
+                        actual.as_array().is_some_and(|roots|roots.contains(&teacher["sampleDigest"]))){continue;}
                 }
 
                 b.branch()?;let mut graph=head["graph"].clone();let mut program=head["program"].clone();

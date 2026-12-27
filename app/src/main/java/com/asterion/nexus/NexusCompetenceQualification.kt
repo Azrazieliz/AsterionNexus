@@ -108,7 +108,7 @@ internal object NexusCompetenceQualification {
             "The exact preceding qualification must be available for this promotion"
         }
         val next=candidate.getJSONObject("journal")
-        if(next.has("capacityMigration"))require(verified.getBoolean("architectureChanged")){
+        if(next.has("capacityMigration")&&!next.has(NexusVoiceControllerRefresh.FIELD))require(verified.getBoolean("architectureChanged")){
             "The qualification must include the actual architecture migration"
         }
         NexusJointActivation.requirePair(c,pin.profile,report,current,candidate,verified,signal)

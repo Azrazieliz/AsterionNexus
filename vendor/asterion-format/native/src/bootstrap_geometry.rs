@@ -343,7 +343,7 @@ pub(super) fn compile(
 /// Recover the actual full E03 production head cuts from the optimizer's
 /// graph, not the historical measured strip or an independently initialized
 /// producer. Dynamic reference/rig schemas retain their actual input role.
-pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Value>{
+pub(super) fn corpus_publication_heads(arch:&Value,learned_hierarchy:bool,b:&mut Budget<'_>)->Result<Value>{
     if arch["profile"]!="E03"||arch["source"]["purpose"]!="owned-geometry-corpus-acquisition"{
         return Err("E_SCOPE: actual full E03 corpus production heads".into());
     }
@@ -382,7 +382,7 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
             _=>(graph.clone(),"tensor.program",boundary(&ports("inputs")?,&ports("outputs")?)),
         };
         if matches!(kernel,"tensor.program"|"tensor.flow"){specialist::tensor_boundary(&mut c,&graph)?;}
-        if role=="surface"&&source["nativeHierarchyTraining"]==crate::owned_geometry_hierarchy::MARKER{
+        if role=="surface"&&learned_hierarchy&&source["nativeHierarchyTraining"]==crate::owned_geometry_hierarchy::MARKER{
             let (layout,page)=crate::owned_geometry_hierarchy::schemas(&production["schema"])?;
             for (tag,schema) in [("assembly-layout",layout),("assembly-page",page)]{
                 let name=format!("{prefix}{tag}");let mut decoder=program.clone();decoder["schema"]=schema;
@@ -394,7 +394,7 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
     }
     Ok(Value::Object(result))
 }
-pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result<Value>{
+pub(super) fn corpus_auxiliary_operations(arch:&Value,learned_hierarchy:bool,b:&mut Budget<'_>)->Result<Value>{
     let source=&arch["source"];let profile=&source["geometryProfile"];let production=&source["geometryProduction"];
     let label=nonempty(profile,"id")?;let name=format!("produce/{label}");let prefix=format!("owned/{label}/");
     let vocabulary=source["ownedArchitecture"]["vocabulary"].as_u64().ok_or("E_MODEL: geometry tokenizer")?;
@@ -421,7 +421,7 @@ pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result
             &arch["programs"]["native-surface"],&arch["programs"]["reference-correspondence"],profile)?;
         deps.push("geometry-acquired:geometry-production/reference-correspondence".into());
     }
-    if source["nativeHierarchyTraining"]==crate::owned_geometry_hierarchy::MARKER{
+    if learned_hierarchy&&source["nativeHierarchyTraining"]==crate::owned_geometry_hierarchy::MARKER{
         hierarchy::wire(&mut controller,heads.get("surface").ok_or("E_MODEL: actual acquired layout/page head")?,profile)?;
         deps.push("geometry-acquired:geometry-production/assembly-layout".into());
         deps.push("geometry-acquired:geometry-production/assembly-page".into());

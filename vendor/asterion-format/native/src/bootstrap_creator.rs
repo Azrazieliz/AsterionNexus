@@ -436,7 +436,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             // Source grounding is based on actual local raster coordinates;
             // it cannot supply an answer key or turn provisional labels into truth.
             let initial=decoder["body"].take();
-            let grounded=|decoded:Value,context:Value|json!({"op":if profile=="K01"{"creator.ground-proposals-v9"}else if profile=="K03"{"creator.ground-proposals-v5"}else if profile=="K05"{"creator.ground-proposals-v7"}else if profile=="K02"{"creator.ground-proposals-v11"}else if profile=="K06"{"creator.ground-proposals-v12"}else{"creator.ground-proposals-v4"},"decoded":decoded,"context":context});
+            let grounded=|decoded:Value,context:Value|json!({"op":if profile=="K01"{"creator.ground-proposals-v9"}else if profile=="K03"{"creator.ground-proposals-v5"}else if profile=="K05"{"creator.ground-proposals-v7"}else if profile=="K02"{"creator.ground-proposals-v11"}else if profile=="K06"{"creator.ground-proposals-v13"}else{"creator.ground-proposals-v4"},"decoded":decoded,"context":context});
             let report=get(variable("grounded"),"/bounded_search/sourceGrounding");
             let correction=creator_grounding_context(input.clone(),report.clone());
             let corrected=grounded(call("decode-one",vec![correction]),input.clone());

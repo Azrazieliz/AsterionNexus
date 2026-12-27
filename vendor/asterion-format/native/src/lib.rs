@@ -79,6 +79,7 @@ mod owned_spatial_corpus_surface;
 mod owned_spatial_rotation;
 mod owned_spatial_enrollment;
 mod owned_geometry_hierarchy;
+mod owned_geometry_hierarchy_evidence;
 mod owned_spatial_corpus_texture;
 pub mod owned_poisson;
 mod owned_skin;

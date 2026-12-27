@@ -277,7 +277,7 @@ internal object NexusResponsiveMotion {
             require(metadata.getBoolean("complete")&&metadata.getString("profile")=="K06"&&
                 metadata.getString("namespace")==exact.namespace&&metadata.getString("revision")==exact.revision&&
                 metadata.getString("manifestChunk")==row.getString("manifestChunk"))
-            val exports=metadata.getJSONObject("exports");require(exports.has("motion.respond")||exports.has("motion.sample-timeline"))
+            val exports=metadata.getJSONObject("exports");require(exports.has("motion.respond")||exports.has("motion.sample-timeline")||exports.has("motion.sample-authored-timeline"))
             val id=exports.getJSONObject("asterion.profile").getString("object")
             val result=JSONObject(native.request(query("get").put("kind","objects").put("id",id)
                 .put("pointer","/payload/data/motion").put("limit",1).toString()))
@@ -293,10 +293,24 @@ internal object NexusResponsiveMotion {
             val temporal=if(exports.has("motion.sample-timeline")&&hasTemporal(drivers)){
                 sampleTemporal(drivers,frames,fps,loop,signal::throwIfCanceled){inputs->invoke("motion.sample-timeline",inputs)}
             }else null
-            // A selected native file has no usable receiver-space field if
-            // neither actual operation exposes an applicable authored one.
-            require(responsive!=null||temporal!=null){"The selected Motion has no authored displacement in this rig's screen coordinate system"}
-            combine(responsive,temporal)
+            // Separate exact source-owned driver roster: never change the
+            // existing responsive integrator, its state dimensions, or the
+            // existing temporal export's signed driver roster.
+            val composed=if(exports.has("motion.sample-authored-timeline")){
+                val law=motion.getJSONObject("authoredFiniteConstruction")
+                require(law.getBoolean("coexistsWithIndependentDriverRoster"))
+                val extension=law.getJSONObject("drivers")
+                val existingTargets=drivers.keys().asSequence().map{drivers.getJSONObject(it).getString("target")}.toSet()
+                require(extension.keys().asSequence().all{id->
+                    val d=extension.getJSONObject(id)
+                    !drivers.has(id)&&d.getString("target") !in existingTargets
+                }){"The source Motion extension overlaps the current independently authored driver roster"}
+                if(hasTemporal(extension))sampleTemporal(extension,frames,fps,loop,signal::throwIfCanceled){inputs->invoke("motion.sample-authored-timeline",inputs)}
+                else null
+            }else null
+            require(responsive!=null||temporal!=null||composed!=null){"The selected Motion has no authored displacement in this rig's screen coordinate system"}
+            val prior=if(responsive!=null||temporal!=null)combine(responsive,temporal) else null
+            combine(prior,composed)
         }
     }
 }

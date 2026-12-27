@@ -902,6 +902,9 @@ pub(crate) fn structure_style_regional(context:Value,b:&mut Budget,c:&AtomicBool
 pub(crate) fn enact_authored_motion(candidate:&mut Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     motion_construct::enact(candidate,context,b,c)
 }
+pub(crate) fn enact_composed_motion(candidate:&mut Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    motion_construct::enact_composed(candidate,context,b,c)
+}
 pub(crate) fn sample_authored_motion(drivers:&Value,times:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     motion_construct::sample(drivers,times,b,c)
 }

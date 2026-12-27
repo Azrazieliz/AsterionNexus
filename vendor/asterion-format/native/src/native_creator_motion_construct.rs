@@ -126,6 +126,70 @@ pub(super) fn enact(candidate:&mut Value,context:&Value,b:&mut Budget,c:&AtomicB
         "sourceLaw":report,"operation":op,"canonicalTruth":false,"independentlyAccepted":false}))
 }
 
+// Independent source law extension: leave the original driver's roster and
+// all of its existing operations exactly intact. Separate signed sampling
+// avoids accidentally changing a learned responsive state's dimensions or
+// duplicating an existing periodic contribution in the old sampler.
+pub(super) fn enact_composed(candidate:&mut Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if candidate["derivative"]!="K06"{return Ok(Value::Null)}
+    let Some(existing)=candidate["data"]["motion"]["drivers"].as_object().filter(|r|!r.is_empty())else{return enact(candidate,context,b,c)};
+    let Some(report)=acquire(context,b,c)?else{return Ok(Value::Null)};
+    let op="motion.sample-authored-timeline";let role="creator-authored-composed-timeline";
+    let policy=&context["ownerExportPolicy"];
+    if !policy.is_object()||!candidate["operations"].is_object()||!candidate["exports"].is_object()||
+        candidate["operations"].get(op).is_some()||candidate["exports"].get(op).is_some()||
+        candidate["data"]["motion"].get("authoredFiniteConstruction").is_some()||
+        candidate["mechanisms"].as_array().is_none_or(|rows|rows.iter().any(|row|row["key"]==role)){
+        return Ok(json!({"schema":"asterion.creator-authored-composed-motion/1","state":"unresolved-existing-motion-authority","sourceLaw":report,
+            "canonicalTruth":false,"independentlyAccepted":false}))
+    }
+    let mut occupied=BTreeSet::new();
+    for driver in existing.values(){
+        b.charge(1,c)?;
+        let Some(target)=driver["target"].as_str().filter(|s|!s.is_empty())else{return Ok(json!({
+            "schema":"asterion.creator-authored-composed-motion/1","state":"unresolved-existing-motion-target","sourceLaw":report,
+            "canonicalTruth":false,"independentlyAccepted":false}))};
+        occupied.insert(target);
+    }
+    // Only genuinely disjoint screen targets. Keep overlap available in
+    // the proposal receipt rather than overriding existing driver authority.
+    let mut disjoint=serde_json::Map::new();let mut overlapping=Vec::new();
+    for(id,driver)in report["drivers"].as_object().ok_or("E_TYPE: exact authored finite drivers")?{
+        b.charge(1,c)?;
+        let target=driver["target"].as_str().ok_or("E_TYPE: exact authored finite target")?;
+        if occupied.contains(target)||existing.contains_key(id){overlapping.push(id.clone());}
+        else{disjoint.insert(id.clone(),driver.clone());}
+    }
+    if disjoint.is_empty(){return Ok(json!({"schema":"asterion.creator-authored-composed-motion/1","state":"unresolved-overlapping-motion-targets",
+        "sourceLaw":report,"overlappingDrivers":overlapping,"canonicalTruth":false,"independentlyAccepted":false}))}
+    let mut proposed=candidate.clone();let mut retained=report.clone();
+    let retained_keys=report["keyframeEvidence"].as_array().ok_or("E_TYPE: acquired authored finite key witnesses")?
+        .iter().filter(|v|v["driver"].as_str().is_some_and(|id|disjoint.contains_key(id))).cloned().collect::<Vec<_>>();
+    retained["drivers"]=Value::Object(disjoint);
+    retained["keyframeEvidence"]=json!(retained_keys);
+    retained["coexistsWithIndependentDriverRoster"]=json!(true);
+    retained["overlappingDriversNotEnacted"]=json!(overlapping);
+    proposed["data"]["motion"]["authoredFiniteConstruction"]=retained.clone();
+    let reference=json!({"nativeRef":role});let mut boundary=contract();
+    boundary["id"]=json!("asterion.motion.sample-authored-timeline/1");
+    boundary["applicability"]=json!("owned-motion-sample-authored-timeline");
+    let query=json!({"op":"native.query","request":{"op":"record","fields":{"operation":{"op":"const","value":"get"},
+        "kind":{"op":"const","value":"objects"},"revision":{"op":"const","value":"self"},
+        "id":{"op":"const","value":{"nativeRef":"$profile"}},"limit":{"op":"const","value":1}}}});
+    let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},
+        "body":{"op":"let","bindings":[{"name":"profile","value":query}],"body":{"op":"motion.sample-authored-finite",
+            "drivers":{"op":"get","value":{"op":"var","name":"profile"},"path":"/records/0/payload/data/motion/authoredFiniteConstruction/drivers"},
+            "times":{"op":"input","path":"/times"}}}});
+    proposed["mechanisms"].as_array_mut().unwrap().push(json!({"key":role,"kernel":"native.program","mode":"deterministic","program":program,"contract":boundary}));
+    proposed["operations"][op]=reference.clone();
+    proposed["exports"][op]=json!({"object":reference,"contract":boundary,"policy":policy,"closureRoots":[
+        {"table":"mechanisms","id":reference},{"table":"objects","id":{"nativeRef":"$profile"}}]});
+    let size=crate::native_program::value_bytes(&proposed,b.max_bytes,0)?;b.reserve(size.checked_mul(3).ok_or("E_LIMIT: composed Motion proposal")?)?;
+    *candidate=proposed;
+    Ok(json!({"schema":"asterion.creator-authored-composed-motion/1","state":"source-derived-owned-composed-operation",
+        "sourceLaw":report,"enactedSourceLaw":retained,"operation":op,"canonicalTruth":false,"independentlyAccepted":false}))
+}
+
 pub(super) fn sample(drivers:&Value,times:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let drivers=drivers.as_object().ok_or("E_TYPE: owned authored finite Motion drivers")?;
     let times=times.as_array().ok_or("E_TYPE: actual sample clock")?;

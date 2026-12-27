@@ -201,7 +201,7 @@ internal object NexusJointActivation {
         val spec=checkNotNull(if(visual)store.imageReview(c,profile)else store.probeReview(c,profile)){"Freeze the production workload before learning"}
         val candidate=store.evidence(c,pin)
         require(spec.optBoolean("automatic")&&spec.getString("baseline")==base.sha&&
-            candidate.getJSONObject(if(visual)"imageEvidence" else "journal").getString("comparison")==p.digest(spec)){
+            NexusVoiceControllerRefresh.comparison(candidate.getJSONObject(if(visual)"imageEvidence" else "journal"))==p.digest(spec)){
             "This trial does not have a matching prospective production workload"
         }
         val selection=pair(spec)

@@ -164,7 +164,7 @@ internal object NexusArtworkTrainingSetup {
     /** The last successfully acquired sibling and exact previously learned
      * population. It can be an independently retained candidate; never invent
      * a cursor from scheduler progress or silently restart if it is missing. */
-    internal data class Prior(val proof:JSONObject,val candidateSha:String?=null,val capturePin:String?=null,val targetedCourse:Boolean=true,val soundCurriculum:String?=null){
+    internal data class Prior(val proof:JSONObject,val candidateSha:String?=null,val capturePin:String?=null,val targetedCourse:Boolean=true,val soundCurriculum:String?=null,val visualCurriculum:JSONObject?=null,val curriculumDeferred:Boolean=false){
         val job get()=proof.getString("job")
         val requestDigest get()=proof.getString("requestDigest")
         val creator get()=proof.getString("creatorSha")
@@ -218,16 +218,28 @@ internal object NexusArtworkTrainingSetup {
             ?:error("The earlier Artwork learning has no single retained construction population")
         return Prior(JSONObject().put("job",g.job).put("requestDigest",b.getString("requestDigest")).put("creatorSha",identity.getString("creator"))
             .put("sourceNamespace",g.namespace).put("sourceRevision",g.revision).put("targetNamespace",g.request.getString("namespace"))
-            .put("construction",p.copy(construction)),candidate.getString("sha256"),row.getJSONObject("preparedLibrary").getString("capturePin"),identity.has("targetedReplayCount"),row.getJSONObject("receipt").optString("soundCurriculum").takeIf{it.isNotEmpty()})
+            .put("construction",p.copy(construction)),candidate.getString("sha256"),row.getJSONObject("preparedLibrary").getString("capturePin"),identity.has("targetedReplayCount"),row.getJSONObject("receipt").optString("soundCurriculum").takeIf{it.isNotEmpty()},
+            row.getJSONObject("receipt").optJSONObject("visualCurriculum"),row.getJSONObject("receipt").optString("specialistCapacityDeferred").isNotEmpty())
     }
     /** Reuse the same exact parent at census, preparation and dispatch.
      * Ordinary background training never takes an unaccepted same-capture
      * candidate as its incumbent. An explicit Train retains its existing
      * review pathway. */
+    private fun artworkAutomaticReplayCount(c:Context,prior:Prior,count:Long):Long?{
+        val visual=prior.visualCurriculum
+        // An actual accepted new decoder has a demonstrably new flow
+        // objective; one targeted course is warranted even before this
+        // different objective has comparable paired losses. Do not retry
+        // a deferred resource grant or replay the completed objective.
+        if(!prior.curriculumDeferred&&visual?.optString("latentSubpixelDecoder")=="exact-original-latent-subpixel-decoder/1"&&
+            visual.optString("latentDetailEndpoint")!="exact-flow-original-latent-detail-endpoint/1")
+            return NexusTrainingEvidencePriority.targetedReplayCount(c,prior.job,count)
+        return NexusTrainingEvidencePriority.automaticReplayCount(c,prior.job,count,!prior.targetedCourse)
+    }
     private fun automaticParent(c:Context,profile:String,capture:String,prior:Prior?):Boolean{
         if(prior==null||prior.capturePin!=capture||prior.candidateSha==null||!NexusArtworkLearning.enabled(c,profile))return false
         val head=runCatching{NexusIntegratedExecutables.acceptedCorpusHead(c,profile)}.getOrNull()?:return false
-        return head.sha==prior.candidateSha&&NexusTrainingEvidencePriority.automaticReplayCount(c,prior.job,prior.count,!prior.targetedCourse)!=null
+        return head.sha==prior.candidateSha&&artworkAutomaticReplayCount(c,prior,prior.count)!=null
     }
     internal fun artworkCourseParent(c:Context,account:String,capture:String,signal:CancellationSignal,profile:String):Prior?{
         val explicit=NexusArtworkLearning.explicitTrain(c,profile)
@@ -581,7 +593,10 @@ internal object NexusArtworkTrainingSetup {
         require(bound.keys==roles.toSet())
         val keys=seed.admission.trust.getJSONObject("trustedKeys").getJSONArray(seed.namespace);require(keys.length()==1)
         val signer=keys.getString(0);require(NexusExecutableKeys.retainedPublicKey(c)==signer)
-        if(prior!=null)require(prior.namespace==seed.namespace&&prior.revision==seed.revision&&prior.creator==seed.sha){"The earlier animation checkpoint has a different signed topology"}
+        val bridge=seed.enrollmentSuccessor?.takeIf{prior!=null&&prior.revision!=seed.revision}
+        if(prior!=null)require(prior.namespace==seed.namespace&&(
+            prior.revision==seed.revision&&prior.creator==seed.sha||bridge!=null&&NexusIndependentAnimationSeed.matchesEnrollment(
+                bridge,seed.namespace,prior.revision,prior.creator,seed.revision,seed.sha))){"The earlier animation checkpoint has a different signed topology"}
         val target=prior?.target?:NexusIntegratedExecutables.identity(c,"E04")
         val bindings=JSONObject().put("animation",bound.getValue("construction"))
         val development=JSONObject().put("animation",bound.getValue("development"))
@@ -591,7 +606,7 @@ internal object NexusArtworkTrainingSetup {
         val partition=checkNotNull(NexusNativePreparation.read(c,bound.getValue("construction").getString("jobId")))
             .getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition")
         val fresh=if(prior==null)count else partition.getLong("freshConstructionCount")
-        val focus=if(fresh==0L&&prior!=null)partition.optJSONObject("sourceSelection")?.optJSONObject(NexusAnimationReplayFocus.FIELD)else null
+        val focus=if(fresh==0L&&prior!=null&&bridge==null)partition.optJSONObject("sourceSelection")?.optJSONObject(NexusAnimationReplayFocus.FIELD)else null
         if(focus!=null){val parent=checkNotNull(prior);require(focus.getString("parentJob")==parent.job&&focus.getString("parentRequestDigest")==parent.requestDigest)}
         val group=focus?.getString("group")
         val targeted=if(fresh==0L)prior?.let{if(automatic)NexusTrainingEvidencePriority.automaticReplayCount(c,it.job,count,!it.targetedCourse,animationGroup=group) else NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,count,animationGroup=group)}?:return State.NO_NEW_ORIGINALS else null
@@ -610,6 +625,7 @@ internal object NexusArtworkTrainingSetup {
             .put("capture",NexusLibraryPreparedTraining.capture(scope,catalogue).capturePin).put("creator",seed.sha).put("revision",seed.revision).put("signer",signer).put("target",target)
             .put("construction",bindings).put("development",development).put("sealed",sealed).put("trainingSource",animationSelection(c)).put("animationCurriculumRevision",2)
         if(prior!=null)identity.put("incrementalParent",prior.proof).put("freshConstructionCount",fresh)
+        if(bridge!=null)identity.put("sourceEnrollmentSuccessor",bridge)
         if(targeted!=null)identity.put("targetedReplayCount",targeted)
         if(focus!=null)identity.put(NexusAnimationReplayFocus.FIELD,focus)
         val id=p.digest(identity);val job="animation-"+id;val family=NexusAcquisitionReceipts.identity(seed.namespace,seed.revision,job,seed.file.name)
@@ -765,7 +781,7 @@ internal object NexusArtworkTrainingSetup {
             if(!explicit&&!automatic)return State.NO_NEW_ORIGINALS
             val available=NexusArtworkTrainingSetup.binding(parts.getValue("construction")).getLong("selectionCount")
             parent?.let{if(explicit)NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,available)
-                else NexusTrainingEvidencePriority.automaticReplayCount(c,it.job,available,!it.targetedCourse)}?:return State.NO_NEW_ORIGINALS
+                else artworkAutomaticReplayCount(c,it,available)}?:return State.NO_NEW_ORIGINALS
         }else null
         // Independently signed source-only image executable. Train acquires
         // its own weights from the real Library, never invokes File Creator.

@@ -147,6 +147,7 @@ fn extend(old:&Value,norm:usize,conv:usize,g:Layout,b:&mut Budget<'_>)->Result<V
     for(name,d)in declarations(g){if new["parameters"].get(&name).is_some(){return Err("E_CONFLICT: acquired coarse slot already exists".into());}new["parameters"][&name]=json!({"shape":d["shape"],"dtype":"f32le","owned_name":name.strip_prefix("parameter/").unwrap()});}Ok(new)
 }
 pub(crate) fn verify_tail(profile:&Value,g:&Value,start:usize,b:&mut Budget<'_>)->Result<()>{
+    let start=super::flow_detail::skip(profile,g,start)?;
     if !enabled(profile){
         if rows(g)?.len()!=start||g["inputs"].get(SUPPORT).is_some()||g["outputs"].get(OUTPUT).is_some(){return Err("E_MODEL: undeclared hierarchical velocity teacher".into());}return Ok(());
     }

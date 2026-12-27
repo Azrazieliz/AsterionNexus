@@ -255,10 +255,11 @@ internal object NexusProductionComparison {
         else->error("Unsupported comparison")
     }
     private fun probe(c:Context,revision:NexusPrivateReviewSource.Binding,native:org.asterion.runtime.NativePackage,
-                      case:JSONObject,seed:String,signal:CancellationSignal,spec:JSONObject,knowledge:JSONArray):JSONObject{
+                      case:JSONObject,seed:String,signal:CancellationSignal,spec:JSONObject,knowledge:JSONArray,refresh:Boolean=false):JSONObject{
         val request=JSONObject().put("method","nativeProductionProbe").put("expected",revision.revision)
             .put("seed",JSONArray(seed.chunked(2).map{it.toInt(16)}))
             .put("case",p.copy(case).apply{remove("truth");remove("source");remove("purpose");remove("caseId");remove(NexusDevelopmentAudio.FIELD)}).put("target",case.opt("truth"))
+        if(refresh)request.put("voiceControllerRefresh",NexusVoiceControllerRefresh.POLICY)
         if(knowledge.length()>0)request.put("visualKnowledge",knowledge)
             .put("producerNamespace",revision.namespace).put("producerSha256",revision.sha)
         if(spec.has("observationPolicy"))request.put("observationPolicy",spec.getString("observationPolicy"))
@@ -292,8 +293,8 @@ internal object NexusProductionComparison {
                 val case=cases.getValue(row.getString("case"))
                 val seed=row.getString("seed")
                 val observed=progress?.observe("after","probe",pin,case,seed){
-                    probe(c,pin,native,case,seed,signal,suite,knowledge)
-                }?:probe(c,pin,native,case,seed,signal,suite,knowledge)
+                    probe(c,pin,native,case,seed,signal,suite,knowledge,report.has(NexusVoiceControllerRefresh.FIELD))
+                }?:probe(c,pin,native,case,seed,signal,suite,knowledge,report.has(NexusVoiceControllerRefresh.FIELD))
                 val expected=row.getJSONObject("after")
                 if(observed.getString("outputDigest")!=expected.getString("outputDigest"))changed++
                 row.put("before",expected).put("after",observed)
@@ -331,7 +332,7 @@ internal object NexusProductionComparison {
         val spec=store.probeReview(c,pin.profile)
         val journal=candidate.getJSONObject("journal")
         if(spec==null||!spec.optBoolean("automatic")||spec.getString("baseline")!=baseline||
-            journal.optString("comparison")!=p.digest(spec))return verdict("incomplete","No matching prospective comparison was frozen before learning.")
+            NexusVoiceControllerRefresh.comparison(journal)!=p.digest(spec))return verdict("incomplete","No matching prospective comparison was frozen before learning.")
         val current=checkNotNull(store.current(c,pin.profile,signal)).binding
         if(current.sha!=baseline||current.namespace!=pin.namespace)
             return verdict("incomplete","The active revision or signing namespace differs from the trial baseline.")
@@ -340,11 +341,14 @@ internal object NexusProductionComparison {
             .getString("certificateDigest")==expectedCertificate){"The campaign qualification changed before measurement"}
         val prior=store.learningEvidence(store.evidence(c,current))
         val transition=NexusVoiceTopologyTransition.matchesJournal(journal,current,prior)
-        if(prior==null||!transition&&prior.getString("checkpointSha256")!=journal.optString("parentCheckpoint"))
+        val refresh=prior!=null&&pin.profile=="E06"&&NexusVoiceControllerRefresh.matches(journal,current.sha,current.revision,prior,spec)
+        if(journal.has(NexusVoiceControllerRefresh.FIELD)&&!refresh)return verdict("incomplete","The exact Voice controller refresh source changed.")
+        if(prior==null||!transition&&!refresh&&prior.getString("checkpointSha256")!=journal.optString("parentCheckpoint"))
             return verdict("incomplete","The exact learning parent or authorized Voice topology comparison baseline could not be established.")
         report.put("specification",p.digest(spec)).put("parentCheckpoint",prior.getString("checkpointSha256"))
         if(transition)report.put("voiceTopologyTransition",journal.getJSONObject("voiceTopologyTransition"))
-        report.put("capacityMigration",journal.optJSONObject("capacityMigration"))
+        if(refresh)report.put(NexusVoiceControllerRefresh.FIELD,journal.getJSONObject(NexusVoiceControllerRefresh.FIELD))
+        if(!refresh)report.put("capacityMigration",journal.optJSONObject("capacityMigration"))
         if(spec.optString("policy")!=NexusPairedDecision.policy)
             return verdict("incomplete","Reserve a fresh suite with the current measurement policy.")
         val cases=spec.getJSONArray("cases").rows()
@@ -367,8 +371,12 @@ internal object NexusProductionComparison {
             return verdict("incomplete","A comparison source overlaps a known learning root.")
         report.put("frozenCases",p.copy(spec)).put("independence","Frozen inputs and known source digests checked. Related works, paraphrases and historical overlap are unverified.")
         try{
-            NexusCreatorTraining.verifyTrial(c,journal,pin.profile,signal)
-            if(pin.profile=="E06")journal.optJSONObject(NexusVoiceSupervisedCorrection.FIELD)?.let{marker->
+            if(refresh){
+                val terminal=checkNotNull(NexusCreatorTraining.fullTerminal(c,journal.getString("job"),"E06",signal))
+                require(terminal.requestSha==journal.getString("requestSha256")&&terminal.checkpointSha==journal.getString("checkpointSha256")&&
+                    terminal.approval==journal.getString("approvalBinding"))
+            }else NexusCreatorTraining.verifyTrial(c,journal,pin.profile,signal)
+            if(pin.profile=="E06"&&!refresh)journal.optJSONObject(NexusVoiceSupervisedCorrection.FIELD)?.let{marker->
                 report.put(NexusVoiceSupervisedCorrection.FIELD,p.copy(marker))
                 NexusVoiceCorrectiveComparison.admit(pin.profile,report)
             }
@@ -389,8 +397,8 @@ internal object NexusProductionComparison {
                         val seed=m.getString("seed")
                         val case=indexed.getValue(m.getString("case"))
                         val output=progress?.observe(name,"probe",revision,case,seed){
-                            probe(c,revision,native,case,seed,signal,spec,knowledge)
-                        }?:probe(c,revision,native,case,seed,signal,spec,knowledge)
+                            probe(c,revision,native,case,seed,signal,spec,knowledge,refresh)
+                        }?:probe(c,revision,native,case,seed,signal,spec,knowledge,refresh)
                         m.put(name,output)
                     }
                 }

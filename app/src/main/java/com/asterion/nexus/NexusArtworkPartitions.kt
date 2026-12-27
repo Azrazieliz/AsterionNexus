@@ -370,7 +370,7 @@ internal object NexusArtworkPartitions {
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         val selection=NexusTrainingEvidencePriority.selection(c,NexusArtworkTrainingSetup.animationSelection(c),prior)
-        if(NexusTrainingEvidencePriority.exact(selection.optString(NexusTrainingEvidencePriority.FIELD)))prior?.let{
+        if(seed.enrollmentSuccessor?.optString("parentRevision")!=prior?.revision&&NexusTrainingEvidencePriority.exact(selection.optString(NexusTrainingEvidencePriority.FIELD)))prior?.let{
             NexusAnimationReplayFocus.marker(c,it)?.let{focus->selection.put(NexusAnimationReplayFocus.FIELD,focus)}
         }
         NexusNativeHost.initialize(c)

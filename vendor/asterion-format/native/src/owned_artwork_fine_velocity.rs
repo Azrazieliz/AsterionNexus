@@ -95,13 +95,14 @@ fn extend(old:&Value,norm:usize,base:usize,g:Layout,b:&mut Budget<'_>)->Result<V
         next["parameters"][&name]=json!({"shape":d["shape"],"dtype":"f32le","owned_name":name.strip_prefix("parameter/").unwrap()});}Ok(next)
 }
 pub(crate) fn verify_tail(profile:&Value,g:&Value,start:usize,b:&mut Budget<'_>)->Result<()>{
+    let start=super::super::flow_detail::skip(profile,g,start)?;
     if !enabled(profile){
         if super::rows(g)?.len()!=start||g["outputs"].get(OUTPUT).is_some(){return Err("E_MODEL: undeclared fine velocity teacher".into());}return Ok(());
     }
     let(_,_,layout)=split_anchor(g,b)?;
     let (tail,output)=teacher(layout,g["outputs"]["velocity"].as_str().ok_or("E_MODEL: actual composed fine velocity")?,
         g["outputs"][super::OUTPUT].as_str().ok_or("E_MODEL: actual original coarse velocity teacher")?,start);
-    if super::rows(g)?.get(start..)!=Some(tail.as_slice())||g["outputs"][OUTPUT]!=output{return Err("E_MODEL: exact original complementary high-frequency teacher".into());}Ok(())
+    if super::rows(g)?.get(start..start+tail.len())!=Some(tail.as_slice())||g["outputs"][OUTPUT]!=output||super::super::flow_detail::skip(profile,g,start+tail.len())?!=super::rows(g)?.len(){return Err("E_MODEL: exact original complementary high-frequency teacher".into());}Ok(())
 }
 pub(crate) fn verify_objectives(profile:&Value,stage:&Value)->Result<()>{
     let rows=stage["objectives"].as_array().ok_or("E_MODEL: actual fine velocity objective list")?;

@@ -789,13 +789,16 @@ internal object NexusKnowledgeFiles {
                             }else if(derivative=="K06"){
                                 val exports=metadata.getJSONObject("exports")
                                 require(listOf("motion.evaluate","motion.sample-fields","motion.sample-timeline",
-                                    "motion.sample-observed-interval","motion.respond").any{exports.has(it)})
+                                    "motion.sample-observed-interval","motion.respond","motion.sample-authored-timeline").any{exports.has(it)})
                                 val identity=member("/payload/data/motion/identity") as JSONObject
                                 val drivers=member("/payload/data/motion/drivers") as JSONObject
+                                val attached=if(exports.has("motion.sample-authored-timeline"))
+                                    member("/payload/data/motion/authoredFiniteConstruction/drivers") as JSONObject else null
                                 observed.put("title",identity.optString("title").ifBlank{
                                     identity.optString("name").ifBlank{grant.request.getString("identity")}})
-                                    .put("motionDriverCount",drivers.length()).put("responsiveMotion",exports.has("motion.respond"))
-                                    .put("temporalMotion",exports.has("motion.sample-timeline")&&NexusResponsiveMotion.hasTemporal(drivers))
+                                    .put("motionDriverCount",drivers.length()+(attached?.length()?:0)).put("responsiveMotion",exports.has("motion.respond"))
+                                    .put("temporalMotion",exports.has("motion.sample-timeline")&&NexusResponsiveMotion.hasTemporal(drivers)||
+                                        attached?.let(NexusResponsiveMotion::hasTemporal)==true)
                             }else{
                                 val exports=metadata.getJSONObject("exports")
                                 // A Methodology must own the real constructor,

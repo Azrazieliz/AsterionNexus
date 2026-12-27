@@ -74,7 +74,7 @@ pub(crate) fn verify_graph(profile:&Value,g:&Value,codec:&Value,b:&mut Budget<'_
     let s=suffix(g,codec,b)?;
     let coarse=super::coarse_velocity::enabled(profile);
     if rows(g)?.get(end..end+s.nodes.len())!=Some(s.nodes.as_slice())||g["inputs"][radiance::EXTENT]!=s.extent||
-        g["outputs"].as_object().is_none_or(|v|v.len()!=s.outputs.len()+1+usize::from(coarse)+usize::from(super::fine_velocity::enabled(profile)))||
+        g["outputs"].as_object().is_none_or(|v|v.len()!=s.outputs.len()+1+usize::from(coarse)+usize::from(super::fine_velocity::enabled(profile))+super::flow_detail::output_count(profile,g))||
         s.outputs.iter().any(|(k,v)|g["outputs"][k]!=*v)||
         s.parameters.iter().any(|(k,v)|g["parameters"][k]!=*v){
         return Err("E_MODEL: actual exact shared foundation decoder teacher".into());

@@ -542,12 +542,18 @@ pub(crate) fn ground_proportional_methodology(decoded:&Value,context:&Value,b:&m
     ground_policy(decoded,context,true,true,true,false,true,true,true,b,c)
 }
 pub(crate) fn ground_authored_motion(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    ground_authored_motion_policy(decoded,context,false,b,c)
+}
+pub(crate) fn ground_composed_motion(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    ground_authored_motion_policy(decoded,context,true,b,c)
+}
+fn ground_authored_motion_policy(decoded:&Value,context:&Value,composed:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut out=ground_methodology(decoded,context,b,c)?;
     let Some(values)=out["values"].as_array_mut()else{return Ok(out)};
     for row in values{
         let Ok(mut candidate)=creator_tree::materialize_proposal(&row["value"])else{continue};
-        let receipt=crate::native_program::creator_semantics::enact_authored_motion(&mut candidate,context,b,c)?;
-        if receipt["state"]=="source-derived-owned-finite-operation"{
+        let receipt=if composed{crate::native_program::creator_semantics::enact_composed_motion(&mut candidate,context,b,c)?}else{crate::native_program::creator_semantics::enact_authored_motion(&mut candidate,context,b,c)?};
+        if matches!(receipt["state"].as_str(),Some("source-derived-owned-finite-operation"|"source-derived-owned-composed-operation")){
             let raw=row["value"].take();let tree=creator_tree::type_proposal(&candidate)?;
             row["preEnactmentTree"]=raw;row["value"]=tree;
         }

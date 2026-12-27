@@ -149,7 +149,7 @@ fn compact_narrative_observation(literal:&str,readback:&Value,b:&mut Budget<'_>)
         // never transform multiple windows into alternative whole readings.
         // A claim touching a forced boundary lacks its full context.
         let mut bounds=literal.char_indices().map(|(i,_)|i).collect::<Vec<_>>();bounds.push(literal.len());
-        let mut cursor=0usize;let mut claims=Vec::new();let mut alternatives=0usize;
+        let mut cursor=0usize;let mut claims=Vec::new();let mut alternatives=0usize;let mut forced_edges=std::collections::BTreeMap::new();let mut previous_start=0usize;
         for window in windows{
             b.charge(1,0)?;
             let start=usize::try_from(window["globalScalarStart"].as_u64().ok_or("E_SCOPE: narrative window start")?)?;
@@ -157,7 +157,8 @@ fn compact_narrative_observation(literal:&str,readback:&Value,b:&mut Budget<'_>)
             if start!=cursor||end<=start||end>=bounds.len()||window["globalByteStart"]!=bounds[start]||window["globalByteEnd"]!=bounds[end]{
                 return Err("E_INTEGRITY: narrative windows do not cover the exact literal".into());
             }
-            cursor=end;
+            if start>0&&window["leftBoundaryCandidate"]==false{forced_edges.insert(start,(previous_start,end));}
+            previous_start=start;cursor=end;
             let observation=&window["observation"];
             if observation["parserProgramDigest"]!=readback["parserProgramDigest"]||observation.get("windowObservations").is_some(){
                 return Err("E_INTEGRITY: narrative window acquired parser identity".into());
@@ -174,10 +175,44 @@ fn compact_narrative_observation(literal:&str,readback:&Value,b:&mut Budget<'_>)
             }
         }
         if cursor!=bounds.len()-1{return Err("E_INCOMPLETE: narrative literal window coverage".into());}
+        let mut bridge_count=0usize;
+        if readback["bridgeObservationPolicy"]=="forced-primary-source-bridges/1"{
+            let mut owned=std::collections::BTreeSet::new();
+            let bridges=readback["bridgeObservations"].as_array().ok_or("E_TYPE: acquired narrative bridges")?;
+            for bridge in bridges{
+                b.charge(1,0)?;
+                let scalar=|key:&str|->Result<usize>{Ok(usize::try_from(bridge[key].as_u64().ok_or("E_SCOPE: narrative bridge coordinate")?)?)};
+                let a=scalar("globalScalarStart")?;let z=scalar("globalScalarEnd")?;let edge=scalar("crossesScalarBoundary")?;
+                let Some(&(lo,hi))=forced_edges.get(&edge)else{return Err("E_SCOPE: bridge is not on an actual forced primary edge".into())};
+                if !(lo<=a&&a<edge&&edge<z&&z<=hi&&z<bounds.len())||!owned.insert(edge)||
+                    bridge["globalByteStart"]!=bounds[a]||bridge["globalByteEnd"]!=bounds[z]||bridge["crossesByteBoundary"]!=bounds[edge]{
+                    return Err("E_INTEGRITY: narrative bridge original span or owner changed".into())
+                }
+                let observation=&bridge["observation"];
+                if observation["parserProgramDigest"]!=readback["parserProgramDigest"]||observation.get("windowObservations").is_some(){
+                    return Err("E_INTEGRITY: narrative bridge parser identity".into());
+                }
+                let literal_part=&literal[bounds[a]..bounds[z]];
+                if let Some(local)=compact_narrative_observation(literal_part,observation,b)?{
+                    for claim in local["claims"].as_array().into_iter().flatten(){
+                        let start=a+usize::try_from(claim["span"][0].as_u64().ok_or("E_SCOPE: bridge claim start")?)?;
+                        let end=a+usize::try_from(claim["span"][1].as_u64().ok_or("E_SCOPE: bridge claim end")?)?;
+                        // Only literal cross-edge claims, with entire parsed
+                        // clause context at both ends. No second observation
+                        // count for primary material or invented continuity.
+                        if !(start<edge&&edge<end)||(start==a&&a>0)||(end==z&&z<bounds.len()-1){continue}
+                        let mut global=claim.clone();global["span"]=json!([start,end]);
+                        if !claims.contains(&global){claims.push(global);bridge_count+=1;}
+                    }
+                }
+            }
+        }
         if claims.is_empty(){return Ok(None)}
-        return Ok(Some(json!({"schema":"asterion.writing-narrative-observation/1","literalSha256":sha_text(literal),
+        let mut result=json!({"schema":"asterion.writing-narrative-observation/1","literalSha256":sha_text(literal),
             "parserProgramDigest":readback["parserProgramDigest"],"alternatives":alternatives,"claims":claims,
-            "windowLocalObservation":true,"crossWindowSemanticContinuityUnverified":true,"independentAcceptance":false,"canonicalWrite":false})))
+            "windowLocalObservation":true,"crossWindowSemanticContinuityUnverified":true,"independentAcceptance":false,"canonicalWrite":false});
+        if readback["bridgeObservationPolicy"]=="forced-primary-source-bridges/1"{result["crossEdgeClaimsFromSameOriginal"]=json!(bridge_count);}
+        return Ok(Some(result))
     }
     if readback["boundedSearch"]["truncated"]!=false{return Ok(None)}
     let Some(readings)=readback["readings"].as_array().filter(|v|!v.is_empty())else{return Ok(None)};
@@ -809,6 +844,33 @@ mod tests{
         let carried=compact_narrative_observation(&literal,&receipt,&mut b)?.unwrap();
         assert_eq!(carried["claims"].as_array().unwrap().len(),1);assert_eq!(carried["claims"][0]["span"],json!([6,9]));
         assert_eq!(carried["claims"][0]["spanSha256"],sha_text("key"));assert_eq!(carried["crossWindowSemanticContinuityUnverified"],true);Ok(())
+    }
+
+    #[test]
+    fn exact_bridge_recovers_cross_edge_event_relation_without_double_counting()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let literal="雪。A left before B arrived. End.";
+        let mut bounds=literal.char_indices().map(|(i,_)|i).collect::<Vec<_>>();bounds.push(literal.len());
+        let parser="a".repeat(64);let edge=11;let final_scalar=bounds.len()-1;
+        let row=|a:usize,z:usize,left:bool,right:bool,claims:Vec<Value>|json!({
+            "globalScalarStart":a,"globalScalarEnd":z,"globalByteStart":bounds[a],"globalByteEnd":bounds[z],
+            "leftBoundaryCandidate":left,"rightBoundaryCandidate":right,"observation":{"literalSha256":sha_text(&literal[bounds[a]..bounds[z]]),
+                "parserProgramDigest":parser,"observerExecuted":true,"boundedSearch":{"truncated":false},
+                "readings":[{"check":{"completeLiteralCoverage":true,"claims":claims}}]}});
+        let atom=json!({"predicate":"before","scope":"chapter","negative":false,
+            "arguments":[{"entity":"leave","type":"event"},{"entity":"arrive","type":"event"}]});
+        let exact=json!({"claim":atom,"literal":{"commitment":"asserted","speaker":null,
+            "span":{"start":1,"end":25,"text":&literal[bounds[2]..bounds[26]]}}});
+        let mut bridge=row(1,final_scalar,true,true,vec![exact]);bridge["crossesScalarBoundary"]=json!(edge);bridge["crossesByteBoundary"]=json!(bounds[edge]);
+        let mut readback=json!({"literalSha256":sha_text(literal),"parserProgramDigest":parser,"observerExecuted":true,
+            "windowObservations":[row(0,edge,true,false,vec![]),row(edge,final_scalar,false,true,vec![])],
+            "bridgeObservationPolicy":"forced-primary-source-bridges/1","bridgeObservations":[bridge]});
+        let recovered=compact_narrative_observation(literal,&readback,&mut b)?.unwrap();
+        assert_eq!(recovered["claims"][0]["span"],json!([2,26]));assert_eq!(recovered["crossEdgeClaimsFromSameOriginal"],1);
+        assert_eq!(recovered["claims"][0]["atom"]["predicate"],"before");
+        assert_eq!(recovered["claims"][0]["spanSha256"],sha_text(&literal[bounds[2]..bounds[26]]));
+        readback["bridgeObservations"][0]["crossesByteBoundary"]=json!(edge);
+        assert!(compact_narrative_observation(literal,&readback,&mut b).is_err());Ok(())
     }
 
     #[test]

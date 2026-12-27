@@ -270,6 +270,36 @@ fn parser_windows(text:&str,capacity:usize,mut count:impl FnMut(&str)->Result<us
     }
     Ok(windows)
 }
+// Recover semantic clauses crossing a forced primary edge from the actual
+// acquired parser, not from joining inferred claims. Balanced growth admits
+// both sides on the exact tokenizer, then uses spare room on either side.
+fn parser_bridge(text:&str,bounds:&[usize],lo:usize,edge:usize,hi:usize,capacity:usize,
+    mut count:impl FnMut(&str)->Result<usize>)->Result<Option<(usize,usize,usize,usize)>>{
+    if !(lo<edge&&edge<hi&&hi<bounds.len()){return Err("E_SCOPE: exact adjacent literary windows".into())}
+    let mut a=edge-1;let mut z=edge+1;
+    if count(&text[bounds[a]..bounds[z]])?>capacity{return Ok(None)}
+    let max=(edge-lo).min(hi-edge);
+    let mut good=1;let mut bad=max+1;
+    while bad-good>1{
+        let mid=good+(bad-good)/2;
+        if count(&text[bounds[edge-mid]..bounds[edge+mid]])?<=capacity{good=mid;}else{bad=mid;}
+    }
+    a=edge-good;z=edge+good;
+    // Keep both sides even if one side is much shorter in scalar count.
+    let mut low=lo;let mut high=a;
+    while low<high{
+        let mid=low+(high-low)/2;
+        if count(&text[bounds[mid]..bounds[z]])?<=capacity{high=mid;}else{low=mid+1;}
+    }
+    a=high;
+    let mut low=z;let mut high=hi;
+    while low<high{
+        let mid=low+(high-low+1)/2;
+        if count(&text[bounds[a]..bounds[mid]])?<=capacity{low=mid;}else{high=mid-1;}
+    }
+    z=low;
+    Ok(Some((a,z,bounds[a],bounds[z])))
+}
 fn observe(record_frontier:bool,text:&str,memory:&Value,protocol:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let one=observe_single(record_frontier,text,memory,protocol,source,b,c)?;
     if one["sourceExceedsParserCapacity"]!=true{return Ok(one)}
@@ -278,7 +308,7 @@ fn observe(record_frontier:bool,text:&str,memory:&Value,protocol:&Value,source:&
     b.reserve((text.len()as u64).checked_mul(64).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: literary window bounds")?)?;
     let windows=parser_windows(text,capacity,|part|super::literal_observed_tokens(part.as_bytes(),&parser["tokenizer"],b,c).map(|t|t.len()))?;
     let mut records=Vec::new();let mut all_executed=true;let mut all_complete=true;let mut local_opposition=0usize;let mut prior_strong=true;
-    for (a,z,byte_a,byte_z,strong) in windows{
+    for &(a,z,byte_a,byte_z,strong) in &windows{
         b.charge(1,c)?;
         let literal=&text[byte_a..byte_z];
         let observation=b.with_live_scope(|b|observe_single(record_frontier,literal,memory,protocol,source,b,c))?;
@@ -289,10 +319,31 @@ fn observe(record_frontier:bool,text:&str,memory:&Value,protocol:&Value,source:&
             "leftBoundaryCandidate":prior_strong,"rightBoundaryCandidate":strong,"observation":observation});
         retain(&row,b,c)?;records.push(row);prior_strong=strong;
     }
-    let report=json!({"literalSha256":one["literalSha256"],"parserProgramDigest":one["parserProgramDigest"],"acquiredComponent":protocol["acquiredComponent"],
+    let mut bridges=Vec::new();
+    if protocol["bridgeObservationPolicy"]=="forced-primary-source-bridges/1"{
+        let mut bounds=text.char_indices().map(|(i,_)|i).collect::<Vec<_>>();bounds.push(text.len());
+        for adjacent in windows.windows(2){
+            let (lo,edge,_,edge_byte,strong)=adjacent[0];
+            let (next,hi,_,_,_)=adjacent[1];
+            if strong{continue}
+            if edge!=next{return Err("E_INTEGRITY: discontinuous primary literary windows".into())}
+            b.charge(1,c)?;
+            let Some((a,z,byte_a,byte_z))=parser_bridge(text,&bounds,lo,edge,hi,capacity,
+                |part|super::literal_observed_tokens(part.as_bytes(),&parser["tokenizer"],b,c).map(|t|t.len()))? else{continue};
+            let observation=b.with_live_scope(|b|observe_single(record_frontier,&text[byte_a..byte_z],memory,protocol,source,b,c))?;
+            let row=json!({"globalScalarStart":a,"globalScalarEnd":z,"globalByteStart":byte_a,"globalByteEnd":byte_z,
+                "crossesScalarBoundary":edge,"crossesByteBoundary":edge_byte,"observation":observation});
+            retain(&row,b,c)?;bridges.push(row);
+        }
+    }
+    let mut report=json!({"literalSha256":one["literalSha256"],"parserProgramDigest":one["parserProgramDigest"],"acquiredComponent":protocol["acquiredComponent"],
         "readings":[],"windowObservations":records,"observerExecuted":all_executed,"sourceConsistencyComplete":false,
         "contradicted":false,"windowLocalOppositionCount":local_opposition,"everyWindowLocallyComplete":all_complete,
         "frontierComplete":false,"crossWindowSemanticContinuityUnverified":true,"sameOwner":true,"canonicalWrite":false,"independentAcceptance":false});
+    if protocol["bridgeObservationPolicy"]=="forced-primary-source-bridges/1"{
+        report["bridgeObservationPolicy"]=protocol["bridgeObservationPolicy"].clone();
+        report["bridgeObservations"]=json!(bridges);
+    }
     retain(&report,b,c)?;Ok(report)
 }
 
@@ -592,6 +643,14 @@ pub(super) fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,b:
             rebuilt.push_str(&text[a..z]);cursor=z;if !strong{forced+=1;}
         }
         assert_eq!(rebuilt,text);assert!(forced>0);
+    }
+    #[test]fn acquired_bridge_has_exact_multilingual_context_on_both_sides(){
+        let text="Start 雪の鍵を拾い、それから帰った。End";
+        let mut bounds=text.char_indices().map(|(i,_)|i).collect::<Vec<_>>();bounds.push(text.len());
+        let edge=12;
+        let (a,z,ba,bz)=super::parser_bridge(text,&bounds,0,edge,bounds.len()-1,25,|part|Ok(part.len()+2)).unwrap().unwrap();
+        assert!(a<edge&&edge<z);assert_eq!(ba,bounds[a]);assert_eq!(bz,bounds[z]);assert!(bz-ba+2<=25);
+        assert!(super::parser_bridge(text,&bounds,0,edge,bounds.len()-1,2,|part|Ok(part.len()+2)).unwrap().is_none());
     }
     use super::*;
     fn atom(negative:bool)->Value{json!({"predicate":"holds","scope":"scene-one","negative":negative,"arguments":[{"entity":"A","type":"character"},{"entity":"key","type":"object"}]})}

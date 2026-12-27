@@ -77,7 +77,8 @@ internal object NexusAnimationTraining {
         val parent=if(capture==null)null else NexusArtworkTrainingSetup.prior(c,account,capture,signal,"E04",includeCurrent=true)
         if(background&&parent!=null&&!NexusArtworkTrainingSetup.automaticCorpusParent(c,"E04",parent))
             return Status("Review the latest Animation candidate before further automatic learning",choice=true)
-        val canTarget=parent?.let{if(background)it.capturePin==capture&&
+        val pendingSpatial=NexusIndependentAnimationSeed.spatialCoursePending(c,parent?.revision)
+        val canTarget=pendingSpatial||parent?.let{if(background)it.capturePin==capture&&
             NexusTrainingEvidencePriority.automaticReplayCount(c,it.job,it.count,!it.targetedCourse)!=null
             else NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,Long.MAX_VALUE)!=null}==true
         if(background&&parent!=null&&parent.capturePin==capture&&!canTarget)
@@ -106,8 +107,8 @@ internal object NexusAnimationTraining {
                 if(observed.bindings==null)Status(observed.message,pending=true)else {
                     val catalogue=review.observation?:return Status("Waiting for the retained Library catalogue",pending=true)
                     when(NexusArtworkTrainingSetup.prepareAnimation(c,actual,catalogue,seed,observed.bindings,signal,parent,background)){
-                        NexusArtworkTrainingSetup.State.PREPARED->Status("Starting native video and GIF acquisition",pending=true)
-                        NexusArtworkTrainingSetup.State.NO_NEW_ORIGINALS->Status("No new videos or GIFs since the retained learning run",choice=true)
+                        NexusArtworkTrainingSetup.State.PREPARED->Status("Starting native animation acquisition",pending=true)
+                        NexusArtworkTrainingSetup.State.NO_NEW_ORIGINALS->Status("No new animation originals since the retained learning run",choice=true)
                         NexusArtworkTrainingSetup.State.ALREADY_STARTED->Status("Reopen the retained Animation training run",choice=true)
                         else->Status("Waiting for native Animation acquisition",pending=true)
                     }

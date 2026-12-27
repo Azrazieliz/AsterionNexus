@@ -46,10 +46,11 @@ mod geometry;
 mod image_genesis;
 pub(crate) fn sound_corpus_publication_heads(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{sound::corpus_publication_heads(architecture,b)}
 pub(crate) fn sound_corpus_auxiliary_operations(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{sound::corpus_auxiliary_operations(architecture,b)}
+pub(crate) fn animation_spatial_source_successor(definition:&mut Value,tier:&str,b:&mut Budget<'_>)->Result<()>{animation::spatial_seed::derive(definition,tier,b)}
 pub(crate) fn animation_corpus_publication_heads(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{animation::corpus_publication_heads(architecture,b)}
 pub(crate) fn animation_corpus_auxiliary_operations(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{animation::corpus_auxiliary_operations(architecture,b)}
-pub(crate) fn geometry_corpus_publication_heads(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{geometry::corpus_publication_heads(architecture,b)}
-pub(crate) fn geometry_corpus_auxiliary_operations(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{geometry::corpus_auxiliary_operations(architecture,b)}
+pub(crate) fn geometry_corpus_publication_heads(architecture:&Value,learned_hierarchy:bool,b:&mut Budget<'_>)->Result<Value>{geometry::corpus_publication_heads(architecture,learned_hierarchy,b)}
+pub(crate) fn geometry_corpus_auxiliary_operations(architecture:&Value,learned_hierarchy:bool,b:&mut Budget<'_>)->Result<Value>{geometry::corpus_auxiliary_operations(architecture,learned_hierarchy,b)}
 pub(crate) fn artwork_corpus_publication_heads(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{
     image_genesis::corpus_publication_heads(architecture,b)
 }
@@ -1062,6 +1063,7 @@ pub(super) fn compile(
     document_program["semanticProduction"]=json!({"schema":"asterion.writing-semantic-production/1",
         "acquiredComponent":"duplex-semantic-parser","acquiredEntry":parser_stage["entry"],
         "sourceTokenCapacity":source_tokens,"sameOwnerIndependentAcceptance":false,
+        "bridgeObservationPolicy":"forced-primary-source-bridges/1",
         "parser":{"version":1,"origin":"asterion-developed","policy":parser_policy,"tokenizer":decode["tokenizer"],
             "token_input":"tokens","logits_output":"logits","numerical_policy":"strict-reference-v1",
             "context_inputs":{"source_text":"literal_tokens"},"schema":{"type":"null"},"schema_input":"value_schema",

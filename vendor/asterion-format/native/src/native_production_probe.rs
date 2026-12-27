@@ -743,6 +743,28 @@ impl NativeSession{
             let adapted=if profile==6{development.as_ref().map(|dev|dev.case_for(self,case,b)).transpose()?}else{None};
             let production_case=adapted.as_ref().unwrap_or(case);
             let (op,mut input)=self.production_inputs(profile,production_case,&q["seed"])?;
+            // Prospective controller-refresh comparison uses actual signed
+            // capabilities on each arm, not caller-selected phonemes or
+            // reference audio. Historical replay and ordinary probes are exact.
+            let mut pronunciation_refresh=false;let mut spectral_refresh=false;
+            if let Some(marker)=q.get("voiceControllerRefresh"){
+                if marker!="nexus.voice-controller-refresh/1"||profile!=6||q["method"]!="nativeProductionProbe"||replay||preview||development.is_none(){
+                    return Err("E_SCOPE: ordinary signed Voice controller refresh comparison".into())
+                }
+                if input["phones"].as_array().is_some_and(|x|x.is_empty())&&input["notes"].as_array().is_some_and(|x|x.is_empty()){
+                    let pid=m.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed Voice profile")?.object.to_string();
+                    let pr=self.source.record("objects",&pid,b)?.ok_or("E_INCOMPLETE: signed Voice profile object")?;
+                    let id=pr["payload"]["content"]["executable.production"][0].as_str().ok_or("E_INCOMPLETE: signed Voice production")?;
+                    let card=self.source.record("objects",id,b)?.ok_or("E_INCOMPLETE: signed Voice controller")?;
+                    use crate::native_program::{voice_pronunciation_choice as choice,voice_spectral_realization as spectrum};
+                    if card["payload"]["pronunciationChoicePolicy"]==choice::POLICY{
+                        input["voicePronunciationChoice"]=json!(choice::POLICY);input["voicePronunciationLanguage"]=json!("");pronunciation_refresh=true;
+                    }
+                    if card["payload"]["spectralRealizationPolicy"]==spectrum::POLICY{
+                        input["voiceSpectralRealizationPolicy"]=json!(spectrum::POLICY);spectral_refresh=true;
+                    }
+                }
+            }
             if profile==6&&foil.is_some(){
                 // Same producer envelope as nativeVoicePhrase, including
                 // an explicitly empty Knowledge list on the absence arm.
@@ -765,6 +787,12 @@ impl NativeSession{
             }
             let p=&r["objects"][1]["payload"];
             if !p.is_object(){return Err("E_INCOMPLETE: missing operational observation".into())}
+            if pronunciation_refresh&&p["pronunciationChoice"]["policy"]!=crate::native_program::voice_pronunciation_choice::POLICY{
+                return Err("E_INTEGRITY: actual acquired pronunciation refresh not executed".into())
+            }
+            if spectral_refresh&&p["spectralRealization"]["policy"]!=crate::native_program::voice_spectral_realization::POLICY{
+                return Err("E_INTEGRITY: actual acquired spectral refresh not executed".into())
+            }
             let (errors,scope)=match profile{
                 1|2=>(phone_output::visual(&r,target,b,&cancel)?,if target.get("detail").is_some(){"native pixel detail and reduced PNG reference"}else{"32 × 32 PNG projection"}),
                 3=>{

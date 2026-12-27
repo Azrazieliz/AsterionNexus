@@ -48,11 +48,42 @@ fn records(profile:&Value,program:&Value)->Result<(Value,Value,Value)>{
     data["standaloneGeometrySeed"]=marker.clone();
     Ok((p,a,marker))
 }
+fn animation_records(profile:&Value,program:&Value,prep:&Value,b:&mut Budget<'_>)->Result<(Value,Value,Value,Value)>{
+    let mut p=profile.clone();let mut a=program.clone();let mut prep=prep.clone();
+    if p["type"]!="asterion:profile"||a["type"]!="owned:native-program"||prep["type"]!="owned:native-program"{
+        return Err("E_INTEGRITY: exact independent E04 source record types".into());
+    }
+    let data=&mut p["payload"]["data"];let old=data["standaloneAnimationSeed"].clone();
+    if data["domain"]!="E04"||data["ownedModelState"]!="untrained-source"||
+        old["schema"]!="asterion.standalone-animation-training-source/1"||old["profile"]!="E04"{
+        return Err("E_SCOPE: exact independently signed E04 appearance source".into());
+    }
+    let tier=operative::field(&old["sourceTier"],"id")?;
+    let base=tier.strip_suffix("-appearance-memory-v1").filter(|base|matches!(*base,"professional"|"large"|"studio"))
+        .ok_or("E_SCOPE: retained direct E04 appearance V1 edition")?;
+    let next=format!("{base}{}",crate::owned_spatial_rotation::SUFFIX);
+    let architecture=data["architectureProviderOperations"]["E04"].as_array().filter(|v|v.len()==1)
+        .and_then(|v|v[0].as_str()).ok_or("E_MODEL: actual E04 provider")?.to_owned();
+    let sources=&mut data["animationCorpusTrainingProfiles"][&architecture];
+    let preparation=operative::field(sources,"preparation")?.to_owned();
+    // Apply exactly the same deterministic versioned source transformation
+    // as a fresh V2 seed, to the actual historical signed program bytes.
+    let mut definition=json!({"profile":"E04","sourceTier":old["sourceTier"],"architecture":architecture,"preparation":preparation,
+        "animationProfile":sources["animationProfile"],"animationSourcePolicy":sources["animationSourcePolicy"],
+        "programs":[{"operation":architecture,"program":a["payload"]},{"operation":preparation,"program":prep["payload"]}]});
+    crate::native_session::animation_spatial_source_successor(&mut definition,&next,b)?;
+    a["payload"]=definition["programs"][0]["program"].take();prep["payload"]=definition["programs"][1]["program"].take();
+    sources["animationProfile"]=definition["animationProfile"].take();sources["animationSourcePolicy"]=definition["animationSourcePolicy"].take();
+    let mut marker=old.clone();marker["sourceTier"]=definition["sourceTier"].take();data["standaloneAnimationSeed"]=marker.clone();
+    Ok((p,a,prep,marker))
+}
 struct Change{id:SemanticId,old:Digest,new:Digest,value:Value}
 struct Patch{changes:Vec<Change>,marker:Value,discovery:Value}
 fn patch(old:&Reader,b:&mut Budget<'_>)->Result<Patch>{
     let m=&old.manifest().manifest;
-    if m.profile!=Some(Profile::Executable(3))||old.authority()!=AuthorityState::Authorized||
+    let (domain,seed_key,curriculum)=match m.profile{Some(Profile::Executable(3))=>("E03","standaloneGeometrySeed",HIER),
+        Some(Profile::Executable(4))=>("E04","standaloneAnimationSeed",crate::owned_spatial_rotation::MARKER),_=>return Err("E_SCOPE: exact spatial source only".into())};
+    if old.authority()!=AuthorityState::Authorized||
         old.manifest().signatures.len()!=1||!m.validation_receipts.is_empty(){return Err("E_AUTHORITY: exact authorized standalone E03 source required".into());}
     let mut discovery=projection(&m.discovery)?;
     if discovery.get("spatialEnrollmentSuccessor").is_some(){return Err("E_SCOPE: retained source already evolved".into());}
@@ -61,9 +92,9 @@ fn patch(old:&Reader,b:&mut Budget<'_>)->Result<Patch>{
     let profile_hash=*objects.get(&profile_id.key().to_vec()).ok_or("E_MODEL: actual E03 profile")?;
     let profile=record(old,profile_hash,ChunkKind::OBJECT,b)?;
     let data=&profile["payload"]["data"];
-    if profile["id"]!=profile_id.to_string()||data["standaloneGeometrySeed"]!=discovery["standaloneGeometrySeed"]{
+    if profile["id"]!=profile_id.to_string()||data[seed_key]!=discovery[seed_key]{
         return Err("E_INTEGRITY: actual E03 source discovery/profile".into());}
-    let provider=data["architectureProviderOperations"]["E03"].as_array().filter(|r|r.len()==1)
+    let provider=data["architectureProviderOperations"][domain].as_array().filter(|r|r.len()==1)
         .and_then(|r|r[0].as_str()).ok_or("E_MODEL: actual E03 provider")?;
     let mechanism_id=m.exports.get(provider).ok_or("E_MODEL: actual E03 provider export")?.object;
     let mechanism_hash=*mechanisms.get(&mechanism_id.key().to_vec()).ok_or("E_MODEL: actual E03 provider mechanism")?;
@@ -76,15 +107,32 @@ fn patch(old:&Reader,b:&mut Budget<'_>)->Result<Patch>{
     let program_hash=*objects.get(&program_id.key().to_vec()).ok_or("E_MODEL: actual E03 provider program")?;
     let program=record(old,program_hash,ChunkKind::OBJECT,b)?;
     if program["id"]!=program_id.to_string(){return Err("E_INTEGRITY: actual E03 provider program identity".into());}
-    let (p,a,next)=records(&profile,&program)?;
-    let changes=vec![Change{id:profile_id,old:profile_hash,new:native_hash(&p,ChunkKind::OBJECT,b)?,value:p},
+    let mut extra=None;
+    let(p,a,next)=if domain=="E03"{records(&profile,&program)?}else{
+        let prep_name=operative::field(&data["animationCorpusTrainingProfiles"][provider],"preparation")?;
+        let mid=m.exports.get(prep_name).ok_or("E_MODEL: exact signed E04 preparation export")?.object;
+        let mh=*mechanisms.get(&mid.key().to_vec()).ok_or("E_MODEL: actual preparation mechanism")?;
+        let mr=record(old,mh,ChunkKind::MECHANISM,b)?;
+        if mr["id"]!=mid.to_string()||profile["payload"]["operations"][prep_name]!=mid.to_string(){
+            return Err("E_INTEGRITY: exact prior preparation linkage".into());}
+        let id:SemanticId=operative::field(&mr["payload"],"program")?.parse()?;
+        if id.namespace!=m.namespace||id==program_id||id==profile_id{return Err("E_SCOPE: exact distinct preparation program".into());}
+        let previous=*objects.get(&id.key().to_vec()).ok_or("E_MODEL: actual preparation program")?;
+        let record=record(old,previous,ChunkKind::OBJECT,b)?;
+        if record["id"]!=id.to_string(){return Err("E_INTEGRITY: actual E04 preparation program identity".into());}
+        let(p,a,new_prep,next)=animation_records(&profile,&program,&record,b)?;
+        extra=Some(Change{id,old:previous,new:native_hash(&new_prep,ChunkKind::OBJECT,b)?,value:new_prep});
+        (p,a,next)
+    };
+    let mut changes=vec![Change{id:profile_id,old:profile_hash,new:native_hash(&p,ChunkKind::OBJECT,b)?,value:p},
         Change{id:program_id,old:program_hash,new:native_hash(&a,ChunkKind::OBJECT,b)?,value:a}];
-    let marker=json!({"schema":MARKER,"profile":"E03","parentRevision":old.revision().to_string(),
-        "parentManifestChunk":old.commit().manifest_digest.to_string(),"oldTier":data["standaloneGeometrySeed"]["sourceTier"]["id"],
+    let mut marker=json!({"schema":MARKER,"profile":domain,"parentRevision":old.revision().to_string(),
+        "parentManifestChunk":old.commit().manifest_digest.to_string(),"oldTier":data[seed_key]["sourceTier"]["id"],
         "newTier":next["sourceTier"]["id"],"oldProfileRecord":changes[0].old.to_string(),"newProfileRecord":changes[0].new.to_string(),
         "oldProviderRecord":changes[1].old.to_string(),"newProviderRecord":changes[1].new.to_string(),
-        "exactChangedCurriculum":HIER,"sourceTopologyUnchanged":true,"numericalAllocation":false,"checkpointTransferred":false});
-    discovery["standaloneGeometrySeed"]=next;discovery["spatialEnrollmentSuccessor"]=marker.clone();
+        "exactChangedCurriculum":curriculum,"sourceTopologyUnchanged":true,"numericalAllocation":false,"checkpointTransferred":false});
+    if let Some(ch)=extra{marker["oldPreparationRecord"]=json!(ch.old.to_string());marker["newPreparationRecord"]=json!(ch.new.to_string());changes.push(ch);}
+    discovery[seed_key]=next;discovery["spatialEnrollmentSuccessor"]=marker.clone();
     Ok(Patch{changes,marker,discovery})
 }
 pub(crate) fn validate(old:&Reader,new:&Reader,b:&mut Budget<'_>)->Result<Value>{
@@ -120,14 +168,14 @@ pub(crate) fn validate(old:&Reader,new:&Reader,b:&mut Budget<'_>)->Result<Value>
                 include_replay:true,memory_bytes:memory,..Default::default()};
             crate::native_storage::plan(reader,&reader.manifest().manifest.required_roots(true),policy,b)?;
         }
-        Ok(json!({"schema":RECEIPT,"profile":"E03","namespace":a.namespace.to_string(),"parentRevision":old.revision().to_string(),
+        Ok(json!({"schema":RECEIPT,"profile":p.marker["profile"],"namespace":a.namespace.to_string(),"parentRevision":old.revision().to_string(),
             "successorRevision":new.revision().to_string(),"parentManifestChunk":old.commit().manifest_digest.to_string(),
             "successorManifestChunk":new.commit().manifest_digest.to_string(),"enrollment":p.marker,
             "actualSourceTopologyUnchanged":true,"checkpointTransferred":false}))
     })
 }
 pub(crate) fn stage_plan(q:&Value,b:&mut Budget<'_>)->Result<Value>{
-    if q["construct"]!=true||q["edit"]!=true||q["standaloneSpatialEnrollmentSuccessor"]!=true||q["profile"]!="E03"||
+    if q["construct"]!=true||q["edit"]!=true||q["standaloneSpatialEnrollmentSuccessor"]!=true||!matches!(q["profile"].as_str(),Some("E03"|"E04"))||
         q.as_object().is_none_or(|r|r.keys().any(|k|!matches!(k.as_str(),"construct"|"edit"|"standaloneSpatialEnrollmentSuccessor"|"namespace"|"profile"|
             "baseFile"|"expectedRevision"|"path"|"stagingPath"|"maximumCandidateBytes"|"budget"|"trustedKeys"|"revokedKeys"|"minimumEpochs"|"signingKeyFile"|"authorityEpoch"))){
         return Err("E_PERMISSION: exact private E03 source successor request".into());
@@ -135,7 +183,7 @@ pub(crate) fn stage_plan(q:&Value,b:&mut Budget<'_>)->Result<Value>{
     let trust=crate::native_construct::trust(q)?;
     let old=crate::native_open::reader(std::path::Path::new(operative::field(q,"baseFile")?),crate::native_storage::limits(b.limits.memory_bytes)?,
         Some(operative::field(q,"expectedRevision")?.parse()?),Some(&trust),b)?;
-    if old.manifest().manifest.namespace.to_string()!=operative::field(q,"namespace")?{return Err("E_AUTHORITY: exact source owner".into());}
+    if old.manifest().manifest.namespace.to_string()!=operative::field(q,"namespace")?||old.manifest().manifest.profile.map(|v|v.to_string()).as_deref()!=q["profile"].as_str(){return Err("E_AUTHORITY: exact source owner and profile".into());}
     let available=b.limits.memory_bytes.checked_sub(old.resident_bytes()?).filter(|v|*v>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: actual source owner reader")?;
     b.with_memory_cap(available,|b|{
         let p=patch(&old,b)?;let m=&old.manifest().manifest;let mut exports=Map::new();

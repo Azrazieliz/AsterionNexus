@@ -1150,6 +1150,26 @@ internal object NexusIntegratedExecutables {
         null
     }
 
+    /** Explicitly stage a refresh rather than modifying the already signed
+     * optimizer journal. No new training, no automatic activation. */
+    internal fun stageVoiceControllerRefresh(c:Context,baseline:BindingRefresh,suite:JSONObject):JSONObject=locked(c,"E06"){dir->
+        val identity=state(dir,"E06")
+        val revisions=identity.getJSONArray("revisions")
+        require(revisions.length()>0&&revisions.getString(revisions.length()-1)==baseline.sha&&
+            (identity.optJSONArray("candidates")?.length()?:0)==0&&identity.optJSONObject("learning")==null)
+        val prior=read(File(dir,baseline.sha+".json")).getJSONObject("journal")
+        require(p.same(suite,identity.getJSONObject("probeReview")))
+        val marker=NexusVoiceControllerRefresh.record(baseline.sha,baseline.revision,prior,suite)
+        val acquisition=identity.getJSONObject("acquisition")
+        require(acquisition.getString("checkpointSha256")==prior.getString("checkpointSha256")&&
+            acquisition.getString("requestSha256")==prior.getString("requestSha256"))
+        val next=p.copy(prior).put(NexusVoiceControllerRefresh.FIELD,marker)
+        identity.put("acquisition",next).put("learning",JSONObject().put("job",next.getString("job"))
+            .put("state","learned").put("detail","Preparing a new signed Voice controller from the same learned checkpoint."))
+        write(File(dir,"identity.json"),identity)
+        next
+    }
+    internal data class BindingRefresh(val sha:String,val revision:String)
     private fun loweringFile(c:Context,profile:String)=
         File(c.noBackupFilesDir.canonicalFile,"nexus-integrated-lowering/$profile/candidate.pending.asterion")
     // Called only under the lowering lease. A crash can leave two links to
@@ -1687,7 +1707,7 @@ internal object NexusIntegratedExecutables {
                 next.getBoolean("automatic")&&next.getString("baseline")==baseline&&pin.namespace==current.binding.namespace&&
                 journal.getString("checkpointSha256")==identity.getJSONObject("acquisition").getString("checkpointSha256")&&
                 learning.getString("state")=="learned"&&learning.getString("job")==journal.getString("job")&&candidates.length()==1)
-            require(journal.getString("comparison")==p.digest(next)&&journal.getBoolean("complete"))
+            require(NexusVoiceControllerRefresh.comparison(journal)==p.digest(next)&&journal.getBoolean("complete"))
             val predecessor=read(File(dir,"$baseline.json"))
             val prior=checkNotNull(learningEvidence(predecessor)){"The predecessor's acquired provenance is unavailable"}
             val priorReport=File(dir,baseline+".comparison.json")
@@ -1709,14 +1729,17 @@ internal object NexusIntegratedExecutables {
                 }
                 requirePreservedScope(c,dir,identity,pin.profile,route,signal)
             }
+            val refresh=NexusVoiceControllerRefresh.matches(journal,baseline,current.binding.revision,prior,next)
+            require(!journal.has(NexusVoiceControllerRefresh.FIELD)||refresh&&
+                report.optJSONObject(NexusVoiceControllerRefresh.FIELD)?.let{p.same(it,journal.getJSONObject(NexusVoiceControllerRefresh.FIELD))}==true)
             val transition=NexusVoiceTopologyTransition.matchesJournal(journal,current.binding,prior)
             if(transition)require(report.has("voiceTopologyTransition")&&p.same(report.getJSONObject("voiceTopologyTransition"),journal.getJSONObject("voiceTopologyTransition")))
-            else require(journal.getString("parentCheckpoint")==prior.getString("checkpointSha256"))
+            else if(!refresh)require(journal.getString("parentCheckpoint")==prior.getString("checkpointSha256"))
             val recovered=journal.optJSONObject("recoveryBase")
-            if(recovered!=null){NexusLearningRecovery.requireBase(recovered)
+            if(recovered!=null&&!refresh){NexusLearningRecovery.requireBase(recovered)
                 require(recovered.getString("sourceRevision")==current.binding.revision&&
                     recovered.getString("sourceNamespace")==current.binding.namespace)}
-            else if(!transition)require(journal.has("optimizerRestart")==prior.optBoolean("weightsOnly"))
+            else if(!transition&&!refresh)require(journal.has("optimizerRestart")==prior.optBoolean("weightsOnly"))
             NexusPairedDecision.verify(report)
             require(p.same(next,report.getJSONObject("frozenCases")))
             if(visual){
@@ -1732,7 +1755,7 @@ internal object NexusIntegratedExecutables {
                     report.getString("beforeRevision")==current.binding.revision&&journal.getBoolean("lineageComplete")&&
                     report.getString("checkpoint")==journal.getString("checkpointSha256")&&
                     report.getString("parentCheckpoint")==prior.getString("checkpointSha256"))
-                if(pin.profile=="E06"){
+                if(pin.profile=="E06"&&!refresh){
                     val marker=journal.optJSONObject(NexusVoiceSupervisedCorrection.FIELD)
                     val observed=report.optJSONObject(NexusVoiceSupervisedCorrection.FIELD)
                     require(if(marker==null)observed==null else observed!=null&&p.same(marker,observed))
