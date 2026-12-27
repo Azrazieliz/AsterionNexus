@@ -33,7 +33,7 @@ internal object NexusAnimationGeneralRig {
         require(retained.has("geometryStudio")){"Choose a complete native E03 Studio model"}
         return file
     }
-    private fun invoke(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,source:File,sha:String,size:Long,q:JSONObject,destination:File?=null,visibility:File?=null,responsive:File?=null):JSONObject{
+    private fun invoke(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,source:File,sha:String,size:Long,q:JSONObject,destination:File?=null,visibility:File?=null,responsive:File?=null,motionSource:File?=null):JSONObject{
         return NexusVisualKnowledge.read(c,pin,signal){native->
             ParcelFileDescriptor.open(source,ParcelFileDescriptor.MODE_READ_ONLY).use{input->
                 fun request():JSONObject=JSONObject(native.request(q.put("method","nativeAnimationSequence").put("expected",pin.revision)
@@ -43,7 +43,8 @@ internal object NexusAnimationGeneralRig {
                 fun withVisibility():JSONObject=if(visibility==null)destinationRequest() else ParcelFileDescriptor.open(visibility,ParcelFileDescriptor.MODE_READ_ONLY).use{mask->
                     q.put("visibilityFd",mask.fd);destinationRequest()
                 }
-                if(responsive==null)withVisibility() else ParcelFileDescriptor.open(responsive,ParcelFileDescriptor.MODE_READ_ONLY).use{bank->q.put("responsiveFd",bank.fd);withVisibility()}
+                fun withResponse():JSONObject=if(responsive==null)withVisibility() else ParcelFileDescriptor.open(responsive,ParcelFileDescriptor.MODE_READ_ONLY).use{bank->q.put("responsiveFd",bank.fd);withVisibility()}
+                if(motionSource==null)withResponse() else ParcelFileDescriptor.open(motionSource,ParcelFileDescriptor.MODE_READ_ONLY).use{donor->q.put("motionSourceFd",donor.fd);withResponse()}
             }
         }
     }
@@ -96,11 +97,13 @@ internal object NexusAnimationGeneralRig {
         }
     }
     fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,source:E04ModelSource,project:String,knowledge:List<JSONObject>,
-                generated:JSONObject?,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal,direct:JSONObject?=null):E04Surface{
+                generated:JSONObject?,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal,direct:JSONObject?=null,donor:E04OriginalModel?=null,donorClip:Int?=null):E04Surface{
         val file=owner(c,source,project,signal)
         val selected=knowledge.filter(NexusMotionPhaseCooperation::hasTrajectory)
         val responsive=selected.filter(NexusResponsiveMotion::accepts);val visual=selected.filterNot(NexusResponsiveMotion::accepts)
-        val rules=if(direct!=null){require(selected.isEmpty()&&generated==null&&direct.getString("sourceSha256")==source.sha);JSONArray()}else if(visual.isNotEmpty())NexusVisualKnowledge.resolve(c,visual,signal,motionStack=true)else if(responsive.isNotEmpty())JSONArray()else{
+        val donorFile=donor?.open(c,signal)
+        require(donor!=null||donorClip==null)
+        val rules=if(donor!=null){require(donorClip!=null&&donorClip>=0&&selected.isEmpty()&&generated==null&&direct==null);JSONArray()}else if(direct!=null){require(selected.isEmpty()&&generated==null&&direct.getString("sourceSha256")==source.sha);JSONArray()}else if(visual.isNotEmpty())NexusVisualKnowledge.resolve(c,visual,signal,motionStack=true)else if(responsive.isNotEmpty())JSONArray()else{
             val guide=checkNotNull(generated);require(guide.getString("schema")=="asterion.e04-generated-motion-guide/1"&&!guide.getBoolean("independentMotionCapture"))
             JSONArray().put(JSONObject().put("strength",1.0).put("model",guide.getJSONObject("law")))
         }
@@ -111,6 +114,7 @@ internal object NexusAnimationGeneralRig {
         if(source is E04ModelSource.Original)request.put("ownerOriginalModel",source.item.json())
         if(responsive.isNotEmpty())request.put("responsive",JSONArray(responsive.map(NexusResponsiveMotion::pin)))
         direct?.let{request.put("directMotionDigest",p.digest(it))}
+        donor?.let{request.put("motionSource",it.json()).put("motionClip",donorClip)}
         val key=p.digest(request);val dir=store.directory(folder(c,pin),key);val record=File(dir,"receipt.json");val clip=File(dir,"animated.glb")
         if(record.exists())open(c,pin,key,source.sha,signal,(source as? E04ModelSource.Original)?.item)else{
             val stage=File(dir,"temporary.glb");require(stage.canonicalFile==stage);if(stage.exists())require(stage.delete());require(stage.createNewFile())
@@ -119,6 +123,7 @@ internal object NexusAnimationGeneralRig {
                 val q=JSONObject().put("mode","general-rig-build").put("motionRules",rules)
                     .put("frames",frames).put("fps",fps).put("loop",loop).put("generatedReflectedCycle",generated!=null&&loop&&!generated.getJSONObject("law").optBoolean("cycle"))
                 direct?.let{q.put("directLearnedMotion",it)}
+                donor?.let{q.put("motionSource",JSONObject().put("sha256",it.sha).put("bytes",it.bytes).put("clip",donorClip))}
                 if(responsive.isNotEmpty()){
                     val rig=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-inspect"))
                     val joints=rig.getJSONArray("joints")
@@ -139,7 +144,8 @@ internal object NexusAnimationGeneralRig {
                     q.put("responsiveBank",JSONObject().put("schema","e04.actual-k06-responsive-bank/1").put("source",source.sha).put("frames",frames).put("fps",fps)
                         .put("loop",loop).put("laws",JSONArray(responsive.map(NexusResponsiveMotion::pin))).put("bytes",responseBank.length()).put("sha256",p.hex(digest.digest())))
                 }
-                val body=invoke(c,pin,signal,file,source.sha,source.bytes,q,stage,visibility,responseBank.takeIf{responsive.isNotEmpty()})
+                val body=invoke(c,pin,signal,file,source.sha,source.bytes,q,stage,visibility,responseBank.takeIf{responsive.isNotEmpty()},donorFile)
+                if(donor!=null)verifyMotion(body,donor,checkNotNull(donorClip),source.sha)
                 if(direct!=null){val motion=body.getJSONObject("witness").getJSONObject("motion");require(motion.optBoolean("sourceBoundDirectLearnedLocalRotations")||motion.optBoolean("sourceBoundDirectLearnedLocalTranslations"))
                     if(direct.optString("schema")==ACTION_CLOCK){
                         val clock=motion.getJSONObject("authoredActionClock")
@@ -157,6 +163,7 @@ internal object NexusAnimationGeneralRig {
                 }
                 verifyBytes(stage,body.getLong("bytes"),body.getString("sha256"),signal)
                 when(source){is E04ModelSource.Retained->NexusIntegratedResults.verify(file,source.item,signal);is E04ModelSource.Original->verifyBytes(file,source.bytes,source.sha,signal)}
+                donor?.let{verifyBytes(checkNotNull(donorFile),it.bytes,it.sha,signal)}
                 if(clip.exists())verifyBytes(clip,body.getLong("bytes"),body.getString("sha256"),signal)
                 else require(stage.renameTo(clip))
                 val row=JSONObject().put("request",request).put("native",body)
@@ -168,12 +175,19 @@ internal object NexusAnimationGeneralRig {
             is E04ModelSource.Original->E04Surface.selectOriginal(source.item,E04Shot.neutral[2],key)
         }
     }
+    private fun verifyMotion(body:JSONObject,donor:E04OriginalModel,ordinal:Int,targetSha:String){
+        val motion=body.getJSONObject("witness").getJSONObject("motion")
+        require(motion.getString("schema")=="asterion.e04-authored-structural-retarget/1"&&motion.getString("donorSha256")==donor.sha&&
+            motion.getString("targetSha256")==targetSha&&motion.getInt("originalClipOrdinal")==ordinal&&motion.getBoolean("sourceAuthoredMotion")&&
+            motion.getBoolean("originalGeometryMaterialAndBindPreserved")&&motion.getJSONArray("transferredChannels").length()>0)
+    }
     fun open(c:Context,pin:NexusPrivateReviewSource.Binding,key:String,sourceSha:String,signal:CancellationSignal,original:E04OriginalModel?=null):Clip{
         require(p.sha.matches(key));val dir=store.directory(folder(c,pin),key);val row=JSONObject(File(dir,"receipt.json").readText());val request=row.getJSONObject("request");val native=row.getJSONObject("native")
         require(row.getString("receipt")==p.digest(JSONObject(row.toString()).apply{remove("receipt")})&&p.digest(request)==key&&
             request.getString("producer")==pin.sha&&request.getString("revision")==pin.revision&&request.getString("source")==sourceSha&&native.getString("sourceSha256")==sourceSha&&native.getString("schema")==SCHEMA)
         val exact=request.optJSONObject("ownerOriginalModel")?.let(E04OriginalModel::read)
         require(exact==original&& (exact==null||request.getString("sourceId")==exact.id&&exact.sha==sourceSha))
+        request.optJSONObject("motionSource")?.let{raw->val donor=E04OriginalModel.read(raw);donor.open(c,signal);verifyMotion(native,donor,request.getInt("motionClip"),sourceSha)}
         val file=File(dir,"animated.glb");val bytes=native.getLong("bytes");val sha=native.getString("sha256");verifyBytes(file,bytes,sha,signal)
         return Clip(key,file,sha,bytes,native)
     }

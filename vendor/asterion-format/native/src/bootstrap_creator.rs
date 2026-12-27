@@ -422,11 +422,11 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                 "body":{"op":"creator.reconcile-proposals","original":variable("composed"),"revised":merge(variable("fallback"),record(json!({"bounded_search":fallback_search,"values":fallback_values})))}});
             let compact=variable("compact_cross_source");
             let actual_recovery=json!({"op":"let","bindings":[{"name":"compact_decoded","value":call("decode-one",vec![get(compact.clone(),"/context")])},
-                {"name":"compact_recovered","value":{"op":"creator.reconcile-cross-source-recovery","original":variable("composed"),
+                {"name":"compact_recovered","value":{"op":"creator.reconcile-partition-recovery","original":variable("composed"),
                     "revised":variable("compact_decoded"),"plan":compact.clone()}}],
                 "body":{"op":"if","condition":get(variable("compact_recovered"),"/complete"),
                     "then":variable("compact_recovered"),"else":whole_fallback.clone()}});
-            let fallback=json!({"op":"let","bindings":[{"name":"compact_cross_source","value":{"op":"creator.plan-cross-source-recovery",
+            let fallback=json!({"op":"let","bindings":[{"name":"compact_cross_source","value":{"op":"creator.plan-partition-recovery",
                 "original":variable("composed"),"context":input.clone(),"tokenizer":constant(lex.clone()),"trainedContextSlots":constant(json!(trained))}}],
                 "body":{"op":"if","condition":{"op":"compare","operator":"ne","args":[compact,constant(Value::Null)]},
                     "then":actual_recovery,"else":whole_fallback}});
@@ -436,7 +436,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                     "tokenizer":constant(lex.clone()),"trainedContextSlots":constant(json!(trained))}}],
                     "body":{"op":"if","condition":get(variable("partition"),"/partitioned"),
                         "then":{"op":"let","bindings":[{"name":"fragments","value":fragments},
-                            {"name":"composed","value":{"op":"creator.compose-proposals-v7","fragments":variable("fragments"),"context":input.clone(),
+                            {"name":"composed","value":{"op":"creator.compose-proposals-v8","fragments":variable("fragments"),"context":input.clone(),
                                 "roots":get(variable("partition"),"/sourceRoots")}}],
                             "body":{"op":"if","condition":get(variable("composed"),"/complete"),"then":variable("composed"),"else":fallback}},
                         "else":whole}}})
@@ -565,6 +565,17 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             fields.insert("trainingPair".into(),json!({"op":"if","condition":{"op":"compare","operator":"eq","args":[
                 {"op":"get","value":variable("choice"),"path":"/composition/state","default":constant(Value::Null)},constant(json!("source-local-iterative-recovery"))]},
                 "then":scoped,"else":legacy_pair}));
+            // A compact same-original recovery is a learned local correction,
+            // not a whole-original construction lesson. Retain the actual raw
+            // attempt and context; do not teach the deterministic splice.
+            let previous_pair=fields["trainingPair"].take();
+            fields.insert("compactDocumentTeaching".into(),json!({"op":"get","value":variable("choice"),"path":"/compactDocumentTeaching","default":constant(Value::Null)}));
+            let doc=get(variable("choice"),"/compactDocumentTeaching");
+            let doc_pair=record(json!({"schema":constant(json!("asterion.creator-local-repair-evidence/1")),
+                "tree":get(doc.clone(),"/tree"),"context":get(doc,"/context")}));
+            fields.insert("trainingPair".into(),json!({"op":"if","condition":{"op":"compare","operator":"eq","args":[
+                {"op":"get","value":variable("choice"),"path":"/composition/state","default":constant(Value::Null)},constant(json!("compact-document-learned-recovery"))]},
+                "then":doc_pair,"else":previous_pair}));
             let current_pair=fields["trainingPair"].take();
             let compact_teaching=get(variable("choice"),"/compactCrossSourceTeaching");
             let compact_pair=record(json!({"schema":constant(json!("asterion.creator-compact-cross-source-evidence/1")),

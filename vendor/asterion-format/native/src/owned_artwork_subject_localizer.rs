@@ -171,6 +171,7 @@ impl Head{
     pub(crate) fn sealed_review(&self,codec:&str,calibration:&Calibration,courses:&[(&str,&Tensor,&[Query],&[usize])],b:&mut Budget<'_>)->Result<serde_json::Value>{
         let mut originals=BTreeSet::new();let mut references=BTreeSet::new();
         let(mut positive,mut correct,mut wrong,mut other,mut false_other,mut unknown)=(0u64,0u64,0u64,0u64,0u64,0u64);
+        let mut per_identity=std::collections::BTreeMap::<String,[u64;4]>::new();
         for &(source,latent,queries,target) in courses{
             let area=self.check(codec,source,latent,queries,b)?;
             if self.fitted_originals.contains(source)||self.fitted_reference_originals.contains(source)||
@@ -183,7 +184,11 @@ impl Head{
             let predictions=self.infer(codec,source,latent,queries,calibration,b)?;
             for (&t,p) in target.iter().zip(predictions){
                 if t==UNKNOWN{unknown+=1;}else if t==OTHER{other+=1;if p.is_some(){false_other+=1;}}
-                else{positive+=1;if let Some(j)=p{if t==j{correct+=1;}else{wrong+=1;}}}
+                else{
+                    positive+=1;let count=per_identity.entry(queries[t].identity.clone()).or_default();count[0]+=1;
+                    if let Some(j)=p{if t==j{correct+=1;count[1]+=1;}else{wrong+=1;count[2]+=1;}}
+                    else{count[3]+=1;}
+                }
             }
         }
         if originals.iter().any(|s|references.contains(s)){return Err("E_EVIDENCE: sealed original/reference overlap".into());}
@@ -192,7 +197,7 @@ impl Head{
             "calibrationSha256":crate::operative::digest_metered("artwork-identity-localizer-calibration/1",&serde_json::to_value(calibration)?,&mut |n|b.charge(n,0))?,
             "originals":originals,"referenceOriginals":references,"reviewedSelectedCells":positive,"correctAssignments":correct,"wrongIdentityAssignments":wrong,
             "unresolvedSelectedCells":positive-correct-wrong,"reviewedOtherIdentityCells":other,"falseOtherIdentityAssignments":false_other,
-            "unreviewedCells":unknown,"backgroundAccuracyEstablished":false,"claimsCanonicalTruth":false,"accepted":false}))
+            "unreviewedCells":unknown,"identityCoverage":per_identity,"backgroundAccuracyEstablished":false,"claimsCanonicalTruth":false,"accepted":false}))
     }
     /// Private candidate-scoped tentative assignment. Caller must first
     /// verify signed acquired head and calibration + independent sealed
@@ -287,7 +292,7 @@ pub(super) fn course(codec:&str,original:&str,meta:&serde_json::Value,observatio
         "latent":crate::native_kernels::compact_f32_record(&latent.shape,latent.values.clone())?,"reviewedLabels":labels});
     row["digest"]=serde_json::json!(crate::operative::digest_metered("artwork-localizer-course/1",&row,&mut |n|b.charge(n,0))?);Ok(row)
 }
-struct Course{original:String,latent:Tensor,labels:Vec<Option<String>>,digest:String,groups:BTreeSet<String>,partition:String}
+struct Course{original:String,latent:Tensor,labels:Vec<Option<String>>,identities:BTreeSet<String>,digest:String,groups:BTreeSet<String>,partition:String}
 fn courses(rows:&[serde_json::Value],codec:&str,b:&mut Budget<'_>)->Result<Vec<Course>>{
     let mut out=Vec::new();let mut unique=BTreeSet::new();
     for row in rows{
@@ -303,11 +308,13 @@ fn courses(rows:&[serde_json::Value],codec:&str,b:&mut Budget<'_>)->Result<Vec<C
         if h.checked_mul(*w)!=Some(labels.len())||labels.iter().flatten().any(|v|!row["identities"].as_array().is_some_and(|ids|ids.iter().any(|id|id==v))){
             return Err("E_EVIDENCE: admitted actual reviewed localizer labels".into());}
         let groups: BTreeSet<String>=serde_json::from_value(row["admission"]["groups"].clone())?;
-        let partition=row["admission"]["partition"].as_str().filter(|v|matches!(*v,"construction"|"development"|"sealed")).ok_or("E_EVIDENCE: actual localizer partition")?.to_owned();
+        let partition=row["admission"]["partition"].as_str().filter(|v|matches!(*v,"construction"|"development"|"sealed"|"serving-reference")).ok_or("E_EVIDENCE: actual localizer partition")?.to_owned();
         if groups.is_empty()||groups.iter().any(String::is_empty)||row["admission"]["sampleDigest"].as_str().is_none_or(|v|!sha(v))||
             !row["admission"]["evidence"].as_array().is_some_and(|v|v.iter().any(|s|s==&original)){
             return Err("E_EVIDENCE: actual localizer source group and admission".into());}
-        out.push(Course{original,latent,labels,digest:digest.to_owned(),groups,partition});
+        let identities:BTreeSet<String>=serde_json::from_value(row["identities"].clone())?;
+        if identities.is_empty()||identities.iter().any(String::is_empty){return Err("E_EVIDENCE: exact reviewed identity roster".into());}
+        out.push(Course{original,latent,labels,identities,digest:digest.to_owned(),groups,partition});
     }Ok(out)
 }
 /// Build query descriptors from independently reviewed source originals of
@@ -342,7 +349,8 @@ pub(crate) fn fit_reference(codec:&str,reference:&[serde_json::Value],fit:&[serd
             original.iter().any(|s|!originals.insert(s.clone()))||cohorts.iter().any(|s|!groups.insert(s.clone())){
             return Err("E_EVIDENCE: independent authorized reference and fit construction groups".into());
         }
-        partitions.push(serde_json::json!({"partition":"construction","originals":original,"groups":cohorts,"courseDigests":bank.iter().map(|v|&v.digest).collect::<Vec<_>>() }));
+        partitions.push(serde_json::json!({"partition":"construction","originals":original,"groups":cohorts,"courseDigests":bank.iter().map(|v|&v.digest).collect::<Vec<_>>(),
+            "identities":bank.iter().flat_map(|v|v.identities.iter().cloned()).collect::<BTreeSet<_>>() }));
     }
     let width=banks[0][0].latent.shape[1];let queries=reference_queries(&banks[0],width,b)?;
     if queries.len()<2||epochs==0{return Ok(None);}
@@ -484,6 +492,190 @@ pub(crate) fn infer_artifact(codec:&str,artifact:&serde_json::Value,candidate:&s
     for pred in predictions{cells.push(pred.and_then(|j|selected.iter().position(|id|id==&queries[j].identity)));}
     Ok(serde_json::json!({"schema":"asterion.artwork-tentative-subject-support/1","codec":codec,"artifactDigest":digest,"candidateSha256":candidate,
         "identities":selected,"grid":[latent.shape[3],latent.shape[2]],"cells":cells,"claimsCanonicalTruth":false,"backgroundAccuracyEstablished":false,"authoredBounds":false}))
+}
+
+/// Independent reference-conditioned transfer uses the SAME fitted channel-pair
+/// weights. No optimizer executes on held identities. Each held cohort has
+/// separate reference and probe original/work populations. The complete fitted
+/// query roster remains in scoring as confusers (never held-out positives).
+pub(crate) const TRANSFER_POLICY:&str="exact-original-held-identity-localizer/1";
+const TRANSFER_ARTIFACT:&str="asterion.artwork-identity-localizer-transfer/1";
+const TRANSFER_CAL:&str="asterion.artwork-identity-localizer-transfer-calibration/1";
+
+fn partition(bank:&[Course],role:&str,purpose:&str)->Result<serde_json::Value>{
+    if bank.is_empty()||bank.iter().any(|r|r.partition!=role){return Err("E_EVIDENCE: exact reference-conditioned original partition".into());}
+    Ok(serde_json::json!({"partition":role,"purpose":purpose,
+        "originals":bank.iter().map(|r|r.original.clone()).collect::<BTreeSet<_>>(),
+        "groups":bank.iter().flat_map(|r|r.groups.iter().cloned()).collect::<BTreeSet<_>>(),
+        "identities":bank.iter().flat_map(|r|r.identities.iter().cloned()).collect::<BTreeSet<_>>(),
+        "courseDigests":bank.iter().map(|r|&r.digest).collect::<Vec<_>>()}))
+}
+fn roster(v:&serde_json::Value,key:&str)->Result<BTreeSet<String>>{
+    let rows=v[key].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual transfer partition roster")?;
+    let result:BTreeSet<String>=serde_json::from_value(v[key].clone())?;
+    if result.len()!=rows.len()||result.iter().any(String::is_empty){return Err("E_EVIDENCE: unique actual transfer partition values".into());}
+    Ok(result)
+}
+fn independent_transfer(parts:&[serde_json::Value],n:usize)->Result<BTreeSet<String>>{
+    if parts.len()!=n||!matches!(n,2|4|6){return Err("E_EVIDENCE: exact transfer source partitions".into());}
+    let roles=["construction","construction","development","development","sealed","sealed"];
+    let mut roots=BTreeSet::new();let mut groups=BTreeSet::new();
+    let mut identities=BTreeSet::new();let mut cohort=BTreeSet::new();
+    for (i,p) in parts.iter().enumerate(){
+        if p["partition"]!=roles[i]||(i>=2&&p["purpose"]!=if i%2==0{"reference"}else{"probe"}){return Err("E_SCOPE: transfer reference/probe partitions".into());}
+        let current=roster(p,"identities")?;
+        if roster(p,"originals")?.into_iter().any(|v|!sha(&v)||!roots.insert(v))||
+            roster(p,"groups")?.into_iter().any(|v|!groups.insert(v)){
+            return Err("E_EVIDENCE: transfer original/work groups overlap".into());
+        }
+        // References and probes must share some identities WITHIN their phase,
+        // but no identity (including actual associated and reviewed other
+        // identities) may occur in multiple training/development/sealed phases.
+        cohort.extend(current);
+        if i%2==1{
+            if cohort.iter().any(|id|identities.contains(id)){return Err("E_EVIDENCE: whole held identity appears in a prior transfer cohort".into());}
+            identities.append(&mut cohort);
+        }
+    }
+    Ok(identities)
+}
+fn transfer_digest(domain:&str,v:&serde_json::Value,b:&mut Budget<'_>)->Result<String>{
+    let mut unsigned=v.clone();
+    unsigned.as_object_mut().ok_or("E_INTEGRITY: exact transfer artifact")?.remove("digest");
+    crate::operative::digest_metered(domain,&unsigned,&mut |n|b.charge(n,0))
+}
+fn transfer_bank(reference:&[Course],probe:&[Course],head:&Head,confusers:&[Query],b:&mut Budget<'_>)->Result<Option<(Vec<Query>,Vec<Vec<usize>>,BTreeSet<String>)>>{
+    let novel=reference_queries(reference,head.width,b)?;
+    if novel.len()<2||novel.iter().any(|q|confusers.iter().any(|c|c.identity==q.identity)){return Ok(None);}
+    let novel_ids=novel.iter().map(|q|q.identity.clone()).collect::<BTreeSet<_>>();
+    let mut all=confusers.to_vec();let offset=all.len();all.extend(novel);
+    let mut observed=BTreeSet::new();let mut other=0usize;
+    let labels=probe.iter().map(|r|{
+        r.labels.iter().map(|v|match v {
+            None=>UNKNOWN,
+            Some(id) if novel_ids.contains(id)=>{
+                observed.insert(id.clone());all.iter().enumerate().skip(offset).find(|(_,q)|&q.identity==id).unwrap().0
+            }
+            Some(_)=>{other+=1;OTHER}
+        }).collect::<Vec<_>>()
+    }).collect::<Vec<_>>();
+    if other==0||observed!=novel_ids{return Ok(None);}
+    Ok(Some((all,labels,novel_ids)))
+}
+/// Construction identities are exact actual review/context rosters retained
+/// by the new fit. Historical frozen fits lacking those evidence fields can
+/// still qualify closed-set guidance, but not a whole-identity transfer claim.
+pub(crate) fn evaluate_transfer(codec:&str,frozen:&serde_json::Value,role:&str,refs:&[serde_json::Value],probes:&[serde_json::Value],previous:Option<&serde_json::Value>,b:&mut Budget<'_>)->Result<Option<serde_json::Value>>{
+    if frozen["schema"]!="asterion.artwork-identity-localizer-frozen-fit/1"||frozen["codec"]!=codec||frozen["evaluationAccessed"]!=false||
+        frozen["digest"]!=transfer_digest("artwork-identity-localizer-frozen-fit/1",frozen,b)?{return Err("E_INTEGRITY: exact transfer frozen fit".into());}
+    let mut parts=frozen["sourcePartitions"].as_array().filter(|r|r.len()==2).ok_or("E_EVIDENCE: transfer construction partitions")?.clone();
+    if parts.iter().any(|p|p.get("identities").is_none()){return Ok(None);}
+    independent_transfer(&parts,2)?;
+    let head:Head=serde_json::from_value(frozen["head"].clone())?;
+    let confusers:Vec<Query>=serde_json::from_value(frozen["queries"].clone())?;
+    let refs=courses(refs,codec,b)?;let probes=courses(probes,codec,b)?;
+    let refpart=partition(&refs,role,"reference")?;let probepart=partition(&probes,role,"probe")?;
+    let Some((queries,targets,novel))=transfer_bank(&refs,&probes,&head,&confusers,b)?else{return Ok(None)};
+    let actual=probes.iter().zip(&targets).map(|(c,t)|(c.original.as_str(),&c.latent,queries.as_slice(),t.as_slice())).collect::<Vec<_>>();
+    match role{
+        "development" if previous.is_none()=>{
+            parts.extend([refpart.clone(),probepart.clone()]);
+            independent_transfer(&parts,4)?;
+            let Some(cal)=head.calibrate(codec,&actual,b)?else{return Ok(None)};
+            let mut r=serde_json::json!({"schema":TRANSFER_CAL,"codec":codec,"frozenDigest":frozen["digest"],"calibration":cal,
+                "partitions":[refpart,probepart],"queryIdentities":novel,"queryCount":novel.len(),"qualityAccepted":false});
+            r["digest"]=serde_json::json!(transfer_digest("artwork-identity-transfer-calibration/1",&r,b)?);Ok(Some(r))
+        }
+        "sealed"=>{
+            let p=previous.ok_or("E_EVIDENCE: independent transfer development certificate")?;
+            if p["schema"]!=TRANSFER_CAL||p["codec"]!=codec||p["frozenDigest"]!=frozen["digest"]||p["queryCount"]!=novel.len()||
+                p["qualityAccepted"]!=false||p["digest"]!=transfer_digest("artwork-identity-transfer-calibration/1",p,b)?{
+                return Err("E_INTEGRITY: exact transferable calibration and qualified query count".into());
+            }
+            let prior=p["partitions"].as_array().filter(|v|v.len()==2).ok_or("E_EVIDENCE: actual transfer calibration source split")?;
+            parts.extend(prior.iter().cloned());parts.extend([refpart,probepart]);
+            let ids=independent_transfer(&parts,6)?;
+            let cal:Calibration=serde_json::from_value(p["calibration"].clone())?;
+            if cal.originals!=roster(&parts[3],"originals")?{return Err("E_EVIDENCE: transfer calibration probe originals".into());}
+            let reviewed=head.sealed_review(codec,&cal,&actual,b)?;
+            // Each actual held-out reference identity must be measured and
+            // positively recognized; no aggregate coverage can hide a failure.
+            if novel.iter().any(|id|reviewed["identityCoverage"][id].get(1).and_then(|v|v.as_u64()).unwrap_or(0)==0){return Ok(None);}
+            let mut artifact=serde_json::json!({"schema":TRANSFER_ARTIFACT,"codec":codec,"head":head,"calibration":cal,
+                "queries":confusers,"sourcePartitions":parts,"excludedIdentities":ids,
+                "developmentQueryIdentities":p["queryIdentities"],"sealedQueryIdentities":novel,
+                "queryCount":novel.len(),"sealedReview":reviewed,"frozenDigest":frozen["digest"],
+                "qualityAccepted":false,"claimsCanonicalTruth":false});
+            artifact["digest"]=serde_json::json!(transfer_digest("artwork-identity-localizer-transfer/1",&artifact,b)?);Ok(Some(artifact))
+        }
+        _=>Err("E_SCOPE: separate whole-identity transfer development or sealed evaluation".into()),
+    }
+}
+
+/// Real new references are freshly encoded from authenticated reviewed original
+/// windows. They may not copy fit or evaluation identities or source groups.
+/// The host independently audits transitive work-group relationships and pins
+/// the exact selected K01 original SHA roster before opening any such windows.
+pub(crate) fn infer_transfer(codec:&str,artifact:&serde_json::Value,candidate:&str,latent:&Tensor,selected:&[String],reference_rows:&[serde_json::Value],allowed:&serde_json::Value,b:&mut Budget<'_>)->Result<serde_json::Value>{
+    if artifact["schema"]!=TRANSFER_ARTIFACT||artifact["codec"]!=codec||artifact["qualityAccepted"]!=false||artifact["claimsCanonicalTruth"]!=false||
+        artifact["digest"]!=transfer_digest("artwork-identity-localizer-transfer/1",artifact,b)?||artifact["queryCount"]!=selected.len()||selected.len()<2{
+        return Err("E_INTEGRITY: independently qualified held-identity localizer artifact".into());
+    }
+    let parts=artifact["sourcePartitions"].as_array().ok_or("E_EVIDENCE: transfer qualification sources")?;
+    let excluded=independent_transfer(parts,6)?;
+    if excluded!=roster(artifact,"excludedIdentities")?||selected.iter().collect::<BTreeSet<_>>().len()!=selected.len()||
+        selected.iter().any(|id|excluded.contains(id)){return Err("E_EVIDENCE: requested Character is not genuinely unseen to transfer qualification".into());}
+    let head:Head=serde_json::from_value(artifact["head"].clone())?;let cal:Calibration=serde_json::from_value(artifact["calibration"].clone())?;
+    let sealed=&artifact["sealedReview"];
+    let novel=roster(artifact,"sealedQueryIdentities")?;
+    let dev=roster(artifact,"developmentQueryIdentities")?;
+    if novel.len()!=selected.len()||dev.len()!=selected.len()||!novel.is_disjoint(&dev)||
+        !novel.is_subset(&roster(&parts[4],"identities")?)||!dev.is_subset(&roster(&parts[2],"identities")?)||
+        sealed["headSha256"]!=head.digest(b)?||sealed["calibrationSha256"]!=crate::operative::digest_metered("artwork-identity-localizer-calibration/1",&serde_json::to_value(&cal)?,&mut |n|b.charge(n,0))?||
+        sealed["schema"]!="asterion.artwork-identity-localizer-sealed-review/1"||sealed["accepted"]!=false||sealed["claimsCanonicalTruth"]!=false||
+        sealed["backgroundAccuracyEstablished"]!=false||sealed["wrongIdentityAssignments"]!=0||sealed["falseOtherIdentityAssignments"]!=0||
+        sealed["reviewedOtherIdentityCells"].as_u64().unwrap_or(0)==0||novel.iter().any(|id|sealed["identityCoverage"][id].get(1).and_then(|v|v.as_u64()).unwrap_or(0)==0)||
+        roster(sealed,"originals")?!=roster(&parts[5],"originals")?||cal.originals!=roster(&parts[3],"originals")?{
+        return Err("E_EVIDENCE: actual independent held identities and sealed assignment observations".into());
+    }
+    let mut queries:Vec<Query>=serde_json::from_value(artifact["queries"].clone())?;
+    let refroots=roster(&parts[0],"originals")?;let fitroots=roster(&parts[1],"originals")?;
+    if queries.len()<2||queries.iter().any(|q|q.original_sha256.iter().any(|root|!refroots.contains(root)))||
+        head.fitted_originals.iter().any(|root|!fitroots.contains(root)){
+        return Err("E_EVIDENCE: actual fitted confuser/reference bank".into());
+    }
+    let mut reference=courses(reference_rows,codec,b)?;
+    let mut used=BTreeSet::new();
+    let all_roots=parts.iter().map(|p|roster(p,"originals")).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect::<BTreeSet<_>>();
+    let all_groups=parts.iter().map(|p|roster(p,"groups")).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect::<BTreeSet<_>>();
+    let pins=allowed.as_object().ok_or("E_EVIDENCE: exact selected signed Character original roster")?;
+    if pins.keys().collect::<BTreeSet<_>>()!=selected.iter().collect::<BTreeSet<_>>() {return Err("E_EVIDENCE: exactly selected Character original pins".into());}
+    let mut group_owners=std::collections::BTreeMap::<String,String>::new();
+    for r in &mut reference{
+        if r.partition!="serving-reference"||all_roots.contains(&r.original)||r.groups.iter().any(|g|all_groups.contains(g))||
+            r.identities.iter().any(|id|excluded.contains(id)){return Err("E_EVIDENCE: transfer references overlap qualified original, work or identity".into());}
+        // Retain only cells of this exact selected K01's original source.
+        let ids=selected.iter().filter(|id|pins[*id].as_array().is_some_and(|roots|roots.iter().any(|v|v==&r.original))).cloned().collect::<BTreeSet<_>>();
+        if ids.len()!=1||!ids.is_subset(&r.identities){return Err("E_EVIDENCE: reference original is not the selected Character's reviewed source".into());}
+        let identity=ids.iter().next().unwrap();
+        for group in &r.groups{
+            if group_owners.insert(group.clone(),identity.clone()).is_some_and(|old|old!=*identity){
+                return Err("E_EVIDENCE: independent Character query original groups overlap".into());
+            }
+        }
+        for label in &mut r.labels{if label.as_ref()!=Some(identity){*label=None;}}
+        if r.labels.iter().any(Option::is_some){used.insert(r.original.clone());}
+    }
+    let new=reference_queries(&reference,head.width,b)?;
+    if new.iter().map(|q|q.identity.clone()).collect::<BTreeSet<_>>()!=selected.iter().cloned().collect::<BTreeSet<_>>(){
+        return Err("E_INCONCLUSIVE: no independently reviewed reference cells for every selected Character".into());
+    }
+    queries.extend(new);
+    let predictions=head.infer(codec,candidate,latent,&queries,&cal,b)?;
+    let cells=predictions.into_iter().map(|pred|pred.and_then(|j|selected.iter().position(|id|id==&queries[j].identity))).collect::<Vec<_>>();
+    Ok(serde_json::json!({"schema":"asterion.artwork-tentative-subject-support/1","codec":codec,"artifactDigest":artifact["digest"],"candidateSha256":candidate,
+        "identities":selected,"grid":[latent.shape[3],latent.shape[2]],"cells":cells,"claimsCanonicalTruth":false,"backgroundAccuracyEstablished":false,"authoredBounds":false,
+        "referenceConditionedTransfer":true,"referenceOriginals":used}))
 }
 
 /// Source adapter intentionally demands an exact known query roster. Native

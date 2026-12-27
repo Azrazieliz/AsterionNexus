@@ -9,14 +9,28 @@ fn valid_derivative(v:&Value)->bool{
     let d=match v["derivative"].as_str(){Some("K01")=>"character",Some("K02")=>"methodology",Some("K03")=>"theme",Some("K04")=>"style",Some("K05")=>"artist",Some("K06")=>"motion",_=>return false};
     v["data"][d].is_object()
 }
-fn search(fragments:&[Value],expected:&Value,context:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn search(fragments:&[Value],expected:&Value,context:Option<&Value>,same_document:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    // Same-original windows must cover an exact original once, in primary order.
+    // They are not independent source groups, even if they contain distinct content.
+    let document=if same_document{
+        let source=super::document_windows::source(context.ok_or("E_INTEGRITY: Creator document context")?,b,c)?.ok_or("E_INTEGRITY: Creator document original")?;
+        let spans=super::document_windows::primary(&source,b,c)?.ok_or("E_INTEGRITY: Creator document coverage")?;
+        if expected!=&json!([source.root])||fragments.len()!=spans.len(){return Err("E_INTEGRITY: complete same-original partition roster".into())}
+        Some((source,spans))
+    }else{None};
     let expected=rows(expected)?;
     let mut wanted=BTreeSet::new();for v in expected{b.charge(1,c)?;if !wanted.insert(root(v)?){return Err("E_EVIDENCE: repeated Creator frontier roots".into())}}
     let mut covered=BTreeSet::new();let mut frontiers=Vec::new();
-    for fragment in fragments{
+    for (window,fragment) in fragments.iter().enumerate(){
         let roots=rows(&fragment["roots"])?;
         if roots.is_empty(){return Err("E_EVIDENCE: Creator frontier source group".into())}
-        for source in roots{let key=root(source)?;b.charge(1,c)?;if !wanted.contains(key)||!covered.insert(key){return Err("E_EVIDENCE: overlapping Creator frontier source groups".into())}}
+        if let Some((source,spans))=&document{
+            let(i,a,z)=spans[window];
+            if fragment["roots"]!=json!([source.root])||fragment["partitionReceipt"]!=super::document_windows::receipt(source,i,a,z){return Err("E_INTEGRITY: Creator document span receipt".into())}
+            covered.insert(source.root);
+        }else{
+            for source in roots{let key=root(source)?;b.charge(1,c)?;if !wanted.contains(key)||!covered.insert(key){return Err("E_EVIDENCE: overlapping Creator frontier source groups".into())}}
+        }
         let decoded=&fragment["decoded"];
         let Some(values)=decoded["values"].as_array().filter(|v|decoded["complete"]==true&&!v.is_empty())else{
             return Ok(miss("incomplete-local-acquired-frontier",json!({"roots":roots})))
@@ -28,8 +42,16 @@ fn search(fragments:&[Value],expected:&Value,context:Option<&Value>,b:&mut Budge
             let tree=&row["value"];
             let extent=crate::native_program::value_bytes(tree,b.max_bytes,0)?;
             b.reserve(extent.checked_mul(3).ok_or("E_LIMIT: Creator frontier materialization")?)?;
-            let Ok(material)=creator_tree::materialize_proposal(tree)else{return Ok(miss("invalid-local-acquired-alternative",json!({"roots":roots,"ordinal":i})))};
+            let Ok(mut material)=creator_tree::materialize_proposal(tree)else{return Ok(miss("invalid-local-acquired-alternative",json!({"roots":roots,"ordinal":i})))};
             if !valid_derivative(&material){return Ok(miss("invalid-local-acquired-derivative",json!({"roots":roots,"ordinal":i})))}
+            if let Some((source,spans))=&document{
+                let(primary,a,z)=spans[window];
+                // Rebase before comparing fields: equal local offsets may refer
+                // to different original rules and different literals to one rule.
+                if super::document_windows::bridge_rebase(&mut material,source,primary,a,z,spans,b,c)?.is_none(){
+                    return Ok(miss("unresolved-document-window-policy-anchor",json!({"sourceWindow":fragment["partitionReceipt"],"ordinal":i,"actualLocalProposal":material})))
+                }
+            }
             let digest=crate::operative::digest_metered("creator-frontier-local-alternative/1",&material,&mut|n|b.charge(n,c))?;
             if digests.insert(digest.clone()){alternatives.push(Alternative{ordinal:i,material,digest});}
             else if alternatives.iter().find(|a|a.digest==digest).is_none_or(|a|a.material!=material){return Err("E_INTEGRITY: local Creator material digest collision".into())}
@@ -117,6 +139,9 @@ fn search(fragments:&[Value],expected:&Value,context:Option<&Value>,b:&mut Budge
             use crate::native_program::creator_grounding as g;
             let observed=match profile{
                 "K01"=>g::ground_character_region_sets(&decoded,context,b,c)?,
+                "K02" if same_document=>g::ground_operational_methodology(&decoded,context,b,c)?,
+                "K03" if same_document=>g::ground_theme_layout(&decoded,context,b,c)?,
+                "K06" if same_document=>g::ground_composed_motion(&decoded,context,b,c)?,
                 "K02"=>g::ground_proportional_methodology(&decoded,context,b,c)?,
                 "K03"=>g::ground_physical(&decoded,context,b,c)?,
                 "K05"=>g::ground_artist(&decoded,context,b,c)?,
@@ -145,9 +170,10 @@ fn search(fragments:&[Value],expected:&Value,context:Option<&Value>,b:&mut Budge
                     n.checked_add(crate::native_program::value_bytes(material,b.max_bytes,0)?).ok_or_else(||"E_LIMIT: retained competing Creator materials".into())
                 })?;
                 b.reserve(material_bytes.checked_add(measured_bytes).and_then(|n|n.checked_mul(3)).ok_or("E_LIMIT: retained exact competing proposals")?)?;
-                let examples=distinct.iter().enumerate().map(|(i,(digest,(material,choices)))|json!({"materialDigest":digest,
+                let mut examples=distinct.iter().enumerate().map(|(i,(digest,(material,choices)))|json!({"materialDigest":digest,
                     "material":material,"actualGrounding":groundings[i],"sourceChoices":choices.iter().enumerate().map(|(j,k)|json!({"roots":fragments[j]["roots"],
                     "alternativeOrdinal":frontiers[j][*k].ordinal,"proposalDigest":frontiers[j][*k].digest})).collect::<Vec<_>>()})).collect::<Vec<_>>();
+                if same_document{for example in &mut examples{if let Some(choices)=example["sourceChoices"].as_array_mut(){for(j,row)in choices.iter_mut().enumerate(){row["sourceWindow"]=fragments[j]["partitionReceipt"].clone();}}}}
                 return Ok(miss("no-source-proven-dominant-global-alternative",json!({"completeFrontierSearch":true,"distinctCoherentMaterials":distinct_count,
                     "actualCompetingProposals":examples,"partialProbes":probes,"rejectedPartialBranches":rejected,
                     "noAlternativeSelected":true,"canonicalTruth":false})));
@@ -165,7 +191,7 @@ fn search(fragments:&[Value],expected:&Value,context:Option<&Value>,b:&mut Budge
     let selected=json!(selected);
     let size=crate::native_program::value_bytes(&selected,b.max_bytes,0)?;
     b.reserve(size.checked_mul(2).ok_or("E_LIMIT: retained selected Creator alternatives")?)?;
-    let mut result=compose_relational(&selected,&json!(expected),b,c)?;
+    let mut result=if same_document{super::document_windows::compose_document_bridges(&selected,&json!(expected),context.unwrap(),b,c)?}else{compose_relational(&selected,&json!(expected),b,c)?};
     if result["complete"]==true{
         let actual=creator_tree::materialize_proposal(&result["values"][0]["value"])?;
         let actual_digest=crate::operative::digest_metered("creator-frontier-joined-material/1",&actual,&mut|n|b.charge(n,c))?;
@@ -176,6 +202,13 @@ fn search(fragments:&[Value],expected:&Value,context:Option<&Value>,b:&mut Budge
         "chosenSourceAlternatives":choices.iter().enumerate().map(|(j,i)|json!({"roots":fragments[j]["roots"],
             "ordinal":frontiers[j][*i].ordinal,"proposalDigest":frontiers[j][*i].digest})).collect::<Vec<_>>(),
         "independentAcceptance":false,"semanticTruthEstablished":false});
+    if same_document{
+        witness["sameOriginal"]=json!(true);
+        witness["independentOriginals"]=json!(false);
+        if let Some(chosen)=witness["chosenSourceAlternatives"].as_array_mut(){
+            for(j,row)in chosen.iter_mut().enumerate(){row["sourceWindow"]=fragments[j]["partitionReceipt"].clone();}
+        }
+    }
     if dominance.is_object(){
         witness.as_object_mut().unwrap().remove("uniqueJoinedMaterialDigest");
         witness["selectedJoinedMaterialDigest"]=json!(digest);
@@ -206,17 +239,20 @@ fn grounded_winner(reports:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Option<
     }Ok(None)
 }
 pub(super) fn compose(fragments:&Value,expected:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    compose_policy(fragments,expected,None,b,c)
+    compose_policy(fragments,expected,None,false,b,c)
 }
 pub(super) fn compose_grounded(fragments:&Value,expected:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    compose_policy(fragments,expected,Some(context),b,c)
+    compose_policy(fragments,expected,Some(context),false,b,c)
 }
-fn compose_policy(fragments:&Value,expected:&Value,context:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(super) fn compose_document_grounded(fragments:&Value,expected:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    compose_policy(fragments,expected,Some(context),true,b,c)
+}
+fn compose_policy(fragments:&Value,expected:&Value,context:Option<&Value>,same_document:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let groups=rows(fragments)?;
-    if groups.iter().all(|f|f["decoded"]["values"].as_array().is_some_and(|v|v.len()<=1)){return compose_relational(fragments,expected,b,c)}
+    if groups.iter().all(|f|f["decoded"]["values"].as_array().is_some_and(|v|v.len()<=1)){return if same_document{super::document_windows::compose_document_addressed(fragments,expected,context.unwrap(),b,c)}else{compose_relational(fragments,expected,b,c)}}
     let old=b.max_work;
     b.max_work=b.work.saturating_add(old.saturating_sub(b.work)/2);
-    let result=b.with_live_scope(|b|search(groups,expected,context,b,c));
+    let result=b.with_live_scope(|b|search(groups,expected,context,same_document,b,c));
     b.max_work=old;
     match result{
         Ok(v)=>{let bytes=crate::native_program::value_bytes(&v,b.max_bytes,0)?;b.reserve(bytes.checked_add(256).ok_or("E_LIMIT: retained Creator joint frontier")?)?;Ok(v)},

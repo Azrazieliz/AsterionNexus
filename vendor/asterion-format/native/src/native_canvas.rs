@@ -336,6 +336,61 @@ impl NativeSession{
         let mut p=self.source.record("objects",pid,b)?.ok_or("E_INCOMPLETE: image graph")?;
         Ok(p["payload"].take())
     }
+    /// Encode exact authorized reviewed original windows through the accepted
+    /// frozen codec. Both independent evaluation and new reference-conditioned
+    /// Create use this same immutable source path, never caller supplied features.
+    fn localizer_courses(&self,codec:&str,encoder:&str,role:&str,sources:&[Value],w:usize,h:usize,channels:usize,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Vec<Value>>{
+            let mut evidence=Vec::new();let mut resident=0u64;
+            for entry in sources{
+                b.branch()?;let input=&entry["input"];
+                if input["state"]!="observed_input"||input["receiverUnchanged"]!=true{return Err("E_EVIDENCE: actual separately imported query-only original".into());}
+                let mut query=json!({"operation":"resourceInfo","id":input["object"]});
+                for k in ["namespace","revision","lease","lease_epoch","generation","selector"]{query[k]=input.get(k).ok_or("E_PERMISSION: exact imported original query handle")?.clone();}
+                let info=self.query_metered_retained(&query,b,cancel.clone(),"local")?.get("info").cloned().ok_or("E_EVIDENCE: actual imported original resource")?;
+                let meta=&info["provenance"]["receipt"];let original=operative::field(&info,"sha256")?;
+                if info["sha256"]!=input["sha256"]||info["size"]!=input["size"]||info["mime"]!=input["mime"]||meta["contract"]!="asterion.nexus-corpus/1"||
+                    meta["originalSha256"]!=original||meta["purpose"]!="library_read"||meta["snapshotId"]!=entry["snapshotId"]||meta["snapshotRevision"]!=entry["snapshotRevision"]||
+                    info["provenance"]["claimsCanonicalTruth"]!=false||meta["metadata"]["knowledgeStatus"]!="exact-source-and-digest-bound"{
+                    return Err("E_EVIDENCE: exact authorized independent read-only original and snapshot metadata".into());
+                }
+                let format=match info["mime"].as_str(){Some("image/png")=>"png",Some("image/jpeg")=>"jpeg",Some("image/webp")=>"webp",Some("image/gif")=>"gif",Some("image/tiff")=>"tiff",Some("image/bmp"|"image/x-ms-bmp")=>"bmp",_=>return Err("E_UNSUPPORTED: actual reviewed original image codec".into())};
+                let origin:[usize;2]=serde_json::from_value(entry["origin"].clone())?;
+                query["operation"]=json!("conditionImage");query["codec"]=json!(format);query["mode"]=json!("native-source-window");
+                query["origin"]=json!(origin);query["conditioningChannels"]=json!(channels);query["conditioningExtent"]=json!([w,h]);query["fullSamplePrecision"]=json!(true);
+                query["maximumSourceBytes"]=info["size"].clone();query["maximumPixels"]=entry["maximumPixels"].clone();
+                let mut observed=self.query_metered_retained(&query,b,cancel.clone(),"local")?;
+                let native=&observed["native"];let condition=&native["conditioning"];
+                let extent=[axis(&native["width"],i32::MAX as usize)?,axis(&native["height"],i32::MAX as usize)?];
+                let [vw,vh]:[usize;2]=serde_json::from_value(condition["validExtent"].clone())?;
+                if observed["sourceSha256"]!=original||condition["origin"]!=json!(origin)||condition["extent"]!=json!([w,h])||
+                    condition["padding"]!="zero-conditioning-outside-canvas"||vw==0||vh==0||vw>w||vh>h||
+                    native["originalResourcePreserved"]!=true||native["presentationOrientationApplied"]!=true{
+                    return Err("E_EVIDENCE: actual native-resolution independent original window".into());
+                }
+                let observation=json!({"sha256":original,"nativeWindowPreserved":true,"artworkScale":"detail",
+                    "window":{"sourceShape":[channels,extent[1],extent[0]],"start":[0,origin[1],origin[0]],"validExtent":[channels,vh,vw],"coordinateSystem":"original-source-index"}});
+                let raw=observed["pixels"].take();let media=crate::native_kernels::tensor_for(&raw,&Value::Null)?;
+                let area=w.checked_mul(h).ok_or("E_LIMIT: localizer evaluator image grid")?;
+                if media.shape!=[1,channels,h,w]{return Err("E_SHAPE: exact evaluator codec input".into());}
+                let mut validity=vec![0f32;channels*area];for c in 0..channels{for y in 0..vh{
+                    validity[c*area+y*w..c*area+y*w+vw].fill(1.);
+                }}
+                let valid=crate::owned_inference::Tensor::new(media.shape.clone(),validity)?;
+                let mut encoded=self.invoke_metered(&json!({"operation":encoder,"inputs":{"media":raw}}),b,cancel.clone())?;
+                self.check_output_retention(&encoded["dependencies"],"local",&cancel)?;
+                if encoded["namespace"]!=self.source.namespace()||encoded["revision"]!=self.source.revision(){return Err("E_STALE: evaluator acquired codec changed".into());}
+                let latent=crate::native_kernels::tensor_for(&encoded["result"]["outputs"]["latent"].take(),&Value::Null)?;
+                let groups=crate::owned_artwork_corpus::subject_localizer::source_group_keys(meta,original)?;
+                let admission=json!({"sampleDigest":operative::digest_metered("localizer-reviewed-readonly-source/1",&json!({"source":meta,"window":observation["window"]}),&mut |n|b.charge(n,0))?,
+                    "groups":groups,"evidence":[original],"rightsReceipt":input["lease"],"partition":role,"corpus":meta["snapshotId"],"ordinal":entry["ordinal"]});
+                if let Some(course)=crate::owned_artwork_corpus::subject_localizer_review_course(codec,original,meta,&observation,&admission,&media,&valid,&latent,b)?{
+                    let bytes=crate::native_program::value_bytes(&course,b.limits.memory_bytes,0)?;
+                    resident=resident.checked_add(bytes).filter(|v|*v<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: actual independent reviewed localizer course residency")?;
+                    evidence.push(course);
+                }
+            }
+        Ok(evidence)
+    }
     pub(super) fn canvas(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         // Static scene storage belongs only to the actual consecutive native
         // physical detail windows, not to unrelated production/review work.
@@ -599,7 +654,7 @@ impl NativeSession{
             if q["mode"]=="inspect"&&q["artworkSubjectLocalizer"]==true{
                 if let Ok(encoder)=self.canvas_program(&op("source-encode"),b){
                     if let Ok(codec)=crate::owned_artwork_corpus::subject_localizer::serving_codec(&encoder,b){
-                        config["artworkSubjectLocalizer"]=json!({"policy":crate::owned_artwork_corpus::subject_localizer::POLICY,"codec":codec,"requiresQualifiedArtifact":true});
+                        config["artworkSubjectLocalizer"]=json!({"policy":crate::owned_artwork_corpus::subject_localizer::POLICY,"transferPolicy":crate::owned_artwork_corpus::subject_localizer::TRANSFER_POLICY,"codec":codec,"requiresQualifiedArtifact":true});
                     }
                 }
             }
@@ -725,59 +780,24 @@ impl NativeSession{
             if frozen["codec"]!=codec{return Err("E_STALE: exact accepted localizer codec differs from frozen fit".into());}
             let previous=q.get("calibration").map(|v|->Result<Value>{if let Some(raw)=v.as_str(){Ok(serde_json::from_str::<Value>(raw)?)}else{Ok(v.clone())}}).transpose()?;
             let sources=q["sources"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: independent localizer source handles")?;
-            let mut evidence=Vec::new();let mut resident=0u64;
-            for entry in sources{
-                b.branch()?;let input=&entry["input"];
-                if input["state"]!="observed_input"||input["receiverUnchanged"]!=true{return Err("E_EVIDENCE: actual separately imported query-only original".into());}
-                let mut query=json!({"operation":"resourceInfo","id":input["object"]});
-                for k in ["namespace","revision","lease","lease_epoch","generation","selector"]{query[k]=input.get(k).ok_or("E_PERMISSION: exact imported original query handle")?.clone();}
-                let info=self.query_metered_retained(&query,b,cancel.clone(),"local")?.get("info").cloned().ok_or("E_EVIDENCE: actual imported original resource")?;
-                let meta=&info["provenance"]["receipt"];let original=operative::field(&info,"sha256")?;
-                if info["sha256"]!=input["sha256"]||info["size"]!=input["size"]||info["mime"]!=input["mime"]||meta["contract"]!="asterion.nexus-corpus/1"||
-                    meta["originalSha256"]!=original||meta["purpose"]!="library_read"||meta["snapshotId"]!=entry["snapshotId"]||meta["snapshotRevision"]!=entry["snapshotRevision"]||
-                    info["provenance"]["claimsCanonicalTruth"]!=false||meta["metadata"]["knowledgeStatus"]!="exact-source-and-digest-bound"{
-                    return Err("E_EVIDENCE: exact authorized independent read-only original and snapshot metadata".into());
-                }
-                let format=match info["mime"].as_str(){Some("image/png")=>"png",Some("image/jpeg")=>"jpeg",Some("image/webp")=>"webp",Some("image/gif")=>"gif",Some("image/tiff")=>"tiff",Some("image/bmp"|"image/x-ms-bmp")=>"bmp",_=>return Err("E_UNSUPPORTED: actual reviewed original image codec".into())};
-                let origin:[usize;2]=serde_json::from_value(entry["origin"].clone())?;
-                query["operation"]=json!("conditionImage");query["codec"]=json!(format);query["mode"]=json!("native-source-window");
-                query["origin"]=json!(origin);query["conditioningChannels"]=json!(channels);query["conditioningExtent"]=json!([w,h]);query["fullSamplePrecision"]=json!(true);
-                query["maximumSourceBytes"]=info["size"].clone();query["maximumPixels"]=entry["maximumPixels"].clone();
-                let mut observed=self.query_metered_retained(&query,b,cancel.clone(),"local")?;
-                let native=&observed["native"];let condition=&native["conditioning"];
-                let extent=[axis(&native["width"],i32::MAX as usize)?,axis(&native["height"],i32::MAX as usize)?];
-                let [vw,vh]:[usize;2]=serde_json::from_value(condition["validExtent"].clone())?;
-                if observed["sourceSha256"]!=original||condition["origin"]!=json!(origin)||condition["extent"]!=json!([w,h])||
-                    condition["padding"]!="zero-conditioning-outside-canvas"||vw==0||vh==0||vw>w||vh>h||
-                    native["originalResourcePreserved"]!=true||native["presentationOrientationApplied"]!=true{
-                    return Err("E_EVIDENCE: actual native-resolution independent original window".into());
-                }
-                let observation=json!({"sha256":original,"nativeWindowPreserved":true,"artworkScale":"detail",
-                    "window":{"sourceShape":[channels,extent[1],extent[0]],"start":[0,origin[1],origin[0]],"validExtent":[channels,vh,vw],"coordinateSystem":"original-source-index"}});
-                let raw=observed["pixels"].take();let media=crate::native_kernels::tensor_for(&raw,&Value::Null)?;
-                let area=w.checked_mul(h).ok_or("E_LIMIT: localizer evaluator image grid")?;
-                if media.shape!=[1,channels,h,w]{return Err("E_SHAPE: exact evaluator codec input".into());}
-                let mut validity=vec![0f32;channels*area];for c in 0..channels{for y in 0..vh{
-                    validity[c*area+y*w..c*area+y*w+vw].fill(1.);
-                }}
-                let valid=crate::owned_inference::Tensor::new(media.shape.clone(),validity)?;
-                let mut encoded=self.invoke_metered(&json!({"operation":op("source-encode"),"inputs":{"media":raw}}),b,cancel.clone())?;
-                self.check_output_retention(&encoded["dependencies"],"local",&cancel)?;
-                if encoded["namespace"]!=self.source.namespace()||encoded["revision"]!=self.source.revision(){return Err("E_STALE: evaluator acquired codec changed".into());}
-                let latent=crate::native_kernels::tensor_for(&encoded["result"]["outputs"]["latent"].take(),&Value::Null)?;
-                let groups=crate::owned_artwork_corpus::subject_localizer::source_group_keys(meta,original)?;
-                let admission=json!({"sampleDigest":operative::digest_metered("localizer-reviewed-readonly-source/1",&json!({"source":meta,"window":observation["window"]}),&mut |n|b.charge(n,0))?,
-                    "groups":groups,"evidence":[original],"rightsReceipt":input["lease"],"partition":role,"corpus":meta["snapshotId"],"ordinal":entry["ordinal"]});
-                if let Some(course)=crate::owned_artwork_corpus::subject_localizer_review_course(&codec,original,meta,&observation,&admission,&media,&valid,&latent,b)?{
-                    let bytes=crate::native_program::value_bytes(&course,b.limits.memory_bytes,0)?;
-                    resident=resident.checked_add(bytes).filter(|v|*v<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: actual independent reviewed localizer course residency")?;
-                    evidence.push(course);
-                }
-            }
-            let result=crate::owned_artwork_corpus::subject_localizer::evaluate_frozen(&codec,frozen,role,&evidence,previous.as_ref(),b)?;
+            let encoder=op("source-encode");
+            let result=if q["transfer"]==true{
+                let references=q["referenceSources"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact independent held-identity reference sources")?;
+                let refs=self.localizer_courses(&codec,&encoder,role,references,w,h,channels,b,cancel.clone())?;
+                let probes=self.localizer_courses(&codec,&encoder,role,sources,w,h,channels,b,cancel.clone())?;
+                let count=refs.len()+probes.len();
+                let result=crate::owned_artwork_corpus::subject_localizer::evaluate_transfer(&codec,frozen,role,&refs,&probes,previous.as_ref(),b)?;
+                (result,count)
+            }else{
+                let evidence=self.localizer_courses(&codec,&encoder,role,sources,w,h,channels,b,cancel.clone())?;
+                let count=evidence.len();
+                let result=crate::owned_artwork_corpus::subject_localizer::evaluate_frozen(&codec,frozen,role,&evidence,previous.as_ref(),b)?;
+                (result,count)
+            };
+            let (result,count)=result;
             let artifact_json=result.as_ref().map(serde_json::to_string).transpose()?;
             let answer=json!({"schema":"asterion.artwork-identity-localizer-readonly-evaluation/1","stage":role,"codec":codec,
-                "producerRevision":self.source.revision(),"artworkHead":label,"sourceCount":evidence.len(),
+                "producerRevision":self.source.revision(),"artworkHead":label,"sourceCount":count,
                 "result":result,"artifactJson":artifact_json,"optimizerExecuted":false,"canonicalWrite":false,"accepted":false});
             b.output(&answer)?;return Ok(answer);
         }
@@ -800,7 +820,11 @@ impl NativeSession{
             let latent=crate::native_kernels::tensor_for(&actual["result"]["outputs"]["latent"].take(),&Value::Null)?;
             if latent.shape!=[1,lc,lh,lw]||w%lw!=0||h%lh!=0{return Err("E_SHAPE: actual acquired localizer cell grid".into());}
             let artifact=if let Some(raw)=q["artifact"].as_str(){serde_json::from_str::<Value>(raw)?}else{q["artifact"].clone()};
-            let mut result=crate::owned_artwork_corpus::subject_localizer::infer_artifact(&codec,&artifact,parent,&latent,&selected,b)?;
+            let mut result=if artifact["schema"]=="asterion.artwork-identity-localizer-transfer/1"{
+                let references=q["referenceSources"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual unseen Character reviewed original sources")?;
+                let courses=self.localizer_courses(&codec,&op("source-encode"),"serving-reference",references,w,h,channels,b,cancel.clone())?;
+                crate::owned_artwork_corpus::subject_localizer::infer_transfer(&codec,&artifact,parent,&latent,&selected,&courses,&q["selectedOriginals"],b)?
+            }else{crate::owned_artwork_corpus::subject_localizer::infer_artifact(&codec,&artifact,parent,&latent,&selected,b)?};
             let cells=result["cells"].as_array_mut().ok_or("E_INTEGRITY: actual localizer cells")?;
             let (dx,dy)=(w/lw,h/lh);
             for y in 0..lh{b.check()?;for x in 0..lw{

@@ -51,7 +51,8 @@ internal object NexusE08RawApertures{
         if(rows.isEmpty())return "No verified existing subject-aperture labels under the current K07. Raw visual learning is not semantic identification."
         val reviewDigest=sameRows(rows)
         NexusPhoneReview.load(store(c),maximumBytes=NexusJournalWire.request.toLong()+1024)?.takeIf{it.getString("checkpoint")==head.getString("checkpointSha256")&&
-            it.getString("reviewDigest")==reviewDigest&&p.same(it.getJSONObject("taxonomy"),stamp(taxonomy))&&current(c,it,signal)}?.let{return it.getString("message")}
+            it.getString("reviewDigest")==reviewDigest&&p.same(it.getJSONObject("taxonomy"),stamp(taxonomy))&&
+            it.optJSONObject("result")?.optBoolean("spatialContrastAttempted")==true&&current(c,it,signal)}?.let{return it.getString("message")}
         val maximum=NexusJournalWire.request.toLong()
         val originals=mutableListOf<JSONObject>()
         val pins=JSONArray()
@@ -90,18 +91,44 @@ internal object NexusE08RawApertures{
         val grouped=originals.groupBy{it.getString("qualificationGroup")}
         val reserved=grouped.filterValues{items->items.any{NexusE08SemanticBootstrap.reserved(c,it.getString("source"))}}.keys
         reserved.forEach{g->grouped.getValue(g).forEach{it.put("partition","held")}}
-        val held=grouped.keys.filter{it !in reserved}.sortedBy{p.digest("raw-review-hold:"+it)}.firstOrNull{g->
-            val remain=grouped.filterKeys{it!=g&&it !in reserved}.values.flatten().flatMap{keys(it)}.toSet()
-            grouped.getValue(g).flatMap{keys(it)}.all{it in remain}
+        // Preserve actual study evidence for each observed polarity while
+        // selecting held groups which add genuinely new evaluation labels.
+        // One arbitrary held original often has only one polarity and
+        // cannot test a local contrast. No fixed holdout count: stop when
+        // no further independently observed label coverage can be added.
+        val groupKeys=grouped.mapValues{(_,rows)->rows.flatMap(::keys).toSet()}
+        val heldGroups=reserved.toMutableSet()
+        val studyCounts=mutableMapOf<Pair<String,Int>,Int>()
+        val termGroups=mutableMapOf<String,Int>()
+        val heldKeys=reserved.flatMap{groupKeys.getValue(it)}.toMutableSet()
+        for((g,evidence) in groupKeys)if(g !in heldGroups){
+            evidence.forEach{key->studyCounts[key]=(studyCounts[key]?:0)+1}
+            evidence.map{it.first}.distinct().forEach{term->termGroups[term]=(termGroups[term]?:0)+1}
         }
-        held?.let{grouped.getValue(it).forEach{it.put("partition","held")}}
+        val both=studyCounts.keys.groupBy{it.first}.filterValues{v->v.map{it.second}.distinct().size==2}.keys
+        while(true){
+            signal.throwIfCanceled()
+            val candidate=groupKeys.entries.asSequence().filter{(g,observed)->
+                g !in heldGroups&&observed.any{it !in heldKeys}&&observed.all{(studyCounts[it]?:0)>1}&&
+                    observed.map{it.first}.distinct().all{term->term !in both||(termGroups[term]?:0)>2}
+            }.sortedWith(compareByDescending<Map.Entry<String,Set<Pair<String,Int>>>>{(_,observed)->observed.count{it !in heldKeys}}
+                .thenBy{(g,_)->p.digest("raw-review-hold:"+g)}).firstOrNull()?:break
+            heldGroups.add(candidate.key)
+            grouped.getValue(candidate.key).forEach{it.put("partition","held")}
+            heldKeys.addAll(candidate.value)
+            candidate.value.forEach{key->studyCounts[key]=checkNotNull(studyCounts[key])-1}
+            candidate.value.map{it.first}.distinct().forEach{term->termGroups[term]=checkNotNull(termGroups[term])-1}
+        }
         if(originals.none{it.getString("partition")=="study"})return "All currently available reviewed aperture originals are reserved for evaluation; a separate study original is needed."
         val payload=JSONObject().put("schema","asterion.e08-raw-aperture-fit/1").put("canonicalWrite",false).put("originals",JSONArray(originals))
         NexusJournalWire.admit(p.utf8(payload.toString()).size,NexusJournalWire.request)
         val result=NexusCreatorTraining.rawRecognitionApertures(c,head,payload,signal)
         val study=originals.count{it.getString("partition")=="study"};val testing=originals.size-study
         val model=result.getJSONObject("model")
-        val message="Raw visual aperture concepts: ${model.getJSONArray("concepts").length()} from $study actual study originals; $testing disjoint label-evaluation originals. ${available.size-originals.size} originals deferred by current evidence/source/transport availability. Review-only; no calibrated identification."
+        val spatial=model.optJSONObject("spatialContrast")?.optJSONArray("terms")
+        val localized=spatial?.let{a->(0 until a.length()).count{a.getJSONObject(it).optBoolean("eligibleForTentativeRegions")}}?:0
+        val message="Raw visual aperture concepts: ${model.getJSONArray("concepts").length()} from $study actual study originals; $testing disjoint label-evaluation originals. ${available.size-originals.size} originals deferred by current evidence/source/transport availability. "+
+            if(localized>0)"$localized local contrasts improved the matched whole-image control on observed held labels. Region suggestions are Review-only, not calibrated identity." else "No independently improved local contrast yet. Existing whole-image suggestions remain Review-only."
         val record=JSONObject().put("checkpoint",head.getString("checkpointSha256")).put("taxonomy",stamp(taxonomy))
             .put("reviewDigest",reviewDigest).put("sourcePins",pins).put("message",message).put("result",result)
         require(current(c,record,signal)){"Reviewed labels, taxonomy or raw checkpoint changed during extraction"}

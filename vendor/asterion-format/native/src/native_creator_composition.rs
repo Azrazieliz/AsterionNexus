@@ -184,12 +184,28 @@ pub(crate) fn compose_document_bridges(fragments:&Value,expected:&Value,context:
         document_windows::compose_document_bridges(fragments,expected,context,b,c)
     }else{compose_grounded_frontier(fragments,expected,context,b,c)}
 }
+pub(crate) fn compose_document_frontier(fragments:&Value,expected:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if fragments.as_array().is_some_and(|rows|rows.iter().any(|row|row["partitionReceipt"]["schema"]=="asterion.creator-document-window/1")){
+        frontier_join::compose_document_grounded(fragments,expected,context,b,c)
+    }else{compose_grounded_frontier(fragments,expected,context,b,c)}
+}
 #[path="native_creator_cross_source_recovery.rs"]mod cross_source_recovery;
 pub(crate) fn plan_cross_source_recovery(original:&Value,context:&Value,tokenizer:&Value,trained:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     cross_source_recovery::plan(original,context,tokenizer,trained,b,c)
 }
 pub(crate) fn recover_cross_source(original:&Value,revised:&Value,plan:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     cross_source_recovery::recover(original,revised,plan,b,c)
+}
+#[path="native_creator_document_recovery.rs"]mod document_recovery;
+pub(crate) fn plan_partition_recovery(original:&Value,context:&Value,tokenizer:&Value,trained:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if original["bounded_search"]["composition"]["reason"]=="conflicting-same-original-window-content"{
+        document_recovery::plan(original,context,tokenizer,trained,b,c)
+    }else{plan_cross_source_recovery(original,context,tokenizer,trained,b,c)}
+}
+pub(crate) fn recover_partition(original:&Value,revised:&Value,plan:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if plan["schema"]=="asterion.creator-compact-document-plan/1"{
+        cross_source_recovery::recover_document(original,revised,plan,b,c)
+    }else{recover_cross_source(original,revised,plan,b,c)}
 }
 fn miss(reason:&str,detail:Value)->Value{
     json!({"complete":false,"values":[],"decode_policy":"source-partitioned-composition/1",

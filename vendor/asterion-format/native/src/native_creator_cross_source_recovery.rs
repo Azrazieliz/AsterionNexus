@@ -3,14 +3,14 @@
 //! acquired source observations and competing complete local proposals.
 //! The original full context remains the only grounding authority.
 use super::*;
-fn digest(domain:&str,v:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+pub(super) fn digest(domain:&str,v:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
     crate::operative::digest_metered(domain,v,&mut|n|b.charge(n,c))
 }
-fn keep(v:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+pub(super) fn keep(v:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let n=crate::native_program::value_bytes(v,b.max_bytes,0)?;
     b.reserve(n.checked_add(256).ok_or("E_LIMIT: compact cross-original recovery")?)?;b.charge(n.div_ceil(8)+1,c)
 }
-fn technical(e:&str)->bool{["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|p|e.starts_with(p))}
+pub(super) fn technical(e:&str)->bool{["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|p|e.starts_with(p))}
 fn plan_inner(original:&Value,context:&Value,tokenizer:&Value,trained:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let attempt=&original["bounded_search"]["composition"];
     let inventory=&attempt["reconciliation"];
@@ -172,11 +172,35 @@ fn fill(candidate:&mut Value,path:&str,learned:&Value,b:&mut Budget,c:&AtomicBoo
     Ok(false)
 }
 pub(super) fn recover(original:&Value,revised:&Value,plan:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    recover_inner(original,revised,plan,false,b,c)
+}
+pub(super) fn recover_document(original:&Value,revised:&Value,plan:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    recover_inner(original,revised,plan,true,b,c)
+}
+fn recover_inner(original:&Value,revised:&Value,plan:&Value,same_document:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let attempt=&original["bounded_search"]["composition"];
     let inventory=&attempt["reconciliation"];
-    if plan["schema"]!="asterion.creator-compact-cross-source-plan/1"||revised["complete"]!=true||
+    let schema=if same_document{"asterion.creator-compact-document-plan/1"}else{"asterion.creator-compact-cross-source-plan/1"};
+    if plan["schema"]!=schema||revised["complete"]!=true||
         plan["originalAttemptDigest"]!=digest("creator-cross-view-attempt/1",attempt,b,c)?||
         plan["actualProjectionContextDigest"]!=digest("creator-cross-view-context/1",&plan["context"],b,c)?{return Ok(original.clone())}
+    if same_document{
+        // Reopening a compact plan requires the same complete window
+        // roster, not just another byte-identical value with a new scope.
+        let Some(receipts)=plan["sourceWindowReceipts"].as_array().filter(|v|!v.is_empty())else{return Ok(original.clone())};
+        let Some(full)=attempt["documentWindowReceipts"].as_array()else{return Ok(original.clone())};
+        let expected=inventory["conflicts"].as_array().into_iter().flatten().flat_map(|r|r["alternatives"].as_array().into_iter().flatten())
+            .flat_map(|a|a["sourceWindowIndices"].as_array().into_iter().flatten()).filter_map(Value::as_u64).collect::<BTreeSet<_>>();
+        let mut actual=BTreeSet::new();
+        for proof in receipts{
+            b.charge(1,c)?;
+            if proof["independentOriginal"]!=false||plan["sourceRoots"]!=json!([proof["sourceRoot"]])||
+                !full.iter().any(|r|r["sourceWindow"]==*proof){return Ok(original.clone())}
+            let Some(i)=proof["originalWindowIndex"].as_u64()else{return Ok(original.clone())};
+            if !actual.insert(i){return Ok(original.clone())}
+        }
+        if actual!=expected||actual.len()<2{return Ok(original.clone())}
+    }
     let Some(paths)=inventory["blockedPaths"].as_array().filter(|v|!v.is_empty())else{return Ok(original.clone())};
     let mut results=BTreeMap::<String,Value>::new();
     for row in revised["values"].as_array().into_iter().flatten(){
@@ -199,12 +223,18 @@ pub(super) fn recover(original:&Value,revised:&Value,plan:&Value,b:&mut Budget,c
             let mut selected=row.clone();selected["value"]=tree;
             selected["likelihoodAppliesToRawLearnedTreeOnly"]=json!(true);
             selected["preReconciliationTree"]=raw.clone();
-            selected["compactCrossSourceTeaching"]=json!({"tree":raw,"context":plan["context"],"fullEquivalent":learned==candidate});
+            let teaching=if same_document{"compactDocumentTeaching"}else{"compactCrossSourceTeaching"};
+            selected[teaching]=json!({"tree":raw,"context":plan["context"],"fullEquivalent":learned==candidate});
             let resolution=dispute_readback(&candidate,inventory,b,c)?;
-            selected["composition"]=json!({"state":"compact-cross-source-learned-recovery","unresolvedAttempt":attempt,
+            selected["composition"]=json!({"state":if same_document{"compact-document-learned-recovery"}else{"compact-cross-source-learned-recovery"},"unresolvedAttempt":attempt,
                 "sourceRoots":plan["sourceRoots"],"resolvedDisputedPaths":paths,"actualLearnedContextDigest":plan["actualProjectionContextDigest"],
                 "coherentSourceContentPreserved":true,"allDisputedGroupsCovered":true,"conflictResolutionReadback":resolution,
                 "fullOriginalGroundingRequired":true,"independentlyAccepted":false,"canonicalWrite":false});
+            if same_document{
+                selected["composition"]["sameOriginal"]=json!(true);
+                selected["composition"]["sourceWindowReceipts"]=plan["sourceWindowReceipts"].clone();
+                selected["composition"]["independentOriginals"]=json!(false);
+            }
             Ok(Some(selected))
         })?;
         if let Some(value)=result{

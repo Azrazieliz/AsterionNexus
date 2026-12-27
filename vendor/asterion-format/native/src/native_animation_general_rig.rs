@@ -20,6 +20,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_terminal_motion.rs"]mod terminal_motion;
 #[path="native_animation_morph_motion.rs"]mod morph_motion;
 #[path="native_animation_direct_actions.rs"]pub(super) mod direct_actions;
+#[path="native_animation_retarget.rs"]mod retarget;
 type Vec3=[f64;3];type Quat=[f64;4];
 const ZERO:Vec3=[0.;3];const QID:Quat=[0.,0.,0.,1.];
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_SCOPE: actual GLB ordinal")?)?)}
@@ -965,7 +966,26 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
                     Some(responsive_bank::Bank::open(descriptor(q,"responsiveFd",false)?,meta,expected,frames,fps,closed,&mut numeric,c)?)
                 },_=>return Err("E_BINDING: exact K06 responsive descriptor and metadata".into()),
             };
-            let (bytes,witness)=if let Some(plan)=q.get("directLearnedMotion"){
+            let mut donor_handle=None;
+            let (bytes,witness)=if let Some(meta)=q.get("motionSource"){
+                if visibility.is_some()||responsive.is_some()||q.get("directLearnedMotion").is_some()||q["motionRules"].as_array().is_none_or(|r|!r.is_empty()){
+                    return Err("E_SCOPE: authored rig motion transfer is independent of learned or K06 programs".into());
+                }
+                let mut donor=descriptor(q,"motionSourceFd",false)?;
+                let n=donor.metadata()?.len();
+                let sha=crate::operative::field(meta,"sha256")?;
+                if n==0||meta["bytes"].as_u64()!=Some(n)||sha.len()!=64||!sha.bytes().all(|v|v.is_ascii_hexdigit()){return Err("E_INTEGRITY: exact original motion source".into());}
+                numeric.reserve(n)?;
+                let mut original=Vec::new();original.try_reserve_exact(usize::try_from(n)?)?;
+                let mut digest=Sha256::new();let mut left=n;
+                while left>0{let k=left.min(block.len()as u64)as usize;b.charge(k as u64*8,k as u64)?;donor.read_exact(&mut block[..k])?;digest.update(&block[..k]);original.extend_from_slice(&block[..k]);left-=k as u64;}
+                if format!("{:x}",digest.finalize())!=sha||donor.metadata()?.len()!=n{return Err("E_INTEGRITY: verified motion donor changed".into());}
+                let clip=meta.get("clip").map(index).transpose()?;
+                numeric.max_work=b.limits.work.saturating_sub(b.work);
+                donor_handle=Some(donor);
+                retarget::produce(&raw,&original,clip,frames,fps,closed,&mut numeric,c)?
+            }else if q.get("motionSourceFd").is_some(){return Err("E_BINDING: exact motion source metadata and descriptor".into());}
+            else if let Some(plan)=q.get("directLearnedMotion"){
                 if visibility.is_some()||responsive.is_some()||q["motionRules"].as_array().is_none_or(|r|!r.is_empty()){
                     return Err("E_SCOPE: direct learned local rotation is independent of raster/K06 trajectory".into());
                 }
@@ -975,7 +995,7 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
             if b.output_bytes.checked_add(length).is_none_or(|v|v>b.limits.output_bytes){return Err("E_RESOURCE_EXHAUSTED: general rig derivative output grant".into());}
             let mut out=descriptor(q,"destinationFd",true)?;
             if out.metadata()?.len()!=0{return Err("E_AUTHORITY: write only a new empty general rig derivative stage".into());}
-            #[cfg(unix)]{use std::os::unix::fs::MetadataExt;let a=source.metadata()?;let z=out.metadata()?;if a.dev()==z.dev()&&a.ino()==z.ino(){return Err("E_AUTHORITY: never overwrite original rig source".into());}}
+            #[cfg(unix)]{use std::os::unix::fs::MetadataExt;let a=source.metadata()?;let z=out.metadata()?;if a.dev()==z.dev()&&a.ino()==z.ino(){return Err("E_AUTHORITY: never overwrite original rig source".into());}if let Some(donor)=donor_handle{let d=donor.metadata()?;if d.dev()==z.dev()&&d.ino()==z.ino(){return Err("E_AUTHORITY: never overwrite original motion source".into());}}}
             let mut hash=Sha256::new();for chunk in bytes.chunks(65536){numeric.charge(chunk.len()as u64*4,c)?;out.write_all(chunk)?;hash.update(chunk);}out.sync_all()?;
             if out.metadata()?.len()!=length{return Err("E_INTEGRITY: incomplete native general rig derivative".into());}
             b.output_bytes+=length;return Ok(json!({"schema":"asterion.e04-general-rig-clip/1","sourceSha256":expected,"sha256":format!("{:x}",hash.finalize()),"bytes":length,"frames":frames,"fps":fps,"witness":witness,"sourceUnchanged":true,"qualityAccepted":false}));
@@ -986,6 +1006,7 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
             let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut numeric,c)?;
             let rig=Rig::read(&doc,&j,bin,&mut numeric,c)?;let mut description=rig.description();
             description["directJointContexts"]=direct_joint_contexts(&rig,&doc);
+            description["authoredClips"]=json!(doc.animations().filter(|clip|clip.channels().any(|ch|rig.joint_index[ch.target().node().index()].is_some())).map(|clip|json!({"ordinal":clip.index(),"name":clip.name()})).collect::<Vec<_>>());
             description["directRigDigest"]=json!(crate::operative::digest("e04-actual-direct-rig-contexts/1",&description["directJointContexts"])?);
             if q["includeSpatialTranslation"]==true{
                 let metrics=translation_metrics(&rig,&doc,&mut numeric,c)?;
@@ -1021,6 +1042,25 @@ mod tests{
             "accessors":access,"bufferViews":views,"buffers":[{"byteLength":bytes.len()}]});
         let mut header=serde_json::to_vec(&j)?;while header.len()%4!=0{header.push(b' ');}let total=28+header.len()+bytes.len();let mut out=Vec::new();
         for v in [0x46546c67u32,2,total as u32,header.len()as u32,0x4e4f534a]{out.extend_from_slice(&v.to_le_bytes());}out.extend(header);out.extend_from_slice(&(bytes.len()as u32).to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(bytes);Ok(out)
+    }
+    #[test]fn original_authored_retarget_preserves_target_bytes_and_transfers_actual_joint_motion()->Result<()>{
+        let cancel=AtomicBool::new(false);let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;
+        let bin=glb.bin.as_deref().unwrap();let mut b=Numeric::new(1<<28,1<<29);
+        let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut b,&cancel)?;
+        let rig=Rig::read(&doc,&j,bin,&mut b,&cancel)?;
+        let mut track=Track{node:1,path:"rotation",times:Vec::new(),values:Vec::new(),width:4};
+        track.push(0,24,&[0.,0.,0.,1.],false)?;
+        track.push(1,24,&qstep([1.,0.,0.],0.1).map(|v|v as f32),true)?;
+        let donor=append_tracks(&raw,&doc,&j,bin,&rig,vec![track],&mut b,&cancel)?;
+        let (derivative,witness)=retarget::produce(&raw,&donor,Some(0),2,24,false,&mut b,&cancel)?;
+        assert_eq!(witness["motion"]["transferredChannels"][0]["sourceNode"],1);
+        assert!(witness["motion"]["actualCheckedSkinSamples"].as_u64().unwrap_or(0)>0);
+        let output=gltf::binary::Glb::from_slice(&derivative)?;
+        assert!(output.bin.as_ref().unwrap().starts_with(bin));
+        let j:Value=serde_json::from_slice(&output.json)?;
+        assert_eq!(j["skins"],serde_json::from_slice::<Value>(&glb.json)?["skins"]);
+        assert_eq!(j["animations"][0]["channels"][0]["target"]["node"],1);
+        Ok(())
     }
     #[test]fn actual_portable_weight_channel_preserves_original_morph_basis_and_binary_data()->Result<()>{
         let c=AtomicBool::new(false);let source=original()?;let raw=gltf::binary::Glb::from_slice(&source)?;

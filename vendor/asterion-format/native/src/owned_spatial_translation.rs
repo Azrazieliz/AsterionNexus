@@ -40,7 +40,7 @@ pub(crate) fn metric_scales(doc:&gltf::Document,active:&BTreeSet<usize>,b:&mut B
     }
     Ok(out)
 }
-fn sample(times:&[f32],values:&[[f32;3]],scheme:&str,time:f64)->Result<V>{
+pub(crate) fn sample(times:&[f32],values:&[[f32;3]],scheme:&str,time:f64)->Result<V>{
     if times.is_empty()||times.iter().any(|v|!v.is_finite())||times.windows(2).any(|r|r[0]>=r[1])||
         values.iter().flatten().any(|v|!v.is_finite()){return Err("E_CLOCK: actual authored local translations".into());}
     let factor=if scheme=="CUBICSPLINE"{3}else if matches!(scheme,"STEP"|"LINEAR"){1}else{return Err("E_TYPE: translation interpolation".into());};

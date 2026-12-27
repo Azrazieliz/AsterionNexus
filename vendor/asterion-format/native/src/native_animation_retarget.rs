@@ -1,0 +1,363 @@
+//! Exact owner-supplied authored 3D motion mapped onto a different editable
+//! rig. This is native structural transfer, not a learned identity or an
+//! inferred physical capture. Only unambiguous source/target correspondences
+//! and observable rest-frame axes can transfer a channel.
+use super::*;
+use crate::{owned_spatial_rotation as rotation,owned_spatial_translation as travel};
+
+pub(super) const SCHEMA:&str="asterion.e04-authored-structural-retarget/1";
+type Basis=[Vec3;3]; // proper orthonormal columns in a given local frame
+const AXIS_EPS:f64=32.*f32::EPSILON as f64;
+
+fn unit(v:Vec3)->Option<Vec3>{let n=norm(v);(n.is_finite()&&n>0.).then(||scale(v,1./n))}
+fn vector(m:Matrix,p:Vec3)->Vec3{std::array::from_fn(|r|(0..3).map(|i|m[r][i]*p[i]).sum())}
+fn basis(primary:Vec3,secondary:Vec3)->Option<Basis>{
+    let x=unit(primary)?;let s=unit(secondary)?;let z=cross(x,s);
+    // A direction alone cannot establish twist. Only a genuinely distinct
+    // observed second direction, above source float precision, defines it.
+    if norm(z)<=AXIS_EPS{return None;}
+    let z=unit(z)?;Some([x,unit(cross(z,x))?,z])
+}
+fn reexpress(from:Basis,to:Basis,v:Vec3)->Vec3{
+    (0..3).fold(ZERO,|sum,i|add(sum,scale(to[i],dot(from[i],v))))
+}
+#[derive(Clone,Copy)]enum Axes{Full(Basis,Basis),Axial(Vec3,Vec3),Same}
+impl Axes{
+    fn vector(self,v:Vec3)->Option<Vec3>{
+        match self{
+            Self::Full(a,z)=>Some(reexpress(a,z,v)),Self::Same=>Some(v),
+            Self::Axial(a,z)=>{let projection=dot(a,v);let residual=norm(sub(v,scale(a,projection)));
+                (residual<=AXIS_EPS*norm(v)).then(||scale(z,projection))}
+        }
+    }
+    fn quaternion(self,q:Quat)->Option<Quat>{
+        let v=self.vector([q[0],q[1],q[2]])?;
+        qnormalize([v[0],v[1],v[2],q[3]]).ok()
+    }
+    fn label(self)->&'static str{match self{Self::Full(..)=>"observed-rest-frame",Self::Axial(..)=>"observed-axis-only",Self::Same=>"exact-same-source-rest"}}
+}
+/// Slots are already ancestors-first in the exact active GLB scene. Shape is
+/// the unordered subtree signature, not a glTF ordinal or English bone name.
+#[derive(Clone)]struct Topology{
+    parents:Vec<Option<usize>>,children:Vec<Vec<usize>>,roots:Vec<usize>,end:Vec<usize>,shape:Vec<String>,names:Vec<Option<String>>,points:Vec<Vec3>,
+}
+impl Topology{
+    fn build(rig:&Rig,doc:&gltf::Document,b:&mut Numeric,c:&AtomicBool)->Result<Self>{
+        let n=rig.joints.len();b.reserve((n as u64).checked_mul(384).ok_or("E_LIMIT: actual retarget topology")?)?;
+        let mut children=vec![Vec::<usize>::new();n];let mut roots=Vec::new();
+        for(i,parent)in rig.joint_parents.iter().enumerate(){b.charge(32,c)?;
+            if let Some(p)=parent{if *p>=i{return Err("E_TOPOLOGY: actual joint order".into());}children[*p].push(i);}else{roots.push(i);}
+        }
+        let mut end=(1..=n).collect::<Vec<_>>();let mut shape=vec![String::new();n];
+        for i in (0..n).rev(){
+            b.charge((children[i].len()as u64).checked_mul(96).and_then(|v|v.checked_add(96)).ok_or("E_LIMIT: actual subtree signature")?,c)?;
+            let mut signatures=children[i].iter().map(|&j|{end[i]=end[i].max(end[j]);shape[j].as_str()}).collect::<Vec<_>>();
+            signatures.sort_unstable();
+            let mut hash=Sha256::new();hash.update((signatures.len()as u64).to_le_bytes());for x in signatures{hash.update(x.as_bytes());}
+            shape[i]=format!("{:x}",hash.finalize());
+        }
+        let names=rig.joints.iter().map(|&i|doc.nodes().nth(i).and_then(|n|n.name().map(str::to_owned))
+            .filter(|s|!s.trim().is_empty())).collect();
+        let points=rig.joints.iter().map(|&i|origin(rig.rest[i])).collect();
+        Ok(Self{parents:rig.joint_parents.clone(),children,roots,end,shape,names,points})
+    }
+    fn ancestor(&self,a:usize,z:usize)->bool{a!=z&&a<=z&&z<self.end[a]}
+    fn siblings(&self,parent:Option<usize>)->&[usize]{parent.map_or(self.roots.as_slice(),|p|self.children[p].as_slice())}
+    fn distances(&self,from:usize)->Vec<usize>{
+        // Tree path distance over real rig edges; root-disconnected anchors
+        // sort last. No artificial link is synthesized between subjects.
+        let mut result=vec![usize::MAX;self.parents.len()];result[from]=0;
+        let mut pending=vec![from];while let Some(v)=pending.pop(){let n=result[v]+1;
+            for k in self.parents[v].into_iter().chain(self.children[v].iter().copied()){
+                if result[k]==usize::MAX{result[k]=n;pending.push(k);}
+            }
+        }result
+    }
+}
+#[derive(Clone)]struct Correspondence{slots:BTreeMap<usize,usize>,evidence:BTreeMap<usize,&'static str>}
+fn compatible(a:&Topology,z:&Topology,p:(usize,usize),q:(usize,usize))->bool{
+    a.ancestor(p.0,q.0)==z.ancestor(p.1,q.1)&&a.ancestor(q.0,p.0)==z.ancestor(q.1,p.1)
+}
+fn add_pair(mapping:&mut Correspondence,a:&Topology,z:&Topology,source:usize,target:usize,why:&'static str,b:&mut Numeric,c:&AtomicBool)->Result<bool>{
+    if mapping.slots.contains_key(&source)||mapping.slots.values().any(|&v|v==target){return Ok(false);}
+    for (&s,&t) in &mapping.slots{b.charge(12,c)?;if !compatible(a,z,(source,target),(s,t)){return Ok(false);}}
+    mapping.slots.insert(source,target);mapping.evidence.insert(source,why);Ok(true)
+}
+fn unique_names(t:&Topology)->BTreeMap<String,usize>{
+    let mut groups=BTreeMap::<String,Vec<usize>>::new();
+    for(i,name)in t.names.iter().enumerate(){if let Some(name)=name{groups.entry(name.clone()).or_default().push(i);}}
+    groups.into_iter().filter_map(|(name,v)|(v.len()==1).then(||(name,v[0]))).collect()
+}
+/// Derive a pair of aligned world bases from already-established, real
+/// corresponding rest points. Used only to disambiguate equal-topology
+/// siblings; without two independent directions they remain ambiguous.
+fn alignment(a:&Topology,z:&Topology,origin:(Vec3,Vec3),map:&Correspondence,b:&mut Numeric,c:&AtomicBool)->Result<Option<(Basis,Basis)>>{
+    let vectors=map.slots.iter().filter_map(|(&s,&t)|{
+        let x=unit(sub(a.points[s],origin.0))?;let y=unit(sub(z.points[t],origin.1))?;Some((x,y))
+    }).collect::<Vec<_>>();
+    let mut best=None;let mut leverage=0.;
+    for(i,&(x,y))in vectors.iter().enumerate(){for &(u,v)in &vectors[i+1..]{
+        b.charge(64,c)?;let measure=norm(cross(x,u)).min(norm(cross(y,v)));
+        if measure>leverage{if let(Some(s),Some(t))=(basis(x,u),basis(y,v)){best=Some((s,t));leverage=measure;}}
+    }}Ok(best)
+}
+fn correspondence(a:&Topology,z:&Topology,same:bool,b:&mut Numeric,c:&AtomicBool)->Result<Correspondence>{
+    let mut map=Correspondence{slots:BTreeMap::new(),evidence:BTreeMap::new()};
+    if same {
+        if a.parents!=z.parents||a.points!=z.points{return Err("E_INTEGRITY: same original retarget topology changed".into());}
+        for i in 0..a.parents.len(){map.slots.insert(i,i);map.evidence.insert(i,"same-original-joint");}
+        return Ok(map);
+    }
+    let sn=unique_names(a);let tn=unique_names(z);
+    let candidates=sn.iter().filter_map(|(name,&s)|tn.get(name).map(|&t|(s,t))).collect::<Vec<_>>();
+    // Reject conflicting name anchors symmetrically, not by traversal order.
+    for &p in &candidates{
+        let mut conflict=false;
+        for &q in &candidates{b.charge(16,c)?;if p!=q&&!compatible(a,z,p,q){conflict=true;break;}}
+        if !conflict{add_pair(&mut map,a,z,p.0,p.1,"unique-authored-name-and-ancestry",b,c)?;}
+    }
+    loop{
+        let mut changed=false;
+        let parents=std::iter::once((None,None)).chain(map.slots.iter().map(|(&s,&t)|(Some(s),Some(t)))).collect::<Vec<_>>();
+        for(parent_s,parent_t)in parents{
+            let target_used=map.slots.values().copied().collect::<BTreeSet<_>>();
+            let source=a.siblings(parent_s).iter().copied().filter(|v|!map.slots.contains_key(v)).collect::<Vec<_>>();
+            let target=z.siblings(parent_t).iter().copied().filter(|v|!target_used.contains(v)).collect::<Vec<_>>();
+            let mut unresolved=Vec::new();
+            for &s in &source{
+                b.charge((source.len()+target.len())as u64*16,c)?;
+                let matches=target.iter().copied().filter(|&t|a.shape[s]==z.shape[t]).collect::<Vec<_>>();
+                let unique=source.iter().filter(|&&i|a.shape[i]==a.shape[s]).count()==1&&matches.len()==1;
+                if unique{changed|=add_pair(&mut map,a,z,s,matches[0],"unique-observed-subtree",b,c)?;}
+                else if !matches.is_empty(){unresolved.push((s,matches));}
+            }
+            let anchor=match(parent_s,parent_t){(Some(s),Some(t))=>Some((a.points[s],z.points[t])),
+                _=>map.slots.iter().next().map(|(&s,&t)|(a.points[s],z.points[t]))};
+            let Some(anchor)=anchor else{continue};
+            let Some((from,to))=alignment(a,z,anchor,&map,b,c)? else{continue};
+            let used=map.slots.values().copied().collect::<BTreeSet<_>>();
+            let mut pairs=Vec::<(usize,usize,f64)>::new();
+            for(s,matches)in unresolved{
+                if map.slots.contains_key(&s){continue;}let Some(direction)=unit(sub(a.points[s],anchor.0))else{continue};
+                let transferred=reexpress(from,to,direction);
+                for t in matches.into_iter().filter(|t|!used.contains(t)){
+                    b.charge(48,c)?;let Some(other)=unit(sub(z.points[t],anchor.1))else{continue};
+                    let score=dot(transferred,other);pairs.push((s,t,score));
+                }
+            }
+            // Real directional evidence must be unique in both directions
+            // and in the same hemisphere; equal/symmetric alternatives are
+            // left unresolved instead of selecting by an ordinal.
+            for &(s,t,score)in &pairs{
+                if score<=0.{continue;}let mut unique=true;
+                for &(x,y,other)in &pairs{b.charge(8,c)?;
+                    if (x==s||y==t)&&(x!=s||y!=t)&&score-other<=AXIS_EPS{unique=false;break;}}
+                if unique{changed|=add_pair(&mut map,a,z,s,t,"matched-rest-directions-and-subtree",b,c)?;}
+            }
+        }
+        if !changed{break;}
+    }
+    Ok(map)
+}
+/// Joint-local (rotation) or immediate-parent-local (travel) frames from
+/// the same actual mapped points in both rest geometries. Nearest joint
+/// paths are preferred; unrelated skeletons cannot act as an orientation
+/// reference. The second axis may come from an adjacent mapped branch.
+fn channel_axes(a:&Rig,z:&Rig,source:&Topology,target:&Topology,map:&Correspondence,s:usize,t:usize,
+    parent_space:bool,same:bool,b:&mut Numeric,c:&AtomicBool)->Result<Option<Axes>>{
+    if same{return Ok(Some(Axes::Same));}
+    let sn=a.joints[s];let tn=z.joints[t];
+    let aw=if parent_space{a.parents[sn].map_or(identity(),|p|a.rest[p])}else{a.rest[sn]};
+    let zw=if parent_space{z.parents[tn].map_or(identity(),|p|z.rest[p])}else{z.rest[tn]};
+    let ai=inverse(aw)?;let zi=inverse(zw)?;
+    let sd=source.distances(s);let td=target.distances(t);
+    b.charge((sd.len()+td.len())as u64*16,c)?;
+    let mut vectors=Vec::new();
+    for (&x,&y)in &map.slots{
+        b.charge(96,c)?;
+        if x==s||sd[x]==usize::MAX||td[y]==usize::MAX{continue;}
+        let Some(v)=unit(vector(ai,sub(source.points[x],source.points[s])))else{continue};
+        let Some(w)=unit(vector(zi,sub(target.points[y],target.points[t])))else{continue};
+        vectors.push((sd[x].saturating_add(td[y]),x,y,v,w));
+    }
+    vectors.sort_by_key(|v|(v.0,v.1,v.2));
+    let Some(&(_,_,_,first,second))=vectors.first()else{return Ok(None)};
+    // Use the nearest independently observed second direction. If none
+    // exists only axial components can be transferred without ambiguity.
+    for &(_,_,_,v,w)in vectors.iter().skip(1){
+        b.charge(64,c)?;
+        if let(Some(a),Some(z))=(basis(first,v),basis(second,w)){return Ok(Some(Axes::Full(a,z)));}
+    }
+    Ok(Some(Axes::Axial(first,second)))
+}
+enum Samples{Rotation(Vec<[f32;4]>),Translation(Vec<[f32;3]>)}
+struct Channel{
+    source:usize,target:usize,axes:Axes,times:Vec<f32>,scheme:&'static str,samples:Samples,metric:Option<(f64,f64)>,track:Track,
+}
+impl Channel{
+    fn value(&self,from:Local,to:Local,time:f64)->Result<Option<Vec<f32>>>{
+        match &self.samples{
+            Samples::Rotation(keys)=>{
+                let q=rotation::relative(from.rotation,rotation::sample(&self.times,keys,self.scheme,time)?)?;
+                let Some(q)=self.axes.quaternion(q)else{return Ok(None)};
+                let actual=rotation::compose(to.rotation,q)?;
+                Ok(Some(actual.map(|v|v as f32).to_vec()))
+            },
+            Samples::Translation(keys)=>{
+                let (sm,tm)=self.metric.ok_or("E_EVIDENCE: original retarget translation metric")?;
+                let source=travel::sample(&self.times,keys,self.scheme,time)?;
+                let Some(v)=self.axes.vector(scale(sub(source,from.translation),1./sm))else{return Ok(None)};
+                Ok(Some(travel::compose(to.translation,tm,v)?.map(|v|v as f32).to_vec()))
+            }
+        }
+    }
+}
+pub(super) fn produce(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    if frames<2||fps==0{return Err("E_CLOCK: actual source retarget duration".into());}
+    let target_sha=format!("{:x}",Sha256::digest(raw));let donor_sha=format!("{:x}",Sha256::digest(donor));let same=target_sha==donor_sha;
+    let tg=gltf::binary::Glb::from_slice(raw)?;let sg=gltf::binary::Glb::from_slice(donor)?;
+    let target_bin=tg.bin.as_deref().ok_or("E_TYPE: actual target embedded GLB")?;
+    let donor_bin=sg.bin.as_deref().ok_or("E_TYPE: actual motion source embedded GLB")?;
+    let (tdoc,tjson,_)=crate::scene_asset::reopen_editable_glb_document(raw,&tg.json,target_bin,None,b,c)?;
+    let (sdoc,sjson,_)=crate::scene_asset::reopen_editable_glb_document(donor,&sg.json,donor_bin,None,b,c)?;
+    let a=Rig::read(&sdoc,&sjson,donor_bin,b,c)?;let z=Rig::read(&tdoc,&tjson,target_bin,b,c)?;
+    if a.joints.is_empty()||z.joints.is_empty(){return Err("E_CAPABILITY: actual source and target skeletons required for joint retarget".into());}
+    let source=Topology::build(&a,&sdoc,b,c)?;let target=Topology::build(&z,&tdoc,b,c)?;
+    let map=correspondence(&source,&target,same,b,c)?;
+    if map.slots.is_empty(){return Err("E_EVIDENCE: no unambiguous original source/target rig correspondence".into());}
+    // Select the exact authored animation ordinal, not a clip guessed from
+    // its filename or a convenient later sequence.
+    let clips=sdoc.animations().filter(|clip|clip.channels().any(|ch|a.joint_index[ch.target().node().index()].is_some())).collect::<Vec<_>>();
+    let clip=if let Some(i)=requested_clip{clips.iter().find(|r|r.index()==i).ok_or("E_SCOPE: selected original motion clip ordinal")?}
+        else if clips.len()==1{&clips[0]}else{return Err("E_SCOPE: choose one actual motion source clip".into());};
+    let mut lo=f64::INFINITY;let mut hi=f64::NEG_INFINITY;let mut channels=Vec::new();let mut omitted=Vec::new();
+    let mut seen=BTreeSet::new();
+    let src_metric=travel::metric_scales(&sdoc,&a.order.iter().copied().collect(),b,c)?;
+    let dst_metric=travel::metric_scales(&tdoc,&z.order.iter().copied().collect(),b,c)?;
+    for ch in clip.channels().filter(|ch|a.order.contains(&ch.target().node().index())){
+        let node=ch.target().node().index();let reader=ch.reader(|buffer|if buffer.index()==0{Some(donor_bin)}else{None});
+        let clock=reader.read_inputs().ok_or("E_CLOCK: original retarget channel time accessor")?;
+        b.reserve((clock.len()as u64).checked_mul(4).ok_or("E_LIMIT: actual motion source clock")?)?;
+        let times=clock.collect::<Vec<_>>();b.charge(times.len()as u64*16,c)?;
+        if times.is_empty()||times.iter().any(|v|!v.is_finite()||*v<0.)||times.windows(2).any(|p|p[0]>=p[1]){
+            return Err("E_CLOCK: actual motion source clock order".into());
+        }
+        lo=lo.min(f64::from(times[0]));hi=hi.max(f64::from(*times.last().unwrap()));
+        let prop=ch.target().property();let path=match prop{gltf::animation::Property::Rotation=>"rotation",gltf::animation::Property::Translation=>"translation",
+            gltf::animation::Property::Scale=>"scale",gltf::animation::Property::MorphTargetWeights=>"weights"};
+        let omit=|reason:&str|json!({"sourceNode":node,"path":path,"reason":reason});
+        let Some(s)=a.joint_index[node]else{omitted.push(omit("not-an-active-skin-joint"));continue};
+        let Some(&t)=map.slots.get(&s)else{omitted.push(omit("source-joint-correspondence-unresolved"));continue};
+        if !matches!(path,"rotation"|"translation"){omitted.push(omit("no-independent-transfer-law-for-channel"));continue;}
+        if !seen.insert((t,path)){return Err("E_BINDING: duplicate original joint channel".into());}
+        let Some(axes)=channel_axes(&a,&z,&source,&target,&map,s,t,path=="translation",same,b,c)?else{omitted.push(omit("no-corresponding-rest-axes"));continue};
+        let scheme=match ch.sampler().interpolation(){gltf::animation::Interpolation::Step=>"STEP",gltf::animation::Interpolation::Linear=>"LINEAR",gltf::animation::Interpolation::CubicSpline=>"CUBICSPLINE"};
+        let target_node=z.joints[t];let metric=if path=="translation"{
+            if let(Some(&sm),Some(&tm))=(src_metric.get(&node),dst_metric.get(&target_node)){Some((sm,tm))}
+            else{omitted.push(omit("independent-local-skeleton-metric-unavailable"));continue}
+        }else{None};
+        let (samples,width)=match reader.read_outputs(){
+            Some(gltf::animation::util::ReadOutputs::Rotations(v))if path=="rotation"=>{
+                let v=v.into_f32();b.reserve((ch.sampler().output().count()as u64).checked_mul(16).ok_or("E_LIMIT: actual motion source quaternion buffer")?)?;(Samples::Rotation(v.collect()),4)
+            },
+            Some(gltf::animation::util::ReadOutputs::Translations(v))if path=="translation"=>{
+                b.reserve((v.len()as u64).checked_mul(12).ok_or("E_LIMIT: actual motion source travel buffer")?)?;(Samples::Translation(v.collect()),3)
+            },_=>return Err("E_TYPE: exact original transform output accessor".into())
+        };
+        let track=Track{node:target_node,path,times:Vec::new(),values:Vec::new(),width};
+        channels.push(Channel{source:s,target:t,axes,times,scheme,samples,metric,track});
+    }
+    if !lo.is_finite()||!hi.is_finite()||hi<=lo{return Err("E_CLOCK: actual complete donor motion extent".into());}
+    // Probe each actual source channel across the requested output clock.
+    // Axial-only transfers with unsupported components stay absent for the
+    // entire track, not a mixture of made-up and observed local motion.
+    let mut accepted=Vec::new();
+    for ch in channels{
+        let from=a.animated[a.joints[ch.source]].unwrap();let to=z.animated[z.joints[ch.target]].unwrap();
+        let mut complete=true;let mut first=None;let mut last=None;
+        for frame in 0..frames{b.charge(96,c)?;let phase=frame as f64/(frames-1)as f64;
+            let Some(v)=ch.value(from,to,lo+(hi-lo)*phase)?else{complete=false;break;};
+            if first.is_none(){first=Some(v.clone());}last=Some(v);
+        }
+        if !complete{omitted.push(json!({"sourceNode":a.joints[ch.source],"path":ch.track.path,"reason":"unresolved-motion-components-in-axial-frame"}));continue;}
+        if closed {
+            let from=first.as_ref().unwrap();let to=last.as_ref().unwrap();
+            let agrees=if ch.track.path=="rotation"{from.iter().zip(to).map(|(a,z)|f64::from(*a)*f64::from(*z)).sum::<f64>().abs()>=1.-AXIS_EPS}
+                else{from.iter().zip(to).all(|(a,z)|(f64::from(*a)-f64::from(*z)).abs()<=AXIS_EPS*f64::from(a.abs().max(z.abs())).max(f64::MIN_POSITIVE))};
+            if !agrees{return Err("E_EVIDENCE: the selected original retarget channels are not closed; choose finite playback".into());}
+        }
+        accepted.push(ch);
+    }
+    if accepted.is_empty(){return Err("E_EVIDENCE: no actual original motion channels with supported rest-frame transfer".into());}
+    b.reserve((accepted.len()as u64).checked_mul(frames as u64).and_then(|n|n.checked_mul(40)).ok_or("E_LIMIT: actual retarget key workset")?)?;
+    let bank=skin_quality::SkinQuality::read(&z,&tdoc,target_bin,b,c)?;
+    let rest=vec![QID;z.joints.len()];b.reserve((z.locals.len()as u64).checked_mul(1536).ok_or("E_LIMIT: actual retarget pose hierarchy")?)?;
+    let mut posed=z.clone();let mut checked=0usize;let mut moved=false;let mut first_values=BTreeMap::<(usize,&str),Vec<f32>>::new();
+    for frame in 0..frames{
+        let phase=if closed&&frame==frames-1{0.}else{frame as f64/(frames-1)as f64};
+        let mut pose=rest.clone();
+        for ch in &mut accepted{
+            b.charge(128,c)?;
+            let from=a.animated[a.joints[ch.source]].unwrap();let to=z.animated[z.joints[ch.target]].unwrap();
+            let values=ch.value(from,to,lo+(hi-lo)*phase)?.ok_or("E_INTEGRITY: previously verified actual transfer changed")?;
+            let first=first_values.entry((ch.target,ch.track.path)).or_insert_with(||values.clone());
+            if ch.track.path=="rotation"{
+                let target_q=qnormalize([f64::from(values[0]),f64::from(values[1]),f64::from(values[2]),f64::from(values[3])])?;
+                pose[ch.target]=qnormalize(qmul(target_q,[-to.rotation[0],-to.rotation[1],-to.rotation[2],to.rotation[3]]))?;
+                moved|=first!=&values&&first.iter().zip(&values).any(|(a,z)|*a!= -*z);
+            }else{
+                posed.animated[z.joints[ch.target]]=Some(Local{translation:[f64::from(values[0]),f64::from(values[1]),f64::from(values[2])],..to});
+                moved|=first!=&values;
+            }
+            ch.track.push(frame,fps,&values,frame+1==frames)?;
+        }
+        if let Some(bank)=bank.as_ref(){
+            if !bank.nonworse(&z,&rest,&posed,&pose,b,c)?{return Err("E_EVIDENCE: original motion transfer introduced an independently checked skinned-face collapse".into());}
+            checked+=1;
+        }
+    }
+    if !moved{return Err("E_EVIDENCE: actual transferred channels contain no changing motion".into());}
+    let applied=accepted.iter().map(|ch|json!({"sourceNode":a.joints[ch.source],"targetNode":z.joints[ch.target],"path":ch.track.path,
+        "frameBasis":ch.axes.label(),"originalInterpolation":ch.scheme,"originalKeyCount":ch.times.len()})).collect::<Vec<_>>();
+    let tracks=accepted.into_iter().map(|ch|ch.track).collect::<Vec<_>>();
+    let output=append_tracks(raw,&tdoc,&tjson,target_bin,&z,tracks,b,c)?;
+    let pairs=map.slots.iter().map(|(&s,&t)|json!({"sourceNode":a.joints[s],"targetNode":z.joints[t],"evidence":map.evidence[&s]})).collect::<Vec<_>>();
+    Ok((output,json!({"rig":z.description(),"motion":{"schema":SCHEMA,"targetSha256":target_sha,"donorSha256":donor_sha,"originalClipOrdinal":clip.index(),
+        "originalClipName":clip.name(),"originalSeconds":[lo,hi],"sourceJointCount":source.parents.len(),"targetJointCount":target.parents.len(),
+        "jointCorrespondences":pairs,"transferredChannels":applied,"unresolvedOriginalChannels":omitted,"actualCheckedSkinSamples":checked,
+        "unmappedTargetJointsRetained":true,"originalGeometryMaterialAndBindPreserved":true,"rasterIkUsed":false,
+        "sourceAuthoredMotion":true,"independentCaptureClaimed":false,"independentMotionQualityVerified":false}})))
+}
+
+#[cfg(test)]mod tests{
+    use super::*;
+    fn topology(names:Vec<Option<&str>>,parents:Vec<Option<usize>>,points:Vec<Vec3>)->Topology{
+        let n=parents.len();let mut children=vec![vec![];n];let mut roots=vec![];let mut end=(1..=n).collect::<Vec<_>>();
+        let mut shapes=vec![String::new();n];
+        for(i,&p)in parents.iter().enumerate(){if let Some(p)=p{children[p].push(i)}else{roots.push(i)}}
+        for i in (0..n).rev(){let mut signatures=children[i].iter().map(|&j|{end[i]=end[i].max(end[j]);shapes[j].clone()}).collect::<Vec<_>>();signatures.sort();shapes[i]=format!("({})",signatures.join(","));}
+        Topology{parents,children,roots,end,shape:shapes,names:names.into_iter().map(|v|v.map(str::to_owned)).collect(),points}
+    }
+    #[test]fn different_ordinals_and_labels_map_actual_rest_topology()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Numeric::new(1<<20,1<<20);
+        let a=topology(vec![None,None,None,None],vec![None,Some(0),Some(1),Some(0)],vec![[0.,0.,0.],[1.,0.,0.],[2.,1.,0.],[0.,1.,0.]]);
+        let z=topology(vec![Some("body"),Some("other"),Some("branch"),None],vec![None,Some(0),Some(0),Some(2)],vec![[2.,2.,0.],[2.,5.,0.],[4.,2.,0.],[5.,4.,0.]]);
+        let m=correspondence(&a,&z,false,&mut b,&c)?;
+        assert_eq!(m.slots,BTreeMap::from([(0,0),(1,2),(2,3),(3,1)]));
+        Ok(())
+    }
+    #[test]fn symmetric_unanchored_branches_do_not_invent_identity()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Numeric::new(1<<20,1<<20);
+        let a=topology(vec![None,None,None],vec![None,Some(0),Some(0)],vec![[0.,0.,0.],[1.,0.,0.],[-1.,0.,0.]]);
+        let z=topology(vec![None,None,None],vec![None,Some(0),Some(0)],vec![[0.,0.,0.],[0.,1.,0.],[0.,-1.,0.]]);
+        assert_eq!(correspondence(&a,&z,false,&mut b,&c)?.slots,BTreeMap::from([(0,0)]));Ok(())
+    }
+    #[test]fn geometric_rest_basis_transfers_rotation_axis_and_retains_twist_ambiguity()->Result<()>{
+        let a=basis([1.,0.,0.],[0.,1.,0.]).unwrap();let z=basis([0.,1.,0.],[-1.,0.,0.]).unwrap();
+        let q=qstep([1.,0.,0.],0.7);
+        let actual=Axes::Full(a,z).quaternion(q).unwrap();let wanted=qstep([0.,1.,0.],0.7);
+        assert!(actual.iter().zip(wanted).all(|(a,z)|(a-z).abs()<1e-10));
+        assert!(Axes::Axial([1.,0.,0.],[0.,1.,0.]).quaternion(qstep([0.,1.,0.],0.7)).is_none());
+        Ok(())
+    }
+}

@@ -5,6 +5,8 @@
 use super::*;
 use crate::native_session::recognition_concepts as concepts;
 use crate::owned_artwork_corpus::reviewed_regions::decode_observed_runs;
+#[path="initial_raw_aperture_spatial.rs"]mod spatial;
+use std::sync::Arc;
 
 const BASIS:&str="asterion.e08-raw-aperture-feature/1";
 fn digest(v:&Value)->Result<&str>{
@@ -195,6 +197,10 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
     let mut seen=BTreeSet::new();let mut groups=BTreeMap::<String,String>::new();
     let mut study=Vec::new();let mut held=Vec::new();let mut seen_in_encoder=BTreeSet::new();
     let mut retained=0u64;
+    let mut spatial_bytes=0u64;
+    let mut spatial_enabled=!query||payload["model"]["spatialContrast"].is_object();
+    let mut spatial_originals=Vec::<spatial::Original>::new();
+    let mut spatial_queries=Vec::<(String,String,Tensor,[u64;2])>::new();
     for original in originals{
         b.check()?;
         let sha=digest(&original["source"])?;let group=digest(&original["qualificationGroup"])?;
@@ -206,7 +212,13 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
             row["acquisition"]["evidence"].as_array().is_some_and(|a|a.iter().any(|r|r==sha||r==group))){
             seen_in_encoder.insert(sha.to_owned());
         }
-        let (field,extent)=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained),|b|original_field(original,&graph,&source,b,c))?;
+        let field_result=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained).saturating_sub(spatial_bytes),|b|original_field(original,&graph,&source,b,c));
+        let (field,extent)=match field_result{
+            Err(e) if spatial_bytes>0&&e.to_string().starts_with("E_RESOURCE")=>{
+                spatial_enabled=false;spatial_bytes=0;spatial_originals.clear();spatial_queries.clear();
+                b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained),|b|original_field(original,&graph,&source,b,c))?
+            },result=>result?,
+        };
         if field.shape.as_slice()!=shape.as_slice(){return Err("E_SHAPE: actual learned field shape changed".into());}
         if query{
             let apertures=original["apertures"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: explicit query apertures")?;
@@ -218,30 +230,60 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
                 retained=retained.checked_add(value_bytes(&evidence,b.limits.memory_bytes.saturating_sub(retained),0)?).ok_or("E_LIMIT: actual query aperture evidence")?;
                 held.push(evidence);
             }
+            if spatial_enabled{
+                let bytes=(field.values.len()as u64).checked_mul(4).and_then(|v|v.checked_add(512)).ok_or("E_LIMIT: retained spatial query")?;
+                if bytes<=b.limits.memory_bytes.saturating_sub(retained).saturating_sub(spatial_bytes){
+                    spatial_bytes+=bytes;spatial_queries.push((sha.to_owned(),group.to_owned(),field,extent));
+                }else{spatial_enabled=false;spatial_bytes=0;spatial_queries.clear();}
+            }
             continue;
         }
         let records=original["reviews"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: reviewed original apertures")?;
-        let mut cache=BTreeMap::<String,(&Value,Vec<f64>)>::new();let mut exact=BTreeSet::new();
+        let mut cache=BTreeMap::<String,(&Value,Vec<f64>,Option<Arc<[u64]>>)>::new();let mut exact=BTreeSet::new();
+        let mut local_reviews=Vec::new();let mut local_bytes=(field.values.len()as u64).checked_mul(4).and_then(|v|v.checked_add(512)).ok_or("E_LIMIT: retained local field")?;
         for record in records{
             let aperture=operative::field(record,"aperture")?.to_owned();
             let support=&record["source_support_json"];
             let key=(aperture.clone(),operative::field(record,"term")?.to_owned());
             if !exact.insert(key){return Err("E_EVIDENCE: repeated exact aperture label".into());}
-            let embedding=if let Some((old,feature))=cache.get(&aperture){
-                if *old!=support{return Err("E_INTEGRITY: conflicting support for one reviewed aperture".into());}feature.clone()
+            let (embedding,observed_counts)=if let Some((old,feature,weights))=cache.get(&aperture){
+                if *old!=support{return Err("E_INTEGRITY: conflicting support for one reviewed aperture".into());}(feature.clone(),weights.clone())
             }else{
                 let weights=cell_counts(record,sha,extent,shape[2],shape[3],b)?;
-                let mut numerical=Numeric::new(b.limits.memory_bytes.saturating_sub(retained),b.limits.work.saturating_sub(b.work));
+                let mut numerical=Numeric::new(b.limits.memory_bytes.saturating_sub(retained).saturating_sub(spatial_bytes),b.limits.work.saturating_sub(b.work));
                 let feature=pool(&field,&weights,&mut numerical,c)?;
                 b.record_observed(numerical.work,0,false)?;
-                cache.insert(aperture,(support,feature.clone()));feature
+                let counts=if spatial_enabled{
+                    local_bytes=local_bytes.checked_add(weights.len()as u64*8+128).ok_or("E_LIMIT: local observed incidence")?;
+                    if local_bytes<=b.limits.memory_bytes.saturating_sub(retained).saturating_sub(spatial_bytes){Some(Arc::<[u64]>::from(weights))}
+                    else{spatial_enabled=false;spatial_bytes=0;spatial_originals.clear();None}
+                }else{None};
+                cache.insert(aperture,(support,feature.clone(),counts.clone()));(feature,counts)
             };
             let evidence=evidence_row(record,sha,group,&embedding)?;
             retained=retained.checked_add(value_bytes(&evidence,b.limits.memory_bytes.saturating_sub(retained),0)?).ok_or("E_LIMIT: actual aperture evidence")?;
+            if spatial_enabled{
+                if let Some(counts)=observed_counts{
+                    let term=operative::field(&evidence,"term")?.to_owned();
+                    local_bytes=local_bytes.checked_add(term.len()as u64+128).ok_or("E_LIMIT: local reviewed evidence")?;
+                    local_reviews.push(spatial::Review{term,positive:evidence["positive"]==true,counts});
+                }
+                if local_bytes>b.limits.memory_bytes.saturating_sub(retained).saturating_sub(spatial_bytes){
+                    spatial_enabled=false;spatial_bytes=0;spatial_originals.clear();
+                }
+            }
+            if !spatial_enabled{
+                local_reviews.clear();
+                for (_,_,counts) in cache.values_mut(){*counts=None;}
+            }
             if split=="study"{study.push(evidence);}else{held.push(evidence);}
         }
+        if spatial_enabled&&local_reviews.len()==records.len(){
+            spatial_bytes=spatial_bytes.checked_add(local_bytes).ok_or("E_LIMIT: retained local reviewed course")?;
+            spatial_originals.push(spatial::Original{sha:sha.to_owned(),group:group.to_owned(),held:split=="held",field,reviews:local_reviews});
+        }
     }
-    let (model,results)=if query{
+    let (mut model,results)=if query{
         let m=&payload["model"];
         if m["edition"]!=edition||m["rawFeatureBasis"]!=BASIS{return Err("E_STALE: exact raw aperture concept edition".into());}
         let mut n=Numeric::new(b.limits.memory_bytes.saturating_sub(retained),b.limits.work.saturating_sub(b.work));
@@ -250,16 +292,52 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
             concepts::predict(&json!({"edition":edition,"source":row["source"],"scope":"subject","embedding":row["embedding"],"model":m}),&mut n,c)?}));}
         b.record_observed(n.work,0,false)?;(m.clone(),json!(out))
     }else{
-        let (mut model,results)=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained),|b|fit_banks(&edition,&study,&held,b,c))?;
+        let fitted=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained).saturating_sub(spatial_bytes),|b|fit_banks(&edition,&study,&held,b,c));
+        let (mut model,results)=match fitted{
+            Err(e) if spatial_bytes>0&&e.to_string().starts_with("E_RESOURCE")=>{
+                spatial_enabled=false;spatial_bytes=0;spatial_originals.clear();
+                b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained),|b|fit_banks(&edition,&study,&held,b,c))?
+            },result=>result?,
+        };
         model["rawFeatureBasis"]=json!(BASIS);if let Some(fields)=model.as_object_mut(){fields.remove("fitReuseCache");}(model,results)
     };
+    let mut spatial_result=Value::Null;
+    let control_bytes=value_bytes(&model,b.limits.memory_bytes,0)?;
+    let free=b.limits.memory_bytes.saturating_sub(retained).saturating_sub(spatial_bytes).saturating_sub(control_bytes);
+    if spatial_enabled{
+        let proposal=b.with_memory_cap(free,|b|{
+            if !query{return spatial::acquire(&spatial_originals,&edition,b);}
+            let mut rows=Vec::new();
+            for (sha,group,field,extent) in &spatial_queries{
+                let group=model["reviewSourceGroupAliases"][sha].as_str().unwrap_or(group);
+                rows.push(spatial::suggest(&model["spatialContrast"],&edition,sha,group,field,*extent,b)?);
+            }
+            Ok(json!(rows))
+        });
+        match proposal{
+            Ok(result) if query=>spatial_result=result,
+            Ok(result)=>model["spatialContrast"]=result,
+            Err(e) if e.to_string().starts_with("E_RESOURCE")||e.to_string().starts_with("E_BUDGET")=>{},
+            Err(e)=>return Err(e),
+        }
+    }
     let mut reply=json!({"schema":"asterion.e08-raw-aperture-concepts/1","basis":BASIS,"edition":edition,
         "rawRequestSha256":hash(raw_request),"rawCheckpointSha256":hash(previous),"sourcePayloadSha256":hash(payload_raw),
         "model":model,"evaluated":results,"reviewOnly":true,"calibrated":false,"canonicalWrite":false,
         "automaticFilingAuthority":false,"heldLabelsConsumedByFit":false,"heldEncoderPreviouslyStudied":seen_in_encoder,
         "semanticCoverage":"explicit-aperture-labels-only","subjectSegmentationQualified":false});
     if query{reply.as_object_mut().unwrap().remove("model");}
-    b.output(&reply)?;Ok(serde_json::to_vec(&reply)?)
+    if !query{reply["spatialContrastAttempted"]=json!(true);}
+    if !spatial_result.is_null(){reply["tentativeSpatialReview"]=spatial_result;}
+    if let Err(e)=b.output(&reply){
+        if (reply.get("tentativeSpatialReview").is_some()||reply["model"].get("spatialContrast").is_some())&&
+            (e.to_string().starts_with("E_RESOURCE")||e.to_string().starts_with("E_BUDGET")){
+            reply.as_object_mut().unwrap().remove("tentativeSpatialReview");
+            if let Some(m)=reply.get_mut("model").and_then(Value::as_object_mut){m.remove("spatialContrast");}
+            b.output(&reply)?;
+        }else{return Err(e);}
+    }
+    Ok(serde_json::to_vec(&reply)?)
 }
 
 #[cfg(test)]

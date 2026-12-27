@@ -5,8 +5,8 @@ use super::*;
 use sha2::{Digest,Sha256};
 
 fn sha(text:&str)->String{format!("{:x}",Sha256::digest(text.as_bytes()))}
-struct Source<'a>{row:&'a Value,raw:&'a str,root:&'a str,windows:&'a Vec<Value>}
-fn source<'a>(context:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Source<'a>>>{
+pub(super) struct Source<'a>{pub(super) row:&'a Value,pub(super) raw:&'a str,pub(super) root:&'a str,pub(super) windows:&'a Vec<Value>}
+pub(super) fn source<'a>(context:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Source<'a>>>{
     let Some(row)=context["task"]["evidence"].as_array().filter(|a|a.len()==1).and_then(|a|a.first())else{return Ok(None)};
     let Some(root)=row["root"].as_str()else{return Ok(None)};
     let native=&row["native"];
@@ -21,16 +21,16 @@ fn source<'a>(context:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Sour
     if report["sourceBytes"]!=raw.len()||report["completedBytes"]!=raw.len(){return Ok(None)}
     Ok(Some(Source{row,raw,root,windows}))
 }
-fn span(row:&Value,raw:&str)->Option<(usize,usize)>{
+pub(super) fn span(row:&Value,raw:&str)->Option<(usize,usize)>{
     let a=usize::try_from(row["scope"]["startByte"].as_u64()?).ok()?;
     let z=usize::try_from(row["scope"]["endByte"].as_u64()?).ok()?;
     raw.get(a..z).filter(|s|!s.is_empty())?;Some((a,z))
 }
-fn complete(row:&Value)->bool{
+pub(super) fn complete(row:&Value)->bool{
     row["operation"]=="interpret/text"&&row["complete"]==true&&row["outputSha256"].as_str().is_some_and(|s|s.len()==64)&&
     row["alternatives"].as_array().is_some_and(|a|!a.is_empty()&&a.iter().all(|r|r["searchComplete"]==true&&r["independentlyAccepted"]==false))
 }
-fn primary(s:&Source,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<(usize,usize,usize)>>>{
+pub(super) fn primary(s:&Source,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<(usize,usize,usize)>>>{
     let mut out=Vec::new();let mut at=0;
     for(i,w)in s.windows.iter().enumerate(){b.charge(1,c)?;
         if w["scope"]["windowKind"]!="primary"{continue}
@@ -39,7 +39,7 @@ fn primary(s:&Source,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<(usize,usiz
     }
     Ok((out.len()>1&&at==s.raw.len()).then_some(out))
 }
-fn receipt(s:&Source,i:usize,a:usize,z:usize)->Value{
+pub(super) fn receipt(s:&Source,i:usize,a:usize,z:usize)->Value{
     json!({"schema":"asterion.creator-document-window/1","sourceRoot":s.root,"originalByteSpan":[a,z],
         "originalWindowIndex":i,"literalSha256":sha(&s.raw[a..z]),"acquiredOutputSha256":s.windows[i]["outputSha256"],
         "sourceBytes":s.raw.len(),"independentOriginal":false})
@@ -136,7 +136,7 @@ fn rebase(material:&mut Value,raw:&str,a:usize,z:usize,b:&mut Budget,c:&AtomicBo
 /// adjacent bridge covered the entire original rule. A bridge is one view
 /// of the same original, never extra independent evidence. The primary
 /// that contains the rule's first byte is always its provenance owner.
-fn bridge_rebase(material:&mut Value,s:&Source,i:usize,a:usize,z:usize,primaries:&[(usize,usize,usize)],b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+pub(super) fn bridge_rebase(material:&mut Value,s:&Source,i:usize,a:usize,z:usize,primaries:&[(usize,usize,usize)],b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     if material["derivative"]!="K02"{return Ok(Some(json!([])))}
     let Some(policy)=material.pointer_mut(WRITTEN_POLICY)else{return Ok(Some(json!([])))};
     let Some(local)=policy["source"].as_str()else{return Ok(None)};
@@ -190,12 +190,15 @@ fn bridge_rebase(material:&mut Value,s:&Source,i:usize,a:usize,z:usize,primaries
     Ok(Some(json!(witnesses)))
 }
 pub(super) fn compose_document(fragments:&Value,expected:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    compose_document_policy(fragments,expected,context,false,b,c)
+    compose_document_policy(fragments,expected,context,false,false,b,c)
 }
 pub(super) fn compose_document_bridges(fragments:&Value,expected:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    compose_document_policy(fragments,expected,context,true,b,c)
+    compose_document_policy(fragments,expected,context,true,false,b,c)
 }
-fn compose_document_policy(fragments:&Value,expected:&Value,context:&Value,bridge_enabled:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(super) fn compose_document_addressed(fragments:&Value,expected:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    compose_document_policy(fragments,expected,context,true,true,b,c)
+}
+fn compose_document_policy(fragments:&Value,expected:&Value,context:&Value,bridge_enabled:bool,addressed:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let s=source(context,b,c)?.ok_or("E_INTEGRITY: Creator document original")?;
     let spans=primary(&s,b,c)?.ok_or("E_INTEGRITY: Creator document coverage")?;
     let parts=rows(fragments)?;
@@ -231,7 +234,28 @@ fn compose_document_policy(fragments:&Value,expected:&Value,context:&Value,bridg
         merger.current=i;
         if let Some(conflict)=merger.merge(&mut result,material.clone(),"",0,false)?{
             let origins=proofs.iter().map(|p|vec![p["sourceWindow"]["sourceRoot"].clone()]).collect::<Vec<_>>();
-            let reconciliation=inventory(&materials,&origins,merger.b,merger.c)?;
+            let mut reconciliation=inventory(&materials,&origins,merger.b,merger.c)?;
+            // Repeated original roots cannot address which local observations
+            // supported a disputed value. Attach exact window ownership in V8
+            // only, retaining the actual shared source root.
+            if addressed{
+                for conflict in reconciliation["conflicts"].as_array_mut().ok_or("E_INTEGRITY: document conflict inventory")?{
+                    let path=conflict["path"].as_str().ok_or("E_TYPE: document conflict path")?.to_owned();
+                    for alternative in conflict["alternatives"].as_array_mut().ok_or("E_TYPE: document conflict alternatives")?{
+                        let mut owners=Vec::new();
+                        for (i,v) in materials.iter().enumerate(){
+                            merger.b.charge(path.len()as u64+1,merger.c)?;
+                            if candidate_at(v,&path)==Some(&alternative["value"]){owners.push(proofs[i]["sourceWindow"]["originalWindowIndex"].clone());}
+                        }
+                        // A structurally unaddressable dispute is left to
+                        // existing complete-context recovery, not guessed.
+                        if !owners.is_empty(){
+                            merger.b.reserve(owners.len()as u64*24+128)?;
+                            alternative["sourceWindowIndices"]=json!(owners);
+                        }
+                    }
+                }
+            }
             let mut unresolved=miss("conflicting-same-original-window-content",json!({"path":conflict.path,"leftWindow":proofs[conflict.left],"rightWindow":proofs[conflict.right]}));
             unresolved["bounded_search"]["composition"]["reconciliation"]=reconciliation;
             unresolved["bounded_search"]["composition"]["documentWindowReceipts"]=json!(proofs);
@@ -257,6 +281,48 @@ fn compose_document_policy(fragments:&Value,expected:&Value,context:&Value,bridg
 
 #[cfg(test)]mod bridge_tests{
     use super::*;
+    #[test]fn coherent_document_frontier_preserves_all_original_windows()->Result<()>{
+        let raw="The wall is stone. 木 is the depicted tree.";
+        let cut=raw.find("木").unwrap();
+        let root=sha(raw);
+        let acquired=|a:usize,z:usize|json!({"operation":"interpret/text","complete":true,
+            "outputSha256":sha(&raw[a..z]),"scope":{"windowKind":"primary","startByte":a,"endByte":z},
+            "alternatives":[{"searchComplete":true,"independentlyAccepted":false,"value":{"literal":&raw[a..z]}}]});
+        let context=json!({"task":{"evidence":[{"root":root,"sha256":root,"bytes":raw.len(),"native":{
+            "observations":[{"selection":{"text":raw}}],"learnedInterpretation":{"schema":"nexus.creator-acquired-observation/1",
+            "sourceSha256":root,"modality":"text","independentlyAccepted":false,"claimsCanonicalTruth":false,
+            "allBytesInterpreted":true,"sourceBytes":raw.len(),"completedBytes":raw.len(),
+            "windows":[acquired(0,cut),acquired(cut,raw.len())]}}}]}});
+        let mut b=Budget::new(64<<20,10_000_000);let c=AtomicBool::new(false);
+        let source=source(&context,&mut b,&c)?.unwrap();
+        let tree=|material:&str,part:&str|creator_tree::type_proposal(&json!({"derivative":"K03",
+             "data":{"theme":{"wall":{"material":material},"objects":{(part):true}}},
+             "objects":[],"assertions":[],"content":{},"discovery":{},"exports":{},"mechanisms":[],"operations":{},"relations":[],"uncertainty":[]}));
+        let fragment=|i,a,z,values:Vec<Value>|json!({"roots":[root],"partitionReceipt":receipt(&source,i,a,z),
+            "decoded":{"complete":true,"values":values.into_iter().map(|value|json!({"value":value})).collect::<Vec<_>>()}});
+        let left=fragment(0,0,cut,vec![tree("wood","wall")?,tree("stone","wall")?]);
+        let right=fragment(1,cut,raw.len(),vec![tree("stone","tree")?]);
+        let fragments=json!([left,right]);let expected=json!([root]);
+        assert_eq!(compose_document_bridges(&fragments,&expected,&context,&mut b,&c)?["complete"],false);
+        let composed=super::super::compose_document_frontier(&fragments,&expected,&context,&mut b,&c)?;
+        assert_eq!(composed["complete"],true);
+        let material=creator_tree::materialize_proposal(&composed["values"][0]["value"])?;
+        assert_eq!(material["data"]["theme"]["wall"]["material"],"stone");
+        assert_eq!(material["data"]["theme"]["objects"],json!({"wall":true,"tree":true}));
+        let witness=&composed["values"][0]["composition"]["jointFrontier"];
+        assert_eq!(witness["sameOriginal"],true);
+        assert_eq!(witness["independentOriginals"],false);
+        assert_eq!(witness["chosenSourceAlternatives"][0]["ordinal"],1);
+        assert_eq!(witness["chosenSourceAlternatives"][1]["sourceWindow"]["originalByteSpan"],json!([cut,raw.len()]));
+        let ambiguous=json!([left,fragment(1,cut,raw.len(),vec![tree("stone","tree")?,tree("wood","tree")?])]);
+        let unresolved=super::super::compose_document_frontier(&ambiguous,&expected,&context,&mut b,&c)?;
+        assert_eq!(unresolved["complete"],false);
+        assert_eq!(unresolved["bounded_search"]["composition"]["detail"]["noAlternativeSelected"],true);
+        let mut tampered=fragments.clone();
+        tampered[1]["partitionReceipt"]["originalByteSpan"][0]=json!(cut-1);
+        assert!(super::super::compose_document_frontier(&tampered,&expected,&context,&mut b,&c).is_err());
+        Ok(())
+    }
     #[test]fn exact_same_original_bridge_preserves_operational_written_rule()->Result<()>{
         let raw="At least three dialogue lines. Include two speakers.";
         let cut=raw.find("dialogue").unwrap()+4;

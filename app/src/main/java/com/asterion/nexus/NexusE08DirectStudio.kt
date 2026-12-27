@@ -107,7 +107,18 @@ internal object NexusE08DirectEvidence {
     fun lines(record:JSONObject):List<String> = buildList{
         val body=record.getJSONObject("evidence")
         if(body.optString("interpretation")=="review-only-raw-aperture"){
-            add("Whole selected image · raw visual concepts for Review only; subjects not independently localized.")
+            val spatial=body.getJSONObject("rawReview").optJSONArray("tentativeSpatialReview")
+            val local=if(spatial==null)emptyList() else (0 until spatial.length()).flatMap{i->
+                val region=spatial.getJSONObject(i).getJSONArray("regions")
+                (0 until region.length()).map(region::getJSONObject)
+            }
+            add(if(local.isNotEmpty())"Raw visual concepts and tentative regional contrasts for Review only."
+                else "Whole selected image · raw visual concepts for Review only; no qualified local contrast.")
+            local.forEach{region->
+                val bounds=region.getJSONArray("sourceBounds")
+                add("Possible regional term: "+region.getString("term")+" · original "+bounds.getLong(0)+", "+bounds.getLong(1)+
+                    " · "+bounds.getLong(2)+" × "+bounds.getLong(3))
+            }
             val rows=body.getJSONObject("rawReview").getJSONArray("evaluated")
             val terms=linkedSetOf<String>()
             for(i in 0 until rows.length()){

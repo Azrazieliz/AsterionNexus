@@ -18,6 +18,7 @@ internal object NexusVoiceDialogue{
     private const val PAUSE="asterion.voice-observed-pause-conditioning/1"
     private const val KNOWLEDGE="asterion.voice-knowledge-causal-continuity/1"
     private const val ACTOR="asterion.voice-generic-actor-performance/1"
+    private const val ACTOR_GENERALIZATION="asterion.voice-actor-held-phone-register/1"
     private data class Actor(val root:String,val knowledge:JSONArray,val source:JSONObject?,val info:JSONObject,val route:JSONObject?,
                              var state:JSONObject?=null,var ordinal:Int=0,var lastEnd:Long?=null,var observed:Long=0)
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,voices:Map<String,JSONObject?>,seed:String,
@@ -53,9 +54,19 @@ internal object NexusVoiceDialogue{
                         .put("expected",pin.revision).put("knowledge",JSONArray())
                     val reply=JSONObject(native.request(q.toString()))
                     require(reply.getString("revision")==pin.revision)
-                    reply.optString("actorPerformancePolicy")==ACTOR
+                    (reply.optString("actorPerformancePolicy")==ACTOR) to
+                        (reply.optString("actorGeneralizationPolicy")==ACTOR_GENERALIZATION)
                 }
-                if(supported)specification.put("genericActorPerformancePolicy",ACTOR)
+                if(supported.first){
+                    specification.put("genericActorPerformancePolicy",ACTOR)
+                    // Retain every existing matched-phone journal exactly.
+                    // Only a genuinely new dialogue may use held-phone
+                    // register transfer across unfamiliar phonemes.
+                    val matchedWork=p.digest(specification)
+                    val matchedDir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-dialogue/$matchedWork")
+                    if(supported.second&&!matchedDir.exists())
+                        specification.put("genericActorGeneralizationPolicy",ACTOR_GENERALIZATION)
+                }
             }
             val work=p.digest(specification)
             val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-dialogue/$work")
@@ -112,6 +123,10 @@ internal object NexusVoiceDialogue{
                         val gap=(gapMs.toLong()*rate+500L)/1000L
                         val contextual=actors.values.all{it.info.optString("dialogueContextPolicy")==NexusVoiceDialoguePlan.CONTEXT}
                         val actorPerformance=contextual&&specification.optString("genericActorPerformancePolicy")==ACTOR
+                        val generalizeActor=actorPerformance&&specification.optString("genericActorGeneralizationPolicy")==ACTOR_GENERALIZATION
+                        if(generalizeActor)require(actors.values.filter{it.source==null}.all{it.info.optString("actorGeneralizationPolicy")==ACTOR_GENERALIZATION}){
+                            "The exact retained independent dialogue generalization route is unavailable."
+                        }
                         var globalHistory="";var chain=work;var frame=0L;var channels=0
                         val block=ByteArray(128*1024/3*3)
                         val finalDigest=RandomAccessFile(wave,"rw").use{out->
@@ -139,7 +154,9 @@ internal object NexusVoiceDialogue{
                                     val peers=actors.values.filter{it.root!=actor.root&&it.source==null}
                                         .mapNotNull{it.state?.takeIf{s->s.optJSONObject("body")?.optJSONObject("actorPerformanceProfile")!=null}}
                                     q.put("actorPerformanceContext",JSONObject().put("policy",ACTOR)
-                                        .put("dialogueRoot",work).put("speakerRoot",actor.root).put("peers",JSONArray(peers)))
+                                        .put("dialogueRoot",work).put("speakerRoot",actor.root).put("peers",JSONArray(peers)).apply{
+                                            if(generalizeActor)put("generalizationPolicy",ACTOR_GENERALIZATION)
+                                        })
                                 }
                                 if(actor.info.optString("pronunciationChoicePolicy")==NexusVoicePronunciationChoice.POLICY)
                                     q.put("pronunciationChoicePolicy",NexusVoicePronunciationChoice.POLICY)
@@ -174,10 +191,24 @@ internal object NexusVoiceDialogue{
                                     require(profile.getString("policy")==ACTOR&&profile.getString("dialogueRoot")==work&&
                                         profile.getString("speakerRoot")==actor.root&&profile.getInt("through")==actor.ordinal+1&&
                                         profile.getString("lastPcmSha256")==body.getString("lastPcmSha256")&&!profile.getBoolean("claimsIdentity"))
+                                    if(generalizeActor)require(profile.getString("generalizationPolicy")==ACTOR_GENERALIZATION)
+                                    else require(!profile.has("generalizationPolicy"))
                                     val chosenSeed=profile.getJSONArray("latentSeed");require(chosenSeed.length()==32&&(0 until 32).all{chosenSeed.getInt(it) in 0..255})
                                     val score=row.optJSONObject("actorPerformanceScore")
-                                    if(score!=null)require(score.getString("policy")==ACTOR&&p.sha.matches(score.getString("contextDigest"))&&
-                                        score.getDouble("loss").isFinite()&&!score.getBoolean("claimsIdentity"))
+                                    if(score!=null){
+                                        require(score.getString("policy")==ACTOR&&p.sha.matches(score.getString("contextDigest"))&&
+                                            score.getDouble("loss").isFinite()&&!score.getBoolean("claimsIdentity"))
+                                        if(generalizeActor){
+                                            require(score.getString("generalizationPolicy")==ACTOR_GENERALIZATION)
+                                            score.optJSONObject("generalization")?.let{proof->
+                                                require(proof.getString("policy")==ACTOR_GENERALIZATION&&
+                                                    proof.getString("source")=="previous-delivered-generated-pcm"&&
+                                                    !proof.getBoolean("usesCurrentAsFit")&&!proof.getBoolean("claimsIdentity")&&
+                                                    !proof.getBoolean("claimsIndependentQuality")&&
+                                                    proof.getDouble("meanIntervalViolation").isFinite())
+                                            }
+                                        }else require(!score.has("generalizationPolicy")&&!score.has("generalization"))
+                                    }
                                 }else require(!body.has("actorPerformanceProfile"))
                                 if(actor.ordinal>0)require(row.getJSONObject("continuityConditioning").getString("previousDigest")==checkNotNull(actor.state).getString("digest"))
                                 if(actor.info.optString("pauseConditioningPolicy")==PAUSE)require(body.getLong("pauseBeforeFrames")==elapsed)

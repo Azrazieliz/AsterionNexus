@@ -109,12 +109,87 @@ fn remember_shared(scope:Option<&Path>,key:&str,path:PathBuf,b:&NumericBudget){
         }
     }
 }
+fn valid_shared_hint(scope:&Path,key:&str,path:&Path)->bool{
+    path.file_name().and_then(|v|v.to_str()).is_some_and(|v|v==format!("acquisition-span-{key}"))&&
+        path.parent().and_then(shared_scope).as_deref()==Some(scope)&&
+        std::fs::symlink_metadata(path).is_ok_and(|v|v.file_type().is_file())
+}
 fn find_shared(scope:Option<&Path>,key:&str,b:&NumericBudget)->Option<PathBuf>{
     let scope=scope?;
     let path=SHARED_PUBLISHED.get_or_init(||Mutex::new(SharedPublishedSpans::default())).lock().ok()?.get(scope,key,shared_capacity(b))?;
     // Revalidate scope at use as journal directories can be retired.
-    if path.file_name()?.to_str()?!=format!("acquisition-span-{key}")||shared_scope(path.parent()?).as_deref()!=Some(scope){return None;}
-    Some(path)
+    valid_shared_hint(scope,key,&path).then_some(path)
+}
+
+/// Advisory persistent locator of exact, already published immutable spans.
+/// Unlike a shared numerical pool it never owns a hardlink: normal journal
+/// retirement still releases an inode when its final real reference ends.
+/// It survives Android process restarts without walking millions of span
+/// files. A row is neither permission to read weight data nor a digest
+/// assertion. The existing independent read/hash/link path is mandatory.
+struct DurableSharedLocator{
+    scope:PathBuf, db:rusqlite::Connection,
+}
+impl DurableSharedLocator{
+    fn open(scope:&Path)->Option<Self>{
+        if std::fs::canonicalize(scope).ok()?.as_path()!=scope{return None;}
+        let path=scope.join("native-shared-span-locator-v1.sqlite");
+        for candidate in [path.clone(),scope.join("native-shared-span-locator-v1.sqlite-wal"),scope.join("native-shared-span-locator-v1.sqlite-shm"),scope.join("native-shared-span-locator-v1.sqlite-journal")]{
+            match std::fs::symlink_metadata(&candidate){
+                Ok(meta) if !meta.file_type().is_file()=>return None,
+                Ok(_)=>{},
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(_)=>return None,
+            }
+        }
+        #[cfg(target_os="android")]
+        {
+            let free=fs2::available_space(scope).ok()?;
+            if free<=((64u64<<20).max(free/20)){return None;}
+        }
+        let db=rusqlite::Connection::open(&path).ok()?;
+        // Advisory data may be lost without affecting a signed checkpoint.
+        // Never hold a database write lock while authenticating span bytes.
+        db.busy_timeout(std::time::Duration::from_millis(20)).ok()?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-128; PRAGMA mmap_size=0; CREATE TABLE IF NOT EXISTS published_span (sha TEXT PRIMARY KEY, relative_path TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS backfilled_journal (relative_root TEXT PRIMARY KEY) WITHOUT ROWID;").ok()?;
+        Some(Self{scope:scope.to_owned(),db})
+    }
+    fn lookup(&self,key:&str)->Option<PathBuf>{
+        let relative=self.db.query_row("SELECT relative_path FROM published_span WHERE sha=?1",[key],|row|row.get::<_,String>(0)).ok()?;
+        let relative=Path::new(&relative);
+        if !relative.components().all(|v|matches!(v,std::path::Component::Normal(_))){return None;}
+        let path=self.scope.join(relative);
+        if valid_shared_hint(&self.scope,key,&path){return Some(path);}
+        // Stale locators hold no bytes. Drop a changed/retired row only if
+        // it is still the exact observed row; another publisher may update
+        // this advisory key concurrently.
+        let _=self.db.execute("DELETE FROM published_span WHERE sha=?1 AND relative_path=?2",rusqlite::params![key,relative.to_str()?]);
+        None
+    }
+    fn needs_backfill(&self,root:&Path)->bool{
+        let Some(relative)=root.strip_prefix(&self.scope).ok().and_then(Path::to_str) else{return false};
+        // An unavailable advisory database is not a request to rescan.
+        self.db.query_row("SELECT COUNT(*) FROM backfilled_journal WHERE relative_root=?1",[relative],|row|row.get::<_,u64>(0)).is_ok_and(|n|n==0)
+    }
+    fn finish_backfill(&self,root:&Path){
+        if let Some(relative)=root.strip_prefix(&self.scope).ok().and_then(Path::to_str){
+            let _=self.db.execute("INSERT OR IGNORE INTO backfilled_journal(relative_root) VALUES(?1)",[relative]);
+        }
+    }
+    fn remember_batch(&mut self,rows:&[(String,PathBuf)])->bool{
+        if rows.is_empty(){return true;}
+        let Ok(tx)=self.db.transaction() else{return false};
+        let result=(||->rusqlite::Result<()>{
+            let mut statement=tx.prepare_cached("INSERT INTO published_span(sha,relative_path) VALUES(?1,?2) ON CONFLICT(sha) DO UPDATE SET relative_path=excluded.relative_path")?;
+            for (key,path) in rows{
+                let Some(relative)=path.strip_prefix(&self.scope).ok().and_then(Path::to_str) else{continue};
+                // Called solely after complete verified canonical publication.
+                statement.execute(rusqlite::params![key,relative])?;
+            }
+            Ok(())
+        })();
+        result.is_ok()&&tx.commit().is_ok()
+    }
 }
 
 struct FingerprintWriter<'a>{hash:&'a mut Sha256,bytes:u64}
@@ -519,7 +594,7 @@ impl Drop for SpanReservation<'_>{
     fn drop(&mut self){self.counter.fetch_sub(self.bytes,Ordering::AcqRel);}
 }
 pub(crate) struct Storage{
-    root:PathBuf,shared_scope:Option<PathBuf>,maximum:u64,used:AtomicU64,written:AtomicU64,
+    root:PathBuf,shared_scope:Option<PathBuf>,shared_locator:OnceLock<Option<Mutex<DurableSharedLocator>>>,maximum:u64,used:AtomicU64,written:AtomicU64,
     metadata:AtomicU64,metadata_limit:AtomicU64,entries:AtomicU64,entry_limit:u64,
     references:Mutex<BTreeMap<String,Value>>,pinned:BTreeSet<String>,created:Mutex<BTreeMap<String,Option<[u64;9]>>>,grants:Mutex<Option<Grants>>,result:Mutex<Option<String>>,
     zero_page:Mutex<Option<(Value,[u64;9])>>,
@@ -597,7 +672,7 @@ impl Storage{
             }
         }
         let pinned=references.keys().cloned().collect();
-        Ok(Self{root:root.into(),shared_scope:shared_scope(root),maximum,entries:AtomicU64::new(files),entry_limit,used:AtomicU64::new(used),written:AtomicU64::new(0),metadata:AtomicU64::new(metadata),metadata_limit:AtomicU64::new(0),references:Mutex::new(references),pinned,created:Mutex::new(BTreeMap::new()),grants:Mutex::new(None),result:Mutex::new(None),zero_page:Mutex::new(None),weight_cache:None,external_weights:Mutex::new(BTreeSet::new()),checked_weights:Mutex::new(BTreeSet::new()),weight_hits:AtomicU64::new(0),weight_reused:AtomicU64::new(0)})
+        Ok(Self{root:root.into(),shared_scope:shared_scope(root),shared_locator:OnceLock::new(),maximum,entries:AtomicU64::new(files),entry_limit,used:AtomicU64::new(used),written:AtomicU64::new(0),metadata:AtomicU64::new(metadata),metadata_limit:AtomicU64::new(0),references:Mutex::new(references),pinned,created:Mutex::new(BTreeMap::new()),grants:Mutex::new(None),result:Mutex::new(None),zero_page:Mutex::new(None),weight_cache:None,external_weights:Mutex::new(BTreeSet::new()),checked_weights:Mutex::new(BTreeSet::new()),weight_hits:AtomicU64::new(0),weight_reused:AtomicU64::new(0)})
     }
     pub(super) fn admit_metadata(&self,maximum:u64)->Result<()> {
         if self.metadata.load(Ordering::Acquire)>maximum||self.metadata_limit.compare_exchange(0,maximum,Ordering::AcqRel,Ordering::Acquire).is_err(){
@@ -770,6 +845,25 @@ impl Storage{
         if last!=first{prove(last,b)?;}
         Ok(true)
     }
+    fn durable_locator(&self)->Option<&Mutex<DurableSharedLocator>>{
+        let scope=self.shared_scope.as_deref()?;
+        self.shared_locator.get_or_init(||DurableSharedLocator::open(scope).map(Mutex::new)).as_ref()
+    }
+    fn shared_hint(&self,key:&str,b:&NumericBudget)->Option<PathBuf>{
+        if let Some(path)=find_shared(self.shared_scope.as_deref(),key,b){return Some(path);}
+        // A cheap indexed read on a restart, never a scan across journals.
+        // Leave the actual numerical memory grant available for mandatory
+        // reads when the advisory database cannot fit.
+        if b.max_bytes.saturating_sub(b.live_bytes)<512*1024{return None;}
+        let path=self.durable_locator()?.lock().ok()?.lookup(key)?;
+        remember_shared(self.shared_scope.as_deref(),key,path.clone(),b);
+        Some(path)
+    }
+    fn flush_shared_hints(&self,rows:&mut Vec<(String,PathBuf)>)->bool{
+        if rows.is_empty(){return true;}
+        let saved=self.durable_locator().and_then(|v|v.lock().ok()).is_some_and(|mut locator|locator.remember_batch(rows));
+        rows.clear();saved
+    }
     fn save_span(&self,raw:&[u8],b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
         b.charge((raw.len()as u64).checked_mul(4).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: actual acquisition output work")?,c)?;
         let sha=format!("{:x}",Sha256::digest(raw));let native=Digest::chunk(ChunkKind::NATIVE,raw).to_string();
@@ -810,7 +904,7 @@ impl Storage{
                 grant.reads.remaining()>=bytes.saturating_add(1).saturating_mul(3)&&
                 b.max_work.saturating_sub(b.work)>=bytes.saturating_mul(16)&&
                 b.max_bytes.saturating_sub(b.live_bytes)>=65536);
-            if let Some(candidate)=optional_read.then(||find_shared(self.shared_scope.as_deref(),&sha,b)).flatten(){
+            if let Some(candidate)=optional_read.then(||self.shared_hint(&sha,b)).flatten(){
                 // Share only exact newly produced bytes. This is not an
                 // authority to import a different journal's values or grant;
                 // both the current raw SHA and native chunk hash are known.
@@ -1018,12 +1112,42 @@ impl Storage{
                 for row in rows.values(){b.charge(1,c)?;for name in ["tensor","first","second"]{records.push(&row[name]);}}
             }
             self.retain_live(&records,b,c)?;
+            // Index only canonical published paths, in short transactions.
+            // No numerical bytes or retained logical grant change. A bounded
+            // batch is a scratch optimization, not a model/capacity ceiling.
+            let mut shared_hints=Vec::<(String,PathBuf)>::new();
+            let mut hint_capacity=if self.shared_scope.is_some(){(b.max_bytes.saturating_sub(b.live_bytes).saturating_sub(2<<20)/16384).min(128)as usize}else{0};
+            if hint_capacity>0{
+                // Leave the mandatory span verification and publication
+                // workspace untouched if the optional locator cannot fit.
+                if shared_hints.try_reserve_exact(hint_capacity).is_err(){hint_capacity=0;}
+                else{b.reserve(hint_capacity as u64*1024)?;}
+            }
+            // Older accepted editions may predate the durable locator.
+            // Backfill their signed canonical readonly paths once while
+            // already traversing the actual checkpoint; no payload reads
+            // or directory-wide search. The future reuse still verifies
+            // complete raw bytes. Publication of new pages adds its hints
+            // directly, even when the backfill marker already exists.
+            let backfill=hint_capacity>0&&self.durable_locator().and_then(|v|v.lock().ok()).is_some_and(|v|v.needs_backfill(&self.root));
+            let mut hints_saved=true;
             for record in records{
                 for span in record["nativeSpans"].as_array().ok_or("E_INTEGRITY: result checkpoint spans")?{
                     b.charge(1,c)?;self.authorize(span)?;
                     let key=operative::field(span,"sha256")?;
                     let present=self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.contains_key(key);
-                    if !present{continue;}
+                    if !present{
+                        if backfill{
+                            let canonical=span_path(&self.root,span)?;
+                            // Old writable or missing files cannot be linked.
+                            // The hint never replaces actual validation on use.
+                            if shareable_span(&canonical,size(span)?).unwrap_or(false){
+                                shared_hints.push((key.to_owned(),canonical));
+                                if shared_hints.len()==hint_capacity{hints_saved &= self.flush_shared_hints(&mut shared_hints);}
+                            }
+                        }
+                        continue;
+                    }
                     self.read_span(span,b,c,|_|Ok(()))?;
                     let canonical=span_path(&self.root,span)?;let scratch=scratch_path(&self.root,span)?;
                     if canonical.exists(){return Err("E_CONFLICT: canonical span appeared inside exclusive work transaction".into());}
@@ -1042,9 +1166,17 @@ impl Storage{
                         File::open(&scratch)?.sync_all()?;
                     }
                     operative::durable::replace(&scratch,&canonical)?;
-                    remember_shared(self.shared_scope.as_deref(),key,canonical,b);
+                    remember_shared(self.shared_scope.as_deref(),key,canonical.clone(),b);
+                    if hint_capacity>0{
+                        shared_hints.push((key.to_owned(),canonical));
+                        if shared_hints.len()==hint_capacity{hints_saved &= self.flush_shared_hints(&mut shared_hints);}
+                    }
                     self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.remove(key);
                 }
+            }
+            hints_saved &= self.flush_shared_hints(&mut shared_hints);
+            if backfill&&hints_saved{
+                if let Some(locator)=self.durable_locator().and_then(|v|v.lock().ok()){locator.finish_backfill(&self.root);}
             }
             if !self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.is_empty(){
                 return Err("E_INVARIANT: unpublished scratch retained by acquisition".into());
@@ -1946,6 +2078,19 @@ mod tests{
         let promote=|record:&Value|json!({"parameters":{"owned":{"tensor":record,"first":record,"second":record}}});
         first.publish_parameters(&promote(&record),&mut b,&c)?;
         let reference=&record["nativeSpans"][0];let origin=span_path(&a,reference)?;
+        let scope=shared_scope(&a).ok_or("E_FIXTURE: private owner scope")?;
+        assert_eq!(std::fs::metadata(&origin)?.nlink(),1);
+        drop(first);
+        // Model the cold process: dispose its connection and all volatile
+        // hints for this owner scope. Reuse now depends on the durable index.
+        if let Some(lock)=SHARED_PUBLISHED.get(){
+            let mut memo=lock.lock().map_err(|_|"E_FIXTURE: shared memo")?;
+            memo.paths.retain(|(owner,_),_|owner!=&scope);
+            memo.fifo.retain(|(owner,_)|owner!=&scope);
+        }
+        let locator=DurableSharedLocator::open(&scope).ok_or("E_FIXTURE: durable shared locator")?;
+        assert_eq!(locator.lookup(operative::field(reference,"sha256")?),Some(origin.clone()));
+        drop(locator);
         let second=Storage::open(&z,16<<20,None,&mut host)?;
         second.admit_metadata(1<<20)?;second.grant(Arc::new(operative::ReadMeter::new(16<<20)),8<<20)?;
         let same=second.save_f32(&tensor,&mut b,&c)?;
@@ -1960,8 +2105,11 @@ mod tests{
         std::fs::remove_file(&origin)?;
         assert!(target.is_file());assert_eq!(std::fs::metadata(&target)?.nlink(),1);
         std::fs::remove_file(&target)?;
-        // The process-local locator owns no link and cannot keep old bytes.
-        assert!(!target.exists());Ok(())
+        // Neither the process-local nor the durable locator owns a link
+        // or preserves retired bytes; a stale hint is removed on lookup.
+        assert!(!target.exists());
+        let locator=DurableSharedLocator::open(&scope).ok_or("E_FIXTURE: durable shared locator")?;
+        assert!(locator.lookup(operative::field(reference,"sha256")?).is_none());Ok(())
     }
     #[test]
     fn large_lineage_fingerprint_keeps_canonical_bytes_and_bounds_workspace(){

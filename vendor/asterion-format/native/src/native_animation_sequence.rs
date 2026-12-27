@@ -410,7 +410,11 @@ impl NativeSession{
             // use the actual pinned E03 source bytes. No external path is
             // resolved by a file program; no unrelated E04 weights loaded.
             if let Some(plan)=q.get("directLearnedMotion"){
-                if plan["tracks"].as_array().is_none_or(|r|r.iter().any(|t|!m.exports.contains_key(&op(if t["kind"]=="translation"{"spatial-translation"}else{"spatial-rotation"}))))||plan["revision"]!=self.source.revision()||plan["namespace"]!=self.source.namespace(){
+                let valid_tracks=|tracks:&Value|tracks.as_array().is_some_and(|r|!r.is_empty()&&r.iter().all(|t|m.exports.contains_key(&op(if t["kind"]=="translation"{"spatial-translation"}else{"spatial-rotation"}))));
+                let actual=if plan["schema"]==general_rig::direct_actions::SCHEMA{
+                    plan["actions"].as_array().is_some_and(|rows|!rows.is_empty()&&rows.iter().all(|a|valid_tracks(&a["tracks"])))
+                }else{valid_tracks(&plan["tracks"])};
+                if !actual||plan["revision"]!=self.source.revision()||plan["namespace"]!=self.source.namespace(){
                     return Err("E_BINDING: actual acquired spatial motion producer changed".into());
                 }
             }
