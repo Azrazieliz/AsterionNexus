@@ -17,6 +17,7 @@ internal object NexusArrangement {
     private val p=NexusCorpusProtocol
     private const val POLICY=NexusSoundWorkIdentity.POLICY
     private const val MACRO_REALIZATION="asterion.sound-macro-realization/1"
+    private const val HARMONIC_JOIN="asterion.sound-periodic-join/1"
     private const val MACRO_REPRISE="asterion.sound-acoustic-macro-reprise/1"
     internal fun header(frames:Int,rate:Int,channels:Int)=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply{
         val stride=Math.multiplyExact(3,channels)
@@ -141,7 +142,10 @@ internal object NexusArrangement {
             val macroAvailable=causalHistoryAvailable&&layout.optString("acousticMacroForecastPolicy")=="asterion.sound-acoustic-macro-forecast/1"
             val sidecarAvailable=macroAvailable||learnedRoute!=null
             val macroLanguageAvailable=layout.optString("acousticMacroLanguagePolicy")=="asterion.sound-acoustic-macro-language/1"
-            val macroRecordMaximum=Math.addExact(if(macroLanguageAvailable)5120 else 4096,learnedRoute?.let{p.utf8(p.canonical(it)).size}?:0)
+            val macroRecordMaximum=Math.addExact(
+                Math.addExact(if(macroLanguageAvailable)5120 else 4096,
+                    if(autoPartition)Math.addExact(1536,Math.multiplyExact(6,p.utf8(brief).size)) else 0),
+                learnedRoute?.let{p.utf8(p.canonical(it)).size}?:0)
             val edition=NexusSoundEstimate.edition(layout,pin.revision)
             val rate=edition.rate;val channels=edition.channels
             val window=edition.window;val prefixFrames=edition.prefix
@@ -286,6 +290,8 @@ internal object NexusArrangement {
                     selected=select(record)
                 }
             }
+            val harmonicJoin=route==null&&approvedTask==null&&!barMemory&&!retained(selected.work)
+            if(harmonicJoin){record.put("harmonicJoinPolicy",HARMONIC_JOIN);selected=select(record)}
             val legacy=selected.legacySeed
             if(!legacy)record.put("streamPolicy",POLICY)
             val key=selected.work
@@ -403,7 +409,13 @@ internal object NexusArrangement {
                             require(actual.getLong("plannedAt")==end(first)+entry.key&&actual.getLong("measuredThrough")<=end(first+1)&&end(first+1)<=position)
                             q.put("macroReprise",JSONObject().put("policy",MACRO_REPRISE).put("source",witness)
                                 .put("sourceSectionStart",end(first)).put("sourceSectionEnd",end(first+1))
-                                .put("targetSectionStart",end(section)).put("targetPhase",phase))
+                                 .put("targetSectionStart",end(section)).put("targetPhase",phase).apply{
+                                    if(planned[first]!=planned[section]){
+                                        require(record.optString("automaticVariedReturnPolicy")==NexusSoundOriginalReturn.POLICY)
+                                        put("variationPolicy",NexusSoundOriginalReturn.POLICY)
+                                        put("sourcePhrase",planned[first]);put("targetPhrase",planned[section]);put("instruction",brief)
+                                    }
+                                })
                         }
                         var repriseDecisions=0L;var repriseMatches=0L;var repriseDistance=0L
                         fun countReprise(plan:JSONObject?,position:Int){
@@ -480,7 +492,9 @@ internal object NexusArrangement {
                                 pulseLog?.advance(checkNotNull(span),n,checkNotNull(proof),position,chain)
                             }else{
                                 if(barMemory||ordinal%16==0)NexusPhoneBudget.ready(c,signal)
-                                val q=JSONObject().put("mode","continue").put("score",planned[section])
+                                val q=JSONObject().put("mode","continue").put("score",planned[section]).apply{
+                                    if(harmonicJoin)put("harmonicJoinPolicy",HARMONIC_JOIN)
+                                }
                                     .put("knowledge",knowledge)
                                 val cachedPlan=if(macroFeedback)history?.optJSONObject("body")?.optJSONObject("macroPlan")else null
                                 val sameSection=position.toLong()>end(section)

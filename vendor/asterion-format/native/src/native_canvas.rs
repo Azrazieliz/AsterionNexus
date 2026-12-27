@@ -169,6 +169,29 @@ fn artwork_overview_pixels(raw:&[u8],u:usize,v:usize,w:usize,h:usize,channels:us
     Ok(json!({"shape":[1,channels,h,w],"values":values}))
 }
 
+/// Reframe the actual camera observation into the exact native layout crop.
+/// Both aspect fits are integer and centrally registered. The unobserved
+/// native exterior is transparent, not replicated or stretched into a scene.
+fn physical_foundation_media(view:&Value,w:usize,h:usize,cw:usize,ch:usize,channels:usize,b:&mut Budget<'_>)->Result<(Value,[usize;4])>{
+    let (u,v)=(axis(&view["width"],w)?,axis(&view["height"],h)?);
+    let raw=bytes(operative::field(view,"rgba")?,u*v*4)?;
+    let fit=global_reference::fit(cw,ch,u,v)?;let native=global_reference::fit(cw,ch,w,h)?;
+    if view["fitted"]!=json!(fit)||view["projectionSha256"]!=global_reference::sha(&raw){return Err("E_INTEGRITY: exact native physical foundation projection".into());}
+    let [left,top,fw,fh]=fit;let [dx,dy,dw,dh]=native;
+    let mut cropped=Vec::with_capacity(fw*fh*4);
+    for y in top..top+fh{b.check()?;cropped.extend_from_slice(&raw[(y*u+left)*4..(y*u+left+fw)*4]);}
+    let observed=artwork_overview_pixels(&cropped,fw,fh,dw,dh,channels,b)?;
+    let values=observed["values"].as_array().ok_or("E_SHAPE: native physical foundation media")?;
+    let n=w*h;let count=dw*dh;
+    let mut media=vec![json!(-1.);n*channels];
+    b.charge((n as u64).checked_mul(channels as u64*12).ok_or("E_LIMIT: physical foundation mapping")?,0)?;
+    for k in 0..channels{for y in 0..dh{
+        b.check()?;let dst=k*n+(dy+y)*w+dx;let src=k*count+y*dw;
+        media[dst..dst+dw].clone_from_slice(&values[src..src+dw]);
+    }}
+    Ok((json!({"shape":[1,channels,h,w],"values":media}),native))
+}
+
 fn luminance(pixel:&[u8])->f64{
     (0.2126*pixel[0]as f64+0.7152*pixel[1]as f64+0.0722*pixel[2]as f64)/255.
 }
@@ -740,11 +763,14 @@ impl NativeSession{
         let x=q["x"].as_u64().filter(|n|*n<cw as u64).ok_or("E_FRAME: window x")? as usize;
         let y=q["y"].as_u64().filter(|n|*n<ch as u64).ok_or("E_FRAME: window y")? as usize;
         if q["artworkAnalyticFoundation"]==true{
-            if !studio||!creative_coverage||correction||texture_requested||artwork!=Some(ArtworkPhase::Foundation)||stage!="layout"||q.get("artworkLattice").is_some(){
+            if !studio||!creative_coverage||correction||texture_requested||artwork!=Some(ArtworkPhase::Foundation)||stage!="layout"||q.get("artworkLattice").is_some()||q.get("artworkPhysicalFoundation").is_some(){
                 return Err("E_SCOPE: acquired analytic Artwork foundation alternative".into());
             }
             return self.artwork_analytic_foundation(q,label,w,h,b,&cancel);
         }
+        let physical_foundation=q.get("artworkPhysicalFoundation");
+        if physical_foundation.is_some()&&(!studio||!creative_coverage||correction||texture_requested||artwork!=Some(ArtworkPhase::Foundation)||stage!="layout"||
+            q.get("artworkLattice").is_some()||q.get("artworkOverview").is_some()||x!=0||y!=0){return Err("E_SCOPE: actual authored camera foundation alternative".into());}
         let lattice=q.get("artworkLattice");
         let lattice_kind=if let Some(row)=lattice{
             if !studio||!creative_coverage||correction||texture_requested||artwork!=Some(ArtworkPhase::Foundation)||stage!="layout"||
@@ -799,7 +825,7 @@ impl NativeSession{
             })
         }else{None};
         if !matches!(q["artworkOverview"]["schema"].as_str(),Some(global_reference::SCHEMA|physical_reference::VIEW)){*self.artwork_global_reference_cache.borrow_mut()=None;}
-        let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;let mut reference_applied=None;let mut global_reference_receipt=None;let mut physical_reference_receipt=None;let mut physical_detail_receipt=None;let mut _global_latent_copy=None;
+        let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;let mut reference_applied=None;let mut global_reference_receipt=None;let mut physical_reference_receipt=None;let mut physical_detail_receipt=None;let mut physical_foundation_receipt=None;let mut _global_latent_copy=None;
         let fine_reference=q["artworkFineReference"]==true;
         let reference_phase=if fine_reference{ArtworkPhase::FineConstruction}else{ArtworkPhase::IdentityGeometry};
         if fine_reference&&q.get("artworkIdentityReferencePlans").is_none(){return Err("E_SCOPE: actual current-parent fine reference plans required".into());}
@@ -971,7 +997,22 @@ impl NativeSession{
         let mut args=json!({"native":primary["native"],"native_mask":primary["native_mask"],
             "state":{"shape":[1,lc,lh,lw],"values":noise},"time":{"shape":[1],"values":[0]}});
         drop(noise);
-        if !overview{
+        if let Some(view)=physical_foundation{
+            let receipt=physical_reference::verify(&q["artworkConstruction"],view,self.source.revision(),label,cw,ch)?;
+            let u=axis(&view["width"],w)?;let v=axis(&view["height"],h)?;
+            let raw=bytes(operative::field(view,"rgba")?,u*v*4)?;
+            let observation=global_reference::Observation::parse(view,&raw,cw,ch,u,v,self.source.revision(),label)?;
+            drop(raw);
+            let (media,crop)=physical_foundation_media(view,w,h,cw,ch,channels,b)?;
+            let mut encoded=call("source-encode",json!({"media":media}),b)?;
+            args["source"]=encoded["outputs"]["latent"].take();
+            if args["source"]["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired authored camera source latent".into());}
+            let wire=lattice_wire(&args["source"],lc,lh,lw,b)?;
+            physical_foundation_receipt=Some(json!({"schema":"asterion.artwork-authored-camera-foundation/1","source":receipt["source"],
+                "physicalReceiptSha256":view["physicalReceiptSha256"],"projectionSha256":observation.projection,"canvas":[cw,ch],
+                "nativeResolution":[w,h],"nativeCrop":crop,"sourceLatentSha256":global_reference::sha(wire.as_bytes()),"sourceEncoderExecuted":true,"rawSourcePixelsPasted":false,
+                "artisticAcceptance":"unreviewed"}));
+        }else if !overview{
             let rgba=bytes(operative::field(q,"rgba")?,n*4)?;
             let values=(0..channels).flat_map(|k|rgba.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
             let mut encoded=call("source-encode",json!({"media":{"shape":[1,channels,h,w],"values":values}}),b)?;
@@ -1122,7 +1163,7 @@ impl NativeSession{
             }
             args=json!({"tensors":args,"controls":controls});
         }
-        let mut evolved=call(if overview{"flow"}else{"flow-source"},args,b)?;
+        let mut evolved=call(if overview&&physical_foundation.is_none(){"flow"}else{"flow-source"},args,b)?;
         if matches!(q["artworkOverview"]["schema"].as_str(),Some("asterion.artwork-parent-overview/2"|"asterion.artwork-parent-overview/3"|"asterion.artwork-physical-reference/1"))&&evolved["artworkGlobalFrameExecuted"]!=true{
             return Err("E_INTEGRITY: aligned wider Artwork field was not executed".into());
         }
@@ -1259,6 +1300,7 @@ impl NativeSession{
             if fine_reference{answer["artworkIdentityReference"]["localOnly"]=json!(true);}
             if local{answer["artworkIdentityReference"]["localChangedCells"]=json!(actual.local_cells);answer["artworkIdentityReference"]["localChangedCodes"]=json!(actual.local_channels);answer["artworkIdentityReference"]["namedPartEstablished"]=json!(false);}
         }
+        if let Some(mut proof)=physical_foundation_receipt{proof["sourceConditionedFlowExecuted"]=json!(true);proof["nativeDecoderExecuted"]=json!(true);answer["artworkPhysicalFoundation"]=proof;}
         if let Some(mut detail)=physical_detail_receipt{detail["preparedSceneRetained"]=json!(self.artwork_physical_detail_cache.borrow().is_some());answer["artworkPhysicalDetail"]=detail;}
         if let Some(frame)=global_style{answer["artworkStyleTransport"]=frame.receipt();}
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
@@ -1323,6 +1365,24 @@ mod coverage_tests{
     }
 
     use super::*;
+
+    #[test]
+    fn authored_camera_foundation_maps_complete_aspect_crop_without_exterior_repetition()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let mut raw=vec![0u8;4*4*4];
+        for y in 1..3{for x in 0..4{raw[4*(y*4+x)..4*(y*4+x)+4].copy_from_slice(if x<2{&[255,0,0,255]}else{&[0,0,255,255]});}}
+        let view=json!({"width":4,"height":4,"fitted":[0,1,4,2],"projectionSha256":global_reference::sha(&raw),"rgba":raw.iter().map(|v|format!("{v:02x}")).collect::<String>()});
+        let (media,crop)=physical_foundation_media(&view,8,8,400,200,4,&mut b)?;
+        assert_eq!(crop,[0,2,8,4]);assert_eq!(media["shape"],json!([1,4,8,8]));
+        let values=media["values"].as_array().unwrap();
+        for y in 0..8{for x in 0..8{
+            let i=y*8+x;
+            if !(2..6).contains(&y){for k in 0..4{assert_eq!(values[k*64+i],-1.);}}
+            else{assert_eq!(values[3*64+i],1.);if x==0{assert_eq!(values[i],1.);assert_eq!(values[2*64+i],-1.);}if x==7{assert_eq!(values[i],-1.);assert_eq!(values[2*64+i],1.);}}
+        }}
+        let mut stale=view.clone();stale["projectionSha256"]=json!("0".repeat(64));
+        assert!(physical_foundation_media(&stale,8,8,400,200,4,&mut b).is_err());Ok(())
+    }
 
     #[test]
     fn e01_paged_artwork_passes_have_distinct_numeric_responsibilities(){

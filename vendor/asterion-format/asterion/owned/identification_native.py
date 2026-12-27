@@ -171,6 +171,17 @@ def candidate_priority_functions():
             "body":concat(var("acc"),var("item"))}
     learned=var("learned")
     learned_term=get(learned,"/term")
+    # Inferred cross-attribute relations are weak candidate retrieval only.
+    # Rebind both ends to the current signed active taxonomy, and never
+    # reinterpret two values in the same family as a separate corroboration.
+    learned_cue=get(learned,"/associationCue",None)
+    learned_association_active=branch(compare("eq",get(learned,"/retrievalBasis",None),const("held-reviewed-attribute-association")),
+        branch(compare("in",learned_cue,keys(get(definition,"/terms"))),bind([
+            ("cue_entry",at(get(definition,"/terms"),learned_cue)),
+            ("target_entry",at(get(definition,"/terms"),learned_term)),
+        ],{"op":"and","items":[compare("ne",get(var("cue_entry"),"/lifecycle","active"),const("retired")),
+            compare("eq",get(at(get(definition,"/families"),get(var("cue_entry"),"/family")),"/scope"),const("subject")),
+            compare("ne",get(var("cue_entry"),"/family"),get(var("target_entry"),"/family"))]}),const(False)),const(True))
     # Learned proposals may increase retrieval recall, but only stable active
     # subject terms of the exact K07 are admitted. They never become observed
     # attributes, calibrated identification probabilities or exclusions.
@@ -184,7 +195,7 @@ def candidate_priority_functions():
             compare("in",learned_term,keys(get(definition,"/terms")))]},
         bind([("learned_term",at(get(definition,"/terms"),learned_term))],
             {"op":"and","items":[compare("ne",get(var("learned_term"),"/lifecycle","active"),const("retired")),
-                compare("eq",get(at(get(definition,"/families"),get(var("learned_term"),"/family")),"/scope"),const("subject"))]}),
+                compare("eq",get(at(get(definition,"/families"),get(var("learned_term"),"/family")),"/scope"),const("subject")),learned_association_active]}),
         const(False)))
     # The independently assessed projection and aperture metrics expose
     # their *own* positive support, even when raw angular evidence conflicts.
@@ -194,7 +205,7 @@ def candidate_priority_functions():
         value=get(learned,path,0.0)
         return branch(get({"op":"match","value":value,"pattern":{"$var":"typed","$type":"number"}},"/matched"),
             compare("gt",value,const(0.0)),const(False))
-    qualified={"op":"and","items":[compare("eq",get(learned,"/exclusionAuthority",None),const(False)),
+    qualified={"op":"and","items":[compare("ne",get(learned,"/retrievalBasis",None),const("held-reviewed-attribute-association")),compare("eq",get(learned,"/exclusionAuthority",None),const(False)),
         {"op":"or","items":[positive_metric("/attributeProjectionMargin"),{"op":"and","items":[
             compare("eq",get(learned,"/attributeApertureEvidence/support",None),const("two-independent-reviewed-source-groups")),
             compare("eq",get(learned,"/attributeApertureEvidence/confidenceCalibrated",None),const(False)),

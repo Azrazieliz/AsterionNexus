@@ -584,11 +584,17 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         Ok(v)=>(v,false),Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>(json!({}),true),
         Err(e)=>return Err(e),
     };
+    let mut cue_budget=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+    let cues=reviewed_association::fit_attributes(rows,&mut cue_budget,c);b.charge(cue_budget.work,c)?;
+    let (attribute_associations,attribute_association_pending)=match cues{
+        Ok(v)=>(v,false),Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>(json!({}),true),
+        Err(e)=>return Err(e),
+    };
     let attribute_pending=models.values().any(|row|row["attributeProjectionState"]=="resource-pending"||row["attributeApertureState"]=="resource-pending"||row["identityContrastState"]=="resource-pending");
     Ok(json!({"schema":"asterion.e08-concept-retrieval/1","edition":edition,"dimensions":dimensions,
         "identityContrastSourceGroups":contrast_groups,
         "qualificationGrouping":"exact-original-or-linked-reviewed-source-location/1",
-        "attributeProjectionPending":attribute_pending,"associationPending":association_pending,"reviewedAssociations":associations,"concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
+        "attributeProjectionPending":attribute_pending,"associationPending":association_pending||attribute_association_pending,"reviewedAssociations":associations,"reviewedAttributeAssociations":attribute_associations,"concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
         "calibrated":false,"canonicalWrite":false,"fitReuseCache":cache}))
 }
 fn similarity(a:&[f64],v:&Value,population:&Value,weights:Option<&[f64]>)->Result<Option<f64>>{
@@ -780,6 +786,10 @@ fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result
     if sc=="subject"{
         let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
         let extra=reviewed_association::priorities(model,&proposals,source,&mut sub,c);b.charge(sub.work,c)?;
+        let mut cue_budget=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+        let cue_extra=reviewed_association::attribute_priorities(model,&proposals,source,&mut cue_budget,c);b.charge(cue_budget.work,c)?;
+        match cue_extra{Ok(v)=>proposals.extend(v),Err(e) if e.to_string().starts_with("E_BUDGET")=>{},Err(e)=>return Err(e)}
+
         match extra{Ok(v)=>proposals.extend(v),Err(e) if e.to_string().starts_with("E_BUDGET")=>{},Err(e)=>return Err(e)}
     }
     // Independently assessed CH contrast is scheduling evidence only.

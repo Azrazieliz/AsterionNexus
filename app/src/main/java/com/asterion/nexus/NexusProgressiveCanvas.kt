@@ -497,6 +497,8 @@ internal object NexusProgressiveCanvas {
             nativePlan.physicalReference?.let{record.put("artworkPhysicalReferenceProtocol",NexusArtworkPhysicalReference.VIEW).put("artworkPhysicalAuthority",it.getJSONObject("authority"))
                 if(artwork.globalContextFusion&&artwork.renderingProtocol=="coverage-native/2"&&artwork.candidates>1)record.put("artworkPhysicalFeedbackProtocol",NexusArtworkPhysicalReference.FEEDBACK)
                 if(artwork.renderingProtocol=="coverage-native/2"&&artwork.candidates>1&&NexusArtworkPhysicalReference.detailAdmitted(it,width,height))record.put("artworkPhysicalDetailProtocol",NexusArtworkPhysicalReference.DETAIL)}
+            if(artwork.physicalFoundation&&artwork.candidates>1&&artwork.frameFit=="aspect-native/1"&&artwork.renderingProtocol=="coverage-native/2"&&record.has("artworkPhysicalReferenceProtocol"))
+                record.put("artworkPhysicalFoundationProtocol",NexusArtworkPhysicalReference.FOUNDATION)
             if(artwork.jointFineEvidence&&artwork.candidates>2&&record.has("artworkPhysicalDetailProtocol")&&record.has("artworkFineReferenceProtocol"))
                 record.put("artworkJointFineProtocol",NexusArtworkPhysicalReference.PARTITION)
         }else if(artworkCorrection){
@@ -530,7 +532,7 @@ internal object NexusProgressiveCanvas {
                 fun releaseCompletedDraft(){
                     if(windows.exists()&&windows.canonicalFile==windows&&windows.isFile)
                         RandomAccessFile(windows,"rw").use{it.setLength(0)}
-                    for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-packed-texture.rgba","artwork-texture-anchored.rgba","artwork-packed-texture-anchored.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak")){
+                    for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-packed-texture.rgba","artwork-texture-anchored.rgba","artwork-packed-texture-anchored.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak","artwork-physical-foundation.rgba","artwork-physical-foundation.signed","artwork-physical-foundation.signed.new","artwork-physical-foundation.signed.bak")){
                         if(privateReview!=null&&name=="output.png")continue
                         val file=File(dir,name)
                         if(file.exists()&&file.canonicalFile==file&&file.isFile)file.delete()
@@ -1288,6 +1290,54 @@ internal object NexusProgressiveCanvas {
                             frame.put("analyticConstruction",summary)
                             return Foundation(selected.layer,selected.observed,frame)
                         }
+                        fun physicalFoundation(seed:String,parent:Layer,previous:JSONObject):Foundation?{
+                            if(!record.has("artworkPhysicalFoundationProtocol"))return null
+                            val source=checkNotNull(nativeArtwork).physicalReference?:return null
+                            val view=physicalReference(rasterDigest(parent,signal))?.whole?:return null
+                            val sidecar=AtomicFile(File(dir,"artwork-physical-foundation.signed"))
+                            val q=request("layout").put("width",width).put("height",height).put("x",0).put("y",0).put("seed",seed)
+                                .put("instruction",scene.getString("text")).put("knowledge",rules).put("artworkPhase","foundation")
+                                .put("artworkCompositor","coverage-native/2").put("artworkPhysicalFoundation",view)
+                                .put("artworkConstruction",checkNotNull(nativeArtwork).construction)
+                            artwork?.steps?.let{q.put("artworkSteps",it)}
+                            approved?.let{q.put("progressiveFrame",it.wire())}
+                            val crop=NexusArtworkFraming.candidates(tw,th,width,height,true).first()
+                            fun verified(answer:JSONObject):Pair<ByteArray,JSONObject>{
+                                val proof=answer.getJSONObject("artworkPhysicalFoundation")
+                                require(answer.getString("revision")==pin.revision&&answer.getString("artworkHead")==spec.getString("artworkHead")&&
+                                    answer.getInt("width")==tw&&answer.getInt("height")==th&&answer.getString("artworkPhase")=="foundation"&&answer.getString("artworkCompositor")=="coverage-native/2"&&
+                                    answer.getInt("artworkSteps")>0&&(artwork?.steps==null||answer.getInt("artworkSteps")==artwork?.steps)&&
+                                    proof.getString("schema")==NexusArtworkPhysicalReference.FOUNDATION&&p.same(proof.getJSONObject("source"),source.getJSONObject("authority"))&&
+                                    proof.getString("physicalReceiptSha256")==view.getString("physicalReceiptSha256")&&proof.getString("projectionSha256")==view.getString("projectionSha256")&&
+                                    proof.getJSONArray("canvas").toString()==JSONArray(listOf(width,height)).toString()&&proof.getJSONArray("nativeResolution").toString()==JSONArray(listOf(tw,th)).toString()&&
+                                    proof.getJSONArray("nativeCrop").toString()==JSONArray(listOf(crop.x,crop.y,crop.width,crop.height)).toString()&&
+                                    p.sha.matches(proof.getString("sourceLatentSha256"))&&proof.getBoolean("sourceEncoderExecuted")&&proof.getBoolean("sourceConditionedFlowExecuted")&&
+                                    proof.getBoolean("nativeDecoderExecuted")&&!proof.getBoolean("rawSourcePixelsPasted")&&proof.getString("artisticAcceptance")=="unreviewed")
+                                val raw=rgba(answer.getString("rgba"));require(raw.size.toLong()==tw.toLong()*th*4)
+                                return raw to proof
+                            }
+                            val encoded=q.toString()
+                            if(encoded.toByteArray(Charsets.UTF_8).size.toLong()>JNI_REQUEST_BYTES||NexusPhoneBudget.spendable(dir)<tw.toLong()*th*12+(2L shl 20))return null
+                            val key=p.digest(q)
+                            val retained=NexusPhoneReview.load(sidecar)
+                            val answer=if(retained?.optString("request")==key&&retained.optString("schema")==NexusArtworkPhysicalReference.FOUNDATION){
+                                retained.getJSONObject("response").also{verified(it)}
+                            }else{
+                                progress("Constructing the authored camera and physical scene through the acquired image flow")
+                                val actual=JSONObject(native.request(encoded));verified(actual)
+                                NexusPhoneReview.save(sidecar,JSONObject().put("schema",NexusArtworkPhysicalReference.FOUNDATION).put("request",key).put("response",actual))
+                                actual
+                            }
+                            requireSpecialistRoute(answer)
+                            val(raw,proof)=verified(answer)
+                            val target=coverLayer(File(dir,"artwork-physical-foundation.rgba"),crop.width,crop.height)
+                            target.file.writeBytes(crop.bytes(raw,tw,th))
+                            // Do not run generic alternative framing here: the
+                            // camera's exact global image-plane fit is evidence.
+                            return Foundation(target,observe(target,previous),JSONObject().put("schema","nexus.artwork-foundation-frame/1")
+                                .put("nativeResolution",JSONArray(listOf(tw,th))).put("targetResolution",JSONArray(listOf(width,height)))
+                                .put("nativeRasterSha256",p.hex(digest(raw))).put("crop",crop.wire()).put("physicalCameraConstruction",proof))
+                        }
                         beginSpecialistCandidate(0,0,layoutSeed)
                         val foundation=if(source==null){
                             progress("Constructing the global composition")
@@ -1322,14 +1372,19 @@ internal object NexusProgressiveCanvas {
                                 layoutSeed=p.digest(record.getString("seed")+"/layout/"+attempt)
                                 beginSpecialistCandidate(0,attempt,layoutSeed)
                                 progress("Comparing materialized layout "+(attempt+1))
-                                val shared=if(attempt==1&&artwork?.sharedFoundationLattice==true)try{latticeFoundation(layoutSeed,observation)}catch(e:Exception){
+                                val physical=if(attempt==(artwork?.candidates?:3)-1&&record.has("artworkPhysicalFoundationProtocol"))try{physicalFoundation(layoutSeed,layer,observation)}catch(e:Exception){
+                                    signal.throwIfCanceled();val message=e.message.orEmpty()
+                                    if(!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")||message.contains("E_UNAVAILABLE")||message.contains("E_INCONCLUSIVE")))throw e
+                                    record.put("artworkPhysicalFoundationStatus","temporarily-unavailable");null
+                                }else null
+                                val shared=if(physical==null&&attempt==1&&artwork?.sharedFoundationLattice==true)try{latticeFoundation(layoutSeed,observation)}catch(e:Exception){
                                     signal.throwIfCanceled()
                                     val message=e.message.orEmpty()
                                     if(!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")||message.contains("E_UNAVAILABLE")))throw e
                                     record.put("artworkLatticeStatus","temporarily-unavailable");null
                                 }else null
-                                if(shared==null)beginSpecialistCandidate(0,attempt,layoutSeed)
-                                val analytic=if(shared==null&&!analyticAttempted&&artwork?.analyticFoundation==true){
+                                if(shared==null&&physical==null)beginSpecialistCandidate(0,attempt,layoutSeed)
+                                val analytic=if(physical==null&&shared==null&&!analyticAttempted&&artwork?.analyticFoundation==true){
                                     analyticAttempted=true
                                     try{analyticFoundation(layoutSeed,observation)}catch(e:Exception){
                                         signal.throwIfCanceled()
@@ -1338,7 +1393,7 @@ internal object NexusProgressiveCanvas {
                                         record.put("artworkAnalyticStatus","not-realized");null
                                     }
                                 }else null
-                                val proposal=shared?:analytic?:materializeFoundation(generate(journal,"layout",width,height,0,0,null),alternateFile,observation)
+                                val proposal=physical?:shared?:analytic?:materializeFoundation(generate(journal,"layout",width,height,0,0,null),alternateFile,observation)
                                 val measured=proposal.observed
                                 val specialist=if(currentSpecialistCandidate?.requested!=null)
                                     finishSpecialistCandidate(layoutSeed,rasterDigest(proposal.layer,signal),analytic==null) else null
@@ -1373,7 +1428,7 @@ internal object NexusProgressiveCanvas {
                                 solutions.put(evidence)
                                 if(choose){
                                     retainedSpecialistWinner=specialist
-                                    if(shared!=null||analytic!=null){layer=proposal.layer}
+                                    if(physical!=null||shared!=null||analytic!=null){layer=proposal.layer}
                                     else{proposal.layer.file.copyTo(base,overwrite=true);layer=coverLayer(base,proposal.layer.w,proposal.layer.h)}
                                     winner=layoutSeed;observation=measured;selectedFrame=proposal.framing
                                 }

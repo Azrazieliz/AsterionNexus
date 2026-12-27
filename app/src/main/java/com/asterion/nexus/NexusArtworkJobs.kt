@@ -170,7 +170,7 @@ internal object NexusArtworkJobs {
         val score=raw.optJSONObject("themeScores")?:JSONObject()
         return NexusArtworkPlan(raw.getInt("candidates"),if(raw.isNull("steps"))null else raw.getInt("steps"),
             raw.opt("themeVersion") as? String,score.keys().asSequence().associateWith{score.getDouble(it)},raw.optJSONObject("preference"),raw.optString("renderingProtocol","legacy/1"),NexusArtworkPlan.Format.fromWire(raw.optString("outputFormat","png")),raw.optString("frameFit","stretch/legacy"),raw.optString("subjectReconciliation")=="localized-native/1",raw.optString("preferenceObservation")=="native-encoder/1",raw.optString("globalContextFusion")=="same-state-local-global/1",raw.optString("overlapEvidence")=="actual-window/1",raw.optString("textureCodecAlternative")=="same-original-acquired/1",raw.optString("sharedFoundationLattice")=="shared-heun/1",raw.optString("analyticFoundation")=="acquired-analytic/1",raw.optJSONArray("activeSpecialists")?.let{list->
-                (0 until list.length()).map{list.getString(it)}.also{require(it.distinct().size==it.size)}.toSet()},raw.optString("localReferenceAssessment")=="independent-local-appearance/1",raw.optString("jointFineEvidence")==NexusArtworkPhysicalReference.PARTITION)
+                (0 until list.length()).map{list.getString(it)}.also{require(it.distinct().size==it.size)}.toSet()},raw.optString("localReferenceAssessment")=="independent-local-appearance/1",raw.optString("jointFineEvidence")==NexusArtworkPhysicalReference.PARTITION,raw.optString("physicalFoundation")==NexusArtworkPhysicalReference.FOUNDATION)
     }
 }
 class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){

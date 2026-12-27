@@ -241,7 +241,12 @@ internal fun NexusEditionBudgetUi(profile:String){
                     NexusIntegratedExecutables.learningLease(c,profile){
                         val learned=checkNotNull(NexusIntegratedExecutables.acquisition(c,profile))
                         require(learned.getString("checkpointSha256")==digest){"The checkpoint changed"}
-                        NexusCreatorSpans.allocation(c.noBackupFilesDir.canonicalFile,learned.getString("job"),check)
+                        val base=c.noBackupFilesDir.canonicalFile
+                        val selected=NexusCreatorSpans.allocation(base,learned.getString("job"),check)
+                        // The existing explicit measurement also reports the
+                        // complete shared local physical footprint. Never use
+                        // its snapshot as an admission or a cloud usage claim.
+                        selected+"\n"+NexusLearningPhysicalFootprint.measure(base,check).label()
                     }
                 }
             }catch(e:Exception){status=e.message?:"Storage measurement unavailable"}

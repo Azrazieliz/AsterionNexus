@@ -182,3 +182,149 @@ mod tests{
         assert_eq!(fit(&r,&mut b,&c).unwrap(),json!({}));
     }
 }
+
+// Directed cross-cue relationships are acquired only from explicitly reviewed
+// co-observations. They remain sparse: no Cartesian product of K07 vocabulary,
+// and no new numerical model is needed for a new active canonical tag.
+#[derive(Default)]
+struct CueAperture<'a>{
+    group:&'a str, terms:BTreeMap<&'a str,bool>, conflicts:BTreeSet<&'a str>,
+}
+#[derive(Default)]
+struct CueRelation<'a>{
+    fit_positive:BTreeSet<&'a str>,fit_control:BTreeSet<&'a str>,
+    held_positive:BTreeSet<&'a str>,held_control:BTreeSet<&'a str>,
+    exact_sources:BTreeSet<&'a str>,contradiction:bool,
+}
+pub(super) fn fit_attributes(rows:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut apertures=BTreeMap::<(&str,&str),CueAperture>::new();
+    let mut source_groups=BTreeMap::<&str,BTreeSet<&str>>::new();
+    for row in rows{
+        b.charge(1,c)?;
+        if row["scope"]!="subject"{continue;}
+        let Some(aperture)=row["aperture"].as_str().filter(|s|!s.is_empty()&&*s!="sole-observation")else{continue;};
+        let source=super::sha(&row["source"])?;let group=qualification_group(row)?;
+        b.reserve(256)?;source_groups.entry(group).or_default().insert(source);
+        let term=super::text(&row["term"])?;if identity_metric::identity(term){continue;}
+        let positive=row["positive"].as_bool().ok_or("E_EVIDENCE: reviewed attribute polarity")?;
+        let entry=apertures.entry((source,aperture)).or_default();
+        entry.group=group;
+        if entry.terms.insert(term,positive).is_some_and(|old|old!=positive){entry.conflicts.insert(term);}
+    }
+    // Discover only actual positive co-occurrences in fit sources. Absent
+    // terms are never treated as negative labels, and controls need both
+    // reviewed negatives in the same exact aperture.
+    let mut relations=BTreeMap::<(&str,&str),CueRelation>::new();
+    for a in apertures.values().filter(|a|!held(a.group)){
+        for (&cue,&positive) in &a.terms{
+            if !positive||a.conflicts.contains(cue){continue;}
+            for (&target,&target_positive) in &a.terms{
+                b.charge(1,c)?;
+                if cue==target||!target_positive||a.conflicts.contains(target){continue;}
+                if !relations.contains_key(&(cue,target)){b.reserve(512)?;}
+                b.reserve(64)?;relations.entry((cue,target)).or_default().fit_positive.insert(a.group);
+            }
+        }
+    }
+    relations.retain(|_,r|r.fit_positive.len()>=2);
+    for (&(source,_),a) in &apertures{
+        // Traverse this aperture's actual reviewed pairs, not every possible
+        // K07 term, nor every discovered global relationship.
+        for (&cue,&positive) in &a.terms{
+            for (&target,&target_positive) in &a.terms{
+                b.charge(1,c)?;
+                let Some(r)=relations.get_mut(&(cue,target))else{continue;};
+                b.reserve(128)?;r.exact_sources.insert(source);
+                if a.conflicts.contains(cue)||a.conflicts.contains(target)||(positive&&!target_positive){
+                    r.contradiction=true;continue;
+                }
+                if held(a.group){
+                    if positive&&target_positive{r.held_positive.insert(a.group);}
+                    else if !positive&&!target_positive{r.held_control.insert(a.group);}
+                }else if !positive&&!target_positive{r.fit_control.insert(a.group);}
+            }
+        }
+    }
+    let mut result=serde_json::Map::new();
+    for ((cue,target),mut r) in relations{
+        if r.contradiction||r.fit_control.len()<2||r.held_positive.is_empty()||r.held_control.is_empty()
+            ||!r.fit_positive.is_disjoint(&r.fit_control)||!r.held_positive.is_disjoint(&r.held_control){continue;}
+        for group in r.fit_positive.iter().chain(&r.fit_control).chain(&r.held_positive).chain(&r.held_control){
+            for source in source_groups.get(group).into_iter().flatten(){b.charge(1,c)?;b.reserve(64)?;r.exact_sources.insert(source);}
+        }
+        result.entry(cue.to_string()).or_insert_with(||json!({}))[target]=json!({
+            "fitPositiveGroups":r.fit_positive.len(),"fitControlGroups":r.fit_control.len(),
+            "heldPositiveGroups":r.held_positive.len(),"heldControlGroups":r.held_control.len(),
+            "reviewedExactSources":r.exact_sources,"canonicalWrite":false,"confidenceCalibrated":false,"exclusionAuthority":false});
+    }
+    Ok(Value::Object(result))
+}
+pub(super) fn attribute_priorities(model:&Value,proposals:&[Value],source:&str,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    let mut result=Vec::new();
+    let mut already=BTreeSet::new();
+    for p in proposals{b.charge(1,c)?;if let Some(t)=p["term"].as_str(){already.insert(t);}}
+    for proposal in proposals{
+        b.charge(1,c)?;
+        if proposal["scope"]!="subject"||proposal["calibrated"]!=false||proposal["exclusionAuthority"]!=false||
+            proposal["competingNegativeEvidence"]==true{continue;}
+        let Some(cue)=proposal["term"].as_str().filter(|t|!identity_metric::identity(t))else{continue;};
+        let qualified=proposal["attributeProjectionMargin"].as_f64().is_some_and(|v|v>0.)||
+            (proposal["attributeApertureEvidence"]["support"]=="two-independent-reviewed-source-groups"&&
+            proposal["attributeApertureEvidence"]["margin"].as_f64().is_some_and(|v|v>0.));
+        if !qualified{continue;}
+        for (target,evidence) in model["reviewedAttributeAssociations"][cue].as_object().into_iter().flatten(){
+            b.charge(1,c)?;
+            if already.contains(target.as_str())||identity_metric::identity(target)||
+                evidence["canonicalWrite"]!=false||evidence["confidenceCalibrated"]!=false||evidence["exclusionAuthority"]!=false||
+                evidence["reviewedExactSources"].as_array().is_none_or(|v|v.iter().any(|s|s.as_str()==Some(source))){continue;}
+            b.reserve((cue.len()+target.len())as u64+512)?;
+            result.push(json!({"term":target,"scope":"subject","status":"learned-positive-retrieval","calibrated":false,
+                "exclusionAuthority":false,"retrievalBasis":"held-reviewed-attribute-association","associationCue":cue}));
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod attribute_association_tests{
+    use super::*;
+    fn pair(rows:&mut Vec<Value>,source:char,aperture:&str,cue:bool,target:bool){
+        for (term,positive) in [("SPelf",cue),("ETpointed",target)]{
+            rows.push(json!({"source":source.to_string().repeat(64),"aperture":aperture,"term":term,
+                "positive":positive,"scope":"subject","embedding":[1.,0.]}));
+        }
+    }
+    #[test]fn exact_held_cross_attribute_relation_is_retrieval_only_and_revocable(){
+        let mut rows=Vec::new();
+        for (source,cue,target) in [('1',true,true),('2',true,true),('3',false,false),('5',false,false),('4',true,true),('8',false,false)]{
+            pair(&mut rows,source,"exact-region",cue,target);
+        }
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        let associations=fit_attributes(&rows,&mut b,&c).unwrap();
+        let edge=&associations["SPelf"]["ETpointed"];
+        assert_eq!(edge["heldPositiveGroups"],1);
+        assert_eq!(edge["heldControlGroups"],1);
+        assert_eq!(edge["confidenceCalibrated"],false);
+        let model=json!({"reviewedAttributeAssociations":associations});
+        let cue=json!({"term":"SPelf","scope":"subject","calibrated":false,"exclusionAuthority":false,
+            "attributeProjectionMargin":0.2});
+        assert_eq!(attribute_priorities(&model,&[cue.clone()],&"6".repeat(64),&mut b,&c).unwrap()[0]["term"],"ETpointed");
+        assert!(attribute_priorities(&model,&[cue.clone()],&"4".repeat(64),&mut b,&c).unwrap().is_empty());
+        let direct=json!({"term":"ETpointed","scope":"subject","competingNegativeEvidence":true});
+        assert!(attribute_priorities(&model,&[cue,direct],&"6".repeat(64),&mut b,&c).unwrap().is_empty());
+        pair(&mut rows,'6',"exact-region",true,false);
+        assert!(fit_attributes(&rows,&mut b,&c).unwrap()["SPelf"]["ETpointed"].is_null());
+    }
+    #[test]fn independent_held_control_and_exact_aperture_are_not_optional(){
+        let mut rows=Vec::new();
+        for (source,cue,target) in [('1',true,true),('2',true,true),('3',false,false),('5',false,false),('4',true,true),('8',false,false)]{
+            pair(&mut rows,source,"exact-region",cue,target);
+        }
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        rows[9]["aperture"]=json!("different-person");
+        assert_eq!(fit_attributes(&rows,&mut b,&c).unwrap(),json!({}));
+        rows[9]["aperture"]=json!("exact-region");
+        for row in &mut rows[2..4]{row["qualificationGroup"]=json!("1".repeat(64));}
+        assert_eq!(fit_attributes(&rows,&mut b,&c).unwrap(),json!({}));
+    }
+}

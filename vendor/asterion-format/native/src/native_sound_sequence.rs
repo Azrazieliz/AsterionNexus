@@ -7,6 +7,7 @@ use super::*;
 #[path="native_sound_history.rs"]mod history;
 #[path="audio_specialist_plan.rs"]pub(crate) mod specialists;
 #[path="sound_acoustic_goal.rs"]mod acoustic_goal;
+#[path="sound_harmonic_join.rs"]mod harmonic_join;
 use sha2::{Sha256,Digest as _};
 
 struct Layout{
@@ -563,16 +564,38 @@ impl NativeSession{
             pcm[i/frames][i%frames]=v;peak=peak.max(v.abs());}
         for row in &mut pcm{for x in row{*x/=peak;}}
         let mut start=0;
+        let mut harmonic_join_receipt=None;
+        if q.get("harmonicJoinPolicy").is_some()&&q["harmonicJoinPolicy"]!=harmonic_join::POLICY{
+            return Err("E_SCOPE: exact Sound harmonic join policy".into())
+        }
         if continued{
             let radius=(rate as usize*3/1000).min(prefix/4).min((frames-prefix-2)/2);
             let compare=(rate as usize*6/1000).max(1).min(prefix-radius-1);
             let taper=(rate as usize*3/1000).max(1).min(frames-prefix-radius);
             let mut best=f64::INFINITY;
+            let mut errors=Vec::new();
             for k in prefix-radius..=prefix+radius{let mut mismatch=0.;
                 for ch in 0..channels{for j in 1..=compare{b.charge(16,0)?;
                     let a=prior[ch][prefix-j]-pcm[ch][k-j];let z=prior[ch][prefix-j-1]-pcm[ch][k-j-1];
                     mismatch+=a*a+(a-z)*(a-z);}}
                 if mismatch<best{best=mismatch;start=k;}
+                if q["harmonicJoinPolicy"]==harmonic_join::POLICY{errors.push((k,mismatch));}
+            }
+            if !errors.is_empty(){
+                let local_energy=prior.iter().map(|v|v[prefix-compare..].iter().map(|x|x*x).sum::<f64>()).sum::<f64>();
+                let legacy=start;
+                // Reserve a conservative bound before running optional
+                // multi-period observation. Under a tight work grant keep
+                // the already selected native waveform join.
+                let estimate=(channels as u64).saturating_mul(prefix as u64)
+                    .saturating_mul((rate as u64/55).saturating_add(errors.len()as u64)).saturating_mul(12);
+                if estimate<=b.limits.work.saturating_sub(b.work){
+                    if let Some(join)=harmonic_join::select(&prior,&pcm,rate as usize,prefix,legacy,&errors,local_energy,|n|b.charge(n,0))?{
+                        start=join.start;
+                        harmonic_join_receipt=Some(json!({"policy":harmonic_join::POLICY,"legacyOffset":legacy,"selectedOffset":start,
+                            "observedPeriodFrames":join.period,"phaseCorrelation":join.correlation,"sourceAudioReplayed":false,"qualityAccepted":false}));
+                    }
+                }
             }
             for ch in 0..channels{
                 let a=prior[ch][prefix-1];let slope=a-prior[ch][prefix-2];
@@ -586,6 +609,7 @@ impl NativeSession{
             for row in &pcm{codes.push((row[i]*8388608.).round().clamp(-8388608.,8388607.)as i32);}}
         let mut result=json!({"revision":self.source.revision(),"sampleRate":rate,"channels":channels,"frames":frames-start,
             "prefixFrames":prefix,"recalled":recalled,"splice":start,"pcm24":codes,"qualityAccepted":false});
+        if let Some(receipt)=harmonic_join_receipt{result["harmonicJoin"]=receipt;}
         controls::receipt(q,&mut result,channels,b)?;
         if let Some((_,receipt))=requested_clock{result["rhythmicClock"]=receipt;}
         if let Some(plan)=macro_receipt{result["acousticMacroPlan"]=plan;}

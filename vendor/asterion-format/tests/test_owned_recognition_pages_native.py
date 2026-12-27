@@ -255,6 +255,22 @@ class NativeRecognitionReductionTests(unittest.TestCase):
         self.assertEqual(actual["foreign"],{"observed":[],"qualifiedLearned":[],"retrievalOnly":[]})
         self.assertEqual(actual["unknown"],{"observed":[],"qualifiedLearned":[],"retrievalOnly":[]})
 
+    def test_reviewed_cross_attribute_retrieval_requires_current_distinct_subject_families(self):
+        taxonomy={"canonicalIndex":{"namespaces":{"CH":{"state":"active"}}},"subjectOrder":["SP","ET"],
+            "families":{"SP":{"scope":"subject"},"ET":{"scope":"subject"},"EX":{"scope":"image"}},
+            "terms":{"SPelf":{"family":"SP"},"SPother":{"family":"SP"},"SPold":{"family":"SP","lifecycle":"retired"},
+                "ETpointed":{"family":"ET"},"ETround":{"family":"ET"},"EXcue":{"family":"EX"}}}
+        def cue(term,source,**extra):
+            return {"term":term,"scope":"subject","subject":"first","region":0,
+                "status":"learned-positive-retrieval","calibrated":False,"exclusionAuthority":False,
+                "retrievalBasis":"held-reviewed-attribute-association","associationCue":source,**extra}
+        person={"identity":"first","region":0,"observations":{},"reviewedConceptProposals":[
+            cue("ETpointed","SPelf",attributeProjectionMargin=.9),
+            cue("SPother","SPelf"),cue("ETround","SPold"),cue("ETround","EXcue"),cue("ETround","missing"),
+            cue("ETround","SPelf",region=1)]}
+        value=self.invoke(call("candidate.priority-groups",const(person),const(taxonomy)),extra_functions=candidate_priority_functions())
+        self.assertEqual(value,{"observed":[],"qualifiedLearned":[],"retrievalOnly":["ETpointed"]})
+
     def test_multiple_subjects_keep_qualified_novel_attribute_and_weak_retrieval_separate(self):
         taxonomy={"canonicalIndex":{"namespaces":{"CH":{"state":"active"}}},
             "subjectOrder":["HC","SP","EC"],

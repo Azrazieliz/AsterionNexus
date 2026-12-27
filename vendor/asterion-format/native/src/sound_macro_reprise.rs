@@ -6,6 +6,21 @@ use crate::Result;
 use serde_json::{json,Value};
 use super::future_plan;
 pub(crate) const POLICY:&str="asterion.sound-acoustic-macro-reprise/1";
+const VARIATION:&str="asterion.sound-original-varied-acoustic-return/1";
+fn gesture(goal:&str)->Option<(&str,&str)>{
+    let mut clauses=goal.split(", ");
+    if clauses.next()!=Some("Sound"){return None}
+    let _=clauses.next()?;
+    let dynamics=clauses.next()?;
+    if !matches!(dynamics,"rising dynamics"|"falling dynamics"|"steady dynamics"){return None}
+    let mut accent=None;
+    for clause in clauses{
+        if matches!(clause,"frequent level rises"|"occasional level rises"){
+            if accent.replace(clause).is_some(){return None}
+        }
+    }
+    Some((dynamics,accent?))
+}
 const DOMAIN:&str="sound-acoustic-macro-reprise-observation";
 fn sha(v:&Value)->bool{v.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')))}
 fn category(v:&Value)->Result<char>{v.as_str().filter(|s|s.len()==1&&future_plan::LABELS.contains(&s.as_bytes()[0])).map(|s|s.as_bytes()[0] as char).ok_or_else(||"E_TYPE: actual Sound reprise category".into())}
@@ -36,8 +51,19 @@ pub(crate) fn verify_witness(witness:&Value,outcome:&Value,root:&str,revision:&s
 /// musical identity or contain future/current raw PCM.
 pub(crate) fn verify(request:&Value,root:&str,revision:&str,context:&str,position:u64,rate:u64,digest:&dyn Fn(&str,&Value)->Result<String>)->Result<char>{
     let witness=&request["source"];let body=&witness["body"];
-    if request.as_object().is_none_or(|v|v.len()!=6)||witness.as_object().is_none_or(|v|v.len()!=2)||body.as_object().is_none_or(|v|v.len()!=10)||
-        request["policy"]!=POLICY||body["policy"]!=POLICY||body["root"]!=root||body["revision"]!=revision||body["contextDigest"]!=context||
+    let variation=request.get("variationPolicy").is_some();
+    if variation{
+        let source=request["sourcePhrase"].as_str().ok_or("E_TYPE: originating Sound direction")?;
+        let target=request["targetPhrase"].as_str().ok_or("E_TYPE: current Sound direction")?;
+        let instruction=request["instruction"].as_str().ok_or("E_TYPE: common original Sound instruction")?;
+        if request["variationPolicy"]!=VARIATION||source==target||gesture(source).is_none()||gesture(source)!=gesture(target)||
+            body["contextDigest"]!=digest("acoustic-macro-plan-context",&json!([instruction,source]))?||
+            context!=digest("acoustic-macro-plan-context",&json!([instruction,target]))?{
+            return Err("E_INTEGRITY: distinct compatible original Sound directions".into())
+        }
+    }
+    if request.as_object().is_none_or(|v|v.len()!=if variation{10}else{6})||witness.as_object().is_none_or(|v|v.len()!=2)||body.as_object().is_none_or(|v|v.len()!=10)||
+        request["policy"]!=POLICY||body["policy"]!=POLICY||body["root"]!=root||body["revision"]!=revision||(!variation&&body["contextDigest"]!=context)||
         body["independentMusicalQualityAccepted"]!=false||witness["digest"]!=digest(DOMAIN,body)?||
         !sha(&body["priorPcmSha256"])||!sha(&body["lastPcmSha256"]){return Err("E_INTEGRITY: exact previous Sound reprise observation".into())}
     let start=request["sourceSectionStart"].as_u64().ok_or("E_CLOCK: previous Sound reprise section")?;
