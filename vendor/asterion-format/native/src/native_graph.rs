@@ -68,11 +68,12 @@ impl NativeRouter{
         // alternative is needed only if global evidence did not support
         // this source; it cannot change the graph probability.
         let mut witness=affine;
-        let alternatives:[(&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Option<Value>>);4]=[
+        let alternatives:[(&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Option<Value>>);5]=[
             ("articulatedAtlas",crate::visual_landmarks::articulated_evidence),
             ("polarAtlas",crate::visual_landmarks::angular_evidence),
             ("registeredAtlas",crate::visual_landmarks::registered_evidence),
-            ("registeredAngularAtlas",crate::visual_landmarks::registered_angular_evidence)];
+            ("registeredAngularAtlas",crate::visual_landmarks::registered_angular_evidence),
+            ("polarAtlas",crate::visual_landmarks::partial_angular_evidence)];
         for (atlas,query) in alternatives{
             if positive(&witness){break;}
             if model["chart"].get(atlas).is_none(){continue;}

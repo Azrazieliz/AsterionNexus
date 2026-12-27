@@ -5,6 +5,7 @@ use crate::{native_session::NativeSession,neutral::{container::AuthorityState,id
     visual_transfer::{Rgb,Transfer}};
 use std::sync::Arc;
 #[path="bootstrap_written_context.rs"]mod written_context;
+#[path="bootstrap_motion_semantics.rs"]mod motion_semantics;
 const SIDE:usize=32;
 const N:usize=SIDE*SIDE;
 struct Study {
@@ -740,7 +741,34 @@ impl NativeSession{
             let (law,report)=if original_motion{
                 let descriptors=q["motionOriginalRasters"].as_array().ok_or("E_TYPE: held original Motion raster roster")?;
                 let source=self.source.reader.restart_path().ok_or("E_PERMISSION: physically held Creator Motion scope required")?;
-                crate::knowledge_media::observe_original_rasters(input,descriptors,source,&q["motionOriginalStage"],fps,regions,b)?
+                let learned=(!independent&&q["motionAcquiredInterpretationPolicy"]=="original-raster-windows/1").then(||
+                    manifest.exports.get("interpret/video").and_then(|e|motion_semantics::dims(&root,&form,&e.object.to_string()))).flatten();
+                let projection=learned.and_then(|(dims,tokens)|{
+                    let [_,h,w]=dims;let cells=h.checked_mul(w)? as u64;
+                    let available=self.available_memory().ok()?.min(b.limits.memory_bytes.saturating_sub(workspace))/8;
+                    let scratch=cells.checked_mul(64)?;
+                    let frame=cells.checked_mul(16)?.checked_add(64)?;
+                    let count=usize::try_from(available.checked_sub(scratch)?/frame).ok()?.min(input.len());
+                    if count==0{return None}
+                    Some((dims,tokens,count,scratch.checked_add(frame.checked_mul(count as u64)?)?))
+                });
+                if let Some((dims,tokens,count,memory))=projection{
+                    if let Ok(_projection_hold)=self.reserve_external(memory){
+                        let mut captured=crate::knowledge_media::VideoProjection::new(dims,count,b.limits.work.saturating_sub(b.work)/8);
+                        let(law,mut report)=crate::knowledge_media::observe_projected_original_rasters(input,descriptors,source,&q["motionOriginalStage"],fps,regions,&mut captured,b)?;
+                        let old=b.limits.work;
+                        b.limits.work=b.work.saturating_add(old.saturating_sub(b.work)/2);
+                        let optional=self.acquired_motion_windows(&captured,tokens,descriptors,fps,b,&cancel);
+                        b.limits.work=old;
+                        match optional{
+                            Ok(Some(learned))=>report["motion"]["acquiredVideoInterpretation"]=learned,
+                            Ok(None)=>{},
+                            Err(error)if ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|p|error.to_string().starts_with(p))=>{b.check()?;},
+                            Err(error)=>return Err(error)
+                        }
+                        (law,report)
+                    }else{crate::knowledge_media::observe_original_rasters(input,descriptors,source,&q["motionOriginalStage"],fps,regions,b)?}
+                }else{crate::knowledge_media::observe_original_rasters(input,descriptors,source,&q["motionOriginalStage"],fps,regions,b)?}
             }else{crate::knowledge_media::observe(&rows,fps,endpoint_identity,regions,b)?};
             (json!({"op":"record","fields":{"model":{"op":"const","value":law},"strength":{"op":"input","path":"/strength"}}}),report)
         }else{

@@ -6,16 +6,18 @@ use crate::Result;
 use serde_json::Value;
 use sha2::{Digest,Sha256};
 use std::sync::atomic::AtomicBool;
+pub(crate) const BAND:&str="asterion.artwork-coarse-band-velocity/1";
 
 #[derive(Clone,Debug)]
 pub(crate) struct ArtworkFieldFrame {
     // Local aperture in the normalized wider frame; visible local extent may
     // exclude padded pixels beyond the requested raster.
-    rect:[f64;4], visible:[f64;2], noise_frame:[f64;4], seed:[u8;32],
+    rect:[f64;4], visible:[f64;2], noise_frame:[f64;4], seed:[u8;32], band_preserving:bool,
 }
 impl ArtworkFieldFrame {
     pub(crate) fn parse(raw:&Value)->Result<Self>{
-        if raw["schema"]!="asterion.artwork-field-frame/1"{return Err("E_TYPE: wider Artwork field frame".into());}
+        let band_preserving=raw["schema"]=="asterion.artwork-field-frame/2";
+        if raw["schema"]!="asterion.artwork-field-frame/1"&&!band_preserving{return Err("E_TYPE: wider Artwork field frame".into());}
         let values=|key:&str,n:usize|->Result<Vec<f64>>{raw[key].as_array().filter(|v|v.len()==n).ok_or("E_SHAPE: wider Artwork field frame")?.iter().map(|v|v.as_f64().filter(|x|x.is_finite()).ok_or_else(||"E_NUMERIC: wider Artwork field frame".into())).collect()};
         let rect:[f64;4]=values("local",4)?.try_into().map_err(|_|"E_SHAPE: wider Artwork local aperture")?;
         let visible:[f64;2]=values("visible",2)?.try_into().map_err(|_|"E_SHAPE: wider Artwork visible aperture")?;
@@ -26,7 +28,7 @@ impl ArtworkFieldFrame {
             rect[0]+rect[2]*visible[0]>1.+1e-8||rect[1]+rect[3]*visible[1]>1.+1e-8{return Err("E_SCOPE: wider Artwork field must cover the visible local aperture".into());}
         let hex=raw["seed"].as_str().filter(|s|s.is_ascii()&&s.len()==64).ok_or("E_TYPE: wider Artwork frame seed")?;
         let mut seed=[0u8;32];for (i,pair)in hex.as_bytes().chunks_exact(2).enumerate(){seed[i]=u8::from_str_radix(std::str::from_utf8(pair)?,16)?;}
-        Ok(Self{rect,visible,noise_frame,seed})
+        Ok(Self{rect,visible,noise_frame,seed,band_preserving})
     }
     fn identity(&self)->bool{self.rect==[0.,0.,1.,1.]&&self.visible==[1.,1.]}
     fn gaussian(&self,c:usize,x:u64,y:u64)->f64{
@@ -92,6 +94,7 @@ impl ArtworkFieldFrame {
     }
     pub(crate) fn merge_velocity(&self,local:&mut Tensor,wider:&Tensor,weight:f32,b:&mut Budget,c:&AtomicBool)->Result<()>{
         if local.shape!=wider.shape||!weight.is_finite()||!(0.0..=1.0).contains(&weight){return Err("E_SHAPE: aligned Artwork velocity".into());}
+        if self.band_preserving&&!self.identity(){return self.merge_coarse_band(local,wider,weight,b,c);}
         let(ch,h,w)=Self::dimensions(local)?;let [left,top,span_w,span_h]=self.rect;
         for k in 0..ch{for y in 0..h{
             b.charge((w as u64).checked_mul(24).ok_or("E_LIMIT: wider Artwork velocity work")?,c)?;
@@ -105,6 +108,74 @@ impl ArtworkFieldFrame {
         }}
         Ok(())
     }
+    /// A whole-view field can supply the coarse velocity correction but must
+    /// not repeatedly erase the separately acquired fine local deviations.
+    /// Project the actual local velocity into wider cells using exact
+    /// overlap areas, compare means, then distribute the difference through
+    /// the transpose incidence. Aligned fine cells within the same wider
+    /// cell receive exactly the same correction; their local contrast stays.
+    fn merge_coarse_band(&self,local:&mut Tensor,wider:&Tensor,weight:f32,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        let(ch,h,w)=Self::dimensions(local)?;let [left,top,span_w,span_h]=self.rect;
+        let n=w.checked_mul(h).ok_or("E_LIMIT: wider Artwork band extent")?;
+        let full_area=span_w*span_h;
+        if !full_area.is_finite()||full_area<=0.||!full_area.recip().is_finite(){return Err("E_NUMERIC: wider Artwork band cell area".into());}
+        let workset=(n as u64).checked_mul(16).and_then(|v|v.checked_add(((w as u64).checked_add(h as u64)?).checked_mul(16)?)).ok_or("E_LIMIT: wider Artwork band workset")?;
+        b.reserve(workset)?;
+        let result=(||->Result<()>{
+            let spans=|origin:f64,span:f64,visible:f64,count:usize|->Vec<[f64;2]>{
+                let edge=visible*count as f64;
+                (0..count).map(|i|{
+                    let a=(origin*count as f64+span*i as f64).clamp(0.,count as f64);
+                    let z=(origin*count as f64+span*((i+1)as f64).min(edge)).clamp(0.,count as f64);
+                    if i as f64>=edge{[a,a]}else{[a,z]}
+                }).collect()
+            };
+            let xs=spans(left,span_w,self.visible[0],w);let ys=spans(top,span_h,self.visible[1],h);
+            let visit=|x:usize,y:usize,f: &mut dyn FnMut(usize,f64)|{
+                let [l,r]=xs[x];let [t,z]=ys[y];if l>=r||t>=z{return;}
+                for yy in t.floor()as usize..(z.ceil()as usize).min(h){
+                    let dy=(z.min((yy+1)as f64)-t.max(yy as f64)).max(0.);
+                    for xx in l.floor()as usize..(r.ceil()as usize).min(w){
+                        let mass=dy*(r.min((xx+1)as f64)-l.max(xx as f64)).max(0.);
+                        if mass>0.{f(yy*w+xx,mass);}
+                    }
+                }
+            };
+            let mut coverage=vec![0f64;n];let mut delta=vec![0f64;n];
+            // Charge actual intersected cells before each row. Small local
+            // apertures cannot silently create a quadratic work course.
+            let row_work=|y:usize|->Result<u64>{
+                let [t,z]=ys[y];let ny=((z.ceil()-t.floor()).max(0.)as u64).max(1);
+                let nx=xs.iter().try_fold(0u64,|sum,&[l,r]|sum.checked_add(((r.ceil()-l.floor()).max(0.)as u64).max(1)));
+                nx.and_then(|v|v.checked_mul(ny)).and_then(|v|v.checked_mul(24)).ok_or_else(||"E_LIMIT: actual wider Artwork band overlap work".into())
+            };
+            for y in 0..h{b.charge(row_work(y)?,c)?;for x in 0..w{visit(x,y,&mut|i,v|coverage[i]+=v);}}
+            for k in 0..ch{
+                delta.fill(0.);
+                for y in 0..h{b.charge(row_work(y)?,c)?;for x in 0..w{
+                    let value=local.values[k*n+y*w+x]as f64;
+                    visit(x,y,&mut|i,v|delta[i]+=v*value);
+                }}
+                for i in 0..n{
+                    let mass=coverage[i];
+                    // Partial coarse apertures receive proportionately
+                    // less correction from the wider exterior context.
+                    delta[i]=if mass>0.{(wider.values[k*n+i]as f64-delta[i]/mass)*mass.min(1.)}else{0.};
+                }
+                b.charge((n as u64).checked_mul(8).and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: actual wider Artwork band reduction work")?,c)?;
+                for y in 0..h{b.charge(row_work(y)?,c)?;for x in 0..w{
+                    let mut correction=0.;visit(x,y,&mut|i,v|correction+=v*delta[i]);
+                    if correction==0.||weight==0.{continue;}
+                    let i=k*n+y*w+x;
+                    let next=local.values[i]as f64+f64::from(weight)*correction/full_area;
+                    if !next.is_finite()||next.abs()>f32::MAX as f64{return Err("E_NUMERIC: actual wider Artwork band velocity".into());}
+                    local.values[i]=next as f32;
+                }}
+            }
+            Ok(())
+        })();b.release(workset);result
+    }
+
 }
 
 #[cfg(test)]
@@ -136,6 +207,34 @@ mod tests{
         let mut adjacent=f.clone();adjacent.noise_frame=[2.,0.,8.,1.];
         // Both views sample the exact same global exterior coordinate.
         assert_eq!(f.noise(0,3,0,1,8).to_bits(),adjacent.noise(0,1,0,1,8).to_bits());
+    }
+    #[test]
+    fn registered_coarse_band_corrects_means_without_erasing_acquired_local_detail(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let shape=vec![1,1,1,8];
+        let original=vec![1.,-1.,2.,-2.,-3.,3.,4.,-4.];
+        let local=Tensor::new(shape.clone(),original.clone()).unwrap();
+        let wider=Tensor::new(shape.clone(),vec![0.,0.,10.,20.,30.,40.,0.,0.]).unwrap();
+        let mut v2=ArtworkFieldFrame::parse(&json!({"schema":"asterion.artwork-field-frame/2","local":[0.25,0.,0.5,1.],
+            "visible":[1.,1.],"noiseFrame":[0,0,8,1],"seed":"00".repeat(32)})).unwrap();
+        let mut a=local.clone();v2.merge_velocity(&mut a,&wider,0.5,&mut b,&c).unwrap();
+        assert_eq!(a.values,vec![6.,4.,12.,8.,12.,18.,24.,16.]);
+        for pair in 0..4{assert_eq!(a.values[2*pair]-a.values[2*pair+1],original[2*pair]-original[2*pair+1]);}
+        let mut legacy=local.clone();frame([0.25,0.,0.5,1.],[1.,1.]).merge_velocity(&mut legacy,&wider,0.5,&mut b,&c).unwrap();
+        assert_ne!(legacy.values[0]-legacy.values[1],original[0]-original[1]);
+
+        // Fully padded cells remain bit-exact; visible partial cells do not
+        // import their padded neighbors into a coarse average.
+        v2.rect=[0.,0.,2.,1.];v2.visible=[0.5,1.];
+        let mut padded=Tensor::new(shape.clone(),vec![1.,1.,1.,1.,99.,99.,99.,99.]).unwrap();
+        let constant=Tensor::new(shape.clone(),vec![3.;8]).unwrap();
+        v2.merge_velocity(&mut padded,&constant,0.5,&mut b,&c).unwrap();
+        assert_eq!(padded.values,vec![2.,2.,2.,2.,99.,99.,99.,99.]);
+        // Identity registration is the exact historical blend.
+        v2.rect=[0.,0.,1.,1.];v2.visible=[1.,1.];let mut identity=local.clone();let mut old=local;
+        v2.merge_velocity(&mut identity,&constant,0.3,&mut b,&c).unwrap();
+        frame([0.,0.,1.,1.],[1.,1.]).merge_velocity(&mut old,&constant,0.3,&mut b,&c).unwrap();
+        assert_eq!(identity.values,old.values);
     }
     #[test]
     fn padded_local_cells_do_not_receive_exterior_velocity(){

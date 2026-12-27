@@ -145,14 +145,14 @@ pub(super) fn render(construction:&Value,wire:&str,cw:usize,ch:usize,w:usize,h:u
         "physicalSourceSha256":auth["physicalSourceSha256"],"physicalReceiptWire":wire,"physicalReceiptSha256":sha(wire.as_bytes()),"rgba":hex(&rgba)}))
 }
 pub(super) const DETAIL:&str="asterion.artwork-authored-physical-detail/1";
-pub(super) struct Detail{pub rgba:Vec<u8>,pub support:Vec<f32>,pub receipt:Value}
+pub(super) struct Detail{pub rgba:Vec<u8>,pub support:Vec<f32>,pub subject_blocked:Option<Vec<bool>>,pub receipt:Value}
 /// A single immutable, independently authored static physical source. The
 /// exact source digest/pin and selected acquired producer are its cache key;
 /// camera/spectral/material/geometry values cannot be overridden by window
 /// requests. Numeric memory admission is retained by the owning session.
 pub(super) struct PreparedDetail{
     authority:Value,revision:String,head:String,canvas:[usize;2],fit:[usize;4],maximum:[usize;2],exposure:f64,tone:String,
-    owned:crate::owned_transport::PreparedWindow,bytes:u64,work:u64,light_visibility:[bool;3],bridge_light_visibility:[bool;3],character_instances:Value,
+    owned:crate::owned_transport::PreparedWindow,bytes:u64,work:u64,light_visibility:[bool;3],bridge_light_visibility:[bool;3],character_instances:Value,character_objects:Vec<(usize,String)>,
 }
 impl PreparedDetail{
     pub(super) fn matches(&self,construction:&Value,wire:&str,canvas:[usize;2],revision:&str,head:&str)->Result<bool>{
@@ -186,13 +186,21 @@ pub(super) fn prepare_detail(construction:&Value,wire:&str,canvas:[usize;2],revi
     let exposure=positive(&physical["display"]["exposure"])?;let tone=physical["display"]["toneMapping"].as_str().ok_or("E_TYPE: display policy")?.to_owned();
     let camera=physical["camera"].take();let owned=crate::owned_transport::PreparedWindow::new(policy,&physical["scene"],camera,b,c)?;
     let character_instances=physical["characterInstanceEvidence"].take();
-    let metadata=crate::native_program::value_bytes(auth,b.max_bytes,0)?.checked_add(crate::native_program::value_bytes(&character_instances,b.max_bytes,0)?).ok_or("E_LIMIT: retained Character scene evidence")?.checked_add((revision.len()+head.len()+tone.len()+std::mem::size_of::<PreparedDetail>())as u64).ok_or("E_LIMIT: physical detail source authority retention")?;
+    let character_objects=if character_instances.is_object(){
+        physical["characterInstances"].as_array().ok_or("E_EVIDENCE: actual materialized Character instances")?.iter().map(|row|{
+            let object=usize::try_from(row["object"].as_u64().ok_or("E_TYPE: actual materialized Character object")?)?;
+            let identity=row["characterIdentity"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual materialized Character identity")?;
+            Ok((object,identity.to_owned()))
+        }).collect::<Result<Vec<_>>>()?
+    }else{Vec::new()};
+    let character_bytes=character_objects.iter().try_fold(0u64,|n,(_,id)|n.checked_add(std::mem::size_of::<(usize,String)>()as u64+id.len()as u64)).ok_or("E_LIMIT: retained actual Character object roster")?;
+    let metadata=crate::native_program::value_bytes(auth,b.max_bytes,0)?.checked_add(crate::native_program::value_bytes(&character_instances,b.max_bytes,0)?).ok_or("E_LIMIT: retained Character scene evidence")?.checked_add(character_bytes).and_then(|n|n.checked_add((revision.len()+head.len()+tone.len()+std::mem::size_of::<PreparedDetail>())as u64)).ok_or("E_LIMIT: physical detail source authority retention")?;
     b.reserve(metadata)?;
     let bytes=owned.retained_bytes().checked_add(metadata).ok_or("E_LIMIT: actual retained physical detail source")?;
     // The full authored JSON scene is not part of the retained native bank;
     // the actual validated numeric arrays, camera and BVH are retained.
     drop(physical);b.release(source_bytes);b.release(materialized);
-    Ok(PreparedDetail{authority:auth.clone(),revision:revision.into(),head:head.into(),canvas,fit,maximum:[max_w,max_h],exposure,tone,owned,bytes,work:b.work-start,light_visibility,bridge_light_visibility:bridge_light_policies(construction)?,character_instances})
+    Ok(PreparedDetail{authority:auth.clone(),revision:revision.into(),head:head.into(),canvas,fit,maximum:[max_w,max_h],exposure,tone,owned,bytes,work:b.work-start,light_visibility,bridge_light_visibility:bridge_light_policies(construction)?,character_instances,character_objects})
 }
 /// Render the actual authored camera at the final canvas's sensor lattice,
 /// limited only by the independently signed optical source grant and the
@@ -203,11 +211,34 @@ pub(super) fn render_detail_prepared(prepared:&mut PreparedDetail,window:[usize;
     render_detail_prepared_mode(prepared,window,seed,reused,false,b,c)
 }
 pub(super) fn render_detail_prepared_mode(prepared:&mut PreparedDetail,window:[usize;4],seed:&[u8],reused:bool,visibility:bool,b:&mut Budget,c:&AtomicBool)->Result<Detail>{
+    render_detail_subjects(prepared,window,seed,reused,visibility,None,b,c)
+}
+pub(super) const SUBJECT_GEOMETRY:&str="asterion.artwork-physical-subject-geometry/1";
+/// An actual scene-owned object is not a Character identity classifier.
+/// Match its authored identity to one registered subject aperture only.
+fn subject_compatible(subjects:&[(String,[f64;4])],objects:&[(usize,String)],point:[f64;2],first:Option<(usize,bool)>)->bool{
+    let containing=subjects.iter().filter(|(_,r)|point[0]>=r[0]&&point[0]<r[2]&&point[1]>=r[1]&&point[1]<r[3]);
+    let mut containing=containing;let single=containing.next();
+    if containing.next().is_some(){return false;}
+    let first_identity=first.and_then(|(object,_)|objects.iter().find(|(id,_)|*id==object).map(|(_,id)|id));
+    match single{
+        Some((identity,_))=>first.is_some_and(|(_,opaque)|opaque)&&first_identity==Some(identity),
+        None=>first_identity.is_none(),
+    }
+}
+pub(super) fn render_detail_subjects(prepared:&mut PreparedDetail,window:[usize;4],seed:&[u8],reused:bool,visibility:bool,subjects:Option<&[(String,[f64;4])]>,b:&mut Budget,c:&AtomicBool)->Result<Detail>{
     let [cw,ch]=prepared.canvas;let [x,y,w,h]=window;let fit=prepared.fit;
     if seed.len()!=32||[cw,ch,w,h].contains(&0)||x>=cw||y>=ch||reused&&!prepared.cacheable(){return Err("E_SHAPE: actual physical detail window or static reuse".into());}
     let count=w.checked_mul(h).ok_or("E_LIMIT: actual physical detail area")?;
     b.reserve((count as u64).checked_mul(8).ok_or("E_LIMIT: actual physical detail support")?)?;
     let mut rgba=vec![0u8;count.checked_mul(4).ok_or("E_LIMIT: actual physical detail raster")?];let mut support=vec![0f32;count];
+    let mut subject_blocked=if let Some(subjects)=subjects{
+        b.reserve(count as u64)?;let mut blocked=vec![false;count];
+        for yy in 0..h{b.charge((w as u64).checked_mul((subjects.len()as u64).checked_mul(12).and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: actual subject geometry bound work")?).ok_or("E_LIMIT: actual subject geometry bound work")?,c)?;
+            for xx in 0..w{let point=[(x as f64+xx as f64+0.5)/cw as f64,(y as f64+yy as f64+0.5)/ch as f64];blocked[yy*w+xx]=!subject_compatible(subjects,&[],point,None);}
+        }
+        Some(blocked)
+    }else{None};
     let ox=x.max(fit[0]);let oy=y.max(fit[1]);
     let rx=x.checked_add(w).ok_or("E_LIMIT: actual physical detail window")?.min(fit[0]+fit[2]).min(cw);
     let ry=y.checked_add(h).ok_or("E_LIMIT: actual physical detail window")?.min(fit[1]+fit[3]).min(ch);
@@ -220,7 +251,8 @@ pub(super) fn render_detail_prepared_mode(prepared:&mut PreparedDetail,window:[u
     if rx>ox&&ry>oy{
         let rw=rx-ox;let rh=ry-oy;let pixels=rw.checked_mul(rh).ok_or("E_LIMIT: actual fitted physical detail area")?;
         if rw>prepared.maximum[0]||rh>prepared.maximum[1]{return Err("E_UNAVAILABLE: authored physical source tile extent grant".into());}
-        let actual=if visibility{prepared.owned.render_visible([rw,rh],[fit[2],fit[3]],[ox-fit[0],oy-fit[1]],seed,b,c)?}
+        let actual=if subjects.is_some(){prepared.owned.render_ownership([rw,rh],[fit[2],fit[3]],[ox-fit[0],oy-fit[1]],seed,b,c)?}
+            else if visibility{prepared.owned.render_visible([rw,rh],[fit[2],fit[3]],[ox-fit[0],oy-fit[1]],seed,b,c)?}
             else{prepared.owned.render([rw,rh],[fit[2],fit[3]],[ox-fit[0],oy-fit[1]],seed,b,c)?};
         light_receipt(&mut receipt,Some(&actual),prepared.light_visibility)?;
         if actual["transport"]["samplingComplete"]!=true||actual["radiance"]["shape"]!=json!([1,3,rh,rw])||actual["varianceOfMean"]["shape"]!=json!([1,3,rh,rw])||
@@ -234,6 +266,14 @@ pub(super) fn render_detail_prepared_mode(prepared:&mut PreparedDetail,window:[u
                 return Err("E_EVIDENCE: actual first optical surface observation".into());}
             Some(evidence["values"].as_array().filter(|a|a.len()==pixels).ok_or("E_SHAPE: actual physical visibility grid")?)
         }else{None};
+        let geometry=if subjects.is_some(){
+            let evidence=&actual["firstObjectGeometry"];
+            if evidence["schema"]!="asterion.transport-first-object-geometry/1"||evidence["shape"]!=json!([rh,rw])||evidence["productionSamplesOnly"]!=true||evidence["additionalRays"]!=0||evidence["semanticIdentityEstablished"]!=false{
+                return Err("E_EVIDENCE: actual first object geometry observation".into());
+            }
+            Some(evidence["objects"].as_array().filter(|a|a.len()==pixels).ok_or("E_SHAPE: actual object geometry observations")?)
+        }else{None};
+        let mut object_digest=Sha256::new();let(mut unanimous,mut opaque,mut retained,mut admitted)=(0usize,0usize,0usize,0usize);
         let mut visibility_digest=Sha256::new();let mut mixed=0usize;
         let exposure=prepared.exposure;let tone=prepared.tone.as_str();
         let(mut minimum,mut maximum)=(u64::MAX,0u64);
@@ -261,10 +301,31 @@ pub(super) fn render_detail_prepared_mode(prepared:&mut PreparedDetail,window:[u
                 support[dst]*=agreement as f32;visibility_digest.update(agreement.to_le_bytes());
                 mixed+=usize::from(agreement<1.);
             }
+            if let Some((subjects,geometry))=subjects.zip(geometry){
+                let first=if geometry[at].is_null(){None}else{
+                    let row=geometry[at].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual first object record")?;
+                    Some((usize::try_from(row[0].as_u64().ok_or("E_TYPE: actual first object identity")?)?,row[1].as_bool().ok_or("E_TYPE: actual opaque first geometry")?))
+                };
+                let point=[(ox as f64+xx as f64+0.5)/cw as f64,(oy as f64+yy as f64+0.5)/ch as f64];
+                b.charge((subjects.len()as u64).checked_mul(12).and_then(|v|v.checked_add(prepared.character_objects.len()as u64*3+8)).ok_or("E_LIMIT: actual subject geometry incidence")?,c)?;
+                let compatible=subject_compatible(subjects,&prepared.character_objects,point,first);
+                if let Some((id,is_opaque))=first{unanimous+=1;opaque+=usize::from(is_opaque);object_digest.update([1,u8::from(is_opaque)]);object_digest.update((id as u64).to_le_bytes());}
+                else{object_digest.update([0]);}
+                object_digest.update([u8::from(compatible)]);
+                if let Some(blocked)=subject_blocked.as_mut(){blocked[dst]=!compatible;}
+                if compatible{admitted+=1}else{support[dst]=0.;retained+=1;}
+            }
         }}
         receipt["coveredPixels"]=json!(pixels);receipt["sampleCountRange"]=json!([minimum,maximum]);receipt["samplingComplete"]=json!(true);
         receipt["clip"]=json!([ox,oy,rw,rh]);receipt["actualSensorOrigin"]=json!([ox-fit[0],oy-fit[1]]);
         receipt["paths"]=actual["transport"]["paths"].clone();receipt["finiteDepthBiasPresent"]=actual["transport"]["finiteDepthBiasPresent"].clone();
+        if let Some(subjects)=subjects{
+            let proof=&actual["firstObjectGeometry"];
+            if proof["unanimousPixels"]!=unanimous||proof["opaquePixels"]!=opaque{return Err("E_INTEGRITY: exact first object observations".into());}
+            receipt["subjectGeometry"]=json!({"schema":SUBJECT_GEOMETRY,"geometrySha256":format!("{:x}",object_digest.finalize()),"registeredSubjects":subjects.len(),
+                "materializedCharacterObjects":prepared.character_objects.len(),"unanimousPixels":unanimous,"opaquePixels":opaque,"admittedPixels":admitted,"retainedParentPixels":retained,
+                "additionalRays":0,"semanticIdentityEstablished":false});
+        }
         if visibility{
             let native_mixed=actual["firstSurfaceVisibility"]["mixedPixels"].as_u64().ok_or("E_EVIDENCE: actual mixed optical observations")?;
             if native_mixed!=mixed as u64{return Err("E_INTEGRITY: first optical surface observation count".into());}
@@ -276,8 +337,9 @@ pub(super) fn render_detail_prepared_mode(prepared:&mut PreparedDetail,window:[u
         receipt["firstSurfaceVisibility"]=json!({"schema":VISIBILITY,"agreementSha256":sha(&[]),"observedPixels":0,"mixedPixels":0,
             "productionSamplesOnly":true,"additionalRays":0,"opaqueIdentityEstablished":false});
     }
+    if let Some(subjects)=subjects{if receipt.get("subjectGeometry").is_none(){receipt["subjectGeometry"]=json!({"schema":SUBJECT_GEOMETRY,"geometrySha256":sha(&[]),"registeredSubjects":subjects.len(),"materializedCharacterObjects":prepared.character_objects.len(),"unanimousPixels":0,"opaquePixels":0,"admittedPixels":0,"retainedParentPixels":0,"additionalRays":0,"semanticIdentityEstablished":false});}}
     receipt["sourceProjectionSha256"]=json!(sha(&rgba));
-    Ok(Detail{rgba,support,receipt})
+    Ok(Detail{rgba,support,subject_blocked,receipt})
 }
 #[cfg(test)]
 fn render_detail(construction:&Value,wire:&str,canvas:[usize;2],window:[usize;4],revision:&str,head:&str,seed:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Detail>{
@@ -353,6 +415,19 @@ pub(super) fn contextual_source(parent:&[u8],physical:&[u8],support:&[f32],w:usi
     let receipt=json!({"schema":CONTEXT,"parentSha256":sha(parent),"sourceSha256":sha(physical),"encoderInputSha256":sha(&out),
         "physicalObservedPixels":observed,"parentRetainedPixels":retained,"changedPixels":changed,"rawSourcePixelsPastedIntoOutput":false});Ok((out,receipt))
 }
+/// A mixed or incompatible subject pixel reserves the complete acquired
+/// latent aperture, not only its own sample in the source raster.
+pub(super) fn geometry_partition(shape:&Value,blocked:&[bool],w:usize,h:usize,b:&mut crate::operative::Budget<'_>)->Result<Vec<bool>>{
+    let [1,_,lh,lw]:[usize;4]=serde_json::from_value(shape.clone())? else{return Err("E_SHAPE: subject geometry latent".into())};
+    if [lh,lw,w,h].contains(&0)||w.checked_mul(h)!=Some(blocked.len())||lw.checked_mul(w).is_none()||lh.checked_mul(h).is_none(){return Err("E_SHAPE: actual subject geometry incidence".into());}
+    let mut reserved=vec![false;lh.checked_mul(lw).ok_or("E_LIMIT: actual subject geometry partition")?];
+    for y in 0..lh{b.check()?;for x in 0..lw{
+        let l=x*w/lw;let r=((x+1)*w).div_ceil(lw).min(w);let t=y*h/lh;let bot=((y+1)*h).div_ceil(lh).min(h);
+        b.charge(((r-l)*(bot-t))as u64+1,0)?;
+        reserved[y*lw+x]=(t..bot).any(|yy|blocked[yy*w+l..yy*w+r].iter().any(|v|*v));
+    }}
+    Ok(reserved)
+}
 pub(super) fn blend_detail(parent:&mut Value,physical:&Value,support:&[f32],w:usize,h:usize,b:&mut crate::operative::Budget<'_>)->Result<(u64,u64)>{
     blend_detail_partitioned(parent,physical,support,w,h,None,b)
 }
@@ -398,6 +473,24 @@ pub(super) fn verify(construction:&Value,overview:&Value,revision:&str,head:&str
 #[cfg(test)]
 mod tests{
 use super::*;
+#[test]fn actual_authored_object_scope_never_replaces_unrepresented_or_overlapping_subjects()->Result<()>{
+    let c=AtomicBool::new(false);let mut b=crate::operative::Budget::new(Default::default(),&c);
+    let subjects=vec![("A".to_owned(),[0.1,0.1,0.65,0.9]),("B".to_owned(),[0.5,0.1,0.8,0.9])];
+    let objects=vec![(7,"A".to_owned()),(8,"B".to_owned())];
+    assert!(subject_compatible(&subjects,&objects,[0.2,0.3],Some((7,true))));
+    assert!(!subject_compatible(&subjects,&objects,[0.2,0.3],Some((8,true))));
+    assert!(!subject_compatible(&subjects,&objects,[0.2,0.3],Some((7,false))));
+    assert!(!subject_compatible(&subjects,&objects,[0.2,0.3],None));
+    assert!(!subject_compatible(&subjects,&objects,[0.6,0.3],Some((7,true))));
+    assert!(!subject_compatible(&subjects,&objects,[0.9,0.3],Some((8,false))));
+    assert!(subject_compatible(&subjects,&objects,[0.9,0.3],Some((99,true))));
+    assert!(subject_compatible(&subjects,&objects,[0.9,0.3],None));
+    // A blocked fractional pixel intersects two acquired latent apertures.
+    let reserved=geometry_partition(&json!([1,2,1,2]),&[false,false,true,false,false],5,1,&mut b)?;
+    assert_eq!(reserved,[true,true]);
+    Ok(())
+}
+
 #[test]fn registered_physical_encoder_context_retains_parent_and_character_apertures()->Result<()>{
     let cancel=AtomicBool::new(false);let mut b=crate::operative::Budget::new(Default::default(),&cancel);
     // Pixel 2 straddles the 5-pixel/2-latent boundary. Even though

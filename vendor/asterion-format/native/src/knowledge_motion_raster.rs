@@ -50,8 +50,47 @@ pub(super) struct Raster{
     pub(super) extent:[i32;2],
     file:File, before:Metadata, cache:VecDeque<Block>, bytes:u64,
 }
+/// Compact actual-original video tensors captured in the existing digest
+/// read. No second pass over source bytes and no preview used as evidence.
+pub(crate) struct VideoProjection{pub(crate) dims:[usize;3],pub(crate) frames:Vec<Vec<f32>>,pub(crate) limit:usize,pub(crate) work_left:u64}
+impl VideoProjection{
+    pub(crate) fn new(dims:[usize;3],limit:usize,work_left:u64)->Self{Self{dims,frames:vec![],limit,work_left}}
+}
+struct Pool{w:usize,h:usize,source_w:usize,source_h:usize,at:usize,samples:Vec<[u8;4]>}
+impl Pool{
+    fn new(w:usize,h:usize,sw:usize,sh:usize)->Option<Self>{
+        if w==0||h==0||w>sw||h>sh{return None}
+        let mut samples=Vec::new();samples.try_reserve_exact(w.checked_mul(h)?).ok()?;
+        Some(Self{w,h,source_w:sw,source_h:sh,at:0,samples})
+    }
+    fn add(&mut self,raw:&[u8])->Result<()>{
+        // Extract exact cell-centre pixels during the original digest pass,
+        // not by visiting every native pixel a second time. Original full
+        // resolution tracking remains unchanged. Grid size is signed head
+        // capacity; no claim of interpreting unobserved local detail.
+        if raw.len()%4!=0{return Err("E_INTEGRITY: pixel-aligned original Motion read".into())}
+        let end=self.at.checked_add(raw.len()/4).ok_or("E_LIMIT: original Motion projection offset")?;
+        while self.samples.len()<self.w*self.h{
+            let output=self.samples.len();let x=output%self.w;let y=output/self.w;
+            let sx=((2*x+1)as u128*self.source_w as u128/(2*self.w)as u128)as usize;
+            let sy=((2*y+1)as u128*self.source_h as u128/(2*self.h)as u128)as usize;
+            let pixel=sy*self.source_w+sx;
+            if pixel>=end{break}
+            let offset=pixel.checked_sub(self.at).and_then(|n|n.checked_mul(4)).ok_or("E_INTEGRITY: original Motion projection coordinate order")?;
+            self.samples.push(raw.get(offset..offset+4).ok_or("E_INTEGRITY: original Motion projection pixel")?.try_into()?);
+        }
+        self.at=end;Ok(())
+    }
+    fn finish(self)->Result<Vec<f32>>{
+        if self.at!=self.source_w*self.source_h||self.samples.len()!=self.w*self.h{return Err("E_INTEGRITY: acquired Motion coordinate projection coverage".into())}
+        Ok((0..4).flat_map(|k|self.samples.iter().map(move|v|v[k]as f32/127.5-1.)).collect())
+    }
+}
 impl Raster{
     pub(super) fn open(descriptor:&Value,root:&str,ordinal:usize,dir:&Path,b:&mut Budget<'_>)->Result<(Self,Value)>{
+        Self::open_with_projection(descriptor,root,ordinal,dir,None,b)
+    }
+    fn open_with_projection(descriptor:&Value,root:&str,ordinal:usize,dir:&Path,mut projection:Option<&mut VideoProjection>,b:&mut Budget<'_>)->Result<(Self,Value)>{
         b.check()?;
         let keys=["sha256","rasterSha256","bytes","width","height","ordinal"];
         if !descriptor.as_object().is_some_and(|o|o.len()==keys.len()&&keys.iter().all(|key|o.contains_key(*key)))||
@@ -79,6 +118,20 @@ impl Raster{
         if !before.is_file()||before.len()!=bytes||!stamp(&before,&std::fs::symlink_metadata(&path)?)?{
             return Err("E_STALE: held Motion raster changed".into());
         }
+        let mut pool=None;
+        if let Some(capture)=projection.as_deref_mut(){
+            // Only consecutive original frames, respecting actual remaining
+            // projection work and memory; the tracker itself remains primary.
+            let [_,h,w]=capture.dims;
+            let work=(h as u64).checked_mul(w as u64).and_then(|n|n.checked_mul(64))
+                .and_then(|n|n.checked_add(bytes.div_ceil(32<<10)*16)).ok_or("E_LIMIT: original Motion projection work")?;
+            if capture.frames.len()==ordinal&&ordinal<capture.limit&&work<=capture.work_left&&
+                work<=b.limits.work.saturating_sub(b.work)/4{
+                if let Some(next)=Pool::new(w,h,extent[0]as usize,extent[1]as usize){
+                    b.charge(work,0)?;capture.work_left-=work;pool=Some(next);
+                }
+            }
+        }
         let mut block=[0u8;32<<10];
         let mut left=bytes;
         let mut check=Sha256::new();
@@ -86,12 +139,13 @@ impl Raster{
             let n=left.min(block.len()as u64);
             b.charge(n.saturating_mul(2),n)?;
             file.read_exact(&mut block[..n as usize])?;
-            check.update(&block[..n as usize]);left-=n;
+            check.update(&block[..n as usize]);if let Some(p)=pool.as_mut(){p.add(&block[..n as usize])?;}left-=n;
         }
         if !stamp(&before,&file.metadata()?)?||format!("{:x}",check.finalize())!=raw_digest{
             return Err("E_INTEGRITY: original-resolution Motion raster SHA changed".into());
         }
         b.check()?;
+        if let(Some(capture),Some(pool))=(projection,pool){capture.frames.push(pool.finish()?);}
         Ok((Self{extent,file,before,cache:VecDeque::new(),bytes},json!({
             "ordinal":ordinal,"sha256":root,"rasterSha256":raw_digest,"bytes":bytes,
             "width":extent[0],"height":extent[1]})))
@@ -196,15 +250,18 @@ pub(super) fn reciprocal(a:&mut Raster,z:&mut Raster,point:[i32;2],b:&mut Budget
 /// A pair of rasters is enough. An interval keeps its normalized results and
 /// a complete driver's current material location, not the backing frames.
 pub(super) fn observe(input:&[Value],descriptors:&[Value],dir:&Path,fps:u32,regions:u16,b:&mut Budget<'_>)->Result<(Motion,Value)>{
+    observe_projected(input,descriptors,dir,fps,regions,None,b)
+}
+pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fps:u32,regions:u16,mut projection:Option<&mut VideoProjection>,b:&mut Budget<'_>)->Result<(Motion,Value)>{
     if input.len()<4||input.len()!=descriptors.len()||regions==0||!(1..=240).contains(&fps){
         return Err("E_SHAPE: complete ordered original-resolution Motion roster".into());
     }
-    let open=|i:usize,b:&mut Budget<'_>|{
+    let mut open=|i:usize,b:&mut Budget<'_>|{
         let hash=input[i]["sha256"].as_str().ok_or("E_TYPE: exact Motion original digest")?;
         if ["width","height"].iter().any(|axis|input[i][*axis]!=descriptors[i][*axis]){
             return Err("E_BINDING: original Motion extent differs from its preview reference".into());
         }
-        Raster::open(&descriptors[i],hash,i,dir,b)
+        Raster::open_with_projection(&descriptors[i],hash,i,dir,projection.as_deref_mut(),b)
     };
     let (mut previous,first)=open(0,b)?;
     let extent=previous.extent;
@@ -290,6 +347,17 @@ pub(super) fn observe(input:&[Value],descriptors:&[Value],dir:&Path,fps:u32,regi
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn video_projection_samples_exact_original_coordinates_across_digest_blocks()->Result<()>{
+        let mut raw=Vec::new();for y in 0..4{for x in 0..6{raw.extend([x*20,y*30,120,255]);}}
+        let mut pool=Pool::new(3,2,6,4).unwrap();
+        for block in raw.chunks(20){pool.add(block)?;}
+        let values=pool.finish()?;
+        assert_eq!(values.len(),24);
+        for (i,x)in [1u8,3,5,1,3,5].into_iter().enumerate(){assert!((values[i]-(x as f32*20./127.5-1.)).abs()<1e-6)}
+        for (i,y)in [1u8,1,1,3,3,3].into_iter().enumerate(){assert!((values[6+i]-(y as f32*30./127.5-1.)).abs()<1e-6)}
+        Ok(())
+    }
+
     use crate::operative::Limits;
     use std::sync::atomic::{AtomicBool,Ordering};
 

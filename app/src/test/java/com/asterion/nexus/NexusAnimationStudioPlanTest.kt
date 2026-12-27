@@ -114,4 +114,30 @@ class NexusAnimationStudioPlanTest {
         val mix=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,brief,emptyList(),emptyList(),2,24,false,listOf(first,other))
         assertTrue(mix.cues.all{it.gain==0.5});assertEquals(48,mix.check())
     }
+    @Test fun fullAuthoredRigActionClockMatchesActualFinalShotsAndGuideSampleBoundaries(){
+        val uuid=java.util.UUID.randomUUID().toString()
+        val mesh=E04Surface(uuid,"output-0.glb",4096,"a".repeat(64),uuid,"b".repeat(64),"c".repeat(64),generalRigClip="d".repeat(64),generalRigStage=true)
+        val plan="Arrive.\n\nCut 2: "+(1..12).joinToString(" "){"Continue motion $it."}+"\n\nCut 3: Return."
+        val selected=listOf(knowledge('e',"K01","Actor"))
+        val refs=listOf(original('a'),original('b'),original('c'));val fps=24;val total=288;val cap=80
+        val take=NexusAnimationStudioPlan.build("scene",NexusAnimationStudioPlan.Mode.RIG,plan,selected,refs,12,fps,true,surface=mesh,contextCapacity=cap,rigAuthoredClock=true)
+        val directions=NexusAnimationStudioPlan.rigDirections(plan,selected,refs,total,true,cap,true)
+        var first=0
+        val actual=take.shots.flatMap{shot->
+            NexusAnimationStudioPlan.timedDirections(shot.instruction,cap-2,shot.frames).map{it.copy(first=it.first+first,end=it.end+first)}.also{first+=shot.frames}
+        }
+        assertEquals(actual,directions);assertEquals(total,first);assertEquals(directions,NexusAnimationStudioPlan.sampledDirections(directions,total,total))
+        val lower=NexusAnimationStudioPlan.sampledDirections(directions,total,total/2)
+        assertEquals(directions.map{it.text},lower.map{it.text});assertEquals(total/2,lower.last().end)
+        assertTrue(lower.zipWithNext().all{it.first.end==it.second.first})
+        assertEquals(24 to total,NexusAnimationRigGuide.guideClock(total,24,true,fullAuthoredLoop=true))
+        assertEquals(24 to total/2,NexusAnimationRigGuide.guideClock(total,24,true))
+    }
+    @Test fun authoredTimingOnlyMotionNeverRequiresAnInventedVisualTrajectory(){
+        val timing=knowledge('a',"K06","Authored action timing").put("motionPhaseIntent",true)
+        assertFalse(NexusMotionPhaseCooperation.hasTrajectory(timing))
+        val still=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,"Action",listOf(timing),emptyList(),2,24,false)
+        assertFalse(still.shotMotion);assertFalse(still.studioMotionTimeline)
+        assertTrue(NexusMotionPhaseCooperation.hasTrajectory(timing.put("visual",true)))
+    }
 }

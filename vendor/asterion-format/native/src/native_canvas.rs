@@ -889,6 +889,10 @@ impl NativeSession{
             !matches!(artwork,Some(ArtworkPhase::FineConstruction|ArtworkPhase::FinalCoherence))||scene_registration.is_some()||light_registration.is_some()){
             return Err("E_SCOPE: actual late whole-parent Artwork context".into());
         }
+        let global_band=q["artworkGlobalBand"]==crate::owned_inference::artwork_frame::BAND;
+        if q.get("artworkGlobalBand").is_some()&&(!global_band||!matches!(q["artworkOverview"]["schema"].as_str(),Some("asterion.artwork-parent-overview/2"|"asterion.artwork-parent-overview/3"|"asterion.artwork-physical-reference/1"))){
+            return Err("E_SCOPE: actual registered Artwork coarse-band velocity".into());
+        }
         let global_weight=if q.get("artworkOverview").is_some(){
             if !studio||stage!="refine"||!creative_coverage{return Err("E_SCOPE: Artwork wider parent context needs a creative refinement".into());}
             Some(artwork.and_then(|p|p.global_context_weight(late_global.is_some())).ok_or("E_SCOPE: wider context requires spatial/material or versioned late phase")?)
@@ -1112,6 +1116,17 @@ impl NativeSession{
                 if detail["schema"]!=physical_reference::DETAIL{return Err("E_SCOPE: exact authored physical detail protocol".into());}
                 let visibility=detail["visibility"]==physical_reference::VISIBILITY;
                 let contextual=detail["parentContext"]==physical_reference::CONTEXT;
+                let geometry=detail["subjectGeometry"]==physical_reference::SUBJECT_GEOMETRY;
+                if detail.get("subjectGeometry").is_some()&&(!geometry||!contextual){return Err("E_SCOPE: actual physical subject geometry requires registered parent context".into());}
+                let registered_subjects=if geometry{
+                    let mut boxes=Vec::new();
+                    for row in q["artworkConstruction"]["characters"].as_array().ok_or("E_INCONCLUSIVE: no registered physical subjects")?{
+                        let identity=operative::field(row,"id")?;
+                        let bounds=scene_review::subject_bounds(&q["artworkConstruction"]["scene"],identity,b)?.ok_or("E_INCONCLUSIVE: unbound authored physical subject")?;
+                        boxes.push((identity.to_owned(),bounds));
+                    }
+                    Some(boxes)
+                }else{None};
                 if detail.get("parentContext").is_some()&&!contextual{return Err("E_SCOPE: actual physical parent context protocol".into());}
                 if detail.get("visibility").is_some()&&!visibility{return Err("E_SCOPE: exact physical surface visibility protocol".into());}
                 let wire=operative::field(detail,"wire")?;let physical_seed=bytes(operative::field(detail,"seed")?,32)?;
@@ -1137,11 +1152,11 @@ impl NativeSession{
                     let mut fresh=None;
                     let result={let _held=self.reserve_external(workspace)?;
                         if let Some(cache)=retained.as_mut(){
-                            physical_reference::render_detail_prepared_mode(&mut cache.prepared,[x,y,w,h],&physical_seed,true,visibility,&mut numeric,&cancel)
+                            physical_reference::render_detail_subjects(&mut cache.prepared,[x,y,w,h],&physical_seed,true,visibility,registered_subjects.as_deref(),&mut numeric,&cancel)
                         }else{
                             (||->Result<physical_reference::Detail>{
                                 let mut prepared=physical_reference::prepare_detail(&q["artworkConstruction"],wire,[cw,ch],self.source.revision(),label,&mut numeric,&cancel)?;
-                                let observation=physical_reference::render_detail_prepared_mode(&mut prepared,[x,y,w,h],&physical_seed,false,visibility,&mut numeric,&cancel)?;
+                                let observation=physical_reference::render_detail_subjects(&mut prepared,[x,y,w,h],&physical_seed,false,visibility,registered_subjects.as_deref(),&mut numeric,&cancel)?;
                                 if prepared.cacheable(){fresh=Some(prepared);}Ok(observation)
                             })()
                         }
@@ -1156,7 +1171,17 @@ impl NativeSession{
                     actual.receipt["preparedSceneRetained"]=json!(retained.is_some());actual
                 };
                 let mut receipt=observation.receipt.take();
-                let executed=observation.support.iter().any(|v|*v>0.)&&partition.as_ref().is_none_or(|(reserved,_,_)|reserved.iter().any(|v|!*v));
+                let _geometry_memory=if geometry{Some(self.reserve_external((n as u64).checked_add((lh as u64).checked_mul(lw as u64).ok_or("E_LIMIT: subject geometry latent")?).ok_or("E_LIMIT: subject geometry support")?)?)}else{None};
+                let mut geometry_reserved=observation.subject_blocked.as_ref().map(|blocked|physical_reference::geometry_partition(&args["source"]["shape"],blocked,w,h,b)).transpose()?;
+                if let Some(own)=geometry_reserved.as_mut(){
+                    let observed_reserved=own.iter().filter(|v|**v).count();
+                    if let Some((previous,_,_))=&partition{for (ours,other) in own.iter_mut().zip(previous){*ours|=*other;}}
+                    receipt["subjectGeometry"]["geometryReservedLatentCells"]=json!(observed_reserved);
+                    receipt["subjectGeometry"]["totalReservedLatentCells"]=json!(own.iter().filter(|v|**v).count());
+                    receipt["subjectGeometry"]["latentGrid"]=json!([lw,lh]);
+                }
+                let effective_reserved=geometry_reserved.as_deref().or_else(||partition.as_ref().map(|p|p.0.as_slice()));
+                let executed=observation.support.iter().any(|v|*v>0.)&&effective_reserved.is_none_or(|reserved|reserved.iter().any(|v|!*v));
                 let(cells,codes)=if executed{
                     let held_bytes=(observation.rgba.len()as u64).checked_add((observation.support.len()as u64).checked_mul(4).ok_or("E_LIMIT: physical detail support")?).ok_or("E_LIMIT: retained physical detail source")?;
                     let _detail_memory=match self.reserve_external(held_bytes){Ok(v)=>v,Err(e)=>{
@@ -1165,7 +1190,7 @@ impl NativeSession{
                         self.reserve_external(held_bytes)?}};
                     let _context_memory=if contextual{Some(self.reserve_external((n as u64).checked_mul(5).ok_or("E_LIMIT: actual physical context workset")?)?)}else{None};
                     let context_raster=if contextual{
-                        let (registered,proof)=physical_reference::contextual_source(&rgba,&observation.rgba,&observation.support,w,h,&args["source"]["shape"],partition.as_ref().map(|p|p.0.as_slice()),b)?;
+                        let (registered,proof)=physical_reference::contextual_source(&rgba,&observation.rgba,&observation.support,w,h,&args["source"]["shape"],effective_reserved,b)?;
                         receipt["parentContext"]=proof;Some(registered)
                     }else{None};
                     let pixels=context_raster.as_deref().unwrap_or(&observation.rgba);
@@ -1173,7 +1198,7 @@ impl NativeSession{
                     let mut encoded=call("source-encode",json!({"media":{"shape":[1,channels,h,w],"values":values}}),b)?;
                     let latent=encoded["outputs"]["latent"].take();
                     if latent["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired physical local detail encoder output".into());}
-                    let actual=if let Some((reserved,_,_))=&partition{
+                    let actual=if let Some(reserved)=effective_reserved{
                         physical_reference::blend_detail_partitioned(&mut args["source"],&latent,&observation.support,w,h,Some(reserved),b)?
                     }else{physical_reference::blend_detail(&mut args["source"],&latent,&observation.support,w,h,b)?};
                     if physical_packed_requested&&packed_available&&packed_base_phase>1&&x%packed_base_phase==0&&y%packed_base_phase==0{
@@ -1290,6 +1315,7 @@ impl NativeSession{
                     let mut bridge_seed=key.clone();bridge_seed.update(b"artwork-whole-parent-field/3");
                     let seed=bridge_seed.finalize().iter().map(|v|format!("{v:02x}")).collect::<String>();
                     controls["artworkGlobalFrame"]=observation.frame(x,y,w,h,cw,ch,lw,lh,&seed)?;
+                    if global_band{controls["artworkGlobalFrame"]["schema"]=json!("asterion.artwork-field-frame/2");}
                     let mut receipt=observation.receipt(reused,&digest);
                     if !registration.is_null(){receipt[if light_registration.is_some(){"lightRegistration"}else{"sceneRegistration"}]=registration;}
                     global_reference_receipt=Some(receipt);
@@ -1298,7 +1324,7 @@ impl NativeSession{
                     let(left,top,span_w,span_h)=(sample(&frame[0])?,sample(&frame[1])?,sample(&frame[2])?,sample(&frame[3])?);
                     let mut bridge_seed=key.clone();bridge_seed.update(b"artwork-overview-frame/2");
                     let seed=bridge_seed.finalize().iter().map(|v|format!("{v:02x}")).collect::<String>();
-                    controls["artworkGlobalFrame"]=json!({"schema":"asterion.artwork-field-frame/1",
+                    controls["artworkGlobalFrame"]=json!({"schema":if global_band{"asterion.artwork-field-frame/2"}else{"asterion.artwork-field-frame/1"},
                         "local":[(x as f64-left)/span_w,(y as f64-top)/span_h,w as f64/span_w,h as f64/span_h],
                         "visible":[w.min(cw-x)as f64/w as f64,h.min(ch-y)as f64/h as f64],
                         "noiseFrame":[left*lw as f64/w as f64,top*lh as f64/h as f64,span_w*lw as f64/w as f64,span_h*lh as f64/h as f64],"seed":seed});
@@ -1310,6 +1336,7 @@ impl NativeSession{
         if matches!(q["artworkOverview"]["schema"].as_str(),Some("asterion.artwork-parent-overview/2"|"asterion.artwork-parent-overview/3"|"asterion.artwork-physical-reference/1"))&&evolved["artworkGlobalFrameExecuted"]!=true{
             return Err("E_INTEGRITY: aligned wider Artwork field was not executed".into());
         }
+        if global_band&&evolved["artworkGlobalBandExecuted"]!=crate::owned_inference::artwork_frame::BAND{return Err("E_INTEGRITY: actual Artwork coarse-band velocity was not executed".into());}
         if specialist_selection.is_some(){executed_specialist_route=evolved["specialistRouting"].take();}
         let state=evolved["outputs"]["state"].take();
         if stage=="flowProbe"{return emit("state",state,b)}
@@ -1563,6 +1590,7 @@ impl NativeSession{
         if let Some(weight)=global_weight{let aligned=matches!(q["artworkOverview"]["schema"].as_str(),Some("asterion.artwork-parent-overview/2"|"asterion.artwork-parent-overview/3"|"asterion.artwork-physical-reference/1"));
             answer["artworkContextFusion"]=json!({"schema":"asterion.artwork-local-global-field/1","globalWeight":weight,"sameStateAndTime":true,
                 "coordinateAligned":aligned,"exteriorState":if aligned{"deterministic-parent-conditioned-bridge"}else{"legacy-same-index"}});
+            if global_band{answer["artworkContextFusion"]["coarseBandVelocity"]=json!({"schema":crate::owned_inference::artwork_frame::BAND,"actualAreaIncidence":true,"separateLocalVelocityRetained":true,"paddedLocalCellsExcluded":true});}
             if late_global.is_some(){answer["artworkContextFusion"]["lateGlobalRefinement"]=json!("asterion.artwork-late-global-field/1");}
             if let Some(receipt)=global_reference_receipt{answer["artworkContextFusion"]["wholeParent"]=receipt;}
             if let Some(receipt)=physical_reference_receipt{answer["artworkContextFusion"]["physicalReference"]=json!({"schema":physical_reference::RECEIPT,"source":receipt["source"],"projectionSha256":receipt["projectionSha256"],"physicalReceiptSha256":q["artworkOverview"]["physicalReceiptSha256"],"samplingComplete":true,"artisticAcceptance":"unreviewed"});}}

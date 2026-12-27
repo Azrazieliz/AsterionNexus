@@ -396,7 +396,7 @@ internal object NexusAnimationRigMotion {
         require(rig.matches(E04Rig.select(proof)))
         val palette=NexusAnimationSequence.unpack(proof.palette,rig.joints*38)
         val tree=E04PivotTree.read(palette,rig.joints){signal.throwIfCanceled()}
-        val selected=knowledge.filter{it.optString("profile")=="K06"}
+        val selected=knowledge.filter(NexusMotionPhaseCooperation::hasTrajectory)
         val responsive=selected.filter(NexusResponsiveMotion::accepts).map{row->
             NexusResponsiveMotion.open(c,row,tree,frames,fps,loop,signal)
         }
@@ -408,7 +408,7 @@ internal object NexusAnimationRigMotion {
             require(guide.getString("schema")=="asterion.e04-generated-motion-guide/1"&&!guide.getBoolean("independentMotionCapture"))
             listOf(JSONObject().put("strength",1.0).put("model",guide.getJSONObject("law")))
         }
-        val animated=if(generated!=null&&loop){
+        val animated=if(generated!=null&&loop&&!generated.getJSONObject("law").optBoolean("cycle")){
             // Mirror the actual solved local poses. An even-length sequence
             // may hold its turnaround for one sample, and the final pose is
             // exactly the opening rest pose, including true spatial axes.

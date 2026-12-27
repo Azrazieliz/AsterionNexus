@@ -567,7 +567,7 @@ impl NativeSession{
                 result["lexicalContinuationPolicy"]=json!(lexical::POLICY);result["lexicalHistoryPolicy"]=json!(lexical::HISTORY_POLICY);
             }
             if let Some(events)=config["vocalEvents"].as_array(){result["vocalEvents"]=json!(events);}
-            if config["causalContinuityPolicy"]==continuity::POLICY&&(condition.is_none()||knowledge_continuity){result["continuityPolicy"]=json!(continuity::POLICY);result["phraseJoinPolicy"]=json!(phrase_join::POLICY);
+            if config["causalContinuityPolicy"]==continuity::POLICY&&(condition.is_none()||knowledge_continuity){result["continuityPolicy"]=json!(continuity::POLICY);result["phraseJoinPolicy"]=json!(phrase_join::POLICY);result["pauseConditioningPolicy"]=json!(continuity::PAUSE_POLICY);
                 if config["causalTailProjection"]==causal_moments::TAIL_POLICY{result["causalTailProjection"]=json!(causal_moments::TAIL_POLICY);}}
             if knowledge_continuity{result["knowledgeContinuityPolicy"]=json!(KNOWLEDGE_CONTINUITY);}
             if articulation_port{result["knowledgeArticulationAvailable"]=json!(true);}

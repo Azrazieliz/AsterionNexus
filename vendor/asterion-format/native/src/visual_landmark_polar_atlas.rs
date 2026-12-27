@@ -140,6 +140,12 @@ pub(super) fn learn(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<O
         "independentNegativeIdentityEvidence":false,"identityClaim":false}})))
 }
 pub(super) fn compare(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{
+    compare_mode(atlas,query,false,b)
+}
+pub(super) fn compare_partial(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{
+    compare_mode(atlas,query,true,b)
+}
+fn compare_mode(atlas:&Value,query:&Value,partial:bool,b:&mut Budget<'_>)->Result<Value>{
     let a=&atlas["assessment"];
     if atlas["schema"]!=SCHEMA||a["sourceDisjoint"]!=true||a["identityClaim"]!=false||
         a["state"]!="held-out-angular-view-coverage-gain"||a["newlySupportedOriginals"].as_u64().is_none_or(|n|n==0)||a["regressedOriginals"]!=0{
@@ -148,7 +154,7 @@ pub(super) fn compare(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value
     let unavailable=|state:&str|json!({"schema":SCHEMA,"state":state,"aligned":[],"identityClaim":false,"independentNegativeIdentityEvidence":false});
     let digest=root(query)?;let study=a["studySources"].as_array().ok_or("E_EVIDENCE: actual angular study originals")?;
     if study.iter().any(|v|v==digest){return Ok(unavailable("reused-Character-source"));}
-    let z=parse(query)?;
+    let z=if partial{super::super::parse_partial_angular(query)?}else{parse(query)?};
     if z.iter().filter(|p|p.polar.is_some()).count()<5{return Ok(unavailable("no-actual-angular-witness"));}
     let charts=atlas["charts"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual angular chart roster")?;
     let mut best=Vec::new();let mut selected=Value::Null;let mut selected_reflected=false;let mut seen=BTreeSet::new();let mut receipts=Vec::new();
@@ -188,6 +194,7 @@ pub(super) fn compare(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value
     }
     Ok(json!({"schema":SCHEMA,"state":if best.len()>=5{"positive-geometric-witness"}else{"no-positive-geometric-witness"},
         "complete":true,"reference":selected,"aligned":best,"charts":receipts,"reflectedView":selected_reflected,
+        "partialOriginalSupport":partial,
         "identityClaim":false,"independentNegativeIdentityEvidence":false}))
 }
 
@@ -217,6 +224,32 @@ pub(super) fn compare(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value
                 let (u,v)=if mirror{(250.-x,y)}else if altered{(200.-y,x+20.)}else{(x,y)};
                 json!([u as u64,v as u64,format!("{:016x}",brief(sample)),1.,signature])
             }).collect::<Vec<_>>()})
+    }
+    fn partial_view(source:char,unrelated:bool)->Value{
+        let places=[[40.,40.],[110.,40.],[40.,110.],[110.,110.],[70.,75.],[150.,90.]];
+        json!({"sha256":source.to_string().repeat(64),"width":300,"height":300,"landmarks":[],
+            "partialAngularLandmarks":places.iter().enumerate().filter_map(|(i,&[x,y])|{
+                let seed=i as u32+if unrelated{100}else{1};
+                let base=|x:isize,y:isize|{
+                    let mut n=(x+4)as u32*0x45d9+(y+4)as u32*0x119d+seed.wrapping_mul(0x9e3779b9);
+                    n^=n>>16;n=n.wrapping_mul(0x7feb352d);n^=n>>15;n=n.wrapping_mul(0x846ca68b);n^=n>>16;
+                    f64::from(n%253)/253.
+                };
+                let signature=polar::signature(|x,y|if x>=2{f64::NAN}else{1.-base(-y,x)})?;
+                Some(json!([(200.-y)as u64,(x+20.)as u64,signature.value()]))
+            }).collect::<Vec<_>>()})
+    }
+    #[test]fn actual_partially_visible_rotated_stencils_recover_positive_geometry_without_identity(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,memory_bytes:16<<20,..Default::default()},&c);
+        let rows=vec![view('1',false,false),view('2',false,false),view('3',false,false),view('4',true,false)];
+        let atlas=learn(&rows,&[0,1,2,3],&mut b).unwrap().unwrap();
+        let query=partial_view('5',false);
+        assert_eq!(compare(&atlas,&query,&mut b).unwrap()["state"],"no-actual-angular-witness");
+        let evidence=compare_partial(&atlas,&query,&mut b).unwrap();
+        assert_eq!(evidence["state"],"positive-geometric-witness","{evidence}");
+        assert_eq!(evidence["partialOriginalSupport"],true);assert_eq!(evidence["identityClaim"],false);
+        assert_eq!(compare_partial(&atlas,&partial_view('6',true),&mut b).unwrap()["state"],"no-positive-geometric-witness");
+        assert_eq!(compare_partial(&atlas,&partial_view('4',false),&mut b).unwrap()["state"],"reused-Character-source");
     }
     #[test]fn actual_mirrored_held_view_qualifies_reflected_geometry_without_identity(){
         let c=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,memory_bytes:16<<20,..Default::default()},&c);

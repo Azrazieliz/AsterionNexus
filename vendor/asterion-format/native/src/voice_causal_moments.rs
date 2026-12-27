@@ -46,6 +46,41 @@ impl VoiceMoments {
             self.slow_power+=self.coefficients[3]*(p-self.slow_power);}
         Ok(())
     }
+    /// Advance the same observed filters through guaranteed delivered zero
+    /// PCM. Closed-form geometric sums avoid traversing long silent rests.
+    /// Retained real phrase statistics remain separate at the state boundary.
+    pub(crate) fn silence(&mut self,n:u64,tail:Option<&mut VoiceTail>)->Result<()>{
+        if n==0{return Ok(())}
+        if self.frames==0{return Err("E_CLOCK: no prior Voice acoustic interval".into())}
+        let frames=self.frames.checked_add(n).ok_or("E_LIMIT: Voice pause clock")?;
+        let a=1.-self.coefficients[0];let z=1.-self.coefficients[1];
+        let power=|r:f64|libm::pow(r,n as f64);
+        let series=|r:f64|if r==1.{n as f64}else{r*(-libm::expm1(n as f64*libm::log(r)))/(1.-r)};
+        let l=self.low_state;let m=self.middle_state;
+        let ll=l*l*series(a*a);let mm=m*m*series(z*z);let lm=l*m*series(a*z);
+        self.low_power+=ll;self.middle_power+=(ll+mm-2.*lm).max(0.);self.high_power+=mm;
+        self.low_state*=power(a);self.middle_state*=power(z);
+        self.fast_power*=power(1.-self.coefficients[2]);self.slow_power*=power(1.-self.coefficients[3]);
+        if let Some(tail)=tail{
+            if tail.frames!=self.frames{return Err("E_CLOCK: retained Voice pause tail".into())}
+            let b=1.-tail.alpha;
+            // sum b^(n-i)*x^i, stable when the two decay laws approach
+            // one another, with exact limiting form for equal coefficients.
+            let blend=|x:f64|if x==b{n as f64*power(x)}else{
+                let hi=x.max(b);let lo=x.min(b);
+                x*power(hi)*(-libm::expm1(n as f64*libm::log(lo/hi)))/(hi-lo)
+            };
+            let bl=l*l*blend(a*a);let bm=m*m*blend(z*z);let cross=l*m*blend(a*z);
+            let previous=tail.values[7];
+            for(i,v)in tail.values.iter_mut().enumerate().take(7){
+                *v*=power(b);
+                *v+=match i{3=>tail.alpha*bl,4=>tail.alpha*(bl+bm-2.*cross).max(0.),
+                    5=>tail.alpha*bm,6=>tail.alpha*previous*previous*libm::pow(b,(n-1)as f64),_=>0.};
+            }
+            tail.values[7]=0.;tail.frames=frames;
+        }
+        self.frames=frames;Ok(())
+    }
     pub(crate) fn features(&self)->Option<[f64;8]>{
         if self.frames==0{return None;}
         let sum=self.low_power+self.middle_power+self.high_power;
@@ -116,6 +151,23 @@ impl VoiceTail{
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn exact_zero_pause_advances_acquired_spectral_and_dynamic_state_without_replaying_pcm()->Result<()>{
+        let rate=16000;let mut prior=VoiceMoments::new(rate)?;let mut tail=VoiceTail::new(rate)?;
+        let charge=|_|Ok(());
+        for i in 0..3200{let x=0.3*libm::sin(i as f64*0.14);prior.append(x,&charge)?;tail.append(x,&prior,&charge)?;}
+        let original=VoiceTail::combined(&prior,Some(&tail)).unwrap();
+        for n in [1,17,1234,16000]{
+            let(mut actual,mut expected)=(prior.clone(),prior.clone());let(mut a,mut z)=(tail.clone(),tail.clone());
+            actual.silence(n,Some(&mut a))?;
+            for _ in 0..n{expected.append(0.,&charge)?;z.append(0.,&expected,&charge)?;}
+            for(x,y)in actual.values().iter().zip(expected.values()){assert!((x-y).abs()<=1e-9*(1.+y.abs()));}
+            for(x,y)in a.values().iter().zip(z.values()){assert!((x-y).abs()<1e-10);}
+            assert_eq!(actual.frames,expected.frames);
+        }
+        prior.silence(16000,Some(&mut tail))?;
+        let rested=VoiceTail::combined(&prior,Some(&tail)).unwrap();assert!(rested[6]<original[6]*0.01);assert!(rested[8]<original[8]*0.01);
+        Ok(())
+    }
     #[test]fn short_tail_preserves_recent_acoustic_change_and_exact_resume()->Result<()>{
         let rate=48000;let charge=|_|Ok(());
         let(mut a,mut z)=(VoiceMoments::new(rate)?,VoiceMoments::new(rate)?);let(mut tail_a,mut tail_z)=(VoiceTail::new(rate)?,VoiceTail::new(rate)?);

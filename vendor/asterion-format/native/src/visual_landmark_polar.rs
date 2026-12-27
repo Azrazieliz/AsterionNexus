@@ -37,14 +37,15 @@ pub(crate) fn signature(sample:impl Fn(isize,isize)->f64)->Option<Polar>{
     let at=|x:f64,y:f64|{
         let p=x.floor()as isize;let q=y.floor()as isize;
         let a=x-p as f64;let z=y-q as f64;
-        (1.-z)*((1.-a)*sample(p,q)+a*sample(p+1,q))+z*((1.-a)*sample(p,q+1)+a*sample(p+1,q+1))
+        let mix=|a:f64,x:f64,y:f64|if a==0.{x}else if a==1.{y}else{(1.-a)*x+a*y};
+        mix(z,mix(a,sample(p,q),sample(p+1,q)),mix(a,sample(p,q+1),sample(p+1,q+1)))
     };
-    let center=sample(0,0);let mut bits=[0u64;2];let mut mask=[0u64;2];
+    let center=sample(0,0);if !center.is_finite(){return None;}let mut bits=[0u64;2];let mut mask=[0u64;2];
     for (scale,factor) in [1.,1.25].into_iter().enumerate(){
         let mut rings=[[0.;8];3];let mut low=center;let mut high=center;
         for (r,rad) in [0.9,1.8,2.7].into_iter().enumerate(){for(i,[x,y])in directions.iter().copied().enumerate(){
-            let v=at(x*rad*factor,y*rad*factor);if !v.is_finite(){return None;}
-            rings[r][i]=v;low=low.min(v);high=high.max(v);
+            let v=at(x*rad*factor,y*rad*factor);
+            rings[r][i]=v;if v.is_finite(){low=low.min(v);high=high.max(v);}
         }}
         let tolerance=(high-low)*0.025;
         if high-low<=1e-8{continue;}
@@ -54,7 +55,7 @@ pub(crate) fn signature(sample:impl Fn(isize,isize)->f64)->Option<Polar>{
             let comparisons=[(inner,center),(middle,inner),(outer,middle),(outer,center),
                 (middle,rings[1][j]),(outer,rings[2][j]),(inner,rings[0][k]),(outer,rings[1][k])];
             for (n,(a,z)) in comparisons.into_iter().enumerate(){
-                if (a-z).abs()<=tolerance{continue;}
+                if !a.is_finite()||!z.is_finite()||(a-z).abs()<=tolerance{continue;}
                 let bit=1u64<<(i*8+n);mask[scale]|=bit;
                 if a>z{bits[scale]|=bit;}
             }

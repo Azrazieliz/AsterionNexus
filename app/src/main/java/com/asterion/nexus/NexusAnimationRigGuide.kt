@@ -14,14 +14,14 @@ internal object NexusAnimationRigGuide {
     private val p=NexusCorpusProtocol
     private val store=NexusAnimationTakes
     data class Guide(val id:String,val law:JSONObject)
-    internal fun guideClock(targetFrames:Int,fps:Int,loop:Boolean):Pair<Int,Int>{
+    internal fun guideClock(targetFrames:Int,fps:Int,loop:Boolean,fullAuthoredLoop:Boolean=false):Pair<Int,Int>{
         require(targetFrames>=2&&fps>0)
-        val actualFps=fps.coerceAtMost(240);val forward=if(loop)targetFrames/2+targetFrames%2 else targetFrames
+        val actualFps=fps.coerceAtMost(240);val forward=if(loop&&!fullAuthoredLoop)targetFrames/2+targetFrames%2 else targetFrames
         return actualFps to maxOf(2,Math.toIntExact((forward.toLong()*actualFps+fps-1)/fps))
     }
     fun create(c:Context,pin:NexusPrivateReviewSource.Binding,layout:JSONObject,item:NexusIntegratedResults.Saved,project:String,plan:String,
                selected:List<JSONObject>,refs:List<E04Original>,fps:Int,loop:Boolean,steps:Int?,targetFrames:Int,signal:CancellationSignal,
-               modelAnchor:NexusAnimationGeneralRig.Opening?=null,visibilityGuidance:Boolean=false,report:(String)->Unit={}):Guide=NexusPhoneBudget.exclusive(c,signal){
+               modelAnchor:NexusAnimationGeneralRig.Opening?=null,visibilityGuidance:Boolean=false,authoredClock:Boolean=false,report:(String)->Unit={}):Guide=NexusPhoneBudget.exclusive(c,signal){
         val cap=layout.getInt("contextCapacity");val w=layout.getInt("width");val h=layout.getInt("height");val frames=layout.getInt("frames")
         val stride=Math.multiplyExact(Math.multiplyExact(w,h),4)
         val characterAnchors=NexusAnimationSequence.characterAnchorRoster(c,selected,w,h,stride,layout,signal,true)
@@ -30,12 +30,18 @@ internal object NexusAnimationRigGuide {
         // The native observer supports up to 240 presentation samples/s.
         // Use the actual forward span for a reflected cycle and preserve
         // duration when sampling at a lower rate than the final rig render.
-        val(actualFps,guideFrames)=guideClock(targetFrames,fps,loop)
-        val directions=NexusAnimationStudioPlan.timedDirections(text,cap-2,guideFrames)
-        val identity=JSONObject().put("schema",if(visibilityGuidance)"nexus.e04-rig-guidance/10" else "nexus.e04-rig-guidance/9").put("producer",pin.sha).put("revision",pin.revision).put("model",item.sha)
+        val(actualFps,guideFrames)=guideClock(targetFrames,fps,loop,authoredClock)
+        val targetDirections=if(authoredClock)NexusAnimationStudioPlan.rigDirections(text,selected,refs,targetFrames,loop,cap,visibilityGuidance)else null
+        val directions=targetDirections?.let{NexusAnimationStudioPlan.sampledDirections(it,targetFrames,guideFrames)}?:NexusAnimationStudioPlan.timedDirections(text,cap-2,guideFrames)
+        val phaseSources=selected.filter(NexusMotionPhaseCooperation::accepts).map{NexusMotionPhaseCooperation.source(c,it,signal)}
+        fun clockWire(directions:List<NexusAnimationStudioPlan.Direction>)=JSONArray(directions.map{JSONObject().put("text",it.text).put("first",it.first).put("end",it.end)})
+        val identity=JSONObject().put("schema",if(authoredClock)"nexus.e04-rig-guidance/11" else if(visibilityGuidance)"nexus.e04-rig-guidance/10" else "nexus.e04-rig-guidance/9").put("producer",pin.sha).put("revision",pin.revision).put("model",item.sha)
             .put("project",project).put("plan",text).put("knowledge",JSONArray(exact)).put("references",JSONArray(refs.map{it.json()})).put("fps",fps).put("loop",loop).put("steps",steps)
             .put("targetFrames",targetFrames).put("guideFrames",guideFrames).put("guideFps",actualFps)
             .apply{modelAnchor?.let{put("actualModelAnchorSha256",NexusAnimationSequence.sha(it.rgba));put("actualModelOpeningRegistration",p.digest(it.registration))}}
+        if(authoredClock)identity.put("targetDirectionClock",clockWire(checkNotNull(targetDirections))).put("sampledDirectionClock",clockWire(directions))
+            .put("contextCapacity",cap).put("fullAuthoredLoop",loop).put("visibilityGuidance",visibilityGuidance)
+        if(phaseSources.isNotEmpty())identity.put("phaseSourceContext",p.digest(NexusMotionPhaseCooperation.context(phaseSources)))
         if(characterAnchors.length()>0)identity.put("characterAppearanceSources",JSONArray((0 until characterAnchors.length()).map{JSONObject(characterAnchors.getJSONObject(it).toString()).apply{remove("rgba")}}))
         val id=p.digest(identity);val folder=store.directory(store.base(c,pin),"rig-guidance");val file=File(folder,id);require(file.canonicalFile==file)
         if(file.isFile){val row=JSONObject(file.readText());require(row.getString("identity")==id&&p.digest(row.getJSONObject("request"))==id&&row.getString("receipt")==p.digest(JSONObject(row.toString()).apply{remove("receipt")}));
@@ -49,12 +55,34 @@ internal object NexusAnimationRigGuide {
         if(anchor==null)selected.singleOrNull{it.optString("profile")=="K01"}?.let{character->val original=NexusVisualKnowledge.animationAnchor(c,character,w,h,signal);anchor=NexusAnimationSequence.unpack(original.getString("rgba"),stride)}
         val knowledge=NexusVisualKnowledge.production(c,"E04",selected,signal);val tracks=JSONArray();val source=JSONArray();val observedAnchors=JSONArray();val phase=JSONArray();phase.put(0.0)
         val scene=if(selected.isEmpty())null else NexusArtworkKnowledge.prepare(c,selected,p.digest(id+"/scene-construction"),NexusArtworkPlan(),signal,"E04").construction
+        if(phaseSources.isNotEmpty())checkNotNull(scene).put("authoredMotionPhaseIntent",NexusMotionPhaseCooperation.context(phaseSources))
         var total=0.0;var supported=false;var prior:ByteArray?=null;var offset=0
         val visibility=if(visibilityGuidance)NexusAnimationVisibilityBank.Writer(folder,id,w,h,guideFrames,signal)else null
         try{
         NexusVisualKnowledge.read(c,pin,signal){native->
             fun invoke(q:JSONObject)=JSONObject(native.request(q.put("method","nativeAnimationSequence").put("expected",pin.revision).toString())).also{
                 require(it.getString("revision")==pin.revision&&it.getString("namespace")==pin.namespace&&!it.getBoolean("qualityAccepted"))}
+            if(authoredClock&&loop&&anchor==null){
+                // Establish one actual learned opening, then use that exact
+                // sample at BOTH endpoints of the full authored cycle.
+                // This is a private retained source, not a user asset.
+                val retained=File(windows,"loop-opening");require(retained.canonicalFile==retained)
+                if(retained.isFile){
+                    val row=JSONObject(retained.readText());require(row.getString("scope")==id&&row.getString("receipt")==p.digest(JSONObject(row.toString()).apply{remove("receipt")}))
+                    anchor=NexusAnimationSequence.unpack(row.getString("rgba"),stride).also{require(NexusAnimationSequence.sha(it)==row.getString("sha256"))}
+                }else{
+                    val q=JSONObject().put("mode","generate").put("instruction",directions.first().text)
+                        .put("seed",p.digest(id+"/loop-opening")).put("knowledge",knowledge)
+                    steps?.let{q.put("steps",it)};scene?.let{q.put("animationConstruction",it)}
+                    if(characterAnchors.length()>0)q.put("characterAnchors",characterAnchors)
+                    val result=invoke(q);val n=frames-result.getInt("splice")
+                    val actual=NexusAnimationSequence.unpack(result.getString("orderedRgba"),Math.multiplyExact(n,stride))
+                    require(NexusAnimationSequence.sha(actual)==result.getString("sha256"))
+                    val first=actual.copyOfRange(0,stride);anchor=first
+                    val row=JSONObject().put("scope",id).put("rgba",NexusAnimationSequence.hex(first)).put("sha256",NexusAnimationSequence.sha(first))
+                    row.put("receipt",p.digest(row));store.write(retained,p.utf8(row.toString()))
+                }
+            }
             for((i,direction) in directions.withIndex()){
                 while(offset<direction.end){
                     signal.throwIfCanceled();NexusPhoneBudget.ready(c,signal);report("Constructing rig motion · $offset of $guideFrames guide frames")
@@ -75,7 +103,11 @@ internal object NexusAnimationRigGuide {
                         // exact rendered pose as a real native opening key;
                         // source conditioning alone does not ensure the
                         // decoder's first generated frame equals it.
-                        if(offset==0&&opening!=null)q.put("keys",JSONObject().put("from",NexusAnimationSequence.hex(opening.rgba))
+                        if(authoredClock&&loop){
+                            val exact=NexusAnimationSequence.hex(checkNotNull(anchor))
+                            q.put("keys",JSONObject().put("from",exact).put("to",exact).put("duration",guideFrames).put("offset",offset))
+                                .put("registeredDrawingResidual",JSONObject().put("schema",E04Take.KEY_CONTINUITY).put("consumedDirectionFrames",direction.end-offset))
+                        }else if(offset==0&&opening!=null)q.put("keys",JSONObject().put("from",NexusAnimationSequence.hex(opening.rgba))
                             .put("duration",minOf(frames,direction.end)).put("offset",0))
                         val result=invoke(q);if(characterAnchors.length()>0)NexusAnimationSequence.verifyCharacterAnchorReceipt(characterAnchors,result.getJSONObject("appearanceMemoryReceipt").getJSONArray("pages"))
                         val n=frames-result.getInt("splice");require(n>0)
@@ -146,10 +178,13 @@ internal object NexusAnimationRigGuide {
             }
         }
         require(offset==guideFrames&&tracks.length()==guideFrames-1&&observedAnchors.length()==tracks.length()&&supported){"No usable motion observation in the generated guide"}
+        val closed=authoredClock&&loop
+        if(closed){val last=checkNotNull(prior).copyOfRange(stride,2*stride);require(firstGuideDigest==NexusAnimationSequence.sha(last)&&last.contentEquals(checkNotNull(anchor))){"The full authored guide did not recover its exact opening pose"}}
         val normalized=JSONArray((0 until phase.length()).map{i->if(total>0)phase.getDouble(i)/total else i.toDouble()/(phase.length()-1)})
-        val guide=JSONObject().put("schema","asterion.e04-generated-motion-guide/1").put("law",JSONObject().put("kind","Motion").put("fps",actualFps).put("tracks",tracks).put("phase",normalized).put("cycle",false).put("observedRasterAnchors",JSONObject().put("schema","e04.actual-reciprocal-anchors/1").put("canvas",JSONArray(listOf(w,h))).put("intervals",observedAnchors).put("independentMotionCapture",false))).put("plates",source)
-            .put("independentMotionCapture",false).put("cycleConstruction",if(loop)"forward-and-reverse-created-motion"else "finite-created-motion")
+        val guide=JSONObject().put("schema","asterion.e04-generated-motion-guide/1").put("law",JSONObject().put("kind","Motion").put("fps",actualFps).put("tracks",tracks).put("phase",normalized).put("cycle",closed).put("observedRasterAnchors",JSONObject().put("schema","e04.actual-reciprocal-anchors/1").put("canvas",JSONArray(listOf(w,h))).put("intervals",observedAnchors).put("independentMotionCapture",false))).put("plates",source)
+            .put("independentMotionCapture",false).put("cycleConstruction",if(closed)"full-authored-closed-motion"else if(loop)"forward-and-reverse-created-motion"else "finite-created-motion")
             .put("requestedFrames",targetFrames).put("observedGuideFrames",guideFrames)
+        if(closed)guide.put("exactOpeningClosingSha256",checkNotNull(firstGuideDigest))
         if(opening!=null){val first=checkNotNull(firstGuideDigest);require(first==opening.registration.getString("rasterSha256"))
             guide.getJSONObject("law").put("registeredOpening",JSONObject(opening.registration.toString()).put("guideOpeningSha256",first))}
         visibility?.let{guide.getJSONObject("law").put("visibilityBank",it.seal())}
@@ -169,8 +204,20 @@ internal object NexusAnimationRigGuide {
             request.getString("project")==take.project&&request.getString("plan")==take.studioBrief&&p.canonical(request.getJSONArray("knowledge"))==p.canonical(JSONArray(take.knowledge))&&request.getInt("fps")==take.fps&&request.getBoolean("loop")==take.studioLoop&&
             (!request.has("targetFrames")||request.getInt("targetFrames")==take.shots.sumOf{it.frames})&&
             take.shots.all{it.surface?.sha==request.getString("model")}&&p.canonical(request.getJSONArray("references"))==p.canonical(JSONArray(take.shots.flatMap{it.originalKeys}.map{it.original}.distinctBy{it.sha}.map{it.json()})))
+        if(request.getString("schema")=="nexus.e04-rig-guidance/11"){
+            val capacity=request.getInt("contextCapacity");val target=take.shots.sumOf{it.frames};var start=0
+            val dirs=ArrayList<NexusAnimationStudioPlan.Direction>()
+            for(shot in take.shots){for(d in NexusAnimationStudioPlan.timedDirections(shot.instruction,capacity-2,shot.frames)){
+                dirs.add(NexusAnimationStudioPlan.Direction(d.text,Math.addExact(start,d.first),Math.addExact(start,d.end)))
+            };start=Math.addExact(start,shot.frames)}
+            fun wire(d:List<NexusAnimationStudioPlan.Direction>)=JSONArray(d.map{JSONObject().put("text",it.text).put("first",it.first).put("end",it.end)})
+            require(p.canonical(wire(dirs))==p.canonical(request.getJSONArray("targetDirectionClock"))&&
+                p.canonical(wire(NexusAnimationStudioPlan.sampledDirections(dirs,target,request.getInt("guideFrames"))))==p.canonical(request.getJSONArray("sampledDirectionClock")))
+            val guide=row.getJSONObject("guide");require(guide.getJSONObject("law").getBoolean("cycle")==take.studioLoop)
+            if(take.studioLoop)require(p.sha.matches(guide.getString("exactOpeningClosingSha256"))&&guide.getString("cycleConstruction")=="full-authored-closed-motion")
+        }
         row.getJSONObject("guide").getJSONObject("law").optJSONObject("visibilityBank")?.let{bank->
-            require(bank.getString("guide")==id&&bank.getInt("frames")==request.getInt("guideFrames")&&request.getString("schema")=="nexus.e04-rig-guidance/10")
+            require(bank.getString("guide")==id&&bank.getInt("frames")==request.getInt("guideFrames")&&request.getString("schema") in setOf("nexus.e04-rig-guidance/10","nexus.e04-rig-guidance/11"))
         }
         row.getJSONObject("guide").getJSONObject("law").optJSONObject("registeredOpening")?.let{registration->
             require(registration.getString("originalSha256")==request.getString("model")&&registration.getString("rasterSha256")==request.getString("actualModelAnchorSha256")&&

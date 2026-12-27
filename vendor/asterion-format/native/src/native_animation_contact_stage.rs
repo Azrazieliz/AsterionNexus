@@ -115,6 +115,17 @@ impl Stage{
         let triangles=self.triangles(&world,b,c)?;
         Bvh::build(triangles.len(),8,|i|Ok(triangles[i]),b,c)
     }
+    /// Optional synthesized-motion hints must not introduce or remove
+    /// certified source transverse intersections relative to the already
+    /// accepted observed pose. No guess when the check cannot complete.
+    pub(super) fn nonworse(&self,rig:&Rig,original:&[Quat],candidate:&[Quat],b:&mut Numeric,c:&AtomicBool)->Result<bool>{
+        b.with_live_scope(|b|{
+            let memory=(self.faces.len()as u64).checked_mul(512).and_then(|v|v.checked_add(4<<20)).ok_or("E_LIMIT: actual pose bridge contact workspace")?;
+            if memory>b.max_bytes.saturating_sub(b.live_bytes){return Ok(false);}
+            b.reserve(memory)?;let a=self.tree(rig,original,b,c)?;let z=self.tree(rig,candidate,b,c)?;
+            Ok(a.cross_transverse_delta(&z,&self.faces,&self.domains,b,c)?["sameExactFaceContactIncidence"]==true)
+        })
+    }
     /// Compare actual sampled transverse crossing incidence; do not veto
     /// ordinary new boundary touch. Only accept a smaller motion step that
     /// still improves actual projected evidence and retains old crossings

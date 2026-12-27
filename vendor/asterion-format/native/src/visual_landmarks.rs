@@ -72,6 +72,20 @@ fn parse(row:&Value)->Result<Vec<Point>>{
     }
     Ok(points)
 }
+// Only angular comparison sees these incompletely visible stencils. Fixed
+// BRIEF/rigid/affine matches never receive placeholder comparison bits.
+fn parse_partial_angular(row:&Value)->Result<Vec<Point>>{
+    let Some(list)=row.get("partialAngularLandmarks")else{return Ok(vec![])};
+    let list=list.as_array().filter(|v|v.len()<=48).ok_or("E_SHAPE: partial angular landmark roster")?;
+    let mut points=Vec::new();let mut seen=std::collections::BTreeSet::new();
+    for item in list{
+        let axis=|k:usize,key:&str|item[k].as_u64().filter(|v|*v<row[key].as_u64().unwrap_or(0)).ok_or("E_FRAME: partial angular original location");
+        let x=axis(0,"width")?;let y=axis(1,"height")?;
+        if !seen.insert((x,y)){return Err("E_INTEGRITY: repeated partial angular location".into());}
+        let descriptor=polar::Polar::parse(&item[2])?.ok_or("E_EVIDENCE: partial angular comparison")?;
+        points.push(Point{x:x as f64,y:y as f64,bits:0,polar:Some(descriptor)});
+    }Ok(points)
+}
 fn nearest(p:Point,q:&[Point])->Option<usize>{
     let (mut d,mut runner,mut id)=(65,65,0);
     for (i,t) in q.iter().enumerate(){
@@ -396,6 +410,9 @@ pub(crate) fn affine_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Resu
 }
 pub(crate) fn articulated_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     if let Some(atlas)=model.get("articulatedAtlas"){Ok(Some(affine::compare_articulated(atlas,query,b)?))}else{Ok(None)}
+}
+pub(crate) fn partial_angular_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if let Some(atlas)=model.get("polarAtlas"){Ok(Some(affine::compare_partial_polar(atlas,query,b)?))}else{Ok(None)}
 }
 pub(crate) fn angular_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     if let Some(atlas)=model.get("polarAtlas"){Ok(Some(affine::compare_polar(atlas,query,b)?))}else{Ok(None)}

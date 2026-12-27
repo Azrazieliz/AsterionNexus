@@ -54,6 +54,13 @@ pub(crate) fn animation_correspondence(a:&[u8],z:&[u8],x:i32,y:i32,b:&mut Budget
 }
 pub(crate) const MOTION_RASTER_TRANSPORT:&str=motion_raster::TRANSPORT;
 pub(crate) const MOTION_RASTER_WORKSPACE:u64=motion_raster::WORKSPACE;
+pub(crate) use motion_raster::VideoProjection;
+pub(crate) fn observe_projected_original_rasters(input:&[Value],rasters:&[Value],creator:&std::path::Path,stage:&Value,
+    fps:u32,regions:u16,projection:&mut VideoProjection,b:&mut Budget<'_>)->Result<(Motion,Value)>{
+    b.check()?;let dir=motion_raster::scope(creator,stage)?;
+    motion_raster::observe_projected(input,rasters,&dir,fps,regions,Some(projection),b)
+}
+
 pub(crate) fn observe_original_rasters(input:&[Value],rasters:&[Value],creator:&std::path::Path,stage:&Value,
     fps:u32,regions:u16,b:&mut Budget<'_>)->Result<(Motion,Value)>{
     b.check()?;

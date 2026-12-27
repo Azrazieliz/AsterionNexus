@@ -4,6 +4,7 @@
 use super::*;
 use super::causal_moments::{VoiceMoments,VoiceTail,TAIL_POLICY};
 pub(super) const POLICY:&str="asterion.voice-causal-continuity/1";
+pub(super) const PAUSE_POLICY:&str="asterion.voice-observed-pause-conditioning/1";
 const DOMAIN:&str="native-voice-causal-history";
 fn bits(v:f64)->String{format!("{:016x}",v.to_bits())}
 fn number(v:&Value)->Result<f64>{
@@ -14,7 +15,7 @@ fn number(v:&Value)->Result<f64>{
 }
 fn sha(s:&str)->bool{s.len()==64&&s.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f'))}
 pub(super) struct State{
-    moments:VoiceMoments,recent:Option<VoiceMoments>,tail:Option<VoiceTail>,tail_enabled:bool,root:String,revision:String,ordinal:u64,digest:Option<String>,knowledge_digest:Option<String>,lexical_history:Option<(String,String)>,join_pause:Option<u64>,join_tail:Option<super::phrase_join::Tail>,
+    moments:VoiceMoments,recent:Option<VoiceMoments>,tail:Option<VoiceTail>,tail_enabled:bool,root:String,revision:String,ordinal:u64,digest:Option<String>,knowledge_digest:Option<String>,lexical_history:Option<(String,String)>,join_pause:Option<u64>,join_tail:Option<super::phrase_join::Tail>,acoustic_pause:Option<u64>,
 }
 impl State{
     pub(super) fn open(q:&Value,revision:&str,rate:u32,tail_enabled:bool)->Result<Option<Self>>{
@@ -29,6 +30,12 @@ impl State{
             if ordinal==0&&pause!=0{return Err("E_CLOCK: first Voice phrase has no preceding pause".into())}
             Some(pause)
         }else{None};
+        let acoustic_pause=if let Some(row)=stream.get("acousticPause"){
+            if row["policy"]!=PAUSE_POLICY||row.as_object().is_none_or(|v|v.len()!=2){return Err("E_SCOPE: exact Voice observed pause policy".into())}
+            let n=row["frames"].as_u64().ok_or("E_CLOCK: exact delivered Voice pause")?;
+            if join_pause.is_some_and(|v|v!=n){return Err("E_CLOCK: Voice join and acoustic pause disagree".into())}
+            Some(n)
+        }else{None};
         let knowledge_digest=if q.get("knowledgeContinuityPolicy").is_some(){
             Some(operative::digest("voice-causal-selected-knowledge",&json!([q["requiredVocalSource"],q["knowledge"]]))?)
         }else{None};
@@ -41,9 +48,13 @@ impl State{
         let Some(previous)=stream.get("previous")else{
             if lexical.is_some_and(|v|v["previousText"]!=""){return Err("E_EVIDENCE: first phrase has no previous text".into())}
             if ordinal!=0{return Err("E_CLOCK: missing actual preceding Voice state".into());}
-            return Ok(Some(Self{moments:VoiceMoments::new(rate)?,recent:None,tail:None,tail_enabled,root:root.into(),revision:revision.into(),ordinal,digest:None,knowledge_digest,lexical_history,join_pause,join_tail:None}));
+            return Ok(Some(Self{moments:VoiceMoments::new(rate)?,recent:None,tail:None,tail_enabled,root:root.into(),revision:revision.into(),ordinal,digest:None,knowledge_digest,lexical_history,join_pause,join_tail:None,acoustic_pause}));
         };
         let body=&previous["body"];
+        if acoustic_pause.is_some()!=(body["pauseConditioningPolicy"]==PAUSE_POLICY)||
+            acoustic_pause.is_some()&&body["pauseBeforeFrames"].as_u64().is_none(){
+            return Err("E_SCOPE: retained Voice pause conditioning route changed".into())
+        }
         if ordinal==0||body["schema"]!=POLICY||body["revision"]!=revision||body["root"]!=root||
             body["nextPhrase"]!=ordinal||body["rate"]!=rate||previous["digest"]!=operative::digest(DOMAIN,body)?||
             body["lastWavSha256"].as_str().is_none_or(|v|!sha(v))||body["measuredChannel"]!=0{
@@ -71,7 +82,7 @@ impl State{
         // Old exact journal bodies have only cumulative statistics; retain
         // their original conditioning on resume. New bodies carry the most
         // recent independently delivered phrase's exact moments separately.
-        let recent=if let Some(row)=body.get("recentPhrase"){
+        let mut recent=if let Some(row)=body.get("recentPhrase"){
             if row["pcmSha256"]!=body["lastPcmSha256"]||row["pcmSha256"].as_str().is_none_or(|v|!sha(v)){
                 return Err("E_INTEGRITY: actual recent Voice phrase binding".into());
             }
@@ -80,7 +91,7 @@ impl State{
             let mut last=[0.;10];for(i,v)in a.iter().enumerate(){last[i]=number(v)?;}
             Some(VoiceMoments::restore(rate,n,last)?)
         }else{None};
-        let tail=if tail_enabled{
+        let mut tail=if tail_enabled{
             let recent=recent.as_ref().ok_or("E_INCOMPLETE: observed recent Voice tail phrase")?;
             let row=&body["recentTail"];
             if row["policy"]!=TAIL_POLICY||row["pcmSha256"]!=body["lastPcmSha256"]||row["frames"]!=recent.frames{
@@ -96,8 +107,11 @@ impl State{
             let recent=recent.as_ref().ok_or("E_INCOMPLETE: actual previous Voice join phrase")?;
             Some(super::phrase_join::restore(&body["joinTail"],rate,recent.frames,operative::field(body,"lastPcmSha256")?)?)
         }else{if body.get("joinTail").is_some(){return Err("E_SCOPE: retained Voice join route changed".into())}None};
+        if let Some(n)=acoustic_pause{
+            recent.as_mut().ok_or("E_INCOMPLETE: actual preceding Voice phrase for pause")?.silence(n,tail.as_mut())?;
+        }
         Ok(Some(Self{moments:VoiceMoments::restore(rate,frames,moments)?,recent,tail,tail_enabled,root:root.into(),revision:revision.into(),ordinal,
-            digest:Some(operative::field(previous,"digest")?.into()),knowledge_digest,lexical_history,join_pause,join_tail}))
+            digest:Some(operative::field(previous,"digest")?.into()),knowledge_digest,lexical_history,join_pause,join_tail,acoustic_pause}))
     }
     pub(super) fn features(&self)->Option<Value>{
         // Training's real observed prefix has the temporal extent of an
@@ -115,6 +129,11 @@ impl State{
         if let Some(recent)=&self.recent{
             receipt["conditionScope"]=json!("most-recent-actual-phrase");
             receipt["conditionFrames"]=json!(recent.frames);
+        }
+        if let Some(pause)=self.acoustic_pause{
+            receipt["pauseConditioningPolicy"]=json!(PAUSE_POLICY);
+            receipt["observedSilenceFrames"]=json!(pause);
+            receipt["conditionScope"]=json!("most-recent-actual-phrase-and-exact-delivered-pause");
         }
         if self.tail_enabled{receipt["tailPolicy"]=json!(TAIL_POLICY);}
         if let Some(digest)=&self.knowledge_digest{receipt["selectedKnowledgeDigest"]=json!(digest);}
@@ -163,6 +182,7 @@ impl State{
             "moments":self.moments.values().map(bits),"lastWavSha256":wav,"lastPcmSha256":last_hash,
             "recentPhrase":{"frames":recent.frames,"moments":recent.values().map(bits),"pcmSha256":last_hash},
             "claimsCanonicalIdentity":false});
+        if let Some(pause)=self.acoustic_pause{body["pauseConditioningPolicy"]=json!(PAUSE_POLICY);body["pauseBeforeFrames"]=json!(pause);}
         if let Some(digest)=&self.knowledge_digest{body["selectedKnowledgeDigest"]=json!(digest);}
         if let Some(lexical)=result.get("lexicalContinuation"){
             if lexical["currentTextDigest"].as_str().is_none_or(|v|!sha(v))||lexical["usesFutureTarget"]!=false{return Err("E_INTEGRITY: selected delivered lexical receipt".into())}
@@ -194,6 +214,28 @@ impl State{
 #[cfg(test)]
 mod history_tests{
     use super::*;
+    #[test]fn actual_pause_only_changes_condition_not_observed_phrase_history()->Result<()>{
+        let stop=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let revision="b".repeat(64);let root="a".repeat(64);let wav="c".repeat(64);
+        let q=json!({"continuity":{"policy":POLICY,"root":root,"phrase":0,"acousticPause":{"policy":PAUSE_POLICY,"frames":0}}});
+        let state=State::open(&q,&revision,16000,true)?.unwrap();
+        let pcm=(0..3200).map(|i|(2000000.*libm::sin(i as f64*0.11))as i32).collect::<Vec<_>>();
+        let result=json!({"channels":1,"sampleRate":16000,"timeline":{"end":3200},"pcm24":pcm,"wavSha256":wav});
+        let prior=state.delivered(&result,&mut b)?;
+        let second=|pause|json!({"continuity":{"policy":POLICY,"root":root,"phrase":1,"previous":prior,"acousticPause":{"policy":PAUSE_POLICY,"frames":pause}}});
+        let a=State::open(&second(0),&revision,16000,true)?.unwrap();
+        let z=State::open(&second(16000),&revision,16000,true)?.unwrap();
+        assert_eq!(a.moments.values().map(f64::to_bits),z.moments.values().map(f64::to_bits));
+        let x=a.features().unwrap();let y=z.features().unwrap();
+        assert!(y[6].as_f64().unwrap()<x[6].as_f64().unwrap()*0.01);
+        assert_eq!(z.condition_receipt()?.unwrap()["observedSilenceFrames"],16000);
+        assert_eq!(z.condition_receipt()?,State::open(&second(16000),&revision,16000,true)?.unwrap().condition_receipt()?);
+        let next=z.delivered(&result,&mut b)?;assert_eq!(next["body"]["observedFrames"],6400);
+        assert_eq!(next["body"]["recentPhrase"]["frames"],3200);
+        let mut tampered=second(16000);tampered["continuity"].as_object_mut().unwrap().remove("acousticPause");
+        assert!(State::open(&tampered,&revision,16000,true).is_err());Ok(())
+    }
     #[test]fn join_uses_only_selected_delivered_pcm_and_restores_exact_endpoint()->Result<()>{
         let stop=std::sync::atomic::AtomicBool::new(false);
         let mut b=Budget::new(crate::operative::Limits::default(),&stop);

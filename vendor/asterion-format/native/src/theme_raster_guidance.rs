@@ -142,13 +142,12 @@ impl Moment{
 fn key(id:&str)->String{id.replace('~',"~0").replace('/',"~1")}
 fn dist(x:Rgb,y:Rgb)->f64{(0..3).map(|c|(x[c]-y[c]).powi(2)).sum::<f64>()}
 fn neighbours(i:usize,w:usize,n:usize)->[usize;4]{[if i%w>0{i-1}else{i},if i%w+1<w{i+1}else{i},if i>=w{i-w}else{i},if i+w<n{i+w}else{i}]}
-pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[f64],rgba:&[u8],w:usize,h:usize,
-    errors:&mut BTreeMap<String,f64>,b:&mut Budget<'_>)->Result<Value>{
-    admit(construction,b)?;let supplied=construction["themeRasterSource"].is_object();let Some(plan)=projection(construction,knowledge)else{
-        return Ok(if supplied{json!({"state":"unresolved-authored-projection","qualityAccepted":false})}else{Value::Null});
-    };
-    let n=w.checked_mul(h).ok_or("E_LIMIT: Theme observation extent")?;
-    if pixels.len()!=n||edge.len()!=n||rgba.len()!=n.checked_mul(4).ok_or("E_LIMIT: Theme RGBA extent")?{return Err("E_SHAPE: Theme original raster observation".into());}
+/// Locate independently attributable connected visible support using
+/// the actual signed K03/K04 swatch semantics. Every color rival remains
+/// in the comparison, so another subject cannot be absorbed by lighting.
+fn visible_ownership(plan:&Projection,pixels:&[Rgb],rgba:&[u8],w:usize,h:usize,b:&mut Budget<'_>)->Result<(Vec<usize>,Vec<bool>,Vec<Vec<usize>>)>{
+    let n=w.checked_mul(h).ok_or("E_LIMIT: Theme visible support extent")?;
+    if pixels.len()!=n||rgba.len()!=n.checked_mul(4).ok_or("E_LIMIT: Theme visible support bytes")?{return Err("E_SHAPE: Theme visible support raster".into());}
     let unbound=plan.regions.len();let mut labels=vec![unbound;n];
     let anchors=plan.regions.iter().enumerate().filter_map(|(i,r)|if r.plane{None}else{r.swatch.map(|c|(i,c,r.tolerance*r.tolerance))}).collect::<Vec<_>>();
     b.charge((n as u64).checked_mul(anchors.len()as u64*40+24).ok_or("E_LIMIT: Theme observable region work")?,0)?;
@@ -164,14 +163,28 @@ pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[
         while pos<queue.len(){if pos%1024==0{b.check()?;}for j in neighbours(queue[pos],w,n){if !visited[j]&&labels[j]==label{visited[j]=true;queue.push(j);}}pos+=1;}
         if queue.len()>max_parts[label].len(){std::mem::swap(&mut queue,&mut max_parts[label]);}second[label]=second[label].max(queue.len());
     }
-    let mut moments=vec![Moment::default();unbound];let mut ambiguous=vec![false;unbound];let mut observations=Vec::new();
+    let mut ambiguous=vec![false;unbound];
+    for index in 0..unbound{
+        let part=&max_parts[index];ambiguous[index]=!part.is_empty()&&second[index]*2>=part.len();
+        if !ambiguous[index]{for &i in part{owner[i]=index;}}
+    }
+    Ok((owner,ambiguous,max_parts))
+}
+pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[f64],rgba:&[u8],w:usize,h:usize,
+    errors:&mut BTreeMap<String,f64>,b:&mut Budget<'_>)->Result<Value>{
+    admit(construction,b)?;let supplied=construction["themeRasterSource"].is_object();let Some(plan)=projection(construction,knowledge)else{
+        return Ok(if supplied{json!({"state":"unresolved-authored-projection","qualityAccepted":false})}else{Value::Null});
+    };
+    let n=w.checked_mul(h).ok_or("E_LIMIT: Theme observation extent")?;
+    if pixels.len()!=n||edge.len()!=n||rgba.len()!=n.checked_mul(4).ok_or("E_LIMIT: Theme RGBA extent")?{return Err("E_SHAPE: Theme original raster observation".into());}
+    let unbound=plan.regions.len();let (owner,ambiguous,max_parts)=visible_ownership(&plan,pixels,rgba,w,h,b)?;
+    let mut moments=vec![Moment::default();unbound];let mut observations=Vec::new();
     for (index,region) in plan.regions.iter().enumerate(){
         if region.plane{
             let [x,y,z,t]=region.bounds;let [left,top,right,bottom]=[(x*w as f64).floor()as usize,(y*h as f64).floor()as usize,(z*w as f64).ceil()as usize,(t*h as f64).ceil()as usize];
             for yy in top..bottom.min(h){b.charge((right-left)as u64*40,0)?;for xx in left..right.min(w){let i=yy*w+xx;if rgba[4*i+3]>=128{moments[index].add(i,pixels[i],edge[i],w);}}}
         }else if region.swatch.is_some(){
-            let part=&max_parts[index];ambiguous[index]=!part.is_empty()&&second[index]*2>=part.len();
-            if !ambiguous[index]{for &i in part{owner[i]=index;moments[index].add(i,pixels[i],edge[i],w);}}
+            if !ambiguous[index]{for &i in &max_parts[index]{moments[index].add(i,pixels[i],edge[i],w);}}
             // Color attribution only when the actual visual anchor is
             // meaningful in this selected style. Missing support stays an
             // explicit observation frontier, not a successful match.
@@ -392,6 +405,32 @@ pub(super) fn register_projection(construction:&Value,knowledge:&Value,raw:&[u8]
         assert_eq!(&output[(11*w+23)*4..(11*w+23)*4+4],&[0,255,0,255]);
         let rel=proof["actualGeometry"].as_array().unwrap().iter().find(|r|r["key"]=="relation/theme/separation").unwrap();
         assert!(rel["before"].as_f64().unwrap()>0.);assert_eq!(rel["after"],0.);
+        Ok(())
+    }
+    #[test]fn actual_character_visible_light_relations_do_not_modify_unrelated_support()->Result<()>{
+        let c=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&c);
+        let mut source=construction();let(w,h)=(24,16);let mut raw=Vec::new();
+        for y in 0..h{for x in 0..w{
+            let rgba=if (3..9).contains(&x)&&(4..12).contains(&y){[100,0,0,255]}
+                else if (14..20).contains(&x)&&(4..12).contains(&y){[0,100,0,255]}else{[40,40,40,255]};
+            raw.extend(rgba);
+        }}
+        source["themeRasterSource"]=json!({"schema":SCHEMA,"regions":[
+            {"id":"foreground","bounds":[0.125,0.25,0.375,0.75],"swatch":"640000","colorTolerance":0.13},
+            {"id":"counterpart","bounds":[14./24.,0.25,20./24.,0.75],"swatch":"006400","colorTolerance":0.13}],
+            "relations":[{"id":"accent","kind":"light-ratio","from":"foreground","to":"counterpart","ratio":[0.42,0.52]}]});
+        source["scene"]["artworkObservation"]=source["themeRasterSource"].clone();
+        let wire=serde_json::to_string(&source["themeRasterSource"])?;
+        source["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));source["themeRasterWire"]=json!(wire);
+        let (after,witness)=light_correction(&source,&Value::Null,&raw,w,h,[0,0,w,h],&mut b)?.unwrap();
+        assert_eq!(witness["independentlyAttributedVisibleSupport"],true);
+        let row=&witness["relations"][0];
+        assert!(row["afterResidual"].as_f64().unwrap()<row["beforeResidual"].as_f64().unwrap());
+        for y in 0..h{for x in 0..w{
+            let i=(y*w+x)*4;
+            assert_eq!(after[i+3],raw[i+3]);
+            if !((3..9).contains(&x)||(14..20).contains(&x))||!(4..12).contains(&y){assert_eq!(&after[i..i+4],&raw[i..i+4]);}
+        }}
         Ok(())
     }
     #[test]fn authored_display_light_graph_changes_actual_source_without_replacing_scene_or_alpha()->Result<()>{

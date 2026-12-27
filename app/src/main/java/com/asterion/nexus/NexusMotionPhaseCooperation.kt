@@ -9,6 +9,10 @@ import org.json.JSONArray
 internal object NexusMotionPhaseCooperation {
     private val p=NexusCorpusProtocol
     fun accepts(row:JSONObject)=row.optString("profile")=="K06"&&row.optBoolean("motionPhaseIntent")
+    /** Timing-only intent may inform a learned motion guide; it cannot
+     * replace independently acquired visual or responsive trajectories. */
+    fun hasTrajectory(row:JSONObject)=row.optString("profile")=="K06"&&
+        (!accepts(row)||row.optBoolean("visual")||NexusResponsiveMotion.accepts(row))
     fun validated(value:JSONObject?,source:String):Boolean=value!=null&&
         value.optString("schema")=="asterion.creator-motion-phase-synthesis/1"&&p.sha.matches(source)&&value.optString("sourceRoot")==source&&
         value.optBoolean("sourceRolesUnanimous")&&value.optBoolean("timingOnly")&&!value.optBoolean("canonicalTruth",true)&&

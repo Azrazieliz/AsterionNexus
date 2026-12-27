@@ -205,10 +205,21 @@ internal object NexusLearningCloudShards {
         for(block in blocks(row,pin)){
             signal.throwIfCanceled();spendable(pin.bytes-block.offset);client.requireScope(scope)
             require(client.directoryIdentity(scope,folder)==folderId)
-            val saved=NexusPhoneReview.load(pageFile(root,scope,block),32L shl 10)?:error("Cloud page receipt unavailable")
-            val exact=revision(saved,scope,folderId,block)
+            val page=pageFile(root,scope,block)
+            val saved=NexusPhoneReview.load(page,32L shl 10)
+            val exact=if(saved!=null)revision(saved,scope,folderId,block)else details(client,block)
             exact.requireDetails(client.selectedFileDetails(block.path))
             copy(client,exact,block,signal,out,whole)
+            // A recovered, operator-signed ordered manifest establishes
+            // the exact expected block digest. When a local page receipt
+            // was lost, actual full byte verification can reconstruct it.
+            if(saved==null){
+                client.requireScope(scope);require(client.directoryIdentity(scope,folder)==folderId)
+                NexusPhoneReview.save(page,JSONObject().put("schema",pageSchema).put("browser",scope)
+                    .put("folderId",folderId).put("path",block.path).put("bytes",block.bytes)
+                    .put("sha256",block.sha).put("md5",block.md5).put("objectId",exact.objectId)
+                    .put("modified",exact.modified).put("verifiedAt",System.currentTimeMillis()),16 shl 10)
+            }
         }
         require(p.hex(whole.digest())==pin.sha){"Shared blocks did not reconstruct the accepted model"}
     }

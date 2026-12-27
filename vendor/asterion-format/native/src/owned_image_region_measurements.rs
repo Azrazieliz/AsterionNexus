@@ -180,14 +180,21 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     // actual work allowance; if it is insufficient, the collector cannot
     // publish a partial original. The ordinary measurement retains its grant.
     let optional_grant=work_limit.saturating_sub(b.work)/4;
-    let (reserve,memory,landmark_result)=if polar{(extended,extended_memory,extended_result)}
+    let partial_work=landmark_stream::Collector::partial_reserve(w,h,regions_count).unwrap_or(u64::MAX);
+    let partial_memory=landmark_stream::Collector::partial_memory(regions_count).unwrap_or(u64::MAX);
+    let partial_result=regions_count.saturating_mul(48*4096);
+    let partial=polar&&extended.saturating_add(partial_work)<=optional_grant&&
+        extended_memory.saturating_add(partial_memory)<=statistic_cap.saturating_sub(held)/2&&
+        extended_result.saturating_add(partial_result)<=result_cap.saturating_sub(result_base)/2;
+    let (reserve,memory,landmark_result)=if partial{(extended+partial_work,extended_memory+partial_memory,extended_result+partial_result)}
+        else if polar{(extended,extended_memory,extended_result)}
         else{(base_reserve.min(optional_grant),base_memory,base_result)};
     let minimum_work=landmark_stream::Collector::minimum_work(w,h).unwrap_or(u64::MAX);
     let mut landmark=if q["appearanceLandmarks"]==true&&reserve>=minimum_work&&
         memory<=statistic_cap.saturating_sub(held)/2&&landmark_result<=result_cap.saturating_sub(result_base)/2{
         // An optional allocation refusal must not invalidate the original
         // full region measurement or its independently calibrated outputs.
-        match landmark_stream::Collector::new_with_budget(usize::try_from(w)?,usize::try_from(h)?,cores.len(),polar,reserve){
+        match landmark_stream::Collector::new_with_partial_budget(usize::try_from(w)?,usize::try_from(h)?,cores.len(),polar,partial,reserve){
             Ok(collector)=>{admit(&mut held,memory,statistic_cap)?;result_base+=landmark_result;Some(collector)},
             Err(_)=>None,
         }

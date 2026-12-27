@@ -11,11 +11,12 @@ fn smooth_weight(r:[f64;4],x:f64,y:f64)->f64{
     let t=(2.*((x-r[0]).min(r[2]-x)/(r[2]-r[0])).min((y-r[1]).min(r[3]-y)/(r[3]-r[1]))).clamp(0.,1.);
     t*t*(3.-2.*t)
 }
-fn measurements(plan:&Projection,raw:&[u8],u:usize,fit:[usize;4],active:&BTreeSet<usize>,b:&mut Budget<'_>)->Result<Vec<Light>>{
+fn measurements(plan:&Projection,raw:&[u8],u:usize,fit:[usize;4],active:&BTreeSet<usize>,ownership:Option<&[usize]>,b:&mut Budget<'_>)->Result<Vec<Light>>{
     let[left,top,fw,fh]=fit;let mut stats=vec![Light::default();plan.regions.len()];
     // Exactly the same authored image-plane support and visible display
     // luminance convention as ordinary Theme raster review.
     for &i in active{
+        if !plan.regions[i].plane{continue;}
         let [a,z,c,d]=plan.regions[i].bounds;
         let(x0,y0,x1,y1)=((a*fw as f64).floor()as usize,(z*fh as f64).floor()as usize,(c*fw as f64).ceil()as usize,(d*fh as f64).ceil()as usize);
         for y in y0..y1.min(fh){b.charge((x1-x0)as u64*24,0)?;for x in x0..x1.min(fw){
@@ -24,7 +25,26 @@ fn measurements(plan:&Projection,raw:&[u8],u:usize,fit:[usize;4],active:&BTreeSe
             stats[i].mass+=1.;stats[i].sum+=light;
         }}
     }
+    if let Some(owner)=ownership{
+        if owner.len()!=fw*fh{return Err("E_SHAPE: actual visible illumination support".into());}
+        for y in 0..fh{b.charge(fw as u64*24,0)?;for x in 0..fw{
+            let i=owner[y*fw+x];if !active.contains(&i)||i>=plan.regions.len()||plan.regions[i].plane{continue;}
+            let at=((top+y)*u+left+x)*4;
+            let light=(0.2126*raw[at]as f64+0.7152*raw[at+1]as f64+0.0722*raw[at+2]as f64)/255.;
+            stats[i].mass+=1.;stats[i].sum+=light;
+        }}
+    }
     Ok(stats)
+}
+fn ownership(plan:&Projection,raw:&[u8],u:usize,fit:[usize;4],b:&mut Budget<'_>)->Result<Vec<usize>>{
+    let [left,top,fw,fh]=fit;let n=fw.checked_mul(fh).ok_or("E_LIMIT: visible light support")?;
+    let mut bytes=Vec::with_capacity(n.checked_mul(4).ok_or("E_LIMIT: visible light bytes")?);
+    let mut pixels=Vec::with_capacity(n);
+    for y in 0..fh{b.charge(fw as u64*12,0)?;for x in 0..fw{
+        let at=((top+y)*u+left+x)*4;let rgba=&raw[at..at+4];bytes.extend_from_slice(rgba);
+        pixels.push([rgba[0]as f64/255.,rgba[1]as f64/255.,rgba[2]as f64/255.]);
+    }}
+    let (owner,_,_)=visible_ownership(plan,&pixels,&bytes,fw,fh,b)?;Ok(owner)
 }
 fn violation(ratio:f64,range:[f64;2])->f64{
     if ratio<range[0]{libm::log(range[0]/ratio)}else if ratio>range[1]{libm::log(ratio/range[1])}else{0.}
@@ -67,12 +87,25 @@ pub(crate) fn correction(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,
     let[left,top,fw,fh]=fit;
     if [u,v,fw,fh].contains(&0)||left.checked_add(fw).is_none_or(|x|x>u)||top.checked_add(fh).is_none_or(|y|y>v)||
         u.checked_mul(v).and_then(|n|n.checked_mul(4))!=Some(raw.len()){return Err("E_SHAPE: exact whole illumination support".into())}
-    // Image-plane observations are explicitly authored illumination
-    // apertures. No inferred object/material ownership from a swatch.
-    let eligible=plan.relations.iter().filter(|r|r.kind=="light-ratio"&&r.strength>0.&&r.range[1]>0.&&plan.regions[r.from].plane&&plan.regions[r.to].plane).collect::<Vec<_>>();
+    // Explicit image-plane support and independently attributed visible
+    // objects are distinct. A visible role requires an actual style-valid
+    // source anchor, not an inferred owner from its region title/bounds.
+    let has_anchor=|i:usize|plan.regions[i].plane||plan.regions[i].swatch.is_some();
+    let wants_visible=plan.relations.iter().any(|r|r.kind=="light-ratio"&&r.strength>0.&&r.range[1]>0.&&
+        has_anchor(r.from)&&has_anchor(r.to)&&(!plan.regions[r.from].plane||!plan.regions[r.to].plane));
+    // Real crop/attribution workspace including both measured ownership
+    // arrays and the existing raw output. Preserve the plane-only route
+    // when the additional independent observation cannot fit.
+    let visible_bytes=(fw as u64).saturating_mul(fh as u64).saturating_mul(96).saturating_add(raw.len()as u64);
+    let visible_work=(fw as u64).saturating_mul(fh as u64).saturating_mul(plan.regions.len()as u64*80+256);
+    let prior_owner=if wants_visible&&visible_bytes<=b.limits.memory_bytes&&visible_work<=b.limits.work.saturating_sub(b.work){
+        Some(ownership(&plan,raw,u,fit,b)?)
+    }else{None};
+    let eligible=plan.relations.iter().filter(|r|r.kind=="light-ratio"&&r.strength>0.&&r.range[1]>0.&&
+        has_anchor(r.from)&&has_anchor(r.to)&&((plan.regions[r.from].plane&&plan.regions[r.to].plane)||prior_owner.is_some())).collect::<Vec<_>>();
     let active=eligible.iter().flat_map(|r|[r.from,r.to]).collect::<BTreeSet<_>>();
     if active.is_empty(){return Ok(None)}
-    let before=measurements(&plan,raw,u,fit,&active,b)?;
+    let before=measurements(&plan,raw,u,fit,&active,prior_owner.as_deref(),b)?;
     let eligible_count=eligible.len();let mut relations=Vec::new();let mut edges=Vec::new();let mut wanted=false;
     for r in eligible{
         b.charge(64,0)?;let Some(a)=before[r.from].mean()else{continue};let Some(z)=before[r.to].mean()else{continue};
@@ -93,7 +126,11 @@ pub(crate) fn correction(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,
         let at=((top+y)*u+left+x)*4;if raw[at+3]==0{continue}
         let(px,py)=((x as f64+0.5)/fw as f64,(y as f64+0.5)/fh as f64);
         let(mut sum,mut mass)=(0.,0.);
-        for &i in &active{let weight=smooth_weight(plan.regions[i].bounds,px,py);sum+=weight*shift[i];mass+=weight;}
+        for &i in &active{
+            let weight=if plan.regions[i].plane{smooth_weight(plan.regions[i].bounds,px,py)}
+                else if prior_owner.as_ref().is_some_and(|owner|owner[y*fw+x]==i){1.}else{0.};
+            sum+=weight*shift[i];mass+=weight;
+        }
         if mass==0.||sum==0.{continue}
         // A single display RGB scale preserves channel ratios (before
         // code quantization), and the actual gamut admits a common gain.
@@ -106,7 +143,14 @@ pub(crate) fn correction(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,
         if output[at..at+3]!=raw[at..at+3]{changed+=1;}
     }}
     if changed==0{return Ok(None)}
-    let after=measurements(&plan,&output,u,fit,&active,b)?;
+    let after_owner=if let Some(before_owner)=&prior_owner{
+        let actual=ownership(&plan,&output,u,fit,b)?;
+        // No brightness candidate may lose, gain or reassign actual
+        // visible ownership, including a neighboring unrelated subject.
+        if actual!=*before_owner{return Ok(None);}
+        Some(actual)
+    }else{None};
+    let after=measurements(&plan,&output,u,fit,&active,after_owner.as_deref(),b)?;
     let mut witnesses=Vec::new();let mut improved=false;
     for (r,original,error) in relations{
         let Some(a)=after[r.from].mean()else{return Ok(None)};let Some(z)=after[r.to].mean()else{return Ok(None)};
@@ -120,6 +164,6 @@ pub(crate) fn correction(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,
     }
     if !improved{return Ok(None)}
     Ok(Some((output,json!({"schema":LIGHT_FIELD,"source":plan.authority,"relations":witnesses,"unresolvedImagePlaneRelations":unresolved,"changedProjectionPixels":changed,
-        "simultaneousDifferenceConstraints":true,"actualDisplayRatiosObserved":true,"rawSourcePixelsPasted":false,
+        "simultaneousDifferenceConstraints":true,"actualDisplayRatiosObserved":true,"independentlyAttributedVisibleSupport":after_owner.is_some(),"rawSourcePixelsPasted":false,
         "physicalRadianceEstablished":false,"artisticAcceptance":"unreviewed"}))))
 }

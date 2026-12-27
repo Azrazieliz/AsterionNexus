@@ -85,7 +85,7 @@ internal object NexusVoicePhrases {
 
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
                 signal:CancellationSignal,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,
-                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,backingHarmony:Boolean=false,backingHarmonyPolicy:String=NexusOriginalHarmony.POLICY,delivery:NexusVoiceDelivery?=null,
+                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,backingHarmony:Boolean=false,backingHarmonyPolicy:String=NexusOriginalHarmony.POLICY,delivery:NexusVoiceDelivery?=null,originalSpeechScript:String?=null,
                 progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
@@ -216,6 +216,35 @@ internal object NexusVoicePhrases {
         }else false
         val joinEnabled=lexicalHistoryEnabled&&!formerJoinRetained&&lexicalInfo?.optString("phraseJoinPolicy")==NexusVoiceJoin.POLICY
         if(joinEnabled)identity.put("voicePhraseJoinPolicy",NexusVoiceJoin.POLICY)
+        val originalJoins=if(literalText&&originalSinging==null&&route==null&&approvedTask==null&&originalSpeechScript!=null)
+            NexusVoiceAutoJoins.plan(originalSpeechScript,lines.map{it.getString("text")})else null
+        val previousJoin=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/${p.digest(identity)}")
+        val previousJoinRetained=if(originalJoins!=null&&previousJoin.isDirectory){
+            require(previousJoin.canonicalFile==previousJoin)
+            File(previousJoin,"0.json").isFile||File(previousJoin,"0.json.bak").isFile||
+                File(previousJoin,"phrases.wav").length()>44L||File(previousJoin,"audio-publication.signed").isFile||
+                File(previousJoin,"audio-publication.signed.bak").isFile
+        }else false
+        val naturalJoins=originalJoins?.takeUnless{previousJoinRetained}
+        if(naturalJoins!=null)identity.put("automaticPhraseJoinPolicy",NexusVoiceAutoJoins.POLICY)
+            .put("automaticPhraseSourceDigest",p.digest(checkNotNull(originalSpeechScript)))
+            .put("automaticPhraseJoinDigest",p.digest(JSONArray(naturalJoins.continued)))
+        val exactPause:((Int,Long)->Long)?=originalSinging?.let{it::pause}?:naturalJoins?.let{it::pause}
+        val pausePolicy="asterion.voice-observed-pause-conditioning/1"
+        val priorPause=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/${p.digest(identity)}")
+        val priorPauseRetained=if(priorPause.isDirectory){
+            require(priorPause.canonicalFile==priorPause)
+            File(priorPause,"0.json").isFile||File(priorPause,"0.json.bak").isFile||
+                File(priorPause,"phrases.wav").length()>44L||File(priorPause,"audio-publication.signed").isFile||
+                File(priorPause,"audio-publication.signed.bak").isFile
+        }else false
+        val pauseInfo=if(lines.size>1&&!priorPauseRetained&&route==null&&approvedTask==null&&(requiredVoice==null||knowledgeContinuity))
+            lexicalInfo?:knowledgeInfo?:NexusVisualKnowledge.read(c,pin,signal){native->
+                JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect")
+                    .put("expected",pin.revision).toString())).also{require(it.getString("revision")==pin.revision)}
+            }else null
+        val pauseConditioning=pauseInfo?.optString("pauseConditioningPolicy")==pausePolicy
+        if(pauseConditioning)identity.put("voicePauseConditioningPolicy",pausePolicy)
         val key=p.digest(identity)
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/$key")
         require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
@@ -225,6 +254,9 @@ internal object NexusVoicePhrases {
         if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,key,project,signal,::current){record,length->
                 pagedRecovery=record.has("phraseTimeline")
                 checkPublication(record,length,maximumWave,reference)
+                if(pauseConditioning)require(record.getString("voicePauseConditioningPolicy")==pausePolicy)
+                if(naturalJoins!=null)for(field in listOf("automaticPhraseJoinPolicy","automaticPhraseSourceDigest","automaticPhraseJoinDigest"))
+                    require(record.getString(field)==identity.getString(field))
                 if(approvedTask!=null)require(p.same(approvedTask.witness(),record.getJSONObject("signedTask")))
                 delivery?.let{require(p.same(it.wire(),record.getJSONObject("voiceDelivery")))}
                 if(requiredVoice!=null){
@@ -401,13 +433,14 @@ internal object NexusVoicePhrases {
             require(!lexicalEnabled||continuityEnabled&&limits.optString("lexicalContinuationPolicy")==lexicalPolicy)
             require(!lexicalHistoryEnabled||limits.optString("lexicalHistoryPolicy")==lexicalHistoryPolicy)
             require(!joinEnabled||limits.optString("phraseJoinPolicy")==NexusVoiceJoin.POLICY)
+            require(!pauseConditioning||continuityEnabled&&limits.optString("pauseConditioningPolicy")==pausePolicy)
             val tailEnabled=continuityEnabled&&limits.optString("causalTailProjection")=="asterion.voice-acoustic-short-tail/1"
             var continuityState:JSONObject?=null
             var observedVoiceFrames=0L
             val inventory=NexusVoiceInventory.read(limits,pin.revision)
             val rate=inventory.rate
             val maximum=inventory.samples.toLong()
-            val clock=NexusVoiceScore.bounds(lines,inventory,gapMs,route!=null,signal::throwIfCanceled,route?.phraseSequence==true,originalSinging?.let{it::pause})
+            val clock=NexusVoiceScore.bounds(lines,inventory,gapMs,route!=null,signal::throwIfCanceled,route?.phraseSequence==true,exactPause)
             val gap=clock.gap
             val lower=clock.minimumWave
             require(lower<=maximumWave){"Allow at least ${clock.minimumMiB} MiB for the notes and pauses."}
@@ -434,7 +467,9 @@ internal object NexusVoicePhrases {
                         val continuity=JSONObject().put("policy","asterion.voice-causal-continuity/1").put("root",key).put("phrase",index)
                         if(index>0)continuity.put("previous",checkNotNull(continuityState){"The verified prior Voice continuity state is missing."})
                         if(joinEnabled)continuity.put("join",JSONObject().put("policy",NexusVoiceJoin.POLICY)
-                            .put("pauseFrames",if(index==0)0L else gap))
+                            .put("pauseFrames",exactPause?.invoke(index,gap)?:if(index==0)0L else gap))
+                        if(pauseConditioning)continuity.put("acousticPause",JSONObject().put("policy",pausePolicy)
+                            .put("frames",exactPause?.invoke(index,gap)?:if(index==0)0L else gap))
                         request.put("continuity",continuity)
                     }
                     if(lexicalEnabled)request.put("lexicalContinuation",JSONObject().put("policy",activeLexicalPolicy)
@@ -478,7 +513,7 @@ internal object NexusVoicePhrases {
                     }
                     if(index==0)channels=count
                     require(count==channels){"Vocal channel layout changed"}
-                    val pause=Math.toIntExact(originalSinging?.pause(index,gap)?:if(index==0)0L else gap)
+                    val pause=Math.toIntExact(exactPause?.invoke(index,gap)?:if(index==0)0L else gap)
                     val firstFrame=Math.addExact(frames,pause)
                     val lastFrame=Math.addExact(firstFrame,n)
                     val words=Math.multiplyExact(channels,n)
@@ -545,6 +580,13 @@ internal object NexusVoicePhrases {
                             body.getInt("rate")==rate&&body.getLong("observedFrames")==observedVoiceFrames&&
                             body.getString("lastWavSha256")==record.getString("wavSha256")&&p.sha.matches(body.getString("lastPcmSha256"))&&
                             !body.getBoolean("claimsCanonicalIdentity"))
+                        if(pauseConditioning){
+                            require(body.getString("pauseConditioningPolicy")==pausePolicy&&body.getLong("pauseBeforeFrames")==pause.toLong())
+                            if(index>0){
+                                val conditioned=record.getJSONObject("continuityConditioning")
+                                require(conditioned.getString("pauseConditioningPolicy")==pausePolicy&&conditioned.getLong("observedSilenceFrames")==pause.toLong())
+                            }
+                        }else require(!body.has("pauseConditioningPolicy"))
                         if(knowledgeContinuity){
                             val digest=body.getString("selectedKnowledgeDigest");require(p.sha.matches(digest))
                             continuityState?.let{previous->require(previous.getJSONObject("body").getString("selectedKnowledgeDigest")==digest)}
@@ -596,7 +638,7 @@ internal object NexusVoicePhrases {
                     NexusArrangement.header(frames,rate,channels),signal::throwIfCanceled)
                 if(pad!=0)identity.put("wavePadBytes",pad)
                 NexusVoicePhraseAudio.finalizedDigest(out,frames,rate,channels,gap,pin.revision,key,chain,
-                    lines.size,{i->NexusVoiceTimeline.read(dir,i)},pad,block,signal::throwIfCanceled,originalSinging?.let{it::pause})
+                    lines.size,{i->NexusVoiceTimeline.read(dir,i)},pad,block,signal::throwIfCanceled,exactPause)
             }
             signal.throwIfCanceled()
             // The grant is for this explicit render, not part of the seeded
@@ -858,11 +900,12 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         val needsCheck=checked!=null&&script.isNotBlank()&&pause!=null&&limit!=null
         var forecast by remember(script,checked,pause,limit,measured,listening,phraseSequence,eventChoice){mutableStateOf<NexusVoiceScore.Preview?>(null)}
         var automatic by remember(script,checked,pause,limit,measured,listening,phraseSequence,eventChoice){mutableStateOf<NexusVoicePhrasePlan.Draft?>(null)}
-        LaunchedEffect(script,checked,pause,limit,measured,listening,phraseSequence,eventChoice){
+        LaunchedEffect(script,checked,pause,limit,measured,listening,phraseSequence,eventChoice,singingMode){
             if(checked!=null&&script.isNotBlank()&&pause!=null&&limit!=null){
                 val text=script
                 val event=eventChoice
                 val retainWords=listening
+                val authored=savedDirection?.takeIf{it.script==text}?.originalScript?:text
                 delay(120)
                 val inspection=withContext(Dispatchers.Default){
                     val task=currentCoroutineContext()
@@ -872,8 +915,11 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
                             val phone=requireNotNull(checked.phones.singleOrNull{it.id==event.phone&&it.event!=null}){"The acquired vocal expression is unavailable."}
                             require(NexusVoiceScore.line(checked,checkNotNull(phone.event).label,listOf(NexusVoiceScore.Pick(phone,null,null)),false)==event.line)
                         }
-                        val preview=NexusVoiceScore.preview(event?.line?:draft?.text?:text,checked,pause,limit,measured,retainWords,task::ensureActive,phraseSequence,
-                            literalText=simpleTask&&event==null)
+                        val prepared=event?.line?:draft?.text?:text
+                        val joins=if(simpleTask&&event==null&&!singingMode)
+                            NexusVoiceAutoJoins.plan(authored,NexusVoiceScript.rows(prepared,true).map{it.getString("text")})else null
+                        val preview=NexusVoiceScore.preview(prepared,checked,pause,limit,measured,retainWords,task::ensureActive,phraseSequence,
+                            literalText=simpleTask&&event==null,exactPause=joins?.let{it::pause})
                         draft to preview
                     }catch(e:IllegalArgumentException){null to NexusVoiceScore.Preview("",e.message?:"Review the text boundaries.")}
                 }
@@ -912,14 +958,16 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
                             scope.launch(Dispatchers.Main){if(active===signal)status=step}
                         }
                     }else prepared
+                    val originalSpeech=if(simpleTask&&expression==null&&!isSinging)
+                        savedDirection?.takeIf{it.script==script}?.originalScript?:script else null
                     val direction=if(!measured)NexusVoiceDirections.Direction(pin.sha,pin.revision,project,if(expression!=null)script else exactScript,simpleTask,seed,
                         checkNotNull(pause),checkNotNull(limit),chosen?.getString("sha256"),listening,
-                        script.takeIf{expression==null&&it!=exactScript},expression,originalPlan,delivery)else null
+                        originalSpeech?.takeIf{it!=exactScript}?:script.takeIf{expression==null&&it!=exactScript},expression,originalPlan,delivery)else null
                     val selected=chosen
                     if(direction!=null)savedDirection=direction
                     val saved=withContext(Dispatchers.IO){
                         direction?.let{NexusVoiceDirections.save(c,it)}
-                        NexusVoicePhrases.produce(c,pin,exactScript,seed,checkNotNull(pause),selected,listening,signal,checkNotNull(limit) shl 20,project=project,permit=permit,reopenOnly=inventory==null,literalText=simpleTask&&expression==null,singingPlan=originalPlan,delivery=delivery){step->
+                        NexusVoicePhrases.produce(c,pin,exactScript,seed,checkNotNull(pause),selected,listening,signal,checkNotNull(limit) shl 20,project=project,permit=permit,reopenOnly=inventory==null,literalText=simpleTask&&expression==null,singingPlan=originalPlan,delivery=delivery,originalSpeechScript=originalSpeech){step->
                             scope.launch(Dispatchers.Main){if(active===signal)status=step}
                         }
                     }

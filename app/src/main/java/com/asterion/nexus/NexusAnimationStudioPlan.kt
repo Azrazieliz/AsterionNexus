@@ -74,12 +74,9 @@ internal object NexusAnimationStudioPlan {
         val counts=allocate(frames,minimum,chunks.map{it.codePointCount(0,it.length).coerceAtLeast(1)})
         var first=0;return chunks.mapIndexed{i,chunk->val start=first;first=Math.addExact(first,counts[i]);Direction(chunk,start,first)}
     }
-    fun build(project:String?,mode:Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,rigGuidance:String?=null,automaticTransport:Boolean=false):E04Take{
-        require(seconds>0&&fps in 1..65535);val total=Math.multiplyExact(seconds,fps)
-        val exact=knowledge.map{it.getString("sha256")};require(exact.all(p.sha::matches)&&exact.distinct().size==exact.size)
-        require(knowledge.map{it.getString("namespace")}.distinct().size==knowledge.size)
-        require((mode==Mode.RIG)==(surface!=null));require(mode!=Mode.REFERENCE||references.isNotEmpty()){ "Choose at least one illustration to animate" }
+    private data class AuthoredClock(val brief:String,val direction:String,val sections:List<String>,val assigned:List<ArrayList<E04Original>>,val frames:List<Int>,val lastExtra:Boolean)
+    private fun authoredClock(mode:Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,total:Int,loop:Boolean,
+                              contextCapacity:Int?,splitRig:Boolean,exactRigClock:Boolean):AuthoredClock{
         val labels=knowledge.joinToString("; "){it.optString("title").ifBlank{it.getString("profile")}}
         val authored=plan.trim();val brief=when{
             authored.isNotEmpty()->authored
@@ -92,7 +89,7 @@ internal object NexusAnimationStudioPlan {
         val direction=if(cap==null||fullDirection.toByteArray(Charsets.UTF_8).size<cap/3)fullDirection else ""
         // Preserve the owner's physical cuts. Splitting a long paragraph
         // for the native token capacity must never reset temporal motion.
-        val sections=if(mode!=Mode.PLANNED&&!(mode==Mode.RIG&&surface?.generalRigClip!=null))listOf(brief)else brief.split(paragraph).map{it.trim()}.filter{it.isNotBlank()}
+        val sections=if(mode!=Mode.PLANNED&&!(mode==Mode.RIG&&splitRig))listOf(brief)else brief.split(paragraph).map{it.trim()}.filter{it.isNotBlank()}
         require(sections.isNotEmpty()&&sections.size<=total){"The authored sequence has more shots than available frames"}
         // Preserve the supplied order. For an explicit multi-shot plan, distribute
         // actual reference moments over the shots, and retain every source.
@@ -105,7 +102,47 @@ internal object NexusAnimationStudioPlan {
         val minimum=assigned.mapIndexed{i,items->maxOf(1,items.size+if(sections.size==1&&loop&&items.isNotEmpty())1 else 0,
             if(lastExtra&&i==sections.lastIndex&&items.size==1)2 else 1,
             if(cap==null)1 else directionMinimum(sections[i]+direction,cap))}
-        val frames=allocate(total,minimum,sections.map{it.codePointCount(0,it.length).coerceAtLeast(1)})
+        val minimumClock=if(exactRigClock&&mode==Mode.RIG&&sections.size>1)minimum.mapIndexed{i,n->if(i==0)maxOf(n,2)else n}else minimum
+        val frames=allocate(total,minimumClock,sections.map{it.codePointCount(0,it.length).coerceAtLeast(1)})
+        return AuthoredClock(brief,direction,sections,assigned,frames,lastExtra)
+    }
+    /** Exact physical shot intervals, followed by the same native text
+     * windows used by ordinary full-rig production. No independent
+     * guide allocation based on paragraph length. */
+    internal fun rigDirections(plan:String,knowledge:List<JSONObject>,references:List<E04Original>,targetFrames:Int,loop:Boolean,
+                               contextCapacity:Int,splitRig:Boolean):List<Direction>{
+        val clock=authoredClock(Mode.RIG,plan,knowledge,references,targetFrames,loop,contextCapacity,splitRig,true)
+        val out=ArrayList<Direction>();var start=0
+        for((i,section)in clock.sections.withIndex()){
+            val n=clock.frames[i]
+            for(direction in timedDirections(section+clock.direction,contextCapacity-2,n))out.add(Direction(direction.text,Math.addExact(start,direction.first),Math.addExact(start,direction.end)))
+            start=Math.addExact(start,n)
+        }
+        require(start==targetFrames);return out
+    }
+    /** Map physical target boundaries once into actual observed guide
+     * samples, reserving one sample for each exact direction and two for
+     * the first actual motion observation. Identity rates retain exact
+     * target boundaries. The returned clock is part of the guide receipt. */
+    internal fun sampledDirections(directions:List<Direction>,targetFrames:Int,guideFrames:Int):List<Direction>{
+        require(directions.isNotEmpty()&&directions.first().first==0&&directions.last().end==targetFrames)
+        require(guideFrames>=maxOf(2,directions.size+1)){"The authored motion changes need more actual guide samples; increase the duration."}
+        var start=0
+        return directions.mapIndexed{i,direction->
+            require(i==0||directions[i-1].end==direction.first)
+            val scaled=(direction.end.toLong()*guideFrames+targetFrames/2)/targetFrames
+            val end=if(i==directions.lastIndex)guideFrames else scaled.toInt().coerceIn(start+if(i==0)2 else 1,guideFrames-(directions.size-i-1))
+            Direction(direction.text,start,end).also{start=end}
+        }
+    }
+    fun build(project:String?,mode:Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
+              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,rigGuidance:String?=null,automaticTransport:Boolean=false,rigAuthoredClock:Boolean=false):E04Take{
+        require(seconds>0&&fps in 1..65535);val total=Math.multiplyExact(seconds,fps)
+        val exact=knowledge.map{it.getString("sha256")};require(exact.all(p.sha::matches)&&exact.distinct().size==exact.size)
+        require(knowledge.map{it.getString("namespace")}.distinct().size==knowledge.size)
+        require((mode==Mode.RIG)==(surface!=null));require(mode!=Mode.REFERENCE||references.isNotEmpty()){ "Choose at least one illustration to animate" }
+        val clock=authoredClock(mode,plan,knowledge,references,total,loop,contextCapacity,mode==Mode.RIG&&surface?.generalRigClip!=null,rigAuthoredClock)
+        val brief=clock.brief;val direction=clock.direction;val sections=clock.sections;val assigned=clock.assigned;val frames=clock.frames;val lastExtra=clock.lastExtra
         val shots=sections.mapIndexed{i,section->
             val items=assigned[i]
             val keys=if(lastExtra&&i==sections.lastIndex&&items.size==1){listOf(E04OriginalKey(0,items[0]),E04OriginalKey(frames[i]-1,items[0]))}
@@ -128,9 +165,9 @@ internal object NexusAnimationStudioPlan {
         var active=0;var overlap=1;for((_,change)in events){active+=change;overlap=maxOf(overlap,active)}
         val cues=rawCues.map{it.copy(gain=1.0/overlap)}
         val take=E04Take(project.orEmpty(),name=when(mode){Mode.PLANNED->"Animated sequence";Mode.REFERENCE->"Animated illustration";Mode.RIG->"Animated 3D model"},
-            fps=fps,shots=shots,knowledge=exact,cues=cues,shotMotion=mode!=Mode.RIG&&knowledge.any{it.optString("profile")=="K06"},
+            fps=fps,shots=shots,knowledge=exact,cues=cues,shotMotion=mode!=Mode.RIG&&knowledge.any(NexusMotionPhaseCooperation::hasTrajectory),
             studioBrief=brief,studioLoop=loop,studioSteps=steps,studioResolution=resolution,studioRigGuidance=rigGuidance,studioRigTimeline=mode==Mode.RIG&&surface?.generalRigClip!=null&&sections.size>1,
-            studioMotionTimeline=mode!=Mode.RIG&&knowledge.any{it.optString("profile")=="K06"},studioKeyContinuity=true)
+            studioMotionTimeline=mode!=Mode.RIG&&knowledge.any(NexusMotionPhaseCooperation::hasTrajectory),studioKeyContinuity=true)
         require(take.check()==total);return take
     }
 }

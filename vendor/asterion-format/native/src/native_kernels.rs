@@ -761,6 +761,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     }
     if q["kernel"]=="tensor.flow"&&q["inputs"]["controls"].get("artworkGlobalFrame").is_some(){
         value["artworkGlobalFrameExecuted"]=json!(true);
+        if q["inputs"]["controls"]["artworkGlobalFrame"]["schema"]=="asterion.artwork-field-frame/2"{value["artworkGlobalBandExecuted"]=json!(owned_inference::artwork_frame::BAND);}
     }
     if q["kernel"]=="tensor.flow"&&source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(4))&&q["inputs"]["controls"]["animationVelocityProbe"]==true{value["animationVelocityProbe"]=json!(true);}
     Ok(value)

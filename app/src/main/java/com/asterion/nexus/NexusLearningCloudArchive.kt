@@ -32,8 +32,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 
 /** Owner-bound cold backup of accepted immutable executable packages.
- * Package and signed optimizer history remain distinct; no local edition is
- * evicted merely because an upload was requested. Ordinary creation continues
+ * Package and signed optimizer history remain distinct; only independently
+ * verified superseded local archive copies may be reclaimed. Ordinary creation continues
  * to use its best locally available edition. The exact remote bytes can
  * restore a missing retained package into a bounded private workspace.
  */
@@ -150,6 +150,107 @@ internal object NexusLearningCloudArchive {
         require(offset==pin.bytes);active();revision.requireDetails(client.fileDetails(path(pin)))
     }
 
+    private const val receiptRoom=(8L shl 20)+512L
+    private fun receiptName(sha:String,pin:NexusPrivateReviewSource.Binding)="nexus-$sha-${pin.profile}-${pin.sha}-receipt.bin"
+    /** A remotely retained model must have its exact ordered reconstruction
+     * roster on the same account, not only unnamed byte blocks and a local
+     * cache. A separate signed link binds the actual remote manifest bytes. */
+    private fun publishReceipt(c:Context,pin:NexusPrivateReviewSource.Binding,receipt:AtomicFile,client:FgTeraboxClient,
+                               account:NduSettings.UploadAccount,folderId:Long,signal:CancellationSignal,stop:AtomicBoolean,active:()->Unit){
+        val local=receipt.baseFile
+        require(local.canonicalFile==local&&local.length() in 1..receiptRoom)
+        val plan=local.inputStream().buffered().use{
+            NduBoundUpload.scan(it,local.length(),NduTeraboxClient.chunkSizeFor(local.length()),{signal.throwIfCanceled();stop.get()})
+        }
+        val name=receiptName(plan.sha256,pin);val path="$folder/$name"
+        val link=sidecar(receipt,".remote")
+        val known=NexusPhoneReview.load(link,32L shl 10)
+        if(known!=null){
+            require(known.getString("schema")=="nexus.retained-cloud-receipt-anchor/1"&&
+                known.getString("browser")==account.browserScope&&known.getLong("folderId")==folderId&&
+                known.getString("name")==name&&known.getString("sha256")==plan.sha256&&known.getLong("bytes")==plan.bytes)
+            active()
+            FgCloudRevision.Selection(path,known.getLong("objectId"),plan.bytes,known.getLong("modified"),plan.md5)
+                .requireDetails(client.selectedFileDetails(path))
+            return
+        }
+        active()
+        val uploader=NduTeraboxClient(account.token,account.host);uploader.connect();active()
+        val accepted=uploader.uploadPinned(c,Uri.EMPTY,name,folder,account.scope,plan,
+            {signal.throwIfCanceled();stop.get()},{_,_->},destinationCheck=active,openPrivate={local.inputStream()})
+        val details=client.selectedFileDetails(path)
+        val revision=FgCloudRevision.Selection(path,FgCloudRevision.number(details,"fs_id",-1L),plan.bytes,
+            FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(details,"server_mtime",-1L)),plan.md5)
+        revision.requireDetails(details)
+        require(accepted.path==path&&accepted.size==plan.bytes&&accepted.fsId==revision.objectId&&accepted.hashVerified)
+        val digest=MessageDigest.getInstance("SHA-256");val buffer=ByteArray(128*1024);var remaining=plan.bytes
+        client.openRangeStream(path,0,remaining,revision).use{input->
+            while(remaining>0){
+                signal.throwIfCanceled();val n=input.read(buffer,0,minOf(remaining,buffer.size.toLong()).toInt())
+                require(n>0);digest.update(buffer,0,n);remaining-=n
+            }
+            require(input.read()==-1)
+        }
+        require(p.hex(digest.digest())==plan.sha256){"Cloud archive reconstruction receipt differs"}
+        revision.requireDetails(client.selectedFileDetails(path));active()
+        NexusPhoneReview.save(link,JSONObject().put("schema","nexus.retained-cloud-receipt-anchor/1")
+            .put("browser",account.browserScope).put("folderId",folderId).put("name",name)
+            .put("sha256",plan.sha256).put("bytes",plan.bytes).put("objectId",revision.objectId)
+            .put("modified",revision.modified),16 shl 10)
+    }
+    /** Recover missing local metadata only for the previously pinned package,
+     * the explicitly selected account and the operator's original signature.
+     * Cloud filenames or unverified remote JSON are never accepted as a
+     * local activation or permission. */
+    private fun recoverReceipt(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject?{
+        val upload=NexusCloudPublication.directDestination(c)?:return null
+        val scope=NduSettings.browserForReceipt(c,upload)?:return null
+        val account=NduSettings.uploadAccount(c,scope)?.takeIf{it.scope==upload}?:return null
+        val client=FgTeraboxClient.forScope(c,scope);client.requireScope(scope)
+        val folderId=client.directoryIdentity(scope,folder);require(folderId>0)
+        val wanted=Regex("nexus-([0-9a-f]{64})-${pin.profile}-${pin.sha}-receipt\\.bin")
+        val candidates=ArrayList<NexusOrganizationListing.Child>()
+        NexusOrganizationListing.walk(c,client,scope,folder,{signal.isCanceled},folderId,refresh=true){_,row->
+            if(!row.folder&&wanted.matches(row.name))candidates.add(row)
+        }
+        for(row in candidates){
+            signal.throwIfCanceled();require(NduSettings.stillAuthorized(c,account))
+            val hash=checkNotNull(wanted.matchEntire(row.name)).groupValues[1]
+            val size=FgCloudRevision.number(row.raw,"size",-1L)
+            if(size !in 1..receiptRoom)continue
+            val temp=File.createTempFile(".cloud-receipt-",".part",root(c))
+            try{
+                val details=client.selectedFileDetails(row.path)
+                val md5=FgCloudRevision.checksum(details.optString("md5"))?:continue
+                val exact=FgCloudRevision.Selection(row.path,row.id,size,
+                    FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(details,"server_mtime",-1L)),md5)
+                exact.requireDetails(details)
+                val digest=MessageDigest.getInstance("SHA-256");val buffer=ByteArray(128*1024);var remaining=size
+                client.openRangeStream(row.path,0,size,exact).use{input->
+                    FileOutputStream(temp).use{out->
+                        while(remaining>0){
+                            signal.throwIfCanceled();val n=input.read(buffer,0,minOf(remaining,buffer.size.toLong()).toInt())
+                            require(n>0);digest.update(buffer,0,n);out.write(buffer,0,n);remaining-=n
+                        }
+                        require(input.read()==-1);out.fd.sync()
+                    }
+                }
+                if(p.hex(digest.digest())!=hash)continue
+                val body=NexusPhoneReview.load(AtomicFile(temp),receiptRoom,true)?:continue
+                if(!(matches(body,pin)||NexusLearningCloudShards.matches(body,pin))||
+                    body.optString("browser")!=scope||body.optLong("folderId")!=folderId)continue
+                exact.requireDetails(client.selectedFileDetails(row.path));client.requireScope(scope)
+                require(NexusCloudPublication.directDestination(c)==upload&&NduSettings.stillAuthorized(c,account))
+                val target=record(c,pin,scope);val out=target.startWrite()
+                try{temp.inputStream().use{it.copyTo(out)};signal.throwIfCanceled();target.finishWrite(out)}
+                catch(error:Throwable){target.failWrite(out);throw error}
+                sync(root(c));return body
+            }catch(_:Exception){signal.throwIfCanceled()}
+            finally{temp.delete()}
+        }
+        return null
+    }
+
     private fun one(c:Context,pin:NexusPrivateReviewSource.Binding,client:FgTeraboxClient,
                     account:NduSettings.UploadAccount,folderId:Long,stop:AtomicBoolean,signal:CancellationSignal){
         val scope=account.browserScope
@@ -169,6 +270,7 @@ internal object NexusLearningCloudArchive {
             if(NexusLearningCloudShards.matches(known,pin)){
                 require(known.getString("browser")==scope&&known.getLong("folderId")==folderId)
                 NexusLearningCloudShards.verifyManifest(root(c),known,pin,client,::active)
+                publishReceipt(c,pin,receipt,client,account,folderId,signal,stop,::active)
                 return
             }
             require(matches(known,pin)&&known.getLong("folderId")==folderId)
@@ -178,6 +280,7 @@ internal object NexusLearningCloudArchive {
                 node.modified==known.getLong("modified")&&node.md5.equals(known.getString("md5"),true)){
                 "Verified cloud learning archive changed"
             }
+            publishReceipt(c,pin,receipt,client,account,folderId,signal,stop,::active)
             return
         }
         val local=NexusIntegratedExecutables.file(c,pin,signal)
@@ -187,6 +290,7 @@ internal object NexusLearningCloudArchive {
         // shared across accepted revisions and profiles in this account.
         if(pin.bytes>=NexusLearningCloudShards.threshold){
             NexusLearningCloudShards.backup(c,root(c),receipt,pin,local,client,account,folderId,signal,stop,::active)
+            publishReceipt(c,pin,receipt,client,account,folderId,signal,stop,::active)
             return
         }
         val plan=retainedPlan(receipt,pin,local,signal,stop)
@@ -217,6 +321,7 @@ internal object NexusLearningCloudArchive {
             .put("verification","exact-ordered-source-part-sha256-readback").put("verifiedParts",plan.parts.size),16 shl 10)
         // Only the metadata sidecars are redundant after full verification.
         sidecar(receipt,".plan").delete();sidecar(receipt,".readback").delete()
+        publishReceipt(c,pin,receipt,client,account,folderId,signal,stop,::active)
     }
     fun backup(c:Context,profile:String,stop:AtomicBoolean,signal:CancellationSignal):Boolean {
         val upload=NexusCloudPublication.directDestination(c)?:return true
@@ -238,13 +343,30 @@ internal object NexusLearningCloudArchive {
                 }
             require(folderId>0&&client.directoryIdentity(scope,folder)==folderId)
             for(pin in pins){active();one(c,pin,client,account,folderId,stop,signal)}
+            // Reclaim only app-owned superseded local archive copies for
+            // which both the package and its remote reconstruction receipt
+            // were already independently verified. Never upload arbitrary
+            // old trials to justify discarding them; never delete cloud data.
+            for(pin in NexusIntegratedExecutables.supersededArchiveTargets(c,profile)){
+                active()
+                val receipt=record(c,pin,scope)
+                if(!receipt.baseFile.isFile||!sidecar(receipt,".remote").baseFile.isFile)continue
+                try{
+                    one(c,pin,client,account,folderId,stop,signal)
+                    active()
+                    NexusIntegratedExecutables.reclaimSupersededArchive(c,pin,signal){
+                        !signal.isCanceled&&!stop.get()&&NexusCloudPublication.directDestination(c)==upload&&
+                            NduSettings.stillAuthorized(c,account)
+                    }
+                }catch(_:Exception){signal.throwIfCanceled()}
+            }
             // A newer accepted combination may have arrived during transfer.
             // Retry the fresh roster, not an obsolete recorded job snapshot.
             return pins.map{it.sha}.toSet()==NexusIntegratedExecutables.archiveTargets(c,profile).map{it.sha}.toSet()
         }finally{uploading.unlock()}
     }
 
-    /** Missing local package recovery, not an automatic local eviction.
+    /** Missing local archive package recovery.
      * Verify the exact remote provider pin and every restored byte, then
      * publish the private file atomically. The native opener verifies its
      * authorized signed contents separately. */
@@ -255,11 +377,15 @@ internal object NexusLearningCloudArchive {
         val lock=restores.computeIfAbsent(pin.profile){Any()}
         return synchronized(lock){
             if(Files.exists(target.toPath(),LinkOption.NOFOLLOW_LINKS))return@synchronized false
-            val rows=root(c).listFiles().orEmpty().filter{it.name.startsWith("${pin.profile}-${pin.sha}-")&&it.name.endsWith(".json")&&
+            var rows=root(c).listFiles().orEmpty().filter{it.name.startsWith("${pin.profile}-${pin.sha}-")&&it.name.endsWith(".json")&&
                 it.canonicalFile==it&&Files.isRegularFile(it.toPath(),LinkOption.NOFOLLOW_LINKS)}
                 .mapNotNull{runCatching{NexusPhoneReview.load(AtomicFile(it),(8L shl 20)+512L,true)}.getOrNull()}
                 .filter{matches(it,pin)||NexusLearningCloudShards.matches(it,pin)}.sortedByDescending{it.getLong("verifiedAt")}
-            if(rows.isEmpty())return@synchronized false
+            if(rows.isEmpty()){
+                val recovered=try{recoverReceipt(c,pin,signal)}catch(_:Exception){signal.throwIfCanceled();null}
+                if(recovered==null)return@synchronized false
+                rows=listOf(recovered)
+            }
             val parent=checkNotNull(target.parentFile)
             require(NexusPhoneBudget.spendable(parent)>=pin.bytes){"Not enough private storage to recover the accepted cloud edition"}
             val stop=AtomicBoolean(false)

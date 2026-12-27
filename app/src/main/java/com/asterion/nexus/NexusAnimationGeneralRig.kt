@@ -58,7 +58,7 @@ internal object NexusAnimationGeneralRig {
     fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,source:NexusIntegratedResults.Saved,project:String,knowledge:List<JSONObject>,
                 generated:JSONObject?,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal):E04Surface{
         val file=owner(c,source,project,signal)
-        val selected=knowledge.filter{it.optString("profile")=="K06"}
+        val selected=knowledge.filter(NexusMotionPhaseCooperation::hasTrajectory)
         val responsive=selected.filter(NexusResponsiveMotion::accepts);val visual=selected.filterNot(NexusResponsiveMotion::accepts)
         val rules=if(visual.isNotEmpty())NexusVisualKnowledge.resolve(c,visual,signal,motionStack=true)else if(responsive.isNotEmpty())JSONArray()else{
             val guide=checkNotNull(generated);require(guide.getString("schema")=="asterion.e04-generated-motion-guide/1"&&!guide.getBoolean("independentMotionCapture"))
@@ -75,7 +75,7 @@ internal object NexusAnimationGeneralRig {
             val responseBank=File(dir,"responsive.tmp");require(responseBank.canonicalFile==responseBank)
             try{
                 val q=JSONObject().put("mode","general-rig-build").put("motionRules",rules)
-                    .put("frames",frames).put("fps",fps).put("loop",loop).put("generatedReflectedCycle",generated!=null&&loop)
+                    .put("frames",frames).put("fps",fps).put("loop",loop).put("generatedReflectedCycle",generated!=null&&loop&&!generated.getJSONObject("law").optBoolean("cycle"))
                 if(responsive.isNotEmpty()){
                     val rig=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-inspect"))
                     val joints=rig.getJSONArray("joints")

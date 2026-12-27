@@ -388,9 +388,11 @@ internal object NexusArtworkKnowledge {
             for(i in 0 until rules.length()){
                 val rule=rules.getJSONObject(i);if(rule.optString("profile")!="K06")continue
                 val law=rule.getJSONObject("model")
-                motion.put(JSONObject().put("source",rule.getString("sha256")).put("kind",law.getString("kind"))
+                val summary=JSONObject().put("source",rule.getString("sha256")).put("kind",law.getString("kind"))
                     .put("fps",law.optInt("fps")).put("intervals",law.optJSONArray("tracks")?.length()?:0)
-                    .put("cycle",law.optBoolean("cycle",false)))
+                    .put("cycle",law.optBoolean("cycle",false))
+                rule.optJSONObject("motionAcquiredContext")?.let{summary.put("acquiredOriginalVideoSemantics",it)}
+                motion.put(summary)
             }
             if(motion.length()>0)context.put("motionKnowledge",motion)
         }

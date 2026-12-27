@@ -63,7 +63,7 @@ internal object NexusAnimationStudioJobs {
             // exact selected rig and authored request before durable worker
             // admission. The worker can pause and resume the same guide.
             val model=requireNotNull(rigModel);require(model.profile=="E03")
-            val pending=JSONObject().put("model",NexusIntegratedResults.uri(c,model).toString()).put("modelSha256",model.sha)
+            val pending=JSONObject().put("authoredRigClock","e04.authored-rig-clock/1").put("model",NexusIntegratedResults.uri(c,model).toString()).put("modelSha256",model.sha)
                 .put("plan",plan).put("references",JSONArray(references.map{it.json()})).put("seconds",seconds).put("fps",fps).put("loop",loop)
                 .put("sounds",JSONArray(sounds.map{it.json()})).put("steps",steps).put("resolution",detail?.let{JSONArray(listOf(it.first,it.second))})
             q.put("pendingRig",pending)
@@ -149,12 +149,13 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     .put("mode","inspect").put("studioControls",true).put("expected",pin.revision).toString())).also{require(it.getString("revision")==pin.revision&&it.getString("namespace")==pin.namespace)}}
                 val file=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,model)).second
                 val legacy=runCatching{NexusCreativeRig.reopen(file,model)}.isSuccess;signal.throwIfCanceled()
-                val anchor=if(!legacy&&refs.isEmpty()&&selected.none{it.optString("profile")=="K06"})NexusAnimationGeneralRig.opening(c,pin,model,project,layout.getInt("width"),layout.getInt("height"),signal)else null
-                val guide=if(selected.none{it.optString("profile")=="K06"})NexusAnimationRigGuide.create(c,pin,layout,model,project,plan,selected,refs,fps,loop,steps,total,signal,anchor,!legacy,::progress)else null
+                val exactClock=request.optString("authoredRigClock")=="e04.authored-rig-clock/1"
+                val anchor=if(!legacy&&refs.isEmpty()&&selected.none(NexusMotionPhaseCooperation::hasTrajectory))NexusAnimationGeneralRig.opening(c,pin,model,project,layout.getInt("width"),layout.getInt("height"),signal)else null
+                val guide=if(selected.none(NexusMotionPhaseCooperation::hasTrajectory))NexusAnimationRigGuide.create(c,pin,layout,model,project,plan,selected,refs,fps,loop,steps,total,signal,anchor,!legacy,exactClock,::progress)else null
                 progress("Solving the actual model's rig over the selected duration")
                 val surface=if(legacy)NexusAnimationRigMotion.construct(c,model,project,selected,total,fps,loop,signal,guide?.law)
                     else NexusAnimationGeneralRig.prepare(c,pin,model,project,selected,guide?.law,total,fps,loop,signal)
-                val prepared=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.RIG,plan,selected,refs,seconds,fps,loop,audio,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id)
+                val prepared=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.RIG,plan,selected,refs,seconds,fps,loop,audio,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id,rigAuthoredClock=exactClock)
                 val result=NexusAnimationTakes.save(base,prepared);signal.throwIfCanceled()
                 require(NexusAnimationStudioJobs.retainPreparedTake(c,id,generation,result)){"The Animation job no longer owns this preparation"};result
             }

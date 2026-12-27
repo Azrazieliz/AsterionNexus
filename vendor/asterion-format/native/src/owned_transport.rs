@@ -448,13 +448,28 @@ struct SurfaceAgreement{
     current:Option<usize>,
     frequencies:std::collections::BTreeMap<Option<(usize,usize)>,u64>,
     samples:u64,pairs:u64,mixed:usize,
+    ownership:Option<(Vec<bool>,Vec<Option<(usize,bool)>>)>,
 }
 impl SurfaceAgreement{
-    fn new(labels:Vec<(usize,usize)>,pixels:usize)->Self{Self{labels,values:vec![0.;pixels],current:None,frequencies:Default::default(),samples:0,pairs:0,mixed:0}}
+    fn new(labels:Vec<(usize,usize)>,pixels:usize)->Self{Self{labels,values:vec![0.;pixels],current:None,frequencies:Default::default(),samples:0,pairs:0,mixed:0,ownership:None}}
+    fn with_ownership(mut self,opaque:Vec<bool>,pixels:usize)->Self{self.ownership=Some((opaque,vec![None;pixels]));self}
     fn finish_pixel(&mut self){
         if let Some(i)=self.current.take(){if self.samples>=2{
             self.values[i]=if self.frequencies.len()==1{1.}else{(2.*(self.pairs as f64)/(self.samples as f64*(self.samples-1)as f64)).min(f64::from_bits(1f64.to_bits()-1))};
             self.mixed+=usize::from(self.frequencies.len()>1);
+            if let Some((opaque,owners))=&mut self.ownership{
+                // Different material interfaces may belong to the same
+                // actual object. Require unanimous first geometry and separately
+                // report opaque support, not majority vote.
+                let mut agreed=None;let mut complete=true;let mut fully_opaque=true;
+                for label in self.frequencies.keys(){
+                    let Some((object,material))=*label else{complete=false;break};
+                    if agreed.is_some_and(|v|v!=object){complete=false;break;}
+                    fully_opaque&=opaque.get(material).copied().unwrap_or(false);
+                    agreed=Some(object);
+                }
+                if complete{owners[i]=agreed.map(|object|(object,fully_opaque));}
+            }
         }}
         self.frequencies.clear();self.samples=0;self.pairs=0;
     }
@@ -468,7 +483,7 @@ impl SurfaceAgreement{
         self.samples=self.samples.checked_add(1).ok_or("E_LIMIT: first optical surface samples")?;Ok(())
     }
 }
-fn run_prepared(program:&Value,inputs:&Value,camera:&Value,prepared:&mut PreparedScene,b:&mut Budget,c:&AtomicBool,visibility:bool)->Result<Value>{
+fn run_prepared(program:&Value,inputs:&Value,camera:&Value,prepared:&mut PreparedScene,b:&mut Budget,c:&AtomicBool,visibility:bool,ownership:bool)->Result<Value>{
     let(width,height,window)=window_extent(program,inputs)?;
     let PreparedScene{scene,quadrature,response,samples,maximum_bounces,roulette,epsilon,camera_motion,motion_keys,shutter,initial_media}=prepared;
     let(n,samples,maximum_bounces,roulette,epsilon,motion_keys,shutter)=(quadrature.len(),*samples,*maximum_bounces,*roulette,*epsilon,*motion_keys,*shutter);
@@ -484,7 +499,14 @@ fn run_prepared(program:&Value,inputs:&Value,camera:&Value,prepared:&mut Prepare
         reserve(b,pixels,8+std::mem::size_of::<Value>())?;
         reserve(b,scene.triangles.len(),std::mem::size_of::<(usize,usize)>())?;
         reserve(b,samples.min(scene.triangles.len().saturating_add(1)),128)?;
-        Some(SurfaceAgreement::new(scene.triangles.iter().map(|t|(t.object,t.material)).collect(),pixels))
+        let agreement=SurfaceAgreement::new(scene.triangles.iter().map(|t|(t.object,t.material)).collect(),pixels);
+        if ownership{
+            reserve(b,pixels,std::mem::size_of::<Option<(usize,bool)>>()+3*std::mem::size_of::<Value>())?;
+            reserve(b,scene.materials.len(),1)?;
+            // An initial optical medium can scatter before the geometric
+            // hit; such a path cannot establish opaque subject support.
+            Some(agreement.with_ownership(scene.materials.iter().map(|m|initial_media.is_empty()&&matches!(m.kind.as_str(),"diffuse"|"conductor")).collect(),pixels))
+        }else{Some(agreement)}
     }else{None};
     let sampled=sampling::run_observed(program,inputs,width,height,samples,seed_bytes,b,c,|pixel,rng,b,c|{
         b.charge(1,c)?;let wavelength=(rng.next(b,c)?*n as f64)as usize;
@@ -520,6 +542,12 @@ fn run_prepared(program:&Value,inputs:&Value,camera:&Value,prepared:&mut Prepare
         result["firstSurfaceVisibility"]=json!({"schema":"asterion.transport-first-surface-agreement/1","shape":[height,width],
             "values":v.values,"mixedPixels":v.mixed,"productionSamplesOnly":true,"additionalRays":0,"class":"object-material-or-environment",
             "opaqueIdentityEstablished":false});
+        if let Some((_,owners))=v.ownership{
+            let observed=owners.iter().filter(|v|v.is_some()).count();
+            let opaque=owners.iter().filter(|v|v.is_some_and(|(_,opaque)|opaque)).count();
+            result["firstObjectGeometry"]=json!({"schema":"asterion.transport-first-object-geometry/1","shape":[height,width],
+                "objects":owners,"unanimousPixels":observed,"opaquePixels":opaque,"productionSamplesOnly":true,"additionalRays":0,"semanticIdentityEstablished":false});
+        }
     }
     Ok(result)
 }
@@ -533,7 +561,7 @@ pub fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result
     let native=&inputs[program["sceneInput"].as_str().ok_or("E_TYPE: owned native scene role")?];
     let camera=&inputs[program["cameraInput"].as_str().ok_or("E_TYPE: actual camera role")?];
     let mut prepared=prepare(program,native,camera,b,c)?;
-    run_prepared(program,inputs,camera,&mut prepared,b,c,false)
+    run_prepared(program,inputs,camera,&mut prepared,b,c,false,false)
 }
 /// A private physically prepared source: the policy and camera are immutable
 /// members, not caller-overridable future inputs. The cache's owning native
@@ -555,11 +583,15 @@ impl PreparedWindow{
     pub(crate) fn cacheable(&self)->bool{self.owned.motion_keys==0}
     pub(crate) fn render(&mut self,extent:[usize;2],full:[usize;2],origin:[usize;2],seed:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let inputs=json!({"extent":extent,"seed":seed,"detailWindow":{"fullExtent":full,"origin":origin}});
-        run_prepared(&self.program,&inputs,&self.camera,&mut self.owned,b,c,false)
+        run_prepared(&self.program,&inputs,&self.camera,&mut self.owned,b,c,false,false)
+    }
+    pub(crate) fn render_ownership(&mut self,extent:[usize;2],full:[usize;2],origin:[usize;2],seed:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        let inputs=json!({"extent":extent,"seed":seed,"detailWindow":{"fullExtent":full,"origin":origin}});
+        run_prepared(&self.program,&inputs,&self.camera,&mut self.owned,b,c,true,true)
     }
     pub(crate) fn render_visible(&mut self,extent:[usize;2],full:[usize;2],origin:[usize;2],seed:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let inputs=json!({"extent":extent,"seed":seed,"detailWindow":{"fullExtent":full,"origin":origin}});
-        run_prepared(&self.program,&inputs,&self.camera,&mut self.owned,b,c,true)
+        run_prepared(&self.program,&inputs,&self.camera,&mut self.owned,b,c,true,false)
     }
 }
 
@@ -653,6 +685,16 @@ impl PreparedWindow{
         assert!((accepted-c0/PI*16.*connection.transmission*connection.geometry).abs()<1e-9);
         native["materials"][0]["roughness"]=json!(0.2);let rough=prepare(&program,&native,&camera,&mut b,&c)?;
         assert!(matches!(specular::connect(&rough.scene,p,l,0,&[],1e-6,&mut rng,&mut b,&c)?,specular::Outcome::Unsupported));
+        Ok(())
+    }
+    #[test]fn first_object_geometry_distinguishes_material_seams_transmitters_and_competing_objects()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<20,10000);
+        let mut observations=SurfaceAgreement::new(vec![(7,0),(7,1),(8,0),(7,2)],4).with_ownership(vec![true,true,false],4);
+        for triangle in [Some(0),Some(1)]{observations.sample(0,triangle,&mut b,&cancel)?;}
+        for triangle in [Some(0),Some(2)]{observations.sample(1,triangle,&mut b,&cancel)?;}
+        for triangle in [Some(0),Some(3)]{observations.sample(2,triangle,&mut b,&cancel)?;}
+        for triangle in [Some(0),None]{observations.sample(3,triangle,&mut b,&cancel)?;}
+        observations.finish_pixel();assert_eq!(observations.ownership.unwrap().1,vec![Some((7,true)),None,Some((7,false)),None]);
         Ok(())
     }
     #[test]fn first_surface_pair_agreement_groups_actual_triangle_seams_but_not_occluders()->Result<()>{

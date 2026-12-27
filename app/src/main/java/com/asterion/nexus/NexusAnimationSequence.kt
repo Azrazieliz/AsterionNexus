@@ -239,7 +239,7 @@ internal object NexusAnimationSequence {
         // A plain cut has no dependency on the optional Knowledge shelf.
         // An explicitly selected revision is still mandatory, never skipped.
         val selected=approvedTask?.knowledge(c)?:kotlin.run{
-            val available=if(take.knowledge.isEmpty())emptyList()else NexusVisualKnowledge.list(c,"E04",signal,responsiveRig=take.shots.all{it.surface?.skin!=null})
+            val available=if(take.knowledge.isEmpty())emptyList()else NexusVisualKnowledge.list(c,"E04",signal,responsiveRig=take.shots.all{it.surface?.let{surface->surface.skin!=null||surface.generalRigClip!=null}==true})
             take.knowledge.map{sha->available.singleOrNull{it.getString("sha256")==sha}
                 ?:error("A selected Knowledge revision is no longer available")}
         }
@@ -257,7 +257,7 @@ internal object NexusAnimationSequence {
         // Keep its exact source revision in delivery/readback without
         // misrepresenting it as a learned plate conditioning tensor.
         for(row in selected.filter(NexusResponsiveMotion::accepts)){
-            require(take.shots.all{it.surface?.skin!=null}&&!take.shotMotion)
+            require(take.shots.all{it.surface?.let{surface->surface.skin!=null||surface.generalRigClip!=null}==true}&&!take.shotMotion)
             NexusKnowledgeFiles.requireStudySelection(c,row)
             closure.put(NexusResponsiveMotion.pin(row))
         }

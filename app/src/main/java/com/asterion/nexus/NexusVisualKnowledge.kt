@@ -409,6 +409,10 @@ internal object NexusVisualKnowledge {
             checkPins(metadata.getJSONArray("dependencies"),data.getJSONArray("parents"))
             val rule=rule(native,pin.profile,wires?.let{map->{raw:String->map[pin.sha]=raw}}).put("profile",pin.profile).put("namespace",pin.namespace)
                 .put("revision",pin.revision).put("sha256",pin.sha).put("manifestChunk",metadata.getString("manifestChunk"))
+            if(pin.profile=="K06"){
+                val motion=data.optJSONObject("evaluation")?.optJSONObject("motion")
+                NexusMotionAcquiredEvidence.context(motion,data.optString("revision"))?.let{rule.put("motionAcquiredContext",it)}
+            }
             if(pin.profile=="K01"){
                 val identity=payload.getJSONObject("data").getJSONObject("character").getJSONObject("identity").getString("canonicalForm")
                 require(rule.getJSONObject("model").getString("identity")==identity&&identity==(NexusCharacterReceipt.identity(row)?:row.getString("title")))
@@ -850,6 +854,8 @@ internal object NexusVisualKnowledge {
                 .put("originals",originals).put("parents",JSONArray()).put("motionRegions",regions)
                 .put("motionTransport",NexusOriginalMotionRasters.TRANSPORT)
                 .put("motionOriginalStage",held.witness()).put("motionOriginalRasters",rasterPins)
+            if(creator.kind=="integrated"&&prior==null&&signedCreator==null)
+                request.put("motionAcquiredInterpretationPolicy","original-raster-windows/1")
             model?.let{request.put("predecessor",it)}
             NexusPhoneBudget.ready(c,signal)
             if(creator.kind=="knowledge"){

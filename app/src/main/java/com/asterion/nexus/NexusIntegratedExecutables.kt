@@ -29,6 +29,19 @@ internal object NexusIntegratedExecutables {
         file.name.endsWith(".diagnosis.json")||file.name.endsWith(".outcome.json")
     private val monitors=profiles.associateWith{Any()}
     private val trainingLocks=profiles.associateWith{java.util.concurrent.locks.ReentrantLock()}
+    // This is only a tiny process-local exact verification cache, not a
+    // model cache or a limit on accepted/active editions. A fresh process,
+    // key change, writable inode or any identity/clock change verifies anew.
+    private val inspected=android.util.LruCache<String,InspectionStamp>(64)
+    private data class InspectionStamp(val device:Long,val inode:Long,val bytes:Long,val mode:Int,
+        val modifiedSec:Long,val modifiedNanos:Long,val changedSec:Long,val changedNanos:Long,val links:Long)
+    private fun immutableStamp(file:File):InspectionStamp?=runCatching{
+        val stat=android.system.Os.lstat(file.path)
+        if(!android.system.OsConstants.S_ISREG(stat.st_mode)||(stat.st_mode and 146)!=0||stat.st_size<=0L)
+            return@runCatching null // 0222: do not trust a writable inode
+        InspectionStamp(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mode,
+            stat.st_mtim.tv_sec,stat.st_mtim.tv_nsec,stat.st_ctim.tv_sec,stat.st_ctim.tv_nsec,stat.st_nlink.toLong())
+    }.getOrNull()
 
     private fun root(c: Context) = File(c.noBackupFilesDir.canonicalFile, "nexus-integrated-executables").also {
         check(it.canonicalFile == it && (it.isDirectory || it.mkdirs() || it.isDirectory))
@@ -627,12 +640,29 @@ internal object NexusIntegratedExecutables {
         val pin = selected.binding
         val restored=if(file==File(slot(c,pin.profile),pin.sha+".asterion")&&!Files.exists(file.toPath(),LinkOption.NOFOLLOW_LINKS))
             NexusLearningCloudArchive.restore(c,pin,file,signal)else false
-        require(file.canonicalFile == file && file.isFile && file.length() == pin.bytes &&
-            (restored||digest(file, signal) == pin.sha)) { "The retained learned state changed" }
+        require(file.canonicalFile == file && Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS) &&
+            file.length() == pin.bytes) { "The retained learned state changed" }
+        val owned=file==File(slot(c,pin.profile),pin.sha+".asterion")
+        // Only seal an exact app-owned package with no other linked
+        // authority. External inputs and staging files keep full validation.
+        if(owned&&immutableStamp(file)==null)runCatching{
+            if(android.system.Os.lstat(file.path).st_nlink.toLong()==1L)file.setReadOnly()
+        }
+        val before=if(owned)immutableStamp(file)else null
         NexusNativeHost.initialize(c)
         val options = p.copy(selected.admission.trust).put("revision", pin.revision)
             .put("preservedBaselineSha256", pin.sha).put("compute", false).put("edit", false)
         NexusNativeTaskOptions.applyOpeningGrant(options, selected.admission)
+        val proofKey=p.digest(JSONObject().put("file",file.path).put("sha256",pin.sha).put("namespace",pin.namespace)
+            .put("revision",pin.revision).put("profile",pin.profile).put("manifest",selected.manifest)
+            .put("options",options).put("publication",selected.creatorArtworkAdmission?:JSONObject.NULL))
+        val reused=before!=null&&inspected.get(proofKey)==before
+        // Avoid a redundant full byte scan and closure walk only after
+        // validating this immutable inode and this exact authority/opening
+        // in this process. Native authorization and operational routes
+        // still reopen on every invocation.
+        require(restored||reused||digest(file,signal)==pin.sha){"The retained learned state changed"}
+        signal.throwIfCanceled()
         NexusResidentBudget.requireInspection(c,options)
         NativePackage.openEmbedded(file, options.toString(), NexusNativeHost.workspaceLibrary(c)).use { native ->
             signal.setOnCancelListener(native::cancel)
@@ -642,7 +672,7 @@ internal object NexusIntegratedExecutables {
                     capabilities.getString("profile") == pin.profile &&
                     capabilities.getString("namespace") == pin.namespace &&
                     capabilities.getString("revision") == pin.revision)
-                require(observe(native,file,pin.profile,pin.namespace,pin.revision,
+                if(!reused)require(observe(native,file,pin.profile,pin.namespace,pin.revision,
                     selected.admission.maximumStoreBytes)==selected.manifest)
                 require(JSONObject(native.request("{\"method\":\"derivativeValidate\"}"))
                     .getString("state") == "structurally-admissible")
@@ -671,6 +701,11 @@ internal object NexusIntegratedExecutables {
                 }
                 signal.throwIfCanceled()
             } finally { signal.setOnCancelListener(null) }
+        }
+        signal.throwIfCanceled()
+        if(before!=null){
+            require(immutableStamp(file)==before){"The verified learned file changed during inspection"}
+            inspected.put(proofKey,before)
         }
         coalescePublication(c,file,selected,signal)
     }
@@ -725,11 +760,12 @@ internal object NexusIntegratedExecutables {
      * Candidate or chronological unvalidated files never become cloud
      * archive obligations; independently needed specialty routes survive. */
     internal fun archiveTargets(c:Context,profile:String):List<NexusPrivateReviewSource.Binding> =
-        locked(c,profile){dir->
-            val snapshot=state(dir,profile);val list=snapshot.getJSONArray("revisions")
-            if(list.length()==0)return@locked emptyList()
+        locked(c,profile){dir->archiveTargetsLocked(dir,state(dir,profile),profile)}
+    private fun archiveTargetsLocked(dir:File,snapshot:JSONObject,profile:String):List<NexusPrivateReviewSource.Binding>{
+            val list=snapshot.getJSONArray("revisions")
+            if(list.length()==0)return emptyList()
             val head=list.getString(list.length()-1)
-            val actual=routing(dir,snapshot,profile)?:return@locked emptyList()
+            val actual=routing(dir,snapshot,profile)?:return emptyList()
             val required=linkedSetOf(head,actual.general.binding.sha)
             NexusMeasuredProduction.retainedCombination(actual.allMeasured).forEach{required.add(it.pin.sha)}
             snapshot.optJSONObject("activation")?.takeIf{it.optString("candidate")==head}?.let{
@@ -738,8 +774,71 @@ internal object NexusIntegratedExecutables {
             }
             val accepted=(0 until list.length()).map(list::getString).toSet()
             require(required.all{it in accepted})
-            required.map{sha->revision(dir,sha,profile,snapshot).also{require(!it.candidate)}.binding}
+            // An independently qualified scoped component can stay active
+            // from a retained trial without promoting an entire edition.
+            // Preserve that actual accepted competence, not every trial.
+            val scope=snapshot.optJSONObject(routeField(profile))
+            val scoped=scope?.let{route->
+                val owner=route.getString("candidate")
+                val base=route.getString("baseline")
+                val held=snapshot.getJSONArray("retainedTrials")
+                require(base in accepted&&(0 until held.length()).any{held.getString(it)==owner})
+                require(base==head||compatibleScope(dir,snapshot,profile,route))
+                val qualification=checkNotNull(outcome(dir,owner)).getJSONObject("qualification")
+                val certificate=qualification.getJSONObject("certificate")
+                val verified=qualification.getJSONObject("verification")
+                NexusJointActivation.requireAuthority(certificate,snapshot.optJSONObject("competenceAuthorities"))
+                require(NexusScopedCoexistence.fixed(profile,checkNotNull(scopedCapability(profile)),base,route,certificate,verified))
+                required.add(base);required.add(owner);owner
+            }
+            return required.map{sha->revision(dir,sha,profile,snapshot).also{require(!it.candidate||sha==scoped)}.binding}
+    }
+
+    /** Only superseded accepted immutable packages, never a pending trial,
+     * the current general/learned head, live scoped specialist, retained
+     * independently useful measured route or the immediate predecessor.
+     * The archive worker must independently verify the exact remote bytes
+     * and their signed reconstruction manifest before asking to reclaim. */
+    internal fun supersededArchiveTargets(c:Context,profile:String):List<NexusPrivateReviewSource.Binding> =
+        locked(c,profile){dir->
+            val snapshot=state(dir,profile)
+            if(snapshot.optJSONObject("learning")!=null||(snapshot.optJSONArray("candidates")?.length()?:0)>0)
+                return@locked emptyList()
+            val protected=archiveTargetsLocked(dir,snapshot,profile).map{it.sha}.toSet()
+            val accepted=snapshot.getJSONArray("revisions")
+            (0 until accepted.length()).map(accepted::getString).filter{sha->
+                sha !in protected&&File(dir,"$sha.asterion").let{file->
+                    file.canonicalFile==file&&Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS)
+                }
+            }.map{revision(dir,it,profile,snapshot).also{r->require(!r.candidate)}.binding}
         }
+    /** The local archive cache is recoverable from exact cloud data. Recheck
+     * every live production pointer under the state lock; only unlink a
+     * single-link, read-only, unchanged app-owned inode whose bytes equal
+     * the previously accepted pin. Signed history and remote data remain. */
+    internal fun reclaimSupersededArchive(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,
+                                          stillBound:()->Boolean):Long=locked(c,pin.profile){dir->
+        signal.throwIfCanceled()
+        val snapshot=state(dir,pin.profile)
+        if(snapshot.optJSONObject("learning")!=null||(snapshot.optJSONArray("candidates")?.length()?:0)>0||
+            archiveTargetsLocked(dir,snapshot,pin.profile).any{it.sha==pin.sha})return@locked 0L
+        val accepted=snapshot.getJSONArray("revisions")
+        if((0 until accepted.length()).none{accepted.getString(it)==pin.sha})return@locked 0L
+        require(revision(dir,pin.sha,pin.profile,snapshot).binding==pin)
+        val file=File(dir,"${pin.sha}.asterion")
+        if(file.canonicalFile!=file||!Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS)||file.length()!=pin.bytes)
+            return@locked 0L
+        val before=immutableStamp(file)?:return@locked 0L
+        if(before.links!=1L||!stillBound())return@locked 0L
+        require(digest(file,signal)==pin.sha&&immutableStamp(file)==before){"Superseded learned archive changed"}
+        val allocated=android.system.Os.lstat(file.path).st_blocks
+        signal.throwIfCanceled()
+        if(!stillBound()||immutableStamp(file)!=before)return@locked 0L
+        Files.delete(file.toPath())
+        val fd=android.system.Os.open(dir.path,android.system.OsConstants.O_RDONLY,0)
+        try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+        Math.multiplyExact(allocated,512L)
+    }
 
     private data class Routing(val general:Revision,val approved:JSONObject?,val limited:NexusMeasuredProduction.Route?,
                                val unchangedExternalOperators:Boolean=true,val allMeasured:List<NexusMeasuredProduction.Route> = emptyList())
@@ -1823,6 +1922,7 @@ internal object NexusIntegratedExecutables {
         signal.throwIfCanceled()
         s.put(field,route)
         retire(dir,s,pin)
+        NexusLearningCloudArchive.schedule(c,profile)
     }
     fun stopScoped(c:Context,profile:String,capability:String,route:JSONObject,reason:String)=locked(c,profile){dir->
         val s=state(dir,profile)
