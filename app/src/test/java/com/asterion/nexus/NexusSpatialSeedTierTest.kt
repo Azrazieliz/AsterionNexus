@@ -21,25 +21,28 @@ class NexusSpatialSeedTierTest{
             for(tier in listOf(studio,large,professional)){
                 val folder=generateSequence(File(System.getProperty("user.dir"))){it.parentFile}
                     .map{File(it,"vendor/asterion-format/native/src")}.first{it.isDirectory}
-                val stream=if(tier.key.endsWith("-morph-surface-v5")){
-                    val label=stem+"_training_seed_"+tier.key.replace("-morph-surface-v5","_reference_v1")+".part"
+                val stream=if(tier.key.endsWith("-assembly-surface-v6")){
+                    val label=stem+"_training_seed_"+tier.key.replace("-assembly-surface-v6","_reference_v1")+".part"
                     val parts=folder.listFiles().orEmpty().filter{it.name.startsWith(label)}.sortedBy{it.name}
                     assertTrue(parts.isNotEmpty());assertTrue(parts.all{it.length()<=(1L shl 20)})
                     SequenceInputStream(Collections.enumeration(parts.map{it.inputStream()}))
                 }else File(folder,stem+"_training_seed_"+tier.key.removeSuffix("-appearance-memory-v1")+".json.gz").inputStream()
                 val descriptor=GZIPInputStream(stream).bufferedReader().use{JSONObject(it.readText())}.getJSONObject("sourceTier")
-                if(tier.key.endsWith("-morph-surface-v5")){
-                    assertEquals(tier.key.replace("-morph-surface-v5","-reference-v1"),descriptor.getString("id"))
+                if(tier.key.endsWith("-assembly-surface-v6")){
+                    assertEquals(tier.key.replace("-assembly-surface-v6","-reference-v1"),descriptor.getString("id"))
                     NexusSpatialSeedTier.verify(profile,descriptor.getString("id"),JSONObject().put("sourceTier",descriptor))
                     // Native source fixture proves the exact v2 derivation;
                     // this host test isolates the selector's declaration check.
-                    val v3=tier.key.replace("-morph-surface-v5","-pbr-rig-reference-v3")
+                    val v3=tier.key.replace("-assembly-surface-v6","-pbr-rig-reference-v3")
                     descriptor.put("derivedFromSourceTier",v3.replace("-pbr-rig-reference-v3","-rig-reference-v2")).put("nativeRigSurfaceCurriculum","actual-original-bind-palette/2").put("nativeMaterialMapCurriculum","glTF-PBR-map-role/3").put("id",v3)
                     NexusSpatialSeedTier.verify(profile,v3,JSONObject().put("sourceTier",descriptor))
-                    val v4=tier.key.replace("-morph-surface-v5","-unmapped-pbr-rig-v4")
+                    val v4=tier.key.replace("-assembly-surface-v6","-unmapped-pbr-rig-v4")
                     descriptor.put("derivedFromSourceTier",v3).put("nativeUnmappedSurfaceCurriculum","actual-original-unmapped-surface/4").put("id",v4)
                     NexusSpatialSeedTier.verify(profile,v4,JSONObject().put("sourceTier",descriptor))
-                    descriptor.put("derivedFromSourceTier",v4).put("nativeMorphSurfaceCurriculum","actual-original-morph-basis/5").put("id",tier.key)
+                    val v5=tier.key.replace("-assembly-surface-v6","-morph-surface-v5")
+                    descriptor.put("derivedFromSourceTier",v4).put("nativeMorphSurfaceCurriculum","actual-original-morph-basis/5").put("id",v5)
+                    NexusSpatialSeedTier.verify(profile,v5,JSONObject().put("sourceTier",descriptor))
+                    descriptor.put("derivedFromSourceTier",v5).put("nativeAssemblySurfaceCurriculum","actual-shared-world-source-assembly/6").put("id",tier.key)
                 }
                 if(tier.key.endsWith("-appearance-memory-v1")){
                     assertEquals(tier.key.removeSuffix("-appearance-memory-v1"),descriptor.getString("id"))

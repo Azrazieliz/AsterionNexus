@@ -10,6 +10,14 @@ import org.json.JSONObject
  * ordinary standalone run; it is not a decomposition of a mixed recording.
  * Reopening the exact plan reuses its native retained windows and results. */
 internal object NexusLayeredSound {
+    const val SHARED_RHYTHM="asterion.sound-shared-master-rhythm/1"
+    /** A selected common tempo synchronizes only compatible musical layers;
+     * differently authored tempo, elapsed sound and explicit bar-memory
+     * layers keep their own clocks. Offset is the exact existing mix clock. */
+    internal fun sharedOrigins(parts:List<Prepared>,rate:Int,enabled:Boolean):List<Long?>{
+        return NexusSharedRhythm.origins(parts.map{part->NexusSharedRhythm.Track(part.layer.startUs,
+            part.bpm.takeIf{part.durationUs==null&&!part.layer.direction.barMemory})},rate,enabled)
+    }
     data class Layer(val direction:NexusSoundDirectionStore.Direction,val startUs:Long,val level:Double){
         init{require(startUs>=0&&level.isFinite()&&level>=0){"Check layer timing and level."}}
         fun wire()=JSONObject().put("direction",direction.wire()).put("startUs",startUs).put("level",level)
@@ -26,7 +34,7 @@ internal object NexusLayeredSound {
         }
     }
     data class Plan(val producer:String,val revision:String,val project:String,val layers:List<Layer>,
-                    val voices:List<VoiceLayer> = emptyList(),val voiceBalance:Boolean=false,val harmonyGain:Double?=null,val harmonyPolicy:String=NexusOriginalHarmony.POLICY){
+                    val voices:List<VoiceLayer> = emptyList(),val voiceBalance:Boolean=false,val harmonyGain:Double?=null,val harmonyPolicy:String=NexusOriginalHarmony.POLICY,val sharedRhythm:Boolean=false){
         init{
             require(NexusCorpusProtocol.sha.matches(producer)&&NexusCorpusProtocol.sha.matches(revision)&&layers.isNotEmpty()&&layers.size+voices.size>=2){
                 "Choose at least two authored layers, including a Sound direction."
@@ -38,6 +46,7 @@ internal object NexusLayeredSound {
             .put("revision",revision).put("project",project).put("layers",JSONArray(layers.map{it.wire()})).apply{
                 if(voices.isNotEmpty())put("voices",JSONArray(voices.map{it.wire()})).put("voiceBalance",voiceBalance)
                 if(harmonyGain!=null)put("harmonyGain",harmonyGain).put("harmonyPolicy",harmonyPolicy)
+                if(sharedRhythm)put("sharedRhythmPolicy",SHARED_RHYTHM)
             }
         companion object{
             fun read(row:JSONObject):Plan{
@@ -48,10 +57,11 @@ internal object NexusLayeredSound {
                     require(row.getString("harmonyPolicy") in setOf(NexusOriginalHarmony.POLICY,NexusOriginalHarmony.LEGACY_POLICY));row.getDouble("harmonyGain")
                 }else null
                 require(voices==null||voices.length()>0)
+                if(row.has("sharedRhythmPolicy"))require(row.getString("sharedRhythmPolicy")==SHARED_RHYTHM)
                 return Plan(row.getString("producer"),row.getString("revision"),row.getString("project"),
                     List(layers.length()){Layer.read(layers.getJSONObject(it))},
                     voices?.let{v->List(v.length()){VoiceLayer.read(v.getJSONObject(it))}}?:emptyList(),
-                    if(voices!=null)row.getBoolean("voiceBalance")else false,harmony,if(harmony!=null)row.getString("harmonyPolicy")else NexusOriginalHarmony.POLICY)
+                    if(voices!=null)row.getBoolean("voiceBalance")else false,harmony,if(harmony!=null)row.getString("harmonyPolicy")else NexusOriginalHarmony.POLICY,row.has("sharedRhythmPolicy"))
             }
         }
     }
@@ -107,6 +117,7 @@ internal object NexusLayeredSound {
             "This edition's sample layout exceeds the current native Sound mixer."
         }
         val prepared=plan.layers.map{prepare(it,snapshot.layout,snapshot.oneCopy)}
+        val rhythmOrigins=sharedOrigins(prepared,snapshot.layout.rate,plan.sharedRhythm&&snapshot.layout.sharedRhythm)
         // Preflight the actual aggregate clock. No layer is shortened to make
         // the other layers fit; offsets are what the owner explicitly chose.
         val total=prepared.maxOf{Math.addExact(NexusSampleClock.startFrame(it.layer.startUs,snapshot.layout.rate),it.frames)}
@@ -171,7 +182,7 @@ internal object NexusLayeredSound {
             progress("Layer ${i+1}/${prepared.size} · ${d.title}")
             val saved=NexusArrangement.run(c,pin,part.brief,part.lines,part.bpm,part.beats,part.bars,
                 d.seed,artist(part.layer),signal,d.search,part.maximumWave,project=plan.project,
-                barMemory=d.barMemory,durationUs=part.durationUs){status->
+                barMemory=d.barMemory,durationUs=part.durationUs,sharedRhythmOrigin=rhythmOrigins[i]){status->
                 progress("Layer ${i+1}/${prepared.size} · $status")
             }
             val sound=E04Sound.approve(c,saved,signal,plan.project)

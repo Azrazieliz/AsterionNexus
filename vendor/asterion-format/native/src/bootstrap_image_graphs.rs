@@ -258,6 +258,7 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
     crate::owned_artwork_corpus::radiance::verify_graph(profile,&arch["programs"]["native-conditioning"],b)?;
     crate::owned_artwork_corpus::foundation::verify_graph(profile,&arch["programs"][flow],&arch["programs"]["codec"],b)?;
     crate::owned_artwork_corpus::codec_radiance::verify_graph(profile,&arch["programs"]["codec"],b)?;
+    crate::owned_artwork_corpus::scene_grid::verify(arch,b)?;
     for role in ["codec", flow, "native-conditioning", "edit-localization"] {
         split(&mut heads, &arch["programs"][role], role, role==flow&&crate::owned_artwork_corpus::foundation_context::enabled(profile), b)?;
     }

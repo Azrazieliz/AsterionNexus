@@ -19,6 +19,7 @@ const REALISTIC_PROJECTION:&str="asterion.e02-native-corpus-codec-flow/1";
 #[path="owned_artwork_codec_radiance.rs"] pub(crate) mod codec_radiance;
 #[path="owned_artwork_foundation.rs"] pub(crate) mod foundation;
 #[path="owned_artwork_foundation_context.rs"] pub(crate) mod foundation_context;
+#[path="owned_artwork_scene_grid.rs"] pub(crate) mod scene_grid;
 #[path="owned_artwork_radiance.rs"] pub(crate) mod radiance;
 #[path="owned_artwork_growth.rs"] pub(crate) mod growth;
 #[path="owned_artwork_packed_growth.rs"] pub(crate) mod packed_growth;
@@ -50,7 +51,7 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     }
     if let Some(policy)=value.get("selfSupervision"){
         let schema=if architecture["profile"]=="E02"{"asterion.e02-same-original-interventions/1"}else{"asterion.e01-same-original-interventions/1"};
-        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=13).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"|"foundationNativeContext"))) ||
+        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=15).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"|"foundationNativeContext"|"globalSceneGrid"|"preciseNumericFields"))) ||
             policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none()||
             policy.get("localDetail").is_some_and(|v|v!=LOCAL_DETAIL||architecture["source"]["imageProfile"].get("artworkTextureCurriculum").is_none())||
             policy.get("reviewedRegions").is_some_and(|v|v!=reviewed_regions::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
@@ -59,6 +60,8 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
             policy.get("typedObservedFields").is_some_and(|v|(v!=typed_observation::POLICY&&v!=typed_observation::RELATIONAL_POLICY)||policy["regions"]!=true)||
             policy.get("reviewedSpatialFields").is_some_and(|v|v!=typed_observation::SPATIAL_POLICY||policy["typedObservedFields"]!=typed_observation::RELATIONAL_POLICY||policy["regions"]!=true)||
             policy.get("foundationNativeContext").is_some_and(|v|v!=foundation_context::POLICY||policy["reviewedSpatialFields"]!=typed_observation::SPATIAL_POLICY||policy["foundationEndpoint"]!=foundation::POLICY)||
+            policy.get("globalSceneGrid").is_some_and(|v|v!=scene_grid::POLICY||policy["foundationNativeContext"]!=foundation_context::POLICY)||
+            policy.get("preciseNumericFields").is_some_and(|v|v!=typed_observation::NUMERIC_POLICY||policy["reviewedSpatialFields"]!=typed_observation::SPATIAL_POLICY||policy["foundationNativeContext"]!=foundation_context::POLICY)||
             policy.get("radiancePyramid").is_some_and(|v|v!=radiance::POLICY||policy["regions"]!=true)||
             policy.get("foundationEndpoint").is_some_and(|v|v!=foundation::POLICY||policy["regions"]!=true)||
             policy.get("codecRadiance").is_some_and(|v|v!=codec_radiance::POLICY||policy["regions"]!=true||architecture["source"]["imageProfile"]["artworkDetailPacking"].get("interiorWeight").is_none()){
@@ -668,6 +671,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                         proof["relationalPagePolicy"]=json!(typed_observation::RELATIONAL_POLICY);proof["actualBridgePages"]=json!(bridges);
                         proof["selectedBridgePage"]=json!(index>=count-bridges);(page,index,count)
                     }else{crate::native_session::visual_selected_page(&construction,profile,&tokenizer["merges"],ordinal,b)?};
+                    if typed_observation::numeric_enabled(profile){proof["numericProjection"]=json!(typed_observation::NUMERIC_POLICY);}
                     typed=page;proof["selectedProductionPage"]=json!(index);proof["productionPages"]=json!(count);row["artworkTypedObservation"]=proof;
                 }else{crate::native_session::visual_fields(&construction,&architecture["source"]["imageProfile"],&tokenizer["merges"],&mut typed,b)?;}
                 for (key,value) in typed.as_object_mut().ok_or("E_INVARIANT: actual typed Artwork intervention")?.iter_mut(){
@@ -691,6 +695,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
             let native=row["preparation"].as_array().into_iter().flatten().find(|r|r["fields"]["media"]=="/media"&&r["sourceObservation"]["sha256"]==hash)
                 .map(|r|&r["sourceObservation"]).ok_or("E_EVIDENCE: exact Foundation typed original receipt")?;
             let mut proof=json!({"schema":foundation_context::POLICY,"originalSha256":hash,"claimsCanonicalTruth":false,"sourcePixelsFedToFlow":false});
+            if typed_observation::numeric_enabled(&architecture["source"]["imageProfile"]){proof["numericProjection"]=json!(typed_observation::NUMERIC_POLICY);}
             let construction=if let Some(metadata)=source_metadata(row,&hash)?{
                 let (observed,receipt)=typed_observation::construction_spatial(json!({}),metadata,&hash,native,&media.shape,&mask,b)?;
                 proof["actualObservation"]=receipt;observed

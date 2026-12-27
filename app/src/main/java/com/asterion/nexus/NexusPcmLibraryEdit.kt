@@ -52,7 +52,8 @@ internal object NexusPcmLibraryEdit {
             "Free space for the edited WAV and its verified Library copy"
         }
         val identity="nexus-pcm-edit-v1:${item.sha256}:${plan.first}:${plan.end}:${plan.channel}:${java.lang.Double.toHexString(plan.gainDb)}"+
-            (source.decodedSha?.let{":decoded:$it"}.orEmpty())
+            (source.decodedSha?.let{":decoded:$it"}.orEmpty())+
+            (if(plan.loopBlendFrames>0)":closed-loop-v1:${plan.loopBlendFrames}" else "")
         var scratch:File?=null
         try{
             registry.job(identity,"QUEUED",0,null)
@@ -88,7 +89,7 @@ internal object NexusPcmLibraryEdit {
                 require(NexusOriginalStore.matches(lease.file,item.length,item.sha256){active(signal)}){"Original changed during editing"}
                 exact(c,item);active(signal)
                 registry.job(identity,"VERIFIED",expected,null)
-                val label=if(plan.channel>=0)"channel ${plan.channel+1}" else "audio edit"
+                val label=if(plan.loopBlendFrames>0)"loop" else if(plan.channel>=0)"channel ${plan.channel+1}" else "audio edit"
                 val kept=output.inputStream().use{registry.ingestForPublication(it,
                     NexusDerivativePolicy.name(item.displayName,label,"wav"),"audio/wav","nexus-derivative",
                     "device",identity,expected,sha)}

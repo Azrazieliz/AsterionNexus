@@ -6,6 +6,7 @@ use std::collections::{BTreeMap,BTreeSet};
 use std::sync::atomic::AtomicBool;
 #[path="owned_spatial_corpus_rig_surface.rs"]pub(crate) mod rig;
 #[path="owned_spatial_corpus_morph_surface.rs"]pub(crate) mod morph;
+#[path="owned_spatial_corpus_assembly_surface.rs"]mod assembly;
 
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_SHAPE: actual source surface field".into())}
 fn cap(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().ok_or("E_TYPE: signed surface extent")?)?)}
@@ -69,7 +70,38 @@ fn connected(vertices:usize,faces:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Res
     Ok((components,loops,genus))
 }
 
+fn sequence_fields(wire:&str,t:usize,brief:usize,label:&str)->Result<Value>{
+    if wire.len().checked_add(1).is_none_or(|x|x>t){return Err("E_LIMIT: exact original native surface JSON exceeds the signed sequence capacity; enlarge actual topology or use finer complete windows".into());}
+    let mut tokens=vec![0;t];let mut targets=vec![-100;t];tokens[0]=1;
+    for (i,v) in wire.as_bytes().iter().enumerate(){targets[i]=8+*v as i64;tokens[i+1]=8+*v as i64;}
+    targets[wire.len()]=2;
+    let mut brief_tokens=vec![0;brief];brief_tokens[0]=1;
+    let mut at=1;
+    for ch in label.chars(){let mut utf=[0;4];let bytes=ch.encode_utf8(&mut utf).as_bytes();if at+bytes.len()>=brief{break;}
+        for v in bytes{brief_tokens[at]=8+*v as i64;at+=1;}}
+    brief_tokens[at]=2;
+    Ok(json!({"brief_tokens":tensor(&[1,brief],brief_tokens),"tokens":tensor(&[1,t],tokens),"targets":tensor(&[1,t],targets)}))
+}
 pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if selection["role"]=="surface-assembly"{
+        let limit=b.max_work;b.max_work=b.work.saturating_add(limit.saturating_sub(b.work)/2);
+        let combined=b.with_live_scope(|b|assembly::prepare(decoded,selection,policy,b,c));b.max_work=limit;
+        match combined{
+            Ok(Some(out))=>{
+                if let Ok(bytes)=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0){
+                    b.reserve(bytes)?;return Ok(out);
+                }
+            },
+            Ok(None)=>{},
+            Err(e)if ["E_BUDGET","E_LIMIT","E_RESOURCE","E_EVIDENCE","E_TOPOLOGY"].iter().any(|code|e.to_string().contains(code))=>{},
+            Err(e)=>return Err(e),
+        }
+        let mut original=selection.clone();original["role"]=json!("surface-morph");
+        return prepare_single(decoded,&original,policy,true,None,b,c);
+    }
+    prepare_single(decoded,selection,policy,true,None,b,c)
+}
+fn prepare_single(decoded:&Value,selection:&Value,policy:&Value,with_sequence:bool,worlds:Option<&[Option<crate::owned_spatial_corpus_patch::M4>]>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let events=&policy["events"];let t=cap(events,"tokenCapacity")?;let brief=cap(events,"briefCapacity")?;
         let patch_policy=crate::owned_spatial_corpus_events::patch_policy(events)?;
@@ -79,7 +111,7 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         let max_faces=(t.saturating_sub(1024)/900).max(1);
         let mut patch_policy=patch_policy;patch_policy["maximumFaces"]=json!(cap(&patch_policy,"maximumFaces")?.min(max_faces));
         if selection["role"]=="surface-morph"{patch_policy["maximumSurfaceTokenBytes"]=json!(t);}
-        let patch=crate::owned_spatial_corpus_patch::extract(decoded,selection,&patch_policy,b,c)?;
+        let patch=crate::owned_spatial_corpus_patch::extract_with_worlds(decoded,selection,&patch_policy,worlds,b,c)?;
         let vertices=count_mask(&patch,"positionValid")?;let faces=count_mask(&patch,"faceValid")?;
         // Legacy signed recipes remain static-only: a bind accessor is
         // neither the current world pose nor a measured posed surface.
@@ -96,7 +128,7 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
             crate::owned_spatial_corpus_patch::no_material_maps(decoded,&patch["source"]["observedSourceMaterial"]);
         if !has_uv&&!recover_uv{return Err("E_EVIDENCE: original UV observation missing; do not invent a trained texture chart".into());}
         b.reserve((vertices as u64).checked_mul(512).and_then(|n|n.checked_add((faces as u64).checked_mul(1024)?))
-            .and_then(|n|n.checked_add((t as u64).checked_mul(128)?)).ok_or("E_LIMIT: actual surface teaching workspace")?)?;
+            .and_then(|n|n.checked_add(if with_sequence{(t as u64).checked_mul(128)?}else{0})).ok_or("E_LIMIT: actual surface teaching workspace")?)?;
         let positions=collect::<3>(from_field(&patch,"positions")?,vertices)?;
         let uv=if has_uv{Some(collect::<2>(from_field(&patch,"texcoords")?,vertices)?)}else{None};
         let flat=from_field(&patch,"topology")?;
@@ -160,20 +192,12 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         }
         let morph_receipt=if selection["role"]=="surface-morph"{morph::prepare(decoded,&patch,&mut target,b,c)?}else{None};
         if actual_morph&&!rigged&&morph_receipt.is_none(){return Err("E_EVIDENCE: actual accessor source lacks an independently verified morph or skin basis".into());}
-        let wire=serde_json::to_string(&target)?;
-        if wire.len().checked_add(1).is_none_or(|x|x>t){
-            if rigged{return Err("E_EVIDENCE: complete original rig surface target exceeds actual signed sequence capacity".into());}
-            return Err("E_LIMIT: exact original native surface JSON exceeds the signed sequence capacity; enlarge actual topology or use finer complete windows".into());}
-        let mut tokens=vec![0;t];let mut targets=vec![-100;t];tokens[0]=1;
-        for (i,v) in wire.as_bytes().iter().enumerate(){targets[i]=8+*v as i64;tokens[i+1]=8+*v as i64;}
-        targets[wire.len()]=2;
-        let mut brief_tokens=vec![0;brief];brief_tokens[0]=1;
-        let label=decoded["nodes"][source_node]["name"].as_str().unwrap_or("");
-        let mut at=1;
-        for ch in label.chars(){let mut utf=[0;4];let bytes=ch.encode_utf8(&mut utf).as_bytes();if at+bytes.len()>=brief{break;}
-            for v in bytes{brief_tokens[at]=8+*v as i64;at+=1;}}
-        brief_tokens[at]=2;
-        let mut fields=json!({"brief_tokens":tensor(&[1,brief],brief_tokens),"tokens":tensor(&[1,t],tokens),"targets":tensor(&[1,t],targets)});
+        let mut fields=if with_sequence{
+            let wire=serde_json::to_string(&target)?;
+            if rigged&&wire.len().checked_add(1).is_none_or(|x|x>t){return Err("E_EVIDENCE: complete original rig surface target exceeds actual signed sequence capacity".into());}
+            let label=decoded["nodes"][source_node]["name"].as_str().unwrap_or("");
+            sequence_fields(&wire,t,brief,label)?
+        }else{json!({})};
         let mut construction=Value::Null;
         if selection["kind"]=="conditioning"{
             // Same typed field/relationship projection as actual production.

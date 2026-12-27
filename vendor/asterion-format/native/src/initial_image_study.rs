@@ -76,6 +76,7 @@ fn walk<'a>(
     cap: usize,
     depth_limit:usize,
     structured:bool,
+    precise_numeric:bool,
     out: &mut Vec<Row<'a>>,
 ) -> Result<()> {
     if path.len() > depth_limit || out.len() >= cap {
@@ -122,10 +123,26 @@ fn walk<'a>(
         for limb in 0..4 {
             numbers[10 + limb] = (((magnitude >> (16 * limb)) & 65535) as f64 / 65535.) as f32;
         }
+    }else if precise_numeric&&kind==5{
+        // The historical real-number lanes 10..13 were all zero.
+        // Keep the existing sign/log representation unchanged. Actual
+        // unit-interval geometry remains in its original coordinates;
+        // smooth signed saturation, mantissa and binary scale retain
+        // information across physical units and extreme finite ranges.
+        let value=v.as_f64().filter(|z|z.is_finite()).ok_or("E_NUMERIC: exact finite native numerical source")?;
+        let (mantissa,exponent)=libm::frexp(value);
+        numbers[10]=value.clamp(-1.,1.)as f32;
+        numbers[11]=(value/(1.+value.abs()))as f32;
+        numbers[12]=mantissa as f32;
+        numbers[13]=exponent as f32/1074.;
     }
     numbers[14] = (libm::log1p(ordinal as f64) / 64.) as f32;
     numbers[15] = (libm::log1p(path.len() as f64) / 64.) as f32;
-    let label = json!({"path":path,"kind":KINDS[kind],"text":v.as_str(),"unit":unit,"frame":frame});
+    // Exact admitted numeric literal (including integer magnitudes that
+    // cannot be represented in f32) travels with its actual field path.
+    // This is the parsed source number, not a guessed semantic label.
+    let text=if precise_numeric&&v.is_number(){json!(v.to_string())}else{json!(v.as_str())};
+    let label = json!({"path":path,"kind":KINDS[kind],"text":text,"unit":unit,"frame":frame});
     let index = out.len();
     out.push(Row {
         parent,
@@ -142,14 +159,14 @@ fn walk<'a>(
                 return Err("E_LIMIT: native field key".into());
             }
             path.push(json!(k));
-            walk(&m[k], Some(index), path, i, unit, frame, cap, depth_limit,structured,out)?;
+            walk(&m[k], Some(index), path, i, unit, frame, cap, depth_limit,structured,precise_numeric,out)?;
             path.pop();
         }
     }
     if let Some(items) = v.as_array() {
         for (i, child) in items.iter().enumerate() {
             path.push(json!(i));
-            walk(child, Some(index), path, i, unit, frame, cap, depth_limit,structured,out)?;
+            walk(child, Some(index), path, i, unit, frame, cap, depth_limit,structured,precise_numeric,out)?;
             path.pop();
         }
     }
@@ -201,7 +218,7 @@ pub(crate) fn typed(
     let capacity=extent(&profile["construction"]["label_tokens"],256)?;
     if construction.as_object().is_none_or(|m|m.is_empty()){return Err("E_TYPE: nonempty visual construction".into());}
     let mut rows=Vec::new();
-    walk(construction,None,&mut Vec::new(),0,&Value::Null,&Value::Null,n,8,false,&mut rows)?;
+    walk(construction,None,&mut Vec::new(),0,&Value::Null,&Value::Null,n,8,false,false,&mut rows)?;
     let page=encode_page(&rows,0,n,capacity,merges,b)?;
     for (name,value) in page.as_object().ok_or("E_TYPE: visual fields")?{fields[name]=value.clone();}
     Ok(())
@@ -218,7 +235,7 @@ pub(crate) fn typed_geometry(construction:&Value,profile:&Value,merges:&Value,b:
         .ok_or("E_LIMIT: actual typed Geometry field lattice")?;
     if extent>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: actual Geometry typed construction".into());}
     let mut rows=Vec::new();
-    walk(construction,None,&mut Vec::new(),0,&Value::Null,&Value::Null,n,depth,false,&mut rows)?;
+    walk(construction,None,&mut Vec::new(),0,&Value::Null,&Value::Null,n,depth,false,false,&mut rows)?;
     b.charge((n as u64).checked_mul((n+capacity+17)as u64).ok_or("E_LIMIT: geometry field projection work")?,0)?;
     encode_page(&rows,0,n,capacity,merges,b)
 }
@@ -331,7 +348,7 @@ fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut 
     b.charge(total.div_ceil(8)+1,0)?;
     let cap=usize::try_from((b.limits.memory_bytes-live-page)/8192)?;
     let mut rows=Vec::new();
-    walk(construction,None,&mut Vec::new(),0,&Value::Null,&Value::Null,cap,b.limits.depth as usize,true,&mut rows)?;
+    walk(construction,None,&mut Vec::new(),0,&Value::Null,&Value::Null,cap,b.limits.depth as usize,true,crate::owned_artwork_corpus::typed_observation::numeric_enabled(profile),&mut rows)?;
     // A long literal field is represented in consecutive token segments,
     // preserving every original token, its original field index and real
     // adjacency. Rows that fit use the exact legacy encoding. These pages
@@ -639,6 +656,38 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     #[test]
+    fn signed_finite_numeric_fields_keep_exact_units_and_real_geometry_strength()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let source=json!({"scene":{"artworkObservation":{"regions":[{"id":"A","bounds":[0.2,0.25,0.5,0.75]}]}},"calibration":{
+            "unit":"m","small":1e-300,"large":1e300,"negative":-0.25,"exactInteger":u64::MAX}});
+        let mut legacy=Vec::new();let mut precise=Vec::new();
+        walk(&source,None,&mut Vec::new(),0,&Value::Null,&Value::Null,4096,128,true,false,&mut legacy)?;
+        walk(&source,None,&mut Vec::new(),0,&Value::Null,&Value::Null,4096,128,true,true,&mut precise)?;
+        assert_eq!(legacy.len(),precise.len());
+        for (old,new) in legacy.iter().zip(&precise){
+            assert_eq!(&old.numbers[..10],&new.numbers[..10]);assert_eq!(&old.numbers[14..],&new.numbers[14..]);
+            if new.value.is_number(){
+                assert_eq!(new.label["path"],old.label["path"]);assert_eq!(new.label["unit"],old.label["unit"]);
+                assert_eq!(new.label["text"],new.value.to_string());
+                if new.value.as_i64().is_some()||new.value.as_u64().is_some(){assert_eq!(new.numbers,old.numbers);}
+                else{assert_eq!(&old.numbers[10..14],&[0.;4]);assert!(new.numbers.iter().all(|v|v.is_finite()));}
+            }else{assert_eq!(new.label,old.label);assert_eq!(new.numbers,old.numbers);}
+        }
+        let a=precise.iter().find(|row|row.value.as_f64()==Some(0.2)).unwrap();
+        let z=precise.iter().find(|row|row.value.as_f64()==Some(0.25)).unwrap();
+        assert!((z.numbers[10]-a.numbers[10]-0.05).abs()<1e-6);
+        assert!((z.numbers[9]-a.numbers[9]).abs()<0.001);
+        let mut profile=json!({"construction":{"nodes":4,"label_tokens":256}});
+        profile["corpusFlowProjection"]["selfSupervision"]["preciseNumericFields"]=json!(crate::owned_artwork_corpus::typed_observation::NUMERIC_POLICY);
+        let mut serving=Vec::new();let (total,bridges)=typed_scoped_relational_pages(&source,&profile,&json!([]),&mut b,|mut x,_|{
+            x.as_object_mut().unwrap().remove("appearanceSubjectIndex");serving.push(x);Ok(())})?;
+        for ordinal in [0u64,1,2,3,total as u64+1]{
+            let(page,index,count,actual_bridges,spatial)=typed_spatial_selected_page(&source,&profile,&json!([]),&mut b,ordinal)?;
+            assert_eq!((count,actual_bridges),(total,bridges));assert!(spatial>0);assert_eq!(page,serving[index]);
+        }
+        Ok(())
+    }
+    #[test]
     fn relational_pages_restore_exact_cross_page_identity_adjacency_and_preserve_legacy_pages()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
         let source=json!({"a":{"id":"actor-A","kind":"person"},"z":{"relation":"on","subject":"actor-A"}});
@@ -837,7 +886,7 @@ fn production_long_typed_label_retains_complete_source_tokens_across_pages()->Re
     let mut nested=json!({"literal":"actual long source label ".repeat(24),"frame":{"origin":[0,1,2],"units":"pixel"}});
     for _ in 0..10{nested=json!({"child":nested});}
     let mut rows=Vec::new();
-    walk(&nested,None,&mut Vec::new(),0,&Value::Null,&Value::Null,4096,128,true,&mut rows)?;
+    walk(&nested,None,&mut Vec::new(),0,&Value::Null,&Value::Null,4096,128,true,false,&mut rows)?;
     let expected=rows.iter().flat_map(|r|serde_json::to_vec(&r.label).unwrap()).map(|v|v as u64+8).collect::<Vec<_>>();
     let mut observed=Vec::new();
     let pages=typed_pages(&nested,&json!({"construction":{"nodes":3,"label_tokens":32}}),&json!([]),&mut b,|page,_|{

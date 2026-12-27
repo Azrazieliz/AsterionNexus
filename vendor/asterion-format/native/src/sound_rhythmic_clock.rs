@@ -7,6 +7,7 @@ use serde_json::{json,Value};
 use std::collections::VecDeque;
 pub(crate) const EMERGENT_POLICY:&str="asterion.sound-emergent-accent-conditioning/1";
 pub(crate) const POLICY:&str="asterion.sound-accent-clock-conditioning/1";
+pub(crate) const SHARED_POLICY:&str="asterion.sound-shared-master-rhythm/1";
 #[derive(Clone,Debug,PartialEq,Eq)]pub(crate) struct Clock{pub tempo:u64,pub phase:u64}
 impl Clock{pub(crate) fn token(&self)->String{format!("B:{:03}:{:02x}",self.tempo,self.phase)}}
 fn clock(bpm:f64,phase:f64)->Result<Clock>{
@@ -20,6 +21,23 @@ pub(crate) fn requested(bpm:u64,rate:u64,position:u64)->Result<Clock>{
     let denominator=60u128*rate as u128;
     let phase=((position as u128*bpm as u128)%denominator)as f64/denominator as f64;
     clock(bpm as f64,phase)
+}
+/// A layer retains its local production extent and owner placement. Only
+/// the phase condition uses the common master sample-clock coordinate.
+pub(crate) fn layer_request(row:&Value,rate:u64,position:u64)->Result<(Clock,Value)>{
+    let shared=row.get("phaseOriginFrames").is_some();
+    if row["policy"]!=POLICY||row.as_object().is_none_or(|v|v.len()!=if shared{4}else{2})||
+        shared&&row["sharedPolicy"]!=SHARED_POLICY{
+        return Err("E_SCOPE: exact requested Sound layer pulse".into())
+    }
+    let bpm=row["bpm"].as_u64().ok_or("E_CLOCK: selected Sound tempo")?;
+    let origin=if shared{row["phaseOriginFrames"].as_u64().ok_or("E_CLOCK: shared Sound phase origin")?}else{0};
+    let global=position.checked_add(origin).ok_or("E_LIMIT: shared Sound sample position")?;
+    let clock=requested(bpm,rate,global)?;
+    let mut proof=json!({"policy":POLICY,"bpm":bpm,"position":position,"tempoBin":clock.tempo,"phaseBin":clock.phase,
+        "claimsDeliveredBeatAccuracy":false,"independentMusicalQualityAccepted":false});
+    if shared{proof["sharedPolicy"]=json!(SHARED_POLICY);proof["phaseOriginFrames"]=json!(origin);proof["globalPosition"]=json!(global);}
+    Ok((clock,proof))
 }
 #[derive(Debug)]pub(crate) struct Observed{pub clock:Clock,pub origin:usize,pub span:usize,pub intervals:usize}
 pub(crate) fn observed(raw:&[f32],valid:&[f32],channels:usize,extent:usize,count:usize,rate:usize,position:usize,charge:&dyn Fn(u64)->Result<()>)->Result<Option<Observed>>{
@@ -152,6 +170,17 @@ impl Tracker{
     for _ in 0..1000{tracker.append(&[0.,0.])?;resumed.append(&[0.,0.])?;}
     assert_eq!(tracker.wire(),resumed.wire());assert!(tracker.condition(&|_|Ok(())).unwrap().is_none());
     let mut detached=tracker.wire();detached["partial"]=json!(4);assert!(Tracker::restore(&detached,rate,2,2600).is_err());Ok(())
+ }
+ #[test]fn same_master_clock_aligns_non_whole_beat_layer_placement_without_moving_source_clock()->Result<()>{
+    let bpm=120;let rate=48000;
+    let base=json!({"policy":POLICY,"bpm":bpm});
+    let layer=json!({"policy":POLICY,"bpm":bpm,"sharedPolicy":SHARED_POLICY,"phaseOriginFrames":6000});
+    let (master,_)=layer_request(&base,rate,6000)?;
+    let (placed,proof)=layer_request(&layer,rate,0)?;
+    assert_eq!(master,placed);assert_eq!(placed.phase,16);assert_eq!(proof["position"],0);assert_eq!(proof["globalPosition"],6000);
+    assert_eq!(layer_request(&layer,rate,231123)?.0,layer_request(&base,rate,237123)?.0);
+    assert_ne!(layer_request(&base,rate,0)?.0,placed);
+    let mut broken=layer;broken["sharedPolicy"]=json!("wrong");assert!(layer_request(&broken,rate,0).is_err());Ok(())
  }
  #[test]fn three_real_pulses_teach_exact_clock_and_irregular_evidence_does_not()->Result<()>{
     let rate=1000;let mut data=vec![0.01;1600];for p in [100,500,900,1300]{data[p..p+30].fill(0.7)}

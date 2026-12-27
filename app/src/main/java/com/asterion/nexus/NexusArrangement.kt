@@ -48,12 +48,13 @@ internal object NexusArrangement {
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
             seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,barMemory:Boolean=false,
-            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved{
+            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
         val sections=if(durationUs==null)NexusSoundEstimate.sections(lines,bpm,beats,bars) else NexusSoundEstimate.choices(lines)
         val count=sections.size*bars
         val route=NexusMeasuredProduction.current(c,pin,permit)
+        require(sharedRhythmOrigin==null||sharedRhythmOrigin>=0&&durationUs==null&&!barMemory&&route==null&&approvedTask==null&&permit==null)
         require(!autoGoal||route==null&&approvedTask==null&&!search&&!barMemory&&sections.all{it.size==1}){"Automatic acoustic direction is only for an ordinary unarranged sound."}
         // Elapsed-time work is an ordinary native production path; signed
         // musical-task and measured review contracts keep their exact clocks.
@@ -93,6 +94,7 @@ internal object NexusArrangement {
         route?.mark(record)
         approvedTask?.let{record.put("signedTask",it.witness())}
         if(barMemory)record.put("barPolicy",NexusSoundPulse.POLICY)
+        if(sharedRhythmOrigin!=null)record.put("sharedRhythmPolicy",NexusLayeredSound.SHARED_RHYTHM).put("phaseOriginFrames",sharedRhythmOrigin)
         if(autoGoal)record.put("acousticGoalPolicy",NexusSoundGoalPin.POLICY)
         // Do not change any already-retained pre-partition automatic work.
         // New blank-score takes get their own exact internal clock identity.
@@ -155,7 +157,11 @@ internal object NexusArrangement {
                 require(response.getString("revision")==pin.revision)
                 return response
             }
-            val layout=invoke(JSONObject().put("mode","inspect").put("chooseSpecialistRoute",route==null&&approvedTask==null&&learnedRoute==null))
+            val layout=invoke(JSONObject().put("mode","inspect").put("chooseSpecialistRoute",route==null&&approvedTask==null&&learnedRoute==null).apply{
+                if(sharedRhythmOrigin!=null)put("describeSharedRhythm",true)
+            })
+            require(sharedRhythmOrigin==null||layout.optString("sharedRhythmPolicy")==NexusLayeredSound.SHARED_RHYTHM){"The selected Sound edition no longer exposes the shared master rhythm."}
+            layout.remove("sharedRhythmPolicy")
             if(dynamicsSource!=null){
                 conditionedBrief=NexusArtistReferenceDynamics.condition(brief,dynamicsSource,layout.getInt("contextCapacity"))
                 record.put("artistReferenceDynamicsConditioned",conditionedBrief!=brief)
@@ -170,6 +176,10 @@ internal object NexusArrangement {
             learnedRoute?.let{record.put("specialistRoute",it)}
             val causalHistoryAvailable=layout.optString("causalHistoryPolicy")=="asterion.causal-sound-history/1"&&route==null&&approvedTask==null
             val rhythmicClock=durationUs==null&&route==null&&approvedTask==null&&layout.optString("rhythmicClockPolicy")=="asterion.sound-accent-clock-conditioning/1"
+            require(sharedRhythmOrigin==null||rhythmicClock)
+            fun ownerRhythm()=JSONObject().put("policy","asterion.sound-accent-clock-conditioning/1").put("bpm",bpm).apply{
+                sharedRhythmOrigin?.let{put("sharedPolicy",NexusLayeredSound.SHARED_RHYTHM).put("phaseOriginFrames",it)}
+            }
             val macroAvailable=causalHistoryAvailable&&layout.optString("acousticMacroForecastPolicy")=="asterion.sound-acoustic-macro-forecast/1"
             val sidecarAvailable=macroAvailable||learnedRoute!=null
             val macroLanguageAvailable=layout.optString("acousticMacroLanguagePolicy")=="asterion.sound-acoustic-macro-language/1"
@@ -556,7 +566,7 @@ internal object NexusArrangement {
                                     if(transitionDraw)observation.put("transitionDrawPolicy",TRANSITION_DRAW)
                                     if(sectionRelation){
                                         observation.put("sectionClock",sectionClock(section)).put("score",planned[section])
-                                        if(rhythmicClock&&!legacy)observation.put("rhythmicClock",JSONObject().put("policy","asterion.sound-accent-clock-conditioning/1").put("bpm",bpm))
+                                        if(rhythmicClock&&!legacy)observation.put("rhythmicClock",ownerRhythm())
                                     }
                                     if(artistMacro)observation.put("knowledge",knowledge)
                                     if(macroFeedback)observation.put("macroRealizationPolicy",MACRO_REALIZATION)
@@ -608,7 +618,7 @@ internal object NexusArrangement {
                                 if(legacy)q.put("seed",p.digest("$key/$position"))
                                 else q.put("stream",JSONObject().put("policy",POLICY).put("root",record.getString("seed"))
                                     .put("position",position).put("remaining",renderRemaining))
-                                if(rhythmicClock&&!legacy)q.put("rhythmicClock",JSONObject().put("policy","asterion.sound-accent-clock-conditioning/1").put("bpm",bpm))
+                                if(rhythmicClock&&!legacy)q.put("rhythmicClock",ownerRhythm())
                                 if(macroFeedback){
                                     q.put("macroRealizationPolicy",MACRO_REALIZATION)
                                     // Supply one actual prior span only for possible new
@@ -641,7 +651,11 @@ internal object NexusArrangement {
                                 signal.throwIfCanceled()
                                 if(rhythmicClock&&!legacy){
                                     val clock=r.getJSONObject("rhythmicClock");val denominator=60L*rate
-                                    val phase=((position.toLong()*bpm)%denominator)*64/denominator
+                                    val global=Math.addExact(position.toLong(),sharedRhythmOrigin?:0L)
+                                    val phase=((Math.multiplyExact(global,bpm.toLong()))%denominator)*64/denominator
+                                    if(sharedRhythmOrigin!=null){
+                                        require(clock.getString("sharedPolicy")==NexusLayeredSound.SHARED_RHYTHM&&clock.getLong("phaseOriginFrames")==sharedRhythmOrigin&&clock.getLong("globalPosition")==global)
+                                    }else require(!clock.has("sharedPolicy"))
                                     require(clock.getString("policy")=="asterion.sound-accent-clock-conditioning/1"&&clock.getInt("bpm")==bpm&&
                                         clock.getLong("position")==position.toLong()&&clock.getLong("tempoBin")==bpm.toLong()&&
                                         clock.getLong("phaseBin")==phase&&!clock.getBoolean("claimsDeliveredBeatAccuracy")&&!clock.getBoolean("independentMusicalQualityAccepted"))

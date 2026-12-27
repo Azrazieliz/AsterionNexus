@@ -226,7 +226,7 @@ pub(super) fn condition_capture(q:&Value,base:String,b:&mut Budget<'_>,
     let case=case(q)?;
     let mut capture=base;let mut receipts=Vec::new();let mut added=BTreeSet::<(&str,usize,usize)>::new();
     let outline=case["writing"]["phase"]=="outline";
-    let source_intent=q["methodologyAdaptiveRevision"]=="native-verified/5";
+    let source_intent=matches!(q["methodologyAdaptiveRevision"].as_str(),Some("native-verified/5"|"native-verified/6"));
     let compose=source_intent||q["methodologyAdaptiveRevision"]=="native-verified/4";
     let intent=compose||q["methodologyAdaptiveRevision"]=="native-verified/3";
     let mut shared_edges=BTreeMap::new();

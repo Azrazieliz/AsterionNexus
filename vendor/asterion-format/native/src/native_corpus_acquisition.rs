@@ -2097,6 +2097,109 @@ impl NativeSession{
                 }
             }
         }
+        let mut precise_numeric_applied=false;
+        if image{
+            let extension=match crate::owned_artwork_corpus::typed_observation::construct_numeric(&base,b){
+                Ok(value)=>value,
+                Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                    interior_deferred=Some(error.to_string());None
+                },
+                Err(error)=>return Err(error),
+            };
+            if let Some(candidate)=extension{
+                let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+                let checked=(||->Result<()>{
+                    if !crate::owned_artwork_corpus::typed_observation::exact_numeric_successor(&base,&candidate,b)?.is_empty(){
+                        return Err("E_INTEGRITY: native numerical precision must preserve learned parameters".into());
+                    }
+                    self.admit_corpus_proposal(configuration,profile,&enrollment,&candidate,b)?;Ok(())
+                })();
+                match checked{
+                    Ok(())=>{
+                        let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
+                        receipt["originalPreciseNumericSupervision"]=json!({"schema":crate::owned_artwork_corpus::typed_observation::NUMERIC_POLICY,
+                            "learnedParametersUnchanged":true,"servingHeadsUnchanged":true,"qualityVerified":false});
+                        base=candidate;precise_numeric_applied=true;
+                    }
+                    Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>interior_deferred=Some(error.to_string()),
+                    Err(error)=>return Err(error)
+                }
+            }
+        }
+        // A genuine missing 2-D global relation mechanism is an explicit
+        // independently teachable branch, not indiscriminate width growth.
+        // Its zero terminal preserves the incumbent while the new slots
+        // learn exact authored x/y composition. Use this specific course
+        // before considering unrelated deep specialist expansion.
+        if image&&state["request"].get("specialistCapacityGrowth").is_some(){
+            let extension=match crate::owned_artwork_corpus::scene_grid::construct(&base,b){
+                Ok(value)=>value,
+                Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                    interior_deferred=Some(error.to_string());None
+                },
+                Err(error)=>return Err(error),
+            };
+            if let Some(mut candidate)=extension{
+                let capacity=crate::owned_artwork_corpus::scene_grid::capacity(&base,b)?;
+                let new_slots=crate::owned_artwork_corpus::scene_grid::exact_successor(&base,&candidate,b)?;
+                let current=declared_parameters(&base)?;let actual=declared_parameters(&candidate)?;
+                let params=capacity["newParameters"].as_u64().ok_or("E_LIMIT: actual 2-D scene learned extent")?;
+                if actual.checked_sub(current)!=Some(params)||new_slots.iter().any(|name|earlier_fresh.contains(name)){
+                    return Err("E_INTEGRITY: independently declared 2-D spatial slots differ from actual expansion".into());
+                }
+                let logical=capacity["retainedAndRollbackBytes"].as_u64().ok_or("E_LIMIT: scene retained bytes")?;
+                let forward_bytes=capacity["sumOfNewNodeF32Bytes"].as_u64().ok_or("E_LIMIT: scene measured forward extents")?;
+                let forward_macs=capacity["newForwardDenseMultiplyAccumulates"].as_u64().ok_or("E_LIMIT: scene dense forward work")?;
+                // Conservative admission, not measured peak or timing:
+                // reserve forward intermediates plus adjoints and backward
+                // work; the actual native numerical grant remains binding.
+                let activation=forward_bytes.checked_mul(4).ok_or("E_LIMIT: scene training workspace estimate")?;
+                let operation=forward_macs.checked_mul(8).and_then(|v|v.checked_add(forward_bytes.checked_mul(8)?)).ok_or("E_LIMIT: scene training work estimate")?;
+                let occupied=work.storage_footprint(b)?.bytes;
+                let inherited=state["request"].get("incrementalParent").is_some();
+                let base_reserve=if inherited{0}else{current.checked_mul(40).ok_or("E_LIMIT: direct retained checkpoint and rollback")?};
+                let additional=work.storage.saturating_sub(occupied).saturating_sub(base_reserve)
+                    .min(self.task_runtime.as_ref().and_then(|v|v["retainedAcquisitionWriteBytes"].as_u64()).unwrap_or(u64::MAX));
+                let available=self.available_memory()?.min(b.limits.memory_bytes)/2;
+                let maximum_work=state["request"]["specialistCapacityGrowth"]["maximumTrainingWork"].as_u64()
+                    .ok_or("E_TYPE: actual scene specialist work grant")?;
+                if logical<=additional&&activation<=available&&operation<=maximum_work{
+                    let mut combined=earlier_fresh.clone();combined.extend(new_slots.iter().cloned());
+                    let sparse_course=if inherited{Some(sparse_specialist_course(&base,&mut candidate,&combined,b)?)}else{None};
+                    let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+                    match self.admit_corpus_proposal(configuration,profile,&enrollment,&candidate,b){
+                        Ok(_)=>{
+                            let base_digest=operative::digest_metered("native-progressive-image-base-proposal",&base,&mut |n|b.charge(n,0))?;
+                            let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
+                            receipt["originalIndependentTwoAxisSceneAttention"]=json!({"schema":crate::owned_artwork_corpus::scene_grid::POLICY,
+                                "learnedIncumbentSlotsUnchanged":true,"newSlots":new_slots,"capacity":capacity,"qualityVerified":false});
+                            // A completely fresh model seeds every declared
+                            // slot through the ordinary independent native
+                            // initializer. Only a real inherited checkpoint
+                            // has a specialist migration lineage.
+                            if !inherited{return Ok((Some(candidate),retention,None,None));}
+                            let record=json!({"schema":"asterion.progressive-image-specialist-growth/1","family":Value::Null,
+                                "growthKind":"scene-grid","selectionEvidence":{"mode":"actual-missing-horizontal-and-vertical-context","qualityVerified":false},
+                                "sparseCourse":sparse_course,"interiorTeacherApplied":interior_applied,"codecRadianceTeacherApplied":codec_radiance_applied,
+                                "coarseParentTeacherApplied":refinement_applied,"typedObservationTeacherApplied":typed_observation_applied,
+                                "relationalTypedTeacherApplied":relational_typed_applied,"reviewedSpatialTeacherApplied":reviewed_spatial_applied,
+                                "radianceTeacherApplied":radiance_applied,"foundationTeacherApplied":foundation_applied,
+                                "foundationNativeContextTeacherApplied":foundation_context_applied,"preciseNumericTeacherApplied":precise_numeric_applied,"plan":capacity,"baseProposalDigest":base_digest,
+                                "newParameters":combined,"deepParameters":new_slots,"packedParameters":earlier_fresh,
+                                "previousDeclaredParameters":current,"actualDeclaredParameters":actual,"target":actual,
+                                "branchMasterAndMomentBytes":params.checked_mul(20).ok_or("E_LIMIT: scene numerical storage")?,
+                                "branchActivationEstimate":activation,"branchOperationEstimate":operation,"fullTrainingWorkspaceMeasured":false,
+                                "qualityVerified":false});
+                            return Ok((Some(candidate),retention,Some(record),None));
+                        }
+                        Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                            interior_deferred=Some(error.to_string());
+                        }
+                        Err(error)=>return Err(error)
+                    }
+                }else{interior_deferred=Some("Actual resource grant cannot yet admit the independent two-axis scene branch".into());}
+            }
+        }
         if let Some(focus)=geometry_lab_focus::validate(&state["request"])?{
             if !earlier_fresh.is_empty(){return Err("E_SCOPE: local geometry correction requires an unchanged retained topology".into());}
             let (selected,roles)=geometry_lab_focus::selection(&base,focus,b)?;
@@ -2160,7 +2263,7 @@ impl NativeSession{
         let flow_count=base["architecture"]["programs"].as_object().into_iter().flat_map(|m|m.values())
             .flat_map(|graph|graph["nodes"].as_array().into_iter().flatten()).filter_map(|row|row["attrs"]["optionalSpecialist"].as_str())
             .collect::<BTreeSet<_>>().len().saturating_sub(packed_count);
-        let packed_available=image&&!refinement_applied&&!typed_observation_applied&&!relational_typed_applied&&!reviewed_spatial_applied&&!radiance_applied&&!foundation_applied&&!foundation_context_applied&&packing.get("interiorWeight").is_some();
+        let packed_available=image&&!refinement_applied&&!typed_observation_applied&&!relational_typed_applied&&!reviewed_spatial_applied&&!radiance_applied&&!foundation_applied&&!foundation_context_applied&&!precise_numeric_applied&&packing.get("interiorWeight").is_some();
         if demand_packed==Some(true)&&!packed_available{return Ok((retained(),retention,None,Some("The measured packed-detail role retains its existing teacher until its exact packed route is available".into())));}
         let packed_growth=packed_available&&demand_packed.unwrap_or(interior_applied||packed_count<=flow_count);
         let (channels,positions,packed_factor)=if packed_growth{
@@ -2266,6 +2369,7 @@ impl NativeSession{
         if relational_typed_applied{record["relationalTypedTeacherApplied"]=json!(true);}
         if reviewed_spatial_applied{record["reviewedSpatialTeacherApplied"]=json!(true);}
         if foundation_context_applied{record["foundationNativeContextTeacherApplied"]=json!(true);}
+        if precise_numeric_applied{record["preciseNumericTeacherApplied"]=json!(true);}
         if demand{record["demandDrivenExperiment"]=json!(true);}
         Ok((Some(expanded),retention,Some(record),None))
     }
@@ -2823,6 +2927,12 @@ impl NativeSession{
                     if !crate::owned_artwork_corpus::foundation_context::exact_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: native Foundation context changed learned slots".into());}
                     base=teacher;
                 }
+                if wish["preciseNumericFields"]==crate::owned_artwork_corpus::typed_observation::NUMERIC_POLICY&&
+                    base.pointer(path).and_then(|v|v.get("preciseNumericFields"))!=Some(&wish["preciseNumericFields"]){
+                    let teacher=crate::owned_artwork_corpus::typed_observation::construct_numeric(&base,b)?.ok_or("E_INTEGRITY: recorded native precise numerical fields unavailable")?;
+                    if !crate::owned_artwork_corpus::typed_observation::exact_numeric_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: precise numerical fields changed learned slots".into());}
+                    base=teacher;
+                }
                 if &base==z{return Ok(fresh);}
             }
             Err("E_INCOMPATIBLE: retained corpus proposal is not the exact native reconstructed teacher or parameter migration".into())
@@ -2858,25 +2968,34 @@ impl NativeSession{
                 let foundation=if image&&growth["foundationTeacherApplied"]==true{
                     crate::owned_artwork_corpus::foundation::construct(&radiant,b)?.ok_or("E_INTEGRITY: recorded foundation source teacher extension is unavailable")?
                 }else{radiant};
-                derived=if image&&growth["foundationNativeContextTeacherApplied"]==true{
+                let context=if image&&growth["foundationNativeContextTeacherApplied"]==true{
                     crate::owned_artwork_corpus::foundation_context::construct(&foundation,b)?.ok_or("E_INTEGRITY: recorded native Foundation context extension is unavailable")?
                 }else{foundation};
+                derived=if image&&growth["preciseNumericTeacherApplied"]==true{
+                    crate::owned_artwork_corpus::typed_observation::construct_numeric(&context,b)?.ok_or("E_INTEGRITY: recorded precise numeric teacher unavailable")?
+                }else{context};
                 let digest=operative::digest_metered("native-progressive-image-base-proposal",&derived,&mut |n|b.charge(n,0))?;
                 if growth["baseProposalDigest"]!=digest{return Err("E_INTEGRITY: exact reconstructed image specialist base proposal".into());}
                 &derived
             };
             let mut fresh=compatible(base,b)?;
             if json!(fresh)!=growth["packedParameters"]{return Err("E_INTEGRITY: exact packed growth roster".into());}
-            let mut rebuilt=if growth["growthKind"]=="packed-detail"{crate::owned_artwork_corpus::packed_growth::construct(base,&growth["plan"],b)?}
+            let scene_grid=growth["growthKind"]=="scene-grid";
+            let mut rebuilt=if scene_grid{
+                    if !image||crate::owned_artwork_corpus::scene_grid::capacity(base,b)?!=growth["plan"]{
+                        return Err("E_INTEGRITY: exact recorded two-axis scene capacity".into());}
+                    crate::owned_artwork_corpus::scene_grid::construct(base,b)?.ok_or("E_INTEGRITY: recorded independent two-axis scene branch unavailable")?
+                }else if growth["growthKind"]=="packed-detail"{crate::owned_artwork_corpus::packed_growth::construct(base,&growth["plan"],b)?}
                 else{super::initial_acquisition::construct_architecture(base,&growth["plan"],b)?};
-            let deep=if growth["growthKind"]=="packed-detail"{crate::owned_artwork_corpus::packed_growth::exact_successor(base,next,b)?}
+            let deep=if scene_grid{crate::owned_artwork_corpus::scene_grid::exact_successor(base,&rebuilt,b)?}
+                else if growth["growthKind"]=="packed-detail"{crate::owned_artwork_corpus::packed_growth::exact_successor(base,next,b)?}
                 else if image{crate::owned_artwork_corpus::growth::exact_successor(base,next,&rebuilt,b)?}
                 else{domain_growth::exact_successor(base,next,&rebuilt,b)?};
             if growth["sparseCourse"].is_object(){
                 let mut selected=fresh.clone();selected.extend(deep.iter().cloned());
                 let course=sparse_specialist_course(base,&mut rebuilt,&selected,b)?;
                 if course!=growth["sparseCourse"]||rebuilt!=*next{return Err("E_INTEGRITY: exact resource-efficient focused curriculum changed".into());}
-            }
+            }else if scene_grid&&rebuilt!=*next{return Err("E_INTEGRITY: exact scene branch or original acquisition course changed".into());}
             if json!(deep)!=growth["deepParameters"]||deep.iter().any(|name|fresh.contains(name)){
                 return Err("E_INTEGRITY: exact deep growth roster".into());
             }

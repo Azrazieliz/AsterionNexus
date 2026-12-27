@@ -17,6 +17,8 @@ pub(crate) struct Field{
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub(crate) chroma_lift:Option<crate::visual_lift::ChromaticPredictor>,
     #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(crate) native_contour:Option<crate::visual_structure::contour::NativeContour>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
     program:Option<induction::Program>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     illumination:Option<illumination::Study>,
@@ -27,7 +29,7 @@ impl Field{
     // already received the lighting law in whole-image coordinates.
     pub(crate) fn local_only(&mut self){self.illumination=None;}
     pub(crate) fn check(&self,role:&str)->bool{
-        self.illumination.as_ref().is_none_or(|m|m.check(role))&&
+        self.native_contour.as_ref().is_none_or(|m|role=="K04"&&m.check())&&self.illumination.as_ref().is_none_or(|m|m.check(role))&&
         self.program.as_ref().is_none_or(|p|p.check(role))&&self.lift.as_ref().is_none_or(|m|role=="K04"&&m.check())&&self.chroma_lift.as_ref().is_none_or(|m|role=="K04"&&m.check())&&self.estimates.len()==(if role=="K04"{4}else{16})&&self.estimates.iter().flatten().all(|v|
             v.iter().all(|x|x.is_finite()&&x.abs()<=16.)&&v[1]>=0.&&v[2]>=0.)
     }
@@ -218,9 +220,14 @@ pub(crate) fn fit(bank:&Value,role:&str,prior:&Value,b:&mut Budget<'_>)->Result<
         report["illumination"]=observation;
         study
     }else{None};
+    let native_contour=if style{
+        let old=prior.pointer("/structure/field/native_contour").map(|v|serde_json::from_value(v.clone())).transpose()?;
+        let (law,evidence)=crate::visual_structure::contour::fit_original(rows,&indices,old,b)?;
+        report["nativeContour"]=evidence;law
+    }else{None};
     let (program,selection)=induction::discover(rows,indices,role,prior,b)?;
     report["induction"]=selection;
-    Ok((Some(Field{estimates,lift,chroma_lift,program,illumination}),report))
+    Ok((Some(Field{estimates,lift,chroma_lift,native_contour,program,illumination}),report))
 }
 
 fn measure(v:&[Rgb],i:usize,w:usize,h:usize)->(Rgb,f64,usize){
@@ -233,19 +240,35 @@ fn measure(v:&[Rgb],i:usize,w:usize,h:usize)->(Rgb,f64,usize){
     let fine=std::array::from_fn(|c|v[i][c]-0.25*a.iter().map(|p|p[c]).sum::<f64>());
     (fine,light(v[i])-wide.map(light).iter().sum::<f64>()*0.25,dir)
 }
+// The trained residual uses both fine and broad cross stencils. A missing
+// sample is not a zero-colour observation; no estimate is made there.
+fn field_support(i:usize,w:usize,h:usize,visible:Option<&[bool]>)->bool{
+    let Some(mask)=visible else{return true};
+    if !mask[i]{return false}
+    let (x,y)=(i%w,i/w);
+    [1usize,4].into_iter().all(|r|[
+        y*w+x.saturating_sub(r),y*w+(x+r).min(w-1),
+        y.saturating_sub(r)*w+x,(y+r).min(h-1)*w+x
+    ].into_iter().all(|j|mask[j]))
+}
 pub(crate) fn render(source:&[Rgb],target:&mut [Rgb],w:usize,h:usize,fields:&[(&str,&Field,f64)],b:&mut Budget<'_>)->Result<()>{
+    render_visible(source,target,w,h,fields,None,b)
+}
+pub(crate) fn render_visible(source:&[Rgb],target:&mut [Rgb],w:usize,h:usize,fields:&[(&str,&Field,f64)],visible:Option<&[bool]>,b:&mut Budget<'_>)->Result<()>{
     if fields.is_empty()||w.min(h)<9{return Ok(())}
     b.charge(source.len()as u64*1200,0)?;
-    let control=induction::control(source,w,h,fields,b)?;
+    let control=induction::control(source,w,h,fields,visible,b)?;
     let mut energies=[[0f64;2];20];
     for i in 0..source.len(){
         if i%2048==0{b.check()?}
+        if !field_support(i,w,h,visible){continue}
         let (p,broad,dir)=measure(source,i,w,h);
         let fine=p[0]*0.2126+p[1]*0.7152+p[2]*0.0722;
         for j in [4*(4*(i/w)/h)+4*(i%w)/w,16+dir]{energies[j][0]+=fine*fine;energies[j][1]+=broad*broad;}
     }
     for (i,p) in target.iter_mut().enumerate(){
         if i%2048==0{b.check()?}
+        if !field_support(i,w,h,visible){continue}
         let (fine,_,dir)=measure(source,i,w,h);
         let cell=4*(4*(i/w)/h)+4*(i%w)/w;
         let mut sum=0.;let mut mass=1.;let mut chroma=0.;
@@ -262,7 +285,7 @@ pub(crate) fn render(source:&[Rgb],target:&mut [Rgb],w:usize,h:usize,fields:&[(&
         let y=0.2126*fine[0]+0.7152*fine[1]+0.0722*fine[2];
         for c in 0..3{p[c]=(p[c]+gain*(y+(fine[c]-y)*chroma/mass)).clamp(0.,1.);}
     }
-    illumination::apply(target,w,h,fields,b)
+    if visible.is_some(){Ok(())}else{illumination::apply(target,w,h,fields,b)}
 }
 
 #[cfg(test)]

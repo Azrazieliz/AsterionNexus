@@ -4,7 +4,7 @@ import java.io.*;
 import java.util.Objects;
 
 /** Frame-exact, streaming edits of existing integer PCM recordings.
- * No generated samples, resampling, padding, source write or inferred stems. */
+ * No external inference, resampling, source write or inferred stems. */
 public final class NexusPcmEdit {
     private NexusPcmEdit(){}
     public interface Check { void run() throws IOException; }
@@ -20,8 +20,12 @@ public final class NexusPcmEdit {
         public final long first,end;
         public final int channel; // -1 retains the source channel layout
         public final double gainDb;
+        public final long loopBlendFrames; // 0 preserves the original linear edit
         public Plan(long first,long end,int channel,double gainDb){
-            this.first=first;this.end=end;this.channel=channel;this.gainDb=gainDb;
+            this(first,end,channel,gainDb,0);
+        }
+        public Plan(long first,long end,int channel,double gainDb,long loopBlendFrames){
+            this.first=first;this.end=end;this.channel=channel;this.gainDb=gainDb;this.loopBlendFrames=loopBlendFrames;
         }
     }
     public static final class Result {
@@ -76,6 +80,8 @@ public final class NexusPcmEdit {
     private static int channels(Format f,Plan p)throws IOException{
         require(p.first>=0&&p.end>p.first&&p.end<=f.frames&&p.channel>=-1&&p.channel<f.channels&&
             Double.isFinite(p.gainDb),"Choose a valid recording interval, channel and level");
+        require(p.loopBlendFrames==0||(p.loopBlendFrames>=2&&p.loopBlendFrames<=(p.end-p.first)/2),
+            "Choose at least two boundary-blend frames per side, within half the loop duration");
         require(Double.isFinite(Math.pow(10,p.gainDb/20)),"Level is outside the numerical range");
         return p.channel==-1?f.channels:1;
     }
@@ -103,6 +109,22 @@ public final class NexusPcmEdit {
         long bytes=outputBytes(f,p),n=(p.end-p.first)*channels*stride;
         DataOutputStream out=new DataOutputStream(dest);
         header(out,f,channels,n);
+        // A closed loop must retain its exact sample count (tempo, bars,
+        // game synchronization). Establish one per-channel common boundary
+        // on actual selected endpoint PCM; the same raised-cosine window
+        // in every channel preserves spatial orientation. Interior samples
+        // are untouched; no source frames are replayed or time-shifted.
+        double[] anchor=null;
+        if(p.loopBlendFrames>0){
+            byte[] first=new byte[f.align],last=new byte[f.align];
+            in.seek(f.offset+p.first*f.align);in.readFully(first);
+            in.seek(f.offset+(p.end-1)*f.align);in.readFully(last);
+            anchor=new double[channels];
+            for(int c=0;c<channels;c++){
+                int at=(p.channel<0?c:p.channel)*stride;
+                anchor[c]=0.5*(sample(first,at,stride)+sample(last,at,stride));
+            }
+        }
         in.seek(f.offset+p.first*f.align);
         int blockFrames=Math.max(1,65536/f.align);
         byte[] source=new byte[blockFrames*f.align],target=new byte[blockFrames*channels*stride];
@@ -116,7 +138,18 @@ public final class NexusPcmEdit {
             for(int i=0;i<frames;i++)for(int c=0;c<channels;c++){
                 int at=i*f.align+(p.channel<0?c:p.channel)*stride;
                 long value=sample(source,at,stride);
-                double scaled=value*gain;
+                double sampleValue=value;
+                if(anchor!=null){
+                    long frame=(p.end-p.first)-remaining+i;
+                    long distance=Math.min(frame,(p.end-p.first-1)-frame);
+                    if(distance<p.loopBlendFrames){
+                        double phase=(double)distance/(p.loopBlendFrames-1);
+                        // Convex bounded blend, zero slope at both endpoints.
+                        double originalWeight=0.5-0.5*Math.cos(Math.PI*phase);
+                        sampleValue=anchor[c]+originalWeight*(value-anchor[c]);
+                    }
+                }
+                double scaled=sampleValue*gain;
                 long rounded=Math.round(scaled);
                 if(rounded>=limit||rounded< -limit)clipped++;
                 long edited=Math.max(-limit,Math.min(limit-1,rounded));

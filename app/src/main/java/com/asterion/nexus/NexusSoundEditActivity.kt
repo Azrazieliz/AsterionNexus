@@ -44,6 +44,8 @@ class NexusSoundEditActivity:ComponentActivity(){
         var toEnd by remember{mutableStateOf(true)}
         var gain by remember{mutableStateOf(0f)}
         var channel by remember{mutableIntStateOf(-1)}
+        var loop by remember{mutableStateOf(false)}
+        var loopMs by remember{mutableStateOf("20")}
         var message by remember{mutableStateOf("")}
         var saved by remember{mutableStateOf<NexusPcmLibraryEdit.Saved?>(null)}
         val active by rememberUpdatedState(signal)
@@ -56,7 +58,7 @@ class NexusSoundEditActivity:ComponentActivity(){
                 try{
                     val checked=withContext(Dispatchers.IO){NexusPcmLibraryEdit.inspect(app,load(),stop)}
                     stop.throwIfCanceled()
-                    source=checked;start="0";end="";toEnd=true;gain=0f;channel=-1;message=""
+                    source=checked;start="0";end="";toEnd=true;gain=0f;channel=-1;loop=false;loopMs="20";message=""
                 }catch(e:CancellationException){stop.cancel();throw e}
                 catch(e:Exception){message=if(stop.isCanceled)"Stopped." else e.message?:"Could not open recording"}
                 finally{if(signal===stop)signal=null}
@@ -83,7 +85,7 @@ class NexusSoundEditActivity:ComponentActivity(){
                 item{
                     TextButton(onClick={finish()}){Text("‹  Sound")}
                     Text("Edit recording",style=MaterialTheme.typography.headlineSmall)
-                    Text("Trim, adjust level or export an existing channel. The original remains in your Library.")
+                    Text("Trim, adjust level, create a repeating loop or export an existing channel. The original remains in your Library.")
                 }
                 val recording=source
                 if(recording==null){
@@ -127,6 +129,12 @@ class NexusSoundEditActivity:ComponentActivity(){
                             label={Text("End (seconds)")},singleLine=true,modifier=Modifier.fillMaxWidth())
                         Text("Level: ${if(gain>0) "+" else ""}${gain.toInt()} dB")
                         Slider(gain,{gain=it;saved=null},valueRange=-24f..12f,steps=35,enabled=signal==null)
+                        Row{
+                            Checkbox(loop,{loop=it;saved=null},enabled=signal==null)
+                            Text("Close loop boundary · preserve duration")
+                        }
+                        if(loop)OutlinedTextField(loopMs,{loopMs=it;saved=null},enabled=signal==null,
+                            label={Text("Boundary blend (milliseconds per side)")},singleLine=true,modifier=Modifier.fillMaxWidth())
                         Text("Channels")
                         FilterChip(channel<0,{channel=-1;saved=null},label={Text("Keep all channels")},enabled=signal==null)
                     }
@@ -139,9 +147,12 @@ class NexusSoundEditActivity:ComponentActivity(){
                             val plan=runCatching {
                                 val first=frame(start,f.rate)
                                 val last=if(toEnd)f.frames else frame(end,f.rate)
-                                NexusPcmEdit.Plan(first,last,channel,gain.toDouble()).also{NexusPcmEdit.outputBytes(f,it)}
+                                val blend=if(loop)BigDecimal(loopMs.trim()).multiply(BigDecimal.valueOf(f.rate.toLong()))
+                                    .divide(BigDecimal.valueOf(1000),0,RoundingMode.HALF_UP).longValueExact() else 0L
+                                require(!loop||blend>=2){"Choose a positive boundary blend of at least two samples."}
+                                NexusPcmEdit.Plan(first,last,channel,gain.toDouble(),blend).also{NexusPcmEdit.outputBytes(f,it)}
                             }.getOrElse{message=it.message?:"Invalid interval";return@Button}
-                            if(recording.decodedSha==null&&plan.first==0L&&plan.end==f.frames&&plan.channel<0&&plan.gainDb==0.0){
+                            if(recording.decodedSha==null&&plan.first==0L&&plan.end==f.frames&&plan.channel<0&&plan.gainDb==0.0&&plan.loopBlendFrames==0L){
                                 message="Nothing changed; your original already has these settings.";return@Button
                             }
                             val stop=CancellationSignal();signal=stop;saved=null;message="Editing and verifying the new WAV…"
@@ -154,7 +165,7 @@ class NexusSoundEditActivity:ComponentActivity(){
                                 catch(e:Exception){message=if(stop.isCanceled)"Stopped. Any committed Library result is retained." else e.message?:"Edit incomplete"}
                                 finally{if(signal===stop)signal=null}
                             }
-                        },modifier=Modifier.fillMaxWidth()){Text("Save edited WAV")}
+                        },modifier=Modifier.fillMaxWidth()){Text(if(loop)"Save repeating loop" else "Save edited WAV")}
                     }
                 }
                 item{

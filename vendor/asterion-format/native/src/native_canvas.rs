@@ -1007,8 +1007,13 @@ impl NativeSession{
             if artwork.is_none()&&!correction{return Err("E_SCOPE: native Artwork construction is not a generic canvas override".into())}
             let graph=self.canvas_program(&op("native-construction"),b)?;
             let labels=&graph["inputs"]["labels"]["shape"];
-            let profile=json!({"construction":{"nodes":labels[1],"label_tokens":labels[2]}});
+            let mut profile=json!({"construction":{"nodes":labels[1],"label_tokens":labels[2]}});
             let encoder=self.canvas_program(&op("context"),b)?;
+            // Select actual signed acquired projection, never a caller
+            // override; historical model/page contracts remain unchanged.
+            if encoder["artworkCorpusFlowProjection"]["selfSupervision"]["preciseNumericFields"]==crate::owned_artwork_corpus::typed_observation::NUMERIC_POLICY{
+                profile["corpusFlowProjection"]["selfSupervision"]["preciseNumericFields"]=json!(crate::owned_artwork_corpus::typed_observation::NUMERIC_POLICY);
+            }
             let native_nodes=axis(&labels[1],slots)?;
             if t.checked_add(native_nodes).is_none_or(|v|v>slots){return Err("E_SHAPE: acquired visual context and construction slots".into())}
             let per_page=(slots*dim+slots)as u64*40+8192;
@@ -1047,6 +1052,9 @@ impl NativeSession{
                 let (count,bridges)=crate::native_session::initial_acquisition::visual_scoped_relational_pages(actual,&profile,&encoder["tokenizer"]["merges"],b,encode_page)?;
                 relation_course=Some(json!({"schema":crate::native_session::initial_acquisition::RELATIONAL_PAGES,"sourceCurriculum":crate::owned_artwork_corpus::typed_observation::RELATIONAL_POLICY,
                     "basePages":count-bridges,"actualBridgePages":bridges,"totalPages":count,"actualAcquiredEncoderExecuted":true,"originalSegmentsRetained":true}));
+                if crate::owned_artwork_corpus::typed_observation::numeric_enabled(&profile){
+                    relation_course.as_mut().unwrap()["numericProjection"]=json!(crate::owned_artwork_corpus::typed_observation::NUMERIC_POLICY);
+                }
             }else{crate::native_session::initial_acquisition::visual_field_pages(actual,&profile,&encoder["tokenizer"]["merges"],b,encode_page)?;}
         }
             let mut primary=if construction_pages.is_empty(){json!({"native":brief["context"],"native_mask":brief["mask"]})}else{construction_pages.remove(0)};

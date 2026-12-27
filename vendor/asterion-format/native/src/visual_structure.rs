@@ -4,7 +4,7 @@
 use crate::{operative::Budget,visual_transfer::Rgb,Result};
 use serde_json::{json,Value};
 
-#[path="visual_contour.rs"] mod contour;
+#[path="visual_contour.rs"] pub(crate) mod contour;
 const LEVELS:usize=3;
 const BINS:usize=16;
 const D:usize=7;
@@ -142,7 +142,7 @@ fn hierarchy(m:&mut Structure,images:&[Vec<Rgb>],side:usize,b:&mut Budget<'_>)->
     Ok(Value::Array(results))
 }
 
-struct Local{bands:[Rgb;3],bins:[usize;3],cell:usize}
+struct Local{bands:[Rgb;3],bins:[usize;3],supported:[bool;LEVELS],cell:usize}
 impl Local{
     fn features(&self)->Features{
         let [a,b,c]=self.bands.map(light);
@@ -151,29 +151,43 @@ impl Local{
     fn key(&self,role:&str,s:usize)->usize{s*BINS+if role=="K03"{self.cell}else{self.bins[s]}}
 }
 fn local(v:&[Rgb],w:usize,h:usize,i:usize)->Local{
+    local_visible(v,w,h,i,None)
+}
+fn local_visible(v:&[Rgb],w:usize,h:usize,i:usize,visible:Option<&[bool]>)->Local{
     let (x,y)=(i%w,i/w);
-    let at=|a:usize,d:usize|v[d.min(h-1)*w+a.min(w-1)];
+    let at=|a:usize,d:usize|d.min(h-1)*w+a.min(w-1);
+    let center_visible=visible.is_none_or(|mask|mask[i]);
+    let mut previous_supported=center_visible;
+    let mut supported=[false;LEVELS];
     let mut previous=v[i];
     let mut bins=[0;LEVELS];
     let bands=std::array::from_fn(|s|{
         let r=((w.min(h)*(1usize<<(s*2))+32)/64).max(1);
         let (l,t)=(x.saturating_sub(r),y.saturating_sub(r));
-        let p=[at(l,y),at(x+r,y),at(x,t),at(x,y+r),at(l,t),at(l,y+r),at(x+r,t),at(x+r,y+r)];
+        let indices=[at(l,y),at(x+r,y),at(x,t),at(x,y+r),at(l,t),at(l,y+r),at(x+r,t),at(x+r,y+r)];
+        let low_supported=center_visible&&visible.is_none_or(|mask|indices.iter().all(|&j|mask[j]));
+        supported[s]=low_supported&&previous_supported;
+        previous_supported=low_supported;
+        let p=indices.map(|j|v[j]);
         let low:Rgb=std::array::from_fn(|c|(4.*v[i][c]+2.*p[..4].iter().map(|q|q[c]).sum::<f64>()+
             p[4..].iter().map(|q|q[c]).sum::<f64>())/16.);
         let band=std::array::from_fn(|c|previous[c]-low[c]);
         let dx=light(p[1])-light(p[0]);let dy=light(p[3])-light(p[2]);
         let dir=if dx.abs()>2.*dy.abs(){0}else if dy.abs()>2.*dx.abs(){1}else if dx*dy<0.{2}else{3};
         bins[s]=dir+4*usize::from(light(band)>0.)+8*usize::from(light(low)>=0.5);
-        previous=low;band
+        previous=low;if supported[s]{band}else{[0.;3]}
     });
-    Local{bands,bins,cell:(4*y/h)*4+4*x/w}
+    Local{bands,bins,supported,cell:(4*y/h)*4+4*x/w}
 }
 fn signature(v:&[Rgb],w:usize,h:usize,role:&str)->Vec<Option<f64>>{
+    signature_visible(v,w,h,role,None)
+}
+fn signature_visible(v:&[Rgb],w:usize,h:usize,role:&str,visible:Option<&[bool]>)->Vec<Option<f64>>{
     let mut sum=[0.;LEVELS*BINS];let mut count=[0usize;LEVELS*BINS];
     for i in 0..v.len(){
-        let a=local(v,w,h,i);
+        let a=local_visible(v,w,h,i,visible);
         for s in 0..LEVELS{
+            if !a.supported[s]{continue}
             let j=a.key(role,s);
             count[j]+=1;sum[j]+=light(a.bands[s]).powi(2);
         }
@@ -282,12 +296,18 @@ pub(crate) fn observe(role:&str,images:&[Vec<Rgb>],side:usize,b:&mut Budget<'_>)
 // acquire a fictitious edge. The paired procedure is a residual of this solve.
 pub(crate) fn render(source:&[Rgb],target:&mut [Rgb],w:usize,h:usize,models:&[(Structure,f64)],
     b:&mut Budget<'_>)->Result<()>{
+    render_visible(source,target,w,h,models,None,b)
+}
+pub(crate) fn render_visible(source:&[Rgb],target:&mut [Rgb],w:usize,h:usize,models:&[(Structure,f64)],visible:Option<&[bool]>,
+    b:&mut Budget<'_>)->Result<()>{
     if models.is_empty(){return Ok(())}
+    if visible.is_some_and(|mask|mask.len()!=source.len()){return Err("E_SHAPE: visibility extent".into())}
+    let visible=visible.filter(|mask|mask.iter().any(|v|!*v));
     let mut goals=Vec::new();
     for (m,gain) in models{
         b.charge(source.len() as u64*700,0)?;
         if m.role=="K02"{continue}
-        let current=signature(source,w,h,&m.role);
+        let current=signature_visible(source,w,h,&m.role,visible);
         let mut weights=[(0.,0.);48];
         for (j,item) in current.iter().enumerate(){
             if let Some(actual)=item{
@@ -304,14 +324,16 @@ pub(crate) fn render(source:&[Rgb],target:&mut [Rgb],w:usize,h:usize,models:&[(S
     b.charge(source.len() as u64*1600,0)?;
     for (i,out) in target.iter_mut().enumerate(){
         if i%1024==0{b.check()?}
-        let a=local(source,w,h,i);
+        if visible.is_some_and(|mask|!mask[i]){continue}
+        let a=local_visible(source,w,h,i,visible);
         let mut scales=[1.;LEVELS];
         for s in (0..LEVELS).rev(){
+            if !a.supported[s]{continue}
             let (mut sum,mut mass)=(0f64,1f64);
             for (role,weights,laws) in &goals{
                 let key=a.key(role,s);
                 let (v,p)=weights[key];sum+=v;mass+=p;
-                if s!=0||p<=0.{continue}
+                if s!=0||p<=0.||!a.supported.iter().all(|v|*v){continue}
                 if let Some(law)=laws[key]{
                     // Both coarser gains already include the other files.
                     // Extrapolation beyond the observed ranges is disabled.
@@ -330,14 +352,16 @@ pub(crate) fn render(source:&[Rgb],target:&mut [Rgb],w:usize,h:usize,models:&[(S
             for c in 0..3{out[c]+=(scales[s]-1.)*a.bands[s][c]}
         }
         for (m,g) in models{
-            if m.role=="K02"{for c in 0..3{out[c]+=g*adjust(m,&a,c);}}
+            if m.role=="K02"&&a.supported.iter().all(|v|*v){for c in 0..3{out[c]+=g*adjust(m,&a,c);}}
         }
         for v in out{*v=v.clamp(0.,1.);}
     }
     let fields=models.iter().filter_map(|(m,g)|m.field.as_ref().map(|f|(m.role.as_str(),f,*g))).collect::<Vec<_>>();
-    crate::visual_field::render(source,target,w,h,&fields,b)?;
+    crate::visual_field::render_visible(source,target,w,h,&fields,visible,b)?;
     for (m,gain) in models{
-        if let Some(grammar)=&m.contour{contour::render(grammar,source,target,w,h,*gain,b)?;}
+        if let Some(grammar)=m.field.as_ref().and_then(|f|f.native_contour.as_ref()).filter(|_|(source.len()as u64).saturating_mul(contour::ORIGINAL_RENDER_WORK)<=b.limits.work.saturating_sub(b.work)/2){
+            contour::render_original(grammar,m.contour.as_ref(),source,target,w,h,visible,*gain,b)?;
+        }else if let Some(grammar)=&m.contour{contour::render_visible(grammar,source,target,w,h,visible,*gain,b)?;}
     }
     Ok(())
 }
@@ -368,4 +392,33 @@ pub(crate) fn reconcile(next:&mut Structure,prior:&Value,report:&mut Value)->Res
     report["disabled"]=json!(disabled);
     report["added"]=json!(added);
     Ok(())
+}
+
+#[cfg(test)]
+mod visible_structure_tests{
+    use super::*;
+    use crate::operative::Limits;
+    use std::sync::atomic::AtomicBool;
+    #[test]
+    fn opaque_interiors_transfer_but_hidden_rgb_never_changes_visible_structure()->Result<()>{
+        let side=64usize;
+        let visible:Vec<bool>=(0..side*side).map(|i|{let (x,y)=(i%side,i/side);x>=8&&x<56&&y>=8&&y<56}).collect();
+        let a:Vec<Rgb>=(0..side*side).map(|i|if visible[i]{let x=(i%side)as f64;[0.5+0.12*libm::sin(x*0.8);3]}else{[0.;3]}).collect();
+        let z:Vec<Rgb>=a.iter().enumerate().map(|(i,&p)|if visible[i]{p}else{[1.,0.8,0.3]}).collect();
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits{work:1_000_000_000,..Limits::default()},&cancel);
+        // Active fitted laws with nonzero regional energy + conditional field.
+        let m:Structure=serde_json::from_value(json!({"role":"K04","energy":vec![0.25;48],"dispersion":vec![0.01;48],"support":vec![3;48],"regression":([[0.;7];3]),"mix":1.,
+            "field":{"estimates":vec![Some([0.9,0.8,0.6]);4]},
+            "contour":{"bins":vec![Some(json!({"spread":0.1,"dispersion":0.01,"works":3}));8]}}))?;
+        m.check("K04")?;
+        let(mut out_a,mut out_z)=(a.clone(),z.clone());
+        render_visible(&a,&mut out_a,side,side,&[(m.clone(),1.)],Some(&visible),&mut b)?;
+        render_visible(&z,&mut out_z,side,side,&[(m.clone(),1.)],Some(&visible),&mut b)?;
+        let mut changed=0;
+        for i in 0..a.len(){if visible[i]{assert_eq!(out_a[i],out_z[i]);changed+=usize::from(out_a[i]!=a[i]);}else{assert_eq!(out_a[i],a[i]);assert_eq!(out_z[i],z[i]);}}
+        assert!(changed>100,"must still enact visible style, not disable transfer");
+        let mut full=a.clone();let mut all=a.clone();render(&a,&mut full,side,side,&[(m.clone(),1.)],&mut b)?;
+        render_visible(&a,&mut all,side,side,&[(m,1.)],Some(&vec![true;a.len()]),&mut b)?;
+        assert_eq!(all,full);Ok(())
+    }
 }

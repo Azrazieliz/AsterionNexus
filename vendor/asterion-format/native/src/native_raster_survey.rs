@@ -124,6 +124,20 @@ impl NativeSession{
                 }
             }
         }
+        if chromatic{
+            let existing=crate::native_program::canonical_extent(&result,b.limits.memory_bytes,0)?.1;
+            let reserve=existing.div_ceil(64).saturating_add(256);let limit=b.limits.work;
+            if existing.saturating_add(16_384)<=b.limits.output_bytes.saturating_sub(b.output_bytes)&&reserve<limit.saturating_sub(b.work){
+                b.limits.work=limit-reserve;
+                let measured=crate::visual_structure::contour::original_window(&pixels,nx,[left,top],[x,y,cw,ch],[w,h],b);
+                b.limits.work=limit;
+                if let Some(measured)=measured?{
+                    if crate::native_program::canonical_extent(&measured,b.limits.memory_bytes,0).is_ok_and(|(_,n)|existing.saturating_add(n).saturating_add(128)<=b.limits.output_bytes.saturating_sub(b.output_bytes)){
+                        result["nativeContourHistogram"]=measured;
+                    }
+                }
+            }
+        }
         b.output(&result)?;Ok(result)
     }
 }

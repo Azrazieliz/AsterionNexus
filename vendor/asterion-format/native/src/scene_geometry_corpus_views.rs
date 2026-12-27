@@ -92,12 +92,24 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
             if let Some(rig)=original["source"].get("originalRigBindSurface"){result["source"]["appearanceSurfaceTarget"]["originalRigBindSurface"]=rig.clone();}
             if let Some(uv)=original["source"].get("uvObservationScope"){result["source"]["appearanceSurfaceTarget"]["uvObservationScope"]=uv.clone();}
             if let Some(morph)=original["source"].get("originalMorphBasis"){result["source"]["appearanceSurfaceTarget"]["originalMorphBasis"]=morph.clone();}
+            if let Some(assembly)=original["source"].get("actualOriginalAssembly"){result["source"]["appearanceSurfaceTarget"]["actualOriginalAssembly"]=assembly.clone();}
             return Ok(result);
         }
         let node=usize::try_from(source["node"].as_u64().ok_or("E_TYPE: selected source node")?)?;
         let primitive=usize::try_from(source["primitive"].as_u64().ok_or("E_TYPE: selected source primitive")?)?;
         let first=usize::try_from(source["firstOriginalFace"].as_u64().ok_or("E_TYPE: selected original face")?)?;
         let past=usize::try_from(source["pastLastOriginalFace"].as_u64().ok_or("E_TYPE: selected original face end")?)?;
+        let mut spans=vec![(node,primitive,first,past)];
+        if let Some(assembly)=surface.as_ref().and_then(|v|v["source"].get("actualOriginalAssembly")){
+            if requested_kind!="surface-reference"{return Err("E_BINDING: only native assembly surface studies consume multiple source patches".into());}
+            spans.clear();
+            for component in assembly["componentPatches"].as_array().ok_or("E_BINDING: actual assembly component source roster")?{
+                let source=&component["source"];
+                let at=|key:&str|->Result<usize>{Ok(usize::try_from(source[key].as_u64().ok_or("E_BINDING: actual assembly source face scope")?)?)};
+                spans.push((at("node")?,at("primitive")?,at("firstOriginalFace")?,at("pastLastOriginalFace")?));
+            }
+            if spans.len()<2||spans[0]!=(node,primitive,first,past){return Err("E_BINDING: actual assembly primary source face scope".into());}
+        }
         let original=&decoded["nativeBytes"];let bytes=original.get("nativeBytes").unwrap_or(original).as_array().ok_or("E_EVIDENCE: exact original GLB bytes for derived study")?;
         let mut budget=RenderBudget::from_value(Some(&policy["render"]))?;
         if bytes.is_empty()||bytes.len()>budget.resource_bytes{return Err("E_LIMIT: signed model original bytes".into());}
@@ -125,18 +137,20 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
         b.charge(work.get(),c)?;let asset=loaded?;
         if asset.source!=decoded["sourceSha256"].as_str().ok_or("E_INTEGRITY: original geometry digest")?{return Err("E_INTEGRITY: derived study original differs".into());}
         let asset_memory=asset.resident_bytes()?;b.reserve(asset_memory)?;
-        let inst=asset.asset.instances.iter().find(|i|i.node==node&&i.primitive==primitive).ok_or("E_INTEGRITY: actual selected rendered original primitive")?;
-        let triangles=&inst.geometry.triangles;
-        if first>=past||past>triangles.len(){return Err("E_INTEGRITY: exact original face span is not the renderer's triangle span".into());}
         let mut lo=[f32::INFINITY;3];let mut hi=[f32::NEG_INFINITY;3];
         let mut axis=[0.,0.,0.];let mut area=0f32;
-        for triangle in &triangles[first..past]{
-            b.charge(48,c)?;
-            let corners=triangle.map(|vertex|position(inst.world,inst.geometry.positions[vertex as usize]));
-            for v in corners{for k in 0..3{lo[k]=lo[k].min(v[k]);hi[k]=hi[k].max(v[k]);}}
-            let normal=cross(sub(corners[1],corners[0]),sub(corners[2],corners[0]));
-            let size=normal[0].hypot(normal[1]).hypot(normal[2]);
-            if size>area&&size.is_finite(){axis=normal;area=size;}
+        for &(node,primitive,first,past) in &spans{
+            let inst=asset.asset.instances.iter().find(|i|i.node==node&&i.primitive==primitive).ok_or("E_INTEGRITY: actual selected rendered original primitive")?;
+            let triangles=&inst.geometry.triangles;
+            if first>=past||past>triangles.len(){return Err("E_INTEGRITY: exact original face span is not the renderer's triangle span".into());}
+            for triangle in &triangles[first..past]{
+                b.charge(48,c)?;
+                let corners=triangle.map(|vertex|position(inst.world,inst.geometry.positions[vertex as usize]));
+                for v in corners{for k in 0..3{lo[k]=lo[k].min(v[k]);hi[k]=hi[k].max(v[k]);}}
+                let normal=cross(sub(corners[1],corners[0]),sub(corners[2],corners[0]));
+                let size=normal[0].hypot(normal[1]).hypot(normal[2]);
+                if size>area&&size.is_finite(){axis=normal;area=size;}
+            }
         }
         let ext=sub(hi,lo);let center=add(lo,mul(ext,0.5));let radius=ext[0].hypot(ext[1]).hypot(ext[2])*0.5;
         if !radius.is_finite()||radius<=0.||area<=0.{return Err("E_NUMERIC: actual selected geometry study extent".into());}
@@ -163,18 +177,30 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
                 b.charge(work,c)?;let frame=frame?;
                 let baseline=b.live_bytes;
                 b.reserve(frame.resident_bytes()?)?;
-                let found=(0..frame.rendered_surface_count()).find_map(|i|{
-                    let (base,_,_,prim)=frame.rendered_surface_primitive(i)?;
-                    let (_,num,n,_)=frame.rendered_surface(i)?;
-                    if n==node&&prim==primitive{Some((base,num))}else{None}
-                }).ok_or("E_INTEGRITY: rendered study selected original instance absent")?;
-                if found.1<past{return Err("E_INTEGRITY: actual rendered face source identity".into());}
-                let start=found.0.checked_add(u32::try_from(first)?).ok_or("E_LIMIT: actual rendered face ordinal")?;
-                let end=found.0.checked_add(u32::try_from(past)?).ok_or("E_LIMIT: actual rendered face ordinal")?;
-                let active=|i:usize|frame.face_ids()[i]>=start&&frame.face_ids()[i]<end&&frame.depth()[i].is_finite()&&frame.depth()[i]>0.;
-                b.charge(pixels as u64*24,c)?;
-                let mut visible=0usize;let mut max_depth=0f32;
-                for i in 0..pixels{if active(i){visible+=1;max_depth=max_depth.max(frame.depth()[i]);}}
+                let mut intervals=Vec::new();let mut primary_face_base=None;
+                for (ordinal,&(node,primitive,first,past))in spans.iter().enumerate(){
+                    let found=(0..frame.rendered_surface_count()).find_map(|i|{
+                        let (base,_,_,prim)=frame.rendered_surface_primitive(i)?;
+                        let (_,num,n,_)=frame.rendered_surface(i)?;
+                        if n==node&&prim==primitive{Some((base,num))}else{None}
+                    }).ok_or("E_INTEGRITY: rendered study selected original instance absent")?;
+                    if found.1<past{return Err("E_INTEGRITY: actual rendered face source identity".into());}
+                    if primary_face_base.is_none(){primary_face_base=Some(found.0);}
+                    let start=found.0.checked_add(u32::try_from(first)?).ok_or("E_LIMIT: actual rendered face ordinal")?;
+                    let end=found.0.checked_add(u32::try_from(past)?).ok_or("E_LIMIT: actual rendered face ordinal")?;
+                    intervals.push((start,end,ordinal));
+                }
+                intervals.sort_unstable();
+                if intervals.windows(2).any(|r|r[0].1>r[1].0){return Err("E_INTEGRITY: overlapping original assembly rendered face scope".into());}
+                let selected_index=|i:usize|{
+                    let id=frame.face_ids()[i];
+                    let next=intervals.partition_point(|r|r.0<=id);
+                    (next>0&&id<intervals[next-1].1&&frame.depth()[i].is_finite()&&frame.depth()[i]>0.).then(||intervals[next-1].2)
+                };
+                let active=|i:usize|selected_index(i).is_some();
+                b.charge(pixels as u64*(24+spans.len().next_power_of_two().trailing_zeros()as u64),c)?;
+                let mut visible=0usize;let mut max_depth=0f32;let mut component_pixels=vec![0usize;spans.len()];
+                for i in 0..pixels{if let Some(ordinal)=selected_index(i){visible+=1;component_pixels[ordinal]+=1;max_depth=max_depth.max(frame.depth()[i]);}}
                 if visible>0 {
                     if mode=="reference"{
                         ref_valid[k]=1.;
@@ -217,7 +243,7 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
                         for y in (iy-1)..=(iy+1){for x in (ix-1)..=(ix+1){
                             if x<0||y<0||x>=w as i64||y>=h as i64{continue;}
                             let i=y as usize*w as usize+x as usize;if !active(i){continue;}
-                            let face=usize::try_from(frame.face_ids()[i]-found.0)?;
+                            let face=usize::try_from(frame.face_ids()[i]-primary_face_base.ok_or("E_INTEGRITY: original correspondence face base")?)?;
                             if actual.geometry.triangles.get(face).is_none_or(|tri|!tri.contains(&(index as u32))){continue;}
                             let distance=(x as f32+0.5-px).hypot(y as f32+0.5-py);
                             if nearest.is_none_or(|old|distance<old.0){nearest=Some((distance,i));}
@@ -238,9 +264,11 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
                     }
                     correspondences.push(anchors);
                 }
-                observations.push(json!({"role":mode,"window":requested,"view":k,"camera":settings["camera"],"visibleOriginalFacePixels":visible,
+                let mut observation=json!({"role":mode,"window":requested,"view":k,"camera":settings["camera"],"visibleOriginalFacePixels":visible,
                     "width":w,"height":h,"normalizationDepth":max_depth,"actualOriginalGlb":asset.source,
-                    "derivedFromOriginal":true,"cameraSchedule":"surface-front-and-golden-sphere/1","physicalMeasurement":false,"heldout":false,"freeSpaceNotClaimed":true}));
+                    "derivedFromOriginal":true,"cameraSchedule":"surface-front-and-golden-sphere/1","physicalMeasurement":false,"heldout":false,"freeSpaceNotClaimed":true});
+                if spans.len()>1{observation["visibleOriginalAssemblyComponentPixels"]=json!(component_pixels);}
+                observations.push(observation);
                 drop(frame);b.live_bytes=baseline;
             }
         }
@@ -262,6 +290,7 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
             appearance_target=json!({"actualOriginalDerived":true,"surfaceTarget":original["source"]["surfaceJson"],
                 "explicitReferenceDropout":rig_without_visible||morph_without_visible,"activeViewRequest":wanted,"independentCalibration":false});
             if let Some(uv)=original["source"].get("uvObservationScope"){appearance_target["uvObservationScope"]=uv.clone();}
+            if let Some(assembly)=original["source"].get("actualOriginalAssembly"){appearance_target["actualOriginalAssembly"]=assembly.clone();appearance_target["exactRenderedSourceFaceUnion"]=json!(true);}
             if let Some(morph)=original["source"].get("originalMorphBasis"){appearance_target["originalMorphBasis"]=morph.clone();
                 if morph_without_visible{appearance_target["referenceState"]=json!("actual-morph-basis-retained-no-visible-default-posed-view");}}
             if let Some(rig)=original["source"].get("originalRigBindSurface"){
@@ -368,6 +397,37 @@ mod tests{
             }
         }
         Ok(())
+    }
+    #[test]
+    fn actual_multi_part_glb_preserves_world_placement_material_roster_and_union_reference()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<30);
+        let part=|id:&str,x:f64,material:usize|json!({"id":id,"vertices":[[x,-0.5,0.],[x+0.8,-0.5,0.],[x,0.5,0.]],
+            "triangles":[[0,1,2]],"normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"uv":[[0.,0.],[1.,0.],[0.,1.]],"material":material});
+        let source=json!({"components":[part("left",-1.5,0),part("middle",-0.3,1),part("right",0.9,0)],
+            "joints":[],"materials":[{"id":"paint","base_color":[0.8,0.2,0.1,1.],"metallic":0.,"roughness":0.8,"doubleSided":true},
+                {"id":"panel","base_color":[0.1,0.4,0.7,1.],"metallic":0.,"roughness":0.9,"doubleSided":true}]});
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"media"});
+        let encoded=crate::owned_codec::encode(&codec,&json!({"media":source}),&mut b,&c)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":encoded["bytes"]}),&mut b,&c)?;
+        let events=json!({"maximumVertices":3,"maximumFaces":2,"maximumNodes":16,"tokenCapacity":8192,"jointCapacity":4,"briefCapacity":64});
+        let policy=json!({"events":events,"surface":{"events":events},"reference":{"height":48,"width":64,"views":4,"channels":4},"depth":{"height":16,"width":16,"views":4},
+            "render":{"resourceBytes":1<<25,"decodedBytes":1<<27,"vertices":1024,"triangles":1024,"texturePixels":1<<20,"fragmentWork":100_000_000,"nodes":16}});
+        let window=(0..5).find(|visit|appearance_view_count(&encoded["sha256"],*visit,4).unwrap()==4).unwrap();
+        let selected=json!({"schema":"asterion.original-spatial-patch-auto/1","window":window,"kind":"surface-reference","role":"surface-assembly",
+            "materialMapCurriculum":"glTF-PBR-map-role/3","assemblyComponentCapacity":8,"assemblyMaterialCapacity":8});
+        let actual=geometry_corpus_views(&decoded,&selected,&policy,&mut b,&c)?;
+        let appearance=&actual["source"]["appearanceSurfaceTarget"];let assembly=&appearance["actualOriginalAssembly"];
+        assert_eq!(assembly["wholeOriginalStaticGeometryCovered"],true);assert_eq!(assembly["selectedOriginalFaces"],3);
+        assert_eq!(appearance["surfaceTarget"]["components"].as_array().unwrap().len(),3);
+        assert_eq!(appearance["surfaceTarget"]["materials"].as_array().unwrap().len(),2);
+        let parts=appearance["surfaceTarget"]["components"].as_array().unwrap();
+        for old in source["components"].as_array().unwrap(){
+            let expected=old["vertices"].as_array().unwrap().iter().map(|row|row.as_array().unwrap().iter().map(|v|v.as_f64().unwrap()as f32 as f64).collect::<Vec<_>>()).collect::<Vec<_>>();
+            assert!(parts.iter().any(|p|p["vertices"]==json!(expected)));
+        }
+        assert_eq!(appearance["exactRenderedSourceFaceUnion"],true);
+        assert!(actual["source"]["observations"].as_array().unwrap().iter().any(|v|v["visibleOriginalAssemblyComponentPixels"].as_array().is_some_and(|r|r.iter().all(|v|v.as_u64().unwrap_or(0)>0))));
+        assert_eq!(actual["source"]["independentEvaluation"],false);Ok(())
     }
     #[test]
     fn actual_glb_derived_views_reopen_source_faces_and_never_claim_independent_evidence()->Result<()>{

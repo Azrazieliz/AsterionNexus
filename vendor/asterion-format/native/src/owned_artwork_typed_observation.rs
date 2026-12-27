@@ -8,6 +8,14 @@ use sha2::{Digest,Sha256};
 pub(crate) const POLICY:&str="exact-observed-production-typed-fields/1";
 pub(crate) const RELATIONAL_POLICY:&str="exact-observed-production-typed-fields/2";
 pub(crate) const SPATIAL_POLICY:&str=super::reviewed_regions::SPATIAL;
+/// A new signed source course can use previously unused real-number
+/// channels, preserving every historical integer limb and old float field.
+/// The exact same numeric projection is used by production context pages.
+pub(crate) const NUMERIC_POLICY:&str="exact-finite-native-numerical-fields/1";
+pub(crate) fn numeric_enabled(profile:&Value)->bool{
+    profile["corpusFlowProjection"]["selfSupervision"]["preciseNumericFields"]==NUMERIC_POLICY
+}
+
 fn literal(v:&Value)->Option<&str>{v.as_str().map(str::trim).filter(|v|!v.is_empty()&&!v.chars().any(char::is_control))}
 fn whole(observation:&Value)->bool{
     let w=&observation["window"];
@@ -166,8 +174,43 @@ pub(crate) fn exact_spatial_successor(old:&Value,new:&Value,b:&mut Budget<'_>)->
     if expected!=*new{return Err("E_INCOMPATIBLE: actual spatial Artwork curriculum changed unrelated graph, source or optimizer".into());}
     Ok(BTreeSet::new())
 }
+pub(crate) fn construct_numeric(old:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let a=&old["architecture"];
+    if !matches!(a["profile"].as_str(),Some("E01"|"E02")){return Ok(None);}
+    let profile=&a["source"]["imageProfile"];let policy=&profile["corpusFlowProjection"]["selfSupervision"];
+    if policy["reviewedSpatialFields"]!=SPATIAL_POLICY||!super::foundation_context::enabled(profile)||policy.get("preciseNumericFields").is_some(){return Ok(None);}
+    // The exact same learned sixteen-component input and all prior slots
+    // remain in both actual serving/acquisition paths.
+    let role=if a["profile"]=="E01"{"image-flow"}else{"realistic-image-flow"};
+    let fields=&a["programs"][role]["inputs"]["fields"];
+    if fields!=&a["programs"]["native-conditioning"]["inputs"]["fields"]||fields["shape"][2]!=16||fields["dtype"]!="f32le"{
+        return Err("E_MODEL: actual shared native numerical field input".into());}
+    crate::native_session::verify_artwork_corpus_heads(a,b)?;
+    let size=crate::native_program::value_bytes(old,b.limits.memory_bytes,0)?;
+    if size.checked_mul(3).and_then(|n|n.checked_add(65536)).is_none_or(|v|v>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: exact Artwork numerical source course".into());}
+    let mut next=old.clone();next["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["preciseNumericFields"]=json!(NUMERIC_POLICY);Ok(Some(next))
+}
+pub(crate) fn exact_numeric_successor(old:&Value,new:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    let expected=construct_numeric(old,b)?.ok_or("E_INCOMPATIBLE: actual numerical Artwork curriculum not applicable")?;
+    if expected!=*new{return Err("E_INCOMPATIBLE: numerical Artwork source course changed unrelated graph, source or optimizer".into());}
+    Ok(BTreeSet::new())
+}
 #[cfg(test)]mod tests{
     use super::*;use std::{sync::atomic::AtomicBool,io::Write};
+    #[test]fn exact_numeric_source_successor_preserves_acquired_foundation_and_optimizer()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,..Default::default()},&cancel);
+        for id in ["E01","E02"]{
+            let mut old=super::super::growth::seed_fixture(id)?;
+            old["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]=json!({"schema":format!("asterion.{}-same-original-interventions/1",id.to_lowercase()),"regions":true,"contours":id=="E01","typedObservedFields":RELATIONAL_POLICY,"reviewedSpatialFields":SPATIAL_POLICY});
+            let old=super::super::foundation::construct(&old,&mut b)?.unwrap();
+            let old=super::super::foundation_context::construct(&old,&mut b)?.unwrap();
+            let next=construct_numeric(&old,&mut b)?.unwrap();assert!(exact_numeric_successor(&old,&next,&mut b)?.is_empty());
+            assert_eq!(old["architecture"]["parameters"],next["architecture"]["parameters"]);
+            assert_eq!(old["architecture"]["programs"],next["architecture"]["programs"]);
+            assert_eq!(old["acquisition"],next["acquisition"]);
+            assert!(!numeric_enabled(&old["architecture"]["source"]["imageProfile"]));assert!(numeric_enabled(&next["architecture"]["source"]["imageProfile"]));
+        }Ok(())
+    }
     fn original()->String{"ab".repeat(32)}
     fn source()->Value{json!({"originalSha256":original(),"metadataRevision":"real-revision","metadata":{"knowledgeStatus":"exact-source-and-digest-bound"},
         "canonicalAssociations":[{"scope":"image","sourceTable":"fusion_image_characters","record":{"character_id":"character-A"}},{"scope":"image","sourceTable":"fusion_image_characters","record":{"character_id":"character-B"}}],

@@ -132,9 +132,12 @@ pub(super) fn discover(rows:&[Value],indices:Vec<usize>,role:&str,prior:&Value,b
 
 // Project the actual composition through all compatible programs together.
 // The output is a spatial correction, never a new evidence source.
-pub(super) fn control(source:&[Rgb],w:usize,h:usize,fields:&[(&str,&super::Field,f64)],b:&mut Budget<'_>)->Result<[f64;16]>{
+pub(super) fn control(source:&[Rgb],w:usize,h:usize,fields:&[(&str,&super::Field,f64)],visible:Option<&[bool]>,b:&mut Budget<'_>)->Result<[f64;16]>{
     let mut gains=[0.;16];
-    if fields.iter().all(|(_,f,_)|f.program.is_none()){return Ok(gains)}
+    // These learned inputs include the mean of all cells, opposite-cell
+    // colour and neighbouring-cell differences. Incomplete surround is
+    // not interchangeable with observed complete composition.
+    if fields.iter().all(|(_,f,_)|f.program.is_none())||visible.is_some(){return Ok(gains)}
     b.charge(source.len()as u64*384+65536,0)?;
     let mut grid:Grid=[[0.;14];16];
     for (i,&p) in source.iter().enumerate(){

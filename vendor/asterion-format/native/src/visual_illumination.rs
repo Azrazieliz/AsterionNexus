@@ -337,7 +337,7 @@ mod tests{
         let cancel=AtomicBool::new(false);
         let mut b=Budget::new(Limits{work:10_000_000,..Limits::default()},&cancel);
         let (chosen,_)=learn(&examples(),&[0,1,2,3,4,5],"K03",&Value::Null,&mut b)?;
-        let mut f=Field{lift:None,program:None,illumination:chosen,estimates:vec![None;16]};
+        let mut f=Field{lift:None,chroma_lift:None,native_contour:None,program:None,illumination:chosen,estimates:vec![None;16]};
         assert!(f.check("K03"));
         let original=(0..256).map(|i|[0.5+0.09*(((i%16)/4)as f64-1.5);3]).collect::<Vec<_>>();
         let mut output=original.clone();

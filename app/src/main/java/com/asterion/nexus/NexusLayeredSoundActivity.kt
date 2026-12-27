@@ -176,7 +176,7 @@ class NexusLayeredSoundActivity:ComponentActivity(){
                         }
                         val vocal=voices.map{v->NexusLayeredSound.VoiceLayer(v.direction,BigDecimal(v.start.trim()).movePointRight(6).longValueExact(),
                             v.volume?.toDouble()?:automatic)}
-                        NexusLayeredSound.Plan(pin.sha,pin.revision,project,layers,vocal,voiceBalance&&vocal.isNotEmpty(),harmony)
+                        NexusLayeredSound.Plan(pin.sha,pin.revision,project,layers,vocal,voiceBalance&&vocal.isNotEmpty(),harmony,sharedRhythm=true)
                     }.getOrElse{message=it.message?:"Check layer settings.";return@Button}
                     start(plan)
                 },modifier=Modifier.fillMaxWidth()){Text("Create layers and master")}

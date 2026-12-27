@@ -373,11 +373,14 @@ internal object NexusWritingSequence {
                 .put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
             val retained=NexusPhoneReview.load(file)
             if(retained!=null){
-                val version=retained.getString("schema").substringAfterLast("/").also{require(it in setOf("1","2","3","4","5"))}
+                val version=retained.getString("schema").substringAfterLast("/").also{require(it in setOf("1","2","3","4","5","6"))}
                 require(p.same(retained,expected(version)));"native-verified/$version"
             }
-            else if(!olderPlan){current();NexusPhoneReview.save(file,expected("5"));"native-verified/5"}else null
+            else if(!olderPlan){current();NexusPhoneReview.save(file,expected("6"));"native-verified/6"}else null
         }else null
+        val adaptiveReceiptSchema=adaptiveMethodology?.substringAfterLast('/')?.let{version->
+            "asterion.writing-methodology-revision/"+if(version in setOf("3","4","5"))"3" else version
+        }
         val narrativeTrajectories=if(signed==null&&route==null&&plan.creative!=null){
             val file=AtomicFile(File(base,"$id.narrative-trajectory-policy"))
             val expected=JSONObject().put("schema","nexus.writing-narrative-trajectory/1")
@@ -585,7 +588,7 @@ internal object NexusWritingSequence {
                     val replay=checkNotNull(existing.optJSONObject("methodologyAdaptiveEvidence")){
                         "The retained native Methodology revision receipt is missing."
                     }
-                    require(replay.getString("schema")=="asterion.writing-methodology-revision/"+adaptiveMethodology.substringAfterLast("/")&&
+                    require(replay.getString("schema")==adaptiveReceiptSchema&&
                         replay.getString("selectedCaptureSha256")==existing.getString("capturedSha256"))
                     request.put("methodologyAdaptiveReplay",replay)
                 }
@@ -602,7 +605,7 @@ internal object NexusWritingSequence {
                 NexusTextSpecialistRouting.writingReceipt(specialistRoute,observed)
                 if(adaptiveMethodology!=null){
                     val revision=observed.getJSONObject("methodologyAdaptiveEvidence")
-                    require(revision.getString("schema")=="asterion.writing-methodology-revision/"+adaptiveMethodology.substringAfterLast("/")&&
+                    require(revision.getString("schema")==adaptiveReceiptSchema&&
                         revision.getString("selectedCaptureSha256")==observed.getString("capturedSha256")&&
                         !revision.getBoolean("qualityAccepted")&&!revision.getBoolean("canonicalWrite"))
                     existing?.optJSONObject("methodologyAdaptiveEvidence")?.let{prior->require(p.same(prior,revision)){

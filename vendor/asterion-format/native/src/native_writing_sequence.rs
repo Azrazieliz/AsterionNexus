@@ -26,6 +26,7 @@ fn excerpt(s:&str,n:usize,opening:bool)->&str{
 // Keep exact byte-anchored prefixes/suffixes, including outer whitespace.
 // A candidate window needs at least one complete non-whitespace scalar;
 // enlarge only to that boundary, never cut Unicode or move the anchor.
+#[path="native_writing_frontier_selection.rs"]mod frontier_selection;
 fn continuity_excerpt(s:&str,n:usize,opening:bool)->&str{
     if n>=s.len(){return s}
     let trimmed=if opening{s.trim_start()}else{s.trim_end()};
@@ -341,10 +342,11 @@ impl NativeSession{
     fn methodology_retake(&self,q:&Value,request:&Value,base_capture:&str,mut observed:Value,guidance:&Value,
         b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,String,Option<Value>,Option<Value>)>{
         let mut captured=sha_text(base_capture);
-        let intent=matches!(q["methodologyAdaptiveRevision"].as_str(),Some("native-verified/3"|"native-verified/4"|"native-verified/5"));
+        let frontier=q["methodologyAdaptiveRevision"]=="native-verified/6";
+        let intent=frontier||matches!(q["methodologyAdaptiveRevision"].as_str(),Some("native-verified/3"|"native-verified/4"|"native-verified/5"));
         let strict=intent||q["methodologyAdaptiveRevision"]=="native-verified/2";
         if (!strict&&q["methodologyAdaptiveRevision"]!="native-verified/1")||guidance.is_null(){return Ok((observed,captured,None,None))}
-        let receipt_schema=if intent{"asterion.writing-methodology-revision/3"}else if strict{"asterion.writing-methodology-revision/2"}else{"asterion.writing-methodology-revision/1"};
+        let receipt_schema=if frontier{"asterion.writing-methodology-revision/6"}else if intent{"asterion.writing-methodology-revision/3"}else if strict{"asterion.writing-methodology-revision/2"}else{"asterion.writing-methodology-revision/1"};
         let resource=|error:&str|["E_RESOURCE_EXHAUSTED:","E_BUDGET:","E_CAPACITY:","E_LIMIT:"].iter().any(|prefix|error.starts_with(*prefix));
         let replay=q.get("methodologyAdaptiveReplay");
         if let Some(replay)=replay{
@@ -359,6 +361,36 @@ impl NativeSession{
             return Err("E_INTEGRITY: methodology retake replay initial operation changed".into())
         }
         let mut attempts=Vec::new();let mut selected_evidence=None;
+        let mut selection=Value::Null;
+        if frontier{
+            let old_work=b.limits.work;
+            let replay_selection=replay.and_then(|r|r.get("initialFrontierSelection"));
+            if replay_selection.is_some_and(|r|r["state"]=="resource-pending"){
+                selection=replay_selection.unwrap().clone();
+            }else{
+                // Preserve the actual incumbent delivery and the existing
+                // corrective decoder grant; native frontier comparison is
+                // optional and performs no additional inference.
+                b.limits.work=b.work.saturating_add(old_work.saturating_sub(b.work)/4);
+                let attempt=b.with_memory_cap(b.limits.memory_bytes/2,|b|frontier_selection::choose(q,&observed["result"],guidance,b));
+                b.limits.work=old_work;
+                match attempt{
+                    Ok((ordinal,evidence,receipt))=>{
+                        if ordinal>0{
+                            let values=observed["result"]["values"].as_array_mut().ok_or("E_INTEGRITY: actual Writing native frontier")?;
+                            if ordinal>=values.len(){return Err("E_INTEGRITY: selected native Writing alternative".into())}
+                            values.swap(0,ordinal);
+                        }
+                        selected_evidence=evidence;selection=receipt;
+                    },
+                    Err(error)if resource(&error.to_string())&&replay.is_none()=>{
+                        b.check()?;selection=json!({"schema":"asterion.writing-native-frontier-selection/1","state":"resource-pending",
+                            "selectedOrdinal":0,"independentAcceptance":false,"qualityAccepted":false});
+                    },Err(error)=>return Err(error)
+                }
+            }
+            if replay_selection.is_some_and(|r|r!=&selection){return Err("E_INTEGRITY: retained native frontier choice changed".into())}
+        }
         let mut stop="no-definite-constraint-failure";
         let expected=replay.and_then(|r|r["attempts"].as_array());
         loop{
@@ -476,8 +508,9 @@ Complete draft to revise:
             if !accepted{stop="no-verified-improvement";break}
             observed=alternate;selected_evidence=Some(alternate_evidence);captured=correction_digest;
         }
-        let receipt=json!({"schema":receipt_schema,"baseCaptureSha256":sha_text(base_capture),"baseOperationDigest":base_operation,
+        let mut receipt=json!({"schema":receipt_schema,"baseCaptureSha256":sha_text(base_capture),"baseOperationDigest":base_operation,
             "baseLiteralSha256":base_literal,"attempts":attempts,"stop":stop,"selectedCaptureSha256":captured,"qualityAccepted":false,"canonicalWrite":false});
+        if frontier{receipt["initialFrontierSelection"]=selection;}
         if replay.is_some_and(|r|r!=&receipt){return Err("E_INTEGRITY: exact retained methodology retake receipt changed".into())}
         // An exact replay with no extra attempts still needs its ordinary
         // selected-literal evaluation. Auxiliary evidence never substitutes

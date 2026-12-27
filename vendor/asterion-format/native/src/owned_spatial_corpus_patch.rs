@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 #[path="owned_spatial_corpus_motion_interp.rs"]mod interpolation;
 type V3=[f64;3];
-type M4=[[f64;4];4]; // column-major source convention
+pub(crate) type M4=[[f64;4];4]; // column-major source convention
 fn cap(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: exact spatial index/extent")?)?)}
 fn finite(value:&Value)->Result<f64>{value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_NUMERIC: valid original geometry coordinate".into())}
 fn row<const N:usize>(v:&Value)->Result<[f64;N]>{
@@ -85,6 +85,40 @@ pub(super) fn no_material_maps(decoded:&Value,material:&Value)->bool{
     }
     if material.is_null(){return true;}
     material.as_u64().and_then(|i|decoded["document"]["materials"].get(i as usize)).is_some_and(|m|m.is_object()&&!map_present(m))
+}
+pub(crate) struct AssemblyPart{pub node:usize,pub primitive:usize,pub faces:usize,pub reflected:bool}
+pub(crate) struct AssemblyRoster{pub worlds:Vec<Option<M4>>,pub parts:Vec<AssemblyPart>}
+/// One common actual world traversal for all static assembly parts. Each
+/// eligible primitive keeps its original node instance and face ordinal.
+/// Other source domains use their existing accessor/rig/morph teachers.
+pub(crate) fn assembly_roster(decoded:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<AssemblyRoster>>{
+    let worlds=source_scene(decoded,cap(&policy["maximumNodes"])?,b,c)?;
+    let nodes=decoded["nodes"].as_array().ok_or("E_SHAPE: actual source assembly nodes")?;
+    let mut meshes=BTreeMap::<usize,Vec<&Value>>::new();
+    for part in decoded["parts"].as_array().ok_or("E_SHAPE: original assembly primitives")?{
+        b.charge(8,c)?;b.reserve(96)?;meshes.entry(cap(&part["mesh"])?).or_default().push(part);
+    }
+    let mut parts=Vec::new();
+    for (node,matrix)in worlds.iter().enumerate(){let Some(matrix)=matrix else{continue;};
+        let source=&nodes[node];if source["mesh"].is_null(){continue;}
+        if !source["skin"].is_null()||!source["weights"].is_null(){return Ok(None);}
+        let mesh=cap(&source["mesh"])?;
+        let Some(primitives)=meshes.get(&mesh)else{return Ok(None);};
+        let axes=matrix.map(|v|[v[0],v[1],v[2]]);
+        let determinant=dot(axes[0],cross(axes[1],axes[2]));
+        if !determinant.is_finite()||determinant==0.{return Ok(None);}
+        for part in primitives{
+            b.charge(32,c)?;
+            if part["mode"]!="Triangles"||!part["morphWeights"].is_null()||part["morphTargets"].as_array().is_none_or(|v|!v.is_empty()){return Ok(None);}
+            let positions=part["vertices"].as_array().ok_or("E_SHAPE: original assembly vertices")?;
+            if !(part["uv"].as_array().is_some_and(|v|v.len()==positions.len())||
+                part["uv"].is_null()&&no_material_maps(decoded,&part["material"])){return Ok(None);}
+            let extent=part["indices"].as_array().map_or(positions.len(),Vec::len);
+            if extent==0||extent%3!=0{return Ok(None);}
+            b.reserve(64)?;parts.push(AssemblyPart{node,primitive:cap(&part["primitive"])?,faces:extent/3,reflected:determinant<0.});
+        }
+    }
+    Ok((parts.len()>1).then_some(AssemblyRoster{worlds,parts}))
 }
 /// Choose a repeatable, complete face window from a genuine decoded model.
 /// The original active nodes and primitive topology supply the selection.
@@ -187,6 +221,9 @@ fn automatic_patch(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c
 }
 
 pub(crate) fn extract(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    extract_with_worlds(decoded,selection,policy,None,b,c)
+}
+pub(crate) fn extract_with_worlds(decoded:&Value,selection:&Value,policy:&Value,worlds:Option<&[Option<M4>]>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if selection["schema"]=="asterion.original-spatial-patch-auto/1"{
         let (selected,count,index)=automatic_patch(decoded,selection,policy,b,c)?;
         let mut result=extract(decoded,&selected,policy,b,c)?;
@@ -203,7 +240,12 @@ pub(crate) fn extract(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         let (node_no,part_no,first,count)=(cap(&selection["node"])?,cap(&selection["primitive"])?,
             cap(&selection["firstFace"])?,cap(&selection["faceCount"])?);
         if count==0||count>nf{return Err("E_LIMIT: selected full genuine face window exceeds prepared shape".into());}
-        let world=source_scene(decoded,nn,b,c)?.get(node_no).copied().flatten()
+        let world=if let Some(worlds)=worlds{
+            if worlds.len()!=decoded["nodes"].as_array().ok_or("E_SHAPE: actual original node roster")?.len()||worlds.len()>nn{
+                return Err("E_BINDING: shared original assembly world roster".into());
+            }
+            worlds.get(node_no).copied().flatten()
+        }else{source_scene(decoded,nn,b,c)?.get(node_no).copied().flatten()}
             .ok_or("E_EVIDENCE: selected geometry is not active in the actual primary GLB scene")?;
         let node=&decoded["nodes"][node_no];let mesh=cap(&node["mesh"])?;
         let parts=decoded["parts"].as_array().ok_or("E_SHAPE: decoded original GLB primitives")?;

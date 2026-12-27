@@ -34,6 +34,8 @@ mod geometry_pbr_seed;
 mod geometry_unmapped_seed;
 #[path = "bootstrap_geometry_morph_seed.rs"]
 mod geometry_morph_seed;
+#[path = "bootstrap_geometry_assembly_seed.rs"]
+mod geometry_assembly_seed;
 #[path = "bootstrap_geometry.rs"]
 mod geometry;
 #[path = "bootstrap_image_genesis.rs"]
@@ -1449,9 +1451,9 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
         "legacy"=>(Some(include_bytes!("geometry_training_seed.json.gz").as_slice()),8u64<<20),
         "professional"=>(Some(include_bytes!("geometry_training_seed_professional.json.gz").as_slice()),16u64<<20),
         "large"=>(Some(include_bytes!("geometry_training_seed_large.json.gz").as_slice()),32u64<<20),
-        "professional-reference-v1"|"professional-rig-reference-v2"|"professional-pbr-rig-reference-v3"|"professional-unmapped-pbr-rig-v4"|"professional-morph-surface-v5"=>(None,20u64<<20),
-        "large-reference-v1"|"large-rig-reference-v2"|"large-pbr-rig-reference-v3"|"large-unmapped-pbr-rig-v4"|"large-morph-surface-v5"=>(None,32u64<<20),
-        "studio-reference-v1"|"studio-rig-reference-v2"|"studio-pbr-rig-reference-v3"|"studio-unmapped-pbr-rig-v4"|"studio-morph-surface-v5"=>(None,48u64<<20),
+        "professional-reference-v1"|"professional-rig-reference-v2"|"professional-pbr-rig-reference-v3"|"professional-unmapped-pbr-rig-v4"|"professional-morph-surface-v5"|"professional-assembly-surface-v6"=>(None,20u64<<20),
+        "large-reference-v1"|"large-rig-reference-v2"|"large-pbr-rig-reference-v3"|"large-unmapped-pbr-rig-v4"|"large-morph-surface-v5"|"large-assembly-surface-v6"=>(None,32u64<<20),
+        "studio-reference-v1"|"studio-rig-reference-v2"|"studio-pbr-rig-reference-v3"|"studio-unmapped-pbr-rig-v4"|"studio-morph-surface-v5"|"studio-assembly-surface-v6"=>(None,48u64<<20),
         _=>return Err("E_TYPE: unknown direct E03 source tier".into())
     };
     let source_memory=b.limits.memory_bytes;
@@ -1462,7 +1464,7 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
         if raw.len()as u64>limit{return Err("E_LIMIT: bundled geometry source definition".into());}
         raw
     }else{
-        let base=match tier{"professional-rig-reference-v2"|"professional-pbr-rig-reference-v3"|"professional-unmapped-pbr-rig-v4"|"professional-morph-surface-v5"=>"professional-reference-v1", "large-rig-reference-v2"|"large-pbr-rig-reference-v3"|"large-unmapped-pbr-rig-v4"|"large-morph-surface-v5"=>"large-reference-v1","studio-rig-reference-v2"|"studio-pbr-rig-reference-v3"|"studio-unmapped-pbr-rig-v4"|"studio-morph-surface-v5"=>"studio-reference-v1",other=>other};
+        let base=match tier{"professional-rig-reference-v2"|"professional-pbr-rig-reference-v3"|"professional-unmapped-pbr-rig-v4"|"professional-morph-surface-v5"|"professional-assembly-surface-v6"=>"professional-reference-v1", "large-rig-reference-v2"|"large-pbr-rig-reference-v3"|"large-unmapped-pbr-rig-v4"|"large-morph-surface-v5"|"large-assembly-surface-v6"=>"large-reference-v1","studio-rig-reference-v2"|"studio-pbr-rig-reference-v3"|"studio-unmapped-pbr-rig-v4"|"studio-morph-surface-v5"|"studio-assembly-surface-v6"=>"studio-reference-v1",other=>other};
         geometry_seed_bundle::load(base,limit,b)?
     };
     let mut definition=super::parse(&raw,b)?;
@@ -1488,6 +1490,16 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
         geometry_pbr_seed::derive(&mut definition,pbr,b)?;
         geometry_unmapped_seed::derive(&mut definition,v4,b)?;
         geometry_morph_seed::derive(&mut definition,tier,b)?;
+    }
+    if tier.ends_with("-assembly-surface-v6"){
+        let (rig,pbr,v4,v5)=if tier.starts_with("professional-"){("professional-rig-reference-v2","professional-pbr-rig-reference-v3","professional-unmapped-pbr-rig-v4","professional-morph-surface-v5")}
+            else if tier.starts_with("studio-"){("studio-rig-reference-v2","studio-pbr-rig-reference-v3","studio-unmapped-pbr-rig-v4","studio-morph-surface-v5")}
+            else{("large-rig-reference-v2","large-pbr-rig-reference-v3","large-unmapped-pbr-rig-v4","large-morph-surface-v5")};
+        geometry_rig_seed::derive(&mut definition,rig,b)?;
+        geometry_pbr_seed::derive(&mut definition,pbr,b)?;
+        geometry_unmapped_seed::derive(&mut definition,v4,b)?;
+        geometry_morph_seed::derive(&mut definition,v5,b)?;
+        geometry_assembly_seed::derive(&mut definition,tier,b)?;
     }
     if definition["profile"]!="E03"{return Err("E_INTEGRITY: bundled geometry source profile".into());}
     let source_tier=definition.get("sourceTier").cloned();

@@ -193,6 +193,9 @@ internal object NexusRasterSurvey {
                     val weights=DoubleArray(16)
                     val lift=Array(4){DoubleArray(28)}
                     val chroma=Array(2){Array(4){DoubleArray(28)}}
+                    val nativeContour=Array(2){Array(8){LongArray(32)}}
+                    var nativeContourComplete=chromatic
+
                     val sums=Array(16){DoubleArray(14)}
                     var peak= -1.0
                     var focus=JSONArray()
@@ -262,6 +265,23 @@ internal object NexusRasterSurvey {
                                     for(k in 0..27)lift[i][k]+=sample.getDouble(k)
                                 }
                                 if(chromatic){
+                                    val contour=r.optJSONObject("nativeContourHistogram")
+                                    if(contour==null)nativeContourComplete=false
+                                    if(nativeContourComplete&&contour!=null){
+                                        require(contour.getString("schema")=="asterion.native-contour-histogram/1"&&contour.getJSONArray("radiiPixels").toString()=="[1,2]")
+                                        val scales=contour.getJSONArray("counts");require(scales.length()==2)
+                                        for(s in 0..1){
+                                            val groups=scales.getJSONArray(s);require(groups.length()==8)
+                                            var coverage=0L
+                                            for(g in 0..7){
+                                                val row=groups.getJSONArray(g);require(row.length()==32)
+                                                for(k in 0..31){val n=row.getLong(k);require(n>=0)
+                                                    coverage=Math.addExact(coverage,n)
+                                                    nativeContour[s][g][k]=Math.addExact(nativeContour[s][g][k],n)}
+                                            }
+                                            require(coverage<=t.w.toLong()*t.h)
+                                        }
+                                    }
                                     val opponent=r.getJSONArray("chromaLift");require(opponent.length()==2)
                                     for(c in 0..1){val rows=opponent.getJSONArray(c);require(rows.length()==4)
                                         for(j in 0..3){val sample=rows.getJSONArray(j);require(sample.length()==28)
@@ -285,6 +305,9 @@ internal object NexusRasterSurvey {
                         .put("width",w).put("height",h).put("covered",covered).put("edge",edge).put("windows",count)
                         .put("cells",cells).put("lift",JSONArray(lift.map{a->JSONArray(a.map{it/covered.toDouble()})})).put("focus",focus).put("coverageDigest",p.hex(digest.digest()))
                     if(chromatic)result.put("chromaLift",JSONArray(chroma.map{axis->JSONArray(axis.map{row->JSONArray(row.map{it/covered.toDouble()})})}))
+                    if(nativeContourComplete)result.put("nativeContourHistogram",JSONObject().put("schema","asterion.native-contour-histogram/1")
+                        .put("radiiPixels",JSONArray(listOf(1,2))).put("counts",JSONArray(nativeContour.map{axis->JSONArray(axis.map{row->JSONArray(row.toList())})})))
+
                     if(landmarks){result.put("landmarks",JSONArray(peaks.flatMap{it}));result.put("chromaticLandmarks",JSONArray(chromaticPeaks.flatMap{it}))}
                     save(done,result)
                     return result

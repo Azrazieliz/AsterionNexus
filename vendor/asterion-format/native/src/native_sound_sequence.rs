@@ -260,8 +260,7 @@ impl NativeSession{
                 let state=history::State::open(q,&layout,self.source.revision(),b)?.ok_or("E_INCOMPLETE: causal replay must start at actual stream origin")?;
                 let section_receipt=if q.get("sectionClock").is_some(){
                     let room=if let Some(clock)=q.get("rhythmicClock"){
-                        let bpm=clock["bpm"].as_u64().ok_or("E_CLOCK: restored Sound section rhythm")?;
-                        let token=crate::owned_sound_corpus::rhythmic_clock::requested(bpm,layout.rate as u64,state.position())?.token();
+                        let token=crate::owned_sound_corpus::rhythmic_clock::layer_request(clock,layout.rate as u64,state.position())?.0.token();
                         layout.score.saturating_sub(token.len()+1)
                     }else if let Some((token,_))=state.emergent_clock(operative::field(q,"score")?,layout.score,b)?{
                         layout.score.saturating_sub(token.len()+1)
@@ -316,6 +315,7 @@ impl NativeSession{
             }
             if self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/rhythmic-clock-score-context",layout.label)){
                 result["rhythmicClockPolicy"]=json!(crate::owned_sound_corpus::rhythmic_clock::POLICY);
+                if q["describeSharedRhythm"]==true{result["sharedRhythmPolicy"]=json!(crate::owned_sound_corpus::rhythmic_clock::SHARED_POLICY);}
             }
             if self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/acoustic-macro-language-forecast",layout.label)){
                 result["acousticMacroLanguagePolicy"]=json!(crate::owned_sound_corpus::macro_language::POLICY);
@@ -450,15 +450,12 @@ impl NativeSession{
         // must come from the curriculum trained on actual accent-clock rows.
         let requested_clock=if let Some(row)=q.get("rhythmicClock"){
             use crate::owned_sound_corpus::rhythmic_clock as rhythm;
-            if row.as_object().is_none_or(|v|v.len()!=2)||row["policy"]!=rhythm::POLICY||
-                !self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/rhythmic-clock-score-context",layout.label)){
+            if !self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/rhythmic-clock-score-context",layout.label)){
                 return Err("E_SCOPE: acquired Sound rhythmic control unavailable".into());
             }
-            let bpm=row["bpm"].as_u64().ok_or("E_CLOCK: selected Sound tempo")?;
             let position=q["stream"]["position"].as_u64().ok_or("E_CLOCK: requested Sound rhythmic phase needs retained absolute sample position")?;
-            let clock=rhythm::requested(bpm,rate as u64,position)?;
-            Some((clock.token(),json!({"policy":rhythm::POLICY,"bpm":bpm,"position":position,"tempoBin":clock.tempo,"phaseBin":clock.phase,
-                "claimsDeliveredBeatAccuracy":false,"independentMusicalQualityAccepted":false})))
+            let (clock,receipt)=rhythm::layer_request(row,rate as u64,position)?;
+            Some((clock.token(),receipt))
         }else{None};
         let state=if history::supported(self,layout){history::State::open(q,layout,self.source.revision(),b)?}else{None};
         if q.get("transitionDrawPolicy").is_some()&&(state.is_none()||

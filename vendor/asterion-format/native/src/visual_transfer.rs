@@ -161,7 +161,10 @@ pub(crate) fn apply_in_artwork_frame(mut tensor:Value,models:&Value,whole:bool,g
         if !ops.get(index+1).is_some_and(|r|r["model"]["kind"]=="Tone"){
             if !group.is_empty(){
                 let mut target=read(values)?;
-                crate::visual_structure::render(&source,&mut target,w,h,&group,b)?;
+                let visible=if channels==4&&values[3*n..].iter().any(|v|v.as_f64().is_none_or(|a|a<0.98)){
+                    Some(values[3*n..].iter().map(|v|v.as_f64().is_some_and(|a|a>=0.98)).collect::<Vec<_>>())
+                }else{None};
+                crate::visual_structure::render_visible(&source,&mut target,w,h,&group,visible.as_deref(),b)?;
                 for (i,p) in target.iter().enumerate(){
                     if channels==4&&sample(&values[3*n+i])?==0.{continue}
                     for c in 0..3{values[c*n+i]=json!(2.*p[c]-1.);}
