@@ -10,6 +10,9 @@ android {
 }
 dependencies {
  implementation(project(":rounder"))
+ // Rounder brings Media3, which selects the empty listenablefuture artifact.
+ // Keep WorkManager futures visible to the shared storage workers.
+ implementation("com.google.guava:guava:33.3.1-android")
  implementation("androidx.core:core-ktx:1.15.0")
  implementation("androidx.core:core-splashscreen:1.0.1")
  implementation("androidx.activity:activity-compose:1.10.0")

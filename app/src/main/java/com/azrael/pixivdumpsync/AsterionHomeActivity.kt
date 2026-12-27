@@ -897,15 +897,18 @@ class AsterionHomeActivity:Activity(){
             if(photo.saved!=null)put(c,button("OPEN"){openFile(photo.saved,"image/*")})
             put(body,c,9)
         }
+        if(NduSettings.expired(this))put(body,button("Reconnect"){
+            com.asterion.nexus.showFilesystemConnection(this){render()}
+        })
         videos.take(70).forEach{v->
             val c=card()
             put(c,text("VIDEO  ·  ${v.status.uppercase()}  ·  ${v.progress}%",13f,theme.primary,true),0)
             put(c,text(v.title.take(120),13f))
-            if(v.error!=null)put(c,text(v.error.take(150),11f,theme.danger))
             val pin=videoHolds[v.id]
-            if(v.status=="error")put(c,button(if(pin==null)"RETRY" else "Check account"){
-                if(pin!=null)com.asterion.nexus.showVideoAccountAccess(this,v,pin)
-                else{VideoEngine.retrySelectedVideo(this,v);render()}
+            if(pin!=null)put(c,text("Waiting for the original destination.",11f,theme.secondary))
+            else if(v.error!=null)put(c,text(v.error.take(150),11f,theme.danger))
+            if(v.status=="error"&&pin==null)put(c,button("RETRY"){
+                VideoEngine.retrySelectedVideo(this,v);render()
             })
             if(v.savedUri!=null)put(c,button("OPEN"){
                 openFile(v.savedUri,"video/*")

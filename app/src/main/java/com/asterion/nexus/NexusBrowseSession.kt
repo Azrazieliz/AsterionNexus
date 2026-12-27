@@ -227,12 +227,3 @@ internal fun showVideoDownloadDestination(owner:android.app.Activity,shown:com.a
             com.asterion.videoflow.VideoDb(owner).use{com.asterion.videoflow.VideoPublication.mayChooseDestination(owner,it,shown)})
     }){com.azrael.pixivdumpsync.DownloadStateSignals.changed(owner)}
 }
-
-internal fun showVideoAccountAccess(owner:android.app.Activity,shown:com.asterion.videoflow.Video,
-                                   pin:com.asterion.videoflow.VideoPublication.Target){
-    val browser=pin.browser?:return
-    showFilesystemConnection(owner,browser,recheck={
-        check(com.asterion.videoflow.VideoDb(owner).use{com.asterion.videoflow.VideoPublication.reconnectHold(it,shown)}==pin&&
-            NduSettings.browserForReceipt(owner,pin.scope)==browser&&!com.azrael.pixivdumpsync.ProviderRetirement.isRetired(shown.url))
-    }){NexusCloudPublication.restoreAsync(owner)}
-}

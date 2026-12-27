@@ -20,8 +20,8 @@ internal class DestinationMappingRequired(message:String):IOException("Download 
 internal class DestinationMappingPending(message:String):IOException("Download destination: "+message)
 
 /** The provider's existing, account-specific folder hierarchy is authoritative.
- * Auto-mapping never creates a folder, guesses an ambiguous route or changes
- * the destination of a possibly submitted publication. */
+ * Only an unbound publication with complete evidence of absence may create
+ * its conventional folder. Retained destinations never follow a new mapping. */
 internal object NexusPublicationFolders {
     private const val PREF="nexus_publication_folders"
     private val worker=Executors.newSingleThreadExecutor()
@@ -258,9 +258,12 @@ internal object NexusPublicationFolders {
     internal fun forJob(context:Context,queue:NduCloudQueue,job:NduCloudQueue.Job,account:NduSettings.UploadAccount):String{
         check(job.accountScope==account.scope&&NduSettings.stillAuthorized(context,account)){"Publication account changed"}
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
+        // The worker obtains the live directory ID inside the folder lock
+        // and compares it to this exact row before opening a source. Probing
+        // the same path outside the lock would provide no additional fence.
         job.destination?.let{path->
-            return job.destinationFolderId?.let{requireIdentity(cloud,account.browserScope,path,it).first}
-                ?:requireExisting(cloud,account.browserScope,path)
+            require(NduSettings.validateDirectory(path)==path)
+            return path
         }
         val selected=resolveForAccount(context,account,job.category)
         check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}

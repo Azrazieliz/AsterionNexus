@@ -159,7 +159,7 @@ internal object NexusMixedStorageCopy {
         val source=O.exact(c,tree,parent,pick)
         val client=FgTeraboxClient.forScope(c,scope)
         fun active(){O.checkpoint(stop);O.readAccess(c,tree);client.requireScope(scope)}
-        val account=NduSettings.uploadAccounts(c).singleOrNull{it.browserScope==scope}?:error("Connect the destination account for uploads")
+        val account=NduSettings.uploadAccounts(c).singleOrNull{it.browserScope==scope}?:error("Waiting for the original destination.")
         check(NduSettings.enabled(c)&&NduSettings.cloudOnly(c)&&NduSettings.stillAuthorized(c,account)){"Destination upload authorization unavailable"}
         val target=NexusCloudOperations.target(folder,pick.name)
         check(client.directoryIdentity(scope,folder)==folderId){"Selected destination folder changed"}
@@ -604,7 +604,7 @@ internal object NexusMixedStorageActions {
             if(page.full&&number<100000)controls["Next page"]={pageAt(number+1)}
             val labels=controls.keys.toList()+folders.map{"Folder · "+NexusCloudTreeActions.literal(it.first.substringAfterLast('/'))}
             val title=buildString{
-                append(if(folder=="/")"Account folders" else NexusCloudTreeActions.literal(folder.substringAfterLast('/')))
+                append(if(folder=="/")"Library folders" else NexusCloudTreeActions.literal(folder.substringAfterLast('/')))
                 if(offline)append(" · No connection")
                 if(number>1||page.full)append(" · Page ").append(number)
                 if(page.missing)append(" · Contents not cached")

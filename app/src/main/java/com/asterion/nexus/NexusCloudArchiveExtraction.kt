@@ -28,23 +28,15 @@ internal object NexusCloudArchiveExtraction {
     private data class Child(val folder:Folder,val directory:Boolean)
     private data class Page(val folder:Folder,val children:List<String>,val more:Boolean)
 
-    /** A manual destination approval is independent of the global download
-     * account. Show only uniquely paired, still-authorized upload slots; the
-     * old global choice only determines the order of the explicit choices. */
-    internal fun destinations(c:Context):List<Destination> = runCatching{
-        val preferred=NexusCloudPublication.publicationScope(c)
-        val uploads=NduSettings.uploadAccounts(c).groupBy{it.browserScope}
-        FgTeraboxClient.accounts(c).groupBy{it.scope}.values.mapNotNull{accounts->
-            val browser=accounts.singleOrNull()?:return@mapNotNull null
-            val upload=uploads[browser.scope]?.singleOrNull()?:return@mapNotNull null
-            if(!NduSettings.stillAuthorized(c,upload))return@mapNotNull null
-            Destination(browser.scope,upload.scope,browser.label)
-        }.sortedWith(compareBy<Destination>{it.browser!=preferred}.thenBy{it.label}.thenBy{it.browser})
-    }.getOrDefault(emptyList())
+    /** Folder selection grants access to the named folder only. */
+    internal fun destinations(c:Context):List<Destination>{
+        val owner=com.openlocal.office.core.FgPermanentStorage.current(c)?:return emptyList()
+        return listOf(Destination(owner.browser,owner.upload,"Library"))
+    }
     private fun checkpoint(c:Context,d:Destination,cloud:FgTeraboxClient,stop:AtomicBoolean){
         NexusArchiveSource.checkpoint(stop)
         val upload=NduSettings.uploadAccounts(c).singleOrNull{it.scope==d.upload&&it.browserScope==d.browser}
-            ?:error("Reconnect the reserved TeraBox publication account")
+            ?:error("The original destination is unavailable")
         check(NduSettings.stillAuthorized(c,upload)){"TeraBox publication authorization changed"}
         cloud.requireScope(d.browser)
     }
@@ -180,7 +172,7 @@ internal object NexusCloudArchiveExtraction {
         }finally{proof.file.delete()}
         return NexusPublicationLock.withFolderLock(c.filesDir,d.browser,folder.path,stop::get){
             val account=NduSettings.uploadAccounts(c).singleOrNull{it.scope==d.upload&&it.browserScope==d.browser}
-                ?:error("Reconnect the reserved TeraBox publication account")
+                ?:error("The original destination is unavailable")
             fun active(){
                 check(NduSettings.enabled(c)&&NduSettings.cloudOnly(c)&&NduSettings.stillAuthorized(c,account)){
                     "Reserved TeraBox publication authorization changed"
@@ -408,7 +400,7 @@ internal object NexusCloudArchiveExtraction {
     }
     private fun browse(a:Activity,selection:NexusArchiveSource.Selection,d:Destination,path:List<String>,page:Int,
                        member:NexusArchiveFolderExtraction.MemberPin?){
-        NexusArchiveFolderExtraction.task(a,"Choose TeraBox folder",{stop,_->
+        NexusArchiveFolderExtraction.task(a,"Choose a folder",{stop,_->
             val cloud=FgTeraboxClient.forScope(a,d.browser);checkpoint(a,d,cloud,stop)
             val current=path.last();val id=cloud.directoryIdentity(d.browser,current)
             val rows=cloud.listCloudFolders(current,page);val children=rows.getJSONArray("folders")

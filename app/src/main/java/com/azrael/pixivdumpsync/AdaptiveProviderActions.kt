@@ -523,7 +523,7 @@ internal object AdaptiveProviderActions {
             }
         }
         if(bound?.accountHoldAt?.let{it>0L}==true)
-            return "Original request retained. Reconnect its TeraBox account in Downloads, then retry."
+            return "Waiting for the original destination."
         if(bound==null)GalleryRequestLedger.remember(context, work)
         val retainedPermit=if(bound?.boundSelection==true)
             bound.boundPermit()?:throw com.asterion.nexus.DestinationMappingPending("Saved selection requires its original destination")

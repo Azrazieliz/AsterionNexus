@@ -270,14 +270,12 @@ object DirectDownloadRetry {
     /** Old requests without a destination cannot inherit an account by
      * reconnect. The owner first sees the saved filename, account and
      * configured folder, then explicitly binds only that tracked request. */
-    private data class Destination(val scope:String,val label:String,val path:String?)
+    private data class Destination(val scope:String,val path:String?)
     private fun destination(ctx:Context,folder:String):Destination?{
         val scope=com.asterion.nexus.NexusCloudPublication.directDestination(ctx)?:return null
-        val account=NduSettings.uploadAccounts(ctx).singleOrNull{it.scope==scope}?:return null
-        val label=com.openlocal.office.core.FgTeraboxClient.accounts(ctx)
-            .singleOrNull{it.scope==account.browserScope}?.label?:return null
+        if(NduSettings.browserForReceipt(ctx,scope)==null)return null
         val path=com.asterion.nexus.NexusPublicationFolders.configuredForJob(ctx,scope,CloudOriginalRouting.category(folder))
-        return Destination(scope,label,path)
+        return Destination(scope,path)
     }
     internal fun chooseDestination(a:android.app.Activity,id:Long){
         val app=a.applicationContext
@@ -291,12 +289,12 @@ object DirectDownloadRetry {
                 alert("The request changed. Refresh Downloads.");return@thread
             }
             val chosen=runCatching{destination(app,record.folder)}.getOrNull()
-            if(chosen==null){alert("Choose a TeraBox upload account, then return here.");return@thread}
+            if(chosen==null){alert("Open Library to connect or resume uploads.");return@thread}
             val folder=chosen.path?:"Automatic folder for "+record.folder
             a.runOnUiThread{
                 if(a.isFinishing||a.isDestroyed)return@runOnUiThread
-                android.app.AlertDialog.Builder(a).setTitle("Use this destination?")
-                    .setMessage(record.name+"\n\nTeraBox: "+chosen.label+"\n"+folder+
+                android.app.AlertDialog.Builder(a).setTitle("Save this earlier original?")
+                    .setMessage(record.name+"\n\n"+folder+
                         "\n\nApplies to this request only. If Android still has the original, Nexus will verify and save it without downloading it again.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Use for this original"){_,_->
                         thread(name="nexus-bind-original-destination") bind@{

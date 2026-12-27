@@ -165,8 +165,8 @@ internal object NexusPhoneUploadActions {
     }
 
     fun destination(a:Activity,browser:String,path:String,expected:Long?,done:(NexusPhoneUpload.Folder)->Unit){
-        task(a,"Upload to TeraBox","Checking the selected account and folder…",
-            "The destination could not be verified. Check this account or refresh the folder.",{stop,_->
+        task(a,"Upload to TeraBox","Checking the destination folder…",
+            "The destination could not be verified. Refresh the folder and try again.",{stop,_->
             NexusPhoneUpload.approvedFolder(a.applicationContext,browser,path,expected,stop)
         },success=done)
     }
@@ -633,7 +633,7 @@ internal object NexusPhoneUploadActions {
             return when{
                 problem is SecurityException||problem is NexusPhoneUpload.Refused->
                     NexusUploadPreparation.Report(NexusUploadPreparation.End.ACCESS_CHANGED,
-                        "Check the file permissions, app power and TeraBox account before selecting again. "+known)
+                        "Check file permissions, app power and the destination before selecting again. "+known)
                 stop()->NexusUploadPreparation.Report(NexusUploadPreparation.End.STOPPED,
                     "Already queued requests were not cancelled. "+known,rows,requests)
                 else->NexusUploadPreparation.Report(NexusUploadPreparation.End.INTERRUPTED,known,rows,requests)

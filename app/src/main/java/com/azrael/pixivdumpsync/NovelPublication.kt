@@ -83,8 +83,8 @@ internal object NovelPublication {
         fun active()= !stop()&&NduSettings.enabled(app)&&NduSettings.policyEpoch(app)==epoch
         check(active()){"Resume TeraBox saving to use the selected Books folder."}
         val account=NduSettings.uploadAccounts(app).singleOrNull{it.scope==scope}
-            ?:error("Reconnect the selected TeraBox account and retry this book.")
-        check(NduSettings.stillAuthorized(app,account)){"Reconnect the selected TeraBox account."}
+            ?:error("Waiting for the original destination.")
+        check(NduSettings.stillAuthorized(app,account)){"Waiting for the original destination."}
         val cloud=FgTeraboxClient.forScope(app,account.browserScope)
         val (path,folder)=NexusPublicationFolders.requireIdentity(cloud,account.browserScope,
             checkNotNull(task.destination),task.folder.takeIf{it>0L})

@@ -46,7 +46,7 @@ internal object NexusDownloadStaging {
     internal fun prepare(context:Context,url:String,folder:String,filename:String,referer:String?,
                          uploadScope:String?=NexusCloudPublication.directDestination(context)):DirectRetryVault.Request{
         val scope=uploadScope?.takeIf{selected->NduSettings.uploadAccounts(context).any{it.scope==selected}}
-            ?:throw com.asterion.nexus.GalleryDestinationDeferred("Choose the TeraBox upload account before starting this download")
+            ?:throw com.asterion.nexus.GalleryDestinationDeferred("Open Library to connect or resume uploads.")
         require(SearchRanking.validUrl(url) && url.startsWith("https://")) { "A valid HTTPS original is required" }
         val name = NduTeraboxClient.safeFileName(filename)
         NexusBookOutputPolicy.requireInputName(folder,name)

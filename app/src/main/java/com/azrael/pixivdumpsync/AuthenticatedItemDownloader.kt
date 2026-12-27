@@ -101,7 +101,7 @@ object AuthenticatedItemDownloader {
             Toast.makeText(a,"Check your TeraBox connection first.",Toast.LENGTH_LONG).show();return
         }
         if(expectedScope!=null&&expectedScope!=selectedScope){
-            Toast.makeText(a,"Reconnect the originally selected TeraBox account before retrying.",Toast.LENGTH_LONG).show()
+            Toast.makeText(a,"Waiting for the original destination.",Toast.LENGTH_LONG).show()
             return
         }
         val pending=retry?:PublisherAccessReview.capture(app,item,selectedScope)

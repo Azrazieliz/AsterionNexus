@@ -273,9 +273,9 @@ object UnifiedDownloadsUi {
                 State.DONE->"Video · "+checkNotNull(receipt).detail
                 State.FAILED->"Video · "+when{
                     missing->receipt?.detail.orEmpty()
-                    unverifiedDestination->"The original TeraBox destination could not be verified. No different account will be used."
+                    unverifiedDestination->"The original destination could not be verified. The request is retained."
                     retainedDestination&&destinationReady->"Original retained. Retry saving without downloading again."
-                    retainedDestination->"This original is retained. Choose its TeraBox download destination to save it."
+                    retainedDestination->"This original is retained. Connect or resume uploads in Library."
                     destinationReady->"Retry to verify the folder for this video."
                     unboundDestination->VideoDownloadRemedy.MISSING_DESTINATION
                     videoAccountHold!=null->"Waiting for the original destination."
@@ -341,17 +341,13 @@ object UnifiedDownloadsUi {
                     }else if(!retired)when(state){
                         State.DONE->Unit
                         State.FAILED,State.HELD->{
-                            if(videoAccountHold!=null){
-                                com.asterion.nexus.showVideoAccountAccess(a,item,videoAccountHold)
-                            }else if(unverifiedDestination){
+                            if(videoAccountHold!=null||unverifiedDestination){
                                 Unit
                             }else if(unboundDestination&&!destinationReady){
                                 com.asterion.nexus.showVideoDownloadDestination(a,item)
                             }else if(unboundDestination){
-                                // Selecting an account in the sheet does not
-                                // retry. Recheck the exact settings shown at
-                                // the later explicit retry; bindMissing is
-                                // still limited to unbound requests.
+                                // Only an explicit retry of this exact unbound
+                                // historical row can authorize its destination.
                                 val result=synchronized(com.asterion.nexus.NexusCloudPublication){
                                     if(VideoPublication.selectedDestination(a)!=selectedDestination)
                                         VideoEngine.RetryResult.UNCHANGED
@@ -428,7 +424,7 @@ object UnifiedDownloadsUi {
                         videoAccountHold!=null->null
                         unverifiedDestination->null
                         unboundDestination->when{
-                            !destinationReady->"Choose download destination"
+                            !destinationReady->if(NduSettings.currentAccountScope(a).isBlank())"Connect" else null
                             retainedDestination->"Retry saving original"
                             else->"Retry original"
                         }
@@ -971,7 +967,7 @@ object UnifiedDownloadsUi {
                     }
                     State.ACTIVE->"Android DownloadManager · "+item.bytes+
                         " bytes received"+if(item.total>0) " / "+item.total else ""
-                    State.HELD->if(chooseDestination)"Earlier request · choose a TeraBox destination for this original"
+                    State.HELD->if(chooseDestination)"Earlier request · review where this original will be saved"
                         else if(checkRelease)"Temporary copy retained · recheck Library and the publication receipt before cleanup"
                         else if(readRetry)"Android file temporarily unavailable · Retry verification"
                         else if(storageRetry)"Original received and verified · saving failed · Retry saving"
@@ -1005,7 +1001,7 @@ object UnifiedDownloadsUi {
                         else->{}
                     }
                 },if(state==State.DONE)original else null,
-                    actionText=if(chooseDestination)"Choose TeraBox" else if(checkRelease||readRetry)"Recheck" else if(storageRetry)"Retry saving" else if(item.status!=DownloadManager.STATUS_PAUSED&&state in setOf(State.FAILED,State.HELD))
+                    actionText=if(chooseDestination)"Review folder" else if(checkRelease||readRetry)"Recheck" else if(storageRetry)"Retry saving" else if(item.status!=DownloadManager.STATUS_PAUSED&&state in setOf(State.FAILED,State.HELD))
                         "RETRY" else null,
                     onRemove=if(awaitingPublication||storageRetry||readRetry||chooseDestination||checkRelease)null else when(state){
                         State.ACTIVE,State.QUEUED,State.HELD->({

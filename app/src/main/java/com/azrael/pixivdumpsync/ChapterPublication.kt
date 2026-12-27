@@ -25,7 +25,7 @@ import java.util.concurrent.CancellationException
 internal object ChapterPublication {
     const val KIND="downloader/comic-selection"
     private const val CATEGORY="comics"
-    const val MISSING="Choose a TeraBox upload destination and retry this title. Browsing alone cannot assign it."
+    const val MISSING="Open Library to connect or resume uploads."
     private val digest=Regex("[0-9a-f]{64}")
     data class Edition(val key:String,val source:String,val scope:String,val path:String,val folder:Long,
         val sha:String,val bytes:Long,val signature:String,val name:String,val uri:String,val location:Long,
@@ -93,13 +93,13 @@ internal object ChapterPublication {
      * and the actual non-root folder have been rechecked. */
     fun bindDestination(app:Context,db:ChapterQueue,task:ChapterTask,e:Edition):Edition{
         val account=NduSettings.uploadAccounts(app).singleOrNull{it.scope==e.scope}
-            ?:error("Reconnect the selected TeraBox upload account and retry this title.")
-        check(NduSettings.stillAuthorized(app,account)){"Reconnect the selected TeraBox upload account"}
+            ?:error("Waiting for the original destination.")
+        check(NduSettings.stillAuthorized(app,account)){"Waiting for the original destination."}
         val client=FgTeraboxClient.forScope(app,account.browserScope)
         val selected=e.path.ifBlank{NexusPublicationFolders.resolveForAccount(app,account,CATEGORY)}
         val (path,id)=NexusPublicationFolders.requireIdentity(client,account.browserScope,selected,
             e.folder.takeIf{it>0})
-        check(NduSettings.stillAuthorized(app,account)){"Reconnect the selected TeraBox upload account"}
+        check(NduSettings.stillAuthorized(app,account)){"Waiting for the original destination."}
         val sql=db.writableDatabase
         sql.beginTransactionNonExclusive()
         try{
