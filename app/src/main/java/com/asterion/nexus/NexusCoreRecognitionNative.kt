@@ -268,11 +268,12 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             // The new signed E08 task consumes the exact learned numerical
             // concept state before K07 shortlist traversal. Older editions
             // remain usable and retain their original request contract.
-            val conceptModel=if(card.reviewedConceptInput)original.reviewedConceptExamples?.let{examples->
-                try{NexusE08ConceptEvidence.fit(native,pin.revision,ref.edition,examples)}
-                catch(cancel:android.os.OperationCanceledException){throw cancel}
-                catch(_:Exception){signal.throwIfCanceled();current();null}
-            }else null
+            val conceptModel=if(card.reviewedConceptInput)try{
+                original.reviewedConceptSnapshot?.let{NexusE08ConceptEvidence.fitSnapshot(native,pin.revision,ref.edition,it)}
+                    ?:original.reviewedConceptExamples?.let{NexusE08ConceptEvidence.fit(native,pin.revision,ref.edition,it)}
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();current();null}
+            else null
             val key=p.digest((listOf(pin.sha,pin.revision,roster,original.sha,original.bytes.toString(),original.mime)+
                 listOfNotNull(conceptModel?.let(p::digest))).joinToString("\u0000"))
             val submission=JSONObject().put("key",key).put("recipeDigest",key)
@@ -328,9 +329,9 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                         if(conceptModel!=null)retainedProposals=NexusE08RetainedProposalReuse.singletons(groups,original.sha)
                     }
                     evidence.put("learnedFeatures",learned)
-                    original.reviewedConceptExamples?.let{examples->
-                        val proposals=NexusE08ConceptEvidence.proposals(native,pin.revision,ref.edition,original.sha,examples,
-                            learned,signal,conceptModel,retainedProposals)
+                    if(original.reviewedConceptExamples!=null||original.reviewedConceptSnapshot!=null){
+                        val proposals=NexusE08ConceptEvidence.proposals(native,pin.revision,ref.edition,original.sha,original.reviewedConceptExamples,
+                            learned,signal,conceptModel,retainedProposals,original.reviewedConceptSnapshot)
                         evidence.put("learnedConceptProposals",activeConceptProposals(rows,proposals,signal,current))
                     }
                 }catch(cancel:android.os.OperationCanceledException){throw cancel}
@@ -455,7 +456,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         if(proposals.length()==0)return proposals
         val catalog=rows.single{it.profile=="K07"}
         return readCatalog(catalog,signal){reader->
-            val result=JSONArray();val checked=hashMapOf<String,String?>()
+            val result=JSONArray();val checked=hashMapOf<String,String?>();val scopes=hashMapOf<String,String>()
             fun activeName(term:String):String?{
                 val family=Regex("^[A-Za-z]+").find(term)?.value?:return null
                 return if(checked.containsKey(term))checked[term] else {
@@ -467,6 +468,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                     val active=value!=null&&value.optString("canonicalAuthority")=="pinned-signed-K07"&&value.optString("revision")==catalog.revision&&
                         entries!=null&&entries.length()==1&&entries.getJSONObject(0).optString("canonicalId")==term&&
                         entries.getJSONObject(0).optString("lifecycle")=="active"
+                    if(active)entries!!.getJSONObject(0).optString("taxonomyScope").takeIf{it.isNotBlank()}?.let{scopes[term]=it}
                     (if(active)entries!!.getJSONObject(0).optString("canonicalName",term) else null).also{checked[term]=it}
                 }
             }
@@ -481,7 +483,14 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                         Regex("^[A-Za-z]+").find(cue)?.value==Regex("^[A-Za-z]+").find(term)?.value)continue
                 }
                 val name=activeName(term)
-                if(name!=null)result.put(p.copy(row).put("name",name))
+                if(name!=null){
+                    if(basis=="held-reviewed-attribute-association"){
+                        val scope=row.optString("scope")
+                        val cue=row.optString("associationCue")
+                        if(scope !in setOf("subject","image")||scopes[cue]!=scope||scopes[term]!=scope)continue
+                    }
+                    result.put(p.copy(row).put("name",name))
+                }
             }
             result
         }

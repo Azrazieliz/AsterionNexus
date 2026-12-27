@@ -4,7 +4,7 @@ from pathlib import Path
 from asterion.owned.contracts import Architecture
 from asterion.owned.bootstrap_voice import voice_template
 
-def build(tier=None,deployable_suffix=False,expressive_pitch=False,relative_pitch=False,spectral_envelope=False,causal_tail=False,singing_planner=False,score_conditioning=False,lexical_continuity=False,delivery_control=False):
+def build(tier=None,deployable_suffix=False,expressive_pitch=False,relative_pitch=False,spectral_envelope=False,causal_tail=False,singing_planner=False,score_conditioning=False,lexical_continuity=False,delivery_control=False,mixed_codec=False):
     # Physical waveform and independently owned lexical/performance networks
     # grow along distinct axes while sharing a stable acquired context clock.
     spec=Architecture("E06",width=384,depth=12,heads=8,codec_widths=(32,64,96,128,192),
@@ -66,6 +66,11 @@ def build(tier=None,deployable_suffix=False,expressive_pitch=False,relative_pitc
     if score_conditioning:template["architecture"]["source"]["voiceScoreConditioning"]="asterion.voice-source-score-conditioned-performance/1"
     if lexical_continuity:template["architecture"]["source"]["voiceLexicalContinuation"]="asterion.voice-acquired-lexical-continuation/1"
     if delivery_control:template["architecture"]["source"]["voiceDeliveryControl"]="asterion.voice-learned-delivery-control/1"
+    if mixed_codec:
+        if not delivery_control:raise ValueError("Mixed codec uses the exact lexical delivery base")
+        template["architecture"]["source"]["voiceMixedCodec"]="asterion.voice-observed-speech-and-song-codec/1"
+        stage=next(s for s in template["stages"] if s["entry"]=="waveform-codec")
+        next(o for o in stage["objectives"] if o["output"]=="reconstruction")["validity"]="media_valid"
     return template
 
 if __name__=="__main__":
@@ -81,6 +86,7 @@ if __name__=="__main__":
     parser.add_argument("--score-conditioning",action="store_true")
     parser.add_argument("--lexical-continuity",action="store_true")
     parser.add_argument("--delivery-control",action="store_true")
+    parser.add_argument("--mixed-codec",action="store_true")
     args=parser.parse_args()
     file="voice-graphs-studio48k-v3.json" if args.tier is None else "voice-graphs-"+args.tier+"48k-v1.json"
     if args.deployable_suffix:file="voice-graphs-studio48k-v4.json.gz" if args.tier is None else "voice-graphs-"+args.tier+"48k-v2.json.gz"
@@ -93,8 +99,9 @@ if __name__=="__main__":
     if args.tier=="orchestral":file="voice-graphs-orchestral48k-v1.json.gz"
     if args.lexical_continuity:file="voice-graphs-studio48k-v11.json.gz" if args.tier is None else "voice-graphs-"+args.tier+"48k-"+("v2" if args.tier=="orchestral" else "v9")+".json.gz"
     if args.delivery_control:file="voice-graphs-studio48k-v11-delivery.json.gz" if args.tier is None else "voice-graphs-"+args.tier+"48k-"+("v2" if args.tier=="orchestral" else "v9")+"-delivery.json.gz"
+    if args.mixed_codec:file=file.replace("-delivery.json.gz","-mixed-codec.json.gz")
     out=Path(__file__).resolve().parents[3]/"app/src/main/assets/asterion"/file
-    data=json.dumps(build(args.tier,args.deployable_suffix,args.expressive_pitch,args.relative_pitch,args.spectral_envelope,args.causal_tail,args.singing_planner,args.score_conditioning,args.lexical_continuity,args.delivery_control),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+    data=json.dumps(build(args.tier,args.deployable_suffix,args.expressive_pitch,args.relative_pitch,args.spectral_envelope,args.causal_tail,args.singing_planner,args.score_conditioning,args.lexical_continuity,args.delivery_control,args.mixed_codec),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
     if args.deployable_suffix or args.expressive_pitch or args.relative_pitch or args.spectral_envelope or args.causal_tail or args.singing_planner or args.score_conditioning or args.lexical_continuity or args.delivery_control:
         import gzip
         out.write_bytes(gzip.compress(data,compresslevel=9,mtime=0))

@@ -236,9 +236,9 @@ fn descriptor(profile: &str, c: &str, record: &Value) -> Result<Triple> {
 // JSON pointer. Accepting prior_plan -> /brief_tokens, for example, would let
 // an ordinary plan exercise stand in for the revision operation.
 fn observed_fields(profile: &str, component: &str, stage: &Value) -> Result<()> {
-    observed_fields_versioned(profile,component,stage,false)
+    observed_fields_versioned(profile,component,stage,false,false)
 }
-fn observed_fields_versioned(profile: &str, component: &str, stage: &Value, voice_suffix:bool) -> Result<()> {
+fn observed_fields_versioned(profile: &str, component: &str, stage: &Value, voice_suffix:bool,voice_mixed_codec:bool) -> Result<()> {
     if !matches!(profile, "E05" | "E06" | "E07") {
         return Ok(());
     }
@@ -256,6 +256,7 @@ fn observed_fields_versioned(profile: &str, component: &str, stage: &Value, voic
         if profile == "E06" {
             let (target, validity) = match (component, text(loss, "output")?) {
                 ("acoustic-alignment", "logits") => ("/ctcLabels", None),
+                ("waveform-codec", "reconstruction") if voice_mixed_codec => ("/media", Some("/media_valid")),
                 ("waveform-codec", "reconstruction") => ("/media", None),
                 ("waveform-flow", "velocity") if voice_suffix => ("/target_velocity", Some("/latent_valid")),
                 ("waveform-flow", "velocity") => ("/target_velocity", None),
@@ -300,6 +301,7 @@ struct Model<'a> {
     profile: &'a str,
     recognition_2d: bool,
     voice_suffix:bool,
+    voice_mixed_codec:bool,
     spec: &'a Value,
     image_profile: &'a Value,
     creator_obligations: u64,
@@ -349,6 +351,8 @@ impl<'a> Model<'a> {
             src["voiceDeliveryControl"]!=crate::native_session::voice_phrase::delivery_control::POLICY){
             return Err("E_MODEL: exact acquired Voice delivery control source".into())
         }
+        let voice_mixed_codec=profile=="E06"&&lexical&&src["voiceMixedCodec"]=="asterion.voice-observed-speech-and-song-codec/1";
+        if src.get("voiceMixedCodec").is_some()&&!voice_mixed_codec{return Err("E_MODEL: exact mixed-domain Voice codec source".into())}
         let spec = &src["ownedArchitecture"];
         if src["author"] != "asterion-developed"
             || src["purpose"] != "initial-owned-acquisition"
@@ -422,6 +426,7 @@ impl<'a> Model<'a> {
             profile,
             recognition_2d,
             voice_suffix,
+            voice_mixed_codec,
             spec,
             image_profile:&src["imageProfile"],
             creator_obligations:if profile=="E09"{
@@ -653,7 +658,7 @@ impl<'a> Graph<'a, '_> {
         let m = self.model;
         let g = self.program;
         let (objective, root, media) = plan;
-        observed_fields_versioned(m.profile,c,self.stage,m.voice_suffix)?;
+        observed_fields_versioned(m.profile,c,self.stage,m.voice_suffix,m.voice_mixed_codec)?;
         let entry = match objective {
             "flow" => "media.velocity",
             "edit-localization" => "visual.edit-localization",
@@ -1397,9 +1402,14 @@ mod tests {
         let old_flow=json!({"inputs":{"state":"/state"},"objectives":[{"output":"velocity","kind":"mse","target":"/target_velocity"}]});
         let mut new_flow=old_flow.clone();new_flow["objectives"][0]["validity"]=json!("/latent_valid");
         observed_fields("E06","waveform-flow",&old_flow)?;
-        observed_fields_versioned("E06","waveform-flow",&new_flow,true)?;
+        observed_fields_versioned("E06","waveform-flow",&new_flow,true,false)?;
         assert!(observed_fields("E06","waveform-flow",&new_flow).is_err());
-        assert!(observed_fields_versioned("E06","waveform-flow",&old_flow,true).is_err());
+        assert!(observed_fields_versioned("E06","waveform-flow",&old_flow,true,false).is_err());
+        observed_fields("E06","waveform-codec",&codec)?;
+        let mut mixed=codec.clone();mixed["objectives"][0]["validity"]=json!("/media_valid");
+        observed_fields_versioned("E06","waveform-codec",&mixed,true,true)?;
+        assert!(observed_fields("E06","waveform-codec",&mixed).is_err());
+        assert!(observed_fields_versioned("E06","waveform-codec",&codec,true,true).is_err());
         pitch["objectives"][0]["validity"] = json!("/phone_valid");
         assert!(observed_fields("E06", "performance", &pitch).is_err());
         observed_fields("E05", "audio-codec", &codec)?;
@@ -1416,6 +1426,7 @@ mod tests {
             profile: "E08",
             recognition_2d: false,
             voice_suffix:false,
+            voice_mixed_codec:false,
             spec: &Value::Null,
             image_profile: &Value::Null,
             creator_obligations:0,

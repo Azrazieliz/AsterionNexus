@@ -1,0 +1,124 @@
+//! Native nonfolding scene-space placement hypothesis from independently
+//! observed K03 regions. Each known region is translated as a rigid aperture;
+//! only unobserved intervening space is resampled. No semantic segmentation,
+//! copied final output, or fabricated visual identity.
+use super::{admit,projection,observe,bounds,centre,key,Budget,Result,Value,json,BTreeMap};
+pub(crate) const AXIS_LAYOUT:&str="asterion.artwork-observed-scene-axis-layout/1";
+#[derive(Clone,Copy)]struct Aperture{actual:[f64;4],target:[f64;4]}
+#[derive(Clone)]struct Map{knots:Vec<[f64;2]>}
+impl Map{
+    fn solve(anchors:&[Aperture],axis:usize)->Option<Self>{
+        let mut knots=vec![[0.,0.],[1.,1.]];
+        for a in anchors{
+            let shift=centre(a.target)[axis]-centre(a.actual)[axis];
+            for k in [axis,axis+2]{knots.push([a.actual[k],a.actual[k]+shift]);}
+        }
+        knots.sort_by(|a,z|a[0].total_cmp(&z[0]));
+        let mut distinct:Vec<[f64;2]>=Vec::new();
+        for k in knots{
+            if k.iter().any(|v|!v.is_finite()||*v< -1e-12||*v>1.+1e-12){return None}
+            if let Some(last)=distinct.last(){
+                if (last[0]-k[0]).abs()<=1e-12{if (last[1]-k[1]).abs()>1e-12{return None}continue}
+                if k[1]-last[1]<=1e-12{return None}
+            }
+            distinct.push(k);
+        }
+        // The complete independently observed bounding aperture must remain
+        // a translation, even when the projected extents of regions overlap
+        // on this axis. Otherwise a subject's own shape would be distorted.
+        for a in anchors{
+            let shift=centre(a.target)[axis]-centre(a.actual)[axis];
+            if distinct.iter().any(|k|k[0]>=a.actual[axis]-1e-12&&k[0]<=a.actual[axis+2]+1e-12&&(k[1]-k[0]-shift).abs()>1e-12){return None}
+        }
+        Some(Self{knots:distinct})
+    }
+    fn inverse(&self,z:f64)->Option<f64>{
+        let span=self.knots.windows(2).find(|a|z>=a[0][1]&&z<=a[1][1])?;
+        let ratio=(z-span[0][1])/(span[1][1]-span[0][1]);
+        Some(span[0][0]+ratio*(span[1][0]-span[0][0]))
+    }
+}
+fn measure(construction:&Value,knowledge:&Value,raw:&[u8],w:usize,h:usize,b:&mut Budget<'_>)->Result<(Value,BTreeMap<String,f64>)>{
+    let pixels=raw.chunks_exact(4).map(|r|[r[0]as f64/255.,r[1]as f64/255.,r[2]as f64/255.]).collect::<Vec<_>>();
+    let mut errors=BTreeMap::new();let observed=observe(construction,knowledge,&pixels,&vec![0.;w*h],raw,w,h,&mut errors,b)?;
+    Ok((observed,errors))
+}
+pub(crate) fn correction(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,v:usize,fit:[usize;4],b:&mut Budget<'_>)->Result<Option<(Vec<u8>,Value)>>{
+    admit(construction,b)?;let Some(plan)=projection(construction,knowledge)else{return Ok(None)};
+    let [left,top,w,h]=fit;let n=w.checked_mul(h).ok_or("E_LIMIT: actual axis-layout observation")?;
+    if [u,v,w,h].contains(&0)||left.checked_add(w).is_none_or(|x|x>u)||top.checked_add(h).is_none_or(|y|y>v)||u.checked_mul(v).and_then(|x|x.checked_mul(4))!=Some(raw.len()){
+        return Err("E_SHAPE: actual observed scene axis-layout raster".into());
+    }
+    let mut cropped=Vec::with_capacity(n*4);
+    for y in top..top+h{b.check()?;cropped.extend_from_slice(&raw[(y*u+left)*4..(y*u+left+w)*4]);}
+    let (before,errors)=measure(construction,knowledge,&cropped,w,h,b)?;
+    let mut anchors=Vec::new();let mut indices=Vec::new();
+    for (index,(source,row)) in plan.regions.iter().zip(before["regions"].as_array().into_iter().flatten()).enumerate(){
+        if source.plane||source.swatch.is_none()||row["state"]!="observed"||row["id"]!=source.id{continue}
+        let Some(actual)=bounds(&row["bounds"])else{continue};
+        anchors.push(Aperture{actual,target:source.bounds});indices.push(index);
+    }
+    if anchors.len()<2{return Ok(None)}
+    b.charge((anchors.len()as u64).checked_mul(anchors.len()as u64).and_then(|v|v.checked_mul(64)).ok_or("E_LIMIT: actual axis-layout constraints")?,0)?;
+    let Some(horizontal)=Map::solve(&anchors,0)else{return Ok(None)};
+    let Some(vertical)=Map::solve(&anchors,1)else{return Ok(None)};
+    if horizontal.knots.iter().chain(&vertical.knots).all(|k|(k[0]-k[1]).abs()<1e-12){return Ok(None)}
+    // Inverse maps are separable and computed once per actual sensor row
+    // and column, then reused across all color channels and pixels.
+    let xs=(0..w).map(|x|horizontal.inverse((x as f64+0.5)/w as f64).ok_or("E_INVARIANT: actual inverse scene coordinate").map(|p|(p*w as f64-0.5).clamp(0.,w as f64-1.))).collect::<std::result::Result<Vec<_>,_>>()?;
+    let ys=(0..h).map(|y|vertical.inverse((y as f64+0.5)/h as f64).ok_or("E_INVARIANT: actual inverse scene coordinate").map(|p|(p*h as f64-0.5).clamp(0.,h as f64-1.))).collect::<std::result::Result<Vec<_>,_>>()?;
+    b.charge(((w+h)as u64).checked_mul((horizontal.knots.len()+vertical.knots.len())as u64*8).ok_or("E_LIMIT: actual inverse scene coordinates")?,0)?;
+    let mut output=vec![0u8;raw.len()];let mut corrected=vec![0u8;n*4];
+    for (y,&py) in ys.iter().enumerate(){b.charge(w as u64*64,0)?;for (x,&px) in xs.iter().enumerate(){
+        let(ix,iy)=(px.floor()as usize,py.floor()as usize);let(dx,dy)=(px-ix as f64,py-iy as f64);
+        let(mut alpha,mut rgb)=(0.,[0.;3]);
+        for (xx,wx) in [(ix,1.-dx),((ix+1).min(w-1),dx)]{for (yy,wy) in [(iy,1.-dy),((iy+1).min(h-1),dy)]{
+            let at=(yy*w+xx)*4;let a=wx*wy*cropped[at+3]as f64;alpha+=a;for k in 0..3{rgb[k]+=a*cropped[at+k]as f64;}
+        }}
+        let at=(y*w+x)*4;corrected[at+3]=alpha.round().clamp(0.,255.)as u8;
+        if corrected[at+3]>0{for k in 0..3{corrected[at+k]=(rgb[k]/alpha).round().clamp(0.,255.)as u8;}}
+        let dst=((y+top)*u+x+left)*4;output[dst..dst+4].copy_from_slice(&corrected[at..at+4]);
+    }}
+    if output==raw{return Ok(None)}
+    let (after,next)=measure(construction,knowledge,&corrected,w,h,b)?;
+    let mut verified=Vec::new();let mut improved=false;let quantum=1./w.min(h)as f64;
+    let geometry=plan.relations.iter().filter(|r|matches!(r.kind.as_str(),"left"|"above"|"larger"|"touch"|"inside-bounds"))
+        .map(|r|format!("relation/theme/{}",key(&r.id))).collect::<Vec<_>>();
+    // Actual source reobservation, not the predicted coordinates, decides
+    // whether the source hypothesis is useful. All prior geometry/coverage
+    // observations must remain nonregressive, including other subjects.
+    for (id,&old) in &errors{
+        let relevant=id.starts_with("shape/theme/")||id.starts_with("relation/theme/region-coverage/")||geometry.iter().any(|g|id==g||id==&format!("{g}/unresolved"));
+        if !relevant{continue}
+        let Some(&new)=next.get(id)else{return Ok(None)};
+        if new>old+1e-12{return Ok(None)}improved|=old-new>quantum;
+        verified.push(json!({"key":id,"before":old,"after":new}));
+    }
+    if !improved{return Ok(None)}
+    let mut witnesses=Vec::new();
+    for (&i,a) in indices.iter().zip(&anchors){
+        let row=&after["regions"][i];if row["state"]!="observed"||row["id"]!=plan.regions[i].id{return Ok(None)}
+        let Some(actual)=bounds(&row["bounds"])else{return Ok(None)};
+        // Resampling may at most move the observed appearance boundary by
+        // one source projection cell; the known aperture was rigid before
+        // quantization and any larger observed deformation is unsupported.
+        for axis in 0..2{let before_extent=a.actual[axis+2]-a.actual[axis];let after_extent=actual[axis+2]-actual[axis];
+            if (before_extent-after_extent).abs()>quantum+1e-12{return Ok(None)}
+        }
+        witnesses.push(json!({"id":plan.regions[i].id,"actual":a.actual,"authored":a.target,"observedAfter":actual,
+            "translation":[centre(a.target)[0]-centre(a.actual)[0],centre(a.target)[1]-centre(a.actual)[1]],"observedPixels":row["pixels"]}));
+    }
+    Ok(Some((output,json!({"schema":AXIS_LAYOUT,"source":plan.authority,"anchors":witnesses,
+        "horizontalKnots":horizontal.knots,"verticalKnots":vertical.knots,"actualGeometry":verified,
+        "nonfolding":true,"rigidObservedApertures":true,"rawSourcePixelsPasted":false,"artisticAcceptance":"unreviewed"}))))
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn independent_axis_placement_keeps_every_observed_extent_and_rejects_incompatible_interleaving(){
+        let a=Aperture{actual:[0.1,0.1,0.2,0.2],target:[0.2,0.1,0.3,0.2]};
+        let z=Aperture{actual:[0.5,0.5,0.6,0.6],target:[0.4,0.5,0.5,0.6]};
+        let m=Map::solve(&[a,z],0).unwrap();assert!((m.inverse(0.25).unwrap()-0.15).abs()<1e-12);assert!((m.inverse(0.45).unwrap()-0.55).abs()<1e-12);
+        let incompatible=Aperture{actual:[0.15,0.3,0.25,0.4],target:[0.12,0.3,0.22,0.4]};
+        assert!(Map::solve(&[a,incompatible],0).is_none());
+    }
+}

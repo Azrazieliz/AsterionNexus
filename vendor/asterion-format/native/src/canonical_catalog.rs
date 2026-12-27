@@ -1445,12 +1445,21 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
             validate_record(&n.definition,&row,namespace)?;let id=SemanticId::from_str(operative::field(&row,"id")?)?;
             if objects.get(&store,&id.key())?!=Some(hash){return Err("E_INTEGRITY: canonical index differs from signed semantic record".into());}
             lease.select(&id.to_string(),"")?;
-            let entry=if matches!(mode,"roster-postings-page"|"roster-legacy-checks"){
+            let mut entry=if matches!(mode,"roster-postings-page"|"roster-legacy-checks"){
                 let prefix=format!("wikidata-roster:{}:",operative::field(q,"work")?);
                 let bindings=crate::native_session::k07_evolution::roster_bindings(&row["payload"]).into_iter().filter(|source|source.starts_with(&prefix)).collect::<Vec<_>>();
                 let admissible=bindings.len()==1&&active(&row)&&crate::native_session::k07_evolution::belongs(&row["payload"],operative::field(q,"series")?);
                 json!({"canonicalId":row["payload"]["canonicalId"],"entryDigest":hash.to_string(),"sourceBindings":bindings,"admissible":admissible})
             }else{public_entry(hash,&row,&n.definition)};
+            if mode=="get"&&n.definition.kind=="tag"{
+                let family=named(&taxonomy["families"],code);
+                let term=named(&taxonomy["terms"],operative::field(&row["payload"],"canonicalId")?);
+                if term.is_some_and(|term|term["family"]==code&&term["lifecycle"]!="retired"){
+                    if let Some(scope)=family.and_then(|f|f["scope"].as_str()).filter(|s|matches!(*s,"subject"|"image")){
+                        entry["taxonomyScope"]=json!(scope);
+                    }
+                }
+            }
             let size=crate::native_program::value_bytes(&entry,memory,0)?;
             held.set(held.get().checked_add(size+1024).filter(|v|*v<=memory/2).ok_or("E_RESOURCE_EXHAUSTED: canonical result page")?);entries.push(entry);Ok(())
         };

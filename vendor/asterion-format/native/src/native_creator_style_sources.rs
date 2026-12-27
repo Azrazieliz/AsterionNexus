@@ -56,6 +56,12 @@ fn measured(row:&Value,root:&str,b:&mut Budget,c:&AtomicBool)->Result<Option<Val
         "scope":"opaque encoded raster, original-resolution measured statistics"})))
 }
 pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    summarize_policy(context,false,b,c)
+}
+pub(super) fn summarize_disjoint(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    summarize_policy(context,true,b,c)
+}
+fn summarize_policy(context:&Value,disjoint:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let goals=&context["task"]["objective"]["goals"];
     if goals["referenceConstruction"]!=true{return Ok(None)}
     let Some(roots)=goals["referenceRoots"].as_array()else{return Ok(None)};
@@ -67,8 +73,24 @@ pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opti
     let held=*keys.last().unwrap();let mut fit=Vec::new();let mut hold=None;let mut unresolved=Vec::new();
     let mut grouped=BTreeMap::<&str,Vec<&Value>>::new();
     for row in rows{b.charge(1,c)?;if let Some(root)=sha(&row["root"]).filter(|v|keys.contains(v)){grouped.entry(root).or_default().push(row);}}
+    let groups=|root:&str,row:&Value|->Option<BTreeSet<String>>{
+        let values=row["groups"].as_array()?;
+        let set=values.iter().map(|v|v.as_str().map(str::to_owned)).collect::<Option<BTreeSet<_>>>()?;
+        (set.len()==values.len()&&set.contains(root)).then_some(set)
+    };
+    let mut used=if disjoint{
+        let Some(held_groups)=grouped.get(held).filter(|a|a.len()==1).and_then(|r|groups(held,r[0]))else{return Ok(None)};
+        held_groups
+    }else{BTreeSet::new()};
     for root in keys{
-        let value=if let Some(rows)=grouped.get(root).filter(|a|a.len()==1){measured(rows[0],root,b,c)?}else{None};
+        let row=grouped.get(root).filter(|a|a.len()==1).map(|r|r[0]);
+        // Freeze acquisition groups before inspecting source measurements.
+        if disjoint&&root!=held{
+            let Some(set)=row.and_then(|r|groups(root,r))else{unresolved.push(root);continue};
+            b.charge(set.len() as u64+1,c)?;
+            if !used.is_disjoint(&set){unresolved.push(root);continue}used.extend(set);
+        }
+        let value=if let Some(row)=row{measured(row,root,b,c)?}else{None};
         if let Some(value)=value{if root==held{hold=Some(value)}else{fit.push(value)}}else{unresolved.push(root);}
     }
     if fit.len()<2{return Ok(Some(json!({"schema":"asterion.creator-style-reference-synthesis/1","state":"insufficient-distinct-fit-observations","heldoutRoot":held,
@@ -86,10 +108,12 @@ pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opti
         features.push(json!({"metric":name,"fitMedian":median,"fitRange":[low,high],"heldMeasured":held_value,
             "heldOutsideFitRange":beyond,"sameOriginalScaleRequired":i==2||i==3,"heldComparable":comparable&&held_value.is_some()}));
     }
-    Ok(Some(json!({"schema":"asterion.creator-style-reference-synthesis/1","state":"measured-conditional-style-source-statistics",
+    let mut report=json!({"schema":if disjoint{"asterion.creator-style-reference-synthesis/2"}else{"asterion.creator-style-reference-synthesis/1"},"state":"measured-conditional-style-source-statistics",
         "featureUnits":"normalized encoded raster statistics","fitSources":fit,"heldoutRoot":held,"heldoutSource":hold,
         "features":features,"unresolvedRoots":unresolved,"heldoutIncludedInFit":false,
-        "independentStyleIdentityEstablished":false,"canonicalTruth":false,"independentLearnedConstructionVerified":false})))
+        "independentStyleIdentityEstablished":false,"canonicalTruth":false,"independentLearnedConstructionVerified":false});
+    if disjoint{report["fitOriginalGroupsDisjoint"]=json!(true);}
+    Ok(Some(report))
 }
 
 #[cfg(test)]mod tests{
@@ -117,4 +141,17 @@ pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opti
         assert_eq!(bad["features"][0]["heldMeasured"],Value::Null);
         Ok(())
     }
+    #[test]fn original_groups_cannot_multiply_fit_or_withheld_support()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
+        let roots=["1".repeat(64),"2".repeat(64),"3".repeat(64),"4".repeat(64)];
+        let mut rows=vec![source("1",64),source("2",128),source("3",192),source("4",255)];
+        for(i,row)in rows.iter_mut().enumerate(){row["groups"]=json!([roots[i]]);}
+        rows[2]["groups"]=json!([roots[2],roots[3]]);
+        let q=json!({"task":{"objective":{"goals":{"referenceConstruction":true,"referenceRoots":roots}},"evidence":rows}});
+        let observed=summarize_disjoint(&q,&mut b,&c)?.unwrap();assert_eq!(observed["schema"],"asterion.creator-style-reference-synthesis/2");
+        assert_eq!(observed["fitSources"].as_array().unwrap().len(),2);
+        assert_eq!(observed["unresolvedRoots"],json!(["3".repeat(64)]));
+        assert_eq!(observed["fitOriginalGroupsDisjoint"],true);Ok(())
+    }
+
 }

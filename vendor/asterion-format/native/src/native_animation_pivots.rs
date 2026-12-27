@@ -188,6 +188,25 @@ impl Pose{
 
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn explicit_quarter_and_three_quarter_phase_keys_emit_different_actual_joint_transforms()->Result<()>{
+        use std::sync::atomic::AtomicBool;
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(crate::operative::Limits{work:1_000_000,..Default::default()},&cancel);
+        let rig=|frame|Rig{bones:vec![
+            Joint{parent:None,offset:ZERO,inverse:ZERO,keys:vec![]},
+            Joint{parent:Some(0),offset:ZERO,inverse:ZERO,keys:vec![Key{frame,angles:[0.,0.,90.]}]},
+            Joint{parent:Some(0),offset:[2.,0.,0.],inverse:[-2.,0.,0.],keys:vec![Key{frame:3,angles:[10.,0.,0.]}]}
+        ],smooth:false,tint:[1.;4],alpha:false,channels:[[0;256];3],morph:None};
+        let early=rig(2);let late=rig(6);
+        let weights=[0f32,1.,0.].into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>();
+        let a=early.at(2,None,&mut budget)?;let z=late.at(2,None,&mut budget)?;
+        let first=a.deform([1.,0.,0.],&weights,&mut budget)?;let second=z.deform([1.,0.,0.],&weights,&mut budget)?;
+        assert!(first[0].abs()<1e-12&&(first[1]-1.).abs()<1e-12);
+        assert!((second[0]-3f64.sqrt()/2.).abs()<1e-12&&(second[1]-0.5).abs()<1e-12);
+        assert_eq!(a.matrix[2].axes,z.matrix[2].axes);assert_eq!(a.matrix[2].origin,z.matrix[2].origin);
+        let end=late.at(6,None,&mut budget)?.deform([1.,0.,0.],&weights,&mut budget)?;assert_eq!(end,first);Ok(())
+    }
+
     use super::*;
     #[test] fn descendants_rotate_about_their_parent_not_the_origin(){
         let id=Matrix{axes:ID,origin:ZERO};

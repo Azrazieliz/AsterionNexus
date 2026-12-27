@@ -43,7 +43,8 @@ internal data class E04Surface(
     val result:String,val file:String,val size:Long,val sha:String,val namespace:String,val producer:String,val revision:String,
     val id:String=UUID.randomUUID().toString(),val from:List<Double> = neutral,val to:List<Double> = from,val ease:Boolean=true,
     val keys:List<E04SurfaceKey> = emptyList(),val planted:Boolean=false,val supportPlane:Boolean=false,val skin:E04Rig?=null,
-    val followVertex:Int?=null,val motionMap:String?=null,val generalRigClip:String?=null,val generalRigStage:Boolean=false
+    val followVertex:Int?=null,val motionMap:String?=null,val generalRigClip:String?=null,val generalRigStage:Boolean=false,
+    val phaseBindings:List<E04PhaseRigBinding> = emptyList()
 ){
     init{
         val p=NexusCorpusProtocol
@@ -52,6 +53,7 @@ internal data class E04Surface(
         require(!supportPlane||planted)
         require(motionMap==null||skin!=null&&p.sha.matches(motionMap))
         require(!generalRigStage||generalRigClip!=null)
+        require(phaseBindings.isEmpty()||skin!=null&&phaseBindings.distinctBy{it.joint to it.scheduledFrame}.size==phaseBindings.size)
         require(generalRigClip==null||p.sha.matches(generalRigClip)&&skin==null&&motionMap==null&&followVertex==null&&!planted&&!supportPlane)
         require(followVertex==null||skin!=null&&followVertex>=0){"Tracking a vertex needs the prepared project rig"}
         require(keys.zipWithNext().all{(a,b)->a.frame<b.frame}){"Object keyframes must be unique and ordered"}
@@ -59,11 +61,12 @@ internal data class E04Surface(
     val projection get()=if(generalRigStage)"native-general-rig-stage/1" else if(generalRigClip!=null)"native-general-rig-layer/1" else if(skin==null)NexusAnimationSurface.SCHEMA else E04Rig.PROJECTION
     fun sameSource(other:E04Surface)=(skin?.let{a->other.skin?.let{a.matches(it)}==true}?: (other.skin==null))&&
         copy(from=other.from,to=other.to,ease=other.ease,keys=other.keys,planted=other.planted,
-            supportPlane=other.supportPlane,skin=other.skin,followVertex=other.followVertex,motionMap=other.motionMap)==other
+            supportPlane=other.supportPlane,skin=other.skin,followVertex=other.followVertex,motionMap=other.motionMap,phaseBindings=other.phaseBindings)==other
     fun check(frames:Int,distance:Double){
         require(frames>0&&keys.all{it.frame in 1 until frames-1}){"Move or remove object keys outside this shot"}
         require(skin?.keys?.all{it.frame<frames}!=false){"Move or remove joint samples outside this shot"}
         skin?.morph?.check(frames)
+        require(phaseBindings.all{it.matches(skin,frames)}){"Rebind or detach the selected phase action after changing its key or shot duration."}
         for(key in listOf(from,to)+keys.map{it.pose}){
             require(key.size==7&&key.all{it.isFinite()})
             val center=key[2];val radius=key[3]/2
@@ -97,7 +100,7 @@ internal data class E04Surface(
             if(supportPlane)put("checkSupport",true)
             if(skin!=null)put("skin",skin.json())
             if(followVertex!=null)put("followVertex",followVertex)
-            if(!publicView){put("result",result);put("file",file);put("motionMap",motionMap);generalRigClip?.let{put("generalRigClip",it)};if(generalRigStage)put("generalRigStage",true)}
+            if(!publicView){if(phaseBindings.isNotEmpty())put("phaseBindings",JSONArray(phaseBindings.map{it.json()}));put("result",result);put("file",file);put("motionMap",motionMap);generalRigClip?.let{put("generalRigClip",it)};if(generalRigStage)put("generalRigStage",true)}
         }
     companion object{
         val neutral=listOf(0.0,0.0,-0.5,0.65,0.0,0.0,0.0)
@@ -115,7 +118,8 @@ internal data class E04Surface(
                 if(row.has("skin"))E04Rig.read(row.getJSONObject("skin"))else null,
                 if(row.has("followVertex"))row.get("followVertex") as Int else null,
                 if(row.has("motionMap"))row.get("motionMap") as String else null,
-                row.optString("generalRigClip").takeIf{it.isNotBlank()},exactFlag(row,"generalRigStage"))
+                row.optString("generalRigClip").takeIf{it.isNotBlank()},exactFlag(row,"generalRigStage"),
+                row.optJSONArray("phaseBindings")?.let{v->List(v.length()){E04PhaseRigBinding.read(v.getJSONObject(it))}}?:emptyList())
         }
         private fun exactFlag(row:JSONObject,field:String):Boolean{
             val value=row.opt(field)?:return false

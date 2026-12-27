@@ -324,7 +324,13 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                 preserved_study::motion_bytes(descriptor,limits,writer.budget.get_mut())?
             }else if let Some(source)=&mut pack{source.read(descriptor,limits,writer.budget.get_mut())?}
                 else{source_chunk(descriptor,limits,writer.budget.get_mut())?};
-            let digest=writer.put(chunk_kind,&data)?;
+            // Private executable bootstrap packs contain actual admitted
+            // acquired numerical payloads too. Keep their signed descriptor
+            // wire unchanged; compression is exclusively physical storage.
+            let numerical_pack=pack.is_some()&&matches!(profile,Profile::Executable(_));
+            let digest=if chunk_kind==ChunkKind::NATIVE&&(numerical_pack||descriptor.get("acquiredNumericSpan")==Some(&Value::Bool(true))){
+                crate::native_storage::put_acquired(writer.writer,chunk_kind,&data,writer.budget.get_mut())?
+            }else{writer.put(chunk_kind,&data)?};
             if descriptor.get("expectedDigest").is_some_and(|v|v.as_str()!=Some(digest.to_string().as_str())){return Err("E_INTEGRITY: native digest mismatch".into());}
         }
         if let Some(source)=pack.take(){source.finish(writer.budget.get_mut())?;}

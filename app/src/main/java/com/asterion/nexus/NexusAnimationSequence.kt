@@ -63,7 +63,8 @@ internal object NexusAnimationSequence {
         val index=File(store.directory(base,"index"),key)
         val appearance=request.optJSONObject("layout")?.optString("appearanceMemory")=="observed-causal-appearance-regions/1"&&
             (request.has("anchor")||request.has("previous")||request.has("keys")||request.has("characterAnchors"))
-        val studio=request.has("animationConstruction")||request.has("steps")||appearance||request.optJSONObject("motionClock")?.optString("schema")==E04Take.FILM_MOTION_CLOCK
+        val registered=request.optJSONObject("registeredDrawingResidual")
+        val studio=registered!=null||request.has("animationConstruction")||request.has("steps")||appearance||request.optJSONObject("motionClock")?.optString("schema")==E04Take.FILM_MOTION_CLOCK
         fun appearanceReceipt(row:JSONObject){
             val result=row.getJSONObject("appearanceMemoryReceipt")
             require(result.getString("schema")=="observed-causal-appearance-regions/1"&&!result.getBoolean("futureFramesUsed")&&!result.getBoolean("identityEstablished"))
@@ -75,6 +76,18 @@ internal object NexusAnimationSequence {
                 val page=pages.getJSONObject(i);require(p.sha.matches(page.getString("firstSha256"))&&page.getInt("knownFrames") in 1..2)
                 if(page.getInt("knownFrames")==2)require(p.sha.matches(page.getString("secondSha256")))
             }
+        }
+        fun registeredReceipt(row:JSONObject,n:Int?=null):JSONObject?=registered?.let{policy->
+            val result=row.getJSONObject("registeredDrawingResidual")
+            val keys=request.getJSONObject("keys");val remaining=keys.getInt("duration")-keys.getInt("offset")
+            val used=result.getInt("consumedFrames")
+            require(result.getString("schema")==E04Take.KEY_CONTINUITY&&used in 1..minOf(remaining,policy.getInt("consumedDirectionFrames"))&&
+                (n==null||used==minOf(n,remaining,policy.getInt("consumedDirectionFrames")))&&
+                result.getBoolean("openingPinned")== (keys.getInt("offset")==0)&&
+                result.getBoolean("closingPinned")== (keys.has("to")&&used==remaining)&&result.getBoolean("discardedTailUnchanged")&&
+                result.getLong("supportedPixelFrames") in 0..2L*used*(stride/4)&&
+                (result.getBoolean("registeredCorrectionCompleted")||result.getLong("supportedPixelFrames")==0L)){"The Animation runtime did not confirm registered drawing continuity"}
+            result
         }
         val receiptExtent=Math.addExact(8192L,Math.multiplyExact((request.optJSONArray("characterAnchors")?.length()?:0).toLong(),1024L))
         fun directional(row:JSONObject):JSONObject?=row.optJSONObject("directionalMotionAlignment")?.also{
@@ -102,6 +115,7 @@ internal object NexusAnimationSequence {
                 require(row.get("scope")==key&&receipt==p.digest(row)&&row.has("writing")== (writing!=null))
                 transport.observe(key,blob,request,row.getJSONObject("transport"))
                 if(appearance)appearanceReceipt(row)
+                registeredReceipt(row)
                 direction=directional(row)
                 writing?.observe(row.getJSONObject("writing"))
                 blob
@@ -112,6 +126,7 @@ internal object NexusAnimationSequence {
                 if(request.has("steps"))require(row.getInt("steps")==request.getInt("steps"))
                 if(request.has("animationConstruction"))require(row.getInt("pages")>0&&p.sha.matches(row.getString("construction")))
                 if(appearance)appearanceReceipt(row)
+                registeredReceipt(row)
                 direction=directional(row)
                 row.getString("blob")
             }else if(writing==null){
@@ -125,7 +140,8 @@ internal object NexusAnimationSequence {
                 val blob=row.getString("blob")
                 val memory=if(appearance){appearanceReceipt(row);p.canonical(row.getJSONObject("appearanceMemoryReceipt"))}else ""
                 direction=directional(row)
-                require(row.getString("receipt")==p.digest(key+blob+p.canonical(evidence)+memory+(direction?.let{p.canonical(it)}?:"")))
+                val registration=registeredReceipt(row)?.let{p.canonical(it)}?:""
+                require(row.getString("receipt")==p.digest(key+blob+p.canonical(evidence)+memory+(direction?.let{p.canonical(it)}?:"")+registration))
                 writing.observe(evidence)
                 blob
             }
@@ -147,6 +163,7 @@ internal object NexusAnimationSequence {
         }
         val n=maximum-out.getInt("splice")
         require(n in 1..maximum)
+        val registration=registeredReceipt(out,n)
         val result=checked(unpack(out.getString("orderedRgba"),Math.multiplyExact(n,stride)),out.getString("sha256"),directional(out))
         store.write(File(blobs,result.id),result.bytes)
         if(transport!=null){
@@ -160,6 +177,7 @@ internal object NexusAnimationSequence {
                 row.put("writing",evidence)
             }
             result.direction?.let{row.put("directionalMotionAlignment",it)}
+            registration?.let{row.put("registeredDrawingResidual",it)}
             row.put("receipt",p.digest(row))
             store.write(index,p.utf8(p.canonical(row)))
         }else if(studio&&writing==null){
@@ -168,6 +186,7 @@ internal object NexusAnimationSequence {
             if(request.has("animationConstruction"))row.put("pages",out.getInt("nativeConstructionPages")).put("construction",out.getString("nativeConstructionDigest"))
             if(appearance)row.put("appearanceMemoryReceipt",out.getJSONObject("appearanceMemoryReceipt"))
             result.direction?.let{row.put("directionalMotionAlignment",it)}
+            registration?.let{row.put("registeredDrawingResidual",it)}
             row.put("receipt",p.digest(row));store.write(index,p.utf8(p.canonical(row)))
         }else if(writing==null)store.write(index,p.utf8(result.id)) else{
             val evidence=out.getJSONObject("writing")
@@ -175,7 +194,8 @@ internal object NexusAnimationSequence {
             val row=JSONObject().put("scope",key).put("blob",result.id).put("writing",evidence)
             val memory=if(appearance){val receipt=out.getJSONObject("appearanceMemoryReceipt");row.put("appearanceMemoryReceipt",receipt);p.canonical(receipt)}else ""
             result.direction?.let{row.put("directionalMotionAlignment",it)}
-            row.put("receipt",p.digest(key+result.id+p.canonical(evidence)+memory+(result.direction?.let{p.canonical(it)}?:"")))
+            registration?.let{row.put("registeredDrawingResidual",it)}
+            row.put("receipt",p.digest(key+result.id+p.canonical(evidence)+memory+(result.direction?.let{p.canonical(it)}?:"")+(registration?.let{p.canonical(it)}?:"")))
             store.write(index,p.utf8(p.canonical(row)))
         }
         return result
@@ -247,6 +267,7 @@ internal object NexusAnimationSequence {
                 closure.put(JSONObject().apply{for(key in listOf("profile","namespace","revision","sha256","manifestChunk"))put(key,source.get(key))})
             }
         }
+        E04PhaseRigBinding.verify(take,phaseSources)
         NexusControlAnimation.validateClosure(c,take,pin,closure,signal)
         approvedTask?.closure(closure)
         if(take.shotMotion){
@@ -529,6 +550,7 @@ internal object NexusAnimationSequence {
                         identity?.let{source.put("anchor",hex(it))}
                         if(characterAnchors.length()>0)source.put("characterAnchors",characterAnchors)
                         keys.attach(source,offset)
+                        if(take.studioKeyContinuity&&source.has("keys"))source.put("registeredDrawingResidual",JSONObject().put("schema",E04Take.KEY_CONTINUITY).put("consumedDirectionFrames",direction.end-offset))
                         shot.transport?.let{source.put("transport",it.json())}
                         previous?.let{source.put("previous",hex(it)).put("recall",take.recall)}
                         script?.let{source.put("writing",it.put("offset",offset))}

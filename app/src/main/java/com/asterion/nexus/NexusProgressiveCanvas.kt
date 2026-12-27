@@ -497,7 +497,7 @@ internal object NexusProgressiveCanvas {
             val nativePlan=checkNotNull(nativeArtwork)
             record.put("artworkConstruction",nativePlan.construction).put("artworkKnowledgeEvidence",nativePlan.evidence)
             if(artwork.sceneRegistration&&artwork.globalContextFusion&&artwork.candidates>2&&artwork.renderingProtocol=="coverage-native/2"&&nativePlan.construction.optJSONObject("themeRasterSource")!=null)
-                record.put("artworkSceneRegistrationProtocol",NexusArtworkGlobalField.REGISTRATION)
+                record.put("artworkSceneRegistrationProtocol",if(artwork.sceneAxisLayout)NexusArtworkGlobalField.AXIS_LAYOUT else NexusArtworkGlobalField.REGISTRATION)
             if(artwork.themeRelativeLight&&artwork.globalContextFusion&&artwork.candidates>2&&artwork.renderingProtocol=="coverage-native/2"&&
                 nativePlan.construction.optJSONObject("themeRasterSource")?.optJSONArray("relations")?.let{rows->(0 until rows.length()).any{rows.getJSONObject(it).optString("kind")=="light-ratio"}}==true)
                 record.put("artworkLightRegistrationProtocol",NexusArtworkGlobalField.LIGHT_FIELD)
@@ -792,11 +792,11 @@ internal object NexusProgressiveCanvas {
                         NexusPhoneReview.save(checkNotNull(fineReferenceRoute),JSONObject().put("schema",NexusArtworkIdentityReference.FINE).put("work",workId).put("seed",layoutSeed)
                             .put("parentRasterSha256",identityParent).put("fallbacks",fineReferenceFallbacks))
                     }
-                    var identityWindows=0L;var identityRequests=0L;var identityCells=0L;var identityCodes=0L;var identityLocalCells=0L;var identityLocalCodes=0L
+                    var identityWindows=0L;var identityRequests=0L;var identityCells=0L;var identityCodes=0L;var identityLocalCells=0L;var identityLocalCodes=0L;var identityOverlapCells=0L
                     fun identityUse():JSONObject?=identityPlans?.let{plans->JSONObject().put("schema",NexusArtworkIdentityReference.FEEDBACK_PLAN)
                         .put("parentRasterSha256",identityParent).put("plans",plans).put("requestBoundWindows",identityRequests)
                         .put("observedNativeWindowsThisRun",identityWindows).put("changedLatentCellsThisRun",identityCells)
-                        .put("changedLatentCodesThisRun",identityCodes).put("localChangedLatentCellsThisRun",identityLocalCells)
+                        .put("changedLatentCodesThisRun",identityCodes).put("localChangedLatentCellsThisRun",identityLocalCells).also{if((0 until plans.length()).any{plans.getJSONObject(it).has("overlapSupport")})it.put("observedOverlapChangedLatentCellsThisRun",identityOverlapCells)}
                         .put("localChangedLatentCodesThisRun",identityLocalCodes).put("namedPartEstablished",false).put("identityEstablished",false)
                         .put("currentParentLocalOnly",fineReference).put("actualFineFallbackWindows",fineReferenceFallbacks).put("referencePlanReopened",referencePlanReopened)
                         .also{row->referenceAcquisition?.let{row.put("referenceAcquisition",it)}}}
@@ -824,17 +824,30 @@ internal object NexusProgressiveCanvas {
                         val plans=JSONArray();val unsettled=JSONArray();val acquisitions=JSONArray()
                         RandomAccessFile(parent.file,"r").use{file->for(subject in subjects){
                             signal.throwIfCanceled();val source=sourceById[subject.id]?:continue
-                            val crop=NexusArtworkIdentityReference.parent(file,parent.w,parent.h,subject,subjects,source.getInt("side"),parentSha,signal::throwIfCanceled)?:continue
+                            var allowOverlap=artworkPlan.localOverlapSupport&&construction.optJSONObject("themeRasterSource")!=null&&subjects.any{it.id!=subject.id&&it.box[0]<subject.box[2]&&subject.box[0]<it.box[2]&&it.box[1]<subject.box[3]&&subject.box[1]<it.box[3]}
+                            var crop=NexusArtworkIdentityReference.parent(file,parent.w,parent.h,subject,subjects,source.getInt("side"),parentSha,signal::throwIfCanceled,allowOverlap)?:continue
                             val q=request("artworkIdentityReferencePlan").put("referenceProtocol",NexusArtworkIdentityReference.FEEDBACK_PLAN).put("referenceAcquisitionReceipt",true).put("identity",subject.id).put("knowledgePin",source.getJSONObject("knowledgePin"))
                                 .put("artworkConstruction",construction).put("knowledge",regional).put("bounds",JSONArray(subject.box))
                                 .put("parent",crop).put("references",source.getJSONArray("views"))
                             if(artworkPlan.localReferenceAssessment)q.put("referenceLocalAssessment",true)
                             if(artworkPlan.localReferenceGeometry)q.put("referenceLocalGeometry",true)
                             if(artworkPlan.localPerspectiveGeometry)q.put("referenceLocalPerspective",true)
+                            if(allowOverlap)q.put("referenceOverlapSupport",NexusArtworkIdentityReference.OVERLAP)
                             try{
-                                val text=q.toString();require(text.toByteArray(Charsets.UTF_8).size.toLong()<=JNI_REQUEST_BYTES){"E_RESOURCE_EXHAUSTED: exact K01 reference projection request"}
-                                progress("Observing the selected Character’s visual reference through the acquired image encoder")
-                                val reply=JSONObject(native.request(text));val plan=reply.getJSONObject("plan");require(plan.getString("schema")==NexusArtworkIdentityReference.FEEDBACK_PLAN);NexusArtworkIdentityReference.verifyPlan(plan,source,subject,parentSha,pin.revision,spec.getString("artworkHead"))
+                                fun observeReference():JSONObject{
+                                    val text=q.toString();require(text.toByteArray(Charsets.UTF_8).size.toLong()<=JNI_REQUEST_BYTES){"E_RESOURCE_EXHAUSTED: exact K01 reference projection request"}
+                                    progress("Observing the selected Character’s visual reference through the acquired image encoder")
+                                    return JSONObject(native.request(text))
+                                }
+                                val reply=try{observeReference()}catch(e:Exception){signal.throwIfCanceled()
+                                    val reason=listOf("E_RESOURCE","E_BUDGET","E_INCONCLUSIVE","E_UNAVAILABLE","E_PENDING").firstOrNull{e.message.orEmpty().contains(it)}
+                                    if(!allowOverlap||reason==null)throw e
+                                    crop=NexusArtworkIdentityReference.parent(file,parent.w,parent.h,subject,subjects,source.getInt("side"),parentSha,signal::throwIfCanceled)?:throw e
+                                    allowOverlap=false;q.remove("referenceOverlapSupport");q.put("parent",crop)
+                                    unsettled.put(JSONObject().put("identity",subject.id).put("state","projected-overlap-deferred").put("reason",reason))
+                                    observeReference()
+                                };val plan=reply.getJSONObject("plan");require(plan.getString("schema")==NexusArtworkIdentityReference.FEEDBACK_PLAN);NexusArtworkIdentityReference.verifyPlan(plan,source,subject,parentSha,pin.revision,spec.getString("artworkHead"))
+                                if(allowOverlap){val proof=plan.getJSONObject("overlapSupport");require(p.same(proof.getJSONObject("themeAuthority"),construction.getJSONObject("themeAuthority")));NexusArtworkIdentityReference.verifyOverlap(crop,proof)}
                                 acquisitions.put(NexusArtworkIdentityReference.verifyAcquisition(plan,source,reply.getJSONObject("referenceAcquisition")))
                                 if(NexusArtworkIdentityReference.hasDirection(plan)||NexusArtworkIdentityReference.hasAssessment(plan))plans.put(plan)else unsettled.put(JSONObject().put("identity",subject.id).put("state","no-supported-latent-direction"))
                             }catch(e:Exception){signal.throwIfCanceled();val message=e.message.orEmpty()
@@ -871,7 +884,7 @@ internal object NexusProgressiveCanvas {
                             signal.throwIfCanceled()
                             val subject=subjects.single{it.id==plan.getString("identity")}
                             val source=(0 until nativePlan.visualReferences.length()).map(nativePlan.visualReferences::getJSONObject).single{it.getString("identity")==subject.id}
-                            val crop=NexusArtworkIdentityReference.parent(file,layer.w,layer.h,subject,subjects,source.getInt("side"),rasterSha,signal::throwIfCanceled)?:continue
+                            val crop=NexusArtworkIdentityReference.parent(file,layer.w,layer.h,subject,subjects,source.getInt("side"),rasterSha,signal::throwIfCanceled,plan.has("overlapSupport"))?:continue
                             val q=request("artworkIdentityReferenceObservation").put("referenceProtocol",NexusArtworkIdentityReference.FEEDBACK_PLAN)
                                 .put("identity",subject.id).put("knowledgePin",source.getJSONObject("knowledgePin")).put("artworkConstruction",nativePlan.construction)
                                 .put("knowledge",regional).put("bounds",JSONArray(subject.box)).put("candidate",crop).put("plan",plan)
@@ -1017,10 +1030,10 @@ internal object NexusProgressiveCanvas {
                         }
                         if(overview!=null){
                             val view=overview.wire()
-                            if(q.toString().toByteArray(Charsets.UTF_8).size.toLong()+view.toString().length+(if(view.optString("sceneRegistration")==NexusArtworkGlobalField.REGISTRATION||view.optString("lightRegistration")==NexusArtworkGlobalField.LIGHT_FIELD)160 else 64)<=JNI_REQUEST_BYTES){
+                            if(q.toString().toByteArray(Charsets.UTF_8).size.toLong()+view.toString().length+(if(view.optString("sceneRegistration") in setOf(NexusArtworkGlobalField.REGISTRATION,NexusArtworkGlobalField.AXIS_LAYOUT)||view.optString("lightRegistration")==NexusArtworkGlobalField.LIGHT_FIELD)160 else 64)<=JNI_REQUEST_BYTES){
                                 q.put("artworkOverview",view)
                                 if(view.optString("lateGlobalRefinement")=="asterion.artwork-late-global-field/1")q.put("artworkLateGlobalRefinement","asterion.artwork-late-global-field/1")
-                                if(view.optString("sceneRegistration")==NexusArtworkGlobalField.REGISTRATION)q.put("artworkSceneRegistration",NexusArtworkGlobalField.REGISTRATION)
+                                if(view.optString("sceneRegistration") in setOf(NexusArtworkGlobalField.REGISTRATION,NexusArtworkGlobalField.AXIS_LAYOUT))q.put("artworkSceneRegistration",view.getString("sceneRegistration"))
                                 if(view.optString("lightRegistration")==NexusArtworkGlobalField.LIGHT_FIELD)q.put("artworkLightRegistration",NexusArtworkGlobalField.LIGHT_FIELD)
                             }
                         }
@@ -1070,6 +1083,8 @@ internal object NexusProgressiveCanvas {
                             q.optJSONArray("artworkIdentityReferencePlans")?.let{plans->
                                 val actual=r.getJSONObject("artworkIdentityReference");NexusArtworkIdentityReference.verifyApplied(plans,q.getString("artworkIdentityParent"),actual)
                                 if(q.optBoolean("artworkFineReference"))require(actual.getBoolean("localOnly")&&actual.getLong("changedLatentCodes")==actual.getLong("localChangedCodes"))
+                                if((0 until q.getJSONArray("artworkIdentityReferencePlans").length()).any{q.getJSONArray("artworkIdentityReferencePlans").getJSONObject(it).has("overlapSupport")}){val overlap=actual.getLong("observedOverlapChangedCells");require(overlap in 0L..actual.getLong("changedLatentCells"));identityOverlapCells+=overlap}
+                                else require(!actual.has("observedOverlapChangedCells"))
                                 identityWindows++;identityCells+=actual.getLong("changedLatentCells");identityCodes+=actual.getLong("changedLatentCodes");identityLocalCells+=actual.getLong("localChangedCells");identityLocalCodes+=actual.getLong("localChangedCodes")
                             }
                             q.optJSONObject("artworkPhysicalDetail")?.let{detail->
@@ -1110,14 +1125,29 @@ internal object NexusProgressiveCanvas {
                                     val(keys,latent)=NexusArtworkGlobalField.verify(view,proof,wholeLatent,wholeKey)
                                     if(q.has("artworkSceneRegistration")){
                                         val registration=proof.getJSONObject("sceneRegistration")
-                                        require(registration.getString("schema")==NexusArtworkGlobalField.REGISTRATION&&registration.getString("parentRasterSha256")==view.getString("parentRasterSha256")&&
+                                        val protocol=q.getString("artworkSceneRegistration");val actualProtocol=registration.getString("schema")
+                                        require((actualProtocol==protocol||protocol==NexusArtworkGlobalField.AXIS_LAYOUT&&actualProtocol==NexusArtworkGlobalField.REGISTRATION)&&registration.getString("parentRasterSha256")==view.getString("parentRasterSha256")&&
                                             registration.getString("projectionSha256")==view.getString("projectionSha256"))
                                         when(registration.getString("state")){
                                             "registered"->{
-                                                val transform=registration.getJSONArray("transform")
-                                                require(transform.length()==3&&transform.getDouble(0)>0.0&&(0..2).all{transform.getDouble(it).isFinite()}&&
-                                                    registration.getJSONArray("anchors").length()>=3&&registration.getBoolean("heldOutEveryAnchor")&&registration.getBoolean("positiveUniformScale")&&
-                                                    !registration.getBoolean("rawSourcePixelsPasted")&&registration.getString("artisticAcceptance")=="unreviewed"&&
+                                                if(actualProtocol==NexusArtworkGlobalField.AXIS_LAYOUT){
+                                                    require(registration.getBoolean("nonfolding")&&registration.getBoolean("rigidObservedApertures")&&registration.getJSONArray("anchors").length()>=2)
+                                                    for(field in listOf("horizontalKnots","verticalKnots")){
+                                                        val knots=registration.getJSONArray(field);require(knots.length()>=2)
+                                                        var x=-1.0;var y=-1.0
+                                                        for(i in 0 until knots.length()){val k=knots.getJSONArray(i);val sx=k.getDouble(0);val dz=k.getDouble(1);require(k.length()==2&&sx in 0.0..1.0&&dz in -1e-12..1.000000000001&&sx>x&&dz>y);x=sx;y=dz}
+                                                        require(knots.getJSONArray(0).getDouble(0)==0.0&&knots.getJSONArray(0).getDouble(1)==0.0&&x==1.0&&y==1.0)
+                                                    }
+                                                    val evidence=registration.getJSONArray("actualGeometry");require(evidence.length()>0)
+                                                    var improved=false
+                                                    for(i in 0 until evidence.length()){val r=evidence.getJSONObject(i);val before=r.getDouble("before");val after=r.getDouble("after");require(before.isFinite()&&after.isFinite()&&before>=0.0&&after>=0.0&&after<=before+1e-12);improved=improved||after<before}
+                                                    require(improved)
+                                                }else{
+                                                    val transform=registration.getJSONArray("transform")
+                                                    require(transform.length()==3&&transform.getDouble(0)>0.0&&(0..2).all{transform.getDouble(it).isFinite()}&&
+                                                        registration.getJSONArray("anchors").length()>=3&&registration.getBoolean("heldOutEveryAnchor")&&registration.getBoolean("positiveUniformScale"))
+                                                }
+                                                require(!registration.getBoolean("rawSourcePixelsPasted")&&registration.getString("artisticAcceptance")=="unreviewed"&&
                                                     p.same(registration.getJSONObject("source"),checkNotNull(nativeArtwork).construction.getJSONObject("themeAuthority"))&&
                                                     p.sha.matches(registration.getString("registeredProjectionSha256"))&&registration.getString("registeredProjectionSha256")!=view.getString("projectionSha256"))
                                             }
@@ -1639,7 +1669,7 @@ internal object NexusProgressiveCanvas {
                                     layoutSeed=p.digest(record.getString("seed")+"/"+phase.wire+"/"+attempt+"/"+parentSha)
                                     beginSpecialistCandidate(phase.ordinal,attempt,layoutSeed)
                                     progress("${phase.ordinal+1}/5 · ${phase.label} · ${attempt+1}/${artwork.candidates}")
-                                    contextWindows=0;styleWindows=0;resetStyleDetail();identityWindows=0;identityRequests=0;identityCells=0;identityCodes=0;identityLocalCells=0;identityLocalCodes=0
+                                    contextWindows=0;styleWindows=0;resetStyleDetail();identityWindows=0;identityRequests=0;identityCells=0;identityCodes=0;identityLocalCells=0;identityLocalCodes=0;identityOverlapCells=0
                                     wholeKey=null;wholeLatent=null;wholeObserved=0;wholeReused=0;wholeRequests=0;wholeRegistration=null;wholeLightRegistration=null
                                     val detailAttempt=phase==NexusArtworkPlan.Phase.FINE_CONSTRUCTION&&attempt==fineAttempt&&finePlans!=null
                                     identityPlans=if(detailAttempt)finePlans?.let{rows->JSONArray((0 until rows.length()).map(rows::getJSONObject)
@@ -1671,7 +1701,7 @@ internal object NexusProgressiveCanvas {
                                         val fitted=NexusArtworkGlobalField.fit(width,height,ow,oh)
                                         if(fitted[2]<=width&&fitted[3]<=height){
                                             val view=NexusArtworkGlobalField.project(parent.file,width,height,ow,oh,parentSha,signal::throwIfCanceled)
-                                            if(registerScene)view.put("sceneRegistration",NexusArtworkGlobalField.REGISTRATION)
+                                            if(registerScene)view.put("sceneRegistration",record.getString("artworkSceneRegistrationProtocol"))
                                             if(registerLight)view.put("lightRegistration",NexusArtworkGlobalField.LIGHT_FIELD)
                                             if(lateGlobal)view.put("lateGlobalRefinement","asterion.artwork-late-global-field/1")
                                             WiderView(ow,oh,0.0,0.0,width.toDouble(),height.toDouble(),ByteArray(0),view)

@@ -12,6 +12,7 @@ import kotlin.math.roundToInt
  * all local windows of a candidate. Every original pixel contributes; no
  * point-sampling that would drop smaller objects or thin highlight energy. */
 internal object NexusArtworkGlobalField {
+    const val AXIS_LAYOUT="asterion.artwork-observed-scene-axis-layout/1"
     const val SCHEMA="asterion.artwork-parent-overview/3"
     const val REGISTRATION="asterion.artwork-observed-scene-similarity/1"
     const val LIGHT_FIELD="asterion.artwork-theme-relative-light-field/1"

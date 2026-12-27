@@ -18,7 +18,13 @@ interface CoreOwnerArtworkAnalysis {
         data class Selected(val ref: Ref) : Selection
     }
     data class Original(val file: File, val sha: String, val bytes: Long, val mime: String,
-                        val reviewedConceptExamples: String? = null)
+                        val reviewedConceptExamples: String? = null,
+                        val reviewedConceptSnapshot: ConceptSnapshot? = null)
+    /** Immutable exact reviewed rows are shared across ordinary observations.
+     * Only the compact population moments change after an unlabelled original. */
+    data class ConceptSnapshot(val reviewedRows:String,val reviewDigest:String,val population:String){
+        fun wire()="""{"examples":$reviewedRows,"reviewDigest":"$reviewDigest","population":$population}"""
+    }
     data class Tag(val id: String, val confidence: Double)
     data class KnowledgePin(val namespace:String,val revision:String,val sha:String)
     data class RecognizedSubject(val identity:String,val name:String,val seriesCode:String,val seriesName:String,

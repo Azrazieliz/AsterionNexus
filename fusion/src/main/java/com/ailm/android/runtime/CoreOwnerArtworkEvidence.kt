@@ -77,6 +77,19 @@ internal object CoreOwnerArtworkEvidence {
         )""")
         db.execSQL("""CREATE INDEX IF NOT EXISTS fusion_e08_deferred_due
             ON fusion_e08_deferred_learning(edition,authority,next_attempt_ms,priority,image_id)""")
+        // Latest exact source change per image, with monotonically increasing
+        // sequence. This is a selection aid, not evidence of new learning.
+        // No historical event-per-scan log or full catalog backfill.
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_source_changes (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            image_id INTEGER NOT NULL UNIQUE REFERENCES images(image_id) ON DELETE CASCADE
+        )""")
+        db.execSQL("""CREATE TRIGGER IF NOT EXISTS fusion_e08_local_source_change
+            AFTER UPDATE OF uri,size_bytes,modified_at_ms,last_modified_ms,active ON images
+            WHEN NEW.active=1 AND (OLD.active IS NOT NEW.active OR OLD.uri IS NOT NEW.uri OR
+                OLD.size_bytes IS NOT NEW.size_bytes OR
+                COALESCE(OLD.modified_at_ms,OLD.last_modified_ms) IS NOT COALESCE(NEW.modified_at_ms,NEW.last_modified_ms))
+            BEGIN INSERT OR REPLACE INTO fusion_e08_source_changes(image_id) VALUES(NEW.image_id); END""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_population_originals (
             edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,scope TEXT NOT NULL,
             PRIMARY KEY(edition,authority,source_sha,scope)
@@ -106,18 +119,30 @@ internal object CoreOwnerArtworkEvidence {
         """.trimIndent())
     }
 
+    data class SourceChange(val sequence:Long,val imageId:Int,val order:Long)
+    fun sourceChanged(db:SQLiteDatabase,imageId:Int){
+        check(db.inTransaction())
+        db.execSQL("INSERT OR REPLACE INTO fusion_e08_source_changes(image_id) VALUES(?)",arrayOf(imageId))
+    }
+    fun nextSourceChange(db:SQLiteDatabase,after:Long):SourceChange?=
+        db.rawQuery("""SELECT c.sequence,c.image_id,i.imported_order FROM fusion_e08_source_changes c
+            JOIN images i ON i.image_id=c.image_id WHERE c.sequence>? ORDER BY c.sequence LIMIT 1""",arrayOf(after.toString())).use{
+            if(it.moveToFirst())SourceChange(it.getLong(0),it.getInt(1),it.getLong(2))else null
+        }
+
     // One cached immutable snapshot per actual producer, rebuilt only after
     // an explicit correction or process restart; no scan of Library originals.
-    private data class ConceptBank(val ref:CoreOwnerArtworkAnalysis.Ref,val epoch:Long,val json:String?)
+    private data class ConceptBank(val ref:CoreOwnerArtworkAnalysis.Ref,val epoch:Long,val snapshot:CoreOwnerArtworkAnalysis.ConceptSnapshot?)
     @Volatile private var bank:ConceptBank?=null
     private data class ReviewedRows(val ref:CoreOwnerArtworkAnalysis.Ref,val revision:Long,val rows:String,val digest:String)
     @Volatile private var reviewed:ReviewedRows?=null
-    fun conceptExamples(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref):String?{
+    fun conceptExamples(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref):String?=conceptSnapshot(db,ref)?.wire()
+    fun conceptSnapshot(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref):CoreOwnerArtworkAnalysis.ConceptSnapshot?{
         fun epoch()=db.rawQuery("SELECT revision FROM fusion_e08_concept_epoch WHERE slot=1",null).use{
             check(it.moveToFirst());it.getLong(0)
         }
         val version=epoch()
-        bank?.takeIf{it.ref==ref&&it.epoch==version}?.let{return it.json}
+        bank?.takeIf{it.ref==ref&&it.epoch==version}?.let{return it.snapshot}
         val reviewVersion=db.rawQuery("SELECT review_revision FROM fusion_e08_concept_epoch WHERE slot=1",null).use{
             check(it.moveToFirst());it.getLong(0)
         }
@@ -143,14 +168,13 @@ internal object CoreOwnerArtworkEvidence {
             ReviewedRows(ref,reviewVersion,raw,java.security.MessageDigest.getInstance("SHA-256")
                 .digest(raw.toByteArray(Charsets.UTF_8)).joinToString(""){b->"%02x".format(b.toInt()and 255)}).also{reviewed=it}
         }
-        val rows=JSONArray(learning.rows)
         val population=JSONObject()
         db.rawQuery("""SELECT scope,count,sums,squares FROM fusion_e08_population_moments
             WHERE edition=? AND authority=?""",arrayOf(ref.edition,ref.authority.toString())).use{cursor->
             while(cursor.moveToNext())population.put(cursor.getString(0),JSONObject().put("count",cursor.getLong(1))
                 .put("sum",JSONArray(cursor.getString(2))).put("squares",JSONArray(cursor.getString(3))))
         }
-        val value=if(rows.length()==0&&population.length()==0)null else JSONObject().put("examples",rows).put("reviewDigest",learning.digest).put("population",population).toString()
+        val value=if(learning.rows=="[]"&&population.length()==0)null else CoreOwnerArtworkAnalysis.ConceptSnapshot(learning.rows,learning.digest,population.toString())
         if(version==epoch())bank=ConceptBank(ref,version,value)
         return value
     }

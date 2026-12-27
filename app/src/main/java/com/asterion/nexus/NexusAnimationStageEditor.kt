@@ -42,7 +42,7 @@ import kotlinx.coroutines.*
         val earlier=take.shots.take(selected).asReversed().mapNotNull{it.surface}.filterNot{it.planted}.distinctBy{it.id}
         for(previous in earlier)TextButton(enabled=enabled,onClick={
             update(shot.copy(surface=previous.copy(from=previous.to,keys=emptyList(),skin=previous.skin?.carry(),
-                followVertex=previous.followVertex.takeIf{shot.focus==null})))
+                followVertex=previous.followVertex.takeIf{shot.focus==null},phaseBindings=emptyList())))
         }){Text("Keep ending pose · "+previous.id.take(6))}
         Text("Choose a Stereo surface or a rig prepared in Geometry for this project.",style=MaterialTheme.typography.labelLarge)
         val app=LocalContext.current.applicationContext
@@ -68,7 +68,11 @@ import kotlinx.coroutines.*
         error?.let{Text(it,color=MaterialTheme.colorScheme.error)}
         return
     }
-    fun put(next:E04Surface)=update(shot.copy(surface=next))
+    fun put(next:E04Surface){
+        val retained=if(next.skin!=mesh.skin)next.phaseBindings.filter{it.matches(next.skin,shot.frames)}else next.phaseBindings
+        if(retained.size!=next.phaseBindings.size)error="The edited pivot key no longer has its previous Motion phase association."
+        update(shot.copy(surface=next.copy(phaseBindings=retained)))
+    }
     var currentFrame by remember(mesh.id,shot.frames){mutableIntStateOf(0)}
     var keyPicker by remember(mesh.id){mutableStateOf(false)}
     val pose=mesh.poseAt(currentFrame,shot.frames)
@@ -111,7 +115,30 @@ import kotlinx.coroutines.*
             }
         }},confirmButton={TextButton(onClick={keyPicker=false}){Text("Close")}})
     mesh.skin?.let{skin->
-        E04RigEditor(mesh.id,skin,currentFrame,shot.frames,enabled,{currentFrame=it}){put(mesh.copy(skin=it))}
+        val app=LocalContext.current.applicationContext
+        var phaseChoices by remember(mesh.id,take.knowledge){mutableStateOf<List<E04PhaseEvent>>(emptyList())}
+        val phaseSignal=remember(mesh.id,take.knowledge){CancellationSignal()}
+        DisposableEffect(phaseSignal){onDispose{phaseSignal.cancel()}}
+        LaunchedEffect(phaseSignal){
+            if(take.brief==null&&take.signedTask==null&&take.knowledge.isNotEmpty())try{
+                phaseChoices=withContext(Dispatchers.IO){
+                    val selected=NexusVisualKnowledge.list(app,"E04",phaseSignal).filter{it.getString("sha256") in take.knowledge&&NexusMotionPhaseCooperation.accepts(it)}
+                    E04PhaseEvent.fromSources(selected.map{NexusMotionPhaseCooperation.source(app,it,phaseSignal)})
+                }
+            }catch(e:CancellationException){throw e}catch(_:Exception){phaseChoices=emptyList()}
+        }
+        E04RigEditor(mesh.id,skin,currentFrame,shot.frames,enabled,{currentFrame=it},phaseChoices,bindAction={key,event->
+            try{
+                val (scheduled,binding)=E04PhaseRigBinding.bind(skin,key,event,shot.frames)
+                val remaining=mesh.phaseBindings.filterNot{it.joint==key.joint&&it.scheduledFrame==key.frame}
+                put(mesh.copy(skin=scheduled,phaseBindings=remaining+binding))
+                currentFrame=binding.scheduledFrame;error=null
+            }catch(e:Exception){error=e.message?:"This authored action cannot be moved to the chosen event."}
+        }){put(mesh.copy(skin=it))}
+        for(binding in mesh.phaseBindings){
+            Text("Motion event · "+binding.source.event+" · pivot-"+binding.joint+" at frame "+(binding.scheduledFrame+1),style=MaterialTheme.typography.bodySmall)
+            TextButton(enabled=enabled,onClick={put(mesh.copy(phaseBindings=mesh.phaseBindings-binding))}){Text("Detach event timing (keep angle key)")}
+        }
         if(take.brief==null)key(shot,take.project,take.fps,enabled){
             AnimationRemapEditor(take.project,mesh,shot.frames,take.fps,enabled,::put)
         }

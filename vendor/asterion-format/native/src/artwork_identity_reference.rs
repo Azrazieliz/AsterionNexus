@@ -186,6 +186,10 @@ pub(super) fn seal_feedback(mut plan:Value,refs:&[Moments],parent_support:f64,b:
     plan["schema"]=json!(FEEDBACK_PLAN);plan["parentSupport"]=json!(parent_support);plan["envelope"]=json!(envelope(refs,c)?);
     plan["digest"]=json!(digest(&plan,b)?);Ok(plan)
 }
+pub(super) fn seal_overlap(mut plan:Value,support:Value,b:&mut Budget<'_>)->Result<Value>{
+    if plan["schema"]!=FEEDBACK_PLAN||support["schema"]!=super::subject_support::LATENT_OVERLAP||support["projectionSha256"]!=plan["parentProjectionSha256"]{return Err("E_SCOPE: actual projected K01 support".into());}
+    plan["overlapSupport"]=support;plan["digest"]=json!(digest(&plan,b)?);Ok(plan)
+}
 pub(super) fn assess(plan:&Value,observed:&Moments,support:f64,support_sha:&str,actual:&Value,revision:&str,head:&str,style:&Value,b:&mut Budget<'_>)->Result<Value>{
     if plan["schema"]!=FEEDBACK_PLAN||plan["producerRevision"]!=revision||plan["artworkHead"]!=head||plan["style"]!=*style||plan["identityEstablished"]!=false||
         digest(plan,b)?!=sha(&plan["digest"])?{return Err("E_INTEGRITY: exact K01 feedback plan".into());}
@@ -205,7 +209,7 @@ pub(super) fn assess(plan:&Value,observed:&Moments,support:f64,support_sha:&str,
         "rasterSha256":actual["parentRasterSha256"],"projectionSha256":actual["projectionSha256"],"support":support,"supportSha256":support_sha,"stableChannels":envelope.len(),
         "normalizedObservedDistance":if weight>0.{Some(error/weight)}else{None},"identityEstablished":false,"artisticAcceptance":"unreviewed"}))
 }
-#[derive(Clone)]pub(super) struct Applied{pub cells:u64,pub channels:u64,pub local_cells:u64,pub local_channels:u64,pub identities:BTreeMap<String,u64>}
+#[derive(Clone)]pub(super) struct Applied{pub cells:u64,pub channels:u64,pub local_cells:u64,pub local_channels:u64,pub overlap_cells:u64,pub identities:BTreeMap<String,u64>}
 fn inside(bounds:[f64;4],x:f64,y:f64)->bool{x>=bounds[0]&&x<bounds[2]&&y>=bounds[1]&&y<bounds[3]}
 /// A single reference delta per subject and channel is shared across the
 /// whole composition. Only actual visible pixel support in exactly one
@@ -215,9 +219,13 @@ pub(super) fn apply(latent:&mut Value,rgba:&[u8],w:usize,h:usize,x:usize,y:usize
     apply_mode(latent,rgba,w,h,x,y,cw,ch,boxes,plans,revision,head,parent_sha,style,false,b)
 }
 pub(super) fn apply_mode(latent:&mut Value,rgba:&[u8],w:usize,h:usize,x:usize,y:usize,cw:usize,ch:usize,boxes:&[(String,[f64;4])],plans:&Value,revision:&str,head:&str,parent_sha:&str,style:&Value,local_only:bool,b:&mut Budget<'_>)->Result<Applied>{
+    apply_mode_overlap(latent,rgba,w,h,x,y,cw,ch,boxes,plans,revision,head,parent_sha,style,local_only,&[],b)
+}
+pub(super) fn apply_mode_overlap(latent:&mut Value,rgba:&[u8],w:usize,h:usize,x:usize,y:usize,cw:usize,ch:usize,boxes:&[(String,[f64;4])],plans:&Value,revision:&str,head:&str,parent_sha:&str,style:&Value,local_only:bool,swatches:&[super::theme_raster::SubjectSwatch],b:&mut Budget<'_>)->Result<Applied>{
     let [1,c,lh,lw]:[usize;4]=serde_json::from_value(latent["shape"].clone())? else{return Err("E_SHAPE: acquired Artwork source latent".into())};
     if c==0||lh==0||lw==0||cw==0||ch==0||w==0||h==0||rgba.len()!=w.checked_mul(h).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: reference conditioning raster")?{return Err("E_SHAPE: Artwork reference conditioning grid".into());}
     let plans=plans.as_array().ok_or("E_TYPE: actual Artwork reference plans")?;let mut lookup=BTreeMap::new();
+    let mut overlap_masks=BTreeMap::new();let mut swatches_sha=None;
     for row in plans{
         b.check()?;if !matches!(row["schema"].as_str(),Some(PLAN|LOCAL_PLAN|FEEDBACK_PLAN))||row["producerRevision"]!=revision||row["artworkHead"]!=head||row["parentRasterSha256"]!=parent_sha||row["identityEstablished"]!=false||row["style"]!=*style{return Err("E_STALE: Artwork reference plan source changed".into());}
         let expected=sha(&row["digest"])?;
@@ -234,20 +242,36 @@ pub(super) fn apply_mode(latent:&mut Value,rgba:&[u8],w:usize,h:usize,x:usize,y:
             // only. Unsupported cells get no global channel displacement.
             delta.fill(0.);
         }
+        if let Some(support)=row.get("overlapSupport"){
+            if support["projectionSha256"]!=row["parentProjectionSha256"]{return Err("E_INTEGRITY: exact parent overlap projection".into());}
+            if swatches_sha.is_none(){swatches_sha=Some(super::subject_support::swatch_digest(swatches,b)?);}
+            overlap_masks.insert(bounds_index,super::subject_support::ProjectedMask::parse(support,swatches_sha.as_deref().unwrap(),b)?);
+        }
         if lookup.insert(bounds_index,(delta,field)).is_some(){return Err("E_CONFLICT: more than one Artwork reference plan for a subject".into());}
     }
     let cells=lh.checked_mul(lw).ok_or("E_LIMIT: Artwork latent cell extent")?;
     let values=latent["values"].as_array_mut().filter(|v|cells.checked_mul(c)==Some(v.len())).ok_or("E_SHAPE: Artwork source latent values")?;
-    let mut result=Applied{cells:0,channels:0,local_cells:0,local_channels:0,identities:BTreeMap::new()};
+    let mut result=Applied{cells:0,channels:0,local_cells:0,local_channels:0,overlap_cells:0,identities:BTreeMap::new()};
     for j in 0..lh{b.check()?;for i in 0..lw{
         let y0=j*h/lh;let y1=((j+1)*h).div_ceil(lh).min(h);let x0=i*w/lw;let x1=((i+1)*w).div_ceil(lw).min(w);
-        let count=(y1-y0)*(x1-x0);let mut owner=None;let mut support=0.;let mut conflict=false;let mut weights=BTreeMap::new();
-        b.charge((count as u64).checked_mul(boxes.len()as u64*6+8+if lookup.values().any(|(_,field)|field.is_some()){32}else{0}).ok_or("E_LIMIT: Artwork reference support work")?,0)?;
+        let count=(y1-y0)*(x1-x0);let mut owner=None;let mut support=0.;let mut conflict=false;let mut used_overlap=false;let mut weights=BTreeMap::new();
+        b.charge((count as u64).checked_mul(boxes.len()as u64*6+8+if !overlap_masks.is_empty(){swatches.len()as u64*boxes.len()as u64*24+16}else{0}+if lookup.values().any(|(_,field)|field.is_some()){32}else{0}).ok_or("E_LIMIT: Artwork reference support work")?,0)?;
         for yy in y0..y1{for xx in x0..x1{
             if x+xx>=cw||y+yy>=ch{continue;}let alpha=rgba[(yy*w+xx)*4+3];if alpha==0{continue;}
             let px=(x as f64+xx as f64+0.5)/cw as f64;let py=(y as f64+yy as f64+0.5)/ch as f64;
             let mut candidates=boxes.iter().enumerate().filter(|(_,pair)|inside(pair.1,px,py));
-            let Some((index,_))=candidates.next()else{continue};if candidates.next().is_some(){conflict=true;continue;}
+            let Some((first,_))=candidates.next()else{continue};
+            let index=if let Some((second,_))=candidates.next(){
+                let mut observed=None;let mut ambiguous=false;
+                for candidate in [first,second].into_iter().chain(candidates.map(|(i,_)|i)){
+                    let (id,box_)=&boxes[candidate];
+                    if overlap_masks.get(&candidate).is_some_and(|m|m.allows(px,py,*box_))&&
+                        super::subject_support::unique_swatch(id,px,py,&rgba[(yy*w+xx)*4..(yy*w+xx)*4+4],swatches){
+                        if observed.is_some(){ambiguous=true;break}observed=Some(candidate);
+                    }
+                }
+                if ambiguous||observed.is_none(){conflict=true;continue}used_overlap=true;observed.unwrap()
+            }else{first};
             if owner.is_some_and(|old|old!=index){conflict=true;continue;}owner=Some(index);let opacity=f64::from(alpha)/255.;support+=opacity;
             if let Some((_,Some(field)))=lookup.get(&index){let bounds=boxes[index].1;field.accumulate((px-bounds[0])/(bounds[2]-bounds[0]),(py-bounds[1])/(bounds[3]-bounds[1]),opacity,&mut weights);}
         }}
@@ -262,7 +286,7 @@ pub(super) fn apply_mode(latent:&mut Value,rgba:&[u8],w:usize,h:usize,x:usize,y:
             if z!=value as f32{values[at]=json!(z);changed+=1;}
             if z!=(value+base)as f32{local_changed+=1;}
         }
-        if changed>0{result.cells+=1;result.channels+=changed;*result.identities.entry(boxes[index].0.clone()).or_default()+=1;}
+        if changed>0{if used_overlap{result.overlap_cells+=1;}result.cells+=1;result.channels+=changed;*result.identities.entry(boxes[index].0.clone()).or_default()+=1;}
         if local_changed>0{result.local_cells+=1;result.local_channels+=local_changed;}
     }}Ok(result)
 }

@@ -70,9 +70,9 @@ internal object NexusE08DirectEvidence {
         val maximum=engine.verify(selected.ref,signal,::current)
         return NexusIdentificationEvidence.capture(c,uri,c.cacheDir.canonicalFile,maximum,signal){file,row->
             current()
-            val examples=StandaloneRuntime.reviewedE08ConceptExamples(selected.ref)
+            val snapshot=StandaloneRuntime.reviewedE08ConceptSnapshot(selected.ref)
             val result=engine.analyze(selected.ref,CoreOwnerArtworkAnalysis.Original(file,row.getString("sha256"),
-                row.getLong("size"),row.getString("mime"),examples),signal,::current)
+                row.getLong("size"),row.getString("mime"),reviewedConceptSnapshot=snapshot),signal,::current)
             current();save(c,name,result)
         }
     }

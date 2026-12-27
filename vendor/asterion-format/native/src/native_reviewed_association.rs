@@ -197,12 +197,22 @@ struct CueRelation<'a>{
     exact_sources:BTreeSet<&'a str>,contradiction:bool,
 }
 pub(super) fn fit_attributes(rows:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    fit_attributes_scoped(rows,"subject",b,c)
+}
+pub(super) fn fit_image_attributes(rows:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    fit_attributes_scoped(rows,"image",b,c)
+}
+fn fit_attributes_scoped(rows:&[Value],scope:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut apertures=BTreeMap::<(&str,&str),CueAperture>::new();
     let mut source_groups=BTreeMap::<&str,BTreeSet<&str>>::new();
     for row in rows{
         b.charge(1,c)?;
-        if row["scope"]!="subject"{continue;}
-        let Some(aperture)=row["aperture"].as_str().filter(|s|!s.is_empty()&&*s!="sole-observation")else{continue;};
+        if row["scope"]!=scope{continue;}
+        // Whole-image reviews concern exactly the same original scene;
+        // sole-observation is unambiguous here, unlike a multi-subject
+        // source where explicit region binding is indispensable.
+        let aperture=if scope=="image"{"whole-image"}else{
+            let Some(a)=row["aperture"].as_str().filter(|s|!s.is_empty()&&*s!="sole-observation")else{continue;};a};
         let source=super::sha(&row["source"])?;let group=qualification_group(row)?;
         b.reserve(256)?;source_groups.entry(group).or_default().insert(source);
         let term=super::text(&row["term"])?;if identity_metric::identity(term){continue;}
@@ -260,25 +270,31 @@ pub(super) fn fit_attributes(rows:&[Value],b:&mut Budget,c:&AtomicBool)->Result<
     Ok(Value::Object(result))
 }
 pub(super) fn attribute_priorities(model:&Value,proposals:&[Value],source:&str,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    attribute_priorities_scoped(model,proposals,source,"subject","reviewedAttributeAssociations",b,c)
+}
+pub(super) fn image_attribute_priorities(model:&Value,proposals:&[Value],source:&str,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    attribute_priorities_scoped(model,proposals,source,"image","reviewedImageAttributeAssociations",b,c)
+}
+fn attribute_priorities_scoped(model:&Value,proposals:&[Value],source:&str,scope:&str,relation_key:&str,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
     let mut result=Vec::new();
     let mut already=BTreeSet::new();
     for p in proposals{b.charge(1,c)?;if let Some(t)=p["term"].as_str(){already.insert(t);}}
     for proposal in proposals{
         b.charge(1,c)?;
-        if proposal["scope"]!="subject"||proposal["calibrated"]!=false||proposal["exclusionAuthority"]!=false||
+        if proposal["scope"]!=scope||proposal["calibrated"]!=false||proposal["exclusionAuthority"]!=false||
             proposal["competingNegativeEvidence"]==true{continue;}
         let Some(cue)=proposal["term"].as_str().filter(|t|!identity_metric::identity(t))else{continue;};
         let qualified=proposal["attributeProjectionMargin"].as_f64().is_some_and(|v|v>0.)||
             (proposal["attributeApertureEvidence"]["support"]=="two-independent-reviewed-source-groups"&&
             proposal["attributeApertureEvidence"]["margin"].as_f64().is_some_and(|v|v>0.));
         if !qualified{continue;}
-        for (target,evidence) in model["reviewedAttributeAssociations"][cue].as_object().into_iter().flatten(){
+        for (target,evidence) in model[relation_key][cue].as_object().into_iter().flatten(){
             b.charge(1,c)?;
             if already.contains(target.as_str())||identity_metric::identity(target)||
                 evidence["canonicalWrite"]!=false||evidence["confidenceCalibrated"]!=false||evidence["exclusionAuthority"]!=false||
                 evidence["reviewedExactSources"].as_array().is_none_or(|v|v.iter().any(|s|s.as_str()==Some(source))){continue;}
             b.reserve((cue.len()+target.len())as u64+512)?;
-            result.push(json!({"term":target,"scope":"subject","status":"learned-positive-retrieval","calibrated":false,
+            result.push(json!({"term":target,"scope":scope,"status":"learned-positive-retrieval","calibrated":false,
                 "exclusionAuthority":false,"retrievalBasis":"held-reviewed-attribute-association","associationCue":cue}));
         }
     }
@@ -293,6 +309,24 @@ mod attribute_association_tests{
             rows.push(json!({"source":source.to_string().repeat(64),"aperture":aperture,"term":term,
                 "positive":positive,"scope":"subject","embedding":[1.,0.]}));
         }
+    }
+    #[test]fn independently_reviewed_scene_relationship_never_becomes_subject_evidence(){
+        let mut rows=Vec::new();
+        for (source,positive) in [('1',true),('2',true),('3',false),('5',false),('4',true),('8',false)]{
+            for term in ["BGwater","LTreflection"]{
+                rows.push(json!({"source":source.to_string().repeat(64),"aperture":"sole-observation","term":term,
+                    "positive":positive,"scope":"image","embedding":[1.,0.]}));
+            }
+        }
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        let model=json!({"reviewedImageAttributeAssociations":fit_image_attributes(&rows,&mut b,&c).unwrap()});
+        let cue=json!({"scope":"image","term":"BGwater","calibrated":false,"exclusionAuthority":false,"attributeProjectionMargin":0.3});
+        let proposed=image_attribute_priorities(&model,&[cue.clone()],&"6".repeat(64),&mut b,&c).unwrap();
+        assert_eq!(proposed[0]["term"],"LTreflection");assert_eq!(proposed[0]["scope"],"image");
+        assert_eq!(proposed[0]["calibrated"],false);assert!(attribute_priorities(&model,&[cue],&"6".repeat(64),&mut b,&c).unwrap().is_empty());
+        rows.push(json!({"source":"7".repeat(64),"aperture":"sole-observation","term":"BGwater","positive":true,"scope":"image","embedding":[1.,0.]}));
+        rows.push(json!({"source":"7".repeat(64),"aperture":"sole-observation","term":"LTreflection","positive":false,"scope":"image","embedding":[1.,0.]}));
+        assert!(fit_image_attributes(&rows,&mut b,&c).unwrap()["BGwater"]["LTreflection"].is_null());
     }
     #[test]fn exact_held_cross_attribute_relation_is_retrieval_only_and_revocable(){
         let mut rows=Vec::new();

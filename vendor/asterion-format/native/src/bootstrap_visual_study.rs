@@ -635,7 +635,7 @@ impl NativeSession{
         }
         let mut rows=Vec::new();let mut originals=BTreeSet::new();let mut projections=BTreeSet::new();
         let mut levels=Vec::new();let mut bands=Vec::new();let mut affinity=Vec::new();
-        let mut control_track=None;let mut spatial=Vec::new();let mut macro_counts=Vec::new();let mut articulations=Vec::new();let mut attacks=Vec::new();let mut releases=Vec::new();let mut tracks=Vec::new();let mut measurements=Vec::new();let mut audition=None;
+        let mut control_track=None;let mut spatial=Vec::new();let mut macro_counts=Vec::new();let mut transition_counts=Vec::new();let mut articulations=Vec::new();let mut attacks=Vec::new();let mut releases=Vec::new();let mut tracks=Vec::new();let mut measurements=Vec::new();let mut audition=None;
         for (index,row) in input.iter().enumerate(){
             if artist{
                 if index%2==0{
@@ -648,7 +648,7 @@ impl NativeSession{
                 let projection=if let Some(sources)=&recordings{
                     let mut measured=sources.measure(index,width,channels,b)?;
                     bands.push(measured.bands);levels.push(measured.spread);attacks.push(measured.attack);releases.push(measured.release);
-                    spatial.push(measured.spatial);macro_counts.push(measured.macro_counts);articulations.push(measured.articulation);measurements.push(measured.observation.take());
+                    spatial.push(measured.spatial);macro_counts.push(measured.macro_counts);transition_counts.push(measured.transition_counts);articulations.push(measured.articulation);measurements.push(measured.observation.take());
                     tracks.push(std::mem::take(&mut measured.descriptors));
                     let projection=std::mem::take(&mut measured.projection);
                     if index==input.len()-2{control_track=Some(measured);}
@@ -717,6 +717,7 @@ impl NativeSession{
                 let (mut model,mut report,demo)=sources.select(&control,&pairs,&contrasts,&rises,&tails,&articulations,bands[bands.len()-1],&q["predecessor"]["model"],b)?;
                 crate::knowledge_audio::space::fit(&spatial,&q["predecessor"]["model"],&mut model,&mut report)?;
                 crate::knowledge_audio::macro_grammar::fit(&macro_counts,&q["predecessor"]["model"],&mut model,&mut report)?;
+                crate::knowledge_audio::macro_grammar::fit_transitions(&transition_counts,&q["predecessor"]["model"],&mut model,&mut report)?;
                 report["recordings"]=Value::Array(measurements);
                 if model.get("spatialPolicy").is_some(){report["audition"]["demonstratesStereoWidth"]=json!(false);}
                 audition=Some(demo);

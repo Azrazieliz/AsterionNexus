@@ -260,7 +260,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
             fit_cache::field(&mut aperture_hash,aperture);
             fit_cache::field(&mut aperture_hash,group);
             fit_cache::group(&mut aperture_hash,sc,term,source,true,1,&embedding);
-        }else if sc=="subject"&&!identity_metric::identity(term){
+        }else if !identity_metric::identity(term){
             let key=(sc.to_owned(),term.to_owned());
             if !attribute_aperture_hashes.contains_key(&key){b.reserve((sc.len()+term.len()+192)as u64)?;}
             let hash=attribute_aperture_hashes.entry(key).or_default();
@@ -309,7 +309,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         fit_cache::field(class_hashes.entry(key).or_default(),&fit_cache::finish(hash));
     }
     let digests=class_hashes.into_iter().map(|(key,mut h)|{
-        fit_cache::field(&mut h,"attribute-projection-and-apertures/v4-group-balanced-contrast");
+        fit_cache::field(&mut h,"attribute-projection-and-apertures/v5-image-nonlinear");
         if key.0=="subject"&&identity_metric::identity(&key.1){fit_cache::field(&mut h,"identity-reviewed-contrast/v2-balanced");}
         (key,fit_cache::finish(h))
     }).collect::<BTreeMap<_,_>>();
@@ -477,11 +477,11 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut aperture_held=0u64;let mut aperture_pending=BTreeSet::new();
     let mut aperture_index_pending=false;
     for row in rows{
-        if row["scope"]!="subject"{continue;}
+        let sc=scope(&row["scope"])?;
         let term=text(&row["term"])?;
-        if identity_metric::identity(term)||reused.contains_key(&("subject".into(),term.into())){continue;}
+        if identity_metric::identity(term)||reused.contains_key(&(sc.into(),term.into())){continue;}
         if b.reserve(128).is_err(){aperture_classes.clear();b.release(aperture_held);aperture_held=0;aperture_index_pending=true;break;}
-        aperture_held+=128;aperture_classes.entry(("subject",term)).or_default().push(row);
+        aperture_held+=128;aperture_classes.entry((sc,term)).or_default().push(row);
     }
     let mut apertures=BTreeMap::new();
     for ((sc,term),source_rows) in aperture_classes{
@@ -535,7 +535,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
             else if identity&&row["positiveSources"].as_array().is_some_and(|v|v.len()>=2)&&row["negativeSources"].as_array().is_some_and(|v|v.len()>=2){row["identityContrastState"]=json!("resource-pending");}
         }
         if let Some(aperture)=apertures.remove(&(sc.clone(),term.clone())){row["attributeAperture"]=aperture;}
-        else if sc=="subject"&&!identity_metric::identity(&term)&&(aperture_index_pending||aperture_pending.contains(&(sc.clone(),term.clone()))){
+        else if !identity_metric::identity(&term)&&(aperture_index_pending||aperture_pending.contains(&(sc.clone(),term.clone()))){
             row["attributeApertureState"]=json!("resource-pending");
         }
         models.insert((sc,term),row);
@@ -610,6 +610,12 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         Ok(v)=>(v,false),Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>(json!({}),true),
         Err(e)=>return Err(e),
     };
+    let mut image_cue_budget=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+    let image_cues=reviewed_association::fit_image_attributes(rows,&mut image_cue_budget,c);b.charge(image_cue_budget.work,c)?;
+    let (image_associations,image_association_pending)=match image_cues{
+        Ok(v)=>(v,false),Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>(json!({}),true),
+        Err(e)=>return Err(e),
+    };
     let attribute_pending=models.values().any(|row|row["attributeProjectionState"]=="resource-pending"||row["attributeApertureState"]=="resource-pending"||row["identityContrastState"]=="resource-pending");
     let mut source_aliases=serde_json::Map::new();
     for (source,group) in &qualification_groups{
@@ -620,7 +626,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         "reviewSourceGroupAliases":source_aliases,
         "identityContrastSourceGroups":contrast_groups,
         "qualificationGrouping":"exact-original-or-linked-reviewed-source-location/1",
-        "attributeProjectionPending":attribute_pending,"associationPending":association_pending||attribute_association_pending,"reviewedAssociations":associations,"reviewedAttributeAssociations":attribute_associations,"concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
+        "attributeProjectionPending":attribute_pending,"associationPending":association_pending||attribute_association_pending||image_association_pending,"reviewedImageAttributeAssociations":image_associations,"reviewedAssociations":associations,"reviewedAttributeAssociations":attribute_associations,"concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
         "calibrated":false,"canonicalWrite":false,"fitReuseCache":cache}))
 }
 fn similarity(a:&[f64],v:&Value,population:&Value,weights:Option<&[f64]>)->Result<Option<f64>>{
@@ -836,6 +842,11 @@ fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result
         match cue_extra{Ok(v)=>proposals.extend(v),Err(e) if e.to_string().starts_with("E_BUDGET")=>{},Err(e)=>return Err(e)}
 
         match extra{Ok(v)=>proposals.extend(v),Err(e) if e.to_string().starts_with("E_BUDGET")=>{},Err(e)=>return Err(e)}
+    }
+    if sc=="image"{
+        let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+        let extra=reviewed_association::image_attribute_priorities(model,&proposals,source,&mut sub,c);b.charge(sub.work,c)?;
+        match extra{Ok(v)=>proposals.extend(v),Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>{},Err(e)=>return Err(e)}
     }
     // Independently assessed CH contrast is scheduling evidence only.
     // It may recover a held-positive identity omitted by positive-only

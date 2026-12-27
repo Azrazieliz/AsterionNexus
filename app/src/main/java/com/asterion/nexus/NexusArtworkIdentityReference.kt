@@ -12,6 +12,7 @@ import java.io.File
 /** Host observes exact selected K01 source projections and an actual parent
  * crop. Learned feature extraction and reference intervention live in Files. */
 internal object NexusArtworkIdentityReference {
+    const val OVERLAP="asterion.artwork-k01-projected-overlap-support/1"
     const val SCHEMA="asterion.artwork-k01-latent-reference-plan/2"
     const val FEEDBACK_PLAN="asterion.artwork-k01-latent-reference-plan/3"
     const val FEEDBACK="asterion.artwork-k01-reference-observation/1"
@@ -144,7 +145,8 @@ internal object NexusArtworkIdentityReference {
         return output.takeIf{it.isNotEmpty()}
     }
     private fun inside(box:List<Double>,x:Double,y:Double)=x>=box[0]&&x<box[2]&&y>=box[1]&&y<box[3]
-    fun parent(file:RandomAccessFile,w:Int,h:Int,subject:Subject,all:List<Subject>,side:Int,rasterSha:String,cancel:()->Unit):JSONObject?{
+    fun parent(file:RandomAccessFile,w:Int,h:Int,subject:Subject,all:List<Subject>,side:Int,rasterSha:String,cancel:()->Unit):JSONObject?=parent(file,w,h,subject,all,side,rasterSha,cancel,false)
+    fun parent(file:RandomAccessFile,w:Int,h:Int,subject:Subject,all:List<Subject>,side:Int,rasterSha:String,cancel:()->Unit,allowOverlap:Boolean):JSONObject?{
         val a=subject.box;val spanW=a[2]-a[0];val spanH=a[3]-a[1]
         require(p.sha.matches(rasterSha)&&side>0&&w>0&&h>0)
         val rgba=NexusCanvasProjection.projectRegion(file,w,h,a[0]*w,a[1]*h,spanW*w,spanH*h,side,side,w,h,true,cancel)
@@ -158,11 +160,11 @@ internal object NexusArtworkIdentityReference {
             // uniquely authored aperture. Never mix a competing subject
             // into this parent's reference moment through a crop edge.
             if(xs.any{ix->ys.any{iy->val px=(ix+0.5)/w;val py=(iy+0.5)/h;
-                    !inside(a,px,py)||all.any{it.id!=subject.id&&inside(it.box,px,py)}}})rgba.fill(0,at,at+4)
+                    !inside(a,px,py)||(!allowOverlap||!all.any{it.id!=subject.id&&inside(it.box,gx,gy)})&&all.any{it.id!=subject.id&&inside(it.box,px,py)}}})rgba.fill(0,at,at+4)
             if((rgba[at+3].toInt() and 255)>0)visible++
         }}
         if(visible==0)return null
-        return JSONObject().put("parentRasterSha256",rasterSha).put("projectionSha256",sha(rgba)).put("width",side).put("height",side).put("rgba",p.hex(rgba))
+        return JSONObject().put("parentRasterSha256",rasterSha).put("projectionSha256",sha(rgba)).put("width",side).put("height",side).put("rgba",p.hex(rgba)).also{if(allowOverlap)it.put("overlapCandidate",OVERLAP)}
     }
     fun verifyPlan(plan:JSONObject,source:JSONObject,subject:Subject,parentSha:String,revision:String,head:String){
         require(plan.getString("schema") in setOf(SCHEMA,FEEDBACK_PLAN)&&plan.getString("identity")==subject.id&&plan.getString("identity")==source.getString("identity")&&
@@ -241,9 +243,20 @@ internal object NexusArtworkIdentityReference {
         return actual
     }
     fun hasAssessment(plan:JSONObject)=plan.optString("schema")==FEEDBACK_PLAN&&(plan.optJSONArray("envelope")?.length()?.let{it>0}==true||plan.optJSONObject("local")?.optJSONObject("assessment")?.optJSONArray("cells")?.length()?.let{it>0}==true)
+    fun verifyOverlap(crop:JSONObject,proof:JSONObject):String{
+        val rgba=bytes(crop.getString("rgba"));val mask=bytes(proof.getString("mask"));val overlap=bytes(proof.getString("overlapMask"))
+        require(proof.getString("schema")==OVERLAP&&proof.optJSONObject("themeAuthority")!=null&&proof.getString("projectionSha256")==crop.getString("projectionSha256")&&
+            proof.getJSONArray("grid").toString()==JSONArray(listOf(crop.getInt("width"),crop.getInt("height"))).toString()&&
+            mask.size==rgba.size/4&&overlap.size==mask.size&&overlap.indices.all{overlap[it]>=0.toByte()&&overlap[it]<=mask[it]}&&sha(overlap)==proof.getString("overlapMaskSha256")&&
+            proof.getLong("connectedOverlapPixels")==overlap.count{it==1.toByte()}.toLong()&&mask.all{it==0.toByte()||it==1.toByte()}&&sha(mask)==proof.getString("maskSha256")&&
+            p.sha.matches(proof.getString("swatchesSha256"))&&!proof.getBoolean("claimsIdentity")&&
+            Math.addExact(proof.getLong("exclusivePixels"),proof.getLong("connectedOverlapPixels"))==mask.count{it==1.toByte()}.toLong())
+        val support=sha(ByteArray(mask.size){if(mask[it]==1.toByte())rgba[it*4+3]else 0})
+        require(support==proof.getString("supportSha256"));return support
+    }
     fun verifyAssessment(plan:JSONObject,crop:JSONObject,actual:JSONObject):JSONObject{
         val raw=bytes(crop.getString("rgba"));require(raw.size%4==0)
-        val supportSha=sha(ByteArray(raw.size/4){raw[it*4+3]})
+        val supportSha=if(plan.has("overlapSupport")){val proof=actual.getJSONObject("overlapSupport");require(proof.getString("swatchesSha256")==plan.getJSONObject("overlapSupport").getString("swatchesSha256")&&p.same(proof.getJSONObject("themeAuthority"),plan.getJSONObject("overlapSupport").getJSONObject("themeAuthority")));verifyOverlap(crop,proof)}else sha(ByteArray(raw.size/4){raw[it*4+3]})
         require(actual.getString("supportSha256")==supportSha&&actual.getString("schema")==FEEDBACK&&actual.getString("planDigest")==plan.getString("digest")&&
             actual.getString("identity")==plan.getString("identity")&&p.same(actual.getJSONObject("knowledge"),plan.getJSONObject("knowledge"))&&
             actual.getString("producerRevision")==plan.getString("producerRevision")&&actual.getString("artworkHead")==plan.getString("artworkHead")&&

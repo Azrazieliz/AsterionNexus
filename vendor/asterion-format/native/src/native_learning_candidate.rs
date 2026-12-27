@@ -267,7 +267,8 @@ impl NativeSession{
                 let path=acquisition_storage::span_path(&work.root,span)?;let size=span["bytes"].as_u64().ok_or("E_TYPE: acquired native span extent")?;
                 let(hash,bytes)=file_digest(&path,size,b)?;
                 if bytes!=size||span["sha256"]!=hash{return Err("E_INTEGRITY: acquired immutable span changed before candidate materialization".into());}
-                chunks.push(json!({"kind":ChunkKind::NATIVE.0,"path":path,"length":size,"expectedSha256":hash,"expectedDigest":span["nativeDigest"]}));continue;
+                chunks.push(json!({"kind":ChunkKind::NATIVE.0,"path":path,"length":size,"expectedSha256":hash,
+                    "expectedDigest":span["nativeDigest"],"acquiredNumericSpan":true}));continue;
             }
             let mut emitted=emitted.clone();if emitted["bytes"].get("nativeBytes").is_some(){emitted["bytes"]=emitted["bytes"]["nativeBytes"].clone();}chunks.push(emitted);
         }

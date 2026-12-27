@@ -1413,6 +1413,11 @@ object StandaloneRuntime {
         return CoreOwnerArtworkEvidence.conceptExamples(database.readableDatabase,ref)
     }
 
+    fun reviewedE08ConceptSnapshot(ref:CoreOwnerArtworkAnalysis.Ref):CoreOwnerArtworkAnalysis.ConceptSnapshot?{
+        ensureInitialized()
+        return CoreOwnerArtworkEvidence.conceptSnapshot(database.readableDatabase,ref)
+    }
+
     fun retainNativeE08RegionTeaching(ref:CoreOwnerArtworkAnalysis.Ref,rows:List<JSONObject>){
         ensureInitialized()
         database.writableDatabase.transaction(exclusive=false){
@@ -1422,13 +1427,13 @@ object StandaloneRuntime {
 
     data class E08LearningSlice(val order:Long,val imageId:Int,val complete:Boolean,
                                 val retry:Boolean,val learned:Boolean,val message:String,
-                                val deferredProgress:Boolean=false,val nextRetryAt:Long?=null)
+                                val deferredProgress:Boolean=false,val nextRetryAt:Long?=null,val sourceChangeSequence:Long?=null)
 
     /** Read only the existing Library catalogue with an exact keyset cursor.
      * Individually blocked sources have a persistent due queue; a retained
      * source failure cannot pin an entire overnight acquisition pass. */
     fun trainE08LibrarySlice(ref:CoreOwnerArtworkAnalysis.Ref,afterOrder:Long,afterId:Int,
-                             preferDeferred:Boolean=true):E08LearningSlice{
+                             preferDeferred:Boolean=true,afterSourceChange:Long=0L):E08LearningSlice{
         ensureInitialized()
         val port=ownerArtworkAnalysis
         if(port==null||port.selected()!=CoreOwnerArtworkAnalysis.Selection.Selected(ref)||!port.usesNativeRecognition(ref))
@@ -1548,7 +1553,24 @@ object StandaloneRuntime {
             // proof is never joined to it.
             return process(AutomationImageCandidate(row.imageId,order,source),true)
         }
-        if(preferDeferred)due()?.let{return it}
+        fun changed():E08LearningSlice?{
+            val row=CoreOwnerArtworkEvidence.nextSourceChange(database.readableDatabase,afterSourceChange)?:return null
+            val ahead=row.order>order||(row.order==order&&row.imageId>id)
+            val source=nexusRatingSource(row.imageId)
+            if(source==null||ahead)return E08LearningSlice(order,id,false,false,false,
+                "Recorded a catalogue change; new originals remain in the regular acquisition pass.",
+                deferredProgress=true,sourceChangeSequence=row.sequence)
+            // Already attempted changed source? Its verified retry entry
+            // owns completion; do not bypass its due time.
+            if(CoreOwnerArtworkEvidence.deferredCurrent(database.readableDatabase,ref,row.imageId,CoreE08DeferredLearning.key(row.imageId,source)))
+                return E08LearningSlice(order,id,false,false,false,"Changed original remains in the verified retry queue.",
+                    deferredProgress=true,sourceChangeSequence=row.sequence)
+            val result=process(AutomationImageCandidate(row.imageId,order,source),true)
+            // Only terminal acquisition or durable deferral advances this
+            // separate cursor. A selection/authority interruption does not.
+            return if(result.deferredProgress)result.copy(sourceChangeSequence=row.sequence)else result
+        }
+        if(preferDeferred){due()?.let{return it};changed()?.let{return it}}
         val batch=resolutionStore.automationImageBatch(true,afterOrder,afterId,16)
         for(item in batch){
             val revision=ReviewProcessing.revision(item.imageId,item.original)
@@ -1565,6 +1587,7 @@ object StandaloneRuntime {
         }
         if(batch.isNotEmpty())return E08LearningSlice(order,id,false,false,false,"Reused or deferred earlier Library observations.")
         due()?.let{return it}
+        changed()?.let{return it}
         val retryAt=CoreOwnerArtworkEvidence.nextDeferredAt(database.readableDatabase,ref)
         return if(retryAt!=null)E08LearningSlice(order,id,false,false,false,
             "Current Library pass reached its end; deferred exact sources will retry when due.",nextRetryAt=retryAt)
@@ -4153,8 +4176,8 @@ object StandaloneRuntime {
                 } ?: interruptedAutomationResult()
             }
             if (generation != null) updateAutomationStage("Analysing exact original #$imageId with Asterion Analysis",generation)
-            val concepts=if(port.usesNativeRecognition(ref))CoreOwnerArtworkEvidence.conceptExamples(database.readableDatabase,ref) else null
-            val output = port.analyze(ref,CoreOwnerArtworkAnalysis.Original(file,sha,bytes,mime,concepts),signal,::current)
+            val concepts=if(port.usesNativeRecognition(ref))CoreOwnerArtworkEvidence.conceptSnapshot(database.readableDatabase,ref) else null
+            val output = port.analyze(ref,CoreOwnerArtworkAnalysis.Original(file,sha,bytes,mime,reviewedConceptSnapshot=concepts),signal,::current)
             current()
             // The retained decision was taken on this exact prior observation.
             // A fresh abstention cannot dispatch that decision. Cloud I/O is

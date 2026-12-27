@@ -612,6 +612,13 @@ impl NativeSession{
             let feedback=q["referenceProtocol"]==identity_reference::FEEDBACK_PLAN;
             let evaluating=q["mode"]=="artworkIdentityReferenceObservation";
             let local_protocol=!evaluating&&(q["referenceProtocol"]==identity_reference::LOCAL_PLAN||feedback);
+            let overlap_requested=if evaluating{q["plan"].get("overlapSupport").is_some()}else{q["referenceOverlapSupport"]==subject_support::LATENT_OVERLAP};
+            if overlap_requested&&!feedback{return Err("E_SCOPE: actual K01 projected overlap requires feedback protocol".into());}
+            let overlap_boxes=if overlap_requested{
+                characters.iter().map(|row|{let id=operative::field(row,"id")?;Ok((id.to_owned(),scene_review::subject_bounds(scene,id,b)?.ok_or("E_INCONCLUSIVE: unbound projected Character")?))}).collect::<Result<Vec<_>>>()?
+            }else{Vec::new()};
+            let overlap_swatches=if overlap_requested{theme_raster::subject_swatches(&q["artworkConstruction"],&q["knowledge"],b)?}else{Vec::new()};
+            let overlap_receipt=std::cell::RefCell::new(None::<Value>);
             if (evaluating&&!feedback)||(q.get("referenceProtocol").is_some()&&!local_protocol&&!evaluating){return Err("E_SCOPE: actual K01 local reference protocol".into());}
             let rows=if evaluating{&[][..]}else{q["references"].as_array().filter(|r|r.len()>=2).ok_or("E_INCONCLUSIVE: independent K01 visual references required")?.as_slice()};
             let bank=if feedback&&!evaluating{Some(identity_reference::reference_source(&q["knowledgePin"],rows,&style_rules,self.source.revision(),label,[w,h,lc,lw,lh],b)?)}else{None};
@@ -631,9 +638,16 @@ impl NativeSession{
             let observe=|view:&Value,reference:bool,b:&mut Budget<'_>|->Result<(identity_reference::Moments,Option<identity_reference::LocalMap>,f64,String)>{
                 if view["width"].as_u64().is_some_and(|v|v>w as u64)||view["height"].as_u64().is_some_and(|v|v>h as u64){return Err("E_UNAVAILABLE: actual acquired reference encoder grid smaller than observed projection".into());}
                 let (u,v)=(axis(&view["width"],w)?,axis(&view["height"],h)?);
-                let raw=bytes(operative::field(view,"rgba")?,u*v*4)?;
+                let mut raw=bytes(operative::field(view,"rgba")?,u*v*4)?;
                 if view["projectionSha256"]!=format!("{:x}",Sha256::digest(&raw)){return Err("E_INTEGRITY: Artwork reference projection bytes changed".into());}
-                let projection=json!({"schema":"asterion.artwork-parent-overview/1","width":u,"height":v,"frame":[0,0,w,h],"rgba":view["rgba"]});
+                let mut projection=json!({"schema":"asterion.artwork-parent-overview/1","width":u,"height":v,"frame":[0,0,w,h],"rgba":view["rgba"]});
+                if !reference&&overlap_requested{
+                    if view["overlapCandidate"]!=subject_support::LATENT_OVERLAP{return Err("E_EVIDENCE: actual unmasked projected Character aperture".into());}
+                    let mut proof=subject_support::projected(identity,bounds,&overlap_boxes,&overlap_swatches,&mut raw,u,v,operative::field(view,"projectionSha256")?,b)?;
+                    proof["themeAuthority"]=q["artworkConstruction"]["themeAuthority"].clone();
+                    projection["rgba"]=json!(raw.iter().map(|v|format!("{v:02x}")).collect::<String>());
+                    *overlap_receipt.borrow_mut()=Some(proof);
+                }
                 let mut media=artwork_overview(&projection,w,h,w,h,4,b)?;
                 if reference&&!style.is_null(){media=crate::visual_transfer::apply_in_frame(media,&style_rules,true,b)?;}
                 let pixels=media["values"].as_array_mut().filter(|v|v.len()==w*h*4).ok_or("E_SHAPE: actual Artwork reference projection")?;
@@ -660,6 +674,7 @@ impl NativeSession{
                 let (moments,local,support,support_sha)=observe(&q["candidate"],false,b)?;
                 let mut result=identity_reference::assess(plan,&moments,support,&support_sha,&q["candidate"],self.source.revision(),label,&style,b)?;
                 if let Some(map)=local{if let Some(actual)=identity_reference::assess_local(plan,&map,b)?{result["localObservedAppearance"]=actual;}}
+                if let Some(proof)=overlap_receipt.borrow_mut().take(){result["overlapSupport"]=proof;}
                 b.output(&result)?;return Ok(result);
             }
             let (observed,local_views,proofs,retained)=if let Some(cached)=cached{
@@ -687,6 +702,7 @@ impl NativeSession{
             }
                 else{identity_reference::seal(identity,&q["knowledgePin"],&q["parent"],&proofs,bounds,delta,self.source.revision(),label,&style,b)?};
             let result=if feedback{identity_reference::seal_feedback(result,&observed,parent_support,b)?}else{result};
+            let result=if let Some(proof)=overlap_receipt.borrow_mut().take(){identity_reference::seal_overlap(result,proof,b)?}else{result};
             drop(_retained_local);
             let mut bank_retained=false;
             if let Some((key,_))=&bank{
@@ -841,7 +857,7 @@ impl NativeSession{
         };
         let scene_registration=q.get("artworkSceneRegistration");
         let light_registration=q.get("artworkLightRegistration");
-        if scene_registration.is_some()&&(scene_registration.and_then(Value::as_str)!=Some(theme_raster::REGISTRATION)||
+        if scene_registration.is_some()&&(!matches!(scene_registration.and_then(Value::as_str),Some(theme_raster::REGISTRATION|theme_raster::AXIS_LAYOUT))||
             artwork!=Some(ArtworkPhase::IdentityGeometry)||q["artworkOverview"]["schema"]!=global_reference::SCHEMA){return Err("E_SCOPE: actual Theme whole-parent scene registration".into());}
         if light_registration.is_some()&&(light_registration.and_then(Value::as_str)!=Some(theme_raster::LIGHT_FIELD)||scene_registration.is_some()||
             artwork!=Some(ArtworkPhase::MaterialLight)||q["artworkOverview"]["schema"]!=global_reference::SCHEMA){return Err("E_SCOPE: actual authored Theme light field".into());}
@@ -1056,7 +1072,9 @@ impl NativeSession{
                     let identity=operative::field(row,"id")?;let bounds=scene_review::subject_bounds(scene,identity,b)?.ok_or("E_INCONCLUSIVE: unbound Artwork competing subject")?;boxes.push((identity.to_owned(),bounds));
                 }
                 let style=identity_reference::style_pin(&q["knowledge"])?;
-                reference_applied=Some(identity_reference::apply_mode(&mut args["source"],&rgba,w,h,x,y,cw,ch,&boxes,plans,self.source.revision(),label,operative::field(q,"artworkIdentityParent")?,&style,fine_reference,b)?);
+                for row in plans.as_array().into_iter().flatten(){if let Some(proof)=row.get("overlapSupport"){if proof["themeAuthority"]!=q["artworkConstruction"]["themeAuthority"]{return Err("E_STALE: actual projected Character Theme authority".into());}}}
+                let overlap_swatches=if plans.as_array().into_iter().flatten().any(|row|row.get("overlapSupport").is_some()){theme_raster::subject_swatches(&q["artworkConstruction"],&q["knowledge"],b)?}else{Vec::new()};
+                reference_applied=Some(identity_reference::apply_mode_overlap(&mut args["source"],&rgba,w,h,x,y,cw,ch,&boxes,plans,self.source.revision(),label,operative::field(q,"artworkIdentityParent")?,&style,fine_reference,&overlap_swatches,b)?);
             }
             if let Some(detail)=q.get("artworkPhysicalDetail"){
                 if detail["schema"]!=physical_reference::DETAIL{return Err("E_SCOPE: exact authored physical detail protocol".into());}
@@ -1147,7 +1165,7 @@ impl NativeSession{
                     b.charge((raw.len() as u64).checked_mul(8).ok_or("E_LIMIT: whole Artwork projection verification")?,0)?;
                     let mut observed=global_reference::Observation::parse(overview,&raw,cw,ch,u,v,self.source.revision(),label)?;
                     if scene_registration.is_some()||light_registration.is_some(){
-                        let domain=if light_registration.is_some(){"artwork-observed-theme-light-cache/1"}else{"artwork-observed-scene-registration-cache/1"};
+                        let domain=if light_registration.is_some(){"artwork-observed-theme-light-cache/1"}else if scene_registration.and_then(Value::as_str)==Some(theme_raster::AXIS_LAYOUT){"artwork-observed-scene-axis-cache/1"}else{"artwork-observed-scene-registration-cache/1"};
                         let identity=operative::digest_metered(domain,&json!({"parent":observed.key,
                             "theme":q["artworkConstruction"]["themeAuthority"],"themeRasterWire":q["artworkConstruction"]["themeRasterWire"],
                             "actualObservation":q["artworkConstruction"]["scene"]["artworkObservation"],"style":q["artworkConstruction"]["styleAuthority"],
@@ -1177,6 +1195,13 @@ impl NativeSession{
                         let _workspace=self.reserve_external(workspace)?;
                         let actual=if light_registration.is_some(){
                             theme_raster::light_correction(&q["artworkConstruction"],&q["knowledge"],&raw,observation.u,observation.v,observation.fitted,b)?
+                        }else if scene_registration.and_then(Value::as_str)==Some(theme_raster::AXIS_LAYOUT){
+                            // A camera-like shared transform stays preferable
+                            // if actual independent anchors substantiate it.
+                            // The distinct rigid layout field only replaces
+                            // the failed registration hypothesis, not a new candidate.
+                            let uniform=theme_raster::register_projection(&q["artworkConstruction"],&q["knowledge"],&raw,observation.u,observation.v,observation.fitted,b)?;
+                            if uniform.is_some(){uniform}else{theme_raster::axis_correction(&q["artworkConstruction"],&q["knowledge"],&raw,observation.u,observation.v,observation.fitted,b)?}
                         }else{theme_raster::register_projection(&q["artworkConstruction"],&q["knowledge"],&raw,observation.u,observation.v,observation.fitted,b)?};
                         if let Some((raster,mut proof))=actual{
                             proof["parentRasterSha256"]=json!(observation.parent);proof["projectionSha256"]=json!(observation.projection);
@@ -1184,7 +1209,7 @@ impl NativeSession{
                             registration=proof;
                             artwork_overview_pixels(&raster,observation.u,observation.v,w,h,channels,b)?
                         }else{
-                            registration=json!({"schema":if light_registration.is_some(){theme_raster::LIGHT_FIELD}else{theme_raster::REGISTRATION},"state":"no-independent-registration","parentRasterSha256":observation.parent,"projectionSha256":observation.projection});
+                            registration=json!({"schema":if light_registration.is_some(){theme_raster::LIGHT_FIELD}else{scene_registration.and_then(Value::as_str).unwrap_or(theme_raster::REGISTRATION)},"state":"no-independent-registration","parentRasterSha256":observation.parent,"projectionSha256":observation.projection});
                             artwork_overview(overview,w,h,cw,ch,channels,b)?
                         }
                     }else{artwork_overview(overview,w,h,cw,ch,channels,b)?};
@@ -1416,6 +1441,7 @@ impl NativeSession{
             answer["artworkIdentityReference"]=json!({"schema":if local{"asterion.artwork-k01-latent-reference-applied/2"}else{"asterion.artwork-k01-latent-reference-applied/1"},"parentRasterSha256":q["artworkIdentityParent"],
                 "planDigests":q["artworkIdentityReferencePlans"].as_array().into_iter().flatten().map(|r|r["digest"].clone()).collect::<Vec<_>>(),"changedLatentCells":actual.cells,"changedLatentCodes":actual.channels,"subjectCells":actual.identities,"identityEstablished":false});
             if fine_reference{answer["artworkIdentityReference"]["localOnly"]=json!(true);}
+            if q["artworkIdentityReferencePlans"].as_array().into_iter().flatten().any(|r|r.get("overlapSupport").is_some()){answer["artworkIdentityReference"]["observedOverlapChangedCells"]=json!(actual.overlap_cells);}
             if local{answer["artworkIdentityReference"]["localChangedCells"]=json!(actual.local_cells);answer["artworkIdentityReference"]["localChangedCodes"]=json!(actual.local_channels);answer["artworkIdentityReference"]["namedPartEstablished"]=json!(false);}
         }
         if let Some(mut proof)=physical_foundation_receipt{proof["sourceConditionedFlowExecuted"]=json!(true);proof["nativeDecoderExecuted"]=json!(true);answer["artworkPhysicalFoundation"]=proof;}

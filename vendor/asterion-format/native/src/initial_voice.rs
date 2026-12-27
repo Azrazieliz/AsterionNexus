@@ -11,6 +11,7 @@ use std::collections::{BTreeMap,BTreeSet};
 pub(super) mod flow;
 pub(super) const FLOW_SOURCE: &str = "asterion.voice-flow-source/1";
 pub(super) const PERFORMANCE_SOURCE: &str = "asterion.voice-performance-source/1";
+pub(crate) const MIXED_CODEC: &str = "asterion.voice-observed-speech-and-song-codec/1";
 #[path = "initial_voice_performance.rs"]
 pub(super) mod performance;
 
@@ -235,6 +236,14 @@ impl ObservationMemo{
     }
 }
 
+fn codec_support(channels:usize,frames:usize,actual:usize)->Result<Value>{
+    if channels==0||actual==0||actual>frames{return Err("E_EVIDENCE: actual Voice codec support clock".into())}
+    let extent=channels.checked_mul(frames).ok_or("E_LIMIT: Voice codec support extent")?;
+    let mut values=Vec::new();values.try_reserve_exact(extent)?;
+    for _ in 0..channels{values.extend(std::iter::repeat_n(1f32,actual));values.extend(std::iter::repeat_n(0f32,frames-actual));}
+    Ok(json!({"shape":[1,channels,frames],"dtype":"f32le","values":values}))
+}
+
 fn observe(request: &Value, corpus: &str, sample: &Value, memo:&mut ObservationMemo,b: &mut Budget<'_>) -> Result<Value> {
     exact(sample, &["stage", "evidence", "voice"])?;
     let source = &request["proposal"]["architecture"]["source"];
@@ -242,6 +251,7 @@ fn observe(request: &Value, corpus: &str, sample: &Value, memo:&mut ObservationM
     let profile = &source["voiceProfile"];
     let assets = &source["ownedAssets"];
     let codec = corpus == "waveform-codec";
+    let mixed_codec=codec&&source["voiceMixedCodec"]==MIXED_CODEC;
     let obs = &sample["voice"];
     if codec {
         exact(obs, &["waveHex"])?;
@@ -268,6 +278,7 @@ fn observe(request: &Value, corpus: &str, sample: &Value, memo:&mut ObservationM
         + match corpus {
             "speech-transcription" => 2 * tokens as u64 + feature_count(frames) as u64,
             "acoustic-alignment" => phones as u64 + 2,
+            "waveform-codec" if mixed_codec=>elements as u64,
             _ => 0,
         };
     if needed * 4 > signed as u64 || vocabulary < 264 || profile["extent"] != json!([frames]) {
@@ -304,9 +315,15 @@ fn observe(request: &Value, corpus: &str, sample: &Value, memo:&mut ObservationM
         return Err("E_INTEGRITY: recording differs from enrolled Voice source".into());
     }
     let rate=topology["sample_rate"].as_u64().ok_or("E_MODEL: observed Voice source clock")?;
-    let (media,actual)=memo.decode(&raw,&pin,channels,frames,rate,maximum,codec,remaining,b)?;
+    let (media,actual)=memo.decode(&raw,&pin,channels,frames,rate,maximum,codec&&!mixed_codec,remaining,b)?;
     let mut fields=json!({"media":media});
     if codec {
+        if mixed_codec{
+            // Every source-valid sample, including actual silence, is a
+            // reconstruction target. Padding outside the exact original
+            // clock is not observed and cannot train artificial silence.
+            fields["media_valid"]=codec_support(channels,frames,actual)?;
+        }
         return Ok(fields);
     }
     let paired = operative::field(obs, "annotationUtf8")?;
@@ -410,6 +427,34 @@ pub(super) fn project_cached(request:&Value,corpus:&str,sample:&mut Value,memo:&
     Ok(())
 }
 
+// A mixed codec recipe must actually receive the two authenticated domains.
+// This verifies only their existing enrollment identities. It does not infer
+// speech, singing, performer identity or any label from the codec output.
+fn verify_mixed_roster(request:&Value,b:&mut Budget<'_>)->Result<()>{
+    let source=&request["proposal"]["architecture"]["source"];
+    if source["voiceMixedCodec"]!=MIXED_CODEC{return Ok(())}
+    let schedule=request["proposal"]["acquisition"]["stages"].as_array().ok_or("E_MODEL: mixed Voice codec stages")?;
+    let samples=request["samples"].as_array().ok_or("E_EVIDENCE: mixed Voice codec sample roster")?;
+    let members=|role:&str|->Result<Vec<&Value>>{
+        let index=schedule.iter().position(|s|s["corpus"]==role).ok_or("E_MODEL: mixed Voice codec role")?;
+        let stage=format!("stage-{index}");
+        Ok(samples.iter().filter(|s|s["stage"]==stage).collect())
+    };
+    let speech=members("speech-transcription")?;let alignment=members("acoustic-alignment")?;
+    if speech.len()!=1||alignment.len()!=1||speech[0]["evidence"][0]!=alignment[0]["evidence"][0]{return Err("E_EVIDENCE: shared actual spoken source".into())}
+    let sung=members("waveform-flow")?;
+    if sung.len()!=1{return Err("E_EVIDENCE: exact selected sung controls".into())}
+    let hash=sung[0]["evidence"][0].as_str().ok_or("E_EVIDENCE: sung controls digest")?;
+    let raw=operative::field(&source["ownedAssets"]["initialVoice"]["observations"],hash)?;
+    if digest(raw.as_bytes())!=hash{return Err("E_INTEGRITY: exact sung controls".into())}
+    let controls=parse(raw.as_bytes(),b)?;
+    let selected=members("waveform-codec")?;
+    let expected=BTreeSet::from([speech[0]["evidence"][0].as_str().ok_or("E_EVIDENCE: spoken original digest")?,operative::field(&controls,"waveSha256")?]);
+    let found=selected.iter().map(|s|s["evidence"].as_array().filter(|v|v.len()==1).and_then(|v|v[0].as_str()).ok_or("E_EVIDENCE: exact codec original")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
+    if expected.len()!=2||expected.contains("")||selected.len()!=2||found!=expected{return Err("E_EVIDENCE: mixed codec must cover exact spoken and sung originals".into())}
+    Ok(())
+}
+
 // Reproduce the same observation on every read-only reopen. A hash-valid
 // numeric page from another study is not proof of measured acoustic support.
 pub(super) fn verify(request: &Value, row: &Value, raw: &[u8], b: &mut Budget<'_>) -> Result<()> {
@@ -426,6 +471,7 @@ pub(super) fn verify_cached(request:&Value,row:&Value,raw:&[u8],memo:&mut Observ
         .parse::<usize>()?;
     let schedule = &request["proposal"]["acquisition"]["stages"];
     let corpus = operative::field(&schedule[index], "corpus")?;
+    if corpus=="waveform-codec"{verify_mixed_roster(request,b)?;}
     if !measured(corpus) && !retained(request) {
         return Ok(());
     }
@@ -455,6 +501,32 @@ mod observation_memo_tests{
         wav.extend_from_slice(&16u32.to_le_bytes());wav.extend_from_slice(&1u16.to_le_bytes());wav.extend_from_slice(&1u16.to_le_bytes());
         wav.extend_from_slice(&8000u32.to_le_bytes());wav.extend_from_slice(&16000u32.to_le_bytes());wav.extend_from_slice(&2u16.to_le_bytes());wav.extend_from_slice(&16u16.to_le_bytes());wav.extend_from_slice(b"data");wav.extend_from_slice(&n.to_le_bytes());
         for i in 0..frames{wav.extend_from_slice(&((i as i16%13-6)*100).to_le_bytes());}wav
+    }
+    #[test]fn mixed_codec_observes_short_and_complete_actual_samples_without_padding_truth()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
+        let request=json!({"profile":"E06","proposal":{"architecture":{"source":{
+            "purpose":"initial-owned-acquisition","voiceMixedCodec":MIXED_CODEC,
+            "voiceProfile":{"extent":[512],"maximum_source_bytes":4096,"phone_capacity":4,"token_capacity":384},
+            "ownedArchitecture":{"input_channels":1,"sample_rate":8000,"codec_widths":[4],"vocabulary":264},
+            "ownedAssets":{"initialVoice":{}}}},"acquisition":{"maximum_sample_bytes":8192}}});
+        let mut memo=ObservationMemo::reserve(&request,&mut b)?;
+        let source=|frames|{let wave=pcm(frames);json!({"stage":"stage-7","evidence":[digest(&wave)],"voice":{
+            "waveHex":wave.iter().map(|v|format!("{v:02x}")).collect::<String>()}})};
+        let spoken=source(257);let sung=source(512);
+        let observed=observe(&request,"waveform-codec",&spoken,&mut memo,&mut b)?;
+        let repeated=observe(&request,"waveform-codec",&spoken,&mut memo,&mut b)?;
+        assert_eq!(observed,repeated);
+        let support=observed["media_valid"]["values"].as_array().unwrap();
+        assert!(support[..257].iter().all(|v|v.as_f64()==Some(1.)));
+        assert!(support[257..].iter().all(|v|v.as_f64()==Some(0.)));
+        let complete=observe(&request,"waveform-codec",&sung,&mut memo,&mut b)?;
+        assert!(complete["media_valid"]["values"].as_array().unwrap().iter().all(|v|v.as_f64()==Some(1.)));
+        let mut old=request.clone();old["proposal"]["architecture"]["source"].as_object_mut().unwrap().remove("voiceMixedCodec");
+        assert!(observe(&old,"waveform-codec",&spoken,&mut memo,&mut b).is_err());
+        assert!(observe(&old,"waveform-codec",&sung,&mut memo,&mut b)?.get("media_valid").is_none());
+        let mut tampered=spoken;tampered["evidence"][0]=json!("a".repeat(64));
+        assert!(observe(&request,"waveform-codec",&tampered,&mut memo,&mut b).is_err());
+        Ok(())
     }
     #[test]fn one_original_clock_feeds_several_exact_voice_roles()->Result<()>{
         let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);

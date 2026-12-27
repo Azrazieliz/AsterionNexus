@@ -50,11 +50,12 @@ internal object NexusE08LibraryTraining {
         // The current edition and immutable Library source are independently
         // reopened by Core on every slice.
         val next=StandaloneRuntime.trainE08LibrarySlice(ref,p.getLong(key(ref,"order"),-1L),p.getInt(key(ref,"image"),0),
-            p.getBoolean(key(ref,"preferDeferred"),true))
+            p.getBoolean(key(ref,"preferDeferred"),true),p.getLong(key(ref,"sourceChange"),0L))
         if(!p.getBoolean(key(ref,"running"),false))return null
         check(p.edit().putLong(key(ref,"order"),next.order).putInt(key(ref,"image"),next.imageId)
             .putString(key(ref,"message"),next.message)
             .putBoolean(key(ref,"preferDeferred"),!next.deferredProgress)
+            .apply{next.sourceChangeSequence?.let{putLong(key(ref,"sourceChange"),it)}}
             .putBoolean(key(ref,"running"),!next.complete&&(next.retry||next.deferredProgress||next.nextRetryAt!=null||
                 next.order!=p.getLong(key(ref,"order"),-1L)||next.imageId!=p.getInt(key(ref,"image"),0))).commit())
         return next

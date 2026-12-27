@@ -100,7 +100,16 @@ internal object NexusVoiceIntake {
         sha="572ae4bd44ee8753e26e9aecc2ccba90c52171a97f8e7b7e7b1afdc805e8b113",graphBytes=1865690)
     val orchestralDelivery=orchestralLexical.copy(asset="asterion/voice-graphs-orchestral48k-v2-delivery.json.gz",
         sha="30a7fc6203d533eac248a32c27cfab1b3ec9e1b8415f3402507d215654702d6e",graphBytes=2070078)
-    val studioTiers=listOf(studio,concert,symphonic,studioSuffix,concertSuffix,symphonicSuffix,studioPitch,concertPitch,symphonicPitch,studioRelativePitch,concertRelativePitch,symphonicRelativePitch,studioSpectrum,concertSpectrum,symphonicSpectrum,studioTail,concertTail,symphonicTail,studioSinging,concertSinging,symphonicSinging,studioScored,concertScored,symphonicScored,orchestralScored,studioLexical,concertLexical,symphonicLexical,orchestralLexical,studioDelivery,concertDelivery,symphonicDelivery,orchestralDelivery)
+    val concertMixedCodec=concertDelivery.copy(asset="asterion/voice-graphs-concert48k-v9-mixed-codec.json.gz",
+        sha="9ab4f87c589c5c6370d985c0e6b14d9cd2f06b221b832e015405a38f5bf4f4b2",graphBytes=1626993)
+    val orchestralMixedCodec=orchestralDelivery.copy(asset="asterion/voice-graphs-orchestral48k-v2-mixed-codec.json.gz",
+        sha="1aedde01183685dc262c4f1b2d08a98bcbd2746f752330551a8201515deadeb5",graphBytes=2070171)
+    val studioMixedCodec=studioDelivery.copy(asset="asterion/voice-graphs-studio48k-v11-mixed-codec.json.gz",
+        sha="73081b6381d5d5fdd8b2f2fa1b3a9304661f78666e7f472aa4c1e97bcb063372",graphBytes=1236445)
+    val symphonicMixedCodec=symphonicDelivery.copy(asset="asterion/voice-graphs-symphonic48k-v9-mixed-codec.json.gz",
+        sha="146b19022e8da951376dd82a9f85d8ad6aea8156f5a9e1698b891367e118e1f1",graphBytes=1865783)
+    val mixedCodecTiers=listOf(studioMixedCodec,concertMixedCodec,symphonicMixedCodec,orchestralMixedCodec)
+    val studioTiers=listOf(studio,concert,symphonic,studioSuffix,concertSuffix,symphonicSuffix,studioPitch,concertPitch,symphonicPitch,studioRelativePitch,concertRelativePitch,symphonicRelativePitch,studioSpectrum,concertSpectrum,symphonicSpectrum,studioTail,concertTail,symphonicTail,studioSinging,concertSinging,symphonicSinging,studioScored,concertScored,symphonicScored,orchestralScored,studioLexical,concertLexical,symphonicLexical,orchestralLexical,studioDelivery,concertDelivery,symphonicDelivery,orchestralDelivery)+mixedCodecTiers
     val modernTiers=listOf(library)+studioTiers
     data class Capacity(val parameters:Long,val minimumWorkspace:Long){
         val checkpointBytes get()=Math.multiplyExact(parameters,20L)
@@ -108,12 +117,12 @@ internal object NexusVoiceIntake {
         fun fits(storage:Long,memory:Long)=storage>=Math.addExact(checkpointBytes,additionalRollbackBytes)&&memory>=minimumWorkspace
     }
     fun capacity(top:Topology):Capacity?=when(top){
-        orchestralScored,orchestralLexical,orchestralDelivery->Capacity(8_946_476_622L,2L shl 30)
-        concert,concertSuffix,concertPitch,concertRelativePitch,concertSpectrum,concertTail,concertSinging,concertScored,concertLexical,concertDelivery->Capacity(1_061_282_126L,512L shl 20)
-        symphonic,symphonicSuffix,symphonicPitch,symphonicRelativePitch,symphonicSpectrum,symphonicTail,symphonicSinging,symphonicScored,symphonicLexical,symphonicDelivery->Capacity(2_208_910_414L,768L shl 20)
+        orchestralScored,orchestralLexical,orchestralDelivery,orchestralMixedCodec->Capacity(8_946_476_622L,2L shl 30)
+        concert,concertSuffix,concertPitch,concertRelativePitch,concertSpectrum,concertTail,concertSinging,concertScored,concertLexical,concertDelivery,concertMixedCodec->Capacity(1_061_282_126L,512L shl 20)
+        symphonic,symphonicSuffix,symphonicPitch,symphonicRelativePitch,symphonicSpectrum,symphonicTail,symphonicSinging,symphonicScored,symphonicLexical,symphonicDelivery,symphonicMixedCodec->Capacity(2_208_910_414L,768L shl 20)
         else->null
     }
-    fun directTier(storage:Long,memory:Long)=listOf(orchestralDelivery,symphonicDelivery,concertDelivery).firstOrNull{capacity(it)?.fits(storage,memory)==true}?:studioDelivery
+    fun directTier(storage:Long,memory:Long)=listOf(orchestralMixedCodec,symphonicMixedCodec,concertMixedCodec).firstOrNull{capacity(it)?.fits(storage,memory)==true}?:studioMixedCodec
 
     fun topology(sha:String)=(listOf(legacy)+modernTiers).singleOrNull{it.sha==sha}?:error("Unknown owned Voice acquisition topology.")
     const val STEPS = 16
@@ -298,6 +307,13 @@ internal object NexusVoiceIntake {
                 }
             }
             pages.put(page.put("evidence", evidence))
+            if(i==7&&top in mixedCodecTiers){
+                // The ordinary codec now learns the same verified spoken
+                // original that drives transcription/alignment. Its native
+                // target support comes from the real WAV clock, not padding.
+                pages.put(JSONObject().put("stage","stage-$i").put("evidence",JSONArray(listOf(permit.speech)))
+                    .put("voice",JSONObject().put("waveHex",speechHex)))
+            }
         }
         val voice = JSONObject().put("observations", catalog).put("declaredBoundaries", JSONArray(listOf(permit.boundaries)))
         val assets = JSONObject().put("tokenizer", JSONObject().put("merges", JSONArray()))

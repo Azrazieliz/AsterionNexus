@@ -39,7 +39,7 @@ pub(super) fn workspace(w:usize,h:usize)->Result<u64>{
         .and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: actual boundary transport workspace")?;
     Ok(u64::try_from(bytes)?)
 }
-fn grid(field:&[([f64;2],f64)],x:f64,y:f64,w:usize,h:usize)->([f64;2],f64){
+pub(super) fn grid(field:&[([f64;2],f64)],x:f64,y:f64,w:usize,h:usize)->([f64;2],f64){
     let nx=w.div_ceil(8);let ny=h.div_ceil(8);
     let u=((x-4.)/8.).clamp(0.,(nx-1)as f64);let v=((y-4.)/8.).clamp(0.,(ny-1)as f64);
     let i=u.floor()as usize;let j=v.floor()as usize;

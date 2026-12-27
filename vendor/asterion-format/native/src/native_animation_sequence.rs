@@ -10,6 +10,7 @@ use sha2::{Digest as _, Sha256};
 #[path="native_animation_transport.rs"]mod transport;
 #[path="native_animation_motion_specialist.rs"]mod motion_specialist;
 #[path="native_animation_boundary_motion.rs"]mod boundary_motion;
+#[path="native_animation_key_residual.rs"]mod key_residual;
 #[path="native_animation_general_rig.rs"]mod general_rig;
 
 fn positive(v:&Value)->Result<usize>{
@@ -910,7 +911,36 @@ impl NativeSession{
         }
         if let Some(keys)=&keys{
             result["decodedBeforeKeysSha256"]=json!(format!("{:x}",Sha256::digest(&rgba[start*stride..])));
-            keys.constrain(&mut rgba[start*stride..],stride,b)?;
+            if let Some(policy)=q.get("registeredDrawingResidual"){
+                if policy["schema"]!="e04.registered-drawing-residual/1"||policy.as_object().is_none_or(|v|v.len()!=2){
+                    return Err("E_CLOCK: actual registered drawing continuity contract".into());
+                }
+                let consumed=positive(&policy["consumedDirectionFrames"])?;
+                let used=(frames-start).min(consumed).min(keys.duration-keys.offset);
+                if used==0{return Err("E_CLOCK: no consumed drawing frames".into());}
+                let opening=(keys.offset==0).then_some(keys.opening.as_slice());
+                let closing=keys.closing.as_deref().filter(|_|keys.offset+used==keys.duration);
+                let clip=&mut rgba[start*stride..(start+used)*stride];
+                let mut supported=0;let mut completed=true;
+                if opening.is_some()||closing.is_some(){
+                    let extra=key_residual::workspace(clip.len(),w,h)?;
+                    let hold=if reserve.checked_add(extra).is_some_and(|n|n<=b.limits.memory_bytes){self.reserve_external(extra).ok()}else{None};
+                    if hold.is_some(){
+                        let prior_limit=b.limits.work;
+                        let mandatory=(samples as u64).saturating_mul(256);
+                        b.limits.work=prior_limit.saturating_sub(mandatory).max(b.work);
+                        let r=key_residual::constrain(clip,opening,closing,w,h,b);
+                        b.limits.work=prior_limit;
+                        match r{
+                            Ok(n)=>supported=n,
+                            Err(e) if e.to_string().contains("E_RESOURCE")||e.to_string().contains("E_LIMIT")=>{b.check()?;completed=false;key_residual::pin(clip,opening,closing,stride);}
+                            Err(e)=>return Err(e),
+                        }
+                    }else{completed=false;key_residual::pin(clip,opening,closing,stride);}
+                }
+                result["registeredDrawingResidual"]=json!({"schema":policy["schema"],"consumedFrames":used,"openingPinned":opening.is_some(),
+                    "closingPinned":closing.is_some(),"supportedPixelFrames":supported,"registeredCorrectionCompleted":completed,"discardedTailUnchanged":true});
+            }else{keys.constrain(&mut rgba[start*stride..],stride,b)?;}
             result["keyframeSpace"]=json!("unprojected-scene-plate/1");
         }
         let emitted=&rgba[start*stride..];

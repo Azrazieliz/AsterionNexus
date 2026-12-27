@@ -13,10 +13,11 @@ import androidx.compose.ui.unit.dp
  * drawings and cues. Picking a joint never renames or retargets it. */
 @Composable internal fun E04RigEditor(
     id:String,rig:E04Rig,frame:Int,frames:Int,enabled:Boolean,
-    seek:(Int)->Unit,change:(E04Rig)->Unit
+    seek:(Int)->Unit,phaseChoices:List<E04PhaseEvent> = emptyList(),bindAction:((E04PivotKey,E04PhaseEvent)->Unit)?=null,change:(E04Rig)->Unit
 ){
     var open by remember(id){mutableStateOf(false)}
     var choose by remember(id){mutableStateOf(false)}
+    var phasePicker by remember(id){mutableStateOf(false)}
     var joint by remember(id,rig.palette){mutableIntStateOf(0)}
     val track=remember(rig,joint){rig.keys.filter{it.joint==joint}}
     val angles=rig.at(joint,frame)
@@ -56,6 +57,7 @@ import androidx.compose.ui.unit.dp
                     change(rig.copy(keys=rig.keys.filterNot{it.joint==joint}))
                 }){Text("Clear pivot-"+joint)}
             }
+            if(keyed&&phaseChoices.isNotEmpty()&&bindAction!=null)TextButton(enabled=enabled,onClick={phasePicker=true}){Text("Schedule this key at a Motion event")}
             Row(verticalAlignment=Alignment.CenterVertically){
                 Checkbox(rig.smooth,{change(rig.copy(smooth=it))},enabled=enabled)
                 Text("Ease all joint curves")
@@ -66,6 +68,17 @@ import androidx.compose.ui.unit.dp
     if(rig.keys.any{it.frame>=frames})TextButton(enabled=enabled,onClick={
         change(rig.copy(keys=rig.keys.filter{it.frame<frames}))
     }){Text("Remove joint keys outside the shortened shot")}
+    if(phasePicker)AlertDialog(onDismissRequest={phasePicker=false},title={Text("Schedule existing joint action")},
+        text={Column{
+            Text("Choose an exact authored event time. The current pivot angles and every other key stay unchanged.")
+            androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max=330.dp)){
+                items(phaseChoices.size){i->val event=phaseChoices[i]
+                    TextButton(enabled=enabled&&keyed,onClick={track.singleOrNull{it.frame==frame}?.let{bindAction?.invoke(it,event)};phasePicker=false}){
+                        Text(event.target+" · "+event.event+" · "+event.numerator+"/"+event.denominator+" · frame "+(event.frame(frames)+1))
+                    }
+                }
+            }
+        }},confirmButton={TextButton(onClick={phasePicker=false}){Text("Cancel")}})
     if(choose)AlertDialog(onDismissRequest={choose=false},title={Text("Choose a pivot")},
         text={
             val counts=remember(rig){rig.keys.groupingBy{it.joint}.eachCount()}

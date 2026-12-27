@@ -486,6 +486,7 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 if (old == null) registered++
                 if (sourceChanged) {
                     changed++
+                    CoreOwnerArtworkEvidence.sourceChanged(db,result.imageId)
                     ArtworkAutomaticEvidence.retire(db,result.imageId)
                     // A checksum replacement can keep the same ID, extent
                     // and provider clock. Fence the old fingerprint in this

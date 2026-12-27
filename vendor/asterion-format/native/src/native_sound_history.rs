@@ -71,10 +71,19 @@ fn validate_macro(row:&Value,position:u64,rate:u64)->Result<Value>{
 }
 fn verify_artist_macro(plan:&Value,q:&Value)->Result<()>{
     let Some(artist)=plan.get("artistMacro")else{return Ok(())};
+    use crate::knowledge_audio::macro_grammar as grammar;
     let knowledge=&q["knowledge"];
-    let (prior,strength)=crate::knowledge_audio::macro_grammar::prior(knowledge)?.ok_or("E_SCOPE: retained Artist macro relation")?;
+    let (prior,strength,fields)=if artist["policy"]==grammar::TRANSITION_POLICY{
+        let previous=artist["previousActualCategory"].as_str().filter(|s|s.len()==1&&matches!(s.as_bytes()[0],b'a'..=b'i')).ok_or("E_TYPE: previous actual Sound transition")?;
+        let (prior,strength)=grammar::conditioned_prior(knowledge,previous.as_bytes()[0]as char)?.ok_or("E_SCOPE: retained Artist conditional transition")?;
+        (prior,strength,6)
+    }else{
+        if artist["policy"]!=grammar::POLICY{return Err("E_SCOPE: exact Artist macro policy".into())}
+        let (prior,strength)=grammar::prior(knowledge)?.ok_or("E_SCOPE: retained Artist macro relation")?;
+        (prior,strength,5)
+    };
     let label=plan["category"].as_str().and_then(|s|s.as_bytes().first()).copied().filter(|c|(b'a'..=b'i').contains(c)).ok_or("E_TYPE: retained Artist macro category")?;
-    if artist.as_object().is_none_or(|v|v.len()!=5)||artist["policy"]!=crate::knowledge_audio::macro_grammar::POLICY||
+    if artist.as_object().is_none_or(|v|v.len()!=fields)||
         artist["knowledgeDigest"]!=operative::digest("sound-accent-knowledge",knowledge)?||
         artist["selectedLogPrior"].as_f64().is_none_or(|v|(v-strength*prior[(label-b'a')as usize]).abs()>1e-12)||
         artist["nativeProbabilityUnadjusted"]!=true||artist["rawAudioReused"]!=false{
@@ -194,6 +203,11 @@ impl State{
     // A materially contradicted completed macro plan cannot immediately be
     // reused as reliable long-span guidance. The next local predictor sees
     // the actual updated history, then macro planning can resume normally.
+    pub(super) fn actual_transition(&self)->Option<char>{
+        let row=self.outcome.as_ref()?;
+        if row["measuredThrough"]!=self.history.frames{return None}
+        row["actualCategory"].as_str().filter(|s|s.len()==1&&matches!(s.as_bytes()[0],b'a'..=b'i')).map(|s|s.as_bytes()[0]as char)
+    }
     pub(super) fn local_replan(&self)->bool{self.feedback&&self.outcome.as_ref().is_some_and(|r|r["replanLocally"]==true)}
     pub(super) fn reprise_reference(&self,q:&Value,context:&str)->Result<Option<char>>{
         let Some(reference)=q.get("macroReprise")else{return Ok(None)};
@@ -277,12 +291,18 @@ impl State{
     }
     fn bind_macro(&mut self,raw:Option<&Value>,q:&Value,b:&mut Budget<'_>)->Result<()>{
         // A prior completed receipt is consumed by the next causal decision.
+        let prior_actual=self.actual_transition();
         self.outcome=None;
         if let Some(raw)=raw{
             let plan=validate_macro(raw,self.history.frames,self.rate)?;
             verify_artist_macro(&plan,q)?;
             let origin=plan["plannedAt"].as_u64().unwrap();
             if origin==self.history.frames{
+                let artist=&plan["artistMacro"];
+                if artist["policy"]==crate::knowledge_audio::macro_grammar::TRANSITION_POLICY&&
+                    prior_actual.map(|c|c.to_string()).as_deref()!=artist["previousActualCategory"].as_str(){
+                    return Err("E_INTEGRITY: conditional Artist grammar must follow actual completed macro".into())
+                }
                 if let Some(reference)=plan.get("reprise"){
                     if !self.reprise{return Err("E_SCOPE: actual Sound reprise requires retained policy".into())}
                     let context=operative::field(&plan,"contextDigest")?;

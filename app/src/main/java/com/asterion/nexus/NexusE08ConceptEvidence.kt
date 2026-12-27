@@ -10,7 +10,7 @@ import org.json.JSONObject
 internal object NexusE08ConceptEvidence {
     private data class FitBasis(val classes:Map<String,String>,val identity:String)
     private data class Cached(val edition:String,val revision:String,val examples:String,val model:JSONObject,
-                              val cache:JSONObject?,val basis:FitBasis?)
+                              val cache:JSONObject?,val basis:FitBasis?,val snapshot:com.ailm.android.runtime.CoreOwnerArtworkAnalysis.ConceptSnapshot?=null)
     /** Identify unchanged exact numerical review input groups before the
      * JNI transfer. The native process still authenticates every reused
      * result against its own source-group digest and previous receipt. */
@@ -59,23 +59,62 @@ internal object NexusE08ConceptEvidence {
         return JSONObject().put("groupCount",groups.length()).put("subjects",subjects).put("image",image?:JSONObject.NULL)
     }
 
-    /** Re-fit only on actual changed owner supervision or model revision.
-     * Durable examples belong to Core's exact review ledger, not the cache. */
-    @Synchronized fun fit(native:NativePackage,revision:String,edition:String,examples:String,retryPendingIdentityMetric:Boolean=false):JSONObject{
-        fun retry(value:Cached)=retryPendingIdentityMetric&&(value.model.optBoolean("attributeProjectionPending")||value.model.optBoolean("associationPending")||value.model.optJSONObject("identityMetric")?.let{
+    private fun retry(value:Cached,retryPendingIdentityMetric:Boolean)=retryPendingIdentityMetric&&(value.model.optBoolean("attributeProjectionPending")||value.model.optBoolean("associationPending")||value.model.optJSONObject("identityMetric")?.let{
             it.optString("state")=="identity-metric-resource-pending"||
                 it.optJSONObject("descriptor")?.optString("state")=="descriptor-resource-pending"||
                 it.optJSONObject("apertureMetric")?.optString("state")=="aperture-resource-pending"||
                 it.optJSONObject("viewInterpolation")?.optString("state")=="interpolation-resource-pending"
         }==true)
-        cached?.takeIf{it.edition==edition&&it.revision==revision&&it.examples==examples&&!retry(it)}?.let{return it.model}
+
+    /** Same-process immutable reviewed row text, never digest-only. This
+     * ordinary path avoids parsing/hashing a growing review ledger after
+     * every unlabelled original, and never copies learned banks over JNI
+     * solely to update compact population moments. */
+    @Synchronized fun fitSnapshot(native:NativePackage,revision:String,edition:String,
+        snapshot:com.ailm.android.runtime.CoreOwnerArtworkAnalysis.ConceptSnapshot,
+        retryPendingIdentityMetric:Boolean=false):JSONObject{
+        val prior=cached?.takeIf{it.edition==edition&&it.revision==revision&&
+            it.snapshot?.reviewedRows==snapshot.reviewedRows&&!retry(it,retryPendingIdentityMetric)}
+        if(prior!=null){
+            if(prior.snapshot!!.population==snapshot.population)return prior.model
+            val projected=try{
+                JSONObject(request(native,revision,"populationOnly",JSONObject().put("edition",edition)
+                    .put("population",JSONObject(snapshot.population))))
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:Exception){
+                // Legacy native hosts retain the exact original route.
+                val model=JSONObject(request(native,revision,"adaptPopulation",JSONObject().put("edition",edition)
+                    .put("model",prior.model).put("population",JSONObject(snapshot.population))))
+                require(model.getString("schema")=="asterion.e08-concept-retrieval/1"&&model.getString("edition")==edition)
+                cached=prior.copy(examples="",model=model,snapshot=snapshot)
+                return model
+            }
+            require(projected.getString("schema")=="asterion.e08-population-moments/1"&&
+                projected.getString("producerRevision")==revision&&projected.getString("edition")==edition&&
+                projected.getString("producerNamespace")==prior.model.getString("producerNamespace"))
+            // Nested data are immutable fitted banks; only this new outer
+            // model receives an updated population projection.
+            val model=JSONObject()
+            for(key in prior.model.keys())model.put(key,prior.model.get(key))
+            model.put("population",projected.getJSONObject("population"))
+            cached=prior.copy(examples="",model=model,snapshot=snapshot)
+            return model
+        }
+        val model=fit(native,revision,edition,snapshot.wire(),retryPendingIdentityMetric)
+        cached=cached?.copy(examples="",snapshot=snapshot)
+        return model
+    }
+    /** Re-fit only on actual changed owner supervision or model revision.
+     * Durable examples belong to Core's exact review ledger, not the cache. */
+    @Synchronized fun fit(native:NativePackage,revision:String,edition:String,examples:String,retryPendingIdentityMetric:Boolean=false):JSONObject{
+        cached?.takeIf{it.edition==edition&&it.revision==revision&&it.examples==examples&&!retry(it,retryPendingIdentityMetric)}?.let{return it.model}
         val data=org.json.JSONTokener(examples).nextValue()
         val input=if(data is JSONObject)NexusCorpusProtocol.copy(data)
             else JSONObject().put("examples",data as JSONArray)
         // Never use a caller-supplied reviewDigest alone to decide that
         // numerical supervision is unchanged. Check the actual rows.
         val current=basis(input)
-        val previous=cached?.takeIf{it.edition==edition&&it.revision==revision&&it.basis?.classes==current.classes&&!retry(it)}
+        val previous=cached?.takeIf{it.edition==edition&&it.revision==revision&&it.basis?.classes==current.classes&&!retry(it,retryPendingIdentityMetric)}
         var nextCache=previous?.cache
         var nextBasis=previous?.basis
         val model=if(previous==null){
@@ -91,8 +130,8 @@ internal object NexusE08ConceptEvidence {
                 }
                 val reuse=JSONObject().put("schema","asterion.e08-concept-retrieval/1").put("edition",edition)
                     .put("canonicalWrite",false).put("concepts",unchanged)
-                if(current.identity==old.identity&&!retry(prior))reuse.put("identityMetric",prior.model.opt("identityMetric"))
-                input.put("fitReuse",JSONObject().put("model",reuse).put("cache",prior.cache).put("retryIdentity",retry(prior)))
+                if(current.identity==old.identity&&!retry(prior,retryPendingIdentityMetric))reuse.put("identityMetric",prior.model.opt("identityMetric"))
+                input.put("fitReuse",JSONObject().put("model",reuse).put("cache",prior.cache).put("retryIdentity",retry(prior,retryPendingIdentityMetric)))
             }
             JSONObject(request(native,revision,"fit",input.put("edition",edition))).also{
                 nextCache=it.optJSONObject("fitReuseCache");it.remove("fitReuseCache")
@@ -104,10 +143,11 @@ internal object NexusE08ConceptEvidence {
         return model
     }
 
-    fun proposals(native:NativePackage,revision:String,edition:String,source:String,examples:String,
+    fun proposals(native:NativePackage,revision:String,edition:String,source:String,examples:String?,
                   features:JSONObject,signal:CancellationSignal,preparedModel:JSONObject?=null,
-                  retained:Map<Int,JSONArray> = emptyMap()):JSONArray {
-        val model=preparedModel?:fit(native,revision,edition,examples)
+                  retained:Map<Int,JSONArray> = emptyMap(),
+                  snapshot:com.ailm.android.runtime.CoreOwnerArtworkAnalysis.ConceptSnapshot?=null):JSONArray {
+        val model=preparedModel?:snapshot?.let{fitSnapshot(native,revision,edition,it)}?:fit(native,revision,edition,requireNotNull(examples))
         val results=JSONArray()
         data class Query(val scope:String,val embedding:JSONArray,val index:Int?)
         val queries=mutableListOf<Query>()

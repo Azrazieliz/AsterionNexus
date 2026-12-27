@@ -96,10 +96,10 @@ internal class NexusVoiceForeground private constructor(
                 NexusVoiceIntake.studioTail->NexusVoiceTopologyTransition.STUDIO_TAIL
                 NexusVoiceIntake.concertTail->NexusVoiceTopologyTransition.CONCERT_TAIL
                 NexusVoiceIntake.symphonicTail->NexusVoiceTopologyTransition.SYMPHONIC_TAIL
-                NexusVoiceIntake.studioLexical,NexusVoiceIntake.studioDelivery->NexusVoiceTopologyTransition.STUDIO_LEXICAL
-                NexusVoiceIntake.concertLexical,NexusVoiceIntake.concertDelivery->NexusVoiceTopologyTransition.CONCERT_LEXICAL
-                NexusVoiceIntake.symphonicLexical,NexusVoiceIntake.symphonicDelivery->NexusVoiceTopologyTransition.SYMPHONIC_LEXICAL
-                NexusVoiceIntake.orchestralLexical,NexusVoiceIntake.orchestralDelivery->NexusVoiceTopologyTransition.ORCHESTRAL_LEXICAL
+                NexusVoiceIntake.studioLexical,NexusVoiceIntake.studioDelivery,NexusVoiceIntake.studioMixedCodec->NexusVoiceTopologyTransition.STUDIO_LEXICAL
+                NexusVoiceIntake.concertLexical,NexusVoiceIntake.concertDelivery,NexusVoiceIntake.concertMixedCodec->NexusVoiceTopologyTransition.CONCERT_LEXICAL
+                NexusVoiceIntake.symphonicLexical,NexusVoiceIntake.symphonicDelivery,NexusVoiceIntake.symphonicMixedCodec->NexusVoiceTopologyTransition.SYMPHONIC_LEXICAL
+                NexusVoiceIntake.orchestralLexical,NexusVoiceIntake.orchestralDelivery,NexusVoiceIntake.orchestralMixedCodec->NexusVoiceTopologyTransition.ORCHESTRAL_LEXICAL
                 NexusVoiceIntake.orchestralScored->NexusVoiceTopologyTransition.ORCHESTRAL_SCORED
                 NexusVoiceIntake.studioScored->NexusVoiceTopologyTransition.STUDIO_SCORED
                 NexusVoiceIntake.concertScored->NexusVoiceTopologyTransition.CONCERT_SCORED

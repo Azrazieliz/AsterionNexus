@@ -220,6 +220,11 @@ internal object NexusArtworkKnowledge {
         }
         val style=sources.singleOrNull{it.pin.getString("profile")=="K04"}
         if(style!=null){
+            if(profile in setOf("E01","E02")){
+                NexusStyleReferenceEvidence.context(style.data.optJSONObject("styleReferenceEvidence"),style.pin)?.let{
+                    context.put("styleReferenceAppearanceEvidence",it)
+                }
+            }
             style.data.optJSONObject("style")?.optJSONObject("identity")?.optString("title")?.takeIf{it.isNotBlank()}
                 ?.let{context.put("styleStudy",it)} ?: style.row.optString("title").takeIf{it.isNotBlank()}?.let{context.put("styleStudy",it)}
             if("style.apply" in style.exports&&scene!=null){

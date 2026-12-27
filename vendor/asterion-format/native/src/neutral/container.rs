@@ -21,8 +21,8 @@ pub const MAGIC: &[u8; 8] = b"ASTERION";
 pub const TRAILER_MAGIC: &[u8; 8] = b"ASTRCMT1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Codec { Raw, Zstd(i32) }
-impl Codec { fn code(self) -> u16 { match self { Self::Raw => 0, Self::Zstd(_) => 1 } } }
+pub enum Codec { Raw, Zstd(i32), AdaptiveZstd(i32) }
+impl Codec { fn code(self) -> u16 { match self { Self::Raw => 0, Self::Zstd(_)|Self::AdaptiveZstd(_) => 1 } } }
 
 #[derive(Clone, Copy, Debug)]
 pub struct ReadLimits {
@@ -311,9 +311,17 @@ fn record_metered(file:&mut(impl Read+Seek),digest:Digest,location:Location,boun
         return Err("E_CONTAINER: invalid raw or locator record framing".into());
     }
     if raw>raw_limit||stored>stored_limit{return Err("E_RESOURCE_EXHAUSTED: native raw or stored record grant".into());}
-    let working = raw.checked_add(stored).and_then(|n| n.checked_add(if codec == 1 { 1u64 << limits.zstd_window_log } else { 0 }))
-        .filter(|n| *n <= limits.live_decode_bytes).ok_or("E_LIMIT: native decode working set")?;
-    let _ = working;
+    // Reserve actual raw and stored buffers; select a bounded decoder
+    // window from the remaining live memory, not the configured maximum
+    // window for all files. A larger historical frame still fails safely
+    // when its real window exceeds this grant; small adaptive frames do
+    // not require a 32 MiB workspace just because the format permits one.
+    let buffers=raw.checked_add(stored).filter(|n|*n<=limits.live_decode_bytes).ok_or("E_LIMIT: native decode working set")?;
+    let decode_log=if codec==1{
+        let remaining=limits.live_decode_bytes-buffers;
+        if remaining<1<<10{return Err("E_LIMIT: native decode window grant".into());}
+        (63-remaining.leading_zeros()).min(limits.zstd_window_log).min(30)
+    }else{limits.zstd_window_log};
     work(raw.checked_mul(32).and_then(|n|n.checked_add(stored.checked_mul(8)?)).and_then(|n|n.checked_add(512))
         .ok_or("E_LIMIT: metadata codec and digest work")?)?;
     let mut compressed = Vec::new(); compressed.try_reserve_exact(usize::try_from(stored)?)?; compressed.resize(usize::try_from(stored)?, 0);
@@ -322,7 +330,7 @@ fn record_metered(file:&mut(impl Read+Seek),digest:Digest,location:Location,boun
     let bytes = if codec == 0 { compressed } else {
         if !compressed.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) { return Err("E_CONTAINER: ordinary independent Zstandard frame required".into()); }
         let mut decoder = zstd::stream::read::Decoder::with_buffer(Cursor::new(compressed.as_slice()))?.single_frame();
-        decoder.window_log_max(limits.zstd_window_log)?;
+        decoder.window_log_max(decode_log)?;
         let mut decoded = Vec::new(); decoded.try_reserve_exact(usize::try_from(raw)?)?;
         decoded.resize(usize::try_from(raw)?, 0);
         // The entire decoder/digest tariff has already been reserved.
@@ -1105,6 +1113,30 @@ impl Writer {
         let stored_limit = if is_locator { self.limits.directory_bytes } else { self.limits.stored_record_bytes };
         let compressed = match codec {
             Codec::Raw => None,
+            // An internal writer choice, not a new on-disk codec. Retain
+            // raw when exact compression is unhelpful, unsupported or does
+            // not fit actual workspace. The semantic digest is unchanged.
+            Codec::AdaptiveZstd(level) => {
+                let saving=4096usize.max(bytes.len()/32);
+                let cap=bytes.len().saturating_sub(saving).min(usize::try_from(stored_limit)?);
+                let log=(usize::BITS-(bytes.len().saturating_sub(1)).leading_zeros()).clamp(10,20)
+                    .min(self.limits.zstd_window_log);
+                let workspace=(bytes.len()as u64).checked_add(cap as u64)
+                    .and_then(|n|n.checked_add((1u64<<log)*4)).and_then(|n|n.checked_add(1<<20));
+                if cap==0||!(-7..=22).contains(&level)||workspace.is_none_or(|n|n>self.limits.live_decode_bytes){None}
+                else{
+                    let attempt=(||->Result<Vec<u8>>{
+                        let mut payload=Vec::new();payload.try_reserve_exact(cap)?;
+                        let output=BoundedBytes{bytes:payload,limit:cap};
+                        let mut encoder=zstd::stream::write::Encoder::new(output,level)?;
+                        encoder.window_log(log)?;encoder.include_checksum(true)?;
+                        for part in bytes.chunks(65536){storage.check()?;encoder.write_all(part)?;}
+                        Ok(encoder.finish()?.bytes)
+                    })();
+                    storage.check()?;
+                    attempt.ok().filter(|v|!v.is_empty()&&v.len()<=cap)
+                }
+            },
             Codec::Zstd(level) => {
                 if !(-7..=22).contains(&level) { return Err("E_CONTAINER: Zstandard level".into()); }
                 if (bytes.len() as u64).checked_add(stored_limit).and_then(|n| n.checked_add(1u64 << self.limits.zstd_window_log))
@@ -1118,11 +1150,12 @@ impl Writer {
             },
         };
         let stored = compressed.as_deref().unwrap_or(bytes);
+        let physical_codec=if matches!(codec,Codec::AdaptiveZstd(_))&&compressed.is_none(){Codec::Raw}else{codec};
         if stored.len() as u64 > stored_limit { return Err("E_LIMIT: native stored record bytes".into()); }
         let length = RECORD_BYTES.checked_add(stored.len() as u64).ok_or("E_LIMIT: native record extent")?;
         let end=storage.extent(self.end,length)?;
         let mut prefix = [0; RECORD_BYTES as usize];
-        prefix[..2].copy_from_slice(&kind.0.to_le_bytes()); prefix[2..4].copy_from_slice(&codec.code().to_le_bytes());
+        prefix[..2].copy_from_slice(&kind.0.to_le_bytes()); prefix[2..4].copy_from_slice(&physical_codec.code().to_le_bytes());
         prefix[8..16].copy_from_slice(&(bytes.len() as u64).to_le_bytes()); prefix[16..24].copy_from_slice(&(stored.len() as u64).to_le_bytes()); prefix[24..].copy_from_slice(&digest.0);
         let mut file = self.file.lock().map_err(|_| "E_INTERNAL: native writer mutex")?;
         if file.len()? != self.end { return Err("E_CONFLICT: native physical tail changed under writer".into()); }
@@ -1477,6 +1510,23 @@ pub fn selective_read_metered(reader:&Reader,references:&BTreeSet<Digest>,byte_b
 mod imported_index_tests{
     use super::*;
     use crate::neutral::{cbor,identity::{AuthorityScope,NamespaceId,RevisionManifest,TrustedKeys},merkle::MerkleMap};
+    #[test]
+    fn adaptive_numeric_codec_preserves_exact_bytes_with_small_decode_workspace()->Result<()>{
+        let root=tempfile::tempdir()?;let path=root.path().join("adaptive.asterion");let cancel=AtomicBool::new(false);
+        let mut writer=Writer::create(&path,ReadLimits::default())?;
+        let mut sparse=vec![0u8;1<<20];sparse[8191]=0x80;*sparse.last_mut().unwrap()=7;
+        let start=writer.physical_bytes();
+        let saved=writer.put_chunk(ChunkKind::NATIVE,&sparse,Codec::AdaptiveZstd(1))?;
+        assert_eq!(saved.digest,Digest::chunk(ChunkKind::NATIVE,&sparse));
+        assert!(writer.physical_bytes()-start<(sparse.len()as u64)/4);
+        assert_eq!(writer.get_bounded(saved.digest,4<<20,&cancel)?.bytes,sparse);
+        let mut state=0x8b728bf245bda6e1u64;
+        let dense=(0..1<<20).map(|_|{state^=state<<13;state^=state>>7;state^=state<<17;state as u8}).collect::<Vec<_>>();
+        let before=writer.physical_bytes();let raw=writer.put_chunk(ChunkKind::NATIVE,&dense,Codec::AdaptiveZstd(1))?;
+        assert_eq!(writer.physical_bytes()-before,dense.len()as u64+RECORD_BYTES);
+        assert_eq!(writer.get_bounded(raw.digest,4<<20,&cancel)?.bytes,dense);
+        Ok(())
+    }
     #[test]
     fn a_valid_origin_signature_cannot_certify_false_avl_absence()->Result<()>{
         // Emulate an external author that signs malformed index metadata. The

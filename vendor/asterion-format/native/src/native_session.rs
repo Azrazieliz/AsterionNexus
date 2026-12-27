@@ -1643,6 +1643,15 @@ impl NativeSession {
                         model["producerNamespace"]=json!(self.source.namespace());
                         model["producerRevision"]=json!(self.source.revision());model
                     },
+                    Some("populationOnly")=>{
+                        let edition=operative::field(&q,"edition")?;
+                        if edition.len()!=64||!edition.bytes().all(|n|n.is_ascii_digit()||matches!(n,b'a'..=b'f')){
+                            return Err("E_SCOPE: exact reviewed E08 feature edition".into());
+                        }
+                        json!({"schema":"asterion.e08-population-moments/1","edition":edition,
+                            "producerNamespace":self.source.namespace(),"producerRevision":self.source.revision(),
+                            "population":recognition_concepts::population_model(&q["population"])?})
+                    },
                     Some("adaptPopulation")=>{
                         let mut model=q["model"].clone();
                         if model["schema"]!="asterion.e08-concept-retrieval/1"||model["edition"]!=q["edition"]||

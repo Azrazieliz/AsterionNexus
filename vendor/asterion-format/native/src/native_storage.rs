@@ -17,9 +17,14 @@ pub(crate) fn retain(budget:&mut Budget<'_>,bytes:u64)->Result<()>{
     budget.charge(bytes.div_ceil(16)+1,0)?;budget.output_bytes=used;Ok(())
 }
 pub(crate) fn put(writer:&mut Writer,kind:ChunkKind,bytes:&[u8],budget:&mut Budget<'_>)->Result<Digest>{
-    put_in_extent(writer,kind,bytes,budget,u64::MAX)
+    put_in_extent(writer,kind,bytes,budget,u64::MAX,false)
 }
-fn put_in_extent(writer:&mut Writer,kind:ChunkKind,bytes:&[u8],budget:&mut Budget<'_>,maximum:u64)->Result<Digest>{
+/// Actual acquired native numerical payloads use the already supported
+/// lossless container codec where compression pays off. No tensor quantization.
+pub(crate) fn put_acquired(writer:&mut Writer,kind:ChunkKind,bytes:&[u8],budget:&mut Budget<'_>)->Result<Digest>{
+    put_in_extent(writer,kind,bytes,budget,u64::MAX,true)
+}
+fn put_in_extent(writer:&mut Writer,kind:ChunkKind,bytes:&[u8],budget:&mut Budget<'_>,maximum:u64,adaptive:bool)->Result<Digest>{
     budget.check()?;
     let length=bytes.len()as u64;
     if length>budget.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: native record encoding workspace".into());}
@@ -44,14 +49,24 @@ fn put_in_extent(writer:&mut Writer,kind:ChunkKind,bytes:&[u8],budget:&mut Budge
     // A lower-bound check avoids creating a torn record for a grant known
     // not to fit. Actual submitted writes debit the budget only at I/O.
     let extent=length.checked_add(RECORD_BYTES).ok_or("E_LIMIT: native record extent")?;
-    if budget.output_bytes.checked_add(extent).is_none_or(|n|n>budget.limits.output_bytes){
+    let compress_cost=length.checked_mul(3).ok_or("E_LIMIT: bounded compression work")?;
+    let free_memory=budget.limits.memory_bytes.saturating_sub(locator).saturating_sub(length);
+    let compress=adaptive&&kind==ChunkKind::NATIVE&&length>=16384&&
+        free_memory>=length.saturating_mul(2).saturating_add(5<<20)&&
+        budget.limits.work.saturating_sub(budget.work)>=compress_cost.saturating_add(hash_work*2);
+    if !compress&&budget.output_bytes.checked_add(extent).is_none_or(|n|n>budget.limits.output_bytes){
         return Err("E_RESOURCE_EXHAUSTED: native record storage bytes".into());
     }
     budget.charge(hash_work.checked_mul(2).ok_or("E_LIMIT: native new record hash work")?,0)?;
+    if compress{budget.charge(compress_cost,0)?;}
+    // Preflight the full actual stored extent before a prefix can be
+    // emitted, whether compression succeeded or the raw fallback is chosen.
+    let remaining=budget.limits.output_bytes.saturating_sub(budget.output_bytes);
+    let maximum=maximum.min(writer.physical_bytes().saturating_add(remaining));
     let cell=RefCell::new(budget);
     let debit=|_,bytes|retain(&mut cell.borrow_mut(),bytes);
     let grant=StorageGrant::new(maximum,cancel,&debit);
-    let result=writer.put_chunk_metered(kind,bytes,Codec::Raw,&grant)?;
+    let result=writer.put_chunk_metered(kind,bytes,if compress{Codec::AdaptiveZstd(1)}else{Codec::Raw},&grant)?;
     if result.digest!=digest{return Err("E_INTEGRITY: native record digest changed during write".into());}
     Ok(digest)
 }
@@ -161,7 +176,13 @@ pub(crate) fn materialize(source:&Reader,path:&std::path::Path,trust:&TrustedKey
         let planning=memory.checked_sub(roots_memory).filter(|n|*n>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: materialization root inventory")?;
         budget.charge(roots_memory.div_ceil(16)+1,0)?;
         let plan=budget.with_memory_cap(planning,|budget|{
-            let policy=neutral::closure::Limits{chunks:limits.directory_entries,bytes:maximum,include_replay:true,memory_bytes:planning/2,..Default::default()};
+            // The closure is a logical decoded-byte inventory. Its size
+            // is not the physical package extent: a compressed numerical
+            // edition may legitimately fit the latter with a larger raw
+            // closure. Actual read/work meters and physical writes remain
+            // separately enforced.
+            let logical=maximum.max(budget.limits.work.saturating_sub(budget.work)/32);
+            let policy=neutral::closure::Limits{chunks:limits.directory_entries,bytes:logical,include_replay:true,memory_bytes:planning/2,..Default::default()};
             let roots=source.manifest().manifest.required_roots(true);
             plan(source,&roots,policy,budget)
         })?;
@@ -184,7 +205,7 @@ pub(crate) fn materialize(source:&Reader,path:&std::path::Path,trust:&TrustedKey
             let cancel=budget.cancellation();let cell=RefCell::new(&mut *budget);
             let chunk=source.get_metered(*digest,copy_memory/4,cancel,&|work,physical|cell.borrow_mut().charge(work,physical))?;
             drop(cell);
-            if put_in_extent(&mut writer,chunk.kind,&chunk.bytes,budget,maximum)?!=*digest{
+            if put_in_extent(&mut writer,chunk.kind,&chunk.bytes,budget,maximum,chunk.kind==ChunkKind::NATIVE)?!=*digest{
                 return Err("E_INTEGRITY: portable materialization digest".into());
             }
         }

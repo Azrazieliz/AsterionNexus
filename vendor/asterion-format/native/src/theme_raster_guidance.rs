@@ -8,6 +8,8 @@ use sha2::{Digest,Sha256};
 const SCHEMA:&str="asterion.theme-raster-observation/1";
 #[path="theme_light_field.rs"] mod light_field;
 pub(super) use light_field::{correction as light_correction,LIGHT_FIELD};
+#[path="theme_axis_layout.rs"] mod axis_layout;
+pub(super) use axis_layout::{correction as axis_correction,AXIS_LAYOUT};
 type Rgb=[f64;3];
 #[derive(Clone)]struct Region{id:String,identity:Option<String>,bounds:[f64;4],swatch:Option<Rgb>,tolerance:f64,geometry_tolerance:f64,plane:bool}
 #[derive(Clone)]struct Relation{id:String,kind:String,from:usize,to:usize,range:[f64;2],strength:f64}
@@ -316,6 +318,25 @@ pub(super) fn register_projection(construction:&Value,knowledge:&Value,raw:&[u8]
         assert_eq!(proof["heldOutEveryAnchor"],true);
         c["themeRasterSource"]["regions"][2]["bounds"]=json!([0.3,0.3,0.425,0.425]);bind(&mut c)?;
         assert!(register_projection(&c,&Value::Null,&raw,32,32,[0,0,32,32],&mut b)?.is_none());
+        Ok(())
+    }
+    #[test]fn independently_observed_relative_scene_placement_changes_raster_geometry_without_deforming_subject_apertures()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let mut c=construction();let(w,h)=(32,32);let mut raw=vec![0u8;w*h*4];let mut regions=Vec::new();
+        for (id,x,destination,color,swatch) in [("A",8,4,[255,0,0,255],"ff0000"),("B",18,22,[0,255,0,255],"00ff00")]{
+            for y in 10..14{for ix in x..x+4{let at=(y*w+ix)*4;raw[at..at+4].copy_from_slice(&color);}}
+            regions.push(json!({"id":id,"bounds":[destination as f64/w as f64,10./h as f64,(destination+4)as f64/w as f64,14./h as f64],"swatch":swatch,"colorTolerance":0.01}));
+        }
+        c["themeRasterSource"]=json!({"schema":SCHEMA,"regions":regions,"relations":[{"id":"separation","kind":"left","from":"A","to":"B","minimum":0.5}]});
+        c["scene"]["artworkObservation"]=c["themeRasterSource"].clone();let wire=serde_json::to_string(&c["themeRasterSource"])?;
+        c["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));c["themeRasterWire"]=json!(wire);
+        assert!(register_projection(&c,&Value::Null,&raw,w,h,[0,0,w,h],&mut b)?.is_none());
+        let(output,proof)=axis_correction(&c,&Value::Null,&raw,w,h,[0,0,w,h],&mut b)?.unwrap();
+        assert_eq!(proof["schema"],AXIS_LAYOUT);assert_eq!(proof["rigidObservedApertures"],true);
+        assert_eq!(&output[(11*w+5)*4..(11*w+5)*4+4],&[255,0,0,255]);
+        assert_eq!(&output[(11*w+23)*4..(11*w+23)*4+4],&[0,255,0,255]);
+        let rel=proof["actualGeometry"].as_array().unwrap().iter().find(|r|r["key"]=="relation/theme/separation").unwrap();
+        assert!(rel["before"].as_f64().unwrap()>0.);assert_eq!(rel["after"],0.);
         Ok(())
     }
     #[test]fn authored_display_light_graph_changes_actual_source_without_replacing_scene_or_alpha()->Result<()>{
