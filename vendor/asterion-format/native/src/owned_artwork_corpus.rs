@@ -505,6 +505,31 @@ pub(crate) fn subject_localizer_review_course(codec:&str,original:&str,meta:&Val
     subject_localizer::course(codec,original,meta,observation,admission,latent,&identities,&target,b).map(Some)
 }
 
+/// Same frozen codec extraction for a separate authenticated construction
+/// query. No active native acquisition window is opened or resurrected
+/// when the ordinary numerical journal has already completed.
+pub(crate) fn subject_localizer_imported_course(checked:&Checked,checkpoint:&Value,store:&dyn CheckpointStorage,
+    original:&str,meta:&Value,observation:&Value,admission:&Value,media:&Tensor,valid:&Tensor,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let codec=checked.graphs.get("codec").ok_or("E_MODEL: actual localizer image codec")?;
+    let role=if checked.graphs.contains_key("image-flow"){"image-flow"}else{"realistic-image-flow"};
+    let graph=checked.graphs.get(role).ok_or("E_MODEL: actual localizer flow")?;
+    let shape=owned_inference::integers(&graph["inputs"]["state"]["shape"])?;
+    if media.shape!=owned_inference::integers(&codec["inputs"]["media"]["shape"])?{return Err("E_SHAPE: actual imported construction codec image".into());}
+    let identities=typed_observation::identities(meta,b)?;
+    if identities.is_empty(){return Ok(None);}
+    let visibility=actual_valid(media,valid)?;
+    let Some(target)=reviewed_regions::localization_cells(meta,original,observation,&media.shape,&visibility,&shape,&identities,b)?else{return Ok(None)};
+    let program=encoder(codec,&graph["inputs"]["state"]["shape"])?;
+    let identity=subject_localizer::checkpoint_codec(&program,checkpoint,b)?;
+    let scratch=media.bytes()?.checked_mul(12).and_then(|v|v.checked_add(owned_inference::extent(&shape).ok()? as u64*32))
+        .and_then(|v|v.checked_add(crate::native_program::value_bytes(&program,b.limits.memory_bytes,0).ok()?)).ok_or("E_LIMIT: actual imported localizer working extent")?;
+    let remaining=b.limits.memory_bytes.checked_sub(scratch).ok_or("E_RESOURCE_EXHAUSTED: actual imported localizer workspace")?;
+    let cancel=b.cancellation();let mut numeric=Numeric::new(remaining,b.limits.work.saturating_sub(b.work));let source=Acquired{saved:checkpoint,store};
+    let result=crate::owned_artwork_flow::cached_encoder(&program,media,&source,checkpoint,store,&mut numeric,cancel);
+    b.record_observed(numeric.work,0,false)?;
+    subject_localizer::course(&identity,original,meta,observation,admission,&result?,&identities,&target,b).map(Some)
+}
+
 /// An independently authorized subject-localizer course consumes the
 /// exact same prepared original and frozen acquired encoder used by ordinary
 /// image-flow learning. Only full native-cell reviewed source support is

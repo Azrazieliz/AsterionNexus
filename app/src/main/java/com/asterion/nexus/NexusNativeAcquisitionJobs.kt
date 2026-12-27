@@ -978,7 +978,10 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                 val candidate=result.getJSONObject("privateCandidate")
                 require(candidate.getBoolean("signedCandidateReopened")&&!candidate.getBoolean("published")&&!candidate.getBoolean("accepted"))
                 val receipt=JSONObject(outcome.receipt.toString()).put("privateCandidate",candidate).put("candidateMaterialized",true)
-                return complete(c,id,generation,NexusNativeContinuation.Outcome(NexusNativeContinuation.End.BOUNDARY,receipt))
+                val done=complete(c,id,generation,NexusNativeContinuation.Outcome(NexusNativeContinuation.End.BOUNDARY,receipt))
+                if(job.optString("targetDerivative") in setOf("E01","E02")&&NexusArtworkLearning.enabled(c,job.getString("targetDerivative")))
+                    runCatching{NexusArtworkLocalizerConstruction.enqueue(c,id)}
+                return done
             }
             return complete(c,id,generation,outcome)
         }catch(e:Exception){

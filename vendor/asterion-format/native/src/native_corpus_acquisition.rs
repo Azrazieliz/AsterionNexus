@@ -1013,8 +1013,29 @@ fn construction_groups(row:&Value,protected:&Value,b:&mut Budget<'_>)->Result<Va
             Digest::from_str(root)?;
             add(&json!(format!("native-measurement-root:{root}")),b)?;
         }
-        for cohort in [source.get("groups"),source.get("pin").and_then(|pin|pin.get("sourceGroups"))].into_iter().flatten(){
-            for value in cohort.as_array().ok_or("E_EVIDENCE: exact source-level acquisition cohort list")?{add(value,b)?;}
+        // Explicit groups are actual independent work/identity cohorts.
+        // Modern provider sourceGroups instead describe authenticated
+        // collection membership (not every member is the same work). Do
+        // not reject those ordinary live originals as invalid strings or
+        // collapse an entire collection into one training/holdout group.
+        // Historical string sourceGroups remain exact exclusion keys.
+        for value in source.get("groups").map(|v|v.as_array().ok_or("E_EVIDENCE: exact source-level acquisition cohort list"))
+            .transpose()?.into_iter().flatten(){add(value,b)?;}
+        if let Some(pin)=source.get("pin"){
+            if let Some(memberships)=pin.get("sourceGroups"){
+                for value in memberships.as_array().ok_or("E_EVIDENCE: exact provider source membership roster")?{
+                    if value.is_string(){add(value,b)?;}
+                    else{
+                        b.branch()?;
+                        if !value.is_object()||["collectionId","kind","sourceIdentity"].iter().any(|key|value[*key].as_str().is_none_or(str::is_empty)){
+                            return Err("E_EVIDENCE: exact structured provider source membership".into());
+                        }
+                    }
+                }
+            }
+            // Explicit pin groups still protect corresponding source works.
+            for value in pin.get("groups").map(|v|v.as_array().ok_or("E_EVIDENCE: exact pinned source-level acquisition cohort list"))
+                .transpose()?.into_iter().flatten(){add(value,b)?;}
         }
         // Original work and source groups are distinct even when unification
         // puts them in the same independent partition exclusion closure.
@@ -3090,8 +3111,8 @@ impl NativeSession{
     pub(super) fn corpus_acquisition(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let configuration=self.corpus_configuration()?;let operation=operative::field(q,"operation")?;
         if matches!(operation,"index-start"|"index-page"|"index-seal"|"index-status"){return self.nexus_index(&configuration,q,b);}
-        if !matches!(operation,"start"|"advance"|"inspect"|"candidate"|"pause"|"resume"|"cancel"|"index-plan"|"requirements"|"bind-original"|"subject-localizer-course"|"subject-localizer-fit"){return Err("E_UNSUPPORTED: native corpus acquisition operation".into());}
-        let job=operative::field(q,"job")?;let work=Work::open(&configuration,job,!matches!(operation,"inspect"|"index-plan"|"candidate"|"subject-localizer-course"|"subject-localizer-fit"))?;
+        if !matches!(operation,"start"|"advance"|"inspect"|"candidate"|"pause"|"resume"|"cancel"|"index-plan"|"requirements"|"bind-original"|"subject-localizer-course"|"subject-localizer-fit"|"subject-localizer-plan"){return Err("E_UNSUPPORTED: native corpus acquisition operation".into());}
+        let job=operative::field(q,"job")?;let work=Work::open(&configuration,job,!matches!(operation,"inspect"|"index-plan"|"candidate"|"subject-localizer-course"|"subject-localizer-fit"|"subject-localizer-plan"))?;
         let scope=authority_scope(&configuration)?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
         if current.as_ref().is_some_and(|state|state["schema"]!="asterion.native-corpus-acquisition/1"||
@@ -3109,6 +3130,24 @@ impl NativeSession{
                 "status":acquisition_status(&state)?,"indexCorpora":indexes,"originalMediaCopied":false});
             b.output(&outcome)?;return Ok(outcome);
         }
+        if operation=="subject-localizer-plan"{
+            let state=current.ok_or("E_UNAVAILABLE: actual localizer plan job")?;
+            if state["phase"]!="complete"||state["acquisitionCheckpoint"].is_null()||
+                !matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02")){return Err("E_PENDING: completed acquired Artwork localizer codec required".into());}
+            let profile=self.corpus_profile(b)?;
+            let (_,enrollment)=self.corpus_enrollment(&profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+            let checked=self.admit_effective_corpus_proposal(&configuration,&profile,&enrollment,&state,b)?;
+            let codec=checked.graphs.get("codec").ok_or("E_MODEL: actual localizer codec")?;
+            let role=if checked.graphs.contains_key("image-flow"){"image-flow"}else{"realistic-image-flow"};
+            let flow=checked.graphs.get(role).ok_or("E_MODEL: actual localizer flow")?;
+            let [1,_,h,w]:[usize;4]=serde_json::from_value(codec["inputs"]["media"]["shape"].clone())? else{return Err("E_SHAPE: actual localizer source raster".into());};
+            let program=crate::owned_artwork_flow::encoder(codec,&flow["inputs"]["state"]["shape"])?;
+            let digest=crate::owned_artwork_corpus::subject_localizer::checkpoint_codec(&program,&state["acquisitionCheckpoint"],b)?;
+            let corpus=checked.recipe["stages"].as_array().into_iter().flatten().find(|r|r["graph"]=="codec").and_then(|r|r["corpus"].as_str()).ok_or("E_MODEL: actual localizer codec corpus")?;
+            let answer=json!({"schema":"asterion.artwork-identity-localizer-construction-plan/1","job":job,"requestDigest":state["requestDigest"],
+                "sourceRevision":self.source.revision(),"derivative":state["request"]["derivative"],"corpus":corpus,"codec":digest,"grid":[w,h],"checkpointUnchanged":true});
+            b.output(&answer)?;return Ok(answer);
+        }
         if operation=="subject-localizer-course"{
             // Pure extraction from the exact retained approved construction
             // corpus; never open development/sealed through the optimizer
@@ -3122,18 +3161,67 @@ impl NativeSession{
             }
             let corpus=operative::field(q,"corpus")?;
             let ordinal=q["ordinal"].as_u64().ok_or("E_TYPE: exact localizer construction ordinal")?;
-            let visit=q["visit"].as_u64().ok_or("E_TYPE: exact localizer original-window visit")?;
+            let origin:[usize;2]=serde_json::from_value(q["origin"].clone())?;
             let profile=self.corpus_profile(b)?;
             let (_,enrollment)=self.corpus_enrollment(&profile,operative::field(request,"acquisitionOperation")?,b)?;
             let checked=self.admit_effective_corpus_proposal(&configuration,&profile,&enrollment,&state,b)?;
             if !checked.recipe["stages"].as_array().is_some_and(|rows|rows.iter().any(|r|r["corpus"]==corpus&&r["graph"]=="codec")){
                 return Err("E_PERMISSION: exact approved Artwork codec construction corpus".into());
             }
-            let mut index=nexus::IndexRead::default();
-            let row=self.corpus_sample(&configuration,&profile,corpus,ordinal,None,None,&state["characterMetricExclusion"],Some(visit),Some("codec"),false,None,&mut index,b,&cancel)?;
+            let declaration=&configuration["corpora"][corpus];
+            require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
+            let mut index=nexus::IndexRead::default();let indexed=index.sample(self,&configuration,corpus,ordinal,b)?;
+            let row=&indexed["sample"];let source=&row["sources"]["original"]["pin"];
+            if row["partition"]!="construction"||row["rightsReceipt"]!=declaration["rightsReceipt"]||
+                indexed["ordinal"]!=ordinal||source["originalSha256"].is_null(){return Err("E_PERMISSION: exact indexed localizer construction member".into());}
+            let input=&q["input"];
+            if input["state"]!="observed_input"||input["receiverUnchanged"]!=true{return Err("E_EVIDENCE: exact native imported construction original".into());}
+            let mut query=json!({"operation":"resourceInfo","id":input["object"]});
+            for k in ["namespace","revision","lease","lease_epoch","generation","selector"]{query[k]=input.get(k).ok_or("E_PERMISSION: exact imported construction query handle")?.clone();}
+            let response=self.query_metered_retained(&query,b,cancel.clone(),"local")?;
+            let info=response.get("info").ok_or("E_EVIDENCE: actual imported construction source")?;
+            let meta=&info["provenance"]["receipt"];let original=operative::field(info,"sha256")?;
+            if info["sha256"]!=input["sha256"]||info["size"]!=input["size"]||info["mime"]!=input["mime"]||
+                meta["purpose"]!="library_read"||meta["contract"]!="asterion.nexus-corpus/1"||meta["originalSha256"]!=original||
+                info["provenance"]["claimsCanonicalTruth"]!=false{
+                return Err("E_EVIDENCE: exact approved imported construction original identity".into());
+            }
+            // Compare all actual provider/source/metadata pins, never a
+            // caller-supplied label or an evaluator selection.
+            for key in ["assetId","assetRevision","metadataRevision","originalSha256","originalBytes","mime","providerPackage","providerSigner","snapshotId","snapshotRevision","taxonomyRevision","metadata","canonicalAssociations","observations","ratings","corrections","sourceGroups","groups","provenance","memoryRights"]{
+                if meta.get(key)!=source.get(key){return Err("E_STALE: imported localizer source differs from the signed admitted original pin".into());}
+            }
+            if meta["memoryRights"]["learn"]!=true||meta["memoryRights"]["remember"]!=true{return Err("E_PERMISSION: actual localizer original learning and retention rights".into());}
+            let mut groups=crate::owned_artwork_corpus::subject_localizer::source_group_keys(meta,original)?;
+            for group in row["groups"].as_array().ok_or("E_EVIDENCE: exact indexed construction groups")?{
+                groups.insert(group.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual indexed construction group")?.to_owned());
+            }
+            if configuration["protectedGroups"].as_array().ok_or("E_PERMISSION: exact protected construction exclusions")?.iter()
+                .any(|v|v.as_str().is_some_and(|v|groups.contains(v))){return Err("E_PERMISSION: protected source cannot teach localizer".into());}
+            let codec=checked.graphs.get("codec").ok_or("E_MODEL: actual localizer image codec")?;
+            let [1,channels,h,w]:[usize;4]=serde_json::from_value(codec["inputs"]["media"]["shape"].clone())? else{return Err("E_SHAPE: localizer image codec".into())};
+            let format=match info["mime"].as_str(){Some("image/png")=>"png",Some("image/jpeg")=>"jpeg",Some("image/webp")=>"webp",Some("image/gif")=>"gif",Some("image/tiff")=>"tiff",Some("image/bmp"|"image/x-ms-bmp")=>"bmp",_=>return Err("E_UNSUPPORTED: reviewed construction image codec".into())};
+            query["operation"]=json!("conditionImage");query["codec"]=json!(format);query["mode"]=json!("native-source-window");
+            query["origin"]=json!(origin);query["conditioningChannels"]=json!(channels);query["conditioningExtent"]=json!([w,h]);
+            query["fullSamplePrecision"]=json!(true);query["maximumSourceBytes"]=info["size"].clone();query["maximumPixels"]=q["maximumPixels"].clone();
+            let mut observed=self.query_metered_retained(&query,b,cancel.clone(),"local")?;
+            let native=&observed["native"];let condition=&native["conditioning"];
+            let [vw,vh]:[usize;2]=serde_json::from_value(condition["validExtent"].clone())?;
+            let full:[usize;2]=[usize::try_from(native["width"].as_u64().ok_or("E_SHAPE: original width")?)?,usize::try_from(native["height"].as_u64().ok_or("E_SHAPE: original height")?)?];
+            if observed["sourceSha256"]!=original||condition["origin"]!=json!(origin)||condition["extent"]!=json!([w,h])||
+                condition["padding"]!="zero-conditioning-outside-canvas"||vw==0||vh==0||vw>w||vh>h||
+                native["originalResourcePreserved"]!=true||native["presentationOrientationApplied"]!=true{return Err("E_EVIDENCE: exact native construction original window".into());}
+            let observation=json!({"sha256":original,"nativeWindowPreserved":true,"artworkScale":"detail",
+                "window":{"sourceShape":[channels,full[1],full[0]],"start":[0,origin[1],origin[0]],"validExtent":[channels,vh,vw],"coordinateSystem":"original-source-index"}});
+            let media=crate::native_kernels::tensor_for(&observed["pixels"].take(),&Value::Null)?;
+            let area=w.checked_mul(h).ok_or("E_LIMIT: actual construction image extent")?;
+            if media.shape!=[1,channels,h,w]{return Err("E_SHAPE: actual localizer codec source window".into());}
+            let mut validity=vec![0f32;channels*area];for c in 0..channels{for y in 0..vh{validity[c*area+y*w..c*area+y*w+vw].fill(1.);}}
+            let valid=crate::owned_inference::Tensor::new(media.shape.clone(),validity)?;
+            let admission=json!({"sampleDigest":indexed["sampleDigest"],"groups":groups,"evidence":[original],"rightsReceipt":row["rightsReceipt"],"partition":"construction","corpus":corpus,"ordinal":ordinal});
             let checkpoint=&state["acquisitionCheckpoint"];
             let storage=acquisition_storage::Storage::open(&work.root,work.storage,Some(checkpoint),b)?;
-            let course=crate::owned_artwork_corpus::subject_localizer_course(&checked,checkpoint,&storage,&row,b)?;
+            let course=crate::owned_artwork_corpus::subject_localizer_imported_course(&checked,checkpoint,&storage,original,meta,&observation,&admission,&media,&valid,b)?;
             let mut answer=json!({"schema":"asterion.artwork-identity-localizer-construction-course/1","job":job,"requestDigest":state["requestDigest"],
                 "sourceRevision":self.source.revision(),"derivative":request["derivative"],"course":course,"authorizedPartition":"construction",
                 "checkpointUnchanged":true,"accepted":false});
@@ -4585,6 +4673,20 @@ impl NativeSession{
         let key=format!("{}@{}/{}",owner,revision,object);let mut configuration=json!({"resourceCapabilities":{}});
         let mut wider=resource.clone();wider["path"]=json!("/ambient/source");configuration["resourceCapabilities"][&key]=wider;
         assert!(scoped(&resource,&configuration).is_err());
+    }
+    #[test]fn ordinary_provider_memberships_preserve_actual_independent_work_groups(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000,read_bytes:0,output_bytes:1<<20,memory_bytes:8<<20,branches:100,depth:32},&cancel);
+        let row=json!({"groups":["construction-row"],"sources":{"frame":{"kind":"original-media","sha256":"ab".repeat(32),
+            "groups":["original-work"],"pin":{"sourceGroups":[{"collectionId":"artwork","kind":"provider","sourceIdentity":"actual-image"}],
+            "groups":["verified-session"],"provenance":{"sourceWork":"exact-source-work"}}}}});
+        let actual=construction_groups(&row,&json!(["artwork"]),&mut b).unwrap();
+        assert!(actual.as_array().unwrap().contains(&json!("verified-session")));
+        assert!(actual.as_array().unwrap().contains(&json!("exact-source-work")));
+        assert!(!actual.as_array().unwrap().contains(&json!("artwork")));
+        assert!(construction_groups(&row,&json!(["verified-session"]),&mut b).is_err());
+        let mut malformed=row;malformed["sources"]["frame"]["pin"]["sourceGroups"][0]["sourceIdentity"]=json!("");
+        assert!(construction_groups(&malformed,&json!([]),&mut b).is_err());
     }
     #[test]fn paired_construction_cannot_relabel_hidden_original_independent_groups(){
         let cancel=AtomicBool::new(false);

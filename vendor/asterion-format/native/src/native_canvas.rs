@@ -765,11 +765,7 @@ impl NativeSession{
                 self.check_output_retention(&encoded["dependencies"],"local",&cancel)?;
                 if encoded["namespace"]!=self.source.namespace()||encoded["revision"]!=self.source.revision(){return Err("E_STALE: evaluator acquired codec changed".into());}
                 let latent=crate::native_kernels::tensor_for(&encoded["result"]["outputs"]["latent"].take(),&Value::Null)?;
-                let mut groups=BTreeSet::new();groups.insert(format!("native-measurement-root:{original}"));
-                for list in [&meta["sourceGroups"],meta.get("groups").unwrap_or(&Value::Null)]{
-                    for v in list.as_array().into_iter().flatten(){groups.insert(v.as_str().ok_or("E_EVIDENCE: actual independent original group")?.to_owned());}
-                }
-                for field in ["source_group","work_group","sourceWork"]{if let Some(v)=meta["provenance"][field].as_str(){groups.insert(v.to_owned());}}
+                let groups=crate::owned_artwork_corpus::subject_localizer::source_group_keys(meta,original)?;
                 let admission=json!({"sampleDigest":operative::digest_metered("localizer-reviewed-readonly-source/1",&json!({"source":meta,"window":observation["window"]}),&mut |n|b.charge(n,0))?,
                     "groups":groups,"evidence":[original],"rightsReceipt":input["lease"],"partition":role,"corpus":meta["snapshotId"],"ordinal":entry["ordinal"]});
                 if let Some(course)=crate::owned_artwork_corpus::subject_localizer_review_course(&codec,original,meta,&observation,&admission,&media,&valid,&latent,b)?{

@@ -928,6 +928,50 @@ public final class NexusCorpusStore implements Closeable {
         return withSelectedAssets(inventory,snapshotId,first,limit,page->page);
     }
 
+    /** Metadata-only candidate discovery for the independent Artwork
+     * localizer. The ordinal window is still exact; SQLite filters only
+     * explicit reviewed source supports before projecting JSON into Java.
+     * Review semantics and rights are checked again by the caller/native
+     * source. No original is opened and no evaluator partition is accepted. */
+    public synchronized JSONArray selectedReviewedConstructionAssets(String inventory,String snapshotId,long first,int limit)throws IOException{
+        try{
+            JSONObject state=admission(inventory,snapshotId);
+            NexusCorpusClient.require(state.getBoolean("complete")&&"construction".equals(state.getJSONObject("artworkPartition").getString("role"))&&
+                first>=0&&first<=state.getLong("count")&&limit>0&&limit<=512,"E_PERMISSION: exact reviewed construction selection page");
+            long end=Math.min(state.getLong("count"),Math.addExact(first,limit));
+            final String sql="SELECT s.ordinal,a.payload FROM observed_selection s JOIN assets a ON a.snapshot=s.snapshot AND a.id=s.asset WHERE s.run=? AND s.snapshot=? AND s.ordinal>=? AND s.ordinal<? AND EXISTS(SELECT 1 FROM json_each(a.payload,'$.observations') v WHERE json_extract(v.value,'$.scope')='reviewed-region' AND json_extract(v.value,'$.sourceTable')='fusion_e08_region_teaching' AND json_extract(v.value,'$.record.positive')=1) ORDER BY s.ordinal";
+            final String[] args={inventory,snapshotId,Long.toString(first),Long.toString(end)};
+            try(ForeignMemory.Lease projection=ForeignMemory.reserve(projectedJsonBytes(db,sql,args))){
+                JSONArray result=new JSONArray();
+                try(Cursor c=db.rawQuery(sql,args)){
+                    long previous=first-1;
+                    while(c.moveToNext()){
+                        long ordinal=c.getLong(0);
+                        NexusCorpusClient.require(ordinal>previous&&ordinal<end,"E_INTEGRITY: reviewed selection ordinal");
+                        result.put(new JSONObject().put("ordinal",ordinal).put("asset",new JSONObject(c.getString(1))));
+                        previous=ordinal;
+                    }
+                }
+                return result;
+            }catch(android.database.sqlite.SQLiteException unsupported){
+                // Historical devices lacking SQLite JSON functions keep
+                // the same bounded metadata page, never a media fallback.
+                String why=String.valueOf(unsupported.getMessage());
+                if(!why.contains("no such function")&&!why.contains("no such table")&&!why.contains("no such module"))throw unsupported;
+                JSONArray rows=selectedAssets(inventory,snapshotId,first,Math.toIntExact(end-first)),result=new JSONArray();
+                for(int i=0;i<rows.length();i++){
+                    JSONObject asset=rows.getJSONObject(i);JSONArray observations=asset.optJSONArray("observations");boolean reviewed=false;
+                    if(observations!=null)for(int j=0;j<observations.length();j++){
+                        JSONObject row=observations.optJSONObject(j);
+                        if(row!=null&&"reviewed-region".equals(row.optString("scope"))&&"fusion_e08_region_teaching".equals(row.optString("sourceTable"))&&row.optJSONObject("record")!=null&&row.getJSONObject("record").optInt("positive")==1){reviewed=true;break;}
+                    }
+                    if(reviewed)result.put(new JSONObject().put("ordinal",first+i).put("asset",asset));
+                }
+                return result;
+            }
+        }catch(IOException e){throw e;}catch(Exception e){throw storageFailure("E_STORAGE: selected reviewed construction metadata",e);}
+    }
+
     /** Size the exact indexed projection before opening its payload cursor.
      * The consuming native index request may serialize this page while the
      * same memory grant is held; never spend it again on a second lookup. */

@@ -361,7 +361,7 @@ internal object NexusNativeAcquisition {
         execution.admit{
         signal.throwIfCanceled()
         require(!continueUntilBoundary||operation=="advance")
-        require(operation in setOf("start","advance","inspect","candidate","cancel"))
+        require(operation in setOf("start","advance","inspect","candidate","cancel","subject-localizer"))
         require(materialization==null||operation=="candidate")
         val target=file.canonicalFile
         require(target.parentFile==File(c.filesDir,"asterion-documents").canonicalFile&&target.isFile)
@@ -374,10 +374,10 @@ internal object NexusNativeAcquisition {
         require(operation !in setOf("advance","candidate")||g.evaluationBindings.length()>0){
             "Bind independently prepared development and sealed populations before native acquisition advances"
         }
-        NexusAcquisitionReceipts.checkOperation(c,target,g,dependencies,operation)
+        NexusAcquisitionReceipts.checkOperation(c,target,g,dependencies,if(operation=="subject-localizer")"inspect" else operation)
         val prepared=frontiers(c,g)
         val evaluation=JSONObject()
-        if(operation in setOf("start","advance","candidate")){
+        if(operation in setOf("start","advance","candidate","subject-localizer")){
             for(role in g.evaluationBindings.keys())evaluation.put(role,frontiers(c,g.evaluationBindings.getJSONObject(role)))
         }
         NexusNativeHost.initialize(c)
@@ -409,7 +409,7 @@ internal object NexusNativeAcquisition {
                 if(dependencies.isNotEmpty())options.put("dependencies",pins.bindings)
                 NexusCorpusClient.embedded(c).use{client->
                     NexusCorpusStorage.open(c).use{store->
-                        val partition=if(operation in setOf("start","advance","candidate"))
+                        val partition=if(operation in setOf("start","advance","candidate","subject-localizer"))
                             NexusCorpusPartition.audit(c,client,store,prepared,g.configuration.getJSONArray("protectedGroups"),signal,evaluation) else null
                         NexusAcquisition.openPreparedEmbedded(target,options,client,store,prepared,
                             owner.pkg,owner.signer,g.pageSize,g.chunkBytes,g.cacheBytes,g.readWork,g.originals).use{runtime->
@@ -464,7 +464,15 @@ internal object NexusNativeAcquisition {
                                     finish={id,validated->NexusAcquisitionReceipts.finish(c,target,g,id,validated,::checkPartition)},
                                     uncertain={id,failure->NexusAcquisitionReceipts.uncertain(c,target,g,id,failure)}
                                 )
-                                if(!continueUntilBoundary)invoke(operation)
+                                if(operation=="subject-localizer"){
+                                    checkPartition()
+                                    val profile=g.request.getString("derivative")
+                                    require(profile in setOf("E01","E02")&&g.evaluationBindings.length()>0)
+                                    NexusArtworkLocalizerConstruction.advance(c,g,runtime,client,store,signal){
+                                        checkPartition()
+                                        if(!NexusArtworkLearning.enabled(c,profile))throw android.os.OperationCanceledException("Artwork learning was stopped")
+                                    }
+                                }else if(!continueUntilBoundary)invoke(operation)
                                 else{
                                     // One admitted runtime for the active foreground
                                     // continuation. Inspect the signed state, then

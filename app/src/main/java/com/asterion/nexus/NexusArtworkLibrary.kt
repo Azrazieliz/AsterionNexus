@@ -256,6 +256,7 @@ internal object NexusArtworkLearning {
             WorkManager.getInstance(c).cancelUniqueWork(key(profile))
             WorkManager.getInstance(c).cancelUniqueWork("${key(profile)}-first")
             NexusArtworkPartitions.stop(c,profile)
+            NexusArtworkLocalizerJobs.stop(c,profile)
             if(!anyEnabled(c))NexusNativePreparation.stopArtwork(c)
             pauseDispatched(c,profile)
         }
@@ -300,6 +301,9 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 it.optString("state") in setOf("queued","running","waiting")}
             if(active!=null){NexusArtworkLearning.consumeTrain(c,profile);update(
                 NexusNativeAdvancePolicy.initializationText(active.optJSONObject("receipt"))?:"Training from Library");return Result.success()}
+            // Only the exact owner-accepted Artwork edition can qualify its
+            // optional independent learned localization specialist.
+            try{NexusArtworkLocalizerJobs.schedule(c,profile,signal)}catch(error:Exception){signal.throwIfCanceled()}
             if(!NexusArtworkLearning.explicitTrain(c,profile)&&NexusArtworkLearning.pendingCandidate(c,profile)!=null){
                 update("A learned Artwork candidate is ready for review; the accepted edition remains available")
                 return Result.success()

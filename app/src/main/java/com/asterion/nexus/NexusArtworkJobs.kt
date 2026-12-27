@@ -110,7 +110,9 @@ internal object NexusArtworkJobs {
         // Pin only a previously retained exact specialist. Old jobs and
         // controlled variations cannot silently acquire a later sidecar.
         if(privateReview==null&&selected.count{it.optString("profile")=="K01"}>=2&&requestedPlan.scopedAppearanceContext){
-            val localizer=if(variation!=null)variation.localizerDigest else NexusArtworkSubjectLocalization.selection(c,pin)
+            val localizer=if(variation!=null)variation.localizerDigest else try{
+                NexusArtworkSubjectLocalization.selection(c,pin)
+            }catch(error:Exception){signal.throwIfCanceled();null}
             localizer?.let{request.put("subjectLocalizerDigest",it)}
         }
         val id=p.digest(request);val old=read(c,id)

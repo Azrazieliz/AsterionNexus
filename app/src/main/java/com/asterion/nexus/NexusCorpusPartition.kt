@@ -142,8 +142,11 @@ internal object NexusCorpusPartition {
      * originals from each other using the same durable source-relation
      * frontier as the ordinary image admission. Only identities enter this
      * audit; neither evaluation pixels nor labels enter the optimizer. */
-    @Synchronized fun auditLocalizer(c:Context,partitions:List<Set<String>>,signal:CancellationSignal):JSONObject{
-        val roles=listOf("reference","fit","calibration","sealed")
+    @Synchronized fun auditLocalizer(c:Context,partitions:List<Set<String>>,signal:CancellationSignal):JSONObject =
+        auditLocalizerRoles(c,listOf("reference","fit","calibration","sealed"),partitions,signal)
+    @Synchronized fun auditLocalizerConstruction(c:Context,reference:Set<String>,fit:Set<String>,signal:CancellationSignal):JSONObject =
+        auditLocalizerRoles(c,listOf("reference","fit"),listOf(reference,fit),signal)
+    private fun auditLocalizerRoles(c:Context,roles:List<String>,partitions:List<Set<String>>,signal:CancellationSignal):JSONObject{
         require(partitions.size==roles.size&&partitions.all{it.isNotEmpty()&&it.all(P.sha::matches)}&&
             partitions.sumOf{it.size.toLong()}==partitions.flatten().distinct().size.toLong())
         signal.throwIfCanceled()

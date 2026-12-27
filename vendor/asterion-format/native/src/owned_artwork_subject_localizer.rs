@@ -98,7 +98,7 @@ impl Head{
             return Err("E_EVIDENCE: exact reviewed subject target or learning step".into());
         }
         let observed=target.iter().filter(|&&v|v!=UNKNOWN).count();
-        if observed==0||target.iter().copied().filter(|&v|v!=UNKNOWN).collect::<BTreeSet<_>>().len()<2{return Ok(None);}
+        if observed==0||!target.iter().any(|&v|v<queries.len()){return Ok(None);}
         let work=(observed as u64).checked_mul(queries.len()as u64).and_then(|v|v.checked_mul((self.width as u64).checked_mul(16)?)).ok_or("E_LIMIT: localizer teaching work")?;
         b.charge(work,0)?;
         let mut grad=vec![0.;self.weights.len()];let mut loss=0.;
@@ -211,6 +211,28 @@ impl Head{
         Ok(out)
     }
 }
+/// Match the host's exact related-work graph semantics. Structured
+/// Nexus sourceGroups describe provider collection/source membership and
+/// are retained in the authenticated original pin, not silently treated as
+/// an entire collection's related-work key. Explicit groups and provenance
+/// sourceWork are the actual independent relation keys. Legacy string
+/// sourceGroups preserve their historical direct cohort semantics.
+pub(crate) fn source_group_keys(meta:&serde_json::Value,original:&str)->Result<BTreeSet<String>>{
+    let mut keys=BTreeSet::new();keys.insert(format!("native-measurement-root:{original}"));
+    for v in meta["sourceGroups"].as_array().ok_or("E_EVIDENCE: actual provider source-group roster")?{
+        if let Some(v)=v.as_str().filter(|v|!v.is_empty()){keys.insert(v.to_owned());}
+        else if !v.is_object()||["collectionId","kind","sourceIdentity"].iter().any(|k|v[*k].as_str().is_none_or(str::is_empty)){
+            return Err("E_EVIDENCE: actual structured provider source group".into());
+        }
+    }
+    for v in meta["groups"].as_array().into_iter().flatten(){
+        keys.insert(v.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual explicit source group")?.to_owned());
+    }
+    for name in ["source_group","work_group","sourceWork"]{if let Some(v)=meta["provenance"][name].as_str().filter(|v|!v.is_empty()){keys.insert(v.to_owned());}}
+    if keys.len()<2{return Err("E_EVIDENCE: actual independent source relation group required".into());}
+    Ok(keys)
+}
+
 /// Exact codec computation identity, independent of publication metadata,
 /// graph entry names and descriptor storage format. The full detached
 /// encoder's node algebra, port identities and every actual master tensor
