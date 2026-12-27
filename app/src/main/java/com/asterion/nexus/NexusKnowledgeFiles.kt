@@ -1176,6 +1176,7 @@ internal object NexusKnowledgeFiles {
                     NexusResidentBudget.requireOpening(c,options)
                     signal.throwIfCanceled()
                     var motionPhaseIntent=false
+                    var artistReferenceDynamics=false
                     val manifest=NativePackage.openEmbedded(checked,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{reopened->
                         signal.setOnCancelListener(reopened::cancel)
                         try{
@@ -1207,6 +1208,14 @@ internal object NexusKnowledgeFiles {
                                     .put("inputs",JSONObject().put("native",JSONObject()).put("context",JSONObject())).toString())).getJSONObject("result")
                                 require(actual.getString("schema")=="asterion.written-method-evaluation/1"&&
                                     actual.getJSONArray("trace").length()==policy.getJSONArray("rules").length())
+                            }
+                            if(profile=="K05"&&referenceSources!=null){
+                                val root=candidate.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+                                val response=JSONObject(reopened.request(JSONObject().put("method","nativeQuery").put("operation","get")
+                                    .put("kind","objects").put("id",root).put("pointer","/payload/data/artistReferenceDynamics").put("limit",1).toString()))
+                                val entries=response.getJSONArray("records")
+                                if(response.getBoolean("complete")&&entries.length()==1&&entries.getJSONObject(0).getString("id")==root&&entries.getJSONObject(0).getBoolean("present"))
+                                    artistReferenceDynamics=NexusArtistReferenceDynamics.compact(entries.getJSONObject(0).optJSONObject("value"),referenceSources.evidence.map{it.sha}.toSet())!=null
                             }
                             if(profile=="K06"&&conceptSource!=null){
                                 val root=candidate.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
@@ -1259,6 +1268,7 @@ internal object NexusKnowledgeFiles {
                     referenceSources?.let{source->
                         row.put("title",source.title).put("referenceConstruction",true)
                             .put("referenceCount",source.evidence.size)
+                        if(artistReferenceDynamics)row.put("artistReferenceDynamics",true)
                         source.identity?.let{row.put("directReferenceIdentity",it)}
                         source.series?.let{row.put("directReferenceSeries",it)}
                         // This is a structurally reopened native candidate,

@@ -306,7 +306,7 @@ fn multimodal_claims(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicBool
         b.reserve(n.checked_add(256).ok_or("E_LIMIT: multimodal Creator grounding receipt")?)?;result.push(row);
     }Ok(result)
 }
-fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<String,Value>,texts:&BTreeMap<&str,(&str,&Value)>,cross_original:bool,multimodal:bool,methodology_witness:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<String,Value>,texts:&BTreeMap<&str,(&str,&Value)>,cross_original:bool,multimodal:bool,methodology_witness:bool,relational_witness:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut claims=Vec::new();scan(&candidate["data"],"/data",&mut claims,b,c)?;
     scan(&candidate["relations"],"/relations",&mut claims,b,c)?;
     let sources:BTreeSet<_>=regions.iter().map(|r|r.source.as_str()).collect();
@@ -349,7 +349,7 @@ fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<S
     rows.extend(joint_claims(candidate,context,b,c)?);
     if cross_original{rows.extend(cross_claims(candidate,context,b,c)?);}
     if multimodal{rows.extend(multimodal_claims(candidate,context,b,c)?);}
-    if methodology_witness{if let Some(witness)=methodology::diagnose_budgeted(candidate,b,c)?{rows.push(witness);}}
+    if methodology_witness{let observed=if relational_witness{methodology::diagnose_relational_budgeted(candidate,b,c)?}else{methodology::diagnose_budgeted(candidate,b,c)?};if let Some(witness)=observed{rows.push(witness);}}
     rows.extend(crate::native_program::creator_usability::diagnose(candidate,context,b,c)?);
     Ok(json!({"claims":rows,"supported":rows.iter().filter(|r|r["state"]=="supported").count(),
         "contradicted":rows.iter().filter(|r|r["state"]=="contradicted").count(),
@@ -358,16 +358,16 @@ fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<S
         "unresolved":rows.iter().filter(|r|r["state"]=="unresolved").count(),"independentlyAccepted":false}))
 }
 pub(crate) fn ground(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,false,false,false,false,b,c)
+    ground_policy(decoded,context,false,false,false,false,false,b,c)
 }
 pub(crate) fn ground_cross_original(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,false,false,false,b,c)
+    ground_policy(decoded,context,true,false,false,false,false,b,c)
 }
 pub(crate) fn ground_multimodal(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,true,false,false,b,c)
+    ground_policy(decoded,context,true,true,false,false,false,b,c)
 }
 pub(crate) fn ground_methodology(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,true,true,false,b,c)
+    ground_policy(decoded,context,true,true,true,false,false,b,c)
 }
 /// Re-read the original acquired source observations, then compare exactly
 /// addressable learned Character fields. The normal complete decoder sees
@@ -471,9 +471,12 @@ pub(crate) fn ground_artist(decoded:&Value,context:&Value,b:&mut Budget,c:&Atomi
     Ok(result)
 }
 pub(crate) fn ground_physical(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    ground_policy(decoded,context,true,true,true,true,b,c)
+    ground_policy(decoded,context,true,true,true,true,false,b,c)
 }
-fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bool,methodology_witness:bool,physical_scene:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(crate) fn ground_relational_methodology(decoded:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    ground_policy(decoded,context,true,true,true,false,true,b,c)
+}
+fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bool,methodology_witness:bool,physical_scene:bool,relational_witness:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let locations=regions(context,b,c)?;
     let audio=acoustic(context,b,c)?;
     let extent=crate::native_program::value_bytes(decoded,b.max_bytes,0)?;
@@ -519,7 +522,7 @@ fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bo
             out["values"][i]["preEnactmentTree"]=raw;
             out["values"][i]["value"]=tree;
         }
-        let report=assess(&candidate,context,&locations,&audio,&texts,cross_original,multimodal,methodology_witness,b,c)?;
+        let report=assess(&candidate,context,&locations,&audio,&texts,cross_original,multimodal,methodology_witness,relational_witness,b,c)?;
         out["values"][i]["sourceGrounding"]=report.clone();
         diagnoses.push(report);
     }

@@ -21,6 +21,19 @@ internal object CoreE08LearningRecovery{
         for(i in mean.indices)mean[i]/=norm
         return mean
     }
+    /** Canonical exact binary64 feature extent and values. Numerical
+     * equality is required as well as independently verified raster equality;
+     * this is not a learned distance or approximate similarity threshold. */
+    fun exactFeatureDigest(vector:DoubleArray):String{
+        require(vector.isNotEmpty()&&vector.all{it.isFinite()})
+        val h=java.security.MessageDigest.getInstance("SHA-256")
+        h.update("asterion.e08-population-feature/1".toByteArray(Charsets.UTF_8))
+        val bytes=java.nio.ByteBuffer.allocate(8)
+        fun add(value:Long){bytes.clear();bytes.putLong(value);h.update(bytes.array())}
+        add(vector.size.toLong())
+        for(value in vector)add(if(value==0.0)0L else value.toBits())
+        return h.digest().joinToString(""){"%02x".format(it.toInt()and 255)}
+    }
     fun requirements(projected:JSONObject):Requirements?{
         val subjects=projected.optJSONArray("subjects")?:return null
         return Requirements(projected.optBoolean("learningAllowed"),normalizedMean(listOfNotNull(projected.optJSONArray("image")))!=null,

@@ -436,7 +436,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             // Source grounding is based on actual local raster coordinates;
             // it cannot supply an answer key or turn provisional labels into truth.
             let initial=decoder["body"].take();
-            let grounded=|decoded:Value,context:Value|json!({"op":if profile=="K01"{"creator.ground-proposals-v6"}else if profile=="K03"{"creator.ground-proposals-v5"}else if profile=="K05"{"creator.ground-proposals-v7"}else{"creator.ground-proposals-v4"},"decoded":decoded,"context":context});
+            let grounded=|decoded:Value,context:Value|json!({"op":if profile=="K01"{"creator.ground-proposals-v6"}else if profile=="K03"{"creator.ground-proposals-v5"}else if profile=="K05"{"creator.ground-proposals-v7"}else if profile=="K02"{"creator.ground-proposals-v8"}else{"creator.ground-proposals-v4"},"decoded":decoded,"context":context});
             let report=get(variable("grounded"),"/bounded_search/sourceGrounding");
             let correction=creator_grounding_context(input.clone(),report.clone());
             let corrected=grounded(call("decode-one",vec![correction]),input.clone());
@@ -489,6 +489,14 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                 bindings[at]["value"]=json!({"op":"merge","replace":true,"args":[prior,
                     {"op":"record","fields":{"styleReferenceEvidence":{"op":"get","value":variable("captured_context"),
                         "path":"/task/styleReferenceSynthesis","default":constant(Value::Null)}}}]});
+            }
+            if profile=="K05"{
+                let bindings=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: Creator Artist profile data")?;
+                let at=bindings.iter().rposition(|row|row["name"]=="data").ok_or("E_MODEL: Creator Artist final data")?;
+                let prior=bindings[at]["value"].take();
+                bindings[at]["value"]=json!({"op":"merge","replace":true,"args":[prior,
+                    {"op":"record","fields":{"artistReferenceDynamics":{"op":"get","value":variable("captured_context"),
+                        "path":"/task/artistDynamicsSynthesis","default":constant(Value::Null)}}}]});
             }
             // Store measured composition provenance beside, not inside, the
             // exact signed training-pair wire. Reopened downstream review can

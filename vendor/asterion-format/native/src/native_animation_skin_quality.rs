@@ -15,7 +15,7 @@ impl Correction{pub fn report(&self,bank:&SkinQuality)->Value{json!({"schema":"a
     "morphTargetsNotQualified":true,"posedSelfIntersectionVerified":false,"independentReferenceAnimationQualityVerified":false})}}
 fn area(p:[Vec3;3])->f64{norm(cross(sub(p[1],p[0]),sub(p[2],p[0])))}
 fn point(m:Matrix,p:Vec3)->Vec3{std::array::from_fn(|i|m[i][3]+(0..3).map(|k|m[i][k]*p[k]).sum::<f64>())}
-fn portable_world(rig:&Rig,pose:&[Quat],b:&mut Numeric,c:&AtomicBool)->Result<Vec<Matrix>>{
+pub(super) fn portable_world(rig:&Rig,pose:&[Quat],b:&mut Numeric,c:&AtomicBool)->Result<Vec<Matrix>>{
     let mut out=vec![identity();rig.locals.len()];
     for &i in &rig.order{b.charge(144,c)?;
         let local=if let Some(j)=rig.joint_index[i]{let r=rig.animated[i].unwrap();
@@ -96,6 +96,11 @@ impl SkinQuality{
                 }Ok(())
             })?;
         }Ok(Some(metric))
+    }
+    pub(super) fn nonworse(&self,initial:&Rig,proposed:&[Quat],trial_rig:&Rig,trial:&[Quat],b:&mut Numeric,c:&AtomicBool)->Result<bool>{
+        let Some(a)=self.evaluate(&portable_world(initial,proposed,b,c)?,b,c)?else{return Ok(false);};
+        let Some(z)=self.evaluate(&portable_world(trial_rig,trial,b,c)?,b,c)?else{return Ok(false);};
+        Ok(z.collapsed<=a.collapsed)
     }
     pub(super) fn correct(&self,rig:&Rig,previous:&[Quat],proposed:&[Quat],targets:&[Option<Vec3>],camera:Option<&registered::Projection>,travel:Vec3,
         initial_error:f64,_new_error:f64,stats:&mut Correction,b:&mut Numeric,c:&AtomicBool)->Result<Option<(Vec<Quat>,f64)>>{

@@ -665,11 +665,14 @@ def identification_program(namespace, plan, operations):
     learned_proposals={"op":"statistics.reviewed-concept-proposals",
         "value":record(producer=record(namespace=const(namespace),revision=get(inputs,"/revision")),
             model=var("reviewed_model"),source=get(var("source"),"/sha256"),
-            features=get(var("perception"),"/features"),regions=array(get(var("native_subject"),"/region")),
+            features=get(var("perception"),"/features"),regionGroups=map_(get(var("observed"),"/subjects"),"native_subject",array(get(var("native_subject"),"/region"))),
             measurements=get(var("measurement"),"/measurements"))}
-    learned_subject=merge(var("native_subject"),record(reviewedConceptProposals=map_(learned_proposals,"subject_proposal",
-        merge(var("subject_proposal"),record(subject=get(var("native_subject"),"/identity"),region=get(var("native_subject"),"/region"))))))
-    enriched=merge(var("observed"),record(subjects=map_(get(var("observed"),"/subjects"),"native_subject",learned_subject)))
+    learned_subject=bind([("native_subject",at(get(var("observed"),"/subjects"),var("native_index")))],
+        merge(var("native_subject"),record(reviewedConceptProposals=map_(at(var("reviewed_batch"),var("native_index")),"subject_proposal",
+        merge(var("subject_proposal"),record(subject=get(var("native_subject"),"/identity"),region=get(var("native_subject"),"/region")))))))
+    enriched=bind([("reviewed_batch",learned_proposals),
+        ("batch_matches",require(compare("eq",length(var("reviewed_batch")),length(get(var("observed"),"/subjects"))),const(True),"exact-reviewed-region-batch"))],
+        merge(var("observed"),record(subjects=map_({"op":"range","start":const(0),"end":length(get(var("observed"),"/subjects"))},"native_index",learned_subject))))
     learned_reading=bind([("checked",get(var("reviewed_reading"),"/checked")),
         ("observed",get(var("checked"),"/value"))],merge(var("reviewed_reading"),
         record(checked=merge(var("checked"),record(value=enriched)))))

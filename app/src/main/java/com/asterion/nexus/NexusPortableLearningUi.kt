@@ -144,7 +144,6 @@ internal fun NexusPortableLearningUi(profile: String) {
                                 predecessor = action == PortableLearningAction.EXPORT_PREDECESSOR) }
                             finally { task.release(output) }
                         }
-                        null
                     } else {
                         ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
                             task.attach(input)
@@ -155,9 +154,7 @@ internal fun NexusPortableLearningUi(profile: String) {
                 }
                 task.signal.throwIfCanceled()
                 if (active === task) {
-                    if (action == PortableLearningAction.IMPORT) check(!imported.isNullOrBlank())
-                    message = if (action.exporting) "Encrypted learning checkpoint saved."
-                        else checkNotNull(imported)
+                    message = checkNotNull(imported)
                 }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: LinkageError) {
@@ -222,8 +219,8 @@ internal fun NexusPortableLearningUi(profile: String) {
     }
     if (!expanded) return
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Save or restore an encrypted learning checkpoint for $profile. It includes signed teaching metadata, learned parameters and optimizer history. Signing private keys are excluded.")
-        Text("Import requires the exact matching authenticated edition already available in Nexus. When its historical learning journal is unavailable, the next approved recovery job can use this checkpoint. An intact local journal remains preferred. Native recovery and successor qualification are still required.",
+        Text("Save the encrypted current learning checkpoint and its accepted rollback, when available. Unchanged numerical pages are shared in the archive. Signing private keys are excluded.")
+        Text("Import requires the exact matching authenticated edition already available in Nexus. Paired backups authenticate unused pages as transport data; only the selected exact edition occupies local recovery storage. When its historical learning journal is unavailable, the next approved recovery job can use this checkpoint. An intact local journal remains preferred. Native recovery and successor qualification are still required.",
             style = MaterialTheme.typography.bodySmall)
         Text(if (!selectionKnown) "Checkpoint selection is unavailable." else if (selected == null) "No imported checkpoint selected." else "An imported checkpoint is selected for $profile.",
             style = MaterialTheme.typography.bodyMedium)

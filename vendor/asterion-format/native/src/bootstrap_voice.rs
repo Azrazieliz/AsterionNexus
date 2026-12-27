@@ -248,7 +248,7 @@ fn identity_registers(src:&Value,b:&mut Budget<'_>)->Result<(Value,bool,bool)>{
             let doc=parse(text.as_bytes(),b)?;
             let fields=&doc["observations"];
             if doc["schema"]=="asterion.voice-flow-source/1"&&doc["component"]=="waveform-flow"{
-                causal=fields["phones"].as_array().zip(fields["start"].as_array()).is_some_and(|(phones,starts)|
+                causal|=fields["phones"].as_array().zip(fields["start"].as_array()).is_some_and(|(phones,starts)|
                     phones.iter().zip(starts).any(|(id,start)|id.as_u64().is_some_and(|n|n>0)&&start.as_f64().is_some_and(|n|n>0.)));
             }
         }

@@ -9,6 +9,7 @@ use super::*;
 #[path="artwork_global_reference.rs"] mod global_reference;
 #[path="artwork_physical_reference.rs"] mod physical_reference;
 #[path="artwork_physical_feedback.rs"] mod physical_feedback;
+#[path="artwork_physical_packed.rs"] mod physical_packed;
 use sha2::{Digest as _,Sha256};
 
 const REFINEMENT:&str="asterion.canvas-refinement/2";
@@ -454,7 +455,9 @@ impl NativeSession{
             return Err("E_CAPACITY: regional flow needs a usable 8+ pixel learned grid and bounded working set".into())
         }
         let texture_requested=q["artworkTextureCodec"]==true;
-        let texture_scale=if studio&&(q["mode"]=="inspect"||texture_requested){
+        let physical_packed_requested=q["artworkPhysicalDetail"]["packedResidual"]==physical_packed::SCHEMA;
+        if q["artworkPhysicalDetail"].get("packedResidual").is_some()&&!physical_packed_requested{return Err("E_SCOPE: actual packed physical detail protocol".into());}
+        let texture_scale=if studio&&(q["mode"]=="inspect"||texture_requested||physical_packed_requested){
             let encode=self.canvas_program(&op("source-encode"),b)?;
             let decode=self.canvas_program(&op("decode"),b)?;
             let curriculum=&encode["artworkTextureCurriculum"];
@@ -464,12 +467,22 @@ impl NativeSession{
         }else{None};
         let texture_available=texture_scale.is_some();
         let packed_requested=q["artworkTexturePacked"]==true;
-        let mut packed_catalog=Value::Null;
-        let packed_available=if texture_available&&(q["mode"]=="inspect"||packed_requested)&&manifest.exports.contains_key(&op("texture-detail")){
+        let mut packed_catalog=Value::Null;let mut packed_base_phase=1usize;
+        let packed_available=if texture_available&&(q["mode"]=="inspect"||packed_requested||physical_packed_requested)&&manifest.exports.contains_key(&op("texture-detail")){
             match self.canvas_program(&op("texture-detail"),b){
                 Ok(graph)=>{
                     let valid=graph["artworkDetailPacking"]["schema"]=="asterion.artwork-packed-detail/1"&&
                         graph["inputs"]["media"]["shape"]==json!([1,channels,h,w])&&graph["outputs"]["media"].is_string()&&graph["outputs"]["residual"].is_string();
+                    if valid{
+                        let levels=graph["artworkDetailPacking"]["levels"].as_array().ok_or("E_MODEL: actual signed packed levels")?;
+                        let gcd=|mut x:usize,mut y:usize|{while y!=0{let z=x%y;x=y;y=z;}x};
+                        let mut phase=1usize;
+                        for row in levels{
+                            let factor=usize::try_from(row["factor"].as_u64().filter(|v|*v>=2).ok_or("E_MODEL: signed packed base factor")?)?;
+                            phase=match (phase/gcd(phase,factor)).checked_mul(factor){Some(v) if v<=w.min(h)=>v,_=>{phase=1;break}};
+                        }
+                        packed_base_phase=phase;
+                    }
                     if valid&&q["mode"]=="inspect"&&(q["artworkSpecialistCatalog"]==true||q["artworkPackedSpecialistCatalog"]==true)&&graph["artworkDetailPacking"]["deepSpecialists"].is_array(){
                         let bytes=self.available_memory()?.min(b.limits.memory_bytes)/2;
                         let mut numeric=crate::owned_inference::Budget::new(bytes,b.limits.work.saturating_sub(b.work));
@@ -515,7 +528,7 @@ impl NativeSession{
             config["artworkHead"]=json!(label);
             if !specialist_catalog.is_null(){config["artworkSpecialistCatalog"]=specialist_catalog;}
             if let Some(scale)=texture_scale{config["artworkTextureCodec"]=json!(true);config["artworkTextureScale"]=json!(scale);}
-            if packed_available{config["artworkPackedTextureDetail"]=json!(true);}
+            if packed_available{config["artworkPackedTextureDetail"]=json!(true);config["artworkPackedBasePhase"]=json!(packed_base_phase);}
             if !packed_catalog.is_null(){config["artworkPackedSpecialistCatalog"]=packed_catalog;}
             if manifest.exports.contains_key(&format!("produce/drawing/{label}")){
                 config["artworkAnalyticFoundation"]=json!(true);
@@ -873,6 +886,7 @@ impl NativeSession{
         }else{None};
         if !matches!(q["artworkOverview"]["schema"].as_str(),Some(global_reference::SCHEMA|physical_reference::VIEW)){*self.artwork_global_reference_cache.borrow_mut()=None;}
         let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;let mut reference_applied=None;let mut global_reference_receipt=None;let mut physical_reference_receipt=None;let mut physical_detail_receipt=None;let mut physical_foundation_receipt=None;let mut _global_latent_copy=None;
+        let mut physical_packed_input=None::<(Vec<u8>,Vec<f32>,Vec<[f64;4]>,memory::Reservation)>;
         let fine_reference=q["artworkFineReference"]==true;
         let reference_phase=if fine_reference{ArtworkPhase::FineConstruction}else{ArtworkPhase::IdentityGeometry};
         if fine_reference&&q.get("artworkIdentityReferencePlans").is_none(){return Err("E_SCOPE: actual current-parent fine reference plans required".into());}
@@ -1133,15 +1147,28 @@ impl NativeSession{
                     let mut encoded=call("source-encode",json!({"media":{"shape":[1,channels,h,w],"values":values}}),b)?;
                     let latent=encoded["outputs"]["latent"].take();
                     if latent["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired physical local detail encoder output".into());}
-                    if let Some((reserved,_,_))=&partition{
+                    let actual=if let Some((reserved,_,_))=&partition{
                         physical_reference::blend_detail_partitioned(&mut args["source"],&latent,&observation.support,w,h,Some(reserved),b)?
-                    }else{physical_reference::blend_detail(&mut args["source"],&latent,&observation.support,w,h,b)?}
+                    }else{physical_reference::blend_detail(&mut args["source"],&latent,&observation.support,w,h,b)?};
+                    if physical_packed_requested&&packed_available&&packed_base_phase>1&&x%packed_base_phase==0&&y%packed_base_phase==0{
+                        // Protect every authored Character even if no K01
+                        // direction was acquired. Unknown aperture defers
+                        // only this optional high-frequency physical course.
+                        let mut subjects=Vec::new();let mut complete=true;
+                        for row in q["artworkConstruction"]["characters"].as_array().into_iter().flatten(){
+                            let identity=operative::field(row,"id")?;
+                            if let Some(bounds)=scene_review::subject_bounds(&q["artworkConstruction"]["scene"],identity,b)?{subjects.push(bounds)}else{complete=false;break;}
+                        }
+                        if complete{physical_packed_input=Some((std::mem::take(&mut observation.rgba),std::mem::take(&mut observation.support),subjects,_detail_memory));}
+                    }
+                    actual
                 }else{(0,0)};
                 if let Some((_,reserved,subjects))=partition{
                     receipt["subjectPartition"]=json!({"schema":physical_reference::PARTITION,"authoredSubjects":subjects,"grid":[lw,lh],"reservedLatentCells":reserved,
                         "actualK01LocalConditioning":reference_applied.is_some(),"physicalCellsDisjointFromAuthoredSubjects":true});
                 }
                 receipt["changedLatentCells"]=json!(cells);receipt["changedLatentCodes"]=json!(codes);receipt["nativeSourceEncoderExecuted"]=json!(executed);
+                if physical_packed_requested{receipt["packedResidual"]=json!({"schema":physical_packed::SCHEMA,"state":if !packed_available{"head-unavailable"}else if packed_base_phase<=1||x%packed_base_phase!=0||y%packed_base_phase!=0{"phase-unavailable"}else{"no-supported-aperture"},"packingPhase":packed_base_phase,"actualObservedSamples":0,"additionalPhysicalRays":0,"rawSourcePixelsPasted":false});}
                 physical_detail_receipt=Some(receipt);
             }
             source=Some(rgba);
@@ -1270,6 +1297,39 @@ impl NativeSession{
         }else{None};
         let planned=crate::visual_transfer::apply_in_artwork_frame(raw,&q["knowledge"],overview,global_style.as_ref(),b)?;
         let v=planned["values"].as_array().filter(|v|v.len()==channels*n).ok_or("E_SHAPE: decoded region samples")?;
+        let mut packed_physical_field=None;let mut _physical_packed_field_memory=None;
+        if let Some((physical,support,subjects,_held))=physical_packed_input.take(){
+            let memory=(n as u64).checked_mul(40).ok_or("E_LIMIT: actual physical packed residual workset")?;
+            let tail=(n as u64).checked_mul(4096).ok_or("E_LIMIT: retained final Artwork compositing work")?;
+            let mut outcome=json!({"schema":physical_packed::SCHEMA,"state":"resource-deferred","packingPhase":packed_base_phase,"actualObservedSamples":0,"additionalPhysicalRays":0,"rawSourcePixelsPasted":false});
+            if tail<b.limits.work.saturating_sub(b.work){
+                if let Ok(reservation)=self.reserve_external(memory){
+                    let before=b.limits.work;b.limits.work=before-tail;
+                    let attempt=(||->Result<_>{
+                        let values=(0..channels).flat_map(|k|physical.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
+                        // Explicit base route; no unrelated deep optional
+                        // specialist is silently materialized here.
+                        let mut packed=call("texture-detail",json!({"tensors":{"media":{"shape":[1,channels,h,w],"values":values}},"controls":{"activeSpecialists":[]}}),b)?;
+                        let route=packed["specialistRouting"].take();
+                        if route["schema"]!="asterion.explicit-specialist-route/1"||route["active"]!=json!([]){return Err("E_INTEGRITY: actual base packed physical specialist route".into());}
+                        let residual=packed["outputs"]["residual"].take();
+                        let result=physical_packed::field(&residual,source.as_ref().ok_or("E_EVIDENCE: actual physical packed parent")?,&support,channels,w,h,[x,y],[cw,ch],&subjects,b)?;
+                        Ok((result,route))
+                    })();b.limits.work=before;
+                    match attempt{
+                        Ok((field,route))=>{
+                            outcome["state"]=json!(if field.observed>0{"actual-learned-residual"}else{"no-supported-aperture"});
+                            outcome["actualObservedSamples"]=json!(field.observed);outcome["baseSpecialistRoute"]=route;
+                            outcome["styleLuminanceOnly"]=json!(q["artworkConstruction"]["styleAuthority"].is_object()||q["knowledge"].as_array().into_iter().flatten().any(|r|r["profile"]=="K04"&&r["strength"].as_f64().is_some_and(|v|v>0.)));
+                            if field.observed>0{_physical_packed_field_memory=Some(reservation);packed_physical_field=Some(field.delta);}
+                        }
+                        Err(error)=>{let message=error.to_string();if !["E_RESOURCE","E_BUDGET","E_PENDING","E_UNAVAILABLE","memory","workspace","resident","allocation"].iter().any(|s|message.contains(s)){return Err(error);}}
+                    }
+                }
+            }
+            if let Some(receipt)=physical_detail_receipt.as_mut(){receipt["packedResidual"]=outcome;}
+        }
+        let physical_luminance_only=q["artworkConstruction"]["styleAuthority"].is_object()||q["knowledge"].as_array().into_iter().flatten().any(|r|r["profile"]=="K04"&&r["strength"].as_f64().is_some_and(|v|v>0.));
         // Lift the parent in its original spatial frame using a K04
         // predictor admitted on distinct works. Never synthesize a tile
         // border from replicated samples. The overlap owns its interior.
@@ -1368,7 +1428,7 @@ impl NativeSession{
         // remain global image-plane coordinates across tile boundaries.
         focus.extend(theme_raster::focus(&q["artworkConstruction"],&q["knowledge"],b)?);
         b.charge(n as u64*focus.len()as u64*36,0)?;
-        let mut out=String::with_capacity(n*8);let mut innovation=0.;
+        let mut out=String::with_capacity(n*8);let mut innovation=0.;let mut physical_packed_changed=0u64;
         let hex=b"0123456789abcdef";
         for i in 0..n{
             if i%1024==0{b.check()?}
@@ -1398,6 +1458,15 @@ impl NativeSession{
                     old+(proposal-old)*gain
                 }else{old}
             }else{255.};
+            let physical_high=if let Some(target)=packed_physical_field.as_ref().map(|v|v[i]).filter(|v|v[3]>0.){
+                let parent=source.as_ref().ok_or("E_EVIDENCE: actual physical packed parent")?;
+                let mut flow=[0.;3];
+                for c in 0..3{let proposed=(sample(&v[c*n+i])?.clamp(-1.,1.)+1.)*127.5;
+                    flow[c]=refined_detail(parent,w,h,i,c,|j|sample(&v[c*n+j]),proposed,0.)?;
+                }
+                Some((flow,physical_packed::blend(flow,target,physical_luminance_only)))
+            }else{None};
+            let mut packed_changed=false;
             for c in 0..4{
                 let mut value=if c<channels{(sample(&v[c*n+i])?.clamp(-1.,1.)+1.)*127.5}else{255.};
                 if let Some(parent)=&source{
@@ -1414,15 +1483,22 @@ impl NativeSession{
                         // The parent's straight-alpha coverage gates both
                         // detail signals; arbitrary colors behind the matte
                         // must not bleed onto visible contour pixels.
-                        let high=refined_detail(parent,w,h,i,c,
-                            |j|sample(&v[c*n+j]),value,prediction.unwrap_or(0.)+matched_chroma.as_ref().map_or(0.,|detail|detail[i][c]))?;
+                        let style_prediction=prediction.unwrap_or(0.)+matched_chroma.as_ref().map_or(0.,|detail|detail[i][c]);
+                        let high=if let Some((_,physical))=physical_high{physical[c]+style_prediction}else{refined_detail(parent,w,h,i,c,
+                            |j|sample(&v[c*n+j]),value,style_prediction)?};
                         let delta=if let Some(phase)=artwork{
                             let (u,z)=(i%w,i/w);
                             let center=luminance(&parent[4*i..4*i+4]);
                             let edge=[(u.saturating_sub(1),z),((u+1).min(w-1),z),(u,z.saturating_sub(1)),(u,(z+1).min(h-1))]
                                 .into_iter().map(|(x,y)|(observed_luminance(&parent[4*(y*w+x)..4*(y*w+x)+4],center)-center).abs())
                                 .fold(0.,f64::max).mul_add(4.,0.).min(1.);
-                            if creative_coverage{phase.creative_residual(high,value-original,edge)}else{phase.residual(high,value-original,edge)}
+                            let delta=if creative_coverage{phase.creative_residual(high,value-original,edge)}else{phase.residual(high,value-original,edge)};
+                            if let Some((flow,_))=physical_high{
+                                let baseline=flow[c]+style_prediction;
+                                let prior=if creative_coverage{phase.creative_residual(baseline,value-original,edge)}else{phase.residual(baseline,value-original,edge)};
+                                packed_changed|=(original+prior*gain).round().clamp(0.,255.)!=(original+delta*gain).round().clamp(0.,255.);
+                            }
+                            delta
                         }else if correction{ArtworkPhase::IdentityGeometry.creative_residual(high,value-original,0.5)}else{high};
                         value=original+delta*gain;
                         innovation+=delta*delta;
@@ -1431,7 +1507,9 @@ impl NativeSession{
                 let code=value.round().clamp(0.,255.)as usize;
                 out.push(hex[code>>4]as char);out.push(hex[code&15]as char);
             }
+            if packed_changed{physical_packed_changed+=1;}
         }
+        if let Some(receipt)=physical_detail_receipt.as_mut(){if let Some(proof)=receipt.get_mut("packedResidual"){proof["actualChangedSamples"]=json!(physical_packed_changed);}}
         let mut answer=json!({"revision":self.source.revision(),"rgba":out,"width":w,"height":h,
             "detailChangeRms":libm::sqrt(innovation/(3*n)as f64),"qualityAccepted":false});
         if !executed_specialist_route.is_null(){answer["artworkSpecialistRouting"]=executed_specialist_route;}

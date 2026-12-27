@@ -130,6 +130,32 @@ internal object NexusVoiceIntake {
     private val p = NexusCorpusProtocol
     val roles = listOf("phonology", "singing-score", "singing-alignment", "vocal-identity-construction",
         "speech-transcription", "acoustic-alignment", "performance", "waveform-codec", "waveform-flow")
+    /** The existing native schedule is cyclic in exact stage order. A
+     * detached flow lesson must see a committed codec checkpoint, and both
+     * spoken/song codec roots must have been visited before the target for
+     * each enrolled flow root. Compute the minimum complete course from
+     * actual roster counts and signed checkpoint interval, not a demo cap. */
+    internal fun minimumMixedCourse(checkpoint:Int,spokenFlow:Boolean):Int{
+        val codec=roles.indexOf("waveform-codec");val flow=roles.indexOf("waveform-flow")
+        require(checkpoint>0&&flow/checkpoint*checkpoint>codec){"The checkpoint interval must commit the first codec lesson before any flow target."}
+        var codecVisits=0;var flowVisits=0
+        val delivered=BooleanArray(if(spokenFlow)2 else 1)
+        var step=0
+        while(!delivered.all{it}){
+            if(step%roles.size==codec)codecVisits++
+            if(step%roles.size==flow){
+                val boundary=step/checkpoint*checkpoint
+                // Codec visits through the last committed slice, not the
+                // current slice's uncommitted updates.
+                val committed=if(boundary>codec)(boundary-1-codec)/roles.size+1 else 0
+                if(committed>=2)delivered[flowVisits%delivered.size]=true
+                flowVisits++
+            }
+            step=Math.addExact(step,1)
+        }
+        require(codecVisits>=2)
+        return step
+    }
     data class Source(val reference: String, val wave: ByteArray)
     data class Parent(val job:String,val request:String,val checkpoint:String){
         init{require(p.uuid.matches(job)&&p.sha.matches(request)&&p.sha.matches(checkpoint))}
@@ -316,6 +342,27 @@ internal object NexusVoiceIntake {
             }
         }
         val voice = JSONObject().put("observations", catalog).put("declaredBoundaries", JSONArray(listOf(permit.boundaries)))
+        permit.observations["speech-waveform-flow"]?.let{raw->
+            require(top in mixedCodecTiers)
+            val doc=JSONObject(raw)
+            require(doc.getString("schema")=="asterion.voice-flow-source/1")
+            val sha=p.digest(raw);require(roots.add(sha));catalog.put(sha,raw)
+            val fields=controls(raw,"waveform-flow",permit.speech,permit.phones,permit.hop,top)
+            val labels=JSONObject(permit.observations.getValue("acoustic-alignment")).getJSONArray("phones")
+            val ids=fields.getJSONObject("phones").getJSONArray("values")
+            for(i in 0 until top.phones)require(ids.getInt(i)==if(i<labels.length())labels.getInt(i)else 0)
+            val ends=fields.getJSONObject("end").getJSONArray("values")
+            for(i in 0 until labels.length())require(ends.getDouble(i)*permit.hop<=extent)
+            val identity=fields.getJSONObject("identity").getJSONArray("values")
+            for(i in 0 until identity.length())require(identity.getDouble(i)==0.0)
+            val transcript=permit.observations.getValue("speech-transcription")
+            val alignment=permit.observations.getValue("acoustic-alignment")
+            val transcriptPin=p.digest(transcript);val alignmentPin=p.digest(alignment)
+            catalog.put(transcriptPin,transcript).put(alignmentPin,alignment)
+            voice.put("spokenFlow",JSONObject().put("policy","asterion.voice-observed-spoken-flow/1")
+                .put("flow",sha).put("transcription",transcriptPin).put("alignment",alignmentPin))
+            pages.put(JSONObject().put("stage","stage-${roles.indexOf("waveform-flow")}").put("evidence",JSONArray(listOf(sha))).put("fields",fields))
+        }
         val assets = JSONObject().put("tokenizer", JSONObject().put("merges", JSONArray()))
             .put("phone_inventory", JSONArray(permit.inventory)).put("acoustic_hop_samples", permit.hop)
             .put("initialVoice", voice)
@@ -348,7 +395,7 @@ internal object NexusVoiceIntake {
             require(pitch.getString("validity")=="voiced")
             pitch.put("validity","pitch_valid")
         }
-        val plan = JSONObject().put("steps", STEPS).put("checkpoint_every", SLICE)
+        val plan = JSONObject().put("steps", permit.courseSteps).put("checkpoint_every", permit.checkpointSteps)
             .put("seed", approved.binding.take(12).toLong(16)).put("learning_rate", 0.001)
             .put("weight_decay", 0.01).put("gradient_clip", 1.0).put("maximum_sample_bytes", top.maximumSampleBytes)
             .put("device", "cpu").put("stages", stages)

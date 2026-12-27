@@ -663,20 +663,83 @@ fn mode_similarity(x:&[f64],row:&Value,sign:&str,population:&Value,weights:Optio
     similarity(x,&row[sign],population,weights)
 }
 pub(crate) fn predict(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    predict_with_model(q,&q["model"],b,c)
+    predict_with_model(q,&q["model"],None,b,c)
+}
+/// Build a disposable exact source-aware roster once per source and scope.
+/// A query region does not change which reviewed originals were already
+/// learned. Every retained numerical candidate remains in its original order.
+struct QueryRoster<'a>{
+    eligible:Vec<&'a Value>,
+    terms:BTreeSet<&'a str>,
+}
+fn query_roster<'a>(model:&'a Value,sc:&str,source:&str,b:&mut Budget,c:&AtomicBool)->Result<QueryRoster<'a>>{
+    let mut eligible=Vec::new();let mut terms=BTreeSet::new();
+    for row in model["concepts"].as_array().ok_or("E_TYPE: learned concepts")?{
+        b.charge(1,c)?;
+        if row["scope"]!=sc{continue;}
+        // This scan is exact and includes all associated source aliases.
+        for key in ["positiveSources","negativeSources"]{
+            b.charge(row[key].as_array().map_or(0,|v|v.len()as u64),c)?;
+        }
+        b.charge(row["attributeAperture"]["reviewedExactSources"].as_array().map_or(0,|v|v.len()as u64),c)?;
+        if familiar_class(model,row,source)||
+            row["attributeAperture"]["reviewedExactSources"].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source))){continue;}
+        let term=text(&row["term"])?;
+        b.reserve(128+term.len()as u64)?;
+        eligible.push(row);terms.insert(term);
+    }
+    Ok(QueryRoster{eligible,terms})
 }
 /// One immutable exact producer/model crosses the native boundary once.
-/// Query embeddings are independent; no cross-region evidence pooling.
+/// Queries share the exact source-aware roster; no cross-region evidence
+/// pooling or transfer of a regional comparison score.
 pub(crate) fn predict_batch(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let rows=q["queries"].as_array().ok_or("E_TYPE: separate reviewed region queries")?;
     let model=&q["model"];let edition=sha(&q["edition"])?;let source=sha(&q["source"])?;
+    let mut rosters=BTreeMap::<&str,QueryRoster<'_>>::new();
+    let mut attempted=BTreeSet::new();
     let mut result=Vec::new();
     for row in rows{
         b.charge(1,c)?;
+        let sc=scope(&row["scope"])?;
+        if attempted.insert(sc){
+            // Optional preparation uses only real remaining workspace.
+            // If unavailable, preserve the streaming exact per-query route.
+            let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+            let prepared=query_roster(model,sc,source,&mut sub,c);b.charge(sub.work,c)?;
+            match prepared{
+                Ok(roster)=>{b.reserve(sub.live_bytes)?;rosters.insert(sc,roster);},
+                Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>{},
+                Err(e)=>return Err(e),
+            }
+        }
         let query=json!({"edition":edition,"source":source,"scope":row["scope"],"embedding":row["embedding"]});
-        let proposals=predict_with_model(&query,model,b,c)?;
+        let proposals=predict_with_model(&query,model,rosters.get(sc),b,c)?;
         b.reserve(crate::native_program::value_bytes(&proposals,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
         result.push(proposals);
+    }
+    Ok(json!(result))
+}
+/// Ordinary signed capture projects each actual region independently and
+/// shares only source membership. No tensor/model clones per region.
+pub(crate) fn predict_projected_regions(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let model=&input["model"];let edition=sha(&model["edition"])?;let source=sha(&input["source"])?;
+    let groups=input["regionGroups"].as_array().ok_or("E_TYPE: separate actual region groups")?;
+    let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+    let prepared=query_roster(model,"subject",source,&mut sub,c);b.charge(sub.work,c)?;
+    let prepared=match prepared{
+        Ok(v)=>{b.reserve(sub.live_bytes)?;Some(v)},
+        Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>None,
+        Err(e)=>return Err(e),
+    };
+    let mut result=Vec::new();
+    for group in groups{
+        let value=b.with_live_scope(|b|{
+            let Some(features)=project_measured(&input["features"],group,&input["measurements"],b,c)? else{return Ok(json!([]));};
+            predict_with_model(&json!({"edition":edition,"scope":"subject","source":source,"embedding":features}),model,prepared.as_ref(),b,c)
+        })?;
+        b.reserve(crate::native_program::value_bytes(&value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+        result.push(value);
     }
     Ok(json!(result))
 }
@@ -687,7 +750,7 @@ fn familiar_class(model:&Value,row:&Value,source:&str)->bool{
         row[key].as_array().is_some_and(|sources|sources.iter().filter_map(Value::as_str).any(|prior|
             prior==source||aliases[prior].as_str().unwrap_or(prior)==group)))
 }
-fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn predict_with_model(q:&Value,model:&Value,prepared:Option<&QueryRoster<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let edition=sha(&q["edition"])?;let sc=scope(&q["scope"])?;let source=sha(&q["source"])?;
     if model["schema"]!="asterion.e08-concept-retrieval/1"||model["edition"]!=edition||model["calibrated"]!=false||
         model["canonicalWrite"]!=false{return Err("E_STALE: exact E08 feature producer required".into());}
@@ -718,12 +781,16 @@ fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result
     let mut positive_only=BTreeMap::<String,(f64,Value)>::new();
     let mut identity_retrieval=Vec::<(f64,Value)>::new();
     let mut identity_contrasts=BTreeMap::<String,f64>::new();
-    for row in model["concepts"].as_array().ok_or("E_TYPE: learned concepts")?{
+    let all=model["concepts"].as_array().ok_or("E_TYPE: learned concepts")?;
+    let mut rows:Box<dyn Iterator<Item=&Value> + '_>=if let Some(roster)=prepared{Box::new(roster.eligible.iter().copied())}else{Box::new(all.iter())};
+    for row in &mut rows{
         b.charge(x.len() as u64,c)?;
-        if row["scope"]!=sc{continue;}
-        // A familiar exact original does not constitute generalization.
-        if familiar_class(model,row,source)||
-            row["attributeAperture"]["reviewedExactSources"].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source))){continue;}
+        if prepared.is_none(){
+            if row["scope"]!=sc{continue;}
+            // A familiar exact original does not constitute generalization.
+            if familiar_class(model,row,source)||
+                row["attributeAperture"]["reviewedExactSources"].as_array().is_some_and(|v|v.iter().any(|s|s.as_str()==Some(source))){continue;}
+        }
         let term=text(&row["term"])?;
         if sc=="subject"&&identity_metric::identity(term){
             let group=model["identityContrastSourceGroups"][source].as_str().unwrap_or(source);
@@ -807,8 +874,8 @@ fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result
         // with the old negative prototype geometry. Keep both receipts.
         if let Some(row)=proposals.iter_mut().find(|r|r["term"]==term){
             row["descriptorPrioritySimilarity"]=json!(score);
-        }else if model["concepts"].as_array().is_some_and(|rows|rows.iter().any(|r|r["term"]==term&&r["scope"]==sc
-            &&!familiar_class(model,r,source))){
+        }else if prepared.map_or_else(||all.iter().any(|r|r["term"]==term&&r["scope"]==sc
+            &&!familiar_class(model,r,source)),|roster|roster.terms.contains(term.as_str())){
             proposals.push(json!({"term":term,"scope":sc,"positiveSimilarity":score,"negativeSimilarity":null,
                 "margin":null,"status":"learned-positive-retrieval","calibrated":false,
                 "retrievalBasis":"held-out-reviewed-original-expanded-descriptor","descriptorPrioritySimilarity":score,"exclusionAuthority":false}));
@@ -817,8 +884,8 @@ fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result
     for(term,score)in interpolation_priorities{
         if let Some(row)=proposals.iter_mut().find(|r|r["term"]==term){
             row["viewInterpolationSimilarity"]=json!(score);
-        }else if model["concepts"].as_array().is_some_and(|rows|rows.iter().any(|r|r["term"]==term&&r["scope"]==sc
-            &&!familiar_class(model,r,source))){
+        }else if prepared.map_or_else(||all.iter().any(|r|r["term"]==term&&r["scope"]==sc
+            &&!familiar_class(model,r,source)),|roster|roster.terms.contains(term.as_str())){
             proposals.push(json!({"term":term,"scope":sc,"positiveSimilarity":score,"negativeSimilarity":null,
                 "margin":null,"status":"learned-positive-retrieval","calibrated":false,
                 "retrievalBasis":"held-out-reviewed-view-interpolation","viewInterpolationSimilarity":score,"exclusionAuthority":false}));
@@ -827,8 +894,8 @@ fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result
     for(term,score)in aperture_priorities{
         if let Some(row)=proposals.iter_mut().find(|r|r["term"]==term){
             row["aperturePrioritySimilarity"]=json!(score);
-        }else if model["concepts"].as_array().is_some_and(|rows|rows.iter().any(|r|r["term"]==term&&r["scope"]==sc
-            &&!familiar_class(model,r,source))){
+        }else if prepared.map_or_else(||all.iter().any(|r|r["term"]==term&&r["scope"]==sc
+            &&!familiar_class(model,r,source)),|roster|roster.terms.contains(term.as_str())){
             proposals.push(json!({"term":term,"scope":sc,"positiveSimilarity":score,"negativeSimilarity":null,
                 "margin":null,"status":"learned-positive-retrieval","calibrated":false,
                 "retrievalBasis":"held-out-reviewed-aperture-multi-original-support","aperturePrioritySimilarity":score,"exclusionAuthority":false}));
@@ -872,6 +939,24 @@ fn predict_with_model(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn signed_region_projection_batch_preserves_exact_singleton_proposals(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
+        let edition="1".repeat(64);let source="9".repeat(64);
+        let tensor=json!({"shape":[1,2,2],"values":[1.,0.,0.,1.]});
+        let measures=json!([null,null]);
+        let a=project_measured(&tensor,&json!([0]),&measures,&mut b,&c).unwrap().unwrap();
+        let z=project_measured(&tensor,&json!([1]),&measures,&mut b,&c).unwrap().unwrap();
+        let fit_model=fit(&json!({"edition":edition,"examples":[
+            {"term":"HC1","scope":"subject","source":"1".repeat(64),"positive":true,"embedding":a},
+            {"term":"HC1","scope":"subject","source":"2".repeat(64),"positive":false,"embedding":z}
+        ]}),&mut b,&c).unwrap();
+        let input=json!({"model":fit_model,"source":source,"features":tensor,"measurements":measures,
+            "regionGroups":[[0],[1]]});
+        let got=predict_projected_regions(&input,&mut b,&c).unwrap();
+        let expected=[a,z].iter().map(|embedding|predict(&json!({"model":fit_model,"source":source,"edition":edition,
+            "scope":"subject","embedding":embedding}),&mut b,&c).unwrap()).collect::<Vec<_>>();
+        assert_eq!(got,json!(expected));
+    }
     #[test] fn batched_proposals_equal_independent_predictions(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
         let edition="1".repeat(64);let source="4".repeat(64);

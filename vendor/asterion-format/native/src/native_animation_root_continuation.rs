@@ -20,8 +20,15 @@ pub(super) fn infer(rig:&Rig,pose:&[Quat],branch_ids:&[Option<usize>],target:&[O
     b.with_live_scope(|b|{
         let scratch=(rig.locals.len()as u64).saturating_mul(128).saturating_add((rig.joints.len()as u64).saturating_mul(384));
         if scratch>b.max_bytes.saturating_sub(b.live_bytes){return Ok(None);}
-        b.reserve(scratch)?;let world=rig.world(pose,b,c)?;let mut branches=BTreeMap::<usize,Branch>::new();
-        for(i,delta)in target.iter().enumerate(){b.charge(128,c)?;let(Some(d),Some(branch))=(*delta,branch_ids[i])else{continue};
+        b.reserve(scratch)?;let world=rig.world(pose,b,c)?;
+        infer_world(rig,&world,branch_ids,target,screen,rest,span,camera,previous,0..target.len(),b,c)
+    })
+}
+/// The caller supplies one actual posed world and an exact support scope.
+/// The independent skin subjects reuse that world without averaging actors.
+fn infer_world(rig:&Rig,world:&[Matrix],branch_ids:&[Option<usize>],target:&[Option<[f64;2]>],screen:&[[f64;2]],rest:&[Vec3],span:f64,camera:Option<&registered::Projection>,previous:Vec3,indices:impl IntoIterator<Item=usize>,b:&mut Numeric,c:&AtomicBool)->Result<Option<Continuation>>{
+        let mut branches=BTreeMap::<usize,Branch>::new();
+        for i in indices{b.charge(128,c)?;let(Some(d),Some(branch))=(target[i],branch_ids[i])else{continue};
             let posed=add(origin(world[rig.joints[i]]),previous);let uv=[screen[i][0]+d[0],screen[i][1]+d[1]];
             if uv.iter().any(|v|!v.is_finite()||!(0. ..=1.).contains(v)){continue;}
             let(goal,increment)=if let Some(camera)=camera{let Some(goal)=camera.unproject_at_rest_depth(uv,posed)else{return Ok(None)};(camera.target(uv),sub(goal,posed))}
@@ -43,5 +50,60 @@ pub(super) fn infer(rig:&Rig,pose:&[Quat],branch_ids:&[Option<usize>],target:&[O
             baseline+=before;withheld+=hold;applied+=after;samples+=group.samples.len();
         }
         Ok(Some(Continuation{travel:add(previous,candidate),branches:branches.len(),samples,baseline,withheld,applied}))
+}
+
+fn region(uv:[f64;2])->Option<usize>{
+    if uv.iter().any(|v|!v.is_finite()||!(0. ..=1.).contains(v)){return None;}
+    Some(4*((uv[1]*4.)as usize).min(3)+((uv[0]*4.)as usize).min(3))
+}
+/// Only the selected source skin controls its own missing root. Both the
+/// original and current raster support cell must belong exclusively to that
+/// actor here: a shared coarse motion observation cannot resolve two actors.
+pub(super) fn infer_subjects(rig:&Rig,pose:&[Quat],subjects:&subject_roots::Roots,branch_ids:&[Option<usize>],
+    target:&[Option<[f64;2]>],screen:&[[f64;2]],rest:&[Vec3],span:f64,camera:Option<&registered::Projection>,
+    b:&mut Numeric,c:&AtomicBool)->Result<Vec<Option<Continuation>>>{
+    let n=subjects.roots.len();let mut output=(0..n).map(|_|None).collect::<Vec<_>>();
+    if subjects.roots.iter().all(|&root|target[root].is_some()){return Ok(output);}
+    let estimated=(rig.locals.len()as u64).saturating_mul(144).saturating_add((rig.joints.len()as u64).saturating_mul(1024));
+    if estimated>b.max_work.saturating_sub(b.work){return Ok(output);}
+    let scratch=(rig.locals.len()as u64).saturating_mul(128).saturating_add((rig.joints.len()as u64).saturating_mul(384));
+    if scratch>b.max_bytes.saturating_sub(b.live_bytes){return Ok(output);}
+    b.with_live_scope(|b|{
+        b.reserve(scratch)?;
+        let world=rig.world(pose,b,c)?;
+        let mut source=[None;16];let mut destination=[None;16];let mut source_conflict=[false;16];let mut destination_conflict=[false;16];
+        let own=|slots:&mut [Option<usize>;16],conflicts:&mut [bool;16],at:usize,subject:usize|{
+            if slots[at].is_some_and(|v|v!=subject){conflicts[at]=true;}
+            slots[at]=Some(subject);
+        };
+        // Include every original projected joint when checking source
+        // exclusivity, even if that joint is temporarily unsupported.
+        for i in 0..target.len(){b.charge(32,c)?;
+            if let Some(at)=region(screen[i]){own(&mut source,&mut source_conflict,at,subjects.owner[i]);}
+            if let Some(d)=target[i]{if let Some(at)=region([screen[i][0]+d[0],screen[i][1]+d[1]]){
+                own(&mut destination,&mut destination_conflict,at,subjects.owner[i]);
+            }}
+        }
+        // One pass over the source population; no repeated filtering per
+        // root before the actual leave-one-branch-out solver.
+        let mut eligible=vec![Vec::new();n];
+        for (i,d) in target.iter().enumerate(){
+            let Some(d)=d else{continue;};let Some(s)=region(screen[i])else{continue;};
+            let Some(t)=region([screen[i][0]+d[0],screen[i][1]+d[1]])else{continue;};
+            if !source_conflict[s]&&!destination_conflict[t]&&source[s]==Some(subjects.owner[i])&&destination[t]==Some(subjects.owner[i]){
+                eligible[subjects.owner[i]].push(i);
+            }
+        }
+        for (slot,&root) in subjects.roots.iter().enumerate(){
+            if target[root].is_some(){continue;}
+            let work=(eligible[slot].len()as u64).saturating_mul(1024);
+            if work>b.max_work.saturating_sub(b.work){break;}
+            // The shared complete world includes each actor's existing
+            // retained root local translation. Return *incremental* world
+            // travel, not an absolute offset relative to another actor.
+            output[slot]=infer_world(rig,&world,branch_ids,target,screen,rest,span,camera,ZERO,
+                eligible[slot].iter().copied(),b,c)?;
+        }
+        Ok(output)
     })
 }

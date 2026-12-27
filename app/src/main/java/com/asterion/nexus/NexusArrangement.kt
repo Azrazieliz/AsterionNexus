@@ -74,6 +74,8 @@ internal object NexusArrangement {
             NexusSoundReview.plan(lines.joinToString("/"),NexusSoundReview.clock(search,barMemory,listOf(bpm,beats,bars).joinToString("x")))
                 .also{require(it.sections==sections)}
         }
+        val dynamicsSource=if(route==null&&approvedTask==null&&artist!=null&&NexusArtistReferenceDynamics.accepts(artist))
+            NexusArtistReferenceDynamics.source(c,artist,signal) else null
         val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E05",listOfNotNull(artist),signal)
         approvedTask?.soundCondition(knowledge)
         val record=JSONObject().put("schema","nexus.sound-arrangement/3").put("revision",pin.revision).put("executable",pin.sha)
@@ -81,6 +83,7 @@ internal object NexusArrangement {
             .apply{if(durationUs==null)put("bars",count).put("beats",beats).put("bpm",bpm)
                 else put("clock","elapsed-sample/1").put("durationUsPerSection",durationUs)}
             .put("choices",JSONArray(lines)).put("rules",knowledge)
+        dynamicsSource?.let{record.put("artistReferenceDynamics",it)}
         route?.mark(record)
         approvedTask?.let{record.put("signedTask",it.witness())}
         if(barMemory)record.put("barPolicy",NexusSoundPulse.POLICY)
@@ -132,15 +135,20 @@ internal object NexusArrangement {
         return NexusVisualKnowledge.read(c,pin,signal){native->
             approvedTask?.verifyNative(native,signal)
             var learnedRoute:JSONObject?=if(route==null&&approvedTask==null)NexusAudioRoutePin.retain(c,"E05",basis,pin.revision,null)else null
+            var conditionedBrief=brief
             fun invoke(q:JSONObject):JSONObject{
                 signal.throwIfCanceled()
                 learnedRoute?.let{q.put("specialistRoute",it)}
-                val response=JSONObject(native.request(q.put("method","nativeSoundSequence").put("instruction",brief)
+                val response=JSONObject(native.request(q.put("method","nativeSoundSequence").put("instruction",conditionedBrief)
                     .put("expected",pin.revision).toString()))
                 require(response.getString("revision")==pin.revision)
                 return response
             }
             val layout=invoke(JSONObject().put("mode","inspect").put("chooseSpecialistRoute",route==null&&approvedTask==null&&learnedRoute==null))
+            if(dynamicsSource!=null){
+                conditionedBrief=NexusArtistReferenceDynamics.condition(brief,dynamicsSource,layout.getInt("contextCapacity"))
+                record.put("artistReferenceDynamicsConditioned",conditionedBrief!=brief)
+            }
             if(route==null&&approvedTask==null&&learnedRoute==null)learnedRoute=NexusAudioRoutePin.retain(c,"E05",basis,pin.revision,layout.optJSONObject("specialistRoute"))
             layout.remove("specialistRoute")
             learnedRoute?.let{record.put("specialistRoute",it)}
@@ -440,7 +448,7 @@ internal object NexusArrangement {
                                     if(planned[first]!=planned[section]){
                                         require(record.optString("automaticVariedReturnPolicy")==NexusSoundOriginalReturn.POLICY)
                                         put("variationPolicy",NexusSoundOriginalReturn.POLICY)
-                                        put("sourcePhrase",planned[first]);put("targetPhrase",planned[section]);put("instruction",brief)
+                                        put("sourcePhrase",planned[first]);put("targetPhrase",planned[section]);put("instruction",conditionedBrief)
                                     }
                                 })
                         }

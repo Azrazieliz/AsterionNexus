@@ -30,6 +30,7 @@ fn collect(condition:&Value,rule:&Value,groups:&mut Groups,b:&mut Budget,c:&Atom
     groups.entry((side.into(),path.into())).or_default().push(Bound{rule:id.into(),span:rule["span"].clone(),value});
     Ok(())
 }
+#[path="native_creator_method_relations.rs"]mod relations;
 fn exact_constraints(rows:&[Bound])->Vec<Value>{
     rows.iter().map(|r|json!({"rule":r.rule,"sourceSpan":r.span,"requirement":match &r.value{
         Requirement::Scalar{value,op,unit}=>json!({"value":value,"op":op,"unit":unit}),
@@ -140,7 +141,13 @@ fn evaluate(policy:&Value,case:&Value,native:&Value,b:&mut Budget,c:&AtomicBool)
     crate::knowledge_native::written_rules::evaluate(policy,case,native,|cost|b.charge(cost,c))
 }
 pub(super) fn diagnose_budgeted(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
-    let result=b.with_live_scope(|b|diagnose(candidate,b,c));
+    diagnose_budgeted_policy(candidate,false,b,c)
+}
+pub(super) fn diagnose_relational_budgeted(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    diagnose_budgeted_policy(candidate,true,b,c)
+}
+fn diagnose_budgeted_policy(candidate:&Value,relational:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let result=b.with_live_scope(|b|diagnose_policy(candidate,relational,b,c));
     let report=match result{
         Ok(report)=>report,
         Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>{
@@ -156,7 +163,8 @@ pub(super) fn diagnose_budgeted(candidate:&Value,b:&mut Budget,c:&AtomicBool)->R
     }
     Ok(report)
 }
-pub(super) fn diagnose(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+pub(super) fn diagnose(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{diagnose_policy(candidate,false,b,c)}
+fn diagnose_policy(candidate:&Value,relational:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     if candidate["derivative"]!="K02"{return Ok(None)}
     let policy=&candidate["data"]["methodology"]["writtenPolicy"];
     let(Some(source),Some(rules))=(policy["source"].as_str(),policy["rules"].as_array())else{return Ok(None)};
@@ -173,14 +181,23 @@ pub(super) fn diagnose(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opt
         b.charge(1,c)?;
         if rule["kind"]=="constraint"&&rule.get("exceptions").is_none(){collect(&rule["condition"],rule,&mut groups,b,c)?;}
     }
-    if groups.is_empty(){return Ok(None)}
+    let joint=if relational{Some(relations::construct(rules,&groups,b,c)?)}else{None};
+    if groups.is_empty()&&joint.as_ref().is_none_or(|j|j.covered.is_empty()){return Ok(None)}
     let roster=rules.iter().map(|rule|json!({"id":rule["id"],"kind":rule["kind"],"span":rule["span"]})).collect::<Vec<_>>();
     let mut roster=roster;roster.sort_by(|a,z|a["id"].as_str().cmp(&z["id"].as_str()));
     let roster_digest=crate::operative::digest_metered("creator-written-methodology-rule-roster/1",&json!(roster),&mut|n|b.charge(n,c))?;
     let source_root=format!("{:x}",Sha256::digest(source.as_bytes()));
     let mut case=json!({});let mut native=json!({});let mut failures=Vec::new();let mut negative=BTreeMap::new();let mut collision=false;
+    if let Some(joint)=&joint{
+        for((side,path),value)in &joint.assignments{
+            b.charge(1,c)?;collision|=!insert(if side=="case"{&mut case}else{&mut native},path,value.clone(),b,c)?;
+        }
+        failures.extend(joint.failures.iter().cloned());
+        for((side,path),value)in &joint.exercised{negative.insert((side,path),value.clone());}
+    }
     for((side,path),rows)in &groups{
         b.charge(1,c)?;
+        if joint.as_ref().is_some_and(|j|j.covered.contains(&(side.clone(),path.clone()))){continue}
         let (value,contradiction,exercise)=if matches!(rows[0].value,Requirement::Order{..}){procedure(rows,b,c)?}else{let(v,e)=scalar(rows,b,c)?;(v,e,None)};
         if let Some(contradiction)=contradiction{
             failures.push(json!({"from":side,"path":path,"proof":contradiction,"requirements":exact_constraints(rows)}));
@@ -223,11 +240,23 @@ pub(super) fn diagnose(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opt
         if !implicated.contains(id){protected.insert(id,digest);}
     }
     let policy_digest=crate::operative::digest_metered("creator-written-methodology-exact-policy/1",policy,&mut|n|b.charge(n,c))?;
-    let detail=json!({"sourceSha256":source_root,"policyDigest":policy_digest,"ruleRosterDigest":roster_digest,"exactRuleRoster":roster,
+    let mut detail=json!({"sourceSha256":source_root,"policyDigest":policy_digest,"ruleRosterDigest":roster_digest,"exactRuleRoster":roster,
         "ruleDigests":rule_digests,"protectedNonimplicatedRules":protected,"impossibleNecessaryConstraints":failures,
         "positiveSyntheticWitness":{"case":case,"native":native,"actualEvaluatorResult":positive},"negativeProcedureExercises":trials,
         "stateAddressCollision":collision,"authorMeaningEstablished":false,"actualProductionQualityEstablished":false,
         "syntheticWitnessNotTrainingLabel":true});
+    if let Some(joint)=&joint{
+        detail["jointExactIntegerComparisonAddresses"]=json!(joint.covered);
+        detail["jointRelationalNegativeExerciseAddresses"]=json!(joint.exercised.keys().collect::<Vec<_>>());
+        let mut procedure=Vec::new();let mut relative=Vec::new();
+        for trial in detail["negativeProcedureExercises"].take().as_array().into_iter().flatten(){
+            let address=&trial["mutatedAddress"];
+            let key=address["from"].as_str().zip(address["path"].as_str()).map(|(side,path)|(side.to_owned(),path.to_owned()));
+            if key.is_some_and(|k|joint.exercised.contains_key(&k)){relative.push(trial.clone());}else{procedure.push(trial.clone());}
+        }
+        detail["negativeProcedureExercises"]=json!(procedure);
+        detail["negativeRelationalExercises"]=json!(relative);
+    }
     let row=json!({"path":"/data/methodology/writtenPolicy","sourceRoot":source_root,"left":"written-policy-native-witness","right":roster_digest,
         "predicate":"construct-executable-methodology-witness","metric":Value::Null,"state":state,"exactSourceContradiction":state=="contradicted",
         "observations":[{"association":"exact-native-written-methodology-witness","actual":detail}],"canonicalTruth":false});
@@ -305,6 +334,33 @@ pub(super) fn diagnose(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opt
         assert_eq!(revised["bounded_search"]["sourceGrounding"]["supported"],1);
         assert_eq!(super::super::choose(&original,&unrelated,&mut b,&c)?,original);
         assert_eq!(super::super::choose(&original,&revised,&mut b,&c)?["values"][0]["composition"]["repairedClaims"],1);
+        Ok(())
+    }
+
+    #[test]fn joint_relative_operands_construct_actual_witness_and_exact_impossible_cycle()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
+        let source="Measure setup and payoff; preserve ordering and exact minimum.";
+        let rule=|id:&str,condition:Value|json!({"id":id,"kind":"constraint","span":{"startByte":0,"endByte":source.len()},"condition":condition});
+        let compare=|left:&str,right:&str,op:&str|json!({"compare":{
+            "left":{"from":"native","path":left},"right":{"from":"native","path":right},"op":op}});
+        let mut q=json!({"derivative":"K02","data":{"methodology":{"writtenPolicy":{"schema":"asterion.written-method-rules/6","source":source,
+            "rules":[rule("a",compare("/setup","/payoff","lt")),rule("b",compare("/payoff","/ending","le")),
+                rule("minimum",json!({"from":"native","path":"/setup","op":"ge","value":5}))]}}}});
+        let old=diagnose(&q,&mut b,&c)?.unwrap();assert_eq!(old["state"],"unresolved");
+        let actual=diagnose_relational_budgeted(&q,&mut b,&c)?.unwrap();
+        assert_eq!(actual["state"],"supported");
+        let witness=&actual["observations"][0]["actual"]["positiveSyntheticWitness"];
+        assert_eq!(witness["actualEvaluatorResult"]["constraintsSatisfied"],true);
+        assert!(witness["native"]["setup"].as_i64().unwrap()>=5);
+        assert!(witness["native"]["payoff"].as_i64()>witness["native"]["setup"].as_i64());
+        let rows=&actual["observations"][0]["actual"]["negativeRelationalExercises"];
+        assert!(!rows.as_array().unwrap().is_empty());assert_eq!(rows[0]["actualEvaluatorResult"]["constraintsSatisfied"],false);
+        q["data"]["methodology"]["writtenPolicy"]["rules"].as_array_mut().unwrap().push(rule("impossible",compare("/ending","/setup","le")));
+        let impossible=diagnose_relational_budgeted(&q,&mut b,&c)?.unwrap();
+        assert_eq!(impossible["state"],"contradicted");assert_eq!(impossible["exactSourceContradiction"],true);
+        let proof=&impossible["observations"][0]["actual"];
+        assert_eq!(proof["impossibleNecessaryConstraints"][0]["proof"]["reason"],"strict-integer-relational-positive-cycle");
+        assert!(proof["protectedNonimplicatedRules"].get("minimum").is_some());
         Ok(())
     }
 

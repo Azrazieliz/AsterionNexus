@@ -94,6 +94,11 @@ internal object CoreOwnerArtworkEvidence {
             edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,scope TEXT NOT NULL,
             PRIMARY KEY(edition,authority,source_sha,scope)
         )""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_population_raster_features (
+            edition TEXT NOT NULL,authority INTEGER NOT NULL,scope TEXT NOT NULL,
+            raster_key TEXT NOT NULL,feature_digest TEXT NOT NULL,source_sha TEXT NOT NULL,
+            PRIMARY KEY(edition,authority,scope,raster_key,feature_digest)
+        )""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_population_moments (
             edition TEXT NOT NULL,authority INTEGER NOT NULL,scope TEXT NOT NULL,count INTEGER NOT NULL,
             sums TEXT NOT NULL,squares TEXT NOT NULL,PRIMARY KEY(edition,authority,scope)
@@ -179,13 +184,15 @@ internal object CoreOwnerArtworkEvidence {
         return value
     }
 
-    /** One unlabeled feature contribution per byte-identical original and
-     * scope. This is population adaptation, not pseudo-labeling. Each new
-     * original updates the sufficient statistics in the same transaction. */
+    /** One unlabeled contribution per exact original and scope. A
+     * losslessly re-encoded raster with the identical actual projected
+     * feature vector is also one numerical observation, not a new
+     * independent example. This never applies perceptual duplicate guesses. */
     private fun observePopulation(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,evidence:JSONObject):Boolean{
         val learned=evidence.optJSONObject("learnedFeatures")?.takeIf{it.optBoolean("learningAllowed")}?:return false
         var changed=false
         val source=evidence.getJSONObject("original").getString("sha256")
+        val raster=CoreE08RasterWitness.key(evidence.optJSONObject("decodedRasterWitness"),source)
         fun retain(scope:String,vectors:List<JSONArray>){
             val mean=CoreE08LearningRecovery.normalizedMean(vectors)?:return
             val d=mean.size
@@ -198,6 +205,19 @@ internal object CoreOwnerArtworkEvidence {
                 put("edition",ref.edition);put("authority",ref.authority);put("source_sha",source);put("scope",scope)
             },SQLiteDatabase.CONFLICT_IGNORE)
             if(inserted<0)return
+            if(raster!=null){
+                val digest=CoreE08LearningRecovery.exactFeatureDigest(mean)
+                val independent=db.insertWithOnConflict("fusion_e08_population_raster_features",null,ContentValues().apply{
+                    put("edition",ref.edition);put("authority",ref.authority);put("scope",scope)
+                    put("raster_key",raster);put("feature_digest",digest);put("source_sha",source)
+                },SQLiteDatabase.CONFLICT_IGNORE)>=0
+                // Same decoder samples alone are not sufficient: a changed
+                // actual perception context can produce a distinct vector.
+                // Preserve that view if its exact numerical witness differs.
+                // The source scope is terminal either way, so future runs
+                // neither download it again nor claim a new increment.
+                if(!independent)return
+            }
             val sums=JSONArray();val squares=JSONArray()
             for(i in 0 until d){sums.put((previous?.second?.getDouble(i)?:0.0)+mean[i])
                 squares.put((previous?.third?.getDouble(i)?:0.0)+mean[i]*mean[i])}
@@ -475,7 +495,8 @@ internal object CoreOwnerArtworkEvidence {
             put("prior_proof",retained.proof);put("source_sha",source);put("features",features.toString())
         })
         markProjection(db,ref,imageId,revision,retained.proof,source,features)
-        return observePopulation(db,ref,JSONObject().put("original",old.getJSONObject("original")).put("learnedFeatures",features))
+        return observePopulation(db,ref,JSONObject().put("original",old.getJSONObject("original")).put("learnedFeatures",features)
+            .also{old.optJSONObject("decodedRasterWitness")?.let{witness->it.put("decodedRasterWitness",witness)}})
     }
 
     /** Materialize the native observations into the existing searchable

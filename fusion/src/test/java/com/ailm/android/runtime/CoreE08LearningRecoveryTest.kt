@@ -22,6 +22,13 @@ class CoreE08LearningRecoveryTest{
         projection.put("subjects",cancelledViews).put("groupCount",2)
         assertTrue(CoreE08LearningRecovery.complete(projection,false,false,true)) // no eligible pooled direction
     }
+    @Test fun exactProjectedFeatureDigestDoesNotMergeSmallRealVariation(){
+        val a=CoreE08LearningRecovery.exactFeatureDigest(doubleArrayOf(1.0,0.0))
+        assertEquals(a,CoreE08LearningRecovery.exactFeatureDigest(doubleArrayOf(1.0,-0.0)))
+        assertNotEquals(a,CoreE08LearningRecovery.exactFeatureDigest(doubleArrayOf(1.0,Double.MIN_VALUE)))
+        assertNotEquals(a,CoreE08LearningRecovery.exactFeatureDigest(doubleArrayOf(1.0,0.0,0.0)))
+        assertNotEquals(a,CoreE08LearningRecovery.exactFeatureDigest(doubleArrayOf(0.0,1.0)))
+    }
     @Test fun recoveredFeaturesAreBoundToPriorReceiptSourceAndRealCheckpoint(){
         val hash="a".repeat(64);val proof="b".repeat(64)
         val checkpoint=JSONObject().put("task","task").put("checkpoint","actual").put("stage",2)

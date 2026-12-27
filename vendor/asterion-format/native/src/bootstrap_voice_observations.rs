@@ -101,7 +101,10 @@ pub(super) fn collect(request: &Value, work: &Work, b: &mut Budget<'_>) -> Resul
     let source = &arch["source"];
     let assets = &source["ownedAssets"];
     let policy = &assets["initialVoice"];
-    exact(policy, &["observations", "declaredBoundaries"])?;
+    if policy.get("spokenFlow").is_some(){
+        exact(policy,&["observations","declaredBoundaries","spokenFlow"])?;
+        storage::verify_spoken_flow(request,b)?.ok_or("E_EVIDENCE: spoken flow lowering source")?;
+    }else{exact(policy, &["observations", "declaredBoundaries"])?;}
     if request["profile"] != "E06"
         || assets["tokenizer"] != json!({"merges":[]})
         || policy["declaredBoundaries"].as_array().is_none_or(|v| {
@@ -172,6 +175,10 @@ pub(super) fn collect(request: &Value, work: &Work, b: &mut Budget<'_>) -> Resul
                     let annotation=parse(text.as_bytes(),b)?;
                     if annotation["waveSha256"]!=id(0)? || annotation["schema"]!="asterion.voice-observation/1" {
                         return Err("E_EVIDENCE: Voice label belongs to another original".into())
+                    }
+                    if policy.get("spokenFlow").is_some()&&matches!(role,"speech-transcription"|"acoustic-alignment"){
+                        if originals.get(id(1)?).and_then(Value::as_str)!=Some(text){return Err("E_INTEGRITY: exact spoken flow paired readback".into())}
+                        observed.insert(id(1)?);
                     }
                     out.push((id(1)?,"application/json",text.as_bytes().to_vec()));
                 }

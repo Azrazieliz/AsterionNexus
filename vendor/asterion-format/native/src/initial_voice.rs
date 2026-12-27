@@ -9,6 +9,8 @@ use std::collections::{BTreeMap,BTreeSet};
 
 #[path = "initial_voice_flow.rs"]
 pub(super) mod flow;
+#[path="initial_voice_spoken_flow.rs"]
+pub(super) mod spoken_flow;
 pub(super) const FLOW_SOURCE: &str = "asterion.voice-flow-source/1";
 pub(super) const PERFORMANCE_SOURCE: &str = "asterion.voice-performance-source/1";
 pub(crate) const MIXED_CODEC: &str = "asterion.voice-observed-speech-and-song-codec/1";
@@ -442,8 +444,10 @@ fn verify_mixed_roster(request:&Value,b:&mut Budget<'_>)->Result<()>{
     };
     let speech=members("speech-transcription")?;let alignment=members("acoustic-alignment")?;
     if speech.len()!=1||alignment.len()!=1||speech[0]["evidence"][0]!=alignment[0]["evidence"][0]{return Err("E_EVIDENCE: shared actual spoken source".into())}
-    let sung=members("waveform-flow")?;
-    if sung.len()!=1{return Err("E_EVIDENCE: exact selected sung controls".into())}
+    let spoken=spoken_flow::verify(request,b)?;
+    let all_flow=members("waveform-flow")?;
+    let sung=all_flow.iter().filter(|r|spoken.as_ref().is_none_or(|pin|r["evidence"]!=json!([pin]))).collect::<Vec<_>>();
+    if sung.len()!=1||all_flow.len()!=1+usize::from(spoken.is_some()){return Err("E_EVIDENCE: exact selected sung controls".into())}
     let hash=sung[0]["evidence"][0].as_str().ok_or("E_EVIDENCE: sung controls digest")?;
     let raw=operative::field(&source["ownedAssets"]["initialVoice"]["observations"],hash)?;
     if digest(raw.as_bytes())!=hash{return Err("E_INTEGRITY: exact sung controls".into())}
@@ -452,7 +456,39 @@ fn verify_mixed_roster(request:&Value,b:&mut Budget<'_>)->Result<()>{
     let expected=BTreeSet::from([speech[0]["evidence"][0].as_str().ok_or("E_EVIDENCE: spoken original digest")?,operative::field(&controls,"waveSha256")?]);
     let found=selected.iter().map(|s|s["evidence"].as_array().filter(|v|v.len()==1).and_then(|v|v[0].as_str()).ok_or("E_EVIDENCE: exact codec original")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
     if expected.len()!=2||expected.contains("")||selected.len()!=2||found!=expected{return Err("E_EVIDENCE: mixed codec must cover exact spoken and sung originals".into())}
+    // The flow encoder reads the previous committed codec state. Merely
+    // listing a second source or training it in the same uncommitted slice
+    // is not evidence that either flow domain ever saw the mixed codec.
+    let acquisition=&request["proposal"]["acquisition"];
+    let steps=acquisition["steps"].as_u64().filter(|n|*n>0).ok_or("E_MODEL: signed mixed Voice training length")?;
+    let checkpoint=acquisition["checkpoint_every"].as_u64().filter(|n|*n>0).ok_or("E_MODEL: signed mixed Voice checkpoint interval")?;
+    mixed_course(schedule,steps,checkpoint,all_flow.len(),b)?;
     Ok(())
+}
+
+fn mixed_course(schedule:&[Value],steps:u64,checkpoint:u64,flow_count:usize,b:&mut Budget<'_>)->Result<()>{
+    if checkpoint==0||steps==0||!(1..=2).contains(&flow_count){return Err("E_MODEL: exact mixed Voice course".into())}
+    let mut stages=Vec::new();let mut total=0u64;
+    for row in schedule{
+        let weight=row["weight"].as_u64().filter(|n|*n>0).ok_or("E_MODEL: mixed Voice schedule weight")?;
+        total=total.checked_add(weight).ok_or("E_LIMIT: mixed Voice schedule weight")?;
+        stages.push((total,row["corpus"].as_str().ok_or("E_MODEL: mixed Voice curriculum role")?));
+    }
+    if total==0{return Err("E_MODEL: empty mixed Voice schedule".into())}
+    let mut codec=0u64;let mut committed=0u64;let mut flow=0usize;let mut delivered=vec![false;flow_count];
+    for step in 0..steps{
+        b.charge(stages.len()as u64,0)?;
+        if step%checkpoint==0{committed=codec;}
+        let role=stages.iter().find(|(z,_)|step%total<*z).ok_or("E_MODEL: mixed Voice schedule")?.1;
+        if role=="waveform-codec"{codec=codec.checked_add(1).ok_or("E_LIMIT: mixed Voice codec visits")?;}
+        if role=="waveform-flow"{
+            if committed==0{return Err("E_INCOMPLETE: first flow requires committed Voice codec".into())}
+            if committed>=2{delivered[flow%flow_count]=true;}
+            flow=flow.checked_add(1).ok_or("E_LIMIT: mixed Voice flow visits")?;
+        }
+        if delivered.iter().all(|v|*v){return Ok(())}
+    }
+    Err("E_INCOMPLETE: each selected Voice flow original requires a visit after the mixed codec sources are committed".into())
 }
 
 // Reproduce the same observation on every read-only reopen. A hash-valid
@@ -526,6 +562,19 @@ mod observation_memo_tests{
         assert!(observe(&old,"waveform-codec",&sung,&mut memo,&mut b)?.get("media_valid").is_none());
         let mut tampered=spoken;tampered["evidence"][0]=json!("a".repeat(64));
         assert!(observe(&request,"waveform-codec",&tampered,&mut memo,&mut b).is_err());
+        Ok(())
+    }
+    #[test]fn mixed_course_requires_real_committed_encoder_for_every_flow_domain()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
+        let roles=["phonology","singing-score","singing-alignment","vocal-identity-construction","speech-transcription","acoustic-alignment","performance","waveform-codec","waveform-flow"];
+        let stages=roles.iter().map(|v|json!({"corpus":v,"weight":1})).collect::<Vec<_>>();
+        assert!(mixed_course(&stages,16,4,1,&mut b).is_err());
+        assert!(mixed_course(&stages,18,4,1,&mut b).is_err());
+        mixed_course(&stages,27,4,1,&mut b)?;
+        assert!(mixed_course(&stages,27,4,2,&mut b).is_err());
+        mixed_course(&stages,36,4,2,&mut b)?;
+        mixed_course(&stages,27,1,2,&mut b)?;
+        assert!(mixed_course(&stages,36,3,2,&mut b).is_err());
         Ok(())
     }
     #[test]fn one_original_clock_feeds_several_exact_voice_roles()->Result<()>{

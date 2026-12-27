@@ -6,6 +6,7 @@ import android.util.AtomicFile
 import android.util.Base64
 import org.asterion.runtime.InitialAcquisition
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -26,6 +27,7 @@ internal object NexusPortableLearning {
     class Capacity(message:String):IllegalStateException(message)
     private val p=NexusCorpusProtocol
     private const val SCHEMA="nexus.portable-learning-capsule/1"
+    private const val PAIR_SCHEMA="nexus.portable-learning-pair/1"
     private const val MAX_STORAGE=NexusCreatorSpans.STORAGE_LIMIT
     private const val META=16 shl 10
     private data class Span(val sha:String,val native:String,val bytes:Long)
@@ -183,33 +185,48 @@ internal object NexusPortableLearning {
             require(p.hex(raw.digest())==span.sha&&p.hex(native.digest())==span.native){"Portable optimizer span digest differs"}
         }finally{buffer.fill(0)}
     }
-    private fun validate(packet:Packet,current:NexusIntegratedExecutables.Revision,origin:JSONObject) {
-        val row=packet.metadata;val pin=current.binding;val old=origin.getJSONArray("lineage").getJSONObject(0)
+    /** Authenticate an envelope as transport data. This is not enrollment
+     * authority: only validate() binds a selected packet to an independently
+     * reopened Executable and its exact historical signer. The other member
+     * of a pair can be checked and skipped even if its package is offline. */
+    private fun validateTransport(packet:Packet,profile:String) {
+        val row=packet.metadata
         fields(row,"schema","profile","namespace","sourceRevision","sourceSha256","requestSha256","checkpointSha256",
             "historicalSignerSha256","historicalJob","publicSpki","requestSignature","progressSignature","approvalAvailable")
-        require(row.getString("schema")==SCHEMA&&row.getString("profile")==pin.profile&&
-            row.getString("namespace")==pin.namespace&&row.getString("sourceRevision")==pin.revision&&
-            row.getString("sourceSha256")==pin.sha){"Select the exact authenticated Executable edition before importing its learning checkpoint"}
-        for(key in listOf("requestSha256","checkpointSha256"))require(row.getString(key)==old.getString(key))
-        require(digest(packet.request)==old.getString("requestSha256")&&digest(packet.progress)==old.getString("checkpointSha256")&&
-            row.getString("historicalSignerSha256")==old.getString("signerSha256"))
+        require(row.getString("schema")==SCHEMA&&row.getString("profile")==profile)
+        hash(row.getString("sourceRevision"));hash(row.getString("sourceSha256"))
+        require(digest(packet.request)==hash(row.getString("requestSha256"))&&
+            digest(packet.progress)==hash(row.getString("checkpointSha256")))
+        val signer=hash(row.getString("historicalSignerSha256"))
         val publicKey=KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(decode(row.getString("publicSpki"),512)))
         val verified=InitialAcquisition.verifyPortableJournal(packet.request,decode(row.getString("requestSignature"),128),
-            packet.progress,decode(row.getString("progressSignature"),128),publicKey,rawHash(old.getString("signerSha256")))
+            packet.progress,decode(row.getString("progressSignature"),128),publicKey,rawHash(signer))
         require(verified.size==2&&verified[0].contentEquals(packet.request)&&verified[1].contentEquals(packet.progress))
         val request=NexusJournalWire.decode(packet.request,NexusJournalWire.request)
         val progress=NexusJournalWire.decode(packet.progress,NexusJournalWire.progress)
         require(NexusCreatorSpans.scopeMaximum(progress)==NexusCreatorSpans.maximum(request))
         val job=request.getString("job");require(p.uuid.matches(job)&&job==row.getString("historicalJob")&&
-            progress.getString("job")==job&&request.getString("profile")==pin.profile&&progress.getString("profile")==pin.profile&&
+            progress.getString("job")==job&&request.getString("profile")==profile&&progress.getString("profile")==profile&&
             progress.getBoolean("complete")&&progress.getString("requestSha256")==row.getString("requestSha256")&&
-            progress.getString("signerSha256")==old.getString("signerSha256"))
-        val count=checkNotNull(NexusGenesisInput.terminal(request,job,pin.profile))
+            progress.getString("signerSha256")==signer)
+        val count=checkNotNull(NexusGenesisInput.terminal(request,job,profile))
         require(progress.getJSONObject("checkpoint").getLong("step")==count.toLong())
-        require(row.getBoolean("approvalAvailable")==(packet.approval!=null))
-        packet.approval?.let{require(digest(it)==old.getString("approvalBinding"))}
+        require(row.getBoolean("approvalAvailable")== (packet.approval!=null))
         packet.bind(progress)
         require(inventory(packet)<=MAX_STORAGE){"The exact optimizer checkpoint and signed metadata exceed the native recovery storage envelope"}
+    }
+    private fun validate(packet:Packet,current:NexusIntegratedExecutables.Revision,origin:JSONObject) {
+        val row=packet.metadata;val pin=current.binding;val old=origin.getJSONArray("lineage").getJSONObject(0)
+        require(row.getString("profile")==pin.profile&&row.getString("namespace")==pin.namespace&&
+            row.getString("sourceRevision")==pin.revision&&row.getString("sourceSha256")==pin.sha){
+            "Select the exact authenticated Executable edition before importing its learning checkpoint"
+        }
+        for(key in listOf("requestSha256","checkpointSha256"))require(row.getString(key)==old.getString(key))
+        require(row.getString("historicalSignerSha256")==old.getString("signerSha256"))
+        packet.approval?.let{require(digest(it)==old.getString("approvalBinding"))}
+        // The transport verifier receives the exact signer already matched
+        // to the signed embedded edition above, never archive-supplied trust.
+        validateTransport(packet,pin.profile)
     }
     private fun readPacket(dir:File):Packet {
         val metadata=JSONObject(NexusGenesisInput.exact(bounded(file(dir,"capsule.json"),META),META))
@@ -262,42 +279,90 @@ internal object NexusPortableLearning {
     fun clearSelection(c:Context,profile:String){NexusIntegratedExecutables.learningLease(c,profile){
         AtomicFile(file(root(c),"$profile.selection.json")).delete();sync(root(c))
     }}
+    private data class ExportPacket(val packet:Packet,val directory:File)
+    private fun exportSource(c:Context,profile:String,current:NexusIntegratedExecutables.Revision,
+                             journal:JSONObject,signal:CancellationSignal):ExportPacket {
+        val origin=NexusLearningRecovery.origin(c,current,signal);val old=origin.getJSONArray("lineage").getJSONObject(0)
+        require(!journal.optBoolean("weightsOnly")){"Weight-only restart has no historical optimizer state to export"}
+        val source=checkNotNull(NexusCreatorTraining.fullTerminal(c,journal.getString("job"),profile,signal))
+        require(source.requestSha==old.getString("requestSha256")&&source.checkpointSha==old.getString("checkpointSha256")&&
+            source.signer==old.getString("signerSha256")){"Learning journal does not belong to this exact operational edition"}
+        val material=source.portableJournal()
+        val scope=journal.optString("visualScope").takeIf{it.isNotBlank()}?.toByteArray(Charsets.UTF_8)
+            ?.takeIf{it.size<=(1 shl 20)&&digest(it)==old.getString("approvalBinding")}
+        val metadata=JSONObject().put("schema",SCHEMA).put("profile",profile).put("namespace",current.binding.namespace)
+            .put("sourceRevision",current.binding.revision).put("sourceSha256",current.binding.sha)
+            .put("requestSha256",source.requestSha).put("checkpointSha256",source.checkpointSha)
+            .put("historicalSignerSha256",source.signer).put("historicalJob",source.job)
+            .put("publicSpki",base64(material.key.encoded)).put("requestSignature",base64(material.requestSignature))
+            .put("progressSignature",base64(material.progressSignature)).put("approvalAvailable",scope!=null)
+        val packet=Packet(metadata,material.request,material.progress,scope);validate(packet,current,origin)
+        return ExportPacket(packet,material.spans)
+    }
+    private fun header(out:DataOutputStream,packet:Packet){
+        val meta=p.utf8(packet.metadata.toString());require(meta.size<=META)
+        write(out,meta);write(out,packet.request);write(out,packet.progress)
+        out.writeInt(packet.approval?.size?:0);packet.approval?.let(out::write)
+    }
+    private fun header(input:DataInputStream,metadata:JSONObject=JSONObject(NexusGenesisInput.exact(bytes(input,META),META))):Packet{
+        val request=bytes(input,NexusJournalWire.request);val progress=bytes(input,NexusJournalWire.progress)
+        val n=input.readInt();require(n in 0..(1 shl 20))
+        val approval=if(n==0)null else ByteArray(n).also(input::readFully)
+        return Packet(metadata,request,progress,approval)
+    }
+    /** Two separately authenticated editions share only identical exact
+     * numerical content. Their signed optimizer histories remain independent. */
+    private fun union(packets:List<Packet>):List<Span>{
+        require(packets.size in 1..2)
+        if(packets.size==1)return packets.single().spans
+        val result=sortedMapOf<String,Span>();var total=0L
+        for(packet in packets)for(span in packet.spans){
+            val old=result.putIfAbsent(span.sha,span)
+            require(old==null||old==span){"Paired checkpoint span identity conflicts"}
+            if(old==null)total=Math.addExact(total,span.bytes)
+        }
+        require(total<=MAX_STORAGE)
+        return result.values.toList()
+    }
     fun exportCheckpoint(c:Context,profile:String,output:OutputStream,password:CharArray,signal:CancellationSignal,
-                         predecessor:Boolean=false) {
+                         predecessor:Boolean=false):String =
         NexusIntegratedExecutables.learningLease(c,profile){
             val (current,journal)=if(predecessor)NexusIntegratedExecutables.rollbackCheckpoint(c,profile,signal)
                 else {
                     val head=checkNotNull(NexusIntegratedExecutables.current(c,profile,signal)){"No authenticated acquired edition"}
                     head to checkNotNull(NexusIntegratedExecutables.operationalJournal(c,profile)){"The complete historical learning journal is unavailable"}
                 }
-            val origin=NexusLearningRecovery.origin(c,current,signal);val old=origin.getJSONArray("lineage").getJSONObject(0)
-            require(!journal.optBoolean("weightsOnly")){"Weight-only restart has no historical optimizer state to export"}
-            val source=checkNotNull(NexusCreatorTraining.fullTerminal(c,journal.getString("job"),profile,signal))
-            require(source.requestSha==old.getString("requestSha256")&&source.checkpointSha==old.getString("checkpointSha256")&&
-                source.signer==old.getString("signerSha256")){"Learning journal does not belong to this exact operational edition"}
-            val material=source.portableJournal()
-            val scope=journal.optString("visualScope").takeIf{it.isNotBlank()}?.toByteArray(Charsets.UTF_8)
-                ?.takeIf{it.size<=(1 shl 20)&&digest(it)==old.getString("approvalBinding")}
-            val metadata=JSONObject().put("schema",SCHEMA).put("profile",profile).put("namespace",current.binding.namespace)
-                .put("sourceRevision",current.binding.revision).put("sourceSha256",current.binding.sha)
-                .put("requestSha256",source.requestSha).put("checkpointSha256",source.checkpointSha)
-                .put("historicalSignerSha256",source.signer).put("historicalJob",source.job)
-                .put("publicSpki",base64(material.key.encoded)).put("requestSignature",base64(material.requestSignature))
-                .put("progressSignature",base64(material.progressSignature)).put("approvalAvailable",scope!=null)
-            val packet=Packet(metadata,material.request,material.progress,scope);validate(packet,current,origin)
-            val meta=p.utf8(metadata.toString());require(meta.size<=META)
+            val primary=exportSource(c,profile,current,journal,signal)
+            // Default backup retains the exact accepted predecessor too
+            // when its independent journal is available, without a second
+            // copy of unchanged parameter or Adam pages. A single old
+            // archive and an explicitly predecessor-only export stay valid.
+            val secondary=if(predecessor)null else try{
+                val (old,history)=NexusIntegratedExecutables.rollbackCheckpoint(c,profile,signal)
+                exportSource(c,profile,old,history,signal)
+            }catch(_:Exception){signal.throwIfCanceled();null}
+            val entries=listOfNotNull(primary,secondary)
+            val all=union(entries.map{it.packet})
             NexusLearningCapsule.encrypt(output,password,signal){out->
-                write(out,meta);write(out,packet.request);write(out,packet.progress)
-                out.writeInt(scope?.size?:0);scope?.let(out::write);out.writeInt(packet.spans.size)
-                for(span in packet.spans){
-                    signal.throwIfCanceled();val path=spanFile(material.spans,span)
+                if(secondary!=null){
+                    write(out,p.utf8(JSONObject().put("schema",PAIR_SCHEMA).put("profile",profile)
+                        .put("editions",JSONArray(entries.map{it.packet.metadata.getString("sourceSha256")})).toString()))
+                }
+                for(entry in entries)header(out,entry.packet)
+                out.writeInt(all.size)
+                for(span in all){
+                    signal.throwIfCanceled()
+                    val entry=entries.first{it.packet.spans.binarySearchBy(span.sha){part->part.sha}>=0}
+                    val path=spanFile(entry.directory,span)
                     require(Files.isRegularFile(path.toPath(),LinkOption.NOFOLLOW_LINKS)&&path.length()==span.bytes)
                     out.write(span.sha.toByteArray(Charsets.US_ASCII));out.writeLong(span.bytes)
                     path.inputStream().use{transfer(it,out,span,signal,true)}
                 }
             }
+            if(secondary!=null)"Encrypted current and accepted rollback checkpoints saved with shared exact pages."
+            else if(predecessor)"Encrypted accepted rollback checkpoint saved."
+            else "Encrypted current checkpoint saved."
         }
-    }
     // Only immutable private payloads may be adopted. No existing source
     // is opened for writing or chmod'd while decrypting an incoming stream.
     // Mode is sealed after complete verification, before native adoption.
@@ -368,23 +433,46 @@ internal object NexusPortableLearning {
             val stage=staging.directory
             try {
                 val packet=NexusLearningCapsule.decrypt(input,password,signal){source->
-                    val metadata=JSONObject(NexusGenesisInput.exact(bytes(source,META),META))
-                    val request=bytes(source,NexusJournalWire.request);val progress=bytes(source,NexusJournalWire.progress)
-                    val n=source.readInt();require(n in 0..(1 shl 20))
-                    val approval=if(n==0)null else ByteArray(n).also(source::readFully)
-                    val packet=Packet(metadata,request,progress,approval);validate(packet,current,origin)
-                    require(source.readInt()==packet.spans.size)
+                    val marker=JSONObject(NexusGenesisInput.exact(bytes(source,META),META))
+                    val packets=if(marker.optString("schema")==PAIR_SCHEMA){
+                        fields(marker,"schema","profile","editions")
+                        require(marker.getString("profile")==profile)
+                        val ids=marker.getJSONArray("editions")
+                        require(ids.length()==2)
+                        val shas=(0 until ids.length()).map{hash(ids.getString(it))}
+                        require(shas.distinct().size==2&&current.binding.sha in shas){
+                            "Select one of the independently accepted editions in this paired checkpoint"
+                        }
+                        shas.map{sha->
+                            signal.throwIfCanceled()
+                            val exact=header(source)
+                            require(exact.metadata.getString("sourceSha256")==sha)
+                            if(sha==current.binding.sha)validate(exact,current,origin)
+                            else validateTransport(exact,profile)
+                            exact
+                        }
+                    }else listOf(header(source,marker).also{validate(it,current,origin)})
+                    val packet=packets.single{it.metadata.getString("sourceSha256")==current.binding.sha}
+                    val all=union(packets)
+                    require(source.readInt()==all.size)
                     val extent=inventory(packet)
                     if(importLimit!=null&&extent>importLimit)throw Capacity("The verified checkpoint exceeds the chosen size limit.")
                     val same=file(base,retainedId(packet)).takeIf{it.isDirectory}
                     val prior=selection(c,profile)?.takeIf{it.getString("sourceSha256")==current.binding.sha&&
                         it.getString("sourceRevision")==current.binding.revision}?.let{file(base,it.getString("capsule"))}
                     budget.write(extent-packet.spans.sumOf{it.bytes}+META)
-                    persist(file(stage,"capsule.json"),p.utf8(metadata.toString()));persist(file(stage,"request.json"),request)
-                    persist(file(stage,"progress.json"),progress);approval?.let{persist(file(stage,"approval.json"),it)}
-                    for(span in packet.spans){
+                    persist(file(stage,"capsule.json"),p.utf8(packet.metadata.toString()));persist(file(stage,"request.json"),packet.request)
+                    persist(file(stage,"progress.json"),packet.progress);packet.approval?.let{persist(file(stage,"approval.json"),it)}
+                    for(span in all){
                         signal.throwIfCanceled();val name=ByteArray(64).also(source::readFully).toString(Charsets.US_ASCII)
                         require(name==span.sha&&source.readLong()==span.bytes){"Portable checkpoint span roster differs"}
+                        if(packet.spans.binarySearchBy(span.sha){it.sha}<0){
+                            // Authenticate the complete paired stream, but
+                            // allocate local pages only for the selected
+                            // exact edition. No duplicate rollback residency.
+                            transfer(source,null,span,signal,false,budget=budget)
+                            continue
+                        }
                         val dst=spanFile(stage,span)
                         val reuse=sequenceOf(same,prior).filterNotNull().distinct().any{candidate->
                             val available=spanFile(candidate,span)

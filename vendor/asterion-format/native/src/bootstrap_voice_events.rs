@@ -13,6 +13,7 @@ pub(super) fn recover(source:&Value,b:&mut Budget<'_>)->Result<Value>{
     let catalog=object(&assets["initialVoice"],"observations")?;
     let mut role_docs=BTreeMap::new();
     for (sha,raw) in catalog{
+        if assets["initialVoice"]["spokenFlow"]["flow"].as_str()==Some(sha.as_str()){continue}
         b.branch()?;
         let text=raw.as_str().ok_or("E_TYPE: original vocal observation")?;
         let doc=parse(text.as_bytes(),b)?;

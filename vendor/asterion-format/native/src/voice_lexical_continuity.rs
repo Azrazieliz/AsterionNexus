@@ -33,6 +33,7 @@ fn raw<'a>(source:&'a Value,component:&str)->Result<Option<Value>>{
     let Some(rows)=source["ownedAssets"]["initialVoice"]["observations"].as_object()else{return Ok(None)};
     let mut found=None;
     for(k,v)in rows{
+        if source["ownedAssets"]["initialVoice"]["spokenFlow"]["flow"].as_str()==Some(k.as_str()){continue}
         let Some(w)=v.as_str()else{continue};if !w.contains(&format!("\"component\":\"{component}\"")){continue}
         if format!("{:x}",Sha256::digest(w.as_bytes()))!=*k{return Err("E_INTEGRITY: exact Voice lexical observation".into())}
         let d:Value=serde_json::from_str(w)?;if d["component"]==component&&found.replace(d).is_some(){return Ok(None)}

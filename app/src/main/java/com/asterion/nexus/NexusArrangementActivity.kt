@@ -199,7 +199,7 @@ class NexusArrangementActivity:ComponentActivity(){
                     }
                     for(a in artists)Row{
                         Checkbox(chosen===a,{chosen=if(it)a else null;draftArtistMissing=false},enabled=idle)
-                        Text(NexusVisualKnowledge.label(a))
+                        Text(NexusVisualKnowledge.label(a)+(if(NexusArtistReferenceDynamics.accepts(a)&&!a.optBoolean("visual"))" · reference dynamics" else ""))
                     }
                     if(permit==null||full)Row{
                         Checkbox(search,{search=it},enabled=idle)

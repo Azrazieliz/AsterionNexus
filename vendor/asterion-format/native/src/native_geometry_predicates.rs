@@ -767,6 +767,37 @@ fn intersects(first:Triangle,fi:[usize;3],second:Triangle,si:[usize;3],a:&mut Ar
     }Ok(false)
 }
 
+// A transverse crossing requires each open triangle to straddle the
+// other's supporting plane, plus actual finite intersection. Coplanar
+// contact, tangential vertex/edge contact and ordinary face seating are
+// not rejected. This is a discrete geometric observation, not a complete
+// closed-solid penetration or swept collision law.
+fn transverse(first:Triangle,_fi:[usize;3],second:Triangle,_si:[usize;3],a:&mut Arithmetic<'_>)->Result<bool>{
+    for (p,q) in [(first,second),(second,first)]{
+        let (mut pos,mut neg)=(false,false);
+        for v in q{match orient3([p[0],p[1],p[2],v],a)?.sign(){Sign::Plus=>pos=true,Sign::Minus=>neg=true,Sign::NoSign=>{}}}
+        if !pos||!neg{return Ok(false);}
+    }
+    // Require an actual edge sample strictly inside the other triangle,
+    // not merely intersecting at two edge endpoints. Equal intersection
+    // intervals without an interior edge sample are left unclassified.
+    for (p,q) in [(first,second),(second,first)]{for i in 0..3{
+        let segment=[p[i],p[(i+1)%3]];
+        let e=exponent(q.into_iter().flatten().chain(segment.into_iter().flatten()));
+        let p0=a.vector(q[0],e)?;let p1=a.vector(q[1],e)?;let p2=a.vector(q[2],e)?;
+        let origin=a.vector(segment[0],e)?;let end=a.vector(segment[1],e)?;let direction=a.vector_sub(&end,&origin)?;
+        let e1=a.vector_sub(&p1,&p0)?;let e2=a.vector_sub(&p2,&p0)?;
+        let cross=a.cross(&direction,&e2)?;let mut d=a.dot(&e1,&cross)?;
+        if d.sign()==Sign::NoSign{continue;}
+        let s=a.vector_sub(&origin,&p0)?;let mut u=a.dot(&s,&cross)?;let x=a.cross(&s,&e1)?;
+        let mut v=a.dot(&direction,&x)?;let mut n=a.dot(&e2,&x)?;
+        if d.sign()==Sign::Minus{d=-d;u=-u;v=-v;n=-n;}
+        let sum=a.add(&u,&v)?;
+        if u.sign()==Sign::Plus&&v.sign()==Sign::Plus&&n.sign()!=Sign::Minus&&
+            a.compare(&sum,&d)?==Ordering::Less&&a.compare(&n,&d)?!=Ordering::Greater{return Ok(true);}
+    }}Ok(false)
+}
+
 /// Reuse exact dyadic predicates for a retained singleton surface state.
 /// This is an intersection/contact observation, not a penetration conclusion.
 pub(crate) fn singleton_boundary_contact(first:Triangle,fi:[usize;3],second:Triangle,si:[usize;3],b:&mut Budget,c:&AtomicBool)->Result<Option<&'static str>>{
@@ -817,6 +848,14 @@ impl Bvh{
     /// No quadratic conflict collection or repeated pair-map construction.
     pub(crate) fn cross_contact_delta_visit(&self,other:&Self,vertices:&[[usize;3]],domains:&[usize],
         visit:&mut impl FnMut([usize;2],bool,&mut Budget)->Result<()>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        self.cross_incidence_delta(other,vertices,domains,false,visit,b,c)
+    }
+    pub(crate) fn cross_transverse_delta(&self,other:&Self,vertices:&[[usize;3]],domains:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        self.cross_incidence_delta(other,vertices,domains,true,&mut|_,_,_|Ok(()),b,c)
+    }
+    fn cross_incidence_delta(&self,other:&Self,vertices:&[[usize;3]],domains:&[usize],strict:bool,
+        visit:&mut impl FnMut([usize;2],bool,&mut Budget)->Result<()>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        let predicate:fn(Triangle,[usize;3],Triangle,[usize;3],&mut Arithmetic<'_>)->Result<bool>=if strict{transverse}else{intersects};
         if self.triangles.len()!=other.triangles.len()||vertices.len()!=self.triangles.len()||domains.len()!=vertices.len(){
             return Err("E_SCOPE: identical original face and component roster for contact comparison".into());
         }
@@ -842,13 +881,13 @@ impl Bvh{
                         if (0..3).any(|axis|p.bounds.upper[axis]<q.bounds.lower[axis]||q.bounds.upper[axis]<p.bounds.lower[axis]){continue;}
                         tested=tested.checked_add(1).ok_or("E_LIMIT: actual contact checks")?;
                         let mut ar=Arithmetic{budget:b,cancel:c};
-                        if !intersects(p.points,vertices[i],q.points,vertices[j],&mut ar)?{continue;}
+                        if !predicate(p.points,vertices[i],q.points,vertices[j],&mut ar)?{continue;}
                         contacts=contacts.checked_add(1).ok_or("E_LIMIT: actual contact count")?;
                         let x=&comparison.triangles[i];let y=&comparison.triangles[j];
                         // Unchanged triangle bytes retain exactly the same
                         // predicate result, even if BVH traversal order changed.
                         if (p.points==x.points&&q.points==y.points)||
-                           intersects(x.points,vertices[i],y.points,vertices[j],&mut ar)?{continue;}
+                           predicate(x.points,vertices[i],y.points,vertices[j],&mut ar)?{continue;}
                         changed=changed.checked_add(1).ok_or("E_LIMIT: actual contact changes")?;
                         let pair=[i.min(j),i.max(j)];if first_change.is_none_or(|old|pair<old){first_change=Some(pair);}
                         visit(pair,introduced,ar.budget)?;

@@ -10,6 +10,7 @@ internal object NexusArtworkPhysicalReference {
     const val SOURCE="asterion.theme-radiometric-scene/1"
     const val VIEW="asterion.artwork-physical-reference/1"
     const val RECEIPT="asterion.artwork-authored-radiometric-observation/1"
+    const val PACKED_RESIDUAL="asterion.artwork-physical-packed-residual/1"
     const val DETAIL="asterion.artwork-authored-physical-detail/1"
     const val PARTITION="asterion.artwork-character-material-partition/1"
     const val FOUNDATION="asterion.artwork-authored-camera-foundation/1"
@@ -85,6 +86,17 @@ internal object NexusArtworkPhysicalReference {
             actual.getLong("changedLatentCells")>=0&&actual.getLong("changedLatentCodes")>=actual.getLong("changedLatentCells")&&
             (actual.getLong("changedLatentCells")==0L||actual.getBoolean("nativeSourceEncoderExecuted"))&&
             !actual.getBoolean("establishedMaterialIdentity")&&actual.getString("artisticAcceptance")=="unreviewed")
+        actual.optJSONObject("packedResidual")?.let{packed->
+            val observed=packed.getLong("actualObservedSamples");val changed=packed.getLong("actualChangedSamples")
+            require(packed.getString("schema")==PACKED_RESIDUAL&&observed in 0L..covered&&changed in 0L..observed&&packed.getInt("packingPhase")>=1&&
+                packed.getLong("additionalPhysicalRays")==0L&&!packed.getBoolean("rawSourcePixelsPasted"))
+            when(packed.getString("state")){
+                "actual-learned-residual"->{require(observed>0&&packed.getInt("packingPhase")>1&&x%packed.getInt("packingPhase")==0&&y%packed.getInt("packingPhase")==0)
+                    val route=packed.getJSONObject("baseSpecialistRoute");require(route.getString("schema")=="asterion.explicit-specialist-route/1"&&route.getJSONArray("active").length()==0&&!route.getBoolean("competenceVerified"));packed.getBoolean("styleLuminanceOnly")}
+                "no-supported-aperture","resource-deferred","head-unavailable","phase-unavailable"->require(observed==0L)
+                else->error("Unknown actual physical packed residual state")
+            }
+        }
         if(covered>0){
             require(actual.getJSONArray("clip").toString()==JSONArray(listOf(ox.toLong(),oy.toLong(),rx-ox,ry-oy)).toString()&&
                 actual.getJSONArray("actualSensorOrigin").toString()==JSONArray(listOf(ox-fit[0],oy-fit[1])).toString()&&actual.getJSONArray("sampleCountRange").getLong(0)>=2&&

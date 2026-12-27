@@ -95,7 +95,13 @@ pub(in super::super) fn derive(request:&Value,checked:&Checked,saved:&Value,stor
         let numeric=b.limits.memory_bytes.checked_sub(scratch+held).ok_or("E_RESOURCE_EXHAUSTED: Voice codec workspace")?;
         let program=voice_encoder(codec,shape)?;
         let mut input=tensor_for(&row["fields"]["media"],&program["inputs"]["media"])?;
+        let spoken=super::spoken_flow::selected(request,row);
         let mut observed_frames=input.shape[2];
+        if spoken{
+            super::spoken_flow::verify(request,b)?.ok_or("E_EVIDENCE: spoken flow source admission")?;
+            observed_frames=super::spoken_flow::actual_frames(&row["fields"],observed_frames,
+                voice_source["ownedAssets"]["acoustic_hop_samples"].as_f64().ok_or("E_CLOCK: spoken source hop")?)?;
+        }
         let measured=voice_source["ownedAssets"]["initialVoice"]["observations"].as_object().is_some_and(|observations|observations.values().any(|v|
             v.as_str().is_some_and(|text|text.contains("\"component\":\"performance\"")&&text.contains("\"schema\":\"asterion.voice-performance-source/1\""))));
         let continuity=if measured&&voice_source["voiceProfile"]["id"]=="nexus.voice.library48k.v2"&&
@@ -103,9 +109,9 @@ pub(in super::super) fn derive(request:&Value,checked:&Checked,saved:&Value,stor
             let visit=saved["cursors"][stage.as_str()].as_u64().unwrap_or(0).wrapping_add(*ordinal);
             let (channels,frames)=(input.shape[1],input.shape[2]);
             let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
-            let observed=suffix::project(voice_source,&row["fields"],&input.values,channels,frames,visit,&|w|{
+            let observed=if spoken{None}else{suffix::project(voice_source,&row["fields"],&input.values,channels,frames,visit,&|w|{
                 b.check()?;let next=used.get().checked_add(w).ok_or("E_LIMIT: actual Voice suffix work")?;
-                if next>remaining{return Err("E_RESOURCE_EXHAUSTED: actual Voice suffix projection".into());}used.set(next);Ok(())})?;
+                if next>remaining{return Err("E_RESOURCE_EXHAUSTED: actual Voice suffix projection".into());}used.set(next);Ok(())})?};
             b.charge(used.get(),0)?;
             if let Some(projected)=observed{
                 let start=projected.receipt["sourceStartFrame"].as_u64().and_then(|v|usize::try_from(v).ok()).ok_or("E_CLOCK: actual Voice suffix origin")?;
@@ -121,7 +127,7 @@ pub(in super::super) fn derive(request:&Value,checked:&Checked,saved:&Value,stor
         }else{None};
         // Whole observed score evidence matches the original phone clock.
         // A cropped suffix has its own null-score context and must not be relabeled.
-        if row["voiceCausalContinuity"]["policy"]!=suffix::POLICY{
+        if !spoken&&row["voiceCausalContinuity"]["policy"]!=suffix::POLICY{
             crate::native_session::voice_phrase::score_condition::apply(voice_source,row["fields"].as_object_mut().ok_or("E_MODEL: observed score conditioning fields")?)?;
         }
         let actual_frames=input.shape[2];
@@ -139,6 +145,7 @@ pub(in super::super) fn derive(request:&Value,checked:&Checked,saved:&Value,stor
         b.limits.memory_bytes-=held;
         let fields=row["fields"].as_object_mut().ok_or("E_MODEL: Voice fields")?;
         fields.remove("media");
+        if spoken{fields.remove("media_valid");}
         if let Some(continuity)=continuity{fields.insert("identity".into(),continuity);}
         if deployable{
             let [1,channels,latent_frames]=dims.as_slice()else{return Err("E_MODEL: observed Voice latent clock".into())};

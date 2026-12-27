@@ -41,6 +41,7 @@ pub(super) const DOMAIN: &str = "asterion.initial-native-acquisition/2";
 pub(super) const RECEIPT: &str = "asterion.initial-native-progress/2";
 #[path = "initial_voice.rs"]
 mod voice;
+pub(super) use voice::spoken_flow::verify as verify_spoken_flow;
 #[path = "initial_voice_labels.rs"]
 pub(super) mod voice_labels;
 pub(super) struct Grant {
@@ -536,7 +537,12 @@ impl Window {
                     voice::project_cached(request,"waveform-codec",&mut original,&mut voice_observations,b)?;
                     if *corpus=="performance"{
                         voice::performance::derive(request,&mut sample,&original["fields"]["media"],b)?;
-                    }else{sample["fields"]["media"]=original["fields"]["media"].take();}
+                    }else{
+                        sample["fields"]["media"]=original["fields"]["media"].take();
+                        if voice::spoken_flow::selected(request,&sample){
+                            sample["fields"]["media_valid"]=original["fields"]["media_valid"].take();
+                        }
+                    }
                 }
             }
             recognition::project(request, &mut sample, b)?;
