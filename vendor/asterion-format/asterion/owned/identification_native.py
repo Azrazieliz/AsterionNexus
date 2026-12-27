@@ -277,6 +277,40 @@ def candidate_priority_functions():
     ],branch(compare("gt",length(var("routes")),const(0)),record(
         identity=var("candidateIdentity"),subject=get(subject,"/identity"),region=get(subject,"/region"),routes=var("routes"),
         scope=const("reviewed-retrieval-priority-not-probability"),independentProbabilities=const(False),canonicalWrite=const(False)),const(None))))
+    # An unassociated CH can still have owner-authored K07 facts and
+    # genuine independently held reviewed visual contrast. This is a
+    # separate direct Review route; it never supplies a graph probability.
+    cue=var("cue")
+    canonical=get(cue,"/canonical")
+    observed=get(cue,"/observed")
+    independent_cues=filter_(get(var("candidate"),"/evidence",[]),"cue",{"op":"and","items":[
+        compare("eq",get(cue,"/state"),const("supported-alternative")),
+        compare("eq",get(canonical,"/status"),const("known")),
+        compare("ne",get(canonical,"/evidenceGrade",None),const("signed-character-identity")),
+        compare("gt",length(get(canonical,"/evidence",[])),const(0)),
+        compare("eq",get(observed,"/subject",None),get(subject,"/identity")),
+        compare("eq",get(observed,"/family",None),get(cue,"/family")),
+        compare("eq",get(observed,"/status"),const("accepted")),
+        compare("eq",get(observed,"/visibility"),const("visible")),
+        compare("eq",get(observed,"/applicability"),const("applicable")),
+        compare("ne",get(observed,"/calibration",None),const(None)),
+        compare("eq",length(get(observed,"/values",[])),const(1)),
+        compare("eq",length(filter_(get(observed,"/values",[]),"term",compare("in",var("term"),get(canonical,"/values",[])))),const(1))
+    ]})
+    functions["candidate.index-review-witness"]=function(["subject","candidate"],branch(
+        {"op":"and","items":[compare("in",get(var("candidate"),"/associationStatus",None),const(["unassociated","unknown"])),
+            compare("eq",get(var("candidate"),"/character",None),const(None)),
+            get(subject,"/knownness/permitsIdentity",False),
+            compare("gt",get(var("candidate"),"/preGraphCuePriority/familyCount",0),const(0))]},bind([
+            ("families",{"op":"unique","value":map_(independent_cues,"cue",get(cue,"/family"))}),
+            ("corroboration",branch(compare("gt",length(var("families")),const(0)),
+                call("candidate.reviewed-corroboration",subject,get(var("candidate"),"/identity")),const(None))),
+        ],branch({"op":"and","items":[compare("ne",var("corroboration"),const(None)),
+            compare("in",const("held-reviewed-identity-contrast"),get(var("corroboration"),"/routes",[])),
+            compare("gt",length(var("families")),const(0))]},
+            record(state=const("index-and-reviewed-contrast"),identity=get(var("candidate"),"/identity"),
+                subject=get(subject,"/identity"),region=get(subject,"/region"),families=var("families"),
+                reviewedCorroboration=var("corroboration"),calibrated=const(False),identityClaim=const(False),canonicalWrite=const(False)),const(None))),const(None)))
     functions["candidate.priority-term"]=function(["subject","taxonomy_definition"],bind([
         ("priority_terms",call("candidate.priority-terms",subject,definition)),
     ],branch(compare("gt",length(var("priority_terms")),const(0)),at(var("priority_terms"),const(0)),const(None))))
@@ -331,7 +365,8 @@ def comparison_functions(plan):
     source_schema="asterion.recognition-character-profile-source/1"
     def unavailable_comparison(source):
         return merge(var("candidate"),record(graph=const(None),probability=const(None),
-            status=const("comparison-knowledge-unavailable"),comparisonSource=source))
+            status=const("comparison-knowledge-unavailable"),comparisonSource=source,
+            independentIndexEvidence=call("candidate.index-review-witness",var("subject"),var("candidate"))))
     # Extra original-resolution viewpoint evidence is a review ordering
     # witness only. An independently calibrated, complete graph must already
     # support this exact candidate at the owner's confidence threshold, with
@@ -553,6 +588,16 @@ def comparison_functions(plan):
             compare("eq",get(var("item"),"/alternateViewEvidence/reviewedCorroboration/identity",None),get(var("item"),"/identity")),
             compare("eq",get(var("item"),"/alternateViewEvidence/reviewedCorroboration/independentProbabilities",None),const(False)),
             compare("eq",get(var("item"),"/alternateViewEvidence/reviewedCorroboration/canonicalWrite",None),const(False))]})),
+        ("index_candidates",filter_(var("candidates"),"item",{"op":"and","items":[
+            compare("eq",probability_,const(None)),
+            compare("eq",get(var("item"),"/independentIndexEvidence/state",None),const("index-and-reviewed-contrast")),
+            compare("eq",get(var("item"),"/independentIndexEvidence/identity",None),get(var("item"),"/identity")),
+            compare("eq",get(var("item"),"/independentIndexEvidence/subject",None),get(var("subject"),"/identity")),
+            compare("eq",get(var("item"),"/independentIndexEvidence/region",None),get(var("subject"),"/region",None)),
+            compare("eq",get(var("item"),"/independentIndexEvidence/calibrated",None),const(False)),
+            compare("eq",get(var("item"),"/independentIndexEvidence/canonicalWrite",None),const(False)),
+            compare("eq",get(var("item"),"/independentIndexEvidence/identityClaim",None),const(False))]})),
+        ("unscored_candidates",concat(var("reference_candidates"),var("index_candidates"))),
         ("best",{"op":"fold","value":var("known"),"initial":const(None),"body":branch(compare("eq",var("acc"),const(None)),var("item"),
             branch(compare("gt",probability_,get(var("acc"),"/probability")),var("item"),var("acc")))}),
         ("runner",{"op":"fold","value":var("known"),"initial":const(0),"body":branch(compare("eq",get(var("item"),"/identity"),get(var("best"),"/identity")),var("acc"),arithmetic("max",var("acc"),probability_))}),
@@ -573,10 +618,10 @@ def comparison_functions(plan):
                     record(identity=get(at(var("reviewed_view_candidates"),const(0)),"/identity"),basis=const("geometry-and-reviewed-retrieval"),
                         scope=const("review-first-not-identity"),canonicalWrite=const(False)),const(None))),
             branch({"op":"and","items":[get(var("state"),"/complete"),compare("eq",var("fully_compared"),const(False)),
-                get(var("subject"),"/knownness/permitsIdentity"),compare("eq",length(var("reference_candidates")),const(1)),
+                get(var("subject"),"/knownness/permitsIdentity"),compare("eq",length(var("unscored_candidates")),const(1)),
                 branch(compare("eq",var("best"),const(None)),const(True),
                     compare("lt",get(var("best"),"/probability"),const(policy["minimum_identity_probability"]))) ]},
-                record(identity=get(at(var("reference_candidates"),const(0)),"/identity"),basis=const("unscored-reference-and-reviewed-retrieval"),
+                record(identity=get(at(var("unscored_candidates"),const(0)),"/identity"),basis=branch(compare("eq",length(var("index_candidates")),const(1)),const("independent-index-and-reviewed-contrast"),const("unscored-reference-and-reviewed-retrieval")),
                     scope=const("review-first-not-identity"),canonicalWrite=const(False)),const(None))),
         candidates=var("candidates"),trace=get(var("state"),"/trace"),complete=var("fully_compared"),pageScanComplete=get(var("state"),"/complete"),
         continuation=get(var("state"),"/cursor"),taxonomy=var("taxonomy"),calibration=const(policy["revision"]),knownness=get(var("subject"),"/knownness"),

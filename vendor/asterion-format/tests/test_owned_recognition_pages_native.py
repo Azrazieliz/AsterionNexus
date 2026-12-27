@@ -136,6 +136,51 @@ class NativeRecognitionReductionTests(unittest.TestCase):
         self.assertIsNone(evaluate([0,1])["alternateViewReview"])
         self.assertIsNone(evaluate([1],False)["alternateViewReview"])
 
+    def test_absent_k01_review_requires_independent_index_evidence_and_held_contrast(self):
+        def evaluate(association="unassociated",grade="owner",margin=.2,region=0,subject_id="actual",visibility="visible"):
+            subject={"identity":"actual","region":0,"knownness":{"permitsIdentity":True},"reviewedConceptProposals":[{
+                "term":"CH1","scope":"subject","subject":subject_id,"region":region,"status":"learned-positive-retrieval",
+                "calibrated":False,"exclusionAuthority":False,"identityContrastEvidence":{"margin":margin,
+                    "sourceDisjoint":True,"confidenceCalibrated":False,"exclusionAuthority":False}}]}
+            candidate={"identity":"CH1","associationStatus":association,"character":None,
+                "preGraphCuePriority":{"familyCount":1},"evidence":[{"family":"HC","state":"supported-alternative",
+                    "observed":{"family":"HC","subject":"actual","status":"accepted","visibility":visibility,
+                        "applicability":"applicable","calibration":"actual","values":["HCblue"]},
+                    "canonical":{"status":"known","evidenceGrade":grade,"values":["HCblue"],"evidence":["owner"]}}]}
+            return self.invoke(call("candidate.index-review-witness",const(subject),const(candidate)),extra_functions=candidate_priority_functions())
+        actual=evaluate()
+        self.assertEqual(actual["state"],"index-and-reviewed-contrast")
+        self.assertEqual(actual["families"],["HC"])
+        self.assertFalse(actual["calibrated"]);self.assertFalse(actual["identityClaim"])
+        for bad in (evaluate(association="conflicted"),evaluate(grade="signed-character-identity"),evaluate(margin=-.1),
+                    evaluate(region=1),evaluate(subject_id="foreign"),evaluate(visibility="occluded")):
+            self.assertIsNone(bad)
+
+    def test_absent_k01_index_review_after_full_scan_does_not_promote_or_override_other_witness(self):
+        from asterion.owned.resolver_native import merge
+        def evaluate(count=1, complete=True, incumbent=.7, geometry=False):
+            candidates=[{"identity":"other","probability":incumbent,"status":"compared-inferred"}]
+            for i in range(count):
+                identity=f"CH{i}"
+                candidates.append({"identity":identity,"probability":None,"status":"comparison-knowledge-unavailable",
+                    "independentIndexEvidence":{"state":"index-and-reviewed-contrast","identity":identity,"subject":"subject","region":0,
+                        "calibrated":False,"canonicalWrite":False,"identityClaim":False}})
+            if geometry:candidates.append({"identity":"graph","probability":None,"status":"insufficient-comparable-evidence",
+                "alternateViewEvidence":{"state":"unscored-reference-review-priority","reviewedCorroboration":{
+                    "scope":"reviewed-retrieval-priority-not-probability","identity":"graph","independentProbabilities":False,"canonicalWrite":False}}})
+            summary=call("candidate.reduce-page",const(empty_scan()["summary"]),const(candidates),const({"resource":"actual-page"}))
+            scan=merge(const({**empty_scan(),"complete":complete}),record(summary=summary))
+            subject={"identity":"subject","region":0,"knownness":{"permitsIdentity":True,"openSetUnknown":False,
+                "supported":True,"probability":.99,"calibration":"fixture"}}
+            return self.invoke(call("identity.paged-decision",scan,const(subject),const({"revision":"pinned"})))
+        actual=evaluate()
+        self.assertEqual(actual["status"],"unresolved");self.assertIsNone(actual["identity"])
+        self.assertEqual(actual["rankSummary"]["best"]["probability"],.7)
+        self.assertEqual(actual["alternateViewReview"]["basis"],"independent-index-and-reviewed-contrast")
+        self.assertEqual(actual["alternateViewReview"]["evidence"]["row"],1)
+        for bad in (evaluate(count=2),evaluate(complete=False),evaluate(incumbent=.95),evaluate(geometry=True)):
+            self.assertIsNone(bad["alternateViewReview"]);self.assertIsNone(bad["identity"])
+
     def test_unscored_reference_witness_prioritizes_only_a_unique_exact_review_after_catalog_scan(self):
         from asterion.owned.resolver_native import merge
         def evaluate(witness_count=1, complete=True, best=.75, wrong_identity=False, permits=True):

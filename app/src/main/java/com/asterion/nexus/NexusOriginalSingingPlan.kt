@@ -71,7 +71,83 @@ internal object NexusOriginalSingingPlan{
         }
         return Plan(result,renderedEvidence,p.digest(row),evidence.map{it.getString("text")},pauses,phraseBoundary)
     }
-    fun harmony(source:Plan,check:()->Unit):Plan{
+    fun harmony(source:Plan,policy:String,check:()->Unit):Plan{
+        require(policy in setOf(NexusOriginalHarmony.POLICY,NexusOriginalHarmony.LEGACY_POLICY))
+        if(policy==NexusOriginalHarmony.LEGACY_POLICY)return legacyHarmony(source,check)
+        require(source.rows.size==source.evidence.size&&source.rows.size==source.phraseBoundary.size)
+        val segmentCount=source.rows.fold(0L){sum,row->Math.addExact(sum,row.getJSONArray("notes").length().toLong())}
+        require(NexusJournalWire.admitLocal(Math.multiplyExact(segmentCount,384L),3))
+        data class NoteKey(val phrase:Int,val id:String)
+        data class Binding(val phrase:Int,val plan:JSONObject,val first:Int,val end:Int,val indices:List<Int>)
+        val events=ArrayList<NexusOriginalHarmony.Note>()
+        val ids=LinkedHashMap<NoteKey,Int>()
+        val bindings=ArrayList<Binding>()
+        var phrase=-1
+        for(i in source.rows.indices){
+            check()
+            if(source.phraseBoundary[i])phrase++
+            require(phrase>=0)
+            val evidence=source.evidence[i]
+            val entry=evidence.optJSONObject("sourcePlan")?:evidence
+            val alignment=entry.getJSONObject("alignment").getJSONArray("segments")
+            val first=evidence.optInt("segmentStart",0);val end=evidence.optInt("segmentEnd",alignment.length())
+            val notes=source.rows[i].getJSONArray("notes")
+            require(end-first==notes.length()&&first>=0&&end<=alignment.length())
+            val indices=(0 until notes.length()).map{j->
+                val key=NoteKey(phrase,alignment.getJSONObject(first+j).getString("note_id"))
+                val note=notes.getJSONObject(j);val hz=note.getDouble("frequency_hz");val frames=note.getLong("samples")
+                val index=ids.getOrPut(key){events.add(NexusOriginalHarmony.Note(hz,0));events.lastIndex}
+                require(index==events.lastIndex&&events[index].hz==hz){"The original note must retain its contiguous phone alignment."}
+                events[index]=events[index].copy(samples=Math.addExact(events[index].samples,frames))
+                index
+            }
+            bindings+=Binding(phrase,entry,first,end,indices)
+        }
+        val pitches=NexusOriginalHarmony.lower(events,check)
+        // One independently voiced pitch per original note, not per phone.
+        // Preserve acquired expressive effort/dynamics as intentional score
+        // controls; a different lower voice does not inherit a claimed
+        // register technique. Its new score reaches the trained context.
+        val derived=HashMap<Int,JSONObject>()
+        val rows=source.rows.mapIndexed{i,row->
+            val binding=bindings[i]
+            val old=row.getJSONArray("notes")
+            val notes=JSONArray((0 until old.length()).map{j->JSONObject()
+                .put("samples",old.getJSONObject(j).getLong("samples"))
+                .put("frequency_hz",pitches[binding.indices[j]])})
+            val authored=derived.getOrPut(binding.phrase){
+                p.copy(binding.plan).apply{
+                    val score=getJSONObject("originalScore").getJSONArray("notes")
+                    for(j in 0 until score.length()){
+                        val note=score.getJSONObject(j)
+                        val index=checkNotNull(ids[NoteKey(binding.phrase,note.getString("id"))])
+                        note.put("frequency_hz",pitches[index]).put("register","generic")
+                    }
+                    val full=getJSONArray("notes");val alignment=getJSONObject("alignment").getJSONArray("segments")
+                    require(full.length()==alignment.length())
+                    for(j in 0 until full.length()){
+                        val index=checkNotNull(ids[NoteKey(binding.phrase,alignment.getJSONObject(j).getString("note_id"))])
+                        full.getJSONObject(j).put("frequency_hz",pitches[index])
+                    }
+                    put("harmonyPolicy",policy).put("sourceOriginalPlanDigest",source.digest)
+                }
+            }
+            p.copy(row).apply{
+                put("notes",notes)
+                if(has("originalSingingSource")){
+                    put("originalSingingSource",JSONObject().put("plan",authored)
+                        .put("segmentStart",binding.first).put("segmentEnd",binding.end))
+                }
+            }
+        }
+        val evidence=rows.mapIndexed{i,row->JSONObject().put("policy",policy)
+            .put("sourceOriginalPlanDigest",source.digest).put("sourcePlan",source.evidence[i])
+            .put("notes",row.getJSONArray("notes")).put("claimsIndependentMusicalQuality",false)
+            .put("derivedScore",derived.getValue(bindings[i].phrase).getJSONObject("originalScore"))}
+        val digest=p.digest(JSONObject().put("policy",policy).put("sourceOriginalPlanDigest",source.digest).put("rows",JSONArray(rows)))
+        return source.copy(rows=rows,evidence=evidence,digest=digest)
+    }
+    private fun legacyHarmony(source:Plan,check:()->Unit):Plan{
         val noteCount=source.rows.fold(0L){sum,row->Math.addExact(sum,row.getJSONArray("notes").length().toLong())}
         require(NexusJournalWire.admitLocal(Math.multiplyExact(noteCount,256L),2))
         val notes=source.rows.flatMap{row->
@@ -97,10 +173,10 @@ internal object NexusOriginalSingingPlan{
             }
         }
         require(cursor==pitches.size)
-        val evidence=rows.mapIndexed{i,row->JSONObject().put("policy",NexusOriginalHarmony.POLICY)
+        val evidence=rows.mapIndexed{i,row->JSONObject().put("policy",NexusOriginalHarmony.LEGACY_POLICY)
             .put("sourceOriginalPlanDigest",source.digest).put("sourcePlan",source.evidence[i])
             .put("notes",row.getJSONArray("notes")).put("claimsIndependentMusicalQuality",false)}
-        val digest=p.digest(JSONObject().put("policy",NexusOriginalHarmony.POLICY).put("sourceOriginalPlanDigest",source.digest)
+        val digest=p.digest(JSONObject().put("policy",NexusOriginalHarmony.LEGACY_POLICY).put("sourceOriginalPlanDigest",source.digest)
             .put("rows",JSONArray(rows)))
         return source.copy(rows=rows,evidence=evidence,digest=digest)
     }

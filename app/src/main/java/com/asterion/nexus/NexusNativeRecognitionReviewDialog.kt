@@ -206,6 +206,7 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
                     val basis=when(it.optString("basis")){
                         "geometry-and-reviewed-retrieval"->"alternate viewpoint and reviewed identity evidence"
                         "unscored-reference-and-reviewed-retrieval"->"reference geometry and reviewed evidence; calibrated comparison unavailable"
+                        "independent-index-and-reviewed-contrast"->"K07 observed attributes and reviewed visual contrast; no linked Character reference"
                         else->"corroborated alternate viewpoint"
                     }
                     text("Review first · "+it.getString("identity")+" · "+basis+"; identity remains undecided")
@@ -334,7 +335,7 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         }){candidate->
             clear();heading("Suggested candidate · "+candidate.row.getString("identity"))
             text("Review only. The native identity decision is unchanged.")
-            summary(candidate.row,listOf("identity","status","probability","character","alternateViewEvidence"))
+            summary(candidate.row,listOf("identity","status","probability","character","alternateViewEvidence","independentIndexEvidence"))
             button("Inspect exact candidate evidence"){details("Candidate evidence",candidate.row)}
             button("Propose "+candidate.row.getString("identity")){save(d,"propose-candidate",candidate)}
             val identity=candidate.row.getString("identity")

@@ -83,7 +83,7 @@ internal object NexusVoicePhrases {
 
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
                 signal:CancellationSignal,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,
-                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,backingHarmony:Boolean=false,
+                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,backingHarmony:Boolean=false,backingHarmonyPolicy:String=NexusOriginalHarmony.POLICY,
                 progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
@@ -91,7 +91,7 @@ internal object NexusVoicePhrases {
         require(singingPlan==null||literalText&&permit==null&&approvedTask==null){"Use an independently planned original vocal performance in the general Voice edition."}
         require(!backingHarmony||singingPlan!=null&&approvedTask==null&&permit==null&&!listening)
         val originalSinging=singingPlan?.let{NexusOriginalSingingPlan.read(it,script,pin.sha,pin.revision)}
-            ?.let{if(backingHarmony)NexusOriginalSingingPlan.harmony(it,signal::throwIfCanceled)else it}
+            ?.let{if(backingHarmony)NexusOriginalSingingPlan.harmony(it,backingHarmonyPolicy,signal::throwIfCanceled)else it}
         val lines=originalSinging?.rows?:scriptRows(script,literalText)
         val reference=if(listening)(originalSinging?.literalPhrases?.joinToString(" ")?:lines.joinToString(" "){it.getString("text")}).also{
             NexusListeningReview.requireReference(it)
@@ -125,7 +125,7 @@ internal object NexusVoicePhrases {
             .put("pauseMs",gapMs).put("seed",p.digest(seed)).put("knowledge",knowledge)
         NexusVoiceScript.interpretation(script,literalText)?.let{identity.put("scriptInterpretation",it)}
         originalSinging?.let{identity.put("originalSingingPlanDigest",it.digest)}
-        if(backingHarmony)identity.put("originalHarmonyPolicy",NexusOriginalHarmony.POLICY)
+        if(backingHarmony)identity.put("originalHarmonyPolicy",backingHarmonyPolicy)
         route?.mark(identity)
         approvedTask?.let{identity.put("signedTask",it.witness())}
         if(requiredVoice!=null)identity.put("vocalConditionReadbackPolicy",NexusVoiceConditionReadback.POLICY)
@@ -166,6 +166,30 @@ internal object NexusVoicePhrases {
                 JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect").put("expected",pin.revision).toString())).also{require(it.getString("revision")==pin.revision)}
             }).let{info->info.optString("lexicalContinuationPolicy")==lexicalPolicy&&info.optString("continuityPolicy")=="asterion.voice-causal-continuity/1"}
         if(lexicalEnabled)identity.put("voiceLexicalContinuationPolicy",lexicalPolicy)
+        val knowledgeArticulationPolicy="asterion.voice-knowledge-articulation-correction/1"
+        val oldArticulation=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/${p.digest(identity)}")
+        val oldArticulationRetained=if(requiredVoice!=null&&oldArticulation.isDirectory){
+            require(oldArticulation.canonicalFile==oldArticulation)
+            File(oldArticulation,"0.json").isFile||File(oldArticulation,"0.json.bak").isFile||
+                File(oldArticulation,"phrases.wav").length()>44L||
+                File(oldArticulation,"audio-publication.signed").isFile||File(oldArticulation,"audio-publication.signed.bak").isFile
+        }else false
+        val knowledgeArticulation=route==null&&requiredVoice!=null&&approvedTask==null&&!oldArticulationRetained&&
+            NexusVisualKnowledge.read(c,pin,signal){native->
+                val info=knowledgeInfo?:JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect")
+                    .put("expected",pin.revision).toString()))
+                require(info.getString("revision")==pin.revision)
+                if(!info.optBoolean("knowledgeArticulationAvailable"))false else{
+                    val exact=JSONObject().put("method","nativeVoicePhrase").put("mode","inspect").put("expected",pin.revision)
+                        .put("requiredVocalSource",requiredVoice).put("knowledge",knowledge)
+                        .put("knowledgeArticulationPolicy",knowledgeArticulationPolicy)
+                    if(knowledgeContinuity)exact.put("knowledgeContinuityPolicy",knowledgeContinuityPolicy)
+                    val inspected=JSONObject(native.request(exact.toString()))
+                    NexusVoiceConditionReadback.requirePolicy(inspected)
+                    inspected.getString("revision")==pin.revision&&inspected.optString("knowledgeArticulationPolicy")==knowledgeArticulationPolicy
+                }
+            }
+        if(knowledgeArticulation)identity.put("knowledgeArticulationPolicy",knowledgeArticulationPolicy)
         val key=p.digest(identity)
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/$key")
         require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
@@ -182,10 +206,12 @@ internal object NexusVoicePhrases {
                     val phrases=NexusVoiceTimeline.open(c,record,signal::throwIfCanceled)
                     require(phrases.size==lines.size)
                     if(knowledgeContinuity)require(record.getString("knowledgeContinuityPolicy")==knowledgeContinuityPolicy)
+                    if(knowledgeArticulation)require(record.getString("knowledgeArticulationPolicy")==knowledgeArticulationPolicy)
                     for(i in 0 until phrases.size){
                         val phrase=phrases.row(i)
                         NexusVoiceConditionReadback.requirePhrase(phrase,requiredVoice,knowledge)
                         if(knowledgeContinuity)require(phrase.getString("knowledgeContinuityPolicy")==knowledgeContinuityPolicy)
+                        if(knowledgeArticulation)require(phrase.getString("knowledgeArticulationPolicy")==knowledgeArticulationPolicy)
                     }
                 }
             }){
@@ -201,6 +227,7 @@ internal object NexusVoicePhrases {
                 signal.throwIfCanceled()
                 if(requiredVoice!=null)q.put("requiredVocalSource",requiredVoice).put("knowledge",knowledge)
                 if(knowledgeContinuity)q.put("knowledgeContinuityPolicy",knowledgeContinuityPolicy)
+                if(knowledgeArticulation)q.put("knowledgeArticulationPolicy",knowledgeArticulationPolicy)
                 if(q.getString("mode")!="inspect")learnedRoute?.let{q.put("audioSpecialistRoute",it)}
                 val raw=native.request(q.put("method","nativeVoicePhrase").put("expected",pin.revision).toString())
                 return JSONObject(raw).also{
@@ -346,6 +373,7 @@ internal object NexusVoicePhrases {
                     val request=p.copy(line).put("mode","produce").put("knowledge",knowledge)
                         .put("seed",if(route==null)JSONArray(p.digest("$key/$index").chunked(2).map{it.toInt(16)})else JSONArray(List(32){0}))
                     if(knowledgeContinuity)request.put("knowledgeContinuityPolicy",knowledgeContinuityPolicy)
+                    if(knowledgeArticulation)request.put("knowledgeArticulationPolicy",knowledgeArticulationPolicy)
                     if(continuityEnabled){
                         val continuity=JSONObject().put("policy","asterion.voice-causal-continuity/1").put("root",key).put("phrase",index)
                         if(index>0)continuity.put("previous",checkNotNull(continuityState){"The verified prior Voice continuity state is missing."})
@@ -367,6 +395,7 @@ internal object NexusVoicePhrases {
                     val record=prior?:checkNotNull(fresh)
                     if(requiredVoice!=null)NexusVoiceConditionReadback.requirePhrase(record,requiredVoice,knowledge)
                     if(knowledgeContinuity)require(record.getString("knowledgeContinuityPolicy")==knowledgeContinuityPolicy)
+                    if(knowledgeArticulation)require(record.getString("knowledgeArticulationPolicy")==knowledgeArticulationPolicy)
                     val n=record.getJSONObject("timeline").getInt("end")
                     if(line.has("originalSingingSource")){
                         require(record.getString("scoreConditioningPolicy")=="asterion.voice-source-score-conditioned-performance/1"&&p.sha.matches(record.getString("scoreConditioningDigest"))){"The acquired native voice did not consume the exact planned expressive score."}

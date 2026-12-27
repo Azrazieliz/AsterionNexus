@@ -372,6 +372,7 @@ pub(crate) struct Storage{
     root:PathBuf,maximum:u64,used:AtomicU64,written:AtomicU64,
     metadata:AtomicU64,metadata_limit:AtomicU64,entries:AtomicU64,entry_limit:u64,
     references:Mutex<BTreeMap<String,Value>>,pinned:BTreeSet<String>,created:Mutex<BTreeMap<String,Option<[u64;9]>>>,grants:Mutex<Option<Grants>>,result:Mutex<Option<String>>,
+    zero_page:Mutex<Option<(Value,[u64;9])>>,
 }
 impl Storage{
     /// The caller holds the existing learning-work exclusive lock throughout
@@ -445,7 +446,7 @@ impl Storage{
             }
         }
         let pinned=references.keys().cloned().collect();
-        Ok(Self{root:root.into(),maximum,entries:AtomicU64::new(files),entry_limit,used:AtomicU64::new(used),written:AtomicU64::new(0),metadata:AtomicU64::new(metadata),metadata_limit:AtomicU64::new(0),references:Mutex::new(references),pinned,created:Mutex::new(BTreeMap::new()),grants:Mutex::new(None),result:Mutex::new(None)})
+        Ok(Self{root:root.into(),maximum,entries:AtomicU64::new(files),entry_limit,used:AtomicU64::new(used),written:AtomicU64::new(0),metadata:AtomicU64::new(metadata),metadata_limit:AtomicU64::new(0),references:Mutex::new(references),pinned,created:Mutex::new(BTreeMap::new()),grants:Mutex::new(None),result:Mutex::new(None),zero_page:Mutex::new(None)})
     }
     pub(super) fn admit_metadata(&self,maximum:u64)->Result<()> {
         if self.metadata.load(Ordering::Acquire)>maximum||self.metadata_limit.compare_exchange(0,maximum,Ordering::AcqRel,Ordering::Acquire).is_err(){
@@ -541,6 +542,47 @@ impl Storage{
     }
     #[cfg(not(unix))]
     fn produced_stamp(_:&Path,_:u64)->Option<[u64;9]>{None}
+    // The caller has scanned every byte of this exact full positive-zero
+    // page. Across unrelated output builders in the same exclusive job,
+    // reuse its authenticated immutable descriptor without rehashing or
+    // reopening a megabyte of identical Adam slots. A changed inode or
+    // retired scratch capability invalidates the memo; nothing in the
+    // signed representation, optimizer precision or subsequent readback changes.
+    fn save_proven_zero_page(&self,raw:&[u8],b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
+        if raw.len()!=1<<20{return Err("E_INVARIANT: full positive-zero page".into());}
+        let mut memo=self.zero_page.lock().map_err(|_|"E_INTERNAL: positive-zero page memo")?;
+        if let Some((reference,stamp))=memo.as_ref(){
+            if self.authorize(reference).is_ok(){
+                let key=operative::field(reference,"sha256")?;
+                let owned=self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.contains_key(key);
+                let path=if owned{scratch_path(&self.root,reference)?}else{span_path(&self.root,reference)?};
+                if Self::produced_stamp(&path,raw.len()as u64)==Some(*stamp){
+                    b.charge(64,c)?;return Ok(reference.clone());
+                }
+            }
+        }
+        *memo=None;
+        let reference=self.save_span(raw,b,c)?;
+        let key=operative::field(&reference,"sha256")?;
+        let created=self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.get(key).copied();
+        if let Some(stamp)=created.flatten(){
+            let path=scratch_path(&self.root,&reference)?;
+            if Self::produced_stamp(&path,raw.len()as u64)==Some(stamp){
+                *memo=Some((reference.clone(),stamp));
+            }
+        }else if created.is_none(){
+            let path=span_path(&self.root,&reference)?;
+            if let Some(stamp)=Self::produced_stamp(&path,raw.len()as u64){
+                // The inherited canonical page must be bound on both sides
+                // of an actual authenticated read before its stamp is trusted.
+                self.read_span_at(&reference,&path,b,c,|_|Ok(()))?;
+                if Self::produced_stamp(&path,raw.len()as u64)==Some(stamp){
+                    *memo=Some((reference.clone(),stamp));
+                }
+            }
+        }
+        Ok(reference)
+    }
     fn save_span(&self,raw:&[u8],b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
         b.charge((raw.len()as u64).checked_mul(4).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: actual acquisition output work")?,c)?;
         let sha=format!("{:x}",Sha256::digest(raw));let native=Digest::chunk(ChunkKind::NATIVE,raw).to_string();
@@ -901,6 +943,8 @@ impl Builder{
             store.authorize(prior)?;
             b.charge(self.pending.len()as u64,c)?;
             prior.clone()
+        }else if zero{
+            store.save_proven_zero_page(&self.pending,b,c)?
         }else{
             store.save_span(&self.pending,b,c)?
         };
@@ -1634,6 +1678,35 @@ mod tests{
         let after=reads.used();
         assert!(!storage.retain_inactive_optimizer_record(record,true,&mut b,&c)?);
         assert_eq!(reads.used(),after);
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn independently_emitted_positive_zero_pages_reuse_one_verified_span_without_rehashing()->Result<()>{
+        use std::os::unix::fs::PermissionsExt;
+        let root=tempfile::tempdir()?;let c=AtomicBool::new(false);
+        let mut host=Budget::new(Limits::default(),&c);let storage=Storage::open(root.path(),16<<20,None,&mut host)?;
+        storage.admit_metadata(1<<20)?;
+        let reads=Arc::new(operative::ReadMeter::new(32<<20));
+        storage.grant(reads.clone(),16<<20)?;
+        let mut b=NumericBudget::new(16<<20,1<<29);
+        let page=vec![0u8;1<<20];let shape=[page.len()/8];
+        let run=|b:&mut NumericBudget|->Result<Value>{
+            let mut builder=Builder::bounded(page.len()as u64)?;
+            builder.push(&storage,&page,b,&c)?;
+            builder.finish(&storage,&shape,"f64le",b,&c)
+        };
+        let before=b.work;let first=run(&mut b)?;let cold=b.work-before;
+        let before=b.work;let read=reads.used();let second=run(&mut b)?;let warm=b.work-before;
+        assert_eq!(first,second);assert!(warm<cold);assert_eq!(reads.used(),read);
+        let reference=&first["nativeSpans"][0];
+        let path=scratch_path(root.path(),reference)?;
+        let permission=std::fs::metadata(&path)?.permissions();
+        std::fs::set_permissions(&path,std::fs::Permissions::from_mode(permission.mode()|0o200))?;
+        let mut file=std::fs::OpenOptions::new().write(true).open(&path)?;
+        file.write_all(&[7])?;file.sync_all()?;drop(file);
+        std::fs::set_permissions(&path,permission)?;
+        assert!(run(&mut b).is_err());
         Ok(())
     }
     #[cfg(unix)]

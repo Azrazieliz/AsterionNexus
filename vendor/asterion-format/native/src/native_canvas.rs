@@ -827,8 +827,11 @@ impl NativeSession{
             Ok(answer)
         };
         let scene_registration=q.get("artworkSceneRegistration");
+        let light_registration=q.get("artworkLightRegistration");
         if scene_registration.is_some()&&(scene_registration.and_then(Value::as_str)!=Some(theme_raster::REGISTRATION)||
             artwork!=Some(ArtworkPhase::IdentityGeometry)||q["artworkOverview"]["schema"]!=global_reference::SCHEMA){return Err("E_SCOPE: actual Theme whole-parent scene registration".into());}
+        if light_registration.is_some()&&(light_registration.and_then(Value::as_str)!=Some(theme_raster::LIGHT_FIELD)||scene_registration.is_some()||
+            artwork!=Some(ArtworkPhase::MaterialLight)||q["artworkOverview"]["schema"]!=global_reference::SCHEMA){return Err("E_SCOPE: actual authored Theme light field".into());}
         let global_weight=if q.get("artworkOverview").is_some(){
             if !studio||stage!="refine"||!creative_coverage{return Err("E_SCOPE: Artwork wider parent context needs a creative refinement".into());}
             Some(match artwork{
@@ -1128,8 +1131,9 @@ impl NativeSession{
                     let raw=bytes(operative::field(overview,"rgba")?,u*v*4)?;
                     b.charge((raw.len() as u64).checked_mul(8).ok_or("E_LIMIT: whole Artwork projection verification")?,0)?;
                     let mut observed=global_reference::Observation::parse(overview,&raw,cw,ch,u,v,self.source.revision(),label)?;
-                    if scene_registration.is_some(){
-                        let identity=operative::digest_metered("artwork-observed-scene-registration-cache/1",&json!({"parent":observed.key,
+                    if scene_registration.is_some()||light_registration.is_some(){
+                        let domain=if light_registration.is_some(){"artwork-observed-theme-light-cache/1"}else{"artwork-observed-scene-registration-cache/1"};
+                        let identity=operative::digest_metered(domain,&json!({"parent":observed.key,
                             "theme":q["artworkConstruction"]["themeAuthority"],"themeRasterWire":q["artworkConstruction"]["themeRasterWire"],
                             "actualObservation":q["artworkConstruction"]["scene"]["artworkObservation"],"style":q["artworkConstruction"]["styleAuthority"],
                             "styleRules":q["artworkConstruction"]["styleRules"],"knowledge":q["knowledge"]}),&mut |n|b.charge(n,0))?;
@@ -1151,19 +1155,21 @@ impl NativeSession{
                     // representation is resident for this pinned session.
                     if whole.is_some(){*self.artwork_global_reference_cache.borrow_mut()=None;}
                     let mut registration=Value::Null;
-                    let media=if scene_registration.is_some(){
+                    let media=if scene_registration.is_some()||light_registration.is_some(){
                         let observation=whole.as_ref().ok_or("E_EVIDENCE: actual scene registration observation")?;
                         let raw=bytes(operative::field(overview,"rgba")?,observation.u*observation.v*4)?;
                         let workspace=(observation.u as u64).checked_mul(observation.v as u64).and_then(|n|n.checked_mul(192)).and_then(|n|n.checked_add(1<<20)).ok_or("E_LIMIT: source scene registration working memory")?;
                         let _workspace=self.reserve_external(workspace)?;
-                        let actual=theme_raster::register_projection(&q["artworkConstruction"],&q["knowledge"],&raw,observation.u,observation.v,observation.fitted,b)?;
+                        let actual=if light_registration.is_some(){
+                            theme_raster::light_correction(&q["artworkConstruction"],&q["knowledge"],&raw,observation.u,observation.v,observation.fitted,b)?
+                        }else{theme_raster::register_projection(&q["artworkConstruction"],&q["knowledge"],&raw,observation.u,observation.v,observation.fitted,b)?};
                         if let Some((raster,mut proof))=actual{
                             proof["parentRasterSha256"]=json!(observation.parent);proof["projectionSha256"]=json!(observation.projection);
                             proof["registeredProjectionSha256"]=json!(global_reference::sha(&raster));proof["state"]=json!("registered");
                             registration=proof;
                             artwork_overview_pixels(&raster,observation.u,observation.v,w,h,channels,b)?
                         }else{
-                            registration=json!({"schema":theme_raster::REGISTRATION,"state":"no-independent-registration","parentRasterSha256":observation.parent,"projectionSha256":observation.projection});
+                            registration=json!({"schema":if light_registration.is_some(){theme_raster::LIGHT_FIELD}else{theme_raster::REGISTRATION},"state":"no-independent-registration","parentRasterSha256":observation.parent,"projectionSha256":observation.projection});
                             artwork_overview(overview,w,h,cw,ch,channels,b)?
                         }
                     }else{artwork_overview(overview,w,h,cw,ch,channels,b)?};
@@ -1189,7 +1195,7 @@ impl NativeSession{
                     let seed=bridge_seed.finalize().iter().map(|v|format!("{v:02x}")).collect::<String>();
                     controls["artworkGlobalFrame"]=observation.frame(x,y,w,h,cw,ch,lw,lh,&seed)?;
                     let mut receipt=observation.receipt(reused,&digest);
-                    if !registration.is_null(){receipt["sceneRegistration"]=registration;}
+                    if !registration.is_null(){receipt[if light_registration.is_some(){"lightRegistration"}else{"sceneRegistration"}]=registration;}
                     global_reference_receipt=Some(receipt);
                 }else if overview["schema"]=="asterion.artwork-parent-overview/2"{
                     let frame=q["artworkOverview"]["frame"].as_array().ok_or("E_SHAPE: wider Artwork frame")?;

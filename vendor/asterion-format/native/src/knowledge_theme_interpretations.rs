@@ -280,6 +280,41 @@ fn effective_key(all:&[Instance],atoms:&[&str],edges:&[usize],b:&mut Budget<'_>)
     if observed["operationalCoherent"]!=true||observed["strictOrderClosureComplete"]!=true{return Ok(None)}
     Ok(observed["effectiveMeaningDigest"].as_str().map(str::to_owned))
 }
+/// Rank genuinely different operative interpretations, not presentation
+/// metadata. The underlying relation closure/effect facts are already
+/// independently derived; this never declares artistic merit.
+fn effective_facts(row:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    let relations=row["relations"].as_array().ok_or("E_TYPE: planned Theme relationships")?;
+    let atoms=row["components"].as_array().ok_or("E_TYPE: planned Theme components")?;
+    let members=atoms.iter().map(|id|{let id=id.as_str().ok_or("E_TYPE: planned Theme atom")?;
+        Ok((id.to_owned(),BTreeSet::from([id.to_owned()])))
+    }).collect::<Result<BTreeMap<_,_>>>()?;
+    let mut expected=row.clone();expected["operationalClosurePolicy"]=json!(operational::POLICY);
+    let observed=operational::observe(row,&expected,relations,&members,b)?;
+    if observed["effectiveMeaningDigest"]!=row["plannedEffectiveMeaningDigest"]||observed["operationalCoherent"]!=true||
+        observed["strictOrderClosureComplete"]!=true{return Err("E_INTEGRITY: planned Theme effective facts changed".into())}
+    Ok(observed["effectiveFacts"].as_object().ok_or("E_TYPE: explained Theme operative facts")?.keys().cloned().collect())
+}
+fn distance(a:&BTreeSet<String>,z:&BTreeSet<String>,b:&mut Budget<'_>)->Result<(usize,usize)>{
+    b.charge((a.len()+z.len())as u64+1,0)?;
+    let intersection=a.intersection(z).count();let union=a.len()+z.len()-intersection;
+    Ok((union-intersection,union.max(1)))
+}
+fn further(a:(usize,usize),z:(usize,usize))->bool{(a.0 as u128)*(z.1 as u128)>(z.0 as u128)*(a.1 as u128)}
+fn diverse_indices(facts:&[BTreeSet<String>],count:usize,b:&mut Budget<'_>)->Result<Vec<usize>>{
+    if facts.is_empty()||count==0{return Ok(vec![])}
+    let mut picked=vec![0];let mut remaining=(1..facts.len()).map(|i|Ok((i,distance(&facts[0],&facts[i],b)?)))
+        .collect::<Result<BTreeMap<_,_>>>()?;
+    while picked.len()<count&&!remaining.is_empty(){
+        let mut best=None;
+        for(&i,&gap)in &remaining{
+            b.branch()?;if best.is_none_or(|(_,prior)|further(gap,prior)){best=Some((i,gap));}
+        }
+        let(index,_)=best.unwrap();remaining.remove(&index);picked.push(index);
+        // Incremental nearest-selected distance: no repeated pair matrix.
+        for(&i,nearest)in remaining.iter_mut(){let gap=distance(&facts[index],&facts[i],b)?;if further(*nearest,gap){*nearest=gap;}}
+    }Ok(picked)
+}
 fn skeletons<'a>(
     all:&'a [Instance],atoms:&[&str],required:&BTreeSet<String>,start:usize,chosen:&mut Vec<usize>,
     desired:usize,results:&mut Vec<Vec<usize>>,held:&mut u64,mut meanings:Option<&mut BTreeSet<String>>,b:&mut Budget<'_>
@@ -435,10 +470,48 @@ pub(super) fn contextual_interpretations(method:&Value,selection:&Value,context:
     let instances=instances(authority,&atoms,context,b)?;
     let atoms=atoms.keys().copied().collect::<Vec<_>>();
     let mut seeds=Vec::new();let mut held=0;
-    let effective=context["interpretationSearchPolicy"]=="effective-distinct-frontier/1";
+    let diverse=context["interpretationSearchPolicy"]=="operative-diverse-frontier/2";
+    let effective=diverse||context["interpretationSearchPolicy"]=="effective-distinct-frontier/1";
     let mut meanings=BTreeSet::new();
     skeletons(&instances,&atoms,&required,0,&mut Vec::new(),count,&mut seeds,&mut held,effective.then_some(&mut meanings),b)?;
-    Ok(Some(refine(authority,&instances,&atoms,seeds,count,effective,b)?))
+    let baseline=refine(authority,&instances,&atoms,seeds,count,effective,b)?;
+    if !diverse||baseline.len()<2||count<2{return Ok(Some(baseline))}
+    // Baseline interpretations are already feasible. Explore additional
+    // authored branches only within an optional share of actual remaining
+    // resources, retaining the baseline on exhaustion. No extra Creator
+    // generation, no additional media decode.
+    let old_work=b.limits.work;let old_memory=b.limits.memory_bytes;
+    let baseline_bytes=crate::native_program::value_bytes(&json!(baseline),old_memory,0)?;
+    if baseline_bytes>=old_memory/2{return Ok(Some(baseline))}
+    b.limits.work=b.work.saturating_add(old_work.saturating_sub(b.work)/3);
+    let trial=b.with_memory_cap((old_memory-baseline_bytes)/2,|b|->Result<Vec<Value>>{
+        let roster=count.checked_add(instances.len()).ok_or("E_LIMIT: authored relation search extent")?;
+        let mut seeds=vec![];let mut held=0;let mut meanings=BTreeSet::new();
+        skeletons(&instances,&atoms,&required,0,&mut Vec::new(),roster,&mut seeds,&mut held,Some(&mut meanings),b)?;
+        let mut candidates=refine(authority,&instances,&atoms,seeds,roster,true,b)?;
+        // Existing feasible baseline is always part of the comparison. Its
+        // first result anchors the requested set independent of search order.
+        let mut seen=BTreeSet::new();let mut pool=Vec::new();
+        for row in baseline.iter().cloned().chain(candidates.drain(..)){
+            let key=row["plannedEffectiveMeaningDigest"].as_str().ok_or("E_TYPE: effective interpretation key")?;
+            if seen.insert(key.to_owned()){pool.push(row)}
+        }
+        let mut used=0u64;let mut facts=Vec::new();
+        for row in &pool{
+            let fact=effective_facts(row,b)?;
+            used=used.checked_add(crate::native_program::value_bytes(row,b.limits.memory_bytes,0)?)
+                .and_then(|n|n.checked_add(fact.iter().map(|s|s.len()as u64+96).sum::<u64>()))
+                .filter(|n|*n<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: Theme diversity pool")?;
+            facts.push(fact);
+        }
+        let selected=diverse_indices(&facts,count,b)?;
+        Ok(selected.into_iter().map(|i|std::mem::take(&mut pool[i])).collect())
+    });b.limits.work=old_work;
+    match trial{
+        Ok(rows)=>Ok(Some(rows)),
+        Err(e)if ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|p|e.to_string().starts_with(p))=>{b.check()?;Ok(Some(baseline))},
+        Err(e)=>Err(e),
+    }
 }
 
 // Resolve molecule ports to their exact frozen atoms. Local heavy-atom
@@ -606,6 +679,27 @@ mod tests{
         assert_eq!(results.len(),2);
         let keys=results.iter().map(|r|r["plannedEffectiveMeaningDigest"].as_str().unwrap()).collect::<BTreeSet<_>>();
         assert_eq!(keys.len(),2);Ok(())
+    }
+    #[test]fn effective_diversity_prefers_distinct_causal_mechanism_over_nearby_restatement()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let relation=|a:&str,z:&str,kind:&str,semantic:&str,roles:(&str,&str),axis:&str|Instance{
+            declaration:kind.into(),semantic:semantic.into(),kind:kind.into(),
+            ports:BTreeMap::from([(roles.0.into(),a.into()),(roles.1.into(),z.into())]),
+            orders:vec![(axis.into(),a.into(),z.into())],signature:format!("{kind}-{a}-{z}"),scene_effect:None};
+        let all=vec![relation("a","b","left-of","spatial",("left","right"),"horizontal"),
+            relation("b","c","left-of","spatial",("left","right"),"horizontal"),
+            relation("a","c","causes","causal",("cause","effect"),"time"),
+            relation("a","b","enables","causal",("cause","effect"),"time"),
+            relation("b","c","enables","causal",("cause","effect"),"time")];
+        let atoms=["a","b","c"];let mut rows=vec![];let mut held=0;
+        for graph in [vec![0,1],vec![0,1,2],vec![3,4]]{
+            emit_graph(&json!({}),&all,&atoms,&graph,0,&mut rows,&mut held,&mut b)?;
+            rows.last_mut().unwrap()["plannedEffectiveMeaningDigest"]=json!(effective_key(&all,&atoms,&graph,&mut b)?.unwrap());
+        }
+        let facts=rows.iter().map(|row|effective_facts(row,&mut b)).collect::<Result<Vec<_>>>()?;
+        assert_eq!(diverse_indices(&facts,2,&mut b)?,vec![0,2]);
+        assert_eq!(diverse_indices(&facts,3,&mut b)?.len(),3);Ok(())
     }
     use std::sync::atomic::AtomicBool;
     fn atom(id:&str,role:&str)->Value{json!({"id":id,"name":id,"native":{"fragment":{"role":role}}})}

@@ -7,7 +7,8 @@ import kotlin.math.*
  * transcription or a learned musical quality claim. E06 renders its distinct
  * pitch controls through its acquired singing path; no waveform is reused. */
 internal object NexusOriginalHarmony{
-    const val POLICY="nexus.original-singing-countervoice/1"
+    const val LEGACY_POLICY="nexus.original-singing-countervoice/1"
+    const val POLICY="nexus.original-singing-countervoice/2"
     data class Note(val hz:Double,val samples:Long)
     private val intervals=intArrayOf(3,4,5,7,8,9,12)
     private val major=setOf(0,2,4,5,7,9,11)

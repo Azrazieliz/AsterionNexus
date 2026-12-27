@@ -20,6 +20,7 @@ pub(super) fn pcm24(sample:i32,bits:u16)->Result<i32>{
     match bits{16=>Ok(sample<<8),24=>Ok(sample),32=>Ok(sample>>8),_=>Err("E_SHAPE: unsupported vocal sample format".into())}
 }
 
+const KNOWLEDGE_ARTICULATION:&str="asterion.voice-knowledge-articulation-correction/1";
 const KNOWLEDGE_CONTINUITY:&str="asterion.voice-knowledge-causal-continuity/1";
 const PERFORMANCE_POLICY:&str="asterion.voice-measured-performance/1";
 /// Quantized output readback against the acquired performance head's actual
@@ -178,6 +179,9 @@ fn performance_fit(performance:&Value,pcm:&[i32],channels:usize,segments:&[Value
 fn comparable_retake(a:&Value,z:&Value)->bool{
     let x=&a["performanceFit"];let y=&z["performanceFit"];
     if x["policy"]!=PERFORMANCE_POLICY||y["policy"]!=PERFORMANCE_POLICY||x["targetDigest"]!=y["targetDigest"]||
+        a["knowledgeArticulationPolicy"]!=z["knowledgeArticulationPolicy"]||
+        (a["knowledgeArticulationPolicy"]==KNOWLEDGE_ARTICULATION&&
+            (a["vocalConditionReadback"]!=z["vocalConditionReadback"]||a.get("articulationFit").is_none()||z.get("articulationFit").is_none()))||
         a["timeline"]!=z["timeline"]||a["language"]!=z["language"]||a["channels"]!=z["channels"]||a["sampleRate"]!=z["sampleRate"]||
         a["wavSha256"]==z["wavSha256"]||x["saturated"].as_u64().is_none_or(|n|y["saturated"].as_u64().is_none_or(|m|m>n)){
         return false;
@@ -380,7 +384,8 @@ impl NativeSession{
         let retry=baseline["performanceFit"]["error"].as_f64().is_some_and(|e|e>0.04||refinement_capacity.is_some()||
             baseline["articulationFit"]["phoneEditDistance"].as_u64().is_some_and(|n|n>0)||
             baseline["scoreDynamicsFit"]["error"].as_f64().is_some_and(|v|v>0.))
-            &&q["reviewTransition"]!=true&&q.get("requiredVocalSource").is_none();
+            &&q["reviewTransition"]!=true&&(q.get("requiredVocalSource").is_none()||
+                baseline["knowledgeArticulationPolicy"]==KNOWLEDGE_ARTICULATION&&baseline.get("articulationFit").is_some());
         if retry{
             let held=crate::native_program::value_bytes(&baseline,b.limits.memory_bytes,0)?;
             // Retake is an optional optimization, never a new generation
@@ -500,6 +505,13 @@ impl NativeSession{
         }
         let condition=q.get("requiredVocalSource");
         let knowledge_continuity=q["knowledgeContinuityPolicy"]==KNOWLEDGE_CONTINUITY;
+        let knowledge_articulation=q["knowledgeArticulationPolicy"]==KNOWLEDGE_ARTICULATION;
+        let articulation_port=config["performanceReadbackPolicy"]==PERFORMANCE_POLICY&&
+            config["articulationReadback"]["policy"]==articulation::POLICY;
+        if q.get("knowledgeArticulationPolicy").is_some()&&(!knowledge_articulation||condition.is_none()||
+            q["reviewTransition"]==true||!articulation_port){
+            return Err("E_SCOPE: original selected-Knowledge articulation correction route".into())
+        }
         if q.get("knowledgeContinuityPolicy").is_some()&&(!knowledge_continuity||condition.is_none()||
             q["reviewTransition"]==true||config["causalContinuityPolicy"]!=continuity::POLICY){
             return Err("E_SCOPE: original selected-Knowledge causal Voice route".into())
@@ -532,6 +544,8 @@ impl NativeSession{
             if config["causalContinuityPolicy"]==continuity::POLICY&&(condition.is_none()||knowledge_continuity){result["continuityPolicy"]=json!(continuity::POLICY);
                 if config["causalTailProjection"]==causal_moments::TAIL_POLICY{result["causalTailProjection"]=json!(causal_moments::TAIL_POLICY);}}
             if knowledge_continuity{result["knowledgeContinuityPolicy"]=json!(KNOWLEDGE_CONTINUITY);}
+            if articulation_port{result["knowledgeArticulationAvailable"]=json!(true);}
+            if knowledge_articulation{result["knowledgeArticulationPolicy"]=json!(KNOWLEDGE_ARTICULATION);}
             if condition.is_some(){result["vocalConditionReadbackPolicy"]=json!(condition_proof::POLICY);}
             if q["chooseSpecialistRoute"]==true&&condition.is_none()&&q["reviewTransition"]!=true{
                 if let Some(route)=self.voice_specialist_plan(config,b)?{result["audioSpecialistRoute"]=route;}
@@ -646,7 +660,7 @@ impl NativeSession{
             if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
             b.output(&output)?;return Ok(output)
         }
-        let tail_enabled=config["causalTailProjection"]==causal_moments::TAIL_POLICY&&(condition.is_none()||knowledge_continuity)&&q["reviewTransition"]!=true;
+        let tail_enabled=config["causalTailProjection"]==causal_moments::TAIL_POLICY&&(condition.is_none()||knowledge_continuity||knowledge_articulation)&&q["reviewTransition"]!=true;
         let causal=if config["causalContinuityPolicy"]==continuity::POLICY&&(condition.is_none()||knowledge_continuity)&&q["reviewTransition"]!=true{
             continuity::State::open(q,self.source.revision(),u32::try_from(rate)?,tail_enabled)?
         }else{None};
@@ -666,7 +680,7 @@ impl NativeSession{
             input["voicePriorText"]=json!(instruction);Some(instruction)
         }else{None};
         if let Some(features)=&features{input["voiceContinuity"]=features.clone();}
-        let intra_available=config["intraPhraseCausalPolicy"]==intra::POLICY&&condition.is_none()&&q["reviewTransition"]!=true;
+        let intra_available=config["intraPhraseCausalPolicy"]==intra::POLICY&&(condition.is_none()||knowledge_articulation)&&q["reviewTransition"]!=true;
         if let Some(rows)=refinement{
             if !intra_available||rows["policy"]!=intra::POLICY||rows["rows"].as_array().is_none_or(|v|v.len()!=capacity)||tail_enabled!=(rows["tailPolicy"]==causal_moments::TAIL_POLICY){return Err("E_SCOPE: actual native causal Voice refinement rows".into())}
             input["voiceCausalRows"]=rows["rows"].clone();
@@ -772,7 +786,7 @@ impl NativeSession{
                 Err(error)=>return Err(error),
             }
         }else{None};
-        let articulation_fit=if measured&&condition.is_none(){
+        let articulation_fit=if measured&&(condition.is_none()||knowledge_articulation){
             match self.articulation_fit(config,&pcm,channels,rate,end,segments,&artifact["sha256"],b,cancel.clone()){
                 Ok(v)=>v,
                 Err(error) if ["E_RESOURCE_EXHAUSTED","E_BUDGET","E_CAPACITY","E_INCONCLUSIVE"].iter().any(|e|error.to_string().contains(e))=>None,
@@ -786,6 +800,7 @@ impl NativeSession{
         if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
         if let Some(receipt)=conditioning{output["vocalConditionReadback"]=receipt;}
         if knowledge_continuity&&causal.is_some(){output["knowledgeContinuityPolicy"]=json!(KNOWLEDGE_CONTINUITY);}
+        if knowledge_articulation{output["knowledgeArticulationPolicy"]=json!(KNOWLEDGE_ARTICULATION);}
         if review{output["saturated"]=json!(saturated);}
         if let Some(fit)=fit{output["performanceFit"]=fit;}
         if let Some(proof)=dynamics{output["scoreDynamicsFit"]=proof;}
@@ -871,6 +886,24 @@ mod performance_fit_tests{
         let take=|fit:Value,hash:&str|json!({"performanceFit":fit,"wavSha256":hash,"timeline":{"segments":segments},"language":"test","channels":1,"sampleRate":48000,"noteObservations":[]});
         let a=take(bad,"a");let mut z=take(good,"z");
         assert!(comparable_retake(&a,&z));
+        // Selected K01 ordinary correction is admissible only with
+        // matching learned acoustic-observer evidence and exact envelope.
+        let mut conditioned=a.clone();let mut corrected=z.clone();
+        for v in [&mut conditioned,&mut corrected]{
+            v["knowledgeArticulationPolicy"]=json!(KNOWLEDGE_ARTICULATION);
+            v["vocalConditionReadback"]=json!({"source":"exact-character"});
+        }
+        assert!(!comparable_retake(&conditioned,&corrected));
+        let observed=|edit,nll|json!({"policy":articulation::POLICY,"targetDigest":"target","observer":"actual",
+            "validAcousticFrames":4,"targetPhones":[7],"phoneEditDistance":edit,"ctcNll":nll});
+        conditioned["articulationFit"]=observed(1,2.);
+        corrected["articulationFit"]=observed(0,1.);
+        assert!(comparable_retake(&conditioned,&corrected));
+        corrected["vocalConditionReadback"]["source"]=json!("changed");
+        assert!(!comparable_retake(&conditioned,&corrected));
+        corrected["vocalConditionReadback"]["source"]=json!("exact-character");
+        corrected["articulationFit"]=observed(2,1.);
+        assert!(!comparable_retake(&conditioned,&corrected));
         z["performanceFit"]["saturated"]=json!(1);
         assert!(!comparable_retake(&a,&z));
         z["performanceFit"]["saturated"]=json!(0);z["timeline"]["segments"][0]["phone"]=json!(8);

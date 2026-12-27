@@ -6,6 +6,8 @@ use super::{Budget,Result,Value,json};
 use std::collections::{BTreeMap,BTreeSet};
 use sha2::{Digest,Sha256};
 const SCHEMA:&str="asterion.theme-raster-observation/1";
+#[path="theme_light_field.rs"] mod light_field;
+pub(super) use light_field::{correction as light_correction,LIGHT_FIELD};
 type Rgb=[f64;3];
 #[derive(Clone)]struct Region{id:String,identity:Option<String>,bounds:[f64;4],swatch:Option<Rgb>,tolerance:f64,geometry_tolerance:f64,plane:bool}
 #[derive(Clone)]struct Relation{id:String,kind:String,from:usize,to:usize,range:[f64;2],strength:f64}
@@ -314,6 +316,25 @@ pub(super) fn register_projection(construction:&Value,knowledge:&Value,raw:&[u8]
         assert_eq!(proof["heldOutEveryAnchor"],true);
         c["themeRasterSource"]["regions"][2]["bounds"]=json!([0.3,0.3,0.425,0.425]);bind(&mut c)?;
         assert!(register_projection(&c,&Value::Null,&raw,32,32,[0,0,32,32],&mut b)?.is_none());
+        Ok(())
+    }
+    #[test]fn authored_display_light_graph_changes_actual_source_without_replacing_scene_or_alpha()->Result<()>{
+        let c=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&c);
+        let mut source=construction();let(w,h)=(32,16);let mut raw=Vec::new();
+        for _ in 0..w*h{raw.extend([80u8,80,80,255]);}
+        let (adjusted,proof)=light_correction(&source,&Value::Null,&raw,w,h,[0,0,w,h],&mut b)?.unwrap();
+        let row=&proof["relations"][0];assert_eq!(row["beforeRatio"],1.);
+        assert!(row["afterRatio"].as_f64().unwrap()>1.&&row["afterResidual"].as_f64().unwrap()<row["beforeResidual"].as_f64().unwrap());
+        assert_eq!(proof["physicalRadianceEstablished"],false);
+        for pixel in adjusted.chunks_exact(4){assert_eq!(pixel[0],pixel[1]);assert_eq!(pixel[1],pixel[2]);assert_eq!(pixel[3],255);}
+        let original=adjusted.clone();assert_ne!(original,raw);
+        // The same observed source cannot satisfy mutually contradictory
+        // authored relationships. Do not emit an order-dependent partial.
+        source["themeRasterSource"]["relations"].as_array_mut().unwrap().push(json!({"id":"contradiction","kind":"light-ratio","from":"reflected-water","to":"lit-bank","ratio":[2.,4.]}));
+        source["scene"]["artworkObservation"]=source["themeRasterSource"].clone();
+        let wire=serde_json::to_string(&source["themeRasterSource"])?;
+        source["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));source["themeRasterWire"]=json!(wire);
+        assert!(light_correction(&source,&Value::Null,&raw,w,h,[0,0,w,h],&mut b)?.is_none());
         Ok(())
     }
     #[test]fn overlap_swatch_requires_exact_identity_binding_and_style_valid_anchor()->Result<()>{
