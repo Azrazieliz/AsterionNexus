@@ -3102,6 +3102,11 @@ class AppViewModel : ViewModel() {
         )
     }
 
+    fun decideNativeJunk(itemId:String,key:String,action:String){
+        if(action in setOf("approve","reject","mark_native_junk"))
+            submitReviewAction(itemId,action,mapOf("analysis_key" to key))
+    }
+
     fun rejectReview(itemId: String, note: String) {
         submitReviewAction(itemId, "reject", mapOf("note" to note))
     }

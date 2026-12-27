@@ -18,6 +18,11 @@ object NexusArtworkCatalogBridge {
     fun install(context: Context) {
         val app = context.applicationContext
         StandaloneRuntime.installDuplicateRetention(NexusDuplicateRetention(app))
+        StandaloneRuntime.installNativeJunkDelete{activity,pin,confirm,changed->
+            val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(checkNotNull(pin.account),checkNotNull(pin.path),
+                checkNotNull(pin.bytes),checkNotNull(pin.remoteId).toString(),checkNotNull(pin.modified),checkNotNull(pin.checksum))
+            NexusCloudActions.deleteReviewed(activity,uri,confirm,changed)
+        }
         StandaloneRuntime.installNativeArtworkRanker { query,signal,visit ->
             NexusPhoneReview.rankDescriptions(app,query,signal,visit)
         }

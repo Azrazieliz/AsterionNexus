@@ -14,6 +14,7 @@ internal object CoreOwnerArtworkEvidence {
     data class Saved(val score: Double?, val suggestions: List<String>, val receipt: String, val abstained: Boolean)
 
     fun ensureSchema(db: SQLiteDatabase) {
+        CoreE08Junk.ensureSchema(db)
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS fusion_owner_analysis_evidence (
                 image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
@@ -802,6 +803,8 @@ internal object CoreOwnerArtworkEvidence {
             }else db.execSQL("UPDATE fusion_native_series_membership SET source_revision=? WHERE image_id=? AND source_sha=?",
                 arrayOf(sourceRevision,imageId,result.sourceSha))
             evidence.optJSONObject("learnedFeatures")?.let{markProjection(db,ref,imageId,sourceRevision,result.receiptSha,result.sourceSha,it)}
+            if(CoreE08Junk.suppressMembership(db,imageId,result.sourceSha,sourceRevision))
+                db.delete("fusion_native_series_membership","image_id=?",arrayOf(imageId.toString()))
             populationAcquired=observePopulation(db,ref,evidence)
         }
         if (passOwner == null || step == null) return populationAcquired

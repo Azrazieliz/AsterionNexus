@@ -129,6 +129,7 @@ import com.ailm.android.startup.AppBootstrap
 import com.ailm.android.runtime.RoundSyncBridge
 import com.ailm.android.runtime.StandaloneRuntime
 import com.ailm.android.runtime.ReviewProcessing
+import com.ailm.android.runtime.CoreE08Junk
 import com.ailm.android.runtime.AutomationStartPolicy
 import com.ailm.android.runtime.FolderUriUtils
 import com.ailm.android.ui.components.AsterionEmptyState
@@ -630,6 +631,7 @@ fun ScreenScaffold(
             onTagSuggest = appViewModel::suggestNativeTag,
             onFamilySelect = appViewModel::selectReviewCanonicalFamily,
             onApprove = appViewModel::approveReview,
+            onNativeJunkDecision = appViewModel::decideNativeJunk,
             onCorrect = appViewModel::correctReview,
             onReject = appViewModel::rejectReview,
             onSaveNote = appViewModel::saveReviewNote,
@@ -3495,6 +3497,7 @@ private fun ReviewQueueScreen(
     onTagSuggest: (String) -> Unit,
     onFamilySelect: (String) -> Unit,
     onApprove: (String, String) -> Unit,
+    onNativeJunkDecision: (String,String,String) -> Unit,
     onCorrect: (String, String, Boolean, Int?, String?) -> Unit,
     onReject: (String, String) -> Unit,
     onSaveNote: (String, String) -> Unit,
@@ -3619,13 +3622,15 @@ private fun ReviewQueueScreen(
             }.getOrDefault(0) else 0
             val processing=ReviewProcessing.processing(reviewType)
             val ownerAnalysis = reviewType == "owner_analysis_review"
-            val analysisPayload = if (ownerAnalysis) runCatching {
+            val nativeJunk = reviewType == CoreE08Junk.REVIEW
+            val exactAnalysis = ownerAnalysis || nativeJunk
+            val analysisPayload = if (exactAnalysis) runCatching {
                 org.json.JSONObject(item["payload_json"]?.toString().orEmpty())
             }.getOrNull() else null
             val analysisKey = analysisPayload?.optString("analysis_key")?.takeIf(String::isNotBlank)
             val ownerTicket = id.toLongOrNull()?.let { notice ->
                 val image = (item["image_id"] as? Number)?.toInt() ?: 0
-                analysisKey?.takeIf { ownerAnalysis && notice > 0 && image > 0 }
+                analysisKey?.takeIf { exactAnalysis && notice > 0 && image > 0 }
                     ?.let { StandaloneRuntime.OwnerReviewTicket(notice, image, it) }
             }
             var ownerOriginalOpen by remember(ownerTicket) { mutableStateOf(false) }
@@ -3636,7 +3641,7 @@ private fun ReviewQueueScreen(
                     onClose = { ownerOriginalOpen = false })
             }
             val isCharacterReview = reviewType == "character_resolution" || ownerAnalysis
-            val isJunkReview = reviewType == "junk_candidate"
+            val isJunkReview = reviewType == "junk_candidate" || nativeJunk
             val isQwenVisualReview = reviewType == "visual_observation_review"
             var correctedCharacters by rememberSaveable(id,analysisKey) { mutableStateOf("") }
             var markOriginalCharacter by rememberSaveable(id,analysisKey) { mutableStateOf(false) }
@@ -3675,6 +3680,7 @@ private fun ReviewQueueScreen(
                     "duplicate_candidate"->"Possible duplicate"
                     "visual_variant"->"Related artwork"
                     "junk_candidate"->"Confirm routing"
+                    CoreE08Junk.REVIEW->"Possible Junk"
                     "visual_observation_review","visual_tag_role"->"Confirm visual details"
                     "source_unavailable"->"Original unavailable"
                     "unreadable_image"->"Image could not be decoded"
@@ -3699,7 +3705,8 @@ private fun ReviewQueueScreen(
                         .optString("junk_kind", "junk")
                 }.getOrDefault("junk")
                 Text(
-                    "Proposed Junk category: $kind. Confirm the move or keep the original in place.",
+                    if(nativeJunk) "Possible Junk ($kind). Confirm to exclude it from character filing, or keep it as normal media. Originals are not deleted."
+                    else "Proposed Junk category: $kind. Confirm the move or keep the original in place.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
@@ -3707,7 +3714,7 @@ private fun ReviewQueueScreen(
                 Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val currentImageId = (item["image_id"] as? Number)?.toInt() ?: 0
                     val sourceAvailable = currentImageId > 0 && item["uri"]?.toString().orEmpty().isNotBlank()
-                    val canCorrect = !busy && sourceAvailable && (!ownerAnalysis || ownerOriginalVerified)
+                    val canCorrect = !busy && sourceAvailable && (!exactAnalysis || ownerOriginalVerified)
                     fun changeTag(imageId: Int, tag: String, include: Boolean, subject: Int?) {
                         if (ownerAnalysis) {
                             ownerTicket?.let { onOwnerReviewTagChange(it, tag, include, subject) }
@@ -3755,7 +3762,7 @@ private fun ReviewQueueScreen(
                         if(reviewType=="runtime_failure")TextButton(enabled=!busy,
                             onClick={onNavigate(AppDestination.PluginManager)}){Text("Check models")}
                     }
-                    if (ownerAnalysis) {
+                    if (exactAnalysis) {
                         Text(artworkDisplayTitle(item).ifBlank { "Original under Review" },
                             style = MaterialTheme.typography.titleMedium)
                         Text("Open the exact original before making corrections. A replacement will not be displayed.")
@@ -3764,7 +3771,16 @@ private fun ReviewQueueScreen(
                             ownerOriginalVerified = false
                             ownerOriginalOpen = true
                         }) { Text("Open exact original") }
-                        TextButton(enabled = !busy && ownerTicket != null, onClick = {
+                        if(nativeJunk){
+                            TextButton(enabled=canCorrect&&ownerTicket!=null,onClick={
+                                val activity=context as? android.app.Activity
+                                val ticket=ownerTicket
+                                if(activity==null||ticket==null||
+                                    !StandaloneRuntime.requestNativeJunkDeletion(activity,ticket){onRefreshQueue()})
+                                    openImageError="The exact cloud original or deletion action is unavailable. Reopen Review."
+                            }){Text("Delete original…")}
+                        }
+                        if(ownerAnalysis)TextButton(enabled = !busy && ownerTicket != null, onClick = {
                             val ticket = ownerTicket ?: return@TextButton
                             if (retryJob == null) retryJob = retryScope.launch {
                                 retryStatus = ""
@@ -4235,6 +4251,13 @@ private fun ReviewQueueScreen(
                             TextButton(enabled=!busy&&updated>0,onClick={onDismissProcessing(id,reviewType,updated)}){
                                 Text("Dismiss notice only")
                             }
+                        }else if(nativeJunk){
+                            Button(enabled=canCorrect&&analysisKey!=null,onClick={
+                                analysisKey?.let{onNativeJunkDecision(id,it,"approve")}
+                            }){Text("Confirm Junk")}
+                            Button(enabled=canCorrect&&analysisKey!=null,onClick={
+                                analysisKey?.let{onNativeJunkDecision(id,it,"reject")}
+                            }){Text("Keep original")}
                         }else if (!isCharacterReview) {
                             Button(onClick = { onApprove(id, reviewNote) },
                                 enabled = canCorrect||(!busy&&ReviewProcessing.bulkAllowed(reviewType))) {
@@ -4252,7 +4275,11 @@ private fun ReviewQueueScreen(
                             "visual_observation_review", "organization_unresolved",
                             "organization_failure",
                         ) && canonicalMissing.isNotEmpty()
-                        if(!processing && !ownerAnalysis)Button(
+                        if(ownerAnalysis&&analysisPayload?.optString("native_recognition")?.isNotBlank()==true)
+                            TextButton(enabled=canCorrect&&analysisKey!=null,onClick={
+                                analysisKey?.let{onNativeJunkDecision(id,it,"mark_native_junk")}
+                            }){Text("Mark as Junk")}
+                        if(!processing && !ownerAnalysis && !nativeJunk)Button(
                             onClick = { onReject(id, reviewNote) },
                             enabled = !busy && !canonicalDecisionPending,
                         ) {

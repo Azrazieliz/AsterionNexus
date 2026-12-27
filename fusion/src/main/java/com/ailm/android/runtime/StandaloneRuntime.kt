@@ -117,7 +117,7 @@ object StandaloneRuntime {
                 val pin=readNexusRatingSource(this,image)?:continue
                 val sha=pin.sha256?:continue
                 val revision=ReviewProcessing.revision(image,pin)?:continue
-                if(nexusArtworkCatalogStore().hasSourceConflict(image))continue
+                if(nexusArtworkCatalogStore().hasSourceConflict(image)||CoreE08Junk.suppressMembership(this,image,sha,revision))continue
                 val resolved=rawQuery("SELECT subject_index,resolved_character_id FROM fusion_image_subjects WHERE image_id=? AND status='resolved' AND resolved_character_id IS NOT NULL",
                     arrayOf(image.toString())).use{r->buildMap{while(r.moveToNext())put(r.getInt(0),r.getString(1))}}
                 if(resolved.isEmpty())continue
@@ -2036,7 +2036,11 @@ object StandaloneRuntime {
     internal fun stageOwnerReviewOriginal(ticket: OwnerReviewTicket): File? {
         ensureInitialized()
         fun selected() = automationRuns.inspect {
-            currentOwnerReviewSource(database.readableDatabase, ticket)
+            val review=resolutionStore.getReviewItem(ticket.id)
+            if(review?.get("review_type")==CoreE08Junk.REVIEW&&review["status"]=="pending"&&
+                (review["image_id"] as? Number)?.toInt()==ticket.imageId)
+                nativeJunkReviewBinding(database.readableDatabase,review,ticket.analysisKey)?.first
+            else currentOwnerReviewSource(database.readableDatabase, ticket)
         }
         val pin = selected() ?: return null
         val length = pin.bytes?.takeIf { it > 0 } ?: return null
@@ -2191,6 +2195,66 @@ object StandaloneRuntime {
             }
         }
 
+    @Volatile private var nativeJunkDelete:((android.app.Activity,NexusRatingSource,()->Boolean,()->Unit)->Unit)?=null
+    fun installNativeJunkDelete(action:(android.app.Activity,NexusRatingSource,()->Boolean,()->Unit)->Unit){
+        nativeJunkDelete=action
+    }
+    /** Delegates only a user-initiated deletion to the existing host dialog.
+     * The host revalidates the versioned TeraBox object before deletion. */
+    internal fun requestNativeJunkDeletion(activity:android.app.Activity,ticket:OwnerReviewTicket,changed:()->Unit):Boolean{
+        val review=resolutionStore.getReviewItem(ticket.id)?:return false
+        if(review["review_type"]!=CoreE08Junk.REVIEW||review["status"]!="pending"||
+            (review["image_id"] as? Number)?.toInt()!=ticket.imageId)return false
+        val source=nativeJunkReviewBinding(database.readableDatabase,review,ticket.analysisKey)?.first?:return false
+        if(source.account.isNullOrBlank()||source.path.isNullOrBlank()||source.remoteId==null||
+            source.modified==null||source.bytes==null||source.checksum.isNullOrBlank())return false
+        val delete=nativeJunkDelete?:return false
+        delete(activity,source,{
+            nexusRatingSource(ticket.imageId)==source&&decideNativeJunk(ticket.id,ticket.analysisKey,true)
+        },changed)
+        return true
+    }
+
+    /** Exact Review action: no deletion, duplicate decision or rating mutation.
+     * A rejected suggestion resumes ordinary identity filing; a confirmed
+     * unwanted original remains in TeraBox for deliberate file operations. */
+    @Synchronized private fun decideNativeJunk(reviewId:Long,key:String,junk:Boolean,manual:Boolean=false):Boolean {
+        val db=database.writableDatabase
+        val changed=db.transaction(exclusive=false){
+            val review=resolutionStore.getReviewItem(reviewId)?:return@transaction false
+            if(review["status"]!="pending"||review["review_type"]!=(if(manual)"owner_analysis_review" else CoreE08Junk.REVIEW))
+                return@transaction false
+            val image=(review["image_id"] as? Number)?.toInt()?:return@transaction false
+            val binding=if(manual){
+                val pin=ownerReviewSource(this,review,key)?:return@transaction false
+                val ref=(selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref?:return@transaction false
+                if(ownerArtworkAnalysis?.usesNativeRecognition(ref)!=true)return@transaction false
+                pin to ref
+            }else nativeJunkReviewBinding(this,review,key)?:return@transaction false
+            val (pin,ref)=binding
+            val revision=ReviewProcessing.revision(image,pin)?:return@transaction false
+            val retained=CoreOwnerArtworkEvidence.retainedLearning(this,ref,image,revision)?:return@transaction false
+            if(analysisReviewKey(revision,ref,retained.proof)!=key)return@transaction false
+            if(!CoreE08Junk.teach(this,image,pin,ref,reviewId,retained.proof,retained.evidence,junk))return@transaction false
+            val applied=repository.updateReview(reviewId.toString(),if(junk)"approve" else "reject",null)
+            check(applied)
+            if(junk){
+                // Filter out of virtual character organization, not the
+                // physical Library. Existing originals/metadata stay intact.
+                delete("fusion_native_series_membership","image_id=?",arrayOf(image.toString()))
+                execSQL("""UPDATE review_items SET status='auto_resolved',last_updated_ms=?
+                    WHERE image_id=? AND review_id<>? AND review_type='owner_analysis_review' AND status='pending'""",
+                    arrayOf(System.currentTimeMillis(),image,reviewId))
+                resolutionStore.markAutomationState(image,"complete",true,true,false)
+            }else if(!hasCompletedFiling(this,image,pin)){
+                resolutionStore.markAutomationState(image,"pending",false,false,false)
+            }
+            true
+        }
+        if(changed){CoreE08Junk.invalidate();if(!junk)wakeReviewedFiling()}
+        return changed
+    }
+
     @Synchronized
     fun updateReview(itemId: String, action: String, payload: Map<String, Any> = emptyMap()): Boolean {
         ensureInitialized()
@@ -2200,6 +2264,16 @@ object StandaloneRuntime {
         if (normalizedAction == "undo") {
             val id = if (normalizedItem == "last") null else normalizedItem.toLongOrNull() ?: return false
             val undone = repository.undoLastReviewUpdate(id) ?: return false
+            if(undone.second==CoreE08Junk.REVIEW||undone.second=="owner_analysis_review"){
+                val db=database.writableDatabase
+                db.transaction(exclusive=false){
+                    if(!CoreE08Junk.forget(this,undone.first))return@transaction
+                    val pin=nexusRatingSource(undone.first)
+                    if(pin!=null&&!nexusArtworkCatalogStore().hasSourceConflict(undone.first))
+                        resolutionStore.markAutomationState(undone.first,"pending",false,false,true)
+                }
+                wakeReviewedFiling()
+            }
             if (undone.second == "junk_candidate") {
                 JunkTriageLearning(appContext.getSharedPreferences(
                     "asterion_junk_triage_feedback_v1", Context.MODE_PRIVATE
@@ -2211,6 +2285,10 @@ object StandaloneRuntime {
         val selected=resolutionStore.getReviewItem(reviewIdForAction)?:return false
         if(selected["status"]!="pending")return false
         val selectedType=selected["review_type"]?.toString().orEmpty()
+        if(selectedType==CoreE08Junk.REVIEW&&normalizedAction in setOf("approve","reject"))
+            return decideNativeJunk(reviewIdForAction,payload["analysis_key"] as? String?:return false,normalizedAction=="approve")
+        if(selectedType=="owner_analysis_review"&&normalizedAction=="mark_native_junk")
+            return decideNativeJunk(reviewIdForAction,payload["analysis_key"] as? String?:return false,true,manual=true)
         if(normalizedAction=="dismiss_processing"){
             val updated=(payload["updated"] as? Number)?.toLong()?:return false
             if(payload["type"]!=selectedType)return false
@@ -4611,17 +4689,62 @@ object StandaloneRuntime {
             val concepts=if(port.usesNativeRecognition(ref))CoreOwnerArtworkEvidence.conceptSnapshot(database.readableDatabase,ref) else null
             val priorDecision=if(generation!=null&&completionStep!=null&&retryReview==null&&port.usesNativeRecognition(ref))
                 readyOwnerRoute(imageId) else null
-            val priorOutput=priorDecision?.let{
-                val revision=ReviewProcessing.revision(imageId,input)?:return@let null
-                val retained=CoreOwnerArtworkEvidence.retainedLearning(database.readableDatabase,ref,imageId,revision)?:return@let null
-                val saved=CoreOwnerArtworkEvidence.read(database.readableDatabase,imageId,revision,ref)?:return@let null
-                if(saved.abstained||analysisReviewKey(revision,ref,saved.receipt)!=it.key||retained.proof!=saved.receipt)return@let null
+            val junkDecision=if(port.usesNativeRecognition(ref))CoreE08Junk.decision(database.readableDatabase,imageId,input)else null
+            val priorOutput=if(priorDecision!=null||junkDecision==false)run {
+                val revision=ReviewProcessing.revision(imageId,input)?:return@run null
+                val retained=CoreOwnerArtworkEvidence.retainedLearning(database.readableDatabase,ref,imageId,revision)?:return@run null
+                val saved=CoreOwnerArtworkEvidence.read(database.readableDatabase,imageId,revision,ref)?:return@run null
+                if(retained.proof!=saved.receipt)return@run null
+                if(priorDecision!=null&&(saved.abstained||analysisReviewKey(revision,ref,saved.receipt)!=priorDecision.key))return@run null
                 val evidence=JSONObject(retained.evidence)
-                if(evidence.optJSONObject("original")?.optString("sha256")!=sha)return@let null
-                CoreOwnerArtworkAnalysis.Result(ref.edition,sha,saved.receipt,emptyList(),saved.score,false,retained.evidence)
-            }
+                if(evidence.optJSONObject("original")?.optString("sha256")!=sha)return@run null
+                val reuseRoute=if(priorDecision==null){
+                    if(evidence.optString("recognitionRosterDigest")!=port.recognitionRoster(ref)||
+                        evidence.optString("recognitionReviewDigest")!=concepts?.reviewDigest.orEmpty())return@run null
+                    CoreE08Junk.retainedRoute(evidence)?.takeIf{port.routeCurrent(ref,it)}
+                }else null
+                CoreOwnerArtworkAnalysis.Result(ref.edition,sha,saved.receipt,emptyList(),saved.score,saved.abstained,retained.evidence,reuseRoute)
+            }else null
             val output = priorOutput ?: port.analyze(ref,CoreOwnerArtworkAnalysis.Original(file,sha,bytes,mime,reviewedConceptSnapshot=concepts),signal,::current)
             current()
+            // Same verified original and native descriptor: no additional
+            // download or model dependency. OCR is optional existing local
+            // enrichment, never required for independent E08 recognition.
+            val nativeJunk=if(!trainingOnly&&generation!=null&&completionStep!=null&&
+                retryReview==null&&junkDecision==null&&port.usesNativeRecognition(ref))
+                output.nativeRecognition?.takeIf{CoreE08Junk.verifiedObservation(it,input)}?.let{raw->
+                    runCatching{CoreE08Junk.suggest(database.readableDatabase,input,ref,raw)}.getOrNull()
+                        ?: nativeJunkTextSuggestion(imageId,input,temporary,generation,::current)
+                }else null
+            current()
+            if(nativeJunk!=null||junkDecision==true&&!trainingOnly&&generation!=null&&completionStep!=null){
+                val retained=withOwnerArtworkAnalysis(ref,generation){
+                    database.writableDatabase.transaction(exclusive=false){
+                        if(input!=nexusRatingSource(imageId)||nexusArtworkCatalogStore().hasSourceConflict(imageId))
+                            return@transaction false
+                        val revision=ReviewProcessing.revision(imageId,input)?:return@transaction false
+                        val pass=if(generation!=null&&completionStep!=null)completionPassOwner(generation,remember=true)else null
+                        CoreOwnerArtworkEvidence.save(this,imageId,revision,ref,output,
+                            output.nativeRecognition?.let(CoreOwnerArtworkEvidence::nativeSuggestions).orEmpty(),pass,completionStep)
+                        delete("fusion_native_series_membership","image_id=?",arrayOf(imageId.toString()))
+                        if(nativeJunk!=null){
+                            val key=analysisReviewKey(revision,ref,output.receiptSha)
+                            execSQL("""UPDATE review_items SET status='auto_resolved',last_updated_ms=?
+                                WHERE image_id=? AND status='pending' AND (review_type='owner_analysis_review' OR
+                                    (review_type=? AND comparison_key<>?))""",
+                                arrayOf(System.currentTimeMillis(),imageId,CoreE08Junk.REVIEW,revision))
+                            resolutionStore.queueReview(imageId,CoreE08Junk.REVIEW,nativeJunk.reason,
+                                mapOf("processing_revision" to revision,"analysis_key" to key,"junk_kind" to nativeJunk.kind))
+                            resolutionStore.markAutomationState(imageId,"review_pending",true,false,true)
+                        }else resolutionStore.markAutomationState(imageId,"complete",true,true,false)
+                        true
+                    }
+                }
+                if(retained!=true)return interruptedAutomationResult()
+                return if(nativeJunk!=null)ownerArtworkReview(nativeJunk.reason)
+                    else mapOf("ok" to true,"status" to "native_junk_retained","automation_state" to "complete",
+                        "message" to "Previously confirmed Junk retained without further filing.")
+            }
             // The retained decision was taken on this exact prior observation.
             // A fresh abstention cannot dispatch that decision. Cloud I/O is
             // outside the SQLite transaction and the generation lock.
@@ -4699,6 +4822,9 @@ object StandaloneRuntime {
                         .mapNotNull { fusionTaxonomy.tagById(it.id)?.takeUnless { tag -> tag.family == "RT" }?.name }
                         .distinct().take(64)
                     populationAcquired=CoreOwnerArtworkEvidence.save(this,imageId,revision,ref,output,labels,pass,completionStep)
+                    if(generation!=null&&!trainingOnly)execSQL("""UPDATE review_items SET status='auto_resolved',last_updated_ms=?
+                        WHERE image_id=? AND review_type=? AND comparison_key<>? AND status='pending'""",
+                        arrayOf(System.currentTimeMillis(),imageId,CoreE08Junk.REVIEW,revision))
                     // An explicit retry refreshes only the still-current notice;
                     // ordinary selected-image analysis only saves observations.
                     if (generation != null || retryReview != null) {
@@ -4810,6 +4936,54 @@ object StandaloneRuntime {
             SELECT 1 FROM fusion_automation_state WHERE image_id=? AND state='complete'
               AND source_modified_at_ms=? AND pipeline_complete=1 AND organization_complete=1
         """.trimIndent(),arrayOf(imageId.toString(),(pin.modified ?: 0L).toString())).use { it.moveToFirst() }
+
+    /** Classification feedback binds exact saved native evidence, even
+     * after a newer edition is selected. It never grants a stale filing route. */
+    private fun nativeJunkReviewBinding(db:SQLiteDatabase,review:Map<String,Any>,key:String):
+        Pair<NexusRatingSource,CoreOwnerArtworkAnalysis.Ref>?{
+        if(review["review_type"]!=CoreE08Junk.REVIEW||review["status"]!="pending")return null
+        val image=(review["image_id"] as? Number)?.toInt()?:return null
+        val data=review["payload"] as? Map<*,*>?:return null
+        if(data["analysis_key"]!=key)return null
+        val pin=readNexusRatingSource(db,image)?.takeIf{it.sha256!=null}?:return null
+        val revision=ReviewProcessing.revision(image,pin)?:return null
+        if(data["processing_revision"]!=revision||nexusArtworkCatalogStore().hasSourceConflict(image))return null
+        val pieces=key.split(':')
+        if(pieces.size!=4||pieces[0]!=revision||!pieces[1].matches(Regex("[a-f0-9]{64}"))||
+            !pieces[3].matches(Regex("[a-f0-9]{64}")))return null
+        val authority=pieces[2].toLongOrNull()?.takeIf{it>0}?:return null
+        val ref=CoreOwnerArtworkAnalysis.Ref(pieces[1],authority)
+        val evidence=CoreOwnerArtworkEvidence.retainedLearning(db,ref,image,revision)?:return null
+        if(evidence.proof!=pieces[3]||!CoreE08Junk.verifiedObservation(evidence.evidence,pin)||
+            readNexusRatingSource(db,image)!=pin)return null
+        return pin to ref
+    }
+
+    @Volatile private var junkOcrReadiness:Pair<Long,Boolean>?=null
+    private fun nativeJunkTextSuggestion(imageId:Int,input:NexusRatingSource,stage:File?,generation:Long,
+                                         current:()->Unit):CoreE08Junk.Suggestion? {
+        current()
+        val result=try{
+            val now=SystemClock.elapsedRealtime()
+            val ready=junkOcrReadiness?.takeIf{now-it.first in 0L..60_000L}?.second
+                ?: (localAiManager.taskExecutionReadiness(listOf("ocr"),imageInputTasks=setOf("ocr"))["ready"]==true)
+                    .also{junkOcrReadiness=now to it}
+            if(!ready)return null
+            val exact=prepareAiPipelinePayload(mapOf("image_id" to imageId,"task_type" to "ocr",
+                "automation_generation" to generation),VerifiedAutomationInput(input.uri,stage,input.bytes))?:return null
+            current()
+            localAiManager.runMultiStagePipeline(exact+mapOf("stages" to listOf("ocr"),"direct_automation_dispatch" to true,
+                "priority" to 1000,"continue_on_stage_error" to true,"max_retries" to 0))
+        }catch(e:android.os.OperationCanceledException){throw e}
+        catch(e:InterruptedException){Thread.currentThread().interrupt();throw android.os.OperationCanceledException()}
+        catch(_:Exception){return null}
+        current()
+        val stages=(result["stages"] as? List<*>)?.mapNotNull{it as? Map<*, *>}.orEmpty()
+        if(stages.none{it["stage_type"]=="ocr"&&it["status"]=="succeeded"})return null
+        val outputs=result["stage_outputs"] as? Map<*, *>?:return null
+        val ocr=(outputs["ocr"] as? Map<*, *>)?.toStringAnyMap()?:return null
+        return CoreE08Junk.textSuggestion(ocr.resultMap()["text"]?.toString().orEmpty())
+    }
 
     private fun analysisReviewKey(revision: String, ref: CoreOwnerArtworkAnalysis.Ref, receipt: String) =
         revision + ":" + ref.encode() + ":" + receipt

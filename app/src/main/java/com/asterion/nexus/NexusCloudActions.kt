@@ -210,7 +210,10 @@ object NexusCloudActions {
             dialog.show()
         }
     }
-    fun delete(a:Activity,uri:Uri,changed:()->Unit={}){
+    fun delete(a:Activity,uri:Uri,changed:()->Unit={})=deleteReviewed(a,uri,{true},changed)
+    /** A Review can bind its learning decision to the explicit, ordinary
+     * delete confirmation. No automatic path calls this method. */
+    fun deleteReviewed(a:Activity,uri:Uri,beforeDelete:()->Boolean,changed:()->Unit){
         if(FgTeraboxDocumentsProvider.revisionForUri(uri)==null){error(a,"Reopen the versioned cloud folder before deleting");return}
         run(a,"Inspect selected cloud file",{NexusCloudOperations.inspectSelected(a.applicationContext,uri)}){remote->
             if(remote.md5.isEmpty()){error(a,"Provider did not expose a verifiable checksum");return@run}
@@ -218,7 +221,10 @@ object NexusCloudActions {
                 .setMessage(literal(remote.path)+"\n"+android.text.format.Formatter.formatFileSize(a,remote.bytes)+
                     "\n\nOnly this exact object in its authorized account is submitted. Recovery depends on the provider. Other originals and ratings are retained.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->
-                    run(a,"Delete selected cloud original",{NexusCloudOperations.deleteSelected(a.applicationContext,uri,remote)}){receipt->
+                    run(a,"Delete selected cloud original",{
+                        check(beforeDelete()){"The reviewed original or decision changed. Reopen Review."}
+                        NexusCloudOperations.deleteSelected(a.applicationContext,uri,remote)
+                    }){receipt->
                         if(receipt.state=="DELETED")changed()
                         showMove(a,receipt)
                     }

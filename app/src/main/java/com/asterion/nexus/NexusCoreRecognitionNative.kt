@@ -462,7 +462,9 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 evidence.put("filingHold",failure.javaClass.simpleName)
                 null
             }else null
-            route?.let{evidence.put("originalCharacter",it.originalCharacter).put("filingSubjects",JSONArray(it.subjects.map{subject->
+            route?.let{evidence.put("filingTaxonomy",JSONObject().put("namespace",it.taxonomy.namespace)
+                .put("revision",it.taxonomy.revision).put("sha",it.taxonomy.sha))
+                .put("originalCharacter",it.originalCharacter).put("filingSubjects",JSONArray(it.subjects.map{subject->
                 JSONObject().put("identity",subject.identity).put("name",subject.name).put("series",subject.seriesName)
                     .put("seriesCode",subject.seriesCode).put("prominence",subject.prominence)
             }))}
