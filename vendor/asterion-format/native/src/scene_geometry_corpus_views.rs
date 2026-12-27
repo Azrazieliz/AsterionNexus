@@ -3,6 +3,7 @@
 //! or protected evaluation. The same geometry-event face span is supervised.
 use super::*;
 use crate::owned_inference::Budget;
+#[path="scene_geometry_source_brief.rs"]mod source_brief;
 fn count(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().ok_or("E_TYPE: signed geometry view extent")?)?)}
 fn dimensions(v:&Value)->Result<(u32,u32,usize)>{
     let h=u32::try_from(count(v,"height")?)?;let w=u32::try_from(count(v,"width")?)?;
@@ -93,6 +94,9 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
             if let Some(uv)=original["source"].get("uvObservationScope"){result["source"]["appearanceSurfaceTarget"]["uvObservationScope"]=uv.clone();}
             if let Some(morph)=original["source"].get("originalMorphBasis"){result["source"]["appearanceSurfaceTarget"]["originalMorphBasis"]=morph.clone();}
             if let Some(assembly)=original["source"].get("actualOriginalAssembly"){result["source"]["appearanceSurfaceTarget"]["actualOriginalAssembly"]=assembly.clone();}
+            let mut appearance=result["source"]["appearanceSurfaceTarget"].take();
+            source_brief::apply(decoded,selection,original,&mut result["fields"],&mut appearance,b,c)?;
+            result["source"]["appearanceSurfaceTarget"]=appearance;
             return Ok(result);
         }
         let node=usize::try_from(source["node"].as_u64().ok_or("E_TYPE: selected source node")?)?;
@@ -297,6 +301,7 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
                 appearance_target["originalRigBindSurface"]=rig.clone();
                 if rig_without_visible{appearance_target["referenceState"]=json!("actual-rig-bind-teacher-retained-no-visible-posed-view");}
             }
+            source_brief::apply(decoded,selection,original,&mut fields,&mut appearance_target,b,c)?;
         }
         if kind=="correspondence"{
             let tokens=count(&policy["events"],"tokenCapacity")?;
@@ -468,6 +473,16 @@ mod tests{
             let visible=actual["fields"]["reference_valid"]["values"].as_array().unwrap().iter().any(|v|v==1.);
             assert_eq!(visible,window==single);
             if window==dropout{assert_eq!(actual["source"]["observations"],json!([]));}
+            // The versioned text curriculum uses the exact same native
+            // target with more informative instruction, even with no images.
+            let mut v7=selected.clone();v7["sourceBriefCurriculum"]=json!("actual-authored-and-measured-surface-brief/7");
+            let mut p7=surface_policy.clone();p7["events"]["briefCapacity"]=json!(128);p7["surface"]["events"]["briefCapacity"]=json!(128);
+            let lesson=geometry_corpus_views(&decoded,&v7,&p7,&mut b,&cancel)?;
+            assert_eq!(lesson["fields"]["targets"],actual["fields"]["targets"]);
+            assert_eq!(lesson["fields"]["reference_valid"],actual["fields"]["reference_valid"]);
+            let brief=&lesson["source"]["appearanceSurfaceTarget"]["sourceBrief"];
+            assert_eq!(brief["actualTargetDerived"],true);assert_eq!(brief["inferredObjectIdentity"],false);
+            assert!(brief["instruction"].as_str().unwrap().contains("surface section"));
         }
         Ok(())
     }

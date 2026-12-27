@@ -170,6 +170,15 @@ pub(crate) fn compose_compatible(fragments:&Value,expected:&Value,b:&mut Budget,
 pub(crate) fn compose_grounded_frontier(fragments:&Value,expected:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     frontier_join::compose_grounded(fragments,expected,context,b,c)
 }
+#[path="native_creator_document_windows.rs"]mod document_windows;
+pub(crate) fn partition_documents(context:&Value,tokenizer:&Value,trained:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    document_windows::partition_document(context,tokenizer,trained,b,c)
+}
+pub(crate) fn compose_documents(fragments:&Value,expected:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if fragments.as_array().is_some_and(|rows|rows.iter().any(|row|row["partitionReceipt"]["schema"]=="asterion.creator-document-window/1")){
+        document_windows::compose_document(fragments,expected,context,b,c)
+    }else{compose_grounded_frontier(fragments,expected,context,b,c)}
+}
 fn miss(reason:&str,detail:Value)->Value{
     json!({"complete":false,"values":[],"decode_policy":"source-partitioned-composition/1",
         "bounded_search":{"composition":{"state":"unresolved","reason":reason,"detail":detail,

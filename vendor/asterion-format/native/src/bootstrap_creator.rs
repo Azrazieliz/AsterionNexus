@@ -422,11 +422,11 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                 "body":{"op":"creator.reconcile-proposals","original":variable("composed"),"revised":merge(variable("fallback"),record(json!({"bounded_search":fallback_search,"values":fallback_values})))}});
             json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
                 "functions":{"decode-one":{"parameters":["context"],"body":one(variable("context"))}},
-                "body":{"op":"let","bindings":[{"name":"partition","value":{"op":"creator.partition-context-v2","context":input,
+                "body":{"op":"let","bindings":[{"name":"partition","value":{"op":"creator.partition-context-v3","context":input,
                     "tokenizer":constant(lex.clone()),"trainedContextSlots":constant(json!(trained))}}],
                     "body":{"op":"if","condition":get(variable("partition"),"/partitioned"),
                         "then":{"op":"let","bindings":[{"name":"fragments","value":fragments},
-                            {"name":"composed","value":{"op":"creator.compose-proposals-v5","fragments":variable("fragments"),"context":input.clone(),
+                            {"name":"composed","value":{"op":"creator.compose-proposals-v6","fragments":variable("fragments"),"context":input.clone(),
                                 "roots":get(variable("partition"),"/sourceRoots")}}],
                             "body":{"op":"if","condition":get(variable("composed"),"/complete"),"then":variable("composed"),"else":fallback}},
                         "else":whole}}})

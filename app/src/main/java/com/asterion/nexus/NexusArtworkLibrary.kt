@@ -199,14 +199,17 @@ internal object NexusArtworkLearning {
             (if(deferred>0)" · $deferred awaiting source grouping" else "")+(if(outside>0)" · $outside outside selected folder" else "")
     }
     data class PendingCandidate(val job:String,val namespace:String,val revision:String,val sha:String,val bytes:Long)
-    fun pendingCandidate(c:Context,profile:String="E01"):PendingCandidate?=NexusNativeAcquisitionJobs.records(c).asSequence()
+    fun pendingCandidate(c:Context,profile:String="E01"):PendingCandidate?{
+        val accepted=runCatching{NexusIntegratedExecutables.acceptedCorpusHead(c,profile)?.sha}.getOrNull()
+        return NexusNativeAcquisitionJobs.records(c).asSequence()
         .filter{it.optString("targetDerivative")==profile&&it.optString("state")=="boundary"&&it.has("materialization")}
         .sortedByDescending{it.optLong("updated")}.mapNotNull{row->
             val receipt=row.optJSONObject("receipt")?.optJSONObject("privateCandidate")?:return@mapNotNull null
             if(receipt.optString("protocol")!="nexus-private-acquired-candidate/1"||receipt.opt("signedCandidateReopened")!=true||
-                receipt.opt("accepted")!=false||receipt.opt("published")!=false)return@mapNotNull null
+                receipt.opt("accepted")!=false||receipt.opt("published")!=false||receipt.optString("sha256")==accepted)return@mapNotNull null
             PendingCandidate(row.getString("id"),receipt.getString("namespace"),receipt.getString("revision"),receipt.getString("sha256"),receipt.getLong("bytes"))
         }.firstOrNull()
+    }
     fun reviewCandidate(c:Context,shown:PendingCandidate,signal:CancellationSignal,profile:String="E01"):Pair<JSONObject,NexusPrivateAcquiredCandidate.Grant>{
         require(pendingCandidate(c,profile)==shown){"Artwork training result changed; refresh its review"}
         val row=checkNotNull(NexusNativeAcquisitionJobs.read(c,shown.job))

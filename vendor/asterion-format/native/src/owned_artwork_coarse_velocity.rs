@@ -14,6 +14,7 @@ pub(crate) const TARGET:&str="coarse_velocity_target";
 pub(crate) const VALIDITY:&str="coarse_velocity_valid";
 const OUTPUT:&str="observed_coarse_velocity";
 const PREFIX:&str="parameter/evolution.artwork-coarse-velocity.";
+#[path="owned_artwork_fine_velocity.rs"] pub(crate) mod fine;
 pub(crate) fn enabled(profile:&Value)->bool{profile["corpusFlowProjection"]["selfSupervision"]["hierarchicalCoarseVelocity"]==POLICY}
 fn edge(i:usize)->String{format!("value/{i:08}")}
 fn rows(g:&Value)->Result<&[Value]>{g["nodes"].as_array().map(Vec::as_slice).ok_or("E_MODEL: actual hierarchical velocity graph".into())}
@@ -150,8 +151,9 @@ pub(crate) fn verify_tail(profile:&Value,g:&Value,start:usize,b:&mut Budget<'_>)
         if rows(g)?.len()!=start||g["inputs"].get(SUPPORT).is_some()||g["outputs"].get(OUTPUT).is_some(){return Err("E_MODEL: undeclared hierarchical velocity teacher".into());}return Ok(());
     }
     let(_,_,layout)=anchor(g,b)?;let (tail,output)=teacher(layout,g["outputs"]["velocity"].as_str().ok_or("E_MODEL: actual composed velocity")?,start);
-    if rows(g)?.get(start..)!=Some(tail.as_slice())||g["inputs"][SUPPORT]!=descriptor(layout)||g["outputs"][OUTPUT]!=output{
-        return Err("E_MODEL: exact original hierarchical velocity teacher".into());}Ok(())
+    if rows(g)?.get(start..start+tail.len())!=Some(tail.as_slice())||g["inputs"][SUPPORT]!=descriptor(layout)||g["outputs"][OUTPUT]!=output{
+        return Err("E_MODEL: exact original hierarchical velocity teacher".into());}
+    fine::verify_tail(profile,g,start+tail.len(),b)
 }
 pub(crate) fn verify_objectives(profile:&Value,g:&Value,stage:&Value,b:&mut Budget<'_>)->Result<()>{
     let _=g;let _=b;let rows=stage["objectives"].as_array().ok_or("E_MODEL: exact coarse velocity objectives")?;
@@ -170,7 +172,7 @@ pub(crate) fn verify(a:&Value,b:&mut Budget<'_>)->Result<()>{
         if prior.is_some_and(|p|p!=layout){return Err("E_MODEL: same shared hierarchical velocity lattice".into());}prior=Some(layout);
         let expected=branch(norm,conv,layout,b)?;
         if rows(g)?.get(conv+1..conv+1+expected.len())!=Some(expected.as_slice())||
-            g["outputs"]["velocity"]!=edge(conv+expected.len())||
+            (!fine::enabled(p)&&g["outputs"]["velocity"]!=edge(conv+expected.len()))||
             rows(g)?.iter().filter(|r|r["attrs"]["optionalSpecialist"]==ID).count()!=1{return Err("E_MODEL: actual exact composed hierarchical velocity".into());}
         let names=declarations(layout);
         for(name,d)in &names{

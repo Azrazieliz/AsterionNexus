@@ -226,7 +226,7 @@ internal object NexusArtworkTrainingSetup {
      * review pathway. */
     private fun automaticParent(c:Context,profile:String,capture:String,prior:Prior?):Boolean{
         if(prior==null||prior.capturePin!=capture||prior.candidateSha==null||!NexusArtworkLearning.enabled(c,profile))return false
-        val head=runCatching{NexusIntegratedExecutables.preparationHead(c,profile)}.getOrNull()?:return false
+        val head=runCatching{NexusIntegratedExecutables.acceptedCorpusHead(c,profile)}.getOrNull()?:return false
         return head.sha==prior.candidateSha&&NexusTrainingEvidencePriority.automaticReplayCount(c,prior.job,prior.count,!prior.targetedCourse)!=null
     }
     internal fun artworkCourseParent(c:Context,account:String,capture:String,signal:CancellationSignal,profile:String):Prior?{

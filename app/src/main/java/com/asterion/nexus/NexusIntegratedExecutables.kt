@@ -230,6 +230,18 @@ internal object NexusIntegratedExecutables {
         require(file.canonicalFile==file&&file.isFile&&file.length()==selected.bytes){"Retained parent needs integrity review"}
         selected
     }
+    /** Only the accepted exact corpus publication identity is needed to
+     * choose a continuation. Do not restore a large cold serving package
+     * merely to compare its digest. The retained native numerical journal
+     * is independently reopened before incremental training and actual
+     * production still verifies/restores the complete serving package. */
+    internal fun acceptedCorpusHead(c:Context,profile:String):NexusPrivateReviewSource.Binding?=locked(c,profile){dir->
+        val list=state(dir,profile).getJSONArray("revisions")
+        if(list.length()==0)return@locked null
+        val selected=revision(dir,list.getString(list.length()-1),profile)
+        if(selected.candidate||selected.creatorArtworkAdmission==null)return@locked null
+        selected.binding
+    }
     internal data class ArchitectureOrigin(val baselineSha256:String,val journal:JSONObject)
     private fun architectureOrigin(dir:File,s:JSONObject):ArchitectureOrigin?{
         val list=s.getJSONArray("revisions")

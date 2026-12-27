@@ -2148,9 +2148,10 @@ impl NativeSession{
             // Admit both independent missing global mechanisms together
             // whenever the real device grant allows. No forced intermediate
             // edition. The existing exact grid-only lineage remains valid.
-            for kind in ["scene-grid","coarse-velocity"]{
+            for kind in ["scene-grid","coarse-velocity","fine-velocity"]{
                 let extension=match if kind=="scene-grid"{crate::owned_artwork_corpus::scene_grid::construct(&candidate,b)}
-                    else{crate::owned_artwork_corpus::coarse_velocity::construct(&candidate,b)}{
+                    else if kind=="coarse-velocity"{crate::owned_artwork_corpus::coarse_velocity::construct(&candidate,b)}
+                    else{crate::owned_artwork_corpus::fine_velocity::construct(&candidate,b)}{
                     Ok(value)=>value,
                     Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
                         interior_deferred=Some(error.to_string());None
@@ -2161,9 +2162,12 @@ impl NativeSession{
                 let (capacity,slots)=if kind=="scene-grid"{
                     (crate::owned_artwork_corpus::scene_grid::capacity(&candidate,b)?,
                         crate::owned_artwork_corpus::scene_grid::exact_successor(&candidate,&next,b)?)
-                }else{
+                }else if kind=="coarse-velocity"{
                     (crate::owned_artwork_corpus::coarse_velocity::capacity(&candidate,b)?,
                         crate::owned_artwork_corpus::coarse_velocity::exact_successor(&candidate,&next,b)?)
+                }else{
+                    (crate::owned_artwork_corpus::fine_velocity::capacity(&candidate,b)?,
+                        crate::owned_artwork_corpus::fine_velocity::exact_successor(&candidate,&next,b)?)
                 };
                 let n=capacity["newParameters"].as_u64().ok_or("E_LIMIT: actual hierarchical learned extent")?;
                 if declared_parameters(&next)?.checked_sub(declared_parameters(&candidate)?)!=Some(n)||
@@ -2199,7 +2203,8 @@ impl NativeSession{
                 let mut combined=earlier_fresh.clone();combined.extend(new_slots.iter().cloned());
                 let sparse_course=if inherited{Some(sparse_specialist_course(&base,&mut candidate,&combined,b)?)}else{None};
                 let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
-                let growth_kind=if plans.len()==2{"scene-grid-and-coarse"}else if plans.contains_key("scene-grid"){"scene-grid"}else{"coarse-velocity"};
+                let growth_kind=if plans.len()>1{"scene-hierarchy"}else if plans.contains_key("scene-grid"){"scene-grid"}
+                    else if plans.contains_key("coarse-velocity"){"coarse-velocity"}else{"fine-velocity"};
                 let plan=if plans.len()==1{plans.values().next().unwrap().clone()}else{Value::Object(plans.clone())};
                 receipt["actualIndependentImageHierarchy"]=json!({"schema":"asterion.independent-image-hierarchy/1",
                     "learnedIncumbentSlotsUnchanged":true,"newSlots":new_slots,"stages":plans,"qualityVerified":false});
@@ -3000,23 +3005,29 @@ impl NativeSession{
             };
             let mut fresh=compatible(base,b)?;
             if json!(fresh)!=growth["packedParameters"]{return Err("E_INTEGRITY: exact packed growth roster".into());}
-            let hierarchical=matches!(growth["growthKind"].as_str(),Some("scene-grid"|"coarse-velocity"|"scene-grid-and-coarse"));
+            let hierarchical=matches!(growth["growthKind"].as_str(),Some("scene-grid"|"coarse-velocity"|"fine-velocity"|"scene-grid-and-coarse"|"scene-hierarchy"));
             let (mut rebuilt,deep)=if hierarchical{
                 if !image{return Err("E_INTEGRITY: only actual image hierarchy may use scene growth".into());}
                 let both=growth["growthKind"]=="scene-grid-and-coarse";
+                let multiple=growth["growthKind"]=="scene-hierarchy";
+                if multiple&&growth["plan"].as_object().is_none_or(|m|m.len()<2||m.keys().any(|k|!matches!(k.as_str(),"scene-grid"|"coarse-velocity"|"fine-velocity"))){
+                    return Err("E_INTEGRITY: exact staged image hierarchy roster".into());}
                 let mut rebuilt=base.clone();let mut slots=BTreeSet::new();
-                for kind in ["scene-grid","coarse-velocity"]{
-                    if !both&&growth["growthKind"]!=kind{continue;}
-                    let expected=if both{&growth["plan"][kind]}else{&growth["plan"]};
+                for kind in ["scene-grid","coarse-velocity","fine-velocity"]{
+                    if both&&kind=="fine-velocity"||multiple&&growth["plan"].get(kind).is_none()||!both&&!multiple&&growth["growthKind"]!=kind{continue;}
+                    let expected=if both||multiple{&growth["plan"][kind]}else{&growth["plan"]};
                     let (plan,next)=if kind=="scene-grid"{
                         (crate::owned_artwork_corpus::scene_grid::capacity(&rebuilt,b)?,crate::owned_artwork_corpus::scene_grid::construct(&rebuilt,b)?)
-                    }else{
+                    }else if kind=="coarse-velocity"{
                         (crate::owned_artwork_corpus::coarse_velocity::capacity(&rebuilt,b)?,crate::owned_artwork_corpus::coarse_velocity::construct(&rebuilt,b)?)
+                    }else{
+                        (crate::owned_artwork_corpus::fine_velocity::capacity(&rebuilt,b)?,crate::owned_artwork_corpus::fine_velocity::construct(&rebuilt,b)?)
                     };
                     if &plan!=expected{return Err("E_INTEGRITY: exact recorded hierarchical capacity".into());}
                     let next=next.ok_or("E_INTEGRITY: recorded independent hierarchy unavailable")?;
                     let names=if kind=="scene-grid"{crate::owned_artwork_corpus::scene_grid::exact_successor(&rebuilt,&next,b)?}
-                        else{crate::owned_artwork_corpus::coarse_velocity::exact_successor(&rebuilt,&next,b)?};
+                        else if kind=="coarse-velocity"{crate::owned_artwork_corpus::coarse_velocity::exact_successor(&rebuilt,&next,b)?}
+                        else{crate::owned_artwork_corpus::fine_velocity::exact_successor(&rebuilt,&next,b)?};
                     if names.iter().any(|name|slots.contains(name)){return Err("E_INTEGRITY: duplicate independent hierarchy slot".into());}
                     slots.extend(names);rebuilt=next;
                 }

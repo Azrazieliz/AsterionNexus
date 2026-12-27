@@ -21,6 +21,7 @@ const REALISTIC_PROJECTION:&str="asterion.e02-native-corpus-codec-flow/1";
 #[path="owned_artwork_foundation_context.rs"] pub(crate) mod foundation_context;
 #[path="owned_artwork_scene_grid.rs"] pub(crate) mod scene_grid;
 #[path="owned_artwork_coarse_velocity.rs"] pub(crate) mod coarse_velocity;
+pub(crate) use coarse_velocity::fine as fine_velocity;
 #[path="owned_artwork_radiance.rs"] pub(crate) mod radiance;
 #[path="owned_artwork_growth.rs"] pub(crate) mod growth;
 #[path="owned_artwork_packed_growth.rs"] pub(crate) mod packed_growth;
@@ -52,7 +53,7 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     }
     if let Some(policy)=value.get("selfSupervision"){
         let schema=if architecture["profile"]=="E02"{"asterion.e02-same-original-interventions/1"}else{"asterion.e01-same-original-interventions/1"};
-        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=16).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"|"foundationNativeContext"|"globalSceneGrid"|"preciseNumericFields"|"hierarchicalCoarseVelocity"))) ||
+        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=17).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"|"foundationNativeContext"|"globalSceneGrid"|"preciseNumericFields"|"hierarchicalCoarseVelocity"|"hierarchicalFineVelocity"))) ||
             policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none()||
             policy.get("localDetail").is_some_and(|v|v!=LOCAL_DETAIL||architecture["source"]["imageProfile"].get("artworkTextureCurriculum").is_none())||
             policy.get("reviewedRegions").is_some_and(|v|v!=reviewed_regions::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
@@ -64,6 +65,7 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
             policy.get("globalSceneGrid").is_some_and(|v|v!=scene_grid::POLICY||policy["foundationNativeContext"]!=foundation_context::POLICY)||
             policy.get("preciseNumericFields").is_some_and(|v|v!=typed_observation::NUMERIC_POLICY||policy["reviewedSpatialFields"]!=typed_observation::SPATIAL_POLICY||policy["foundationNativeContext"]!=foundation_context::POLICY)||
             policy.get("hierarchicalCoarseVelocity").is_some_and(|v|v!=coarse_velocity::POLICY||policy["globalSceneGrid"]!=scene_grid::POLICY||policy["foundationEndpoint"]!=foundation::POLICY||policy["radiancePyramid"]!=radiance::POLICY)||
+            policy.get("hierarchicalFineVelocity").is_some_and(|v|v!=fine_velocity::POLICY||policy["hierarchicalCoarseVelocity"]!=coarse_velocity::POLICY)||
             policy.get("radiancePyramid").is_some_and(|v|v!=radiance::POLICY||policy["regions"]!=true)||
             policy.get("foundationEndpoint").is_some_and(|v|v!=foundation::POLICY||policy["regions"]!=true)||
             policy.get("codecRadiance").is_some_and(|v|v!=codec_radiance::POLICY||policy["regions"]!=true||architecture["source"]["imageProfile"]["artworkDetailPacking"].get("interiorWeight").is_none()){
@@ -192,6 +194,7 @@ pub(crate) fn admit(architecture:&Value,recipe:&Value,graphs:&BTreeMap<String,Va
                 }
             }
             coarse_velocity::verify_objectives(&architecture["source"]["imageProfile"],graph,stage,b)?;
+            fine_velocity::verify_objectives(&architecture["source"]["imageProfile"],stage)?;
             let _=encoder(codec,shape)?;
         }
     }
@@ -638,6 +641,11 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
         if coarse_velocity::enabled(&architecture["source"]["imageProfile"]){
             let support=tensor_for(&latent_valid,&Value::Null)?;
             let (support,target,coverage)=coarse_velocity::targets(graph,&velocity,&support,b)?;
+            if fine_velocity::enabled(&architecture["source"]["imageProfile"]){
+                let high=fine_velocity::targets(graph,&velocity,&target,b)?;
+                additions.insert(fine_velocity::TARGET,record(&high.shape,high.values)?);
+                row["artworkFineVelocityObservation"]=json!({"schema":fine_velocity::POLICY,"originalSha256":hash,"sharesActualCoarseOriginalSupport":true,"targetIsActualDetachedOriginalVelocity":true,"claimsCanonicalTruth":false});
+            }
             additions.insert(coarse_velocity::SUPPORT,record(&support.shape,support.values)?);
             additions.insert(coarse_velocity::TARGET,record(&target.shape,target.values)?);
             additions.insert(coarse_velocity::VALIDITY,record(&coverage.shape,coverage.values)?);
