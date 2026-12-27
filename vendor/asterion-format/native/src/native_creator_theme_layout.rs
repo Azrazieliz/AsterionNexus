@@ -102,7 +102,7 @@ fn partition<'a>(rows:&BTreeMap<&'a str,&BTreeSet<String>>,b:&mut Budget,c:&Atom
         b.charge(1,c)?;
         if let Some(&j)=seen.get(group.as_str()){
             let a=find(&mut parent,i);let z=find(&mut parent,j);parent[a]=z;
-        }else{seen.insert(group,j);}
+        }else{seen.insert(group,i);}
     }}
     let mut partitions=BTreeMap::<usize,Vec<&str>>::new();
     for(i,&root)in roots.iter().enumerate(){b.charge(1,c)?;partitions.entry(find(&mut parent,i)).or_default().push(root);}
