@@ -3,7 +3,7 @@
 //! Inherited state is never accepted from a generated request or public URI.
 use super::*;
 use crate::native_session::{acquisition_storage::span_path,learning_cycle::Work};
-use std::{collections::BTreeMap,fs,io::{Read,Write}};
+use std::{collections::BTreeMap,fs,io::Read};
 
 pub(super) struct Parent<'a>{pub request:&'a [u8],pub progress:&'a [u8],pub grant:&'a Grant}
 
@@ -786,7 +786,9 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         // Native spans are immutable and content addressed. A retained link
         // survives retirement of the parent's name and avoids doubling disk
         // writes for large tensors. Cross-volume storage uses bounded copying.
-        if fs::hard_link(span_path(&work.root,reference)?,&destination).is_ok(){b.charge(1,0)?;continue;}
+        let source=span_path(&work.root,reference)?;
+        if crate::native_session::acquisition_storage::shareable_span(&source,count)?&&
+            fs::hard_link(&source,&destination).is_ok(){b.charge(1,0)?;continue;}
         // Logical inherited capacity does not authorize an unexpected
         // physical copy when hard linking is impossible on this device.
         #[cfg(target_os="android")]
@@ -798,15 +800,18 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
             fs::remove_file(&stage)?;
         }
         let result=(||->Result<()>{
-            let mut input=fs::File::open(span_path(&work.root,reference)?)?;
+            let mut input=fs::File::open(&source)?;
             let mut output=fs::OpenOptions::new().create_new(true).write(true).open(&stage)?;
-            let mut remaining=count;
+            let mut remaining=count;let mut written=0usize;
             while remaining>0{
                 let n=usize::try_from(remaining.min(block.len()as u64))?;
-                b.charge((n as u64)*2,n as u64)?;input.read_exact(&mut block[..n])?;output.write_all(&block[..n])?;remaining-=n as u64;
+                b.charge((n as u64)*2,n as u64)?;input.read_exact(&mut block[..n])?;
+                crate::native_session::acquisition_storage::append_fresh_pages(&mut output,&block[..n],&mut written)?;
+                remaining-=n as u64;
             }
             let mut extra=[0u8;1];if input.read(&mut extra)?!=0{return Err("E_INTEGRITY: inherited span changed extent".into());}
-            output.sync_all()?;fs::rename(&stage,&destination)?;Ok(())
+            crate::native_session::acquisition_storage::finish_private_span_copy(&output,count,written)?;
+            drop(output);fs::rename(&stage,&destination)?;Ok(())
         })();
         if result.is_err(){let _=fs::remove_file(&stage);}result?;
     }

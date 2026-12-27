@@ -54,6 +54,26 @@ impl Write for FingerprintWriter<'_>{
     fn flush(&mut self)->std::io::Result<()>{Ok(())}
 }
 
+/// Content-addressed names alone do not make writable historical files
+/// safe to share across two independent learning journals.
+pub(crate) fn shareable_span(path:&Path,expected:u64)->Result<bool>{
+    let meta=std::fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file()||meta.len()!=expected{return Err("E_INTEGRITY: inherited immutable span type or extent".into());}
+    #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;Ok(meta.permissions().mode()&0o222==0)}
+    #[cfg(not(unix))]{Ok(meta.permissions().readonly())}
+}
+/// Preserve exact logical bytes and sparse positive-zero pages on a new
+/// copied inode. Seal before publication; no original permission changes.
+pub(crate) fn finish_private_span_copy(output:&File,expected:u64,written:usize)->Result<()>{
+    if written as u64!=expected{return Err("E_INTEGRITY: copied immutable span extent".into());}
+    output.set_len(expected)?;
+    let mut permission=output.metadata()?.permissions();
+    #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;permission.set_mode(permission.mode()&!0o222);}
+    #[cfg(not(unix))]{permission.set_readonly(true);}
+    output.set_permissions(permission)?;
+    output.sync_all()?;Ok(())
+}
+
 /// Only for a newly created, sequentially populated regular file. Skipping
 /// an all-zero page preserves the precise byte stream, including nonzero
 /// encodings of signed zero. The caller sets the final length before sync.
@@ -1778,6 +1798,22 @@ mod tests{
         let after=reads.used();
         assert!(!storage.retain_inactive_optimizer_record(record,true,&mut b,&c)?);
         assert_eq!(reads.used(),after);
+        Ok(())
+    }
+    #[test]
+    fn inherited_copy_preserves_sparse_exact_bytes_without_sharing_writable_source()->Result<()>{
+        let root=tempfile::tempdir()?;
+        let source=root.path().join("source");let dest=root.path().join("dest");
+        let mut raw=vec![0u8;1<<20];raw[8191]=0x80;*raw.last_mut().unwrap()=7;
+        std::fs::write(&source,&raw)?;
+        assert!(!shareable_span(&source,raw.len()as u64)?);
+        let mut output=std::fs::OpenOptions::new().write(true).create_new(true).open(&dest)?;
+        let mut written=0;
+        for block in raw.chunks(65536){append_fresh_pages(&mut output,block,&mut written)?;}
+        finish_private_span_copy(&output,raw.len()as u64,written)?;drop(output);
+        assert!(shareable_span(&dest,raw.len()as u64)?);
+        assert_eq!(std::fs::read(&source)?,raw);assert_eq!(std::fs::read(&dest)?,raw);
+        assert!(!shareable_span(&source,raw.len()as u64)?);
         Ok(())
     }
     #[cfg(unix)]

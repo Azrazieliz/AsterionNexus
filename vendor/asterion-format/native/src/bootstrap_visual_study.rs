@@ -410,8 +410,9 @@ fn artist_content(em:&mut Emitter<'_>,input:&[Value],brief:&str,report:&Value,me
     let original=audio_original(&input[input.len()-2])?;
     let audio=crate::knowledge_audio::read(&original,b)?;
     let t=json!({"shape":[1,1,audio.samples.len()],"values":audio.samples});
-    let out=crate::knowledge_audio::apply(t,&json!([{"model":{"kind":"ArtistContrast","offset":report["artist"]["offset"],"levelExponent":report["artist"]["levelExponent"]},
-        "strength":1.}]),audio.rate,false,b)?;
+    let mut model=json!({"kind":"ArtistContrast","offset":report["artist"]["offset"],"levelExponent":report["artist"]["levelExponent"]});
+    if let Some(policy)=report["artist"].get("spectralPolicy"){model["spectralPolicy"]=policy.clone();}
+    let out=crate::knowledge_audio::apply(t,&json!([{"model":model,"strength":1.}]),audio.rate,false,b)?;
     let mut cursor=std::io::Cursor::new(Vec::new());
     let mut wav=hound::WavWriter::new(&mut cursor,hound::WavSpec{channels:1,sample_rate:audio.rate,bits_per_sample:16,sample_format:hound::SampleFormat::Int})?;
     for v in out["values"].as_array().ok_or("E_SHAPE: demonstration")?{

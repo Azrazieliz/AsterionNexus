@@ -2604,15 +2604,22 @@ impl NativeSession{
                     let meta=std::fs::symlink_metadata(&from)?;if !meta.file_type().is_file()||meta.len()!=n{return Err("E_INTEGRITY: prior Artwork span changed".into());}
                     if to.exists(){let info=std::fs::symlink_metadata(&to)?;if !info.file_type().is_file()||info.len()!=n{return Err("E_INTEGRITY: inherited destination span extent".into());}continue;}
                     footprint=footprint.checked_add(n).filter(|v|*v<=work.storage).ok_or("E_RESOURCE_EXHAUSTED: retained Artwork continuation storage")?;
-                    if std::fs::hard_link(&from,&to).is_ok(){b.charge(1,0)?;continue;}
+                    if acquisition_storage::shareable_span(&from,n)?&&std::fs::hard_link(&from,&to).is_ok(){b.charge(1,0)?;continue;}
+                    #[cfg(target_os="android")]
+                    {let free=fs2::available_space(&work.root)?;
+                        if n>free.saturating_sub((64u64<<20).max(free/20)){
+                            return Err("E_RESOURCE_EXHAUSTED: phone recovery reserve during inherited span copy".into());
+                        }}
                     let stage=work.root.join(format!("acquisition-stage-{}",operative::field(reference,"sha256")?));
                     if stage.exists(){if !std::fs::symlink_metadata(&stage)?.file_type().is_file(){return Err("E_PERMISSION: inherited span staging type".into());}std::fs::remove_file(&stage)?;}
                     let copy=(||->Result<()>{
                         b.output_bytes=b.output_bytes.checked_add(n).filter(|v|*v<=b.limits.output_bytes).ok_or("E_RESOURCE_EXHAUSTED: actual inherited tensor copy")?;
-                        use std::io::Write;let mut input=std::fs::File::open(&from)?;let mut output=std::fs::OpenOptions::new().create_new(true).write(true).open(&stage)?;
-                        let mut remaining=n;while remaining>0{let take=usize::try_from(remaining.min(block.len()as u64))?;b.charge((take as u64)*2,take as u64)?;input.read_exact(&mut block[..take])?;output.write_all(&block[..take])?;remaining-=take as u64;}
+                        let mut input=std::fs::File::open(&from)?;let mut output=std::fs::OpenOptions::new().create_new(true).write(true).open(&stage)?;
+                        let mut remaining=n;let mut written=0usize;
+                        while remaining>0{let take=usize::try_from(remaining.min(block.len()as u64))?;b.charge((take as u64)*2,take as u64)?;
+                            input.read_exact(&mut block[..take])?;acquisition_storage::append_fresh_pages(&mut output,&block[..take],&mut written)?;remaining-=take as u64;}
                         let mut extra=[0u8;1];if input.read(&mut extra)?!=0{return Err("E_INTEGRITY: inherited span changed during copy".into());}
-                        output.sync_all()?;std::fs::rename(&stage,&to)?;Ok(())})();
+                        acquisition_storage::finish_private_span_copy(&output,n,written)?;drop(output);std::fs::rename(&stage,&to)?;Ok(())})();
                     if copy.is_err(){let _=std::fs::remove_file(&stage);}copy?;
                 }
             }

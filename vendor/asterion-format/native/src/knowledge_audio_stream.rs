@@ -16,7 +16,7 @@ pub(crate) struct Roster{
 pub(crate) struct Measurement{
     pub bands:Bands,pub spatial:Option<f64>,pub macro_counts:[u64;9],pub articulation:colour::Observation,pub spread:Option<f64>,pub attack:Option<f64>,pub release:Option<f64>,pub projection:Vec<f64>,
     pub observation:Value,pub descriptors:Vec<Value>,
-    levels:Vec<f64>,spec:Spec,
+    levels:Vec<f64>,spec:Spec,calibration:Option<calibration::Response>,
 }
 #[derive(Copy,Clone,PartialEq,Eq)]
 struct Spec{rate:u32,frames:usize,channels:usize}
@@ -142,9 +142,11 @@ impl Roster{
         if !(1..=65536).contains(&width)||!(1..=2).contains(&channels){
             return Err("E_SHAPE: compact E09 audio projection".into())
         }
-        let ((spec,bands,spread,levels,articulation,projection),descriptors,spatial,macro_counts)=self.visit(index,true,b,|spec,pcm,b|{
-            b.charge(spec.frames as u64*(160+if spec.channels==2{16}else{0}),0)?;
+        let ((spec,bands,spread,levels,articulation,projection,calibration),descriptors,spatial,macro_counts)=self.visit(index,true,b,|spec,pcm,b|{
+            let selection_control=index==self.tracks.len()-2;
+            b.charge(spec.frames as u64*(160+if selection_control{calibration::WORK_PER_FRAME}else{0}+if spec.channels==2{16}else{0}),0)?;
             let mut measure=Survey::new(spec)?;
+            let mut response=selection_control.then(||calibration::Observer::new(spec.rate));
             let mut projection=Vec::new();projection.try_reserve_exact(width*channels)?;
             for (i,x) in pcm.enumerate(){
                 if i%4096==0{b.check()?}
@@ -154,19 +156,19 @@ impl Roster{
                 while projection.len()<width&&(projection.len()as u64*spec.frames as u64/width as u64)==i as u64{
                     projection.push(v);
                 }
-                measure.push(v);
+                measure.push(v);if let Some(response)=response.as_mut(){response.push(v);}
             }
             if projection.len()!=width{return Err("E_INTEGRITY: incomplete learned audio projection".into())}
             if channels==2{projection.extend_from_within(..width);}
             let (bands,spread,levels,articulation)=measure.finish()?;
-            Ok((spec,bands,spread,levels,articulation,projection))
+            Ok((spec,bands,spread,levels,articulation,projection,response.map(|v|v.finish())))
         })?;
         let attack=attack_spread(&levels);
         let release=release_spread(&levels,spec.rate,b)?;
         let observation=json!({"spatialLogSideMid":spatial,"macroAccentTransitionCounts":macro_counts,"articulationSlopes":articulation.linear,"extendedArticulationSlopes":articulation.extended,"releaseDepthP75":release,"attackRiseP90":attack,"sha256":self.tracks[index].0,"frames":spec.frames,"channels":spec.channels,
             "sampleRate":spec.rate,"measurement":"complete mono fold-down","learnedProjectionFrames":width,
             "levelWindows":levels.len(),"control":index%2==0,"selection":index>=self.tracks.len()-2});
-        Ok(Measurement{spec,bands,spatial,macro_counts,spread,attack,release,projection,observation,descriptors,levels,articulation})
+        Ok(Measurement{spec,bands,spatial,macro_counts,spread,attack,release,projection,observation,descriptors,levels,articulation,calibration})
     }
     pub(crate) fn select(&self,control:&Measurement,pairs:&[Bands],levels:&[[Option<f64>;2]],
         attacks:&[[Option<f64>;2]],releases:&[[Option<f64>;2]],articulations:&[colour::Observation],
@@ -200,6 +202,10 @@ impl Roster{
                     for i in 0..4{
                         let v=offset[i].as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: acoustic coefficient")?;
                         gains[i]=libm::exp(v.clamp(-0.69,0.69));
+                    }
+                    if calibration::enabled(model)?{
+                        b.charge(calibration::SOLVE_WORK,0)?;
+                        gains=control.calibration.as_ref().ok_or("E_EVIDENCE: missing relative spectral control")?.choose(offset,1.)?;
                     }
                     let exponent=match model.get("levelExponent"){
                         None=>0.,Some(v)=>v.as_f64().filter(|v|(-0.5..=0.5).contains(v)).ok_or("E_TYPE: dynamic coefficient")?,

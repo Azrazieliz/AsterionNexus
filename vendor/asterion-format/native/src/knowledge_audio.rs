@@ -5,6 +5,7 @@ use serde_json::{json,Value};
 
 #[path="knowledge_audio_colour.rs"] mod colour;
 #[path="knowledge_audio_space.rs"] pub(super) mod space;
+#[path="knowledge_audio_calibration.rs"] mod calibration;
 #[path="knowledge_voice_resonance.rs"] mod resonance;
 #[path="knowledge_artist_macro.rs"] pub(crate) mod macro_grammar;
 #[path="knowledge_audio_stream.rs"] pub(crate) mod stream;
@@ -135,7 +136,7 @@ fn proposals(pairs:&[Bands],levels:&[[Option<f64>;2]],attacks:Option<&[[Option<f
     let mut models=Vec::new();
     for (weight,level) in [(0.,0.),(0.5,0.),(1.,0.),(0.,exponent),(0.5,exponent),(1.,exponent)]{
         if exponent==0.&&models.len()>=3{break}
-        models.push((weight,json!({"kind":"ArtistContrast","offset":offset.map(|v|v*weight),"levelExponent":level})));
+        models.push((weight,json!({"kind":"ArtistContrast","offset":offset.map(|v|v*weight),"levelExponent":level,"spectralPolicy":calibration::POLICY})));
     }
     // Evaluate both isolated temporal responses and the corresponding
     // joint interventions. The last pair can veto a shift, but never
@@ -242,6 +243,7 @@ fn choose(mut models:Vec<Proposal>,mut evaluated:Vec<Errors>,mut report:Value,
     let choice=best.ok_or("E_INCONCLUSIVE: no rendered correction improved the paired control while preserving all measured comparisons")?;
     let (_,model)=models.swap_remove(choice);
     report["offset"]=model["offset"].clone();
+    if let Some(policy)=model.get("spectralPolicy"){report["spectralPolicy"]=policy.clone();}
     report["levelExponent"]=model["levelExponent"].clone();
     if articulation.is_some(){report["articulation"]["selected"]=json!(colour::active(&model));
         if report["articulation"].get("extended").is_some(){report["articulation"]["extended"]["selected"]=json!(model.get("articulationV2").is_some());}}
@@ -660,6 +662,18 @@ pub(crate) fn apply_causal_artist(mut tensor:Value,models:&Value,rate:u32,vocal:
         if vocal&&params[k].is_null(){continue}
         let delta=params[k].as_f64().filter(|x|x.is_finite()).ok_or("E_NUMERIC: acoustic parameter")?-current[k];
         gains[k]=libm::exp(gain*delta.clamp(-0.69,0.69));
+    }
+    if !vocal&&calibration::enabled(model)?&&gain!=0.&&params.iter().any(|v|v.as_f64().is_some_and(|x|x!=0.)){
+        // Observe the *new* instrument mixture before its gains are altered.
+        // No original recording, phase, or melody participates in this law.
+        let amount=(n as u64).checked_mul(calibration::WORK_PER_FRAME).and_then(|x|x.checked_add(calibration::SOLVE_WORK)).ok_or("E_LIMIT: relative spectral calibration")?;
+        {
+            b.charge(amount,0)?;
+            let source=Planar{values:values.as_slice(),frames:n,channels};
+            let mut observed=calibration::Observer::new(rate);
+            for i in 0..n{if i%4096==0{b.check()?}observed.push(source.mono(i)?);}
+            gains=observed.finish().choose(params,gain)?;
+        }
     }
     if gain==0.{return Ok(tensor)}
     if let Some(mut response)=colour{
