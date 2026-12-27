@@ -273,12 +273,12 @@ object UnifiedDownloadsUi {
                 State.DONE->"Video · "+checkNotNull(receipt).detail
                 State.FAILED->"Video · "+when{
                     missing->receipt?.detail.orEmpty()
-                    unverifiedDestination->"The original TeraBox destination could not be verified. No different account will be used."
-                    retainedDestination&&destinationReady->"Download account selected. Verify and save this retained original; no publisher download is needed."
-                    retainedDestination->"This original is retained. Choose its TeraBox download destination to save it."
-                    destinationReady->"Download account selected. Retry to verify its access and folder for this video."
+                    unverifiedDestination->"The original destination could not be verified. The request is retained."
+                    retainedDestination&&destinationReady->"Original retained. Retry saving without downloading again."
+                    retainedDestination->"This original is retained. Connect or resume uploads in Library."
+                    destinationReady->"Retry to verify the folder for this video."
                     unboundDestination->VideoDownloadRemedy.MISSING_DESTINATION
-                    videoAccountHold!=null->"Reconnect this video’s original TeraBox download account."
+                    videoAccountHold!=null->"Waiting for the original destination."
                     routeFailure!=null->routeFailure.guidance
                     else->item.error.orEmpty().ifBlank{"Transfer failed"}
                 }
@@ -341,17 +341,13 @@ object UnifiedDownloadsUi {
                     }else if(!retired)when(state){
                         State.DONE->Unit
                         State.FAILED,State.HELD->{
-                            if(videoAccountHold!=null){
-                                com.asterion.nexus.showVideoAccountAccess(a,item,videoAccountHold)
-                            }else if(unverifiedDestination){
+                            if(videoAccountHold!=null||unverifiedDestination){
                                 Unit
                             }else if(unboundDestination&&!destinationReady){
                                 com.asterion.nexus.showVideoDownloadDestination(a,item)
                             }else if(unboundDestination){
-                                // Selecting an account in the sheet does not
-                                // retry. Recheck the exact settings shown at
-                                // the later explicit retry; bindMissing is
-                                // still limited to unbound requests.
+                                // Only an explicit retry of this exact unbound
+                                // historical row can authorize its destination.
                                 val result=synchronized(com.asterion.nexus.NexusCloudPublication){
                                     if(VideoPublication.selectedDestination(a)!=selectedDestination)
                                         VideoEngine.RetryResult.UNCHANGED
@@ -425,10 +421,10 @@ object UnifiedDownloadsUi {
                         else->"RETRY"
                     }
                     State.FAILED->when{
-                        videoAccountHold!=null->"Reconnect original account"
+                        videoAccountHold!=null->null
                         unverifiedDestination->null
                         unboundDestination->when{
-                            !destinationReady->"Choose download destination"
+                            !destinationReady->if(NduSettings.currentAccountScope(a).isBlank())"Connect" else null
                             retainedDestination->"Retry saving original"
                             else->"Retry original"
                         }
@@ -583,7 +579,7 @@ object UnifiedDownloadsUi {
                         State.FAILED->item.error?:"Archive reference missing · retry this title"
                         State.PAUSED->item.error?:"Paused · cached pages retained"
                         State.ACTIVE->"Downloading ordered chapter images"
-                        State.HELD->"Check storage or reconnect TeraBox · original reference kept"
+                        State.HELD->"Storage unavailable · original reference kept"
                         State.QUEUED->if(publishing)"Archive verified · awaiting TeraBox confirmation" else "Waiting for chapter downloader"
                     },state,if(item.state=="working"||publishing)item.progress else null,item.updated,{
                     when(state){
@@ -781,10 +777,8 @@ object UnifiedDownloadsUi {
             for(shown in kept.filter{it.accountHoldAt>0L&&it.destination!=null}){
                 val key=shown.boundPermit()?:continue
                 rows+=Row("Gallery",shown.albumTitle?.take(160)?.takeUnless{it.isBlank()}?:"Selected original",
-                    "Reconnect the original TeraBox account, then retry. The saved destination stays the same.",
-                    State.HELD,null,shown.accountHoldAt,{
-                        com.asterion.nexus.showGalleryAccountAccess(a,shown)
-                    },actionText="Check account",key="gallery-account:"+key)
+                    "Waiting for storage. Your original destination is retained.",
+                    State.HELD,null,shown.accountHoldAt,{},hasPrimaryAction=false,key="gallery-account:"+key)
             }
             com.azrael.galleryflow.GalleryDb(a.applicationContext).use { store ->
                 val streams=com.azrael.galleryflow.GalleryTransferActivity.snapshot()
@@ -947,7 +941,7 @@ object UnifiedDownloadsUi {
                 state in setOf(State.FAILED,State.HELD))OriginalReceiptState.retryBlock(a,item.job.id) else null
             val remedy=when(retryBlock){
                 com.asterion.nexus.NexusDownloadRequirement.ACCOUNT->
-                    "Reconnect the original TeraBox account, then retry. The destination stays the same."
+                    "Waiting for the original destination."
                 com.asterion.nexus.NexusDownloadRequirement.ANDROID->
                     "No new Android request was confirmed. Refresh Downloads and retry the retained original."
                 else->retryBlock?.guidance
@@ -973,7 +967,7 @@ object UnifiedDownloadsUi {
                     }
                     State.ACTIVE->"Android DownloadManager · "+item.bytes+
                         " bytes received"+if(item.total>0) " / "+item.total else ""
-                    State.HELD->if(chooseDestination)"Earlier request · choose a TeraBox destination for this original"
+                    State.HELD->if(chooseDestination)"Earlier request · review where this original will be saved"
                         else if(checkRelease)"Temporary copy retained · recheck Library and the publication receipt before cleanup"
                         else if(readRetry)"Android file temporarily unavailable · Retry verification"
                         else if(storageRetry)"Original received and verified · saving failed · Retry saving"
@@ -1007,7 +1001,7 @@ object UnifiedDownloadsUi {
                         else->{}
                     }
                 },if(state==State.DONE)original else null,
-                    actionText=if(chooseDestination)"Choose TeraBox" else if(checkRelease||readRetry)"Recheck" else if(storageRetry)"Retry saving" else if(item.status!=DownloadManager.STATUS_PAUSED&&state in setOf(State.FAILED,State.HELD))
+                    actionText=if(chooseDestination)"Review folder" else if(checkRelease||readRetry)"Recheck" else if(storageRetry)"Retry saving" else if(item.status!=DownloadManager.STATUS_PAUSED&&state in setOf(State.FAILED,State.HELD))
                         "RETRY" else null,
                     onRemove=if(awaitingPublication||storageRetry||readRetry||chooseDestination||checkRelease)null else when(state){
                         State.ACTIVE,State.QUEUED,State.HELD->({
@@ -1188,9 +1182,7 @@ object UnifiedDownloadsUi {
                     "ERROR"->record.error?:"Cloud import failed"
                     "PAUSED"->"Cloud request paused"
                     "HELD"->when{
-                        loginHeld&&record.loginRecovery==1->"Check the original account. This import stays on hold until you choose to retry."
-                        loginHeld&&record.storedState=="SUBMITTED"->"Account verified. Check this existing import without submitting it again."
-                        loginHeld->"Account verified. Retry this exact request when ready."
+                        loginHeld->"Waiting for storage. The existing task will resume automatically."
                         mappingNeeded->record.error.orEmpty()
                         record.storedState=="VERIFIED"&&record.receiptBrowser==null->
                             "Import history kept. The exact original revision was not recorded."
@@ -1202,8 +1194,6 @@ object UnifiedDownloadsUi {
                 val actionText=when{
                     saved!=null->"OPEN"
                     mappingNeeded&&account!=null->"MAP DESTINATION"
-                    loginHeld&&record.loginRecovery==2&&account!=null->if(record.storedState=="SUBMITTED")"CHECK AGAIN" else "RETRY"
-                    loginHeld&&record.loginRecovery==1&&account!=null->"CHECK ACCOUNT"
                     loginHeld->null
                     record.taskId!=null->null
                     record.state=="ERROR"->"RETRY"
@@ -1212,7 +1202,6 @@ object UnifiedDownloadsUi {
                     else->null
                 }
                 val detail="Remote "+source+" · "+info+
-                    (if(nexus&&account!=null)" · "+(labels[account.browserScope]?:"Download account") else "")+
                     (if(nexus)" · "+(record.receiptPath?:record.destination.ifBlank{"Destination not mapped"}) else "")
                 rows+=Row(if(nexus)"TeraBox downloads" else "TeraBox",record.filename,
                     detail,state,if(state==State.DONE)100 else null,
@@ -1220,10 +1209,9 @@ object UnifiedDownloadsUi {
                         when(actionText){
                             "OPEN"->if(saved!=null)open(a,saved,mime,record.filename)
                             "MAP DESTINATION"->if(account!=null)com.asterion.nexus.NexusPublicationFolders.showMappings(a,account.browserScope)
-                            "CHECK ACCOUNT"->if(account!=null)com.asterion.nexus.showRemoteImportReconnect(a,record,account.browserScope)
                             "RETRY","RESUME","CHECK AGAIN"->{
                                 if(TeraBoxRemoteQueue(a).use{
-                                    if(loginHeld)it.retryAfterReconnect(record) else it.resumeScoped(record.id,record.accountScope)
+                                    it.resumeScoped(record.id,record.accountScope)
                                 })NduCloudScheduler.requestImmediate(a)
                             }
                             "PAUSE"->TeraBoxRemoteQueue(a).use{it.pauseQueuedScoped(record.id,record.accountScope)}
@@ -1615,7 +1603,7 @@ object UnifiedDownloadsUi {
             }catch(cancel:java.util.concurrent.CancellationException){throw cancel}
             catch(interrupted:InterruptedException){throw interrupted}
             catch(_:Exception){emptySet()}
-            val reconnect=NexusPublicationIssue.mayReconnectPublication(browser!=null,row.state,row.error)
+            val reconnect=NduSettings.expired(activity)&&NexusPublicationIssue.mayReconnectPublication(browser!=null,row.state,row.error)
             val pendingCleanup=row.sha256?.let{cleanup[it]}?.takeIf{it.account==browser&&it.fsId==row.fsId}
             val mappingNeeded=browser!=null&&row.destination==null&&row.error?.startsWith("Download destination:")==true&&row.state in setOf("PENDING","VERIFY_PENDING")
             val providerHold=row.providerHold>System.currentTimeMillis()
@@ -1641,7 +1629,7 @@ object UnifiedDownloadsUi {
             val detail=when{
                 row.state=="CANCELLED"->if(row.receiptValid)"Cancelled · a remote receipt was retained" else "Cancelled · no original was deleted"
                 row.state=="PAUSED"->if(row.receiptValid)"Paused · receipt retained for checking" else "Saving paused"
-                browser==null->"Original TeraBox account unavailable. Reconnect it to continue."
+                browser==null->"The original destination is unavailable."
                 complete&&pendingCleanup!=null->"Saved to TeraBox · temporary copy retained"
                 complete->"Verified at last readback. Open checks the saved copy again."
                 phone&&!powered->"Nexus is powered off. The request is retained."
@@ -1716,28 +1704,27 @@ object UnifiedDownloadsUi {
             val staged=publicationEntries(activity,publications)
             val waiting=unassigned.map{item->
                 NexusQueueEntry("nexus-staging:"+item.sha256,"TeraBox",item.displayName,
-                    "Original verified · waiting for a TeraBox upload account",
+                    "Original verified · waiting for storage",
                     "HELD",null,item.length,item.length,null,null,null,null,item.mime)
             }
             staged+waiting
         }.orEmpty()
-        val openPlatform=sources.read("TeraBox Open Platform"){CloudUploadQueue(activity).use{queue->
-            val session=TeraboxSettings.session(activity)
+        val openPlatform=sources.read("Retained uploads"){CloudUploadQueue(activity).use{queue->
+            val session=TeraboxSettings.retainedTarget(activity)
             queue.visibleRows().map{row->
                 val complete=row.state=="VERIFIED"&&row.receiptValid
                 val authorized=session!=null&&row.accountScope==session.scope&&row.destination==session.directory&&queue.authorized(row.accountScope,row.destination)
                 val cancelled=row.state=="CANCELLED"
-                val action=if(complete||cancelled||session==null)null else if(authorized)"Retry upload" else "Authorize target"
+                val action=if(complete||cancelled||!authorized)null else "Retry upload"
                 NexusQueueEntry("open-platform:"+row.accountScope+":"+row.destination+":"+row.filename,
-                    "TeraBox Open Platform",row.filename,
+                    "Retained uploads",row.filename,
                     if(complete)"Original hash verified · "+row.remotePath else if(cancelled)"Upload cancelled; owner file preserved" else if(!authorized)
-                        if(session==null)"Held · connect and enable the original Open Platform account and folder" else "Held · authorize the retained file for the connected account in "+session.directory
+                        "Held · the original destination could not be verified"
                     else row.error?:"Queued for "+row.destination,
                     if(complete)"DONE" else if(!authorized||cancelled)"HELD" else if(row.error!=null)"FAILED" else "QUEUED",
                     if(complete)100 else null,0L,0L,action,if(action==null)null else ({
                         CloudUploadQueue(activity).use{current->
                             if(authorized)current.retry(row)
-                            else current.enqueueAuthorized(row.filename,requireNotNull(session).scope,session.directory)
                         }
                         activity.startForegroundService(android.content.Intent(activity,SyncForegroundService::class.java)
                             .setAction(SyncForegroundService.ACTION_START).putExtra(SyncForegroundService.EXTRA_MODE,SyncMode.CLOUD.name))

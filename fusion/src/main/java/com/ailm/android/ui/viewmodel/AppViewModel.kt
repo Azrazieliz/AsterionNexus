@@ -115,7 +115,6 @@ data class AppUiState(
     val modelTransferFilesCompleted: Int = 0,
     val knowledgeAutomationStatus: String? = null,
     val settingsValues: Map<String, String> = emptyMap(),
-    val teraBoxStatus: Map<String, Any> = emptyMap(),
     val lastMaintenanceResult: Map<String, Any> = emptyMap(),
     val lastActionMessage: String? = null,
     val selectedLibraryUri: String = "",
@@ -397,7 +396,6 @@ class AppViewModel : ViewModel() {
                 val knowledgeSummary = StandaloneRuntime.knowledgeSummary()
                 val reviewQueue = StandaloneRuntime.getReviewQueue()
                 val tags = StandaloneRuntime.getTags()
-                val teraBoxStatus = emptyMap<String, Any>()
 
                 withContext(Dispatchers.Main) {
                     if (generation != galleryGeneration) return@withContext
@@ -423,7 +421,6 @@ class AppViewModel : ViewModel() {
                         aiLastPipelineResult = current.aiLastPipelineResult,
                         knowledgeAutomationStatus = current.knowledgeAutomationStatus,
                         settingsValues = current.settingsValues,
-                        teraBoxStatus = teraBoxStatus,
                         lastMaintenanceResult = current.lastMaintenanceResult,
                         lastActionMessage = current.lastActionMessage,
                         selectedLibraryUri = current.selectedLibraryUri,
@@ -764,45 +761,6 @@ class AppViewModel : ViewModel() {
             filteredRequest=emptyMap(),filteredWindow=null,
             artworkPage=0,artworkViewStamp=null,artworkAnchorId=null,artworkAnchorOffset=0,searchLoadingMore=false,searchPagingError=null,
             searchResults=emptyList(),totalResults=0)
-    }
-
-    fun configureTeraBox(clientId: String, clientSecret: String, privateSecret: String) {
-        runIoAction {
-            val result = StandaloneRuntime.configureTeraBox(clientId, clientSecret, privateSecret)
-            withContext(Dispatchers.Main) {
-                _uiState.value = _uiState.value.copy(
-                    teraBoxStatus = StandaloneRuntime.teraBoxStatus(),
-                    lastActionMessage = result["message"]?.toString().orEmpty(),
-                    errorMessage = if (result["ok"] == true) null else result["message"]?.toString(),
-                )
-            }
-        }
-    }
-
-    fun teraBoxAuthorizationUrl(): String {
-        return runCatching { StandaloneRuntime.teraBoxAuthorizationUrl() }.getOrDefault("")
-    }
-
-    fun refreshTeraBoxStatus() {
-        runIoAction {
-            val status = StandaloneRuntime.teraBoxStatus()
-            withContext(Dispatchers.Main) {
-                _uiState.value = _uiState.value.copy(teraBoxStatus = status)
-            }
-        }
-    }
-
-    fun disconnectTeraBox() {
-        runIoAction {
-            StandaloneRuntime.disconnectTeraBox()
-            withContext(Dispatchers.Main) {
-                _uiState.value = _uiState.value.copy(
-                    teraBoxStatus = StandaloneRuntime.teraBoxStatus(),
-                    lastActionMessage = "TeraBox disconnected.",
-                    errorMessage = null,
-                )
-            }
-        }
     }
 
     fun addTeraBoxLibraryRoot(path: String) {

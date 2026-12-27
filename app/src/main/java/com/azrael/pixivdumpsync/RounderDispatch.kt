@@ -322,7 +322,7 @@ object RounderDispatch {
         val directState=NduCloudQueue(a).use{it.status()}
         val ui=NocturneDesign
         val card=ui.card(a,12)
-        card.addView(ui.text(a,"TO TERABOX",17f,ui.white,true))
+        card.addView(ui.text(a,"UPLOADS",17f,ui.white,true))
         val direct=NduSettings.configured(a)
         val round=RoundSyncBridge.enabled(a) && RoundSyncBridge.taskId(a)>=0
         card.addView(ui.text(a,
@@ -345,24 +345,16 @@ object RounderDispatch {
                 directState.verificationPending.toString()+
                     " older uploads await remote recheck before being counted",
                 12f,ui.secondary),ui.lp(a,4))
-        val destinations=listOf("kuroha","kyora","videos","x","comics","books",
-            "assets","koikatsu","games","torrents","creators","images")
-        card.addView(ui.action(a,"VIEW CLOUD DESTINATIONS",false){
-            android.app.AlertDialog.Builder(a)
-                .setTitle("TeraBox destination folders")
-                .setItems(destinations.map{
-                    it.replaceFirstChar{ch->ch.uppercase()}+"  ·  "+
-                        NduSettings.destination(a,it)
-                }.toTypedArray()){_,_->}
-                .setPositiveButton("Close",null)
-                .show()
+        val filesystem=com.asterion.nexus.NexusCloudPublication.publicationScope(a)
+        if(filesystem.isNotEmpty())card.addView(ui.action(a,"DOWNLOAD DESTINATIONS",false){
+            com.asterion.nexus.NexusPublicationFolders.showMappings(a,filesystem)
         },ui.lp(a,7))
         if(!summary.lastError.isNullOrBlank())
             card.addView(ui.text(a,summary.lastError,12f,ui.danger),ui.lp(a,4))
         if(!directState.lastError.isNullOrBlank())
             card.addView(ui.text(a,directState.lastError.take(140),12f,ui.danger),
                 ui.lp(a,4))
-        card.addView(ui.action(a,"UPLOAD DOWNLOADED FILES TO TERABOX",true){
+        card.addView(ui.action(a,"UPLOAD DOWNLOADED FILES",true){
             if(direct){
                 runCatching{NduUploadService.uploadNow(a)}
                     .onSuccess{
@@ -374,17 +366,14 @@ object RounderDispatch {
                             "Upload failed to start: "+it.message,
                             android.widget.Toast.LENGTH_LONG).show()
                     }
-            }else if(round){
+            }else if(round&&NduSettings.currentAccountScope(a).isBlank()){
                 scanAsync(a)
                 android.widget.Toast.makeText(a,
                     "Rounder handoff requested; remote completion unconfirmed",
                     android.widget.Toast.LENGTH_LONG).show()
-            }else NduSettingsDialog.show(a)
+            }else NduSettingsDialog.start(a)
         },ui.lp(a,7))
-        card.addView(ui.weighted(a,
-            ui.action(a,"TERABOX ACCOUNT",false){NduSettingsDialog.show(a)},
-            ui.action(a,"ROUNDER",false){RoundSyncBridge.showSettings(a)}),
-            ui.lp(a,7))
+        card.addView(ui.action(a,"ROUNDER",false){RoundSyncBridge.showSettings(a)},ui.lp(a,7))
         p.addView(card,ui.lp(a,10))
     }
 }

@@ -605,6 +605,16 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         if(c.moveToFirst())SavedVideoEvidence.selection(appContext,this,c.getLong(0),normalized,c.getLong(1),c.getString(2),preferLocal)
         else null
     }
+    internal fun restoreStorage(lease:com.azrael.pixivdumpsync.NduSettings.UploadAccount){
+        visitVideos("state='error' AND publication_browser IS NOT NULL AND publication_request IS NOT NULL"){row->
+            val pin=VideoPublication.reconnectHold(this,row)
+            if(pin?.browser!=lease.browserScope||pin.scope!=lease.scope||
+                com.azrael.pixivdumpsync.ProviderRetirement.isRetired(row.url)||
+                !com.azrael.pixivdumpsync.NduSettings.stillAuthorized(appContext,lease))false
+            else VideoEngine.retrySelectedVideo(appContext,row)!=VideoEngine.RetryResult.UNCHANGED
+        }
+    }
+
     fun listVideos(limit: Int = 100): List<Video> {
         val out=ArrayList<Video>()
         readableDatabase.rawQuery("SELECT id,url,title,state,progress,saved_uri,error,watch_id,updated,lease FROM videos ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, updated DESC LIMIT ${limit.coerceIn(1,1000)}", null).use { c ->

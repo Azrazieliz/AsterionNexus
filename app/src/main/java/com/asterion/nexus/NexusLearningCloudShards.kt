@@ -186,7 +186,7 @@ internal object NexusLearningCloudShards {
             }
             require(partPlan.md5==block.md5)
             active()
-            val target=uploader?:NduTeraboxClient(account.token,account.host).also{it.connect();uploader=it}
+            val target=uploader?:NduTeraboxClient.forAccount(c,account).also{it.connect();uploader=it}
             val accepted=target.uploadPinned(c,Uri.EMPTY,block.name,folder,account.scope,partPlan,
                 {signal.throwIfCanceled();stop.get()},{_,_->},destinationCheck=active,
                 openPrivate={signal.throwIfCanceled();range(local,block.offset,block.bytes)})

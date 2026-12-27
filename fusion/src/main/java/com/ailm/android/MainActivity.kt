@@ -93,7 +93,6 @@ class MainActivity : ComponentActivity() {
         // frame. Notification permission is requested only when the owner
         // starts automation from the gallery.
         consumeNotificationIntent(intent)
-        handleTeraBoxCallback(intent)
 
         setContent {
             AsterionTheme {
@@ -127,21 +126,9 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         consumeNotificationIntent(intent)
-        handleTeraBoxCallback(intent)
     }
 
-    private fun handleTeraBoxCallback(intent: Intent?) {
-        val uri = intent?.data ?: return
-        if (!uri.scheme.equals("asterioncore", ignoreCase = true) ||
-            !uri.host.equals("teraboxOauth", ignoreCase = true)
-        ) {
-            return
-        }
-        lifecycleScope.launch(Dispatchers.IO) {
-            StandaloneRuntime.initialize(applicationContext)
-            StandaloneRuntime.completeTeraBoxAuthorization(uri)
-        }
-    }
+
 }
 
 @Composable

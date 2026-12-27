@@ -124,8 +124,15 @@ internal object GalleryRequestLedger {
     fun accountHoldCurrent(context:Context,shown:Request):Boolean=
         shown.destination!=null&&shown.accountHoldAt>0L&&shown.accountHoldId!=null&&selected(context,shown)==shown
 
-    /** Reconnection changes credentials, never this hold. Only an explicit
-     * retry checks the same saved account and hands off the original request. */
+    internal fun restoreStorage(context:Context,lease:com.azrael.pixivdumpsync.NduSettings.UploadAccount){
+        for(row in pending(context)){
+            val pin=row.destination?:continue
+            if(!row.retired&&row.accountHoldAt>0L&&pin.browser==lease.browserScope&&pin.upload==lease.scope&&
+                row.boundPermit()!=null&&accountHoldCurrent(context,row)&&
+                com.azrael.pixivdumpsync.NduSettings.stillAuthorized(context,lease))retryAccountHold(context,row)
+        }
+    }
+
     fun retryAccountHold(context:Context,shown:Request){
         val power=AppPower.ticket(context)
         check(AppPower.current(context,power)&&accountHoldCurrent(context,shown))

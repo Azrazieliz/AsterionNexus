@@ -60,7 +60,7 @@ private fun NexusLibraryNativeTrainingSelection(host:Activity,account:String,pro
         when{
             // A caller already viewing an exact account cannot silently retarget it.
             account.isNotBlank()->NexusLibraryNativeTrainingReview(host,account,onClose,profile=profile)
-            selected.isNotBlank()->NexusLibraryNativeTrainingReview(host,selected,onClose,onBackToAccounts={selected=""},profile=profile)
+            selected.isNotBlank()->NexusLibraryNativeTrainingReview(host,selected,onClose,profile=profile)
             else->NexusTrainingAccountChoice(host,title,onClose){selected=it}
         }
     }
@@ -109,21 +109,13 @@ private fun NexusTrainingAccountChoice(host:Activity,title:String,onClose:()->Un
         title={Text(title)},
         text={
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                Text("Choose the TeraBox account containing your originals. You can prepare its catalogue or open approved training for that account.")
                 val shown=accounts
                 when{
-                    failed->Text("Couldn’t read your saved TeraBox connections. Check the accounts in Library or try again.")
-                    shown==null->Text("Checking saved TeraBox connections…")
-                    shown.isEmpty()->Text("No readable TeraBox connection is saved. Open or reconnect the original account in Library.")
-                    else->LazyColumn(Modifier.heightIn(max=300.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                        items(shown,key={it.scope}){entry->
-                            val label=entry.label.trim()
-                            OutlinedButton(modifier=Modifier.fillMaxWidth(),enabled=!finished,onClick={
-                                if(active()&&accounts===shown){finished=true;onAccount(entry.scope)}
-                            }){
-                                Text(if(shown.count{it.label.trim()==label}>1)label+" · "+entry.scope.takeLast(8) else label)
-                            }
-                        }
+                    failed->Text("Couldn’t open the Library.")
+                    shown==null->androidx.compose.material3.LinearProgressIndicator()
+                    shown.isEmpty()->Text("Connect from Library to use your originals.")
+                    else->LaunchedEffect(shown){
+                        if(active()&&accounts===shown){finished=true;onAccount(shown.single().scope)}
                     }
                 }
             }
@@ -336,7 +328,7 @@ private fun NexusLibraryNativeTrainingReview(
                     "The existing approval and independent review requirements stay in place.")
             }else Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text(if(profile==null)"Prepare this account’s catalogue, or open training already approved for this account."
-                    else "Choose training already approved for this executable in this TeraBox account.")
+                    else "Choose training already approved for this executable in the Library.")
                 if(problem.isNotBlank())Text(problem)
                 if(preparedNeedsReview)
                     Text("A saved setup no longer matches this catalogue or its recorded access. The setup was kept and nothing was started.")

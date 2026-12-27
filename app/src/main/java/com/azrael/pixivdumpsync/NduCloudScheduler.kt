@@ -61,7 +61,7 @@ object NduCloudScheduler {
         fun current(ctx:Context)=AppPower.current(ctx,power)&&policy==NduSettings.policyEpoch(ctx)&&
             NduSettings.allowsPass(ctx,oneOff)
     }
-    internal fun allowed(ctx:Context)=NduSettings.cloudOnly(ctx)&&AppPower.enabled(ctx)&&
+    internal fun allowed(ctx:Context)=!NduSettings.expired(ctx)&&NduSettings.cloudOnly(ctx)&&AppPower.enabled(ctx)&&
         (NduSettings.enabled(ctx)||NduSettings.oneOffEpoch(ctx)>0L)
     /** Android may discard even a persisted job after a force stop. This
      * does not enable automation, enqueue, retry or change row state. The
@@ -166,6 +166,8 @@ class NduCloudJobService : JobService() {
             fun stopped()=lease.stopped.get()||Thread.currentThread().isInterrupted||!execution.current(this)
             fun sooner(delay:Long){next=minOf(next?:delay,delay)}
             try{
+                if(!stopped()&&com.openlocal.office.core.FgPermanentStorage.current(this)?.recovery==true)
+                    com.asterion.nexus.NexusCloudPublication.restoreAsync(this)
                 // Stage completed acquisitions and explicitly requested
                 // uploads before polling a backlog of server-side URL
                 // imports. Slow import polling must not consume every job
@@ -184,6 +186,8 @@ class NduCloudJobService : JobService() {
                         if(!stopped())queue.nextDueDelayMs()?.let{sooner(it.coerceAtLeast(30_000L))}
                     }
                 }catch(_:Exception){if(!stopped())sooner(120_000L)}
+                if(oneOff==0L&&!stopped()&&TeraboxSettings.retainedTarget(this)!=null)
+                    SyncEngine(this,cancelled=::stopped).resumeRetainedUploads()
             }catch(_:Exception){if(!stopped())sooner(120_000L)}
             finally{
                 main.post{

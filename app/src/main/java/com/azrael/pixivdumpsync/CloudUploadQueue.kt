@@ -54,13 +54,6 @@ class CloudUploadQueue(context:Context):SQLiteOpenHelper(context.applicationCont
         "SELECT 1 FROM authorization WHERE id=1 AND account_scope=? AND destination=? AND enabled=1",
         arrayOf(scope,destination)).use{it.moveToFirst()}
 
-    /** Called only by the explicit Upload existing controls. The original
-     * unknown row is retained as history; this creates a separately scoped
-     * obligation and rechecks any old receipt against the selected account. */
-    @Synchronized fun enqueue(filename:String){
-        val session=TeraboxSettings.session(app)?:error("Connect and enable the Open Platform target first")
-        enqueueAuthorized(filename,session.scope,session.directory)
-    }
     internal fun enqueueAuthorized(filename:String,scope:String,destination:String){
         require(filename.matches(Regex("[0-9]+_p[0-9]+\\.(jpg|jpeg|png|gif|webp)"))){"Not a Kuroha artwork page"}
         require(TeraboxSettings.validDirectory(destination))
@@ -84,6 +77,11 @@ class CloudUploadQueue(context:Context):SQLiteOpenHelper(context.applicationCont
     private val visible="NOT (account_scope='' AND EXISTS (SELECT 1 FROM uploads assigned WHERE assigned.filename=uploads.filename AND assigned.account_scope<>''))"
     internal fun isRunnable(item:Pending):Boolean=authorized(item.accountScope,item.destination)&&readableDatabase.rawQuery(
         "SELECT 1 FROM uploads WHERE "+identity+" AND source_authorization='OWNER_REQUEST' AND state IN ('PENDING','VERIFY_PENDING')",args(item)).use{it.moveToFirst()}
+    internal fun hasDue(target:TeraboxSettings.Target,now:Long):Boolean=
+        authorized(target.scope,target.directory)&&readableDatabase.rawQuery(
+            "SELECT 1 FROM uploads WHERE account_scope=? AND destination_folder=? AND source_authorization='OWNER_REQUEST' "+
+            "AND state IN ('PENDING','VERIFY_PENDING') AND (last_attempt=0 OR last_attempt<=?) LIMIT 1",
+            arrayOf(target.scope,target.directory,(now-30*60_000L).toString())).use{it.moveToFirst()}
     internal fun nextBatch(limit:Int,nowMillis:Long,session:TeraboxSettings.Session):List<Pending>{
         if(!authorized(session.scope,session.directory))return emptyList()
         return readRows("account_scope=? AND destination_folder=? AND source_authorization='OWNER_REQUEST' AND state IN ('PENDING','VERIFY_PENDING') AND (last_attempt=0 OR last_attempt<=?)",

@@ -415,15 +415,18 @@ internal object NexusArchiveFolderExtraction {
             cloud to roots
         }){(cloud,roots)->
             val options=mutableListOf<Pair<String,()->Unit>>()
-            for(slot in cloud){
-                val label=if(cloud.count{it.label==slot.label}>1)slot.label+" · "+slot.browser.takeLast(8) else slot.label
-                options.add(("TeraBox · "+label) to {NexusCloudArchiveExtraction.choose(a,selection,slot,member)})
+            cloud.singleOrNull()?.let{slot->
+                if(roots.isEmpty()){
+                    NexusCloudArchiveExtraction.choose(a,selection,slot,member)
+                    return@task
+                }
+                options.add("Library folders" to {NexusCloudArchiveExtraction.choose(a,selection,slot,member)})
             }
             for((tree,title) in roots){
                 options.add(title to {browse(a,selection,tree,listOf(DocumentsContract.getTreeDocumentId(tree)),member)})
             }
             if(options.isEmpty())AlertDialog.Builder(a).setTitle("No writable destination")
-                .setMessage("Connect TeraBox publication or enable organization for an existing connected device folder in Library.")
+                .setMessage("Open Library to connect or select a writable device folder.")
                 .setPositiveButton("Close",null).show()
             else AlertDialog.Builder(a).setTitle(if(member==null)"Extract to connected folder" else "Extract just the selected file")
                 .setItems(options.map{it.first}.toTypedArray()){_,which->options[which].second()}

@@ -267,7 +267,7 @@ object GamePortPlanner {
             val result=runCatching{
                 val context=a.applicationContext
                 val destination=NexusCloudPublication.directDestination(context)
-                    ?:error("Choose a TeraBox upload account before saving this request")
+                    ?:error("Open Library to connect or resume uploads.")
                 val bytes=json.toByteArray(Charsets.UTF_8)
                 val item=bytes.inputStream().use{input->
                     NexusCloudPublication.stage(context,input,safe+"-android-port.json",

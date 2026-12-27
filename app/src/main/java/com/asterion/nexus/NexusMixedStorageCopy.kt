@@ -159,7 +159,7 @@ internal object NexusMixedStorageCopy {
         val source=O.exact(c,tree,parent,pick)
         val client=FgTeraboxClient.forScope(c,scope)
         fun active(){O.checkpoint(stop);O.readAccess(c,tree);client.requireScope(scope)}
-        val account=NduSettings.uploadAccounts(c).singleOrNull{it.browserScope==scope}?:error("Connect the destination account for uploads")
+        val account=NduSettings.uploadAccounts(c).singleOrNull{it.browserScope==scope}?:error("Waiting for the original destination.")
         check(NduSettings.enabled(c)&&NduSettings.cloudOnly(c)&&NduSettings.stillAuthorized(c,account)){"Destination upload authorization unavailable"}
         val target=NexusCloudOperations.target(folder,pick.name)
         check(client.directoryIdentity(scope,folder)==folderId){"Selected destination folder changed"}
@@ -251,7 +251,7 @@ internal object NexusMixedStorageCopy {
         var uploader:NduTeraboxClient?=null
         fun upload():NduTeraboxClient{
             uploader?.let{return it}
-            active();return NduTeraboxClient(account.token,account.host).also{it.connect();uploader=it;active()}
+            active();return NduTeraboxClient.forAccount(c,account).also{it.connect();uploader=it;active()}
         }
         for(node in manifest){
             active()
@@ -420,7 +420,7 @@ internal object NexusMixedStorageActions {
     private val worker=Executors.newSingleThreadExecutor()
     private fun <T> task(a:Activity,label:String,action:(AtomicBoolean)->T,done:(T)->Unit,
                          changed:()->Unit={},retryChoice:(()->Unit)?=null,
-                         retryMessage:String="Reconnect the account or reopen the folder. Without a connection, only saved folder listings can be used."){
+                         retryMessage:String="Reopen the folder. Only saved listings are available offline."){
         val stop=AtomicBoolean(false)
         val dialog=AlertDialog.Builder(a).setTitle(label).setMessage("Checking the selected source and destination")
             .setCancelable(false).setNegativeButton("Stop",null).show()
@@ -498,52 +498,16 @@ internal object NexusMixedStorageActions {
             NexusPhoneUploadActions.notice(a,"Nexus is off. Turn it back on before uploading.")
             return
         }
-        task(a,"Choose a TeraBox account",{stop->
-            val directory=NexusCloudAccess(a.applicationContext,true)
-            var snapshot=directory.read()
-            if(!includeRoot&&!stop.get()&&snapshot.reusableSingleBrowser()){
-                NexusCloudPublication.reuseSingleBrowserForUpload(a.applicationContext,snapshot){stop.get()}
-                check(!stop.get())
-                snapshot=directory.read()
-            }
-            val choice=snapshot.uploadChoice()
-            val allowed=if(choice==NexusCloudAccess.UploadChoice.CHOOSE_FOLDER)
-                NduSettings.uploadAccounts(a).map{it.browserScope}.toSet() else emptySet()
-            val accounts=snapshot.accounts.filter{it.scope in snapshot.available&&it.scope in allowed&&!stop.get()}
-            // Never treat a failed read as zero accounts. A remembered
-            // upload slot without a live mapping must go to Sources, not
-            // first-time setup, even when there is only one browser.
-            check(snapshot.sameDownloadSettings(directory.read()))
-            val state=if(accounts.isEmpty()&&choice==NexusCloudAccess.UploadChoice.CHOOSE_FOLDER)
-                NexusCloudAccess.UploadChoice.REVIEW_SOURCES else choice
-            state to accounts
-        },{(choice,accounts)->
-            fun open(scope:String)=cloudBrowse(a,scope,listOf(FolderPage("/",0L)),includeRoot,chosen)
-            if(accounts.isEmpty()){
-                val first=choice==NexusCloudAccess.UploadChoice.CONNECT_FIRST
-                val dialog=AlertDialog.Builder(a).setTitle("TeraBox upload access")
-                    .setMessage(if(first)"Connect TeraBox before choosing a destination. Then select the files again. Nothing was queued."
-                        else "Check the saved account in Library → TeraBox account → Sources. Browsing alone cannot send files. Nothing was queued.")
-                    .setNegativeButton("Close",null)
-                if(a is NexusPremiumHomeActivity)dialog.setPositiveButton("Manage TeraBox"){_,_->a.manageUploadSources()}
-                else if(first&&a !is com.asterion.videoflow.MainActivity){
-                    dialog.setPositiveButton("Upload history"){_,_->
-                        runCatching{a.startActivity(com.asterion.videoflow.MainActivity.savingHistory(a))}
-                            .onFailure{NexusPhoneUploadActions.notice(a,"Open Upload history from Downloads.")}
-                    }
-                }
-                dialog.show()
-            }
-            else if(accounts.size==1&&!includeRoot)open(accounts.single().scope)
-            else AlertDialog.Builder(a).setTitle("Cloud destination").setItems(accounts.mapIndexed{i,account->
-                val label=account.label.ifBlank{"Account"}
-                val same=accounts.count{it.label.ifBlank{"Account"}==label}>1
-                NexusCloudTreeActions.literal(label)+if(same)" · "+(i+1) else ""
-            }.toTypedArray()){_,i->
-                open(accounts[i].scope)
-            }.setNegativeButton("Cancel",null).show()
+        task(a,"Opening folders",{stop->
+            val entry=FgTeraboxClient.checkedAccounts(a).singleOrNull()
+            check(!stop.get())
+            entry?.scope.orEmpty()
+        },{scope->
+            if(scope.isEmpty()||NduSettings.expired(a))showFilesystemConnection(a,scope.takeIf{it.isNotBlank()}){
+                chooseCloudFolder(a,includeRoot,chosen)
+            }else cloudBrowse(a,scope,listOf(FolderPage("/",0L)),includeRoot,chosen)
         },retryChoice={chooseCloudFolder(a,includeRoot,chosen)},
-            retryMessage="Couldn’t confirm your saved TeraBox settings. Retry before choosing a destination. Nothing was queued.")
+            retryMessage="Couldn’t open folders. Try again.")
     }
     private data class FolderPage(val folder:String,val id:Long,val number:Int=1)
     private data class UploadOwner(val label:String,val upload:String,val policy:Long,val power:com.azrael.pixivdumpsync.AppPower.Ticket)
@@ -640,7 +604,7 @@ internal object NexusMixedStorageActions {
             if(page.full&&number<100000)controls["Next page"]={pageAt(number+1)}
             val labels=controls.keys.toList()+folders.map{"Folder · "+NexusCloudTreeActions.literal(it.first.substringAfterLast('/'))}
             val title=buildString{
-                append(if(folder=="/")"Account folders" else NexusCloudTreeActions.literal(folder.substringAfterLast('/')))
+                append(if(folder=="/")"Library folders" else NexusCloudTreeActions.literal(folder.substringAfterLast('/')))
                 if(offline)append(" · No connection")
                 if(number>1||page.full)append(" · Page ").append(number)
                 if(page.missing)append(" · Contents not cached")
@@ -648,7 +612,7 @@ internal object NexusMixedStorageActions {
                 if(page.full&&number==100000)append(" · Listing incomplete")
             }
             if(labels.isEmpty()){
-                AlertDialog.Builder(a).setMessage(if(offline)"No saved folders on this page. Reconnect TeraBox to choose a destination."
+                AlertDialog.Builder(a).setMessage(if(offline)"No saved folders on this page. Go online to choose a destination."
                     else "Create a folder in TeraBox first, then choose it as the destination.")
                     .setPositiveButton("Close",null).show()
             }else AlertDialog.Builder(a).setTitle(title).setItems(labels.toTypedArray()){_,i->

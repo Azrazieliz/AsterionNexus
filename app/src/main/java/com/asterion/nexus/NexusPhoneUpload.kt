@@ -61,7 +61,7 @@ internal object NexusPhoneUpload {
     private fun account(c:Context,browser:String):NduSettings.UploadAccount {
         val account=NduSettings.uploadAccounts(c).singleOrNull{it.browserScope==browser}
         if(account==null||!NduSettings.stillAuthorized(c,account))
-            throw Refused("Connect this account for uploads in Manage TeraBox. Browsing alone cannot send files.")
+            throw Refused("The original upload location is unavailable.")
         if(!AppPower.enabled(c)||!NduSettings.cloudOnly(c))throw Refused("Nexus is powered off. Turn it back on before uploading.")
         return account
     }
@@ -79,19 +79,8 @@ internal object NexusPhoneUpload {
     internal fun offline(c:Context):Boolean=runCatching{
         checkNotNull(c.getSystemService(android.net.ConnectivityManager::class.java)).activeNetwork==null
     }.getOrDefault(false)
-    /** Call only with an owner-selected upload destination or a persisted
-     * approved assembly output. Reuse an existing one-account browser
-     * session when the old writer vault was never initialized. The ordinary
-     * recovery folder() remains read/check-only for unapproved operations. */
     fun approvedFolder(c:Context,browser:String,path:String,expected:Long?=null,
                        stopped:()->Boolean={false}):Folder{
-        active(stopped)
-        if(!NduSettings.hasAccount(c,browser)){
-            val shown=NexusCloudAccess(c,true).read()
-            if(shown.reusableSingleBrowser()&&shown.accounts.single().scope==browser){
-                NexusCloudPublication.reuseSingleBrowserForUpload(c,shown,stopped)
-            }
-        }
         active(stopped)
         return folder(c,browser,path,expected)
     }
@@ -347,7 +336,7 @@ internal object NexusPhoneUpload {
             if(saved.sourceKind in setOf("nexus-assembly","nexus-video-edit")&&NexusRegistry(c).publicationEdition(item.sha)!=0L)
                 throw Refused("This file is also a restricted edition. Review it in Translation first.")
             try{NexusMediaEditionUpload.requireDestination(c,saved,folder.browser)}
-            catch(_:Exception){throw Refused("Choose the original TeraBox account for this edition.")}
+            catch(_:Exception){throw Refused("This edition is bound to another storage location.")}
             saved
         }else{
             val saved=NexusLibraryProvider.selectedOriginal(c,item.uri)

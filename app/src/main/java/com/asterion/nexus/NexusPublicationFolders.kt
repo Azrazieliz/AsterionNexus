@@ -20,8 +20,8 @@ internal class DestinationMappingRequired(message:String):IOException("Download 
 internal class DestinationMappingPending(message:String):IOException("Download destination: "+message)
 
 /** The provider's existing, account-specific folder hierarchy is authoritative.
- * Auto-mapping never creates a folder, guesses an ambiguous route or changes
- * the destination of a possibly submitted publication. */
+ * Only an unbound publication with complete evidence of absence may create
+ * its conventional folder. Retained destinations never follow a new mapping. */
 internal object NexusPublicationFolders {
     private const val PREF="nexus_publication_folders"
     private val worker=Executors.newSingleThreadExecutor()
@@ -235,6 +235,9 @@ internal object NexusPublicationFolders {
         if(browserScope.isBlank()||uploadScope.isBlank()||NduSettings.currentAccountScope(context)!=uploadScope)return
         val prefs=context.getSharedPreferences(PREF,0)
         if(prefs.getBoolean("legacy_adopted",false))return
+        // Global folder preferences belonged only to the original donor.
+        val former=context.getSharedPreferences("nocturne_ndus_cloud",0)
+        if(former.getString("account_scope",null)!=uploadScope)return
         val editor=prefs.edit()
         for(category in labels.keys){
             val target=key(browserScope,category)
@@ -255,9 +258,12 @@ internal object NexusPublicationFolders {
     internal fun forJob(context:Context,queue:NduCloudQueue,job:NduCloudQueue.Job,account:NduSettings.UploadAccount):String{
         check(job.accountScope==account.scope&&NduSettings.stillAuthorized(context,account)){"Publication account changed"}
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
+        // The worker obtains the live directory ID inside the folder lock
+        // and compares it to this exact row before opening a source. Probing
+        // the same path outside the lock would provide no additional fence.
         job.destination?.let{path->
-            return job.destinationFolderId?.let{requireIdentity(cloud,account.browserScope,path,it).first}
-                ?:requireExisting(cloud,account.browserScope,path)
+            require(NduSettings.validateDirectory(path)==path)
+            return path
         }
         val selected=resolveForAccount(context,account,job.category)
         check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}
@@ -268,6 +274,12 @@ internal object NexusPublicationFolders {
         NduCloudQueue(context).use{it.retryUnroutedCategory(account.scope,category)}
         TeraBoxRemoteQueue(context).use{it.retryUnroutedCategory(account.scope,category)}
         runCatching{DirectDownloadRetry.destinationAvailable(context,account,category)}
+        if(category=="books"&&com.azrael.pixivdumpsync.NovelEpubQueue(context).use{it.restoreStorage(account.scope);it.next()!=null}){
+            com.azrael.pixivdumpsync.NovelEpubService.ensure(context)
+            com.azrael.pixivdumpsync.NovelEpubService.schedule(context)
+        }
+        if(category=="comics"&&com.azrael.pixivdumpsync.ChapterQueue(context).use{it.restoreStorage(account.scope);it.next()!=null})
+            com.azrael.pixivdumpsync.ChapterArchives.schedule(context)
     }
     internal fun resolveForAccount(context:Context,account:NduSettings.UploadAccount,category:String):String =
         resolve(context,account,category,null,false)
@@ -314,7 +326,8 @@ internal object NexusPublicationFolders {
                 matchingCandidates(category,retained.paths + snapshots[scope]?.paths.orEmpty())
             },::exists,::discover)
         }else discover())
-            ?:throw DestinationMappingRequired(labels.getValue(category)+" has no unique existing folder; choose one in Library")
+            ?:if(refresh)throw DestinationMappingRequired("No existing folder for "+labels.getValue(category))
+            else createMissingDestination(context,account,category,cloud)
         check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}
         checkpoint(cloud,scope)
         // A manual choice made during automatic discovery wins without
@@ -323,6 +336,33 @@ internal object NexusPublicationFolders {
         check(prefs.edit().putString(automaticKey,selected).commit()){"Automatic destination not saved"}
         return selected
     }
+    // Only a completed, unambiguous absence observation can reach this
+    // path. Never synthesize a replacement for a pinned or manual folder.
+    private val creationLock=Any()
+    private fun createMissingDestination(context:Context,account:NduSettings.UploadAccount,category:String,
+                                         cloud:FgTeraboxClient):String=synchronized(creationLock){
+        val scope=account.browserScope
+        fun current()=NduSettings.configured(context)&&NduSettings.stillAuthorized(context,account)&&
+            com.azrael.pixivdumpsync.AppPower.enabled(context)&&!Thread.currentThread().isInterrupted
+        check(current())
+        configured(context,scope,category)?.let{return@synchronized requireExisting(cloud,scope,it)}
+        val target=ownerObserved(category)?:knownCandidates(category).firstOrNull()?:"/Originals"
+        var parent="/"
+        for(name in target.drop(1).split('/')){
+            val path=parent.trimEnd('/')+"/"+name
+            if(!cloud.existingDirectory(path)){
+                val id=cloud.createDirectorySelected(scope,parent,cloud.directoryIdentity(scope,parent),name){
+                    current()&&configured(context,scope,category)==null
+                }
+                check(cloud.directoryIdentity(scope,path)==id){"New folder changed"}
+            }
+            parent=path
+        }
+        check(current())
+        snapshots.remove(scope)
+        target
+    }
+
     private fun errorText(error:Throwable):String=when(error){
         is DestinationMappingRequired,is DestinationMappingPending,is FgTeraboxClient.MetadataFailure,is FgProviderRateGate.RateLimitedException->error.message.orEmpty()
         else->"Folder verification unavailable ("+error.javaClass.simpleName+")"
@@ -349,7 +389,7 @@ internal object NexusPublicationFolders {
                 val progress=AlertDialog.Builder(activity).setMessage("Checking existing download folders").setCancelable(false).show()
                 worker.execute{
                     val result=runCatching{
-                        val upload=NduSettings.uploadAccount(context,scope)?:throw DestinationMappingRequired("Connect this download account")
+                        val upload=NduSettings.uploadAccount(context,scope)?:throw DestinationMappingRequired("Waiting for the original storage connection")
                         val cloud=FgTeraboxClient.forScope(context,scope)
                         val snapshot=scanDestinations(context,cloud,scope,true)
                         val problems=mutableListOf<String>()

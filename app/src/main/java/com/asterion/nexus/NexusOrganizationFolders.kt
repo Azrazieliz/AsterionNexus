@@ -56,7 +56,7 @@ internal object NexusOrganizationFolders {
                     val reason=when{
                         !AppPower.current(app,power)->"Resume Nexus and choose the folder again."
                         (result.exceptionOrNull() as? FgTeraboxClient.MetadataFailure)?.sessionExpired==true->
-                            "Reconnect this account in TeraBox, then choose the folder again."
+                            "Storage access has expired. Reconnect in Library."
                         else->"TeraBox could not confirm this folder. Check the connection or choose it again."
                     }
                     AlertDialog.Builder(a).setTitle(title).setMessage(reason).setPositiveButton("Close",null).show()

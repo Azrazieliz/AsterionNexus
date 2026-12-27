@@ -48,94 +48,16 @@ object NduUploadEngine {
               stop:()->Boolean={false}, report:(String)->Unit={},
               manual:Boolean=false,nexusOnly:Boolean=false,scopedAll:Boolean=false,oneOff:Long=0L):Result {
         if(!AppPower.enabled(context)) return Result(0,0,0,"Downloader paused")
+        if(NduSettings.expired(context))return Result(0,0,0,"Waiting for storage access")
         if(oneOff!=0L){
             if(!scopedAll||manual||!NduSettings.allowsPass(context,oneOff))return Result(0,0,0,"One-time upload authorization unavailable")
         }else if(if(nexusOnly||scopedAll)!NduSettings.enabled(context)||!NduSettings.cloudOnly(context) else !NduSettings.configured(context)) return Result(0,0,0,"TeraBox publication disabled")
         if(!inProgress.compareAndSet(false,true))
             return Result(0,0,0,"Another direct upload is active",continuation=true)
         try {
-            if(nexusOnly||scopedAll||context.packageName.startsWith("com.asterion.nexus"))
-                return drainScopedNexus(context,maximum,durationMs,stop,report,oneOff!=0L||nexusOnly&&!scopedAll,oneOff)
-            val begin=SystemClock.elapsedRealtime()
-            val session=NduSettings.session(context)
-                ?: return Result(0,0,0,"NDUS unavailable")
-            val cookie=session.token
-            val accountScope=session.scope
-            fun cancelled()=stop()||!AppPower.enabled(context)||!NduSettings.enabled(context)||NduSettings.currentAccountScope(context)!=accountScope
-            NduCloudQueue(context).use { queue ->
-                var uploaded=0
-                var reverified=0
-                var attempted=0
-                val client=NduTeraboxClient(cookie,NduSettings.domain(context))
-                try {
-                    report("Connecting to TeraBox")
-                    client.connect()
-                } catch(e:Exception) {
-                    return Result(0,0,queue.status().pending,
-                        NexusPublicationIssue.explain(e.message.orEmpty()))
-                }
-                while (attempted<maximum && !cancelled() &&
-                    SystemClock.elapsedRealtime()-begin<durationMs) {
-                    val jobs=queue.nextBatch(minOf(30,maximum-attempted),nexusOnly)
-                    if(jobs.isEmpty()) break
-                    for(job in jobs) {
-                        if(cancelled() || job.accountScope!=accountScope || SystemClock.elapsedRealtime()-begin>=durationMs) break
-                        attempted++
-                        try {
-                            report("Uploading "+job.category+" / "+job.name)
-                            val uri=Uri.parse(job.uri)
-                            val boundAccount=if(context.packageName.startsWith("com.asterion.nexus"))
-                                NduSettings.uploadAccounts(context).firstOrNull{it.scope==job.accountScope} else null
-                            if(context.packageName.startsWith("com.asterion.nexus"))
-                                check(boundAccount!=null){"Connect the selected TeraBox upload account"}
-                            val path=if(boundAccount!=null){
-                                com.asterion.nexus.NexusPublicationFolders.forJob(context,queue,job,boundAccount)
-                            }else NduSettings.destination(context,job.category)
-                            val nexus=uri.authority==context.packageName+".library"
-                            val proof=if(nexus){
-                                com.asterion.nexus.NexusCloudPublication.publish(context,client,uri,job.name,path,::cancelled){done,total->
-                                    report("TeraBox "+(if(total>0)done*100/total else 0)+"% / "+job.name)
-                                }
-                            }else if(job.state=="VERIFY_PENDING"){
-                                report("Checking existing TeraBox copy / "+job.name)
-                                client.verifyExisting(context,uri,job.name,path,::cancelled)
-                            }else{
-                                if(boundAccount!=null)client.uploadToExisting(context,uri,job.name,path,cancelled=::cancelled){
-                                    done,total->
-                                    val percent=if(total>0)done*100/total else 0
-                                    report("TeraBox "+percent+"% / "+job.name)
-                                }else client.upload(context,uri,job.name,path,cancelled=::cancelled){
-                                    done,total ->
-                                    val percent=if(total>0)done*100/total else 0
-                                    report("TeraBox "+percent+"% / "+job.name)
-                                }
-                            }
-                            if(proof==null){
-                                queue.missingRemote(job)
-                                report("Remote file missing; queued a fresh transfer")
-                                continue
-                            }
-                            // Persist the exact remote identity BEFORE Rounder reconciliation.
-                            if(!queue.completed(job,proof))continue
-                            boundAccount?.let{observePublication(context,it.browserScope,proof)}
-                            if(!nexus)RounderOutbox(context).use{it.ack(uri,proof)}
-                            if(job.state=="VERIFY_PENDING")reverified++ else uploaded++
-                        } catch(t:Throwable) {
-                            if(cancelled() || t is InterruptedException) break
-                            queue.failed(job,t.message ?: t.javaClass.simpleName)
-                        }
-                    }
-                }
-                val pending=queue.status().pending
-                report(uploaded.toString()+" uploaded · "+reverified+
-                    " historical copies reverified · "+pending+" awaiting proof")
-                return Result(uploaded,attempted,pending)
-            }
+            return drainScopedNexus(context,maximum,durationMs,stop,report,oneOff!=0L||nexusOnly&&!scopedAll,oneOff)
         } finally { inProgress.set(false) }
     }
-    /** One scheduler/outbox, with independent authorized account leases.
-     * Browsing or selecting a new destination cannot strand previous jobs.
-     * Revoked or ambiguous accounts keep their existing receipts and pending rows. */
     private fun drainScopedNexus(context:Context,maximum:Int,durationMs:Long,
                                  stop:()->Boolean,report:(String)->Unit,nexusOnly:Boolean,oneOff:Long):Result{
         val begin=SystemClock.elapsedRealtime()
@@ -161,14 +83,6 @@ object NduUploadEngine {
         NovelEpubQueue(context).use{novels->
         if(oneOff==0L)runCatching{NovelPublication.repair(context,novels)}
         val accounts=NduSettings.uploadAccounts(context)
-        // The same-account credential may have committed just before process
-        // death or a busy ledger. Rejoin only known login failures, never
-        // grant or resume another account, paused job or cancelled job.
-        for(account in accounts){
-            if(cancelled())break
-            runCatching{NduSettings.acknowledgeVerifiedSession(context,account)}
-        }
-
         var uploaded=0
         var attempted=0
         var error:String?=null
@@ -249,7 +163,7 @@ object NduUploadEngine {
                         // Retained originals require only a scoped readback.
                         // A temporarily unavailable write bootstrap must not
                         // prevent verifying an already transferred original.
-                        val client=if(retainedCopy!=null)null else clients[account.scope]?:NduTeraboxClient(account.token,account.host).also{
+                        val client=if(retainedCopy!=null)null else clients[account.scope]?:NduTeraboxClient.forAccount(context,account).also{
                             com.openlocal.office.core.FgTeraboxClient.forScope(context,account.browserScope)
                                 .requireScope(account.browserScope)
                             it.connect()
@@ -360,9 +274,12 @@ object NduUploadEngine {
                         }catch(probe:Exception){probe}else t
                         if(stopped()||failure is InterruptedException||
                             (failure is java.io.InterruptedIOException&&failure !is java.net.SocketTimeoutException))continue
-                        val reason=failure.message?:failure.javaClass.simpleName
+                        val reason=if(NduSettings.expired(context))"Renew TeraBox access for this destination"
+                            else if(failure is NduTeraboxClient.SessionRejected||NexusPublicationIssue.needsReconnect(failure.message))
+                                "Temporary upload access failure"
+                            else failure.message?:failure.javaClass.simpleName
                         val throttle=(failure as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs
-                        val reconnect=NexusPublicationIssue.needsReconnect(reason)
+                        val reconnect=NduSettings.expired(context)&&NduSettings.stillAuthorized(context,account)
                         if(reconnect&&throttle==null){
                             if(!queue.failedScopedLogin(job,account,reason,oneOff))continue
                         }else queue.failed(job,reason,throttle?:0L)

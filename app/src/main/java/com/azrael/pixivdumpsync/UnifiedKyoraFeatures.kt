@@ -174,8 +174,7 @@ internal object UnifiedKyoraFeatures {
                 },708)
             },
             {exports(a,true)})
-        row(a,container,"SAVE CSV ON DEVICE","TERABOX / NDUS",
-            {exports(a,false)},{NduSettingsDialog.show(a)})
+        container.addView(ui.action(a,"SAVE CSV ON DEVICE"){exports(a,false)})
         row(a,container,"UPLOAD PENDING","INCLUDE SAVED IMAGES",
             {NduSettingsDialog.start(a)},{NduSettingsDialog.start(a,true)})
         p.addView(container,ui.lp(a,14))

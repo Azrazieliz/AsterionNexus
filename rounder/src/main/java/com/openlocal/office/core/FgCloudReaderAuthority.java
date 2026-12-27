@@ -19,6 +19,9 @@ public final class FgCloudReaderAuthority {
     private static final String CURRENT="check-scoped-reader-v1";
     private static final String ACCOUNTS="reader-accounts-v1";
     private static final String PRIMARY="reader-primary-v1";
+    private static final String CHECK="verify-scoped-reader-v1";
+    private static final java.util.concurrent.atomic.AtomicBoolean checking=new java.util.concurrent.atomic.AtomicBoolean();
+    private static final java.util.concurrent.Executor checks=java.util.concurrent.Executors.newSingleThreadExecutor();
     private static final String PERMIT="permit";
     private FgCloudReaderAuthority(){}
 
@@ -99,6 +102,12 @@ public final class FgCloudReaderAuthority {
             return answers;
         }catch(IOException unavailable){return List.of();}
     }
+    static void report(Context context,Slot observed){
+        Bundle args=new Bundle();
+        args.putString(PERMIT,observed.permit);
+        try{request(context,CHECK,observed.scope,args);}
+        catch(IOException unavailable){/* Next live read can retry. */}
+    }
     static String primary(Context context)throws IOException{
         return request(context,PRIMARY,null,null).getString("primary","");
     }
@@ -125,6 +134,23 @@ public final class FgCloudReaderAuthority {
             if(arguments!=null&&!arguments.isEmpty())throw new IllegalArgumentException("Invalid cloud reader scope");
             Slot slot=FgTeraboxClient.mainReaderSlot(context,scope);
             return slot==null?new Bundle():slot.bundle();
+        }
+        if(CHECK.equals(method)){
+            // Expiry is decided in the main process. Never probe on a Binder
+            // thread or interpret an old read failure against a newer lease.
+            String permit=arguments==null?null:arguments.getString(PERMIT);
+            if(permit==null||!permit.matches("[0-9a-f]{64}")||arguments.size()!=1)
+                throw new IllegalArgumentException("Invalid reader observation");
+            if(checking.compareAndSet(false,true))checks.execute(()->{
+                try{
+                    FgPermanentStorage.Owner owner=FgPermanentStorage.checked(context);
+                    Slot slot=FgTeraboxClient.mainReaderSlot(context,scope);
+                    if(owner!=null&&slot!=null&&permit.equals(slot.permit))
+                        FgTeraboxClient.forScope(context,scope).confirmWriterRejection(owner.generation,false);
+                }catch(Exception unavailable){/* Keep access until independent confirmation. */}
+                finally{checking.set(false);}
+            });
+            return new Bundle();
         }
         if(CURRENT.equals(method)){
             String permit=arguments==null?null:arguments.getString(PERMIT);

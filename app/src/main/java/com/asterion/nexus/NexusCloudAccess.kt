@@ -15,10 +15,7 @@ import com.openlocal.office.core.FgTeraboxClient
 import kotlinx.coroutines.CancellationException
 import com.ailm.android.runtime.NexusMetadataRead
 
-/** Reading the account directory is not account enrollment. Never map a
- * failed lookup to zero accounts, a default account, or an off switch.
- * The browser needs no upload preferences. Manage may retain a separately
- * checked browser directory, never a partial or old upload policy. */
+/** Immutable UI projection of the durable filesystem identity. */
 internal class NexusCloudAccess(private val app:Context,private val controls:Boolean){
     enum class UploadChoice { CONNECT_FIRST, CHOOSE_FOLDER, REVIEW_SOURCES }
     data class Snapshot(val accounts:List<FgTeraboxClient.Account>,
@@ -66,6 +63,8 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
         private set
     var retries by mutableIntStateOf(0)
         private set
+    var historicalReconnect by mutableStateOf(false)
+        private set
     private var request=Any()
 
     companion object {
@@ -73,16 +72,7 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
          * Return only independently authorized browse slots; no upload settings
          * are ever derived from this fallback. */
         @androidx.annotation.WorkerThread
-        internal fun browseDirectory(app:Context):Snapshot=try{
-            Snapshot(FgTeraboxClient.checkedAccounts(app))
-        }catch(cancelled:CancellationException){throw cancelled}
-        catch(failed:Exception){
-            if(Thread.currentThread().isInterrupted||failed is InterruptedException||
-                failed is java.io.InterruptedIOException)throw failed
-            val retained=FgTeraboxClient.independentlyReadableAccounts(app)
-            if(retained.isEmpty())throw failed
-            Snapshot(retained,partialDirectory=true)
-        }
+        internal fun browseDirectory(app:Context):Snapshot=Snapshot(FgTeraboxClient.checkedAccounts(app))
 
         /** A saving-settings refresh must not restart the exact folder page
          * when the independently checked account directory is unchanged. */
@@ -133,18 +123,7 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
 
     suspend fun checkedForBrowsing():Snapshot=NexusMetadataRead.read{browseDirectory(app)}
 
-    private suspend fun checkedForDisplay():Snapshot = if(!controls)checkedForBrowsing() else managedSnapshot(
-        epoch={NexusMetadataRead.read{NduSettings.policyEpoch(app)}},
-        browser={NexusMetadataRead.read{FgTeraboxClient.checkedAccounts(app)}},
-        upload={directory,before->NexusMetadataRead.read{
-            val settings=readUploadSettings(directory.accounts,before)
-            val current=Snapshot(FgTeraboxClient.checkedAccounts(app))
-            if(!directory.sameDirectory(current))current else {
-                check(settings.epoch==NduSettings.policyEpoch(app))
-                settings
-            }
-        }}
-    )
+    private suspend fun checkedForDisplay():Snapshot=checked()
 
     suspend fun refresh():Snapshot?{
         val ticket=Any()
@@ -152,20 +131,22 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
         val result=try{checkedForDisplay()}
         catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){
-            if(request===ticket){failed=true;snapshot=null}
+            val historical=try{NexusMetadataRead.read{FgTeraboxClient.connectionView(app).let{it.verifyingHistory&&it.requiresCredential}}}
+                catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){false}
+            if(request===ticket){failed=true;snapshot=null;historicalReconnect=historical}
             return null
         }
         if(request!==ticket)return null
         // Rechecking settings must not turn an unchanged directory into a
         // fresh listing request or silently disturb the current folder.
         val next=keepDirectory(snapshot,result)
-        failed=false;snapshot=next
+        failed=false;historicalReconnect=false;snapshot=next
         return next
     }
 
     fun retry(){
         request=Any()
-        failed=false;snapshot=null;retries++
+        failed=false;historicalReconnect=false;snapshot=null;retries++
     }
 }
 
@@ -178,18 +159,21 @@ internal fun rememberNexusCloudAccess(controls:Boolean,active:Boolean=true,
         if((active||access.snapshot==null)&&!access.failed)access.refresh()
     }
     if(access.snapshot!=null)return access
+    var reconnect by remember{mutableStateOf(false)}
+    if(reconnect)FilesystemConnection({reconnect=false}){reconnect=false;access.retry()}
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement=Arrangement.spacedBy(10.dp,Alignment.CenterVertically),
         horizontalAlignment=Alignment.CenterHorizontally){
         if(access.failed){
-            Text("TeraBox accounts unavailable",style=MaterialTheme.typography.titleMedium,color=NexusVisual.text)
-            Text("Nexus couldn’t read the saved account settings. Retry before reconnecting or changing them.",
+            Text("Library unavailable",style=MaterialTheme.typography.titleMedium,color=NexusVisual.text)
+            Text("Saved storage could not be verified. Your files and pending transfers are unchanged.",
                 color=NexusVisual.muted)
-            Button(onClick=access::retry){Text("Retry")}
+            if(access.historicalReconnect)Button(onClick={reconnect=true}){Text("Reconnect")}
+            else Button(onClick={NexusCloudPublication.restoreAsync(app);access.retry()}){Text("Retry")}
             if(back!=null)TextButton(onClick=back){Text("Back")}
         }else{
             CircularProgressIndicator()
-            Text("Reading saved accounts…",color=NexusVisual.muted)
+            Text("Opening Library…",color=NexusVisual.muted)
         }
     }
     return null

@@ -113,12 +113,10 @@ private class CloudDirectory(val physicalKey:String) {
     fun firstProviderBoundary(account:String)=providerBoundaries[account to 1]
     fun loadedPageCount(account:String)=pages.keys.count{it.first==account}.coerceAtLeast(1)
     val failures = mutableStateMapOf<String,String>()
-    val needsAccess = mutableStateMapOf<String,Boolean>()
     fun recovered(account:String){
         errors.remove(account)
         refreshErrors.remove(account)
         failures.remove(account)
-        needsAccess.remove(account)
     }
     var busy by mutableStateOf(false)
     val cachedRows get() = folders.size + files.size
@@ -598,30 +596,16 @@ internal fun NexusCloudMediaPane(
                             throw cancelled
                         } catch (problem: Exception) {
                             val rejection=problem as? FgTeraboxClient.MetadataFailure
-                            val rejected=rejection?.sessionExpired==true
-                            // A subfolder may have moved or been denied independently.
-                            // Verify the exact account root before asking for a new session.
-                            val checkingFolder=rejected&&path!="/"
-                            val rootProblem:Exception?=if(checkingFolder)runInterruptible(listingDispatcher){
-                                try{
-                                    FgTeraboxClient.forScope(context,id).checkSavedBrowseRoot(id)
-                                    null
-                                }catch(cancelled:CancellationException){throw cancelled}
-                                catch(failure:Exception){failure}
-                            }else null
-                            val failure=rootProblem?:problem
-                            val rootRejection=failure as? FgTeraboxClient.MetadataFailure
-                            val needsSession=rejected&&(!checkingFolder||rootProblem!=null)&&
-                                rootRejection?.let{it.operation=="directory listing"&&it.sessionExpired}==true
-                            directory.needsAccess[id]=needsSession
+                            // The shared session authority has already distinguished
+                            // a provider denial from an inaccessible location.
+                            val failure=problem
+                            val needsSession=com.azrael.pixivdumpsync.NduSettings.expired(context)
                             directory.failures[id]=when{
-                                checkingFolder&&rootProblem==null->"Account connected. Reopen this folder from its parent."
-                                needsSession->"TeraBox rejected this session. Reconnect this account."
+                                needsSession->"Storage access has expired."
                                 failure is com.openlocal.office.core.FgProviderRateGate.RateLimitedException->
                                     "TeraBox is limiting requests. Retry after "+java.text.DateFormat.getTimeInstance().format(java.util.Date(failure.retryAtMs))
                                 failure is java.net.UnknownHostException||failure is java.net.SocketTimeoutException->
                                     "TeraBox is unreachable. Check your connection."
-                                checkingFolder->"Couldn’t confirm account access. Your saved session is unchanged. Retry this folder."
                                 rejection!=null->"TeraBox couldn’t list this folder (code ${rejection.providerCode})."
                                 problem is FgTeraboxClient.DirectoryChanged->"This folder changed. Refresh its contents."
                                 else->"This folder couldn’t be read. Retry or reopen it from its parent."
@@ -732,7 +716,7 @@ internal fun NexusCloudMediaPane(
     // A verified edit can finish while edge paging still owns the directory.
     // Ask this same folder to refresh when it is idle, not to replay the edit.
     var refreshAfterAction by remember(directory){mutableStateOf(false)}
-    val sessions=rememberTeraBoxSessions()
+    val sessions=rememberTeraBoxSessions(selectedIds.toSet())
     val currentRenewals=selectedIds.associateWith{sessions[it]?.renewal?:0L}
     var appliedRenewals by remember(directory){mutableStateOf(currentRenewals)}
     LaunchedEffect(directory,currentRenewals){
@@ -903,8 +887,6 @@ internal fun NexusCloudMediaPane(
         val statusInset=if(!canFloat||hasQueueAction)0.dp else if(failed)152.dp else 104.dp
         Box(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().padding(top=if(canFloat&&hasQueueAction)64.dp else 0.dp)){
-            if(access.partialDirectory)Text("Some saved TeraBox accounts are unavailable. Accessible accounts are still shown.",
-                modifier=Modifier.padding(horizontal=12.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall)
             if(selectionState.restoring){
                 NexusSelectionBar(selectionState.menuKey,"Restoring selection…",
                     Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),null,emptyList()){
@@ -921,7 +903,7 @@ internal fun NexusCloudMediaPane(
                     NexusCloudTreeActions.show(activity,targets){refreshAfterAction=true}
                 }
                 val primary=when{
-                    !browse.available->NexusSelectionAction("Check account",run=onManageSources)
+                    !browse.available->NexusSelectionAction("Open files",run=onManageSources)
                     exact&&selectedFiles.size==1&&selectedKeys.size==1->
                         NexusSelectionAction("File actions"){
                             if(currentSelection(selectedFiles))details(selectedFiles.single())
@@ -992,13 +974,13 @@ internal fun NexusCloudMediaPane(
                         failed&&folderHasContent->"Saved files · folder incomplete"
                         failed->"Folder read failed"
                         selected.size==1->selected.single().label
-                        else->"All connected accounts"
+                        else->"Library"
                     },Modifier.align(Alignment.CenterVertically).widthIn(max=195.dp),maxLines=2,overflow=TextOverflow.Ellipsis,
                         style=MaterialTheme.typography.labelMedium,color=NexusVisual.muted)
                     if(failed&&folderHasContent)TextButton(enabled=!busy,onClick={requestMore(refresh=true)}){
                         Text(if(busy)"Retrying…" else "Retry")
                     }
-                    val denied=affected.filter{directory.needsAccess[it.scope]==true}
+                    val denied=selected.filter{sessions.disconnected(it.scope)}
                     if(denied.isNotEmpty())BrowseReconnectAction(denied,enabled=!busy){_,_->}
 
                     if(failed&&folderHasContent)Text(affected.mapNotNull{directory.failures[it.scope]}.distinct().joinToString(" "),
@@ -1103,16 +1085,16 @@ internal fun NexusCloudMediaPane(
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     when {
                         !browse.available -> Column(horizontalAlignment=Alignment.CenterHorizontally){
-                            Text("This folder's account is unavailable",color=NexusVisual.muted)
-                            TextButton(onClick=onManageSources){Text("Manage TeraBox accounts")}
+                            Text("This folder is unavailable",color=NexusVisual.muted)
+                            TextButton(onClick=onManageSources){Text("Open files")}
                             TextButton(onClick={
                                 if(accountScope.isEmpty())navigate("/","")else onAccount("")
-                            }){Text("Return to connected accounts")}
+                            }){Text("Return to Library")}
                         }
-                        accounts.isEmpty() -> TextButton(onClick = onManageSources) { Text("Manage TeraBox") }
+                        accounts.isEmpty() -> TextButton(onClick = onManageSources) { Text("Connect") }
                         selected.isEmpty() -> Column(horizontalAlignment=Alignment.CenterHorizontally){
-                            Text("Selected cloud account is unavailable",color=NexusVisual.muted)
-                            TextButton(onClick=onManageSources){Text("Manage TeraBox accounts")}
+                            Text("The original storage location is unavailable",color=NexusVisual.muted)
+                            TextButton(onClick=onManageSources){Text("Open files")}
                         }
                         busy || !failed && directory.next.isEmpty() -> CircularProgressIndicator(color = NexusVisual.silver)
                         failed -> Column(horizontalAlignment=Alignment.CenterHorizontally){
@@ -1274,19 +1256,6 @@ internal fun NexusCloudMediaPane(
                             if(path!="/"&&browse.available&&activeAccount.isNotBlank())DropdownMenuItem(text={Text("Use as download destination")},onClick={
                                 folderMenu=false;NexusPublicationFolders.choose(activity,activeAccount,path)
                             })
-                            if(accounts.size>1||selected.isEmpty()){
-                                DropdownMenuItem(text={Text("All connected accounts")},trailingIcon=if(accountScope.isEmpty()&&activeAccount.isEmpty()){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,onClick={
-                                    folderMenu=false;if(accountScope.isEmpty())navigate("/","")else onAccount("")
-                                })
-                                accounts.forEach{account->
-                                    DropdownMenuItem(text={Text(account.label)},onClick={folderMenu=false;onAccount(account.scope)},
-                                        trailingIcon=if((activeAccount.ifBlank{accountScope})==account.scope){{NexusActionMark("Review",NexusVisual.silver,18)}}else null)
-                                }
-                            }
-                            if(selected.isNotEmpty())BrowseReconnectAction(selected,enabled=!busy){_,_->
-                                folderMenu=false
-                            }
-                            DropdownMenuItem(text={Text("Manage TeraBox")},onClick={folderMenu=false;onManageSources()})
                             val creationScope=activeAccount.ifBlank{accountScope}.ifBlank{selected.singleOrNull()?.scope.orEmpty()}
                             if(browse.available&&creationScope.isNotBlank())DropdownMenuItem(text={Text("Create folder")},onClick={
                                 folderMenu=false;NexusCloudTreeActions.createFolder(activity,creationScope,path){requestMore(refresh=true)}

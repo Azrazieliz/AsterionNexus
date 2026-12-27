@@ -30,6 +30,11 @@ public final class FgSavedBrowseAccess {
     static void root(String scope,long observed,boolean rejected){
         set(scope,observed,rejected?State.DISCONNECTED:State.CONNECTED,false);
     }
+    public static void restoreExpired(String scope){
+        long observation=beginRead();
+        synchronized(FgSavedBrowseAccess.class){if(accounts.containsKey(scope))return;}
+        root(scope,observation,true);
+    }
     static void renewed(String scope){set(scope,beginRead(),State.CONNECTED,true);}
     private static void set(String scope,long number,State state,boolean renewed){
         synchronized(FgSavedBrowseAccess.class){

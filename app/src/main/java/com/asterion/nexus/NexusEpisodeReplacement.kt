@@ -130,7 +130,7 @@ internal object NexusEpisodeReplacement {
             NduSettings.stillAuthorized(c,account)&&NduSettings.policyEpoch(c)==folder.policy&&
             destination.policy==folder.policy
         if(!active())return false
-        val client=NduTeraboxClient(account.token,account.host).also{it.connect()}
+        val client=NduTeraboxClient.forAccount(c,account).also{it.connect()}
         val canonical=state.prior.path
         val stage=NexusCloudOperations.target(folder.path,state.stageName)
         val backup=NexusCloudOperations.target(folder.path,state.backupName)

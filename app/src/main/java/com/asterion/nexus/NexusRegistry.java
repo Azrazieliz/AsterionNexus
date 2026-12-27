@@ -1053,7 +1053,9 @@ public final class NexusRegistry {
             "LEFT JOIN gallery_route_outbox q ON q.location_id=l.id WHERE l.id>? AND l.id<=? AND ("+
             "((q.location_id IS NULL OR q.queued_at=0) AND "+DIRECT_READY+") OR "+
             "(q.location_id IS NULL AND (l.source_kind IN ('nexus-assembly','nexus-video-edit',"+
-            "'nexus-derivative','nexus-translation') OR ((l.source_kind IN ('nexus-extraction','office-edit') OR "+
+            "'nexus-derivative','nexus-translation') OR (l.account_key='device' AND l.source_kind IN ("+
+            "'nexus-artwork','nexus-animation','nexus-sound','nexus-geometry','nexus-writing')) OR "+
+            "((l.source_kind IN ('nexus-extraction','office-edit','pdf-edit') OR "+
             "(l.source_kind LIKE 'downloader/%' AND l.source_kind NOT IN ('downloader/video-selection','downloader/comic-selection','downloader/novel-selection'))) "+
             "AND EXISTS (SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256))))) "+
             "ORDER BY l.id LIMIT ?",
