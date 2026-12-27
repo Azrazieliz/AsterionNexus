@@ -63,7 +63,7 @@ import org.json.JSONObject
             val parts=resolution.trim().split(Regex("[xX×]"));val w=parts.getOrNull(0)?.trim()?.toIntOrNull();val h=parts.getOrNull(1)?.trim()?.toIntOrNull()
             if(parts.size!=2||w==null||h==null||w<=0||h<=0){status="Enter a resolution such as 1280 × 720, or leave Automatic";return};w to h
         }
-        val signal=CancellationSignal();busy=signal;output=null;val exact=selected.values.toList();val refs=references;val audio=sounds;val text=if(mode!=NexusAnimationStudioPlan.Mode.REFERENCE)plan else "";val selectedMode=mode;val selectedFormat=format;val repeat=loop;val exactRig=rigModel
+        val signal=CancellationSignal();busy=signal;output=null;val exact=selected.values.toList();val refs=references;val audio=sounds;val text=if(!direct)plan else "";val selectedMode=mode;val selectedFormat=format;val repeat=loop;val exactRig=rigModel
         scope.launch{try{val id=withContext(Dispatchers.IO){NexusAnimationStudioJobs.enqueue(app,project,selectedMode,text,exact,refs,n,rate,repeat,selectedFormat,audio,signal,exactRig,chosenSteps,chosenResolution)}
             job=id;state="queued";status="Animation queued";refresh++
         }catch(e:Exception){status=e.message?:"Animation unavailable"}catch(e:LinkageError){status="The matching native Animation runtime is unavailable"}finally{if(busy===signal)busy=null}}
@@ -72,7 +72,11 @@ import org.json.JSONObject
         Text("Animation Studio",style=MaterialTheme.typography.headlineSmall)
         FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){for(option in NexusAnimationStudioPlan.Mode.entries)FilterChip(mode==option,{mode=option;if(option==NexusAnimationStudioPlan.Mode.PLANNED)selected=selected.filterValues{!NexusResponsiveMotion.accepts(it)}},enabled=idle,label={Text(option.label)})}
         if(mode==NexusAnimationStudioPlan.Mode.PLANNED)OutlinedTextField(plan,{plan=it},enabled=idle,label={Text("Authored plan (optional with Knowledge)")},minLines=3,modifier=Modifier.fillMaxWidth())
-        else if(mode==NexusAnimationStudioPlan.Mode.REFERENCE)Text(if(selected.values.any(NexusResponsiveMotion::accepts))"Direct authored Motion animates one original illustration at its actual resolution by default. Select only Motion Knowledge for this source-preserving route." else "Choose an illustration. E04 constructs its motion using the selected references and Knowledge.")
+        else if(mode==NexusAnimationStudioPlan.Mode.REFERENCE){
+            val authored=selected.values.any(NexusResponsiveMotion::accepts)
+            Text(if(authored)"Direct authored Motion animates one original illustration at its actual resolution by default. Select only Motion Knowledge for this source-preserving route." else "Choose an illustration. E04 constructs its motion using the selected references and Knowledge.")
+            if(!authored)OutlinedTextField(plan,{plan=it},enabled=idle,label={Text("Action to animate (optional)")},minLines=2,modifier=Modifier.fillMaxWidth())
+        }
         else{
             Text("Choose a rigged 3D model. E04 can use Motion Knowledge or construct a motion guide from your plan and illustrations.")
             OutlinedTextField(plan,{plan=it},enabled=idle,label={Text("Action or pose plan (optional with Knowledge)")},minLines=2,modifier=Modifier.fillMaxWidth())

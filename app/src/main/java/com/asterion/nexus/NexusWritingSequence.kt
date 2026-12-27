@@ -407,6 +407,13 @@ internal object NexusWritingSequence {
             if(retained!=null){require(p.same(retained,expected));true}
             else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
         }else false
+        val causalRetake=if(signed==null&&route==null&&plan.creative!=null){
+            val file=AtomicFile(File(base,"$id.causal-retake-policy"))
+            val expected=JSONObject().put("schema","nexus.writing-causal-retake/1").put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
+            val retained=NexusPhoneReview.load(file)
+            if(retained!=null){require(p.same(retained,expected));true}
+            else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
+        }else false
         if(signed==null)remember(base,id,owner) else archive(base,id,owner)
         val original=JSONArray()
         val vm=Runtime.getRuntime()
@@ -622,6 +629,7 @@ internal object NexusWritingSequence {
                 if(narrativeTrajectories)request.put("manuscriptTrajectoryPolicy","source-state-trajectories/1")
                 if(narrativeAgenda!=null)request.put("manuscriptAgendaPolicy",narrativeAgenda)
                 if(temporalFrontier&&mode=="continue")request.put("temporalFrontierPolicy","scoped-transitive-repair/1")
+                if(causalRetake&&mode=="continue")request.put("causalRetakePolicy","scoped-causal-temporal-repair/1")
                 fun grantKey()=p.digest(JSONObject().put("schema",SCHEMA).put("section",index).put("request",request)
                     .apply{if(provenance!=null)put("signedTask",provenance)})
                 var key=grantKey()
@@ -657,11 +665,14 @@ internal object NexusWritingSequence {
                         "The retained native Methodology revision receipt is missing."
                     }
                     require(replay.getString("schema")==adaptiveReceiptSchema&&
-                        replay.getString("selectedCaptureSha256")==existing.getString("capturedSha256"))
+                        replay.getString("selectedCaptureSha256")==(existing.optJSONObject("causalRetakeEvidence")?.getString("baseCaptureSha256")?:existing.getString("capturedSha256")))
                     request.put("methodologyAdaptiveReplay",replay)
                 }
                 if(request.has("temporalFrontierPolicy")&&existing!=null){
                     request.put("temporalFrontierReplay",checkNotNull(existing.optJSONObject("temporalFrontierSelection")))
+                }
+                if(request.has("causalRetakePolicy")&&existing!=null){
+                    request.put("causalRetakeReplay",checkNotNull(existing.optJSONObject("causalRetakeEvidence")))
                 }
                 val wire=request.toString()
                 admit(p.utf8(wire).size.toLong())
@@ -677,7 +688,7 @@ internal object NexusWritingSequence {
                 if(adaptiveMethodology!=null){
                     val revision=observed.getJSONObject("methodologyAdaptiveEvidence")
                     require(revision.getString("schema")==adaptiveReceiptSchema&&
-                        revision.getString("selectedCaptureSha256")==observed.getString("capturedSha256")&&
+                        revision.getString("selectedCaptureSha256")== (observed.optJSONObject("causalRetakeEvidence")?.getString("baseCaptureSha256")?:observed.getString("capturedSha256"))&&
                         !revision.getBoolean("qualityAccepted")&&!revision.getBoolean("canonicalWrite"))
                     existing?.optJSONObject("methodologyAdaptiveEvidence")?.let{prior->require(p.same(prior,revision)){
                         "The native Methodology attempt sequence did not reproduce."
@@ -687,6 +698,13 @@ internal object NexusWritingSequence {
                     val receipt=observed.getJSONObject("temporalFrontierSelection")
                     require(receipt.getString("schema")=="asterion.writing-temporal-frontier/1"&&!receipt.getBoolean("qualityAccepted")&&!receipt.getBoolean("canonicalWrite"))
                     existing?.optJSONObject("temporalFrontierSelection")?.let{require(p.same(it,receipt))}
+                }
+                if(request.has("causalRetakePolicy")){
+                    val receipt=observed.getJSONObject("causalRetakeEvidence")
+                    require(receipt.getString("schema")=="asterion.writing-causal-retake/1"&&
+                        receipt.getString("selectedCaptureSha256")==observed.getString("capturedSha256")&&
+                        !receipt.getBoolean("qualityAccepted")&&!receipt.getBoolean("canonicalWrite"))
+                    existing?.optJSONObject("causalRetakeEvidence")?.let{require(p.same(it,receipt))}
                 }
                 val text=observed.remove("text") as String
                 val bytes=p.utf8(text);val digest=observed.getString("literalSha256")

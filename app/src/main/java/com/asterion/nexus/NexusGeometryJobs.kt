@@ -51,8 +51,9 @@ internal object NexusGeometryJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request)
             .result.get(30,TimeUnit.SECONDS)
     }
-    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal,reviewJob:String?=null,instruction:String=""):String{
-        require((rows.isNotEmpty()||reviewJob==null&&instruction.isNotBlank())&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
+    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal,reviewJob:String?=null,instruction:String="",originals:List<E04Original> = emptyList()):String{
+        require((rows.isNotEmpty()||reviewJob==null&&(instruction.isNotBlank()||originals.isNotEmpty()))&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
+        require((reviewJob==null||originals.isEmpty())&&originals.distinctBy{it.sha}.size==originals.size)
         val producer=if(reviewJob==null)NexusOrdinaryVisualEdition.open(c,"E03",signal) else NexusArtworkPrivateReview.open(c,reviewJob,signal).pin.also{require(it.profile=="E03")}
         val id=UUID.randomUUID().toString()
         val knowledge=JSONArray(rows.map{row->
@@ -64,6 +65,7 @@ internal object NexusGeometryJobs {
             .put("knowledge",knowledge).put("project",project.orEmpty()).put("seed",UUID.randomUUID().toString())
         reviewJob?.let{request.put("privateReviewJob",it)}
         if(instruction.isNotBlank()&&reviewJob==null)request.put("instruction",instruction)
+        if(originals.isNotEmpty())request.put("originalReferences",JSONArray(originals.map{it.json()}))
         val row=JSONObject().put("schema","nexus.geometry-job/1").put("id",id).put("request",request)
             .put("requestDigest",p.digest(request)).put("generation",1L).put("state","queued")
             .put("message","Queued").put("updated",System.currentTimeMillis())
@@ -180,14 +182,21 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
                 val result=NexusGeometryJobs.result(c,row,signal,cleanup=true)?:run{
                     val pin=NexusPrivateReviewSource.parse(c,Uri.parse(q.getString("producer")))
                     val rows=selectedRows()
+                    val originals=q.optJSONArray("originalReferences")?.let{a->List(a.length()){E04Original.read(a.getJSONObject(it))}}?:emptyList()
                     val produced=NexusGeometryProduction.run(c,q.getString("project"),rows,q.getString("seed"),signal,
-                        pin,id,row.getString("requestDigest"),::progress,q.optString("instruction"))
+                        pin,id,row.getString("requestDigest"),::progress,q.optString("instruction"),originals)
                     require(NexusGeometryJobs.result(c,row,signal,cleanup=false)==produced)
                     produced
                 }
                 progress("Publishing the retained model to Library")
                 NexusGeometryLibrary.publish(c,result,signal)
-                NexusGeometryJobs.update(c,id,generation,"complete","Model saved to Library")
+                val output=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,result)).second
+                val referenceUse=JSONObject(File(output.parentFile,"receipt.json").readText()).getJSONObject("nativeResult")
+                    .getJSONObject("geometryStudio").optJSONObject("ownerReferenceUse")
+                val summary=if(referenceUse!=null&&referenceUse.getInt("supplied")<referenceUse.getInt("selected"))
+                    "Model saved · ${referenceUse.getInt("supplied")} of ${referenceUse.getInt("selected")} originals supplied to the current acquired view slots"
+                    else "Model saved to Library"
+                NexusGeometryJobs.update(c,id,generation,"complete",summary)
                 Result.success()
             }
         }catch(e:NexusGeometryJobs.Busy){

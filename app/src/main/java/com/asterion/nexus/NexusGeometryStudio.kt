@@ -3,6 +3,8 @@ package com.asterion.nexus
 import android.app.Activity
 import android.content.Context
 import android.os.CancellationSignal
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -46,7 +48,7 @@ internal object NexusGeometryProduction {
         is JSONArray->(0 until value.length()).fold(1L){n,i->Math.addExact(n,constructionNodes(value.get(i)))}
         else->1L
     }
-    internal fun edition(native:NativePackage,pin:NexusPrivateReviewSource.Binding,need:Long):Edition{
+    internal fun edition(native:NativePackage,pin:NexusPrivateReviewSource.Binding,need:Long,requireReference:Boolean=false):Edition{
         fun query(op:String)=JSONObject().put("method","nativeQuery").put("operation",op)
             .put("namespace",pin.namespace).put("revision",pin.revision)
         val closure=JSONObject(native.request("{\"method\":\"verifyClosure\",\"semanticTables\":true}"))
@@ -87,7 +89,8 @@ internal object NexusGeometryProduction {
         require(available.isNotEmpty()){
             "No full editable E03 edition is installed yet. The retained surface study is not a general model generator."
         }
-        return available.filter{it.constructionNodes>=need}.maxWithOrNull(
+        if(requireReference)require(available.any{it.referenceShape!=null}){"The retained Geometry producer does not have an acquired reference-image input. The selected originals remain retained."}
+        return available.filter{it.constructionNodes>=need&&(!requireReference||it.referenceShape!=null)}.maxWithOrNull(
             compareBy<Edition>{it.vertices}.thenBy{it.faces}.thenBy{it.constructionNodes}.thenBy{it.operation})
             ?:error("The selected construction needs a larger acquired Geometry context. No selected Knowledge was discarded.")
     }
@@ -105,10 +108,10 @@ internal object NexusGeometryProduction {
     }
     fun run(c:Context,project:String?,selectedRows:List<JSONObject>,seed:String,signal:CancellationSignal,
             pin:NexusPrivateReviewSource.Binding,outputId:String,requestDigest:String,
-            progress:(String)->Unit,instruction:String=""):NexusIntegratedResults.Saved{
+            progress:(String)->Unit,instruction:String="",originals:List<E04Original> = emptyList()):NexusIntegratedResults.Saved{
         require(pin.profile=="E03"&&pin.kind=="integrated"&&p.uuid.matches(outputId)&&p.sha.matches(requestDigest))
         val rows=selected(c,selectedRows,project)
-        require(rows.isNotEmpty()||instruction.isNotBlank())
+        require(rows.isNotEmpty()||instruction.isNotBlank()||originals.isNotEmpty())
         require(NexusOrdinaryVisualEdition.open(c,"E03",signal)==pin){"The selected Geometry edition changed"}
         return NexusIntegratedExecutables.learningLease(c,"E03"){
             fun current(){
@@ -122,10 +125,11 @@ internal object NexusGeometryProduction {
             // The direction is composed from the actual selected source names;
             // structured construction and real acquired rules accompany it.
             // No technical prompt or authored mesh is required from the user.
-            val direction=instruction.ifBlank{rows.joinToString(" · "){row->row.optString("title").ifBlank{row.getString("profile")}}}
+            val direction=instruction.ifBlank{rows.joinToString(" · "){row->row.optString("title").ifBlank{row.getString("profile")}}
+                .ifBlank{"Construct an editable 3D model from the selected original references."}}
             val delivery=NexusIntegratedResults.Delivery(pin,project,outputId=outputId)
             val saved=NexusVisualKnowledge.read(c,pin,signal){native->
-                val role=edition(native,pin,constructionNodes(prepared?.construction))
+                val role=edition(native,pin,constructionNodes(prepared?.construction),originals.isNotEmpty())
                 val inputs=p.copy(role.defaults).put("instruction",direction)
                     .put("nativeConstruction",prepared?.construction?:JSONObject.NULL)
                     .put("revision",pin.revision).put("seed",p.digest(seed)).put("deterministic",false)
@@ -133,8 +137,12 @@ internal object NexusGeometryProduction {
                 // The selected Character's canonical original can now enter
                 // the acquired reference graph directly. The signed decoder's
                 // actual view page count controls this, never a UI limit.
-                val references=if(rows.isEmpty())null else role.referenceShape?.let{shape->NexusGeometryReferenceViews.prepare(c,rows,shape,signal)}
+                if(originals.isNotEmpty())require(role.referenceShape!=null){"This retained Geometry edition has no acquired reference-image input. The selected originals remain retained; train or select a reference-capable edition."}
+                val references=if(rows.isEmpty()&&originals.isEmpty())null else role.referenceShape?.let{shape->
+                    NexusGeometryReferenceViews.prepare(c,rows,shape,signal,originals,pin,native)}
                 if(references!=null&&references.references.length()>0)inputs.put("canonicalReferences",references.references)
+                val supplied=references?.selected?.let{a->(0 until a.length()).count{a.getJSONObject(it).optString("sourceRole")=="owner-selected-original"}}?:0
+                if(originals.isNotEmpty()&&supplied<originals.size)progress("Supplying $supplied of ${originals.size} originals to the current acquired reference slots")
                 // Preserve the actual defaults and signed operation contract.
                 // The native derivative invocation binds and validates every
                 // named input, runs the model and retains native output handles.
@@ -159,7 +167,10 @@ internal object NexusGeometryProduction {
                     .put("job",outputId).put("requestDigest",requestDigest)
                     .put("constructionDigest",prepared?.construction?.let{p.digest(it)}?:p.digest("null"))
                     .put("inputDigest",binding.getString("inputsDigest")).put("canonicalAppearanceReferences",references?.selected?:JSONArray())
-                    .put("referenceCoverageDecisions",references?.decisions?:JSONArray())
+                    .put("referenceCoverageDecisions",references?.decisions?:JSONArray()).apply{if(originals.isNotEmpty()){
+                        put("ownerOriginalReferences",JSONArray(originals.map{it.json()}))
+                        put("ownerReferenceUse",JSONObject().put("selected",originals.size).put("supplied",supplied).put("signedViewSlots",checkNotNull(role.referenceShape).views))
+                    }}
                     .put("typedOnlyCharacterReferencesDueToViewCapacity",references?.typedOnly?:JSONArray()).put("independentQualityVerified",false))
                 progress("Retaining the verified GLB")
                 NexusIntegratedResults.retain(c,pin,native,response.toString(),signal,delivery)
@@ -190,6 +201,7 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
     val labels=linkedMapOf("K01" to "Character","K02" to "Methodology","K03" to "Theme","K04" to "Art Style")
     var knowledge by remember(project){mutableStateOf<List<JSONObject>?>(null)}
     var selected by remember(project){mutableStateOf<Map<String,JSONObject>>(emptyMap())}
+    var originals by remember(project){mutableStateOf<List<E04Original>>(emptyList())}
     var instruction by androidx.compose.runtime.saveable.rememberSaveable(project){mutableStateOf("")}
     var picker by remember{mutableStateOf<String?>(null)}
     var training by remember{mutableStateOf(false)}
@@ -208,6 +220,16 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
     var refresh by remember{mutableIntStateOf(0)}
     val running=state in setOf("queued","running")
     val idle=busy==null&&!running&&hostIdle
+    val images=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
+        if(uris.isNotEmpty()&&idle){
+            val signal=CancellationSignal();busy=signal
+            scope.launch{try{
+                val retained=withContext(Dispatchers.IO){uris.map{signal.throwIfCanceled();E04Original.capture(app,it,signal)}}
+                originals=(originals+retained).distinctBy{it.sha};status="Original illustrations retained"
+            }catch(cancel:CancellationException){signal.cancel();throw cancel}
+            catch(e:Exception){status=e.message?:"Original illustration unavailable"}finally{if(busy===signal)busy=null}}
+        }
+    }
     val read=remember(project){CancellationSignal()}
     DisposableEffect(read){onDispose{read.cancel();busy?.cancel()}}
     LaunchedEffect(project,job,refresh){
@@ -233,12 +255,12 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
     }
     fun label(row:JSONObject)=row.optString("title").ifBlank{labels.getValue(row.getString("profile"))}
     fun create(reviewJob:String?=null){
-        if(!idle||selected.isEmpty()&&(reviewJob!=null||instruction.isBlank()))return
-        val exact=selected.values.toList();val prompt=instruction
+        if(!idle||selected.isEmpty()&&(reviewJob!=null||instruction.isBlank()&&originals.isEmpty()))return
+        val exact=selected.values.toList();val prompt=instruction;val references=originals
         val signal=CancellationSignal();busy=signal;result=null;trial=null;status="Preparing E03"
         scope.launch{
             try{
-                val id=withContext(Dispatchers.IO){NexusGeometryJobs.enqueue(app,project,exact,signal,reviewJob,prompt)}
+                val id=withContext(Dispatchers.IO){NexusGeometryJobs.enqueue(app,project,exact,signal,reviewJob,prompt,references)}
                 signal.throwIfCanceled();job=id;state="queued";status="Model production queued";refresh++
             }catch(cancel:CancellationException){signal.cancel();throw cancel}
             catch(e:Exception){status=if(signal.isCanceled)"Stopped. Previously completed models are retained." else e.message?:"Model unavailable"}
@@ -248,8 +270,12 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
     }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
         Text("3D Studio",style=MaterialTheme.typography.headlineSmall)
-        Text("Describe a model or choose Knowledge. E03 constructs and corrects it.",style=MaterialTheme.typography.bodyMedium)
+        Text("Describe a model, choose original illustrations or Knowledge. E03 constructs and corrects it.",style=MaterialTheme.typography.bodyMedium)
         OutlinedTextField(instruction,{instruction=it},label={Text("Describe your model")},enabled=idle,modifier=Modifier.fillMaxWidth())
+        OutlinedButton(enabled=idle,onClick={images.launch(arrayOf("image/*"))},modifier=Modifier.fillMaxWidth()){Text("Choose reference illustrations · ${originals.size}")}
+        for((i,original)in originals.withIndex())Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+            Text("${i+1} · ${original.width} × ${original.height}");TextButton(enabled=idle,onClick={originals=originals.filterNot{it.sha==original.sha}}){Text("Remove")}
+        }
         for((role,title) in labels){
             val chosen=selected.values.filter{it.getString("profile")==role}
             OutlinedButton(onClick={picker=role;filter=""},enabled=idle,modifier=Modifier.fillMaxWidth()){
@@ -264,8 +290,8 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
             scope.launch{withContext(Dispatchers.IO){NexusGeometryJobs.pause(app,id)};refresh++}
         },modifier=Modifier.fillMaxWidth()){Text("Pause")}
         else if(busy==null){
-            Button(onClick={create()},enabled=idle&&(selected.isNotEmpty()||instruction.isNotBlank()),modifier=Modifier.fillMaxWidth()){Text("Create model")}
-            candidate?.let{review->OutlinedButton(onClick={create(review)},enabled=idle&&selected.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("Test learned model")}}
+            Button(onClick={create()},enabled=idle&&(selected.isNotEmpty()||instruction.isNotBlank()||originals.isNotEmpty()),modifier=Modifier.fillMaxWidth()){Text("Create model")}
+            candidate?.let{review->OutlinedButton(onClick={create(review)},enabled=idle&&selected.isNotEmpty()&&originals.isEmpty(),modifier=Modifier.fillMaxWidth()){Text("Test learned model")}}
         }
         else OutlinedButton(onClick={busy?.cancel()},modifier=Modifier.fillMaxWidth()){Text("Stop")}
         if(state in setOf("paused","blocked")&&job!=null)TextButton(enabled=idle,onClick={

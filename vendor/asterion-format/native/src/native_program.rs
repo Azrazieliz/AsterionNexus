@@ -1916,7 +1916,7 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let cancel=self.budget.cancellation();let result=if let Some(decoded)=decoded{
                     geometry_reference_fit::refine(&asset,&references,&decoded,&mut numerical,cancel)
                 }else{let refs=list(&references)?;
-                    if refs.len()<3||refs.first().and_then(|v|v["source"]["characterSha256"].as_str()).is_none()||refs.iter().any(|r|r["source"]["characterSha256"]!=refs[0]["source"]["characterSha256"]){Ok(Value::Null)}
+                    if refs.len()<3||!geometry_reference_fit::same_reference_group(refs){Ok(Value::Null)}
                     else{geometry_reference_fit::schema(&asset,refs.len(),&mut numerical,cancel)}
                 };self.finish_numerical(&numerical,result)?
             }

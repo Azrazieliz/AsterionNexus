@@ -9,6 +9,7 @@ use unicode_normalization::{char::is_combining_mark,UnicodeNormalization};
 #[path="native_writing_agenda.rs"]mod agenda;
 #[path="native_writing_future_outline.rs"]mod future_outline;
 #[path="native_writing_temporal_frontier.rs"]mod temporal_frontier;
+#[path="native_writing_causal_retake.rs"]mod causal_retake;
 
 fn text<'a>(q:&'a Value,key:&str)->Result<&'a str>{
     operative::field(q,key).and_then(|s|if s.trim().is_empty(){Err("E_TYPE: nonempty writing instruction".into())}else{Ok(s)})
@@ -555,6 +556,156 @@ Complete draft to revise:
         Ok((observed,captured,selected_evidence,Some(receipt)))
     }
 
+    /// Correct a genuine retained multi-section causal or temporal
+    /// discrepancy using the same signed acquired Writer, not a rule-
+    /// written replacement. Each accepted actual re-decode makes strictly
+    /// fewer opposing claims while preserving unrelated narrative evidence.
+    fn causal_retake(&self,q:&Value,request:&Value,base_capture:&str,mut observed:Value,mut captured:String,
+        guidance:&Value,mut method_evidence:Option<Value>,carriage:Option<&Value>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)
+        ->Result<(Value,String,Option<Value>,Option<Value>)>{
+        if q["causalRetakePolicy"]!="scoped-causal-temporal-repair/1"||q["mode"]!="continue"{
+            return Ok((observed,captured,method_evidence,None))
+        }
+        let schema="asterion.writing-causal-retake/1";
+        let base_digest=captured.clone();
+        let base_operation=operative::digest_metered("production-probe",&observed["result"],&mut|n|b.charge(n,0))?;
+        let first=observed["result"]["values"].as_array().and_then(|r|r.first()).ok_or("E_INCOMPLETE: actual Writing candidate")?;
+        let base_literal=sha_text(text(&first["value"],"text")?);
+        let replay=q.get("causalRetakeReplay");
+        if let Some(r)=replay{
+            if r["schema"]!=schema||r["baseCaptureSha256"]!=base_digest||r["baseOperationDigest"]!=base_operation||
+                r["baseLiteralSha256"]!=base_literal||r["attempts"].as_array().is_none(){return Err("E_INTEGRITY: causal retake replay base changed".into())}
+        }
+        let expected=replay.and_then(|r|r["attempts"].as_array());
+        let resource=|error:&str|["E_RESOURCE","E_BUDGET","E_LIMIT","E_CAPACITY"].iter().any(|p|error.starts_with(p));
+        let mut attempts=Vec::new();let mut stop="no-measured-opposing-causal-or-temporal-relation";
+        loop{
+            b.check()?;
+            if expected.is_some_and(|r|r.len()==attempts.len()){
+                stop=replay.unwrap()["stop"].as_str().ok_or("E_INTEGRITY: retained causal retake stop")?;break
+            }
+            let Some(carriage)=carriage else{stop="no-acquired-prior-carriage";break};
+            if observed["result"]["complete"]!=true{stop="incomplete-result";break}
+            let current=observed["result"]["values"].as_array().and_then(|r|r.first()).ok_or("E_INCOMPLETE: actual corrective subject")?;
+            let literal=text(&current["value"],"text")?;
+            let diagnosis=match b.with_memory_cap(b.limits.memory_bytes/3,|b|causal_retake::diagnose(current,carriage,b)){
+                Ok(Some(v))=>v,Ok(None)=>break,
+                Err(e)if resource(&e.to_string())&&replay.is_none()=>{stop="resource-pending";break},Err(e)=>return Err(e)
+            };
+            if !guidance.is_null()&&method_evidence.is_none(){
+                match methodology::evaluate_output(q,literal,guidance.clone(),b){
+                    Ok(v)=>method_evidence=Some(v),
+                    Err(e)if resource(&e.to_string())&&replay.is_none()=>{stop="methodology-observation-pending";break},Err(e)=>return Err(e)
+                }
+            }
+            let wire=serde_json::to_string(&diagnosis.feedback)?;
+            let extent=base_capture.len().checked_add(literal.len()).and_then(|n|n.checked_add(wire.len())).and_then(|n|n.checked_add(1024))
+                .ok_or("E_LIMIT: actual causal revision context extent")?;
+            if extent as u64>b.limits.memory_bytes{
+                if replay.is_some(){return Err("E_RESOURCE_EXHAUSTED: exact causal retake context replay".into())}
+                stop="actual-context-capacity-pending";break
+            }
+            let correction=format!("{base_capture}
+Revise the complete draft only where appropriate to the current owner's direction. An acquired same-scope temporal or causal relation reverses a previously observed explicit event path. Preserve all other narrative, quotations, speaker perspectives, facts, voice and authored Methodology. If an intentional nonlinear plot change or unreliable narration is intended, preserve that intention. Never infer direct causation from an indirect causal chain or infer chronology from causation.
+Actual acquired prior source paths:
+{wire}
+Complete draft:
+{literal}");
+            let bound=match self.probe_input_slots("produce/document","tokens",b){
+                Ok(v)=>v,Err(e)if resource(&e.to_string())&&replay.is_none()=>{stop="resource-pending";break},Err(e)=>return Err(e)
+            };
+            let serialized=serde_json::to_string(&correction)?;
+            match self.probe_text("produce/document",&serialized,bound,true,b){
+                Ok(_)=>{},Err(e)if resource(&e.to_string())&&replay.is_none()=>{stop="actual-context-capacity-pending";break},Err(e)=>return Err(e)
+            }
+            let mut revised_request=request.clone();
+            revised_request["inputs"]["captured_context"]=json!(correction);
+            let correction_digest=sha_text(&correction);
+            let prior_extent=crate::native_program::value_bytes(&observed,b.limits.memory_bytes,0)?;
+            let evidence_extent=if let Some(v)=&method_evidence{crate::native_program::value_bytes(v,b.limits.memory_bytes,0)?}else{0};
+            let (_,result_extent)=crate::native_program::canonical_extent(&observed["result"],b.limits.memory_bytes,0)?;
+            let (_,attempt_extent)=crate::native_program::canonical_extent(&json!(attempts),b.limits.memory_bytes,0)?;
+            let retained_output=result_extent.checked_add(attempt_extent.saturating_mul(2)).and_then(|n|n.checked_add(evidence_extent.saturating_mul(3)))
+                .and_then(|n|n.checked_add((wire.len()as u64).saturating_mul(4))).and_then(|n|n.checked_add(16384)).ok_or("E_LIMIT: actual retained causal correction result")?;
+            let retained_memory=prior_extent.checked_mul(2).and_then(|n|n.checked_add(evidence_extent.saturating_mul(2)))
+                .and_then(|n|n.checked_add((serialized.len()as u64).saturating_mul(3))).ok_or("E_LIMIT: actual causal retake working memory")?;
+            let retained_work=retained_output.saturating_mul(16);
+            let old_output=b.limits.output_bytes;let old_work=b.limits.work;
+            if old_output.saturating_sub(b.output_bytes)<=retained_output||old_work.saturating_sub(b.work)<=retained_work||b.limits.memory_bytes<=retained_memory{
+                if replay.is_some(){return Err("E_RESOURCE_EXHAUSTED: reproduce exact retained causal retake".into())}
+                stop="resource-pending";break
+            }
+            let _held=match self.reserve_external(retained_memory){
+                Ok(v)=>v,Err(e)if resource(&e.to_string())&&replay.is_none()=>{stop="resource-pending";break},Err(e)=>return Err(e)
+            };
+            b.limits.output_bytes=old_output-retained_output;b.limits.work=old_work-retained_work;
+            let computation=b.with_memory_cap(b.limits.memory_bytes-retained_memory,|b|->Result<(Value,Option<Value>,Value)>{
+                let mut alternative=self.invoke_metered(&revised_request,b,cancel.clone())?;
+                if alternative["namespace"]!=self.source.namespace()||alternative["revision"]!=self.source.revision(){return Err("E_STALE: Writing changed during causal retake".into())}
+                self.check_output_retention(&alternative["dependencies"],"local",cancel)?;
+                if !q["textSpecialistRoute"].is_null(){crate::native_session::text_specialists::writing_receipt(&q["textSpecialistRoute"],&alternative["result"]["textSpecialistRouting"])?;}
+                let mut candidates=Vec::new();let mut selected=None::<(usize,u64,Option<Value>)>;
+                if alternative["result"]["complete"]==true{
+                    for(i,row)in alternative["result"]["values"].as_array().into_iter().flatten().enumerate(){
+                        b.branch()?;let literal=text(&row["value"],"text")?;
+                        let comparison=causal_retake::compare(&diagnosis,row,b)?;
+                        let mut evidence=None;let mut policy=Value::Null;let mut preserves_method=guidance.is_null();
+                        if comparison["improved"]==true&&!guidance.is_null(){
+                            let next=methodology::evaluate_output(q,literal,guidance.clone(),b)?;
+                            if let Some(old)=&method_evidence{
+                                policy=methodology::compare_revision_version(old,&next,true,b)?;
+                                preserves_method=policy["lostOrObscuredRules"].as_array().is_some_and(Vec::is_empty)&&
+                                    policy["newlyExemptExactConstraints"].as_array().is_some_and(Vec::is_empty);
+                            }
+                            evidence=Some(next);
+                        }
+                        let accepted=comparison["improved"]==true&&preserves_method;
+                        candidates.push(json!({"ordinal":i,"literalSha256":sha_text(literal),"comparison":comparison,
+                            "methodologyNoVerifiedRegression":preserves_method,"methodologyComparison":policy}));
+                        if accepted{
+                            let repaired=comparison["explicitlyRepaired"].as_u64().unwrap_or(0);
+                            if selected.as_ref().is_none_or(|(_,best,_)|repaired>*best){selected=Some((i,repaired,evidence));}
+                        }
+                    }
+                }
+                let original_digest=operative::digest_metered("production-probe",&alternative["result"],&mut|n|b.charge(n,0))?;
+                let eligible=selected.is_some();let mut method=None;let mut ordinal=Value::Null;
+                if let Some((i,_,evidence))=selected{
+                    alternative["result"]["values"].as_array_mut().ok_or("E_INTEGRITY: actual causal alternative frontier")?.swap(0,i);
+                    ordinal=json!(i);method=evidence;
+                }
+                let selected_digest=operative::digest_metered("production-probe",&alternative["result"],&mut|n|b.charge(n,0))?;
+                let receipt=json!({"priorLiteralSha256":sha_text(literal),"correctiveCaptureSha256":correction_digest,
+                    "actualCandidateFrontierDigest":original_digest,"selectedOperationDigest":selected_digest,
+                    "actualDiagnosisDigest":operative::digest_metered("writing-causal-retake-diagnosis/1",&diagnosis.feedback,&mut|n|b.charge(n,0))?,
+                    "candidates":candidates,"selectedOrdinal":ordinal,"selected":eligible});
+                Ok((alternative,method,receipt))
+            });
+            b.limits.output_bytes=old_output;b.limits.work=old_work;
+            let (alternative,next_method,mut receipt)=match computation{
+                Ok(v)=>v,
+                Err(e)if resource(&e.to_string())&&replay.is_none()=>{stop="resource-pending";break},Err(e)=>return Err(e)
+            };
+            if receipt["selected"]==true{
+                let (_,n)=crate::native_program::canonical_extent(&alternative["result"],b.limits.memory_bytes,0)?;
+                let (_,m)=crate::native_program::canonical_extent(&receipt,b.limits.memory_bytes,0)?;
+                let needed=n.checked_add(m).and_then(|v|v.checked_add(retained_output)).ok_or("E_LIMIT: causal selected output delivery")?;
+                if needed>old_output.saturating_sub(b.output_bytes)||needed.saturating_mul(16)>old_work.saturating_sub(b.work){
+                    receipt["selected"]=json!(false);receipt["deliveryGrantInsufficient"]=json!(true);
+                }
+            }
+            if expected.is_some_and(|rows|rows.get(attempts.len())!=Some(&receipt)){return Err("E_INTEGRITY: retained causal retake outcome changed".into())}
+            let accepted=receipt["selected"]==true;attempts.push(receipt);
+            if !accepted{stop="no-verified-explicit-narrative-repair";break}
+            observed=alternative;captured=correction_digest;
+            if !guidance.is_null(){method_evidence=next_method;}
+        }
+        let receipt=json!({"schema":schema,"baseOperationDigest":base_operation,"baseLiteralSha256":base_literal,"baseCaptureSha256":base_digest,
+            "selectedCaptureSha256":captured,"attempts":attempts,"stop":stop,"qualityAccepted":false,"canonicalWrite":false});
+        if replay.is_some_and(|r|r!=&receipt){return Err("E_INTEGRITY: exact retained causal retake receipt changed".into())}
+        Ok((observed,captured,method_evidence,Some(receipt)))
+    }
+
     /// Independent K02 read-only invocation over the actual downstream
     /// Writing literal. The caller must bind the bytes to its retained
     /// output; this session binds the opened owner, signed evaluator and
@@ -720,6 +871,8 @@ Complete draft to revise:
             }
             let base_capture=request["inputs"]["captured_context"].as_str().ok_or("E_INTEGRITY: actual Writing capture")?;
             let (observed,input_digest,retake_evidence,retake_receipt)=self.methodology_retake(q,&request,base_capture,observed,&methodology_guidance,b,&cancel)?;
+            let (observed,input_digest,retake_evidence,causal_receipt)=self.causal_retake(q,&request,base_capture,observed,input_digest,&methodology_guidance,
+                retake_evidence,carriage.as_ref(),b,&cancel)?;
             let result=&observed["result"];
             if !specialist_route.is_null(){crate::native_session::text_specialists::writing_receipt(specialist_route,&result["textSpecialistRouting"])?;}
             let first=result["values"].as_array().and_then(|a|a.first()).ok_or("E_INCOMPLETE: no finished Writing literal")?;
@@ -739,6 +892,7 @@ Complete draft to revise:
             if !future_receipt.is_null(){answer["futureOutlineConditioning"]=future_receipt;}
             if !temporal_receipt.is_null(){answer["temporalFrontierSelection"]=temporal_receipt;}
             if let Some(receipt)=retake_receipt{answer["methodologyAdaptiveEvidence"]=receipt;}
+            if let Some(receipt)=causal_receipt{answer["causalRetakeEvidence"]=receipt;}
             if !methodology_guidance.is_null(){
                 let pending=||json!({"schema":"asterion.writing-methodology-observation/1","state":"resource-pending",
                     "literalSha256":answer["literalSha256"],"qualityAccepted":false,"canonicalWrite":false,"outputVetoed":false});

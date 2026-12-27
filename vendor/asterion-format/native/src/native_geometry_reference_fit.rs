@@ -263,13 +263,29 @@ fn intersection_free(asset:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
         let checked=tree.surface_intersections(&ids,max,1,b,c);b.release(tree.resident_bytes());if !checked?.1.is_empty(){return Ok(false);}
     }Ok(true)
 }
+/// A caller-selected reference set is a fitting scope, not a Character
+/// identity assertion. Do not mix it with canonical Character groups or
+/// unrelated owner selections in a single camera fit.
+pub(super) fn same_reference_group(refs:&[Value])->bool{
+    let Some(first)=refs.first().map(|r|&r["source"])else{return false};
+    let owner=|source:&Value|source["sourceRole"]=="owner-selected-original"&&source["canonicalAuthorityCreated"]==false&&
+        source.get("characterSha256").is_none()&&source["ownerReferenceSetSha256"].as_str().is_some_and(|v|v.len()==64&&v.bytes().all(|c|c.is_ascii_hexdigit()));
+    if owner(first){
+        return refs.iter().all(|r|owner(&r["source"])&&r["source"]["ownerReferenceSetSha256"]==first["ownerReferenceSetSha256"]);
+    }
+    first["characterSha256"].as_str().is_some()&&refs.iter().all(|r|r["source"]["characterSha256"]==first["characterSha256"]&&!owner(&r["source"]))
+}
 /// Native fit consumes only acquired proposals over the actual proposed
 /// topology. No external camera/geometry measurements enter this route.
 pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let result=b.with_live_scope(|b|->Result<Value>{
         let refs=rows(references)?;if refs.len()<3{return Ok(unresolved("fewer-than-three-distinct-fit-and-heldout-views",asset,json!([])));}
-        let group=refs[0]["source"]["characterSha256"].as_str().ok_or("E_INTEGRITY: actual selected Character reference group")?;
-        if refs.iter().any(|v|v["source"]["characterSha256"]!=group){return multicharacter::refine(asset,refs,decoded,b,c);}
+        if !same_reference_group(refs){
+            if refs.iter().all(|r|r["source"]["characterSha256"].as_str().is_some()){
+                return multicharacter::refine(asset,refs,decoded,b,c);
+            }
+            return Ok(unresolved("distinct-or-unbound-owner-and-character-reference-groups",asset,json!([])));
+        }
         let Some(proposal)=decoded["values"].as_array().and_then(|rows|rows.first()).map(|r|&r["value"])else{return Ok(unresolved("acquired-correspondence-did-not-decode",asset,json!([])));};
         let views=rows(&proposal["views"])?;if views.len()!=refs.len(){return Ok(unresolved("incomplete-acquired-view-roster",asset,json!([])));}
         let vertices=points(asset)?;let mut unique_views=BTreeSet::new();let mut unique_sources=BTreeSet::new();let mut measurements=Vec::new();let mut occupied_anchors=BTreeMap::<usize,BTreeSet<(String,usize)>>::new();
@@ -420,6 +436,9 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
         let texture_cameras=if result["effectiveCameras"].is_array(){result["effectiveCameras"].clone()}else{json!(cameras)};
         result["textureSources"]=json!({"schema":"asterion.e03-reference-texture-sources/1","cameras":texture_cameras,"sources":sources});
         result["state"]=json!("reference-reprojection-improved-candidate");result["views"]=json!(summary);
+        if refs[0]["source"]["sourceRole"]=="owner-selected-original"{
+            result["ownerReferenceFitScope"]=json!({"ownerReferenceSetSha256":refs[0]["source"]["ownerReferenceSetSha256"],"canonicalAuthorityCreated":false,"subjectIdentityEstablished":false});
+        }
         if contour_enabled{result["wholeObjectSilhouette"]=json!({"schema":"asterion.e03-whole-object-alpha-contour/1","views":silhouette_rows,
             "heldoutExcludedFromFitting":true,"cameraAnchorsReusedAsContourRows":false,"contourNormalOnly":true,
             "wholeProjectedTriangleUnionMeasured":true,"unknownOpaqueBackgroundSegmented":false,"metricDepthOrCanonicalGeometryEstablished":false});}
@@ -580,6 +599,21 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
             refs.push(json!({"source":{"characterSha256":"a".repeat(64),"sourceResourceSha256":format!("{:064x}",index+1),"projectionSha256":format!("{:x}",Sha256::digest(&rgba))},"media":{"shape":[1,4,h,w],"values":values}}));
             views.push(json!({"view":index,"model":"affine","anchors":anchors}));
         }Ok((json!(refs),json!({"values":[{"value":{"views":views}}]})))
+    }
+    #[test]fn genuine_owner_selected_original_scope_is_not_canonical_character_authority()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);let(asset,points)=original();let(mut refs,decoded)=evidence(&points)?;
+        for r in refs.as_array_mut().unwrap(){
+            let source=r["source"].as_object_mut().unwrap();source.remove("characterSha256");
+            source.insert("sourceRole".into(),json!("owner-selected-original"));source.insert("canonicalAuthorityCreated".into(),json!(false));
+            source.insert("ownerReferenceSetSha256".into(),json!("c".repeat(64)));
+        }
+        assert!(same_reference_group(refs.as_array().unwrap()));
+        let fitted=refine(&asset,&refs,&decoded,&mut b,&c)?;
+        assert_eq!(fitted["state"],"reference-reprojection-improved-candidate");
+        assert_eq!(fitted["ownerReferenceFitScope"]["canonicalAuthorityCreated"],false);
+        refs[1]["source"]["ownerReferenceSetSha256"]=json!("d".repeat(64));
+        assert!(!same_reference_group(refs.as_array().unwrap()));
+        assert_eq!(refine(&asset,&refs,&decoded,&mut b,&c)?["state"],"original-learned-proposal-retained");Ok(())
     }
     #[test]fn learned_correspondence_schema_and_source_hash_bind_real_geometry()->Result<()>{let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);let(asset,points)=original();let actual=schema(&asset,3,&mut b,&c)?;
         assert_eq!(actual["properties"]["views"]["maxItems"],3);assert_eq!(actual.pointer("/properties/views/items/properties/anchors/items/oneOf/0/properties/vertex/maximum"),Some(&json!(15)));
