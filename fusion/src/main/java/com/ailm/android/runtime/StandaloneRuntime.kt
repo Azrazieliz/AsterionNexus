@@ -2195,24 +2195,75 @@ object StandaloneRuntime {
             }
         }
 
-    @Volatile private var nativeJunkDelete:((android.app.Activity,NexusRatingSource,()->Boolean,()->Unit)->Unit)?=null
-    fun installNativeJunkDelete(action:(android.app.Activity,NexusRatingSource,()->Boolean,()->Unit)->Unit){
+    @Volatile private var nativeJunkDelete:((android.app.Activity,NexusRatingSource,()->Boolean,(String,String)->Unit,()->Unit)->Unit)?=null
+    fun installNativeJunkDelete(action:(android.app.Activity,NexusRatingSource,()->Boolean,(String,String)->Unit,()->Unit)->Unit){
         nativeJunkDelete=action
     }
     /** Delegates only a user-initiated deletion to the existing host dialog.
-     * The host revalidates the versioned TeraBox object before deletion. */
+     * Opening or confirming the dialog is not a successful delete receipt. */
     internal fun requestNativeJunkDeletion(activity:android.app.Activity,ticket:OwnerReviewTicket,changed:()->Unit):Boolean{
         val review=resolutionStore.getReviewItem(ticket.id)?:return false
         if(review["review_type"]!=CoreE08Junk.REVIEW||review["status"]!="pending"||
             (review["image_id"] as? Number)?.toInt()!=ticket.imageId)return false
-        val source=nativeJunkReviewBinding(database.readableDatabase,review,ticket.analysisKey)?.first?:return false
+        val (source,ref)=nativeJunkReviewBinding(database.readableDatabase,review,ticket.analysisKey)?:return false
         if(source.account.isNullOrBlank()||source.path.isNullOrBlank()||source.remoteId==null||
             source.modified==null||source.bytes==null||source.checksum.isNullOrBlank())return false
+        val revision=ReviewProcessing.revision(ticket.imageId,source)?:return false
+        val retained=CoreOwnerArtworkEvidence.retainedLearning(database.readableDatabase,ref,ticket.imageId,revision)?:return false
         val delete=nativeJunkDelete?:return false
         delete(activity,source,{
-            nexusRatingSource(ticket.imageId)==source&&decideNativeJunk(ticket.id,ticket.analysisKey,true)
+            val live=resolutionStore.getReviewItem(ticket.id)
+            live!=null&&(live["image_id"] as? Number)?.toInt()==ticket.imageId&&
+                nativeJunkReviewBinding(database.readableDatabase,live,ticket.analysisKey)==(source to ref)
+        },{state,id->
+            finishNativeJunkDeletion(ticket,source,ref,retained,state,id)
         },changed)
         return true
+    }
+
+    /** Receipt completion deliberately uses the pre-confirmed exact evidence:
+     * the provider may already have removed the original from the index.
+     * A failed or unknown receipt stays pending and never authorizes retry. */
+    @Synchronized private fun finishNativeJunkDeletion(ticket:OwnerReviewTicket,source:NexusRatingSource,
+            ref:CoreOwnerArtworkAnalysis.Ref,retained:CoreOwnerArtworkAnalysis.RetainedLearning,state:String,id:String){
+        if(id.isBlank())return
+        val revision=ReviewProcessing.revision(ticket.imageId,source)?:return
+        if(analysisReviewKey(revision,ref,retained.proof)!=ticket.analysisKey)return
+        val db=database.writableDatabase
+        val completed=db.transaction(exclusive=false){
+            val review=resolutionStore.getReviewItem(ticket.id)?:return@transaction false
+            val payload=review["payload"] as? Map<*,*>?:return@transaction false
+            if(review["review_type"]!=CoreE08Junk.REVIEW||review["status"]!="pending"||
+                (review["image_id"] as? Number)?.toInt()!=ticket.imageId||
+                payload["analysis_key"]!=ticket.analysisKey||payload["processing_revision"]!=revision)
+                return@transaction false
+            if(state!="DELETED"){
+                // Keep the exact item, original, and pending decision. The
+                // host cloud journal owns reconciliation, not another delete.
+                val body=JSONObject(payload).put("delete_receipt",id).put("delete_state",state)
+                update("review_items",ContentValues().apply{
+                    put("reason","Junk deletion was not verified. Check the existing cloud operation before choosing again.")
+                    put("payload_json",body.toString())
+                    put("last_updated_ms",System.currentTimeMillis())
+                },"review_id=? AND status='pending'",arrayOf(ticket.id.toString()))
+                return@transaction false
+            }
+            if(!CoreE08Junk.teach(this,ticket.imageId,source,ref,ticket.id,retained.proof,retained.evidence,true))
+                return@transaction false
+            // The exact source has been removed, not any replacement at its
+            // old path. Scope completion and membership to that original.
+            val body=JSONObject(payload).put("delete_receipt",id).put("delete_state",state)
+            check(update("review_items",ContentValues().apply{
+                put("payload_json",body.toString());put("status","approved")
+                put("last_updated_ms",System.currentTimeMillis())
+            },"review_id=? AND status='pending'",arrayOf(ticket.id.toString()))==1)
+            delete("fusion_native_series_membership","image_id=? AND source_sha=?",
+                arrayOf(ticket.imageId.toString(),checkNotNull(source.sha256)))
+            if(readNexusRatingSource(this,ticket.imageId)==source)
+                resolutionStore.markAutomationState(ticket.imageId,"complete",true,true,false)
+            true
+        }
+        if(completed)CoreE08Junk.invalidate()
     }
 
     /** Exact Review action: no deletion, duplicate decision or rating mutation.

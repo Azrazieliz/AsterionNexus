@@ -3709,6 +3709,9 @@ private fun ReviewQueueScreen(
                     else "Proposed Junk category: $kind. Confirm the move or keep the original in place.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                if(nativeJunk&&analysisPayload?.optString("delete_state")?.let{it.isNotBlank()&&it!="DELETED"}==true)
+                    Text("Previous deletion is unverified. Recheck the cloud operation; a new deletion requires a fresh confirmation.",
+                        style=MaterialTheme.typography.bodySmall)
             }
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

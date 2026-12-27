@@ -210,10 +210,11 @@ object NexusCloudActions {
             dialog.show()
         }
     }
-    fun delete(a:Activity,uri:Uri,changed:()->Unit={})=deleteReviewed(a,uri,{true},changed)
+    fun delete(a:Activity,uri:Uri,changed:()->Unit={})=deleteReviewed(a,uri,{true},changed=changed)
     /** A Review can bind its learning decision to the explicit, ordinary
      * delete confirmation. No automatic path calls this method. */
-    fun deleteReviewed(a:Activity,uri:Uri,beforeDelete:()->Boolean,changed:()->Unit){
+    fun deleteReviewed(a:Activity,uri:Uri,beforeDelete:()->Boolean,
+                       afterReceipt:((NexusCloudOperations.Move)->Unit)?=null,changed:()->Unit){
         if(FgTeraboxDocumentsProvider.revisionForUri(uri)==null){error(a,"Reopen the versioned cloud folder before deleting");return}
         run(a,"Inspect selected cloud file",{NexusCloudOperations.inspectSelected(a.applicationContext,uri)}){remote->
             if(remote.md5.isEmpty()){error(a,"Provider did not expose a verifiable checksum");return@run}
@@ -223,15 +224,24 @@ object NexusCloudActions {
                 .setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->
                     run(a,"Delete selected cloud original",{
                         check(beforeDelete()){"The reviewed original or decision changed. Reopen Review."}
-                        NexusCloudOperations.deleteSelected(a.applicationContext,uri,remote)
+                        NexusCloudOperations.deleteSelected(a.applicationContext,uri,remote).also { receipt ->
+                            // Publish the actual readback outcome on the worker,
+                            // even when the Review activity has been closed.
+                            afterReceipt?.let { observer ->
+                                runCatching { observer(receipt) }.onFailure {
+                                    android.util.Log.w("NexusCloudActions","Delete receipt retained; Review reconciliation incomplete",it)
+                                }
+                            }
+                        }
                     }){receipt->
-                        if(receipt.state=="DELETED")changed()
-                        showMove(a,receipt)
+                        if(receipt.state=="DELETED"||afterReceipt!=null)changed()
+                        showMove(a,receipt,afterReceipt=afterReceipt,refresh=changed)
                     }
                 }.show()
         }
     }
-    private fun showMove(a:Activity,receipt:NexusCloudOperations.Move,back:(()->Unit)?=null){
+    private fun showMove(a:Activity,receipt:NexusCloudOperations.Move,
+                         afterReceipt:((NexusCloudOperations.Move)->Unit)?=null,refresh:(()->Unit)?=null,back:(()->Unit)?=null){
         val d=AlertDialog.Builder(a).setTitle(when(receipt.state){
             "DELETED"->"Deletion verified"
             "ABSENT_UNCONFIRMED"->"Original absent; deletion unconfirmed"
@@ -246,11 +256,20 @@ object NexusCloudActions {
             AlertDialog.Builder(a).setTitle("Restore original location?")
                 .setMessage("The exact moved file will be returned without overwriting an existing file.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Undo"){_,_->
-                    run(a,"Verify rollback",{NexusCloudOperations.undo(a.applicationContext,receipt.id)}){showMove(a,it,back)}
+                    run(a,"Verify rollback",{NexusCloudOperations.undo(a.applicationContext,receipt.id)}){showMove(a,it,back=back)}
                 }.show()
         }else if(receipt.state in setOf("PREPARED","UNKNOWN","REQUESTED","UNDO_UNKNOWN","UNDO_REQUESTED")){
             d.setNeutralButton(if(receipt.state=="PREPARED")"Clear interruption" else "Recheck"){_,_->
-                run(a,"Reconcile operation",{NexusCloudOperations.reconcile(a.applicationContext,receipt.id)}){showMove(a,it,back)}
+                run(a,"Reconcile operation",{
+                    NexusCloudOperations.reconcile(a.applicationContext,receipt.id).also{ result->
+                        afterReceipt?.let{ observer -> runCatching{observer(result)}.onFailure{
+                            android.util.Log.w("NexusCloudActions","Reconciled receipt retained; Review update incomplete",it)
+                        }}
+                    }
+                }){result->
+                    refresh?.invoke()
+                    showMove(a,result,afterReceipt,refresh,back)
+                }
             }
         }
         d.show()
