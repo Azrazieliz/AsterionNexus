@@ -30,13 +30,21 @@ internal object NexusKnowledgeFiles {
         require(NexusJournalWire.admitLocal(it.channel.size()))
         JSONObject(it.readBytes().toString(Charsets.UTF_8))
     }
-    private fun save(file:File,row:JSONObject){
+    private fun save(c:Context,file:File,row:JSONObject){
         val atomic=AtomicFile(file);val bytes=p.utf8(row.toString())
         require(NexusJournalWire.admitLocal(bytes.size.toLong())&&NexusPhoneBudget.spendable(checkNotNull(file.parentFile))>=bytes.size.toLong())
+        // Metadata commit is the actual issued-revision boundary, not the
+        // later rebuildable result index. Write the local archive intent
+        // first, with no network or connected storage requirement. The
+        // archive worker will not transfer an uncommitted revision.
+        val archivePin=if(row.optString("schema")=="nexus.operational-knowledge/1"&&!row.optBoolean("workingK07")&&
+            file.name==row.optString("sha256")+".json")binding(row)else null
+        if(archivePin!=null)NexusKnowledgeCloudArchive.recordIntent(c,archivePin)
         val out=atomic.startWrite()
         try{out.write(bytes);atomic.finishWrite(out)}catch(failure:Throwable){atomic.failWrite(out);throw failure}
         val fd=android.system.Os.open(checkNotNull(file.parentFile).path,android.system.OsConstants.O_RDONLY,0)
         try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+        if(archivePin!=null)runCatching{NexusKnowledgeCloudArchive.receiptCommitted(c,archivePin)}
     }
     fun metadata(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject{
         NexusPrivateReviewSource.validate(pin)
@@ -62,7 +70,7 @@ internal object NexusKnowledgeFiles {
                     row.put("writtenSourceSha256",digest).put("writtenRuleCount",rules)
                 }
                 row.put("writtenPolicyInspected",true)
-                save(File(directory,pin.sha+".json"),row)
+                save(c,File(directory,pin.sha+".json"),row)
                 return row
             }
         }
@@ -285,7 +293,7 @@ internal object NexusKnowledgeFiles {
                     if(row.optBoolean("visual"))NexusVisualKnowledge.checkOperation(native,pin.profile)
                 }
                 signal.throwIfCanceled()
-                save(head,row)
+                save(c,head,row)
             }
         }
         if(pin.profile=="K01")runCatching{NexusK07IntakeQueue.wake(c)}
@@ -474,8 +482,8 @@ internal object NexusKnowledgeFiles {
                     val target=File(dir,sha+".asterion");require(target.canonicalFile==target)
                     if(!target.exists())require(stage.renameTo(target))
                     else require(target.length()==bytes)
-                    save(File(dir,sha+".json"),row)
-                    save(File(dir,"head.json"),row)
+                    save(c,File(dir,sha+".json"),row)
+                    save(c,File(dir,"head.json"),row)
                     NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
                     if(pin.profile=="K01")runCatching{NexusK07IntakeQueue.wake(c)}
                     return JSONObject().put("state","evolved").put("row",row).put("qualityAccepted",false).apply{
@@ -664,8 +672,8 @@ internal object NexusKnowledgeFiles {
                         }
                         row.put("writtenPolicyInspected",true)
                         signal.throwIfCanceled()
-                        save(rowFile,row)
-                        if(previous==null)save(File(directory,"head.json"),row)
+                        save(c,rowFile,row)
+                        if(previous==null)save(c,File(directory,"head.json"),row)
                         NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
                         row
                     }catch(failure:Throwable){
@@ -877,8 +885,8 @@ internal object NexusKnowledgeFiles {
                             .put("writtenRuleCount",observed.getInt("writtenRuleCount"))
                     }
                     if(exact==stage&&!target.exists())java.nio.file.Files.createLink(target.toPath(),stage.toPath())
-                    save(rowFile,row)
-                    if(previous==null)save(File(directory,"head.json"),row)
+                    save(c,rowFile,row)
+                    if(previous==null)save(c,File(directory,"head.json"),row)
                     NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
                     return row
                 }finally{stage.delete()}
@@ -974,8 +982,8 @@ internal object NexusKnowledgeFiles {
                         NexusCharacterReceipt.withAdmission(retained,receipt) else retained
                     require(exact.getString("manifestChunk")==manifest)
                     if(candidate==stage)java.nio.file.Files.createLink(target.toPath(),stage.toPath())
-                    if(exact!==retained)save(rowFile,exact)
-                    if(old==null)save(File(directory,"head.json"),exact)
+                    if(exact!==retained)save(c,rowFile,exact)
+                    if(old==null)save(c,File(directory,"head.json"),exact)
                     NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(exact))}
                     return exact
                 }
@@ -992,10 +1000,10 @@ internal object NexusKnowledgeFiles {
                     .put("project","").put("qualityAccepted",false).put("previousRevision",old?.optString("revision")?:JSONObject.NULL)
                     .put("previousSha",old?.optString("sha256")?:"").put("created",System.currentTimeMillis()),receipt)
                 if(candidate==stage)java.nio.file.Files.createLink(target.toPath(),stage.toPath())
-                save(rowFile,row)
+                save(c,rowFile,row)
                 // Keep an existing deliberately selected revision. New
                 // independently admitted Character files have an exact head.
-                if(old==null)save(File(directory,"head.json"),row)
+                if(old==null)save(c,File(directory,"head.json"),row)
                 NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
                 return row
             }finally{stage.delete()}
@@ -1357,8 +1365,8 @@ internal object NexusKnowledgeFiles {
                     // not expose a new file under its stable name before that.
                     fun retainExact(){
                         if(checked==stage)java.nio.file.Files.createLink(target.toPath(),stage.toPath())
-                        save(File(directory,sha+".json"),row)
-                        if(old==null||advanceIndependent)save(head,row)
+                        save(c,File(directory,sha+".json"),row)
+                        if(old==null||advanceIndependent)save(c,head,row)
                     }
                     if(signedCreator==null)retainExact()
                     else signedCreator.commit(c,producer,delivery.project,signal,::retainExact)
