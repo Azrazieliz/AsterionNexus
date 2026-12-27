@@ -212,6 +212,139 @@ impl Channel{
         }
     }
 }
+
+struct PortableTrack{track:Track,scheme:&'static str,qualified:bool}
+fn portable_sample(t:&Track,scheme:&str,time:f64)->Result<Vec<f32>>{
+    if t.times.is_empty()||t.values.len()!=t.width*t.times.len(){return Err("E_SHAPE: actual editable curve keys".into());}
+    let upper=t.times.partition_point(|v|f64::from(*v)<=time);
+    let at=|i:usize|&t.values[i*t.width..(i+1)*t.width];
+    if upper==0{return Ok(at(0).to_vec());}if upper==t.times.len()||scheme=="STEP"{return Ok(at(upper-1).to_vec());}
+    let i=upper-1;let dt=f64::from(t.times[upper])-f64::from(t.times[i]);let u=(time-f64::from(t.times[i]))/dt;
+    let a=at(i);let z=at(upper);
+    if t.path=="rotation"{
+        let q=rotation::slerp(std::array::from_fn(|k|f64::from(a[k])),std::array::from_fn(|k|f64::from(z[k])),u)?;
+        Ok(q.map(|v|v as f32).to_vec())
+    }else{Ok(a.iter().zip(z).map(|(&a,&z)|(f64::from(a)*(1.-u)+f64::from(z)*u)as f32).collect())}
+}
+fn same_values(ch:&Channel,a:&[f32],z:&[f32])->bool{
+    if a.len()!=z.len()||a.iter().chain(z).any(|v|!v.is_finite()){return false;}
+    if ch.track.path=="rotation"{
+        let sign=if a.iter().zip(z).map(|(&x,&y)|f64::from(x)*f64::from(y)).sum::<f64>()<0.{-1.}else{1.};
+        a.iter().zip(z).all(|(&x,&y)|(f64::from(x)-sign*f64::from(y)).abs()<=AXIS_EPS)
+    }else{
+        let extent=a.iter().chain(z).map(|v|f64::from(v.abs())).fold(ch.metric.map_or(0.,|m|m.1),f64::max);
+        a.iter().zip(z).all(|(&x,&y)|(f64::from(x)-f64::from(y)).abs()<=AXIS_EPS*extent.max(f64::MIN_POSITIVE))
+    }
+}
+fn source_at(ch:&Channel,a:&Rig,z:&Rig,lo:f64,hi:f64,duration:f64,time:f64)->Result<Option<Vec<f32>>>{
+    ch.value(a.animated[a.joints[ch.source]].unwrap(),z.animated[z.joints[ch.target]].unwrap(),
+        lo+(hi-lo)*(time/duration).clamp(0.,1.))
+}
+fn clock_portable(exact:f64,ceil:bool)->f32{
+    let mut t=exact as f32;
+    if ceil&&f64::from(t)<exact{t=f32::from_bits(t.to_bits()+1);}
+    if !ceil&&f64::from(t)>exact{t=f32::from_bits(t.to_bits()-1);}
+    t
+}
+// Retiming a LINEAR source through fixed actual axes preserves Euclidean
+// linear interpolation or quaternion great-circle interpolation. Retain
+// *all* source breakpoints (including equal-value holds) so motion does
+// not start earlier than the original. STEP keeps its own event boundary.
+fn preserved_curve(ch:&Channel,sampled:&[[f32;4]],a:&Rig,z:&Rig,lo:f64,hi:f64,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<Option<PortableTrack>>{
+    if !matches!(ch.scheme,"LINEAR"|"STEP"){return Ok(None);}
+    let duration=(frames-1)as f64/fps as f64;
+    let mut source_times=vec![lo];source_times.extend(ch.times.iter().map(|&v|f64::from(v)).filter(|&v|v>lo&&v<hi));source_times.push(hi);
+    b.reserve(source_times.len()as u64*40)?;
+    let mut track=Track{node:ch.track.node,path:ch.track.path,times:Vec::new(),values:Vec::new(),width:ch.track.width};
+    let from=a.animated[a.joints[ch.source]].unwrap();let to=z.animated[z.joints[ch.target]].unwrap();
+    for &source_time in &source_times{
+        b.charge(96,c)?;
+        let exact=(source_time-lo)/(hi-lo)*duration;
+        let clock=clock_portable(exact,ch.scheme=="STEP"&&source_time<hi);
+        if !clock.is_finite()||track.times.last().is_some_and(|&t|clock<=t){return Ok(None);}
+        let Some(mut value)=ch.value(from,to,source_time)?else{return Ok(None)};
+        if closed&&source_time==hi{
+            let first=&sampled[0][..track.width];if !same_values(ch,&value,first){return Ok(None);}value=first.to_vec();
+        }
+        track.times.push(clock);track.values.extend_from_slice(&value);
+    }
+    // Preserve every exact movie presentation and verify every exported
+    // segment interior against its original continuous/discrete law.
+    for frame in 0..frames{b.charge(128,c)?;let t=frame as f64/fps as f64;
+        let value=portable_sample(&track,ch.scheme,t)?;let sample=if closed&&frame==frames-1{0}else{frame};
+        if !same_values(ch,&value,&sampled[sample][..track.width]){return Ok(None);}
+    }
+    for pair in track.times.windows(2){
+        b.charge(128,c)?;let time=(f64::from(pair[0])+f64::from(pair[1]))*0.5;
+        let emitted=portable_sample(&track,ch.scheme,time)?;
+        let Some(expected)=source_at(ch,a,z,lo,hi,duration,time)?else{return Ok(None)};
+        if !same_values(ch,&emitted,&expected){return Ok(None);}
+    }
+    Ok(Some(PortableTrack{track,scheme:ch.scheme,qualified:true}))
+}
+fn apply_sample(z:&Rig,posed:&mut Rig,pose:&mut [Quat],ch:&Channel,values:&[f32])->Result<()>{
+    let to=z.animated[z.joints[ch.target]].unwrap();
+    if ch.track.path=="rotation"{
+        let q=qnormalize(std::array::from_fn(|k|f64::from(values[k])))?;
+        pose[ch.target]=qnormalize(qmul(q,[-to.rotation[0],-to.rotation[1],-to.rotation[2],to.rotation[3]]))?;
+    }else{
+        posed.animated[z.joints[ch.target]]=Some(Local{translation:std::array::from_fn(|k|f64::from(values[k])),..to});
+    }Ok(())
+}
+fn continuous_skin(accepted:&[(Channel,Vec<[f32;4]>)],chosen:&[PortableTrack],a:&Rig,z:&Rig,bank:&skin_quality::SkinQuality,lo:f64,hi:f64,frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Result<Option<(usize,usize)>>{
+    let duration=(frames-1)as f64/fps as f64;
+    let count=chosen.iter().filter(|v|v.qualified).try_fold(frames-1,|sum,v|sum.checked_add(v.track.times.len().saturating_mul(2)).ok_or("E_LIMIT: actual editable motion comparison clock"))?;
+    b.reserve((count as u64).checked_mul(8).and_then(|v|v.checked_add(z.locals.len()as u64*3072)).ok_or("E_LIMIT: continuous actual rig workset")?)?;
+    let mut probes=(0..frames-1).map(|f|(f as f64+0.5)/fps as f64).collect::<Vec<_>>();
+    // Also cover sub-frame segments shorter than a movie exposure.
+    for v in chosen.iter().filter(|v|v.qualified){
+        if v.scheme=="LINEAR"{probes.extend(v.track.times.iter().map(|&t|f64::from(t)));}
+        for p in v.track.times.windows(2){probes.push((f64::from(p[0])+f64::from(p[1]))*0.5);}
+    }
+    probes.sort_by(f64::total_cmp);probes.dedup();
+    let mut checked=0usize;let mut vertices=0usize;
+    for time in probes{
+        if time<=0.||time>=duration{continue;}
+        b.charge(128,c)?;let mut source=z.clone();let mut emitted=z.clone();let mut source_pose=vec![QID;z.joints.len()];let mut actual_pose=source_pose.clone();
+        for ((ch,_),track)in accepted.iter().zip(chosen){
+            b.charge(128,c)?;let actual=portable_sample(&track.track,track.scheme,time)?;
+            let expected=if track.qualified{let Some(v)=source_at(ch,a,z,lo,hi,duration,time)?else{return Ok(None)};v}else{actual.clone()};
+            if !same_values(ch,&actual,&expected){return Ok(None);}
+            apply_sample(z,&mut source,&mut source_pose,ch,&expected)?;apply_sample(z,&mut emitted,&mut actual_pose,ch,&actual)?;
+        }
+        let Some(n)=bank.same_transfer(&source,&source_pose,&emitted,&actual_pose,b,c)?else{return Ok(None)};
+        // Do not certify a newly collapsing pose just because the authored
+        // source itself and the candidate agree at that sub-frame time.
+        if !bank.nonworse(z,&vec![QID;z.joints.len()],&emitted,&actual_pose,b,c)?{return Ok(None);}
+        checked+=1;vertices=vertices.checked_add(n).ok_or("E_LIMIT: actual sub-frame skin witness incidence")?;
+    }
+    Ok((checked>0&&vertices>0).then_some((checked,vertices)))
+}
+fn verify_curve_readback(doc:&gltf::Document,bin:&[u8],chosen:&[PortableTrack],b:&mut Numeric,c:&AtomicBool)->Result<()>{
+    let animation=doc.animations().last().ok_or("E_INTEGRITY: actual exported source motion")?;
+    if animation.channels().count()!=chosen.len(){return Err("E_INTEGRITY: actual emitted source track incidence".into());}
+    for (channel,expected)in animation.channels().zip(chosen){
+        b.charge(128,c)?;let track=&expected.track;
+        let scheme=match channel.sampler().interpolation(){gltf::animation::Interpolation::Linear=>"LINEAR",gltf::animation::Interpolation::Step=>"STEP",_=>"CUBICSPLINE"};
+        let path=match channel.target().property(){gltf::animation::Property::Rotation=>"rotation",gltf::animation::Property::Translation=>"translation",_=>"unsupported"};
+        if scheme!=expected.scheme||channel.target().node().index()!=track.node||path!=track.path{return Err("E_INTEGRITY: exact serialized source curve binding".into());}
+        let reader=channel.reader(|v|if v.index()==0{Some(bin)}else{None});
+        let times=reader.read_inputs().ok_or("E_INTEGRITY: original emitted curve keys")?;
+        if times.len()!=track.times.len()||times.zip(&track.times).any(|(a,&z)|a.to_bits()!=z.to_bits()){return Err("E_INTEGRITY: serialized source curve clock changed".into());}
+        let check=|values:&mut dyn Iterator<Item=f32>|->bool{
+            for &v in &track.values{if values.next().is_none_or(|a|a.to_bits()!=v.to_bits()){return false;}}values.next().is_none()
+        };
+        b.charge((track.times.len()+track.values.len())as u64*8,c)?;
+        let equivalent=match reader.read_outputs(){
+            Some(gltf::animation::util::ReadOutputs::Rotations(v))=>check(&mut v.into_f32().flatten()),
+            Some(gltf::animation::util::ReadOutputs::Translations(v))=>check(&mut v.flatten()),_=>false,
+        };
+        if !equivalent{return Err("E_INTEGRITY: serialized source curve values changed".into());}
+        // All earlier interior probes and deformed-surface evaluations now
+        // bind the exact decoded output clock, interpolation and values.
+    }Ok(())
+}
+
 enum Stage{Enrolled(Vec<u8>,Value),Complete(Vec<u8>,Value)}
 pub(super) fn produce(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     // Geometry enrollment and motion construction are independent scratch
@@ -361,14 +494,59 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
         }
     }
     if !moved{return Err("E_EVIDENCE: actual transferred channels contain no changing motion".into());}
-    let applied=accepted.iter().map(|(ch,_)|json!({"sourceNode":a.joints[ch.source],"targetNode":z.joints[ch.target],"path":ch.track.path,
-        "frameBasis":ch.axes.label(),"originalInterpolation":ch.scheme,"originalKeyCount":ch.times.len()})).collect::<Vec<_>>();
-    let tracks=accepted.into_iter().map(|(ch,_)|ch.track).collect::<Vec<_>>();
-    let output=append_tracks(raw,&tdoc,&tjson,target_bin,&z,tracks,b,c)?;
+    // Continuous editing is optional evidence-driven qualification, never
+    // a requirement to disable the already-verified exact frame result.
+    let full_work=b.max_work;
+    b.max_work=b.work.saturating_add(full_work.saturating_sub(b.work)/2);
+    let alternative=b.with_live_scope(|b|->Result<Option<(Vec<PortableTrack>,usize,usize)>>{
+        let Some(bank)=bank.as_ref()else{return Ok(None)};
+        let mut chosen=Vec::new();
+        for (ch,sampled)in &accepted{
+            let portable=preserved_curve(ch,sampled,&a,&z,lo,hi,frames,fps,closed,b,c)?;
+            if let Some(track)=portable{chosen.push(track);}else{
+                b.reserve((ch.track.times.len()+ch.track.values.len())as u64*4+128)?;
+                chosen.push(PortableTrack{track:ch.track.clone(),scheme:"STEP",qualified:false});
+            }
+        }
+        if !chosen.iter().any(|v|v.qualified){return Ok(None);}
+        let Some((midpoints,vertices))=continuous_skin(&accepted,&chosen,&a,&z,bank,lo,hi,frames,fps,b,c)?else{return Ok(None)};
+        Ok(Some((chosen,midpoints,vertices)))
+    });
+    b.max_work=full_work;
+    let alternative=match alternative{
+        Ok(v)=>v,
+        Err(e) if e.to_string().contains("E_BUDGET:")=>None,
+        Err(e)=>return Err(e),
+    };
+    let applied=accepted.iter().enumerate().map(|(i,(ch,_))|{
+        let qualified=alternative.as_ref().map(|v|&v.0[i]);
+        json!({"sourceNode":a.joints[ch.source],"targetNode":z.joints[ch.target],"path":ch.track.path,
+            "frameBasis":ch.axes.label(),"originalInterpolation":ch.scheme,"originalKeyCount":ch.times.len(),
+            "exportedInterpolation":qualified.map_or("STEP",|v|v.scheme),
+            "originalCurveClockQualified":qualified.is_some_and(|v|v.qualified)})
+    }).collect::<Vec<_>>();
+    let (output,continuous)=if let Some((chosen,midpoints,vertices))=alternative{
+        let bytes=chosen.iter().try_fold(0u64,|sum,v|sum.checked_add((v.track.times.len()+v.track.values.len())as u64*4+128).ok_or("E_LIMIT: qualified source curve retention"))?;
+        b.reserve(bytes.checked_mul(2).ok_or("E_LIMIT: serialized source curve retention")?)?;
+        let linear=chosen.iter().filter(|v|v.scheme=="LINEAR").map(|v|(v.track.node,v.track.path)).collect::<BTreeSet<_>>();
+        let tracks=chosen.iter().map(|v|v.track.clone()).collect::<Vec<_>>();
+        let output=append_tracks_checked(raw,&tdoc,&tjson,target_bin,&z,tracks,&linear,b,c,
+            |actual,bin,b,c|verify_curve_readback(actual,bin,&chosen,b,c))?;
+        let events=chosen.iter().filter(|v|v.qualified&&v.scheme=="STEP").count();
+        (output,json!({"schema":"asterion.e04-source-curve-continuity/1","linearTracks":linear.len(),"exactDiscreteTracks":events,
+            "actualSubFrameChecks":midpoints,"actualSkinnedVertexChecks":vertices,"serializedKeysAndInterpolationVerified":true,
+            "sourceCurveAndSkinCompared":true,"sampledFallbackTracks":chosen.iter().filter(|v|!v.qualified).count()}))
+    }else{
+        let tracks=accepted.into_iter().map(|(ch,_)|ch.track).collect::<Vec<_>>();
+        (append_tracks(raw,&tdoc,&tjson,target_bin,&z,tracks,b,c)?,json!({"schema":"asterion.e04-source-curve-continuity/1",
+            "linearTracks":0,"exactDiscreteTracks":0,"actualSubFrameChecks":0,"actualSkinnedVertexChecks":0,
+            "serializedKeysAndInterpolationVerified":false,"sourceCurveAndSkinCompared":false,"exactSampledFrameFallback":true}))
+    };
     let pairs=map.slots.iter().map(|(&s,&t)|json!({"sourceNode":a.joints[s],"targetNode":z.joints[t],"evidence":map.evidence[&s]})).collect::<Vec<_>>();
     Ok(Stage::Complete(output,json!({"rig":z.description(),"motion":{"schema":SCHEMA,"targetSha256":target_sha,"donorSha256":donor_sha,"originalClipOrdinal":clip.index(),
         "originalClipName":clip.name(),"originalSeconds":[lo,hi],"sourceJointCount":source.parents.len(),"targetJointCount":target.parents.len(),
         "jointCorrespondences":pairs,"transferredChannels":applied,"unresolvedOriginalChannels":omitted,"actualCheckedSkinSamples":checked,
+        "editableContinuity":continuous,
         "unmappedTargetJointsRetained":true,"originalGeometryMaterialAndBindPreserved":true,"rasterIkUsed":false,
         "sourceAuthoredMotion":true,"independentCaptureClaimed":false,"independentMotionQualityVerified":false}})))
 }

@@ -89,6 +89,11 @@ internal object NexusArtworkLocalizerReferences {
                 entries.put(JSONObject().put("input",observed).put("origin",choice.window.getJSONArray("origin")).put("snapshotId",choice.snapshot)
                     .put("snapshotRevision",choice.revision).put("maximumPixels",choice.window.getLong("maximumPixels")).put("ordinal",choice.ordinal))
             }
+            // Opening verified cloud originals can itself refresh source
+            // proofs. Recheck their current relation closure after capture,
+            // using cached exact closures when nothing relevant changed.
+            // Do not admit a tentative helper across a newly related source.
+            NexusCorpusPartition.auditLocalizerTransferReferences(c,partitions,choices.values.map{setOf(it.asset.getString("originalSha256"))},s)
             // Native session owns imported handles for all candidate phases.
             Prepared(entries,admitted,used)
         }}

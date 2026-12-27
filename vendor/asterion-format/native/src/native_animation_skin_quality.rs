@@ -97,6 +97,46 @@ impl SkinQuality{
             })?;
         }Ok(Some(metric))
     }
+    /// Optional continuous transfer must agree with the actual independently
+    /// sampled source-driven target skin, not merely its joint coefficients.
+    /// The positional tolerance scales with real transformed contributions
+    /// (including cancellation), rather than a fixed world-space distance.
+    pub(super) fn same_transfer(&self,source:&Rig,source_pose:&[Quat],emitted:&Rig,emitted_pose:&[Quat],b:&mut Numeric,c:&AtomicBool)->Result<Option<usize>>{
+        let scratch=(source.locals.len()as u64).checked_mul(256).ok_or("E_LIMIT: actual transfer pose comparison")?;
+        if scratch>b.max_bytes.saturating_sub(b.live_bytes)||self.work.saturating_mul(2)>b.max_work.saturating_sub(b.work){return Ok(None);}
+        b.with_live_scope(|b|->Result<Option<usize>>{
+            b.reserve(scratch)?;
+            let a=portable_world(source,source_pose,b,c)?;let z=portable_world(emitted,emitted_pose,b,c)?;
+            let mut count=0usize;
+            for part in &self.primitives{
+                let memory=(part.palette.len()as u64).checked_mul(256).and_then(|v|v.checked_add(part.vertices.len()as u64*48)).ok_or("E_LIMIT: actual transfer skin scratch")?;
+                if memory>b.max_bytes.saturating_sub(b.live_bytes){return Ok(None);}
+                let changed=b.with_live_scope(|b|->Result<Option<usize>>{
+                    b.reserve(memory)?;b.charge(part.palette.len()as u64*256,c)?;
+                    let first=part.palette.iter().map(|(i,m)|mul(a[*i],*m)).collect::<Vec<_>>();
+                    let second=part.palette.iter().map(|(i,m)|mul(z[*i],*m)).collect::<Vec<_>>();
+                    let mut pa=Vec::new();let mut pz=Vec::new();
+                    for vertex in &part.vertices{
+                        let mut x=ZERO;let mut y=ZERO;let mut extent=0.;
+                        for &(joint,w)in &vertex.influences{b.charge(96,c)?;
+                            let v=scale(point(first[joint],vertex.point),w);let q=scale(point(second[joint],vertex.point),w);
+                            extent+=norm(v).max(norm(q));x=add(x,v);y=add(y,q);
+                        }
+                        if !extent.is_finite()||norm(sub(x,y))>64.*f64::from(f32::EPSILON)*extent.max(f64::MIN_POSITIVE){return Ok(None);}
+                        pa.push(x);pz.push(y);
+                    }
+                    for &(face,rest)in &part.faces{
+                        b.charge(96,c)?;let a=area(face.map(|i|pa[i]))/rest;let z=area(face.map(|i|pz[i]))/rest;
+                        if !z.is_finite()||z<=f64::EPSILON.sqrt()&&a>f64::EPSILON.sqrt(){return Ok(None);}
+                    }
+                    Ok(Some(pa.len()))
+                })?;
+                let Some(changed)=changed else{return Ok(None)};count=count.checked_add(changed).ok_or("E_LIMIT: observed transfer skin vertices")?;
+            }
+            Ok(Some(count))
+        })
+    }
+
     pub(super) fn nonworse(&self,initial:&Rig,proposed:&[Quat],trial_rig:&Rig,trial:&[Quat],b:&mut Numeric,c:&AtomicBool)->Result<bool>{
         let Some(a)=self.evaluate(&portable_world(initial,proposed,b,c)?,b,c)?else{return Ok(false);};
         let Some(z)=self.evaluate(&portable_world(trial_rig,trial,b,c)?,b,c)?else{return Ok(false);};

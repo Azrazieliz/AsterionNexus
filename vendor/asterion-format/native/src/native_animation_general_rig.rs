@@ -271,7 +271,7 @@ fn solve_with_mask(rig:&Rig,initial:&[Quat],target:&[Option<Vec3>],span:f64,came
         if gain<=span*span*1e-10{break;}
     }Ok((q,before,error))
 }
-struct Track{node:usize,path:&'static str,times:Vec<f32>,values:Vec<f32>,width:usize}
+#[derive(Clone)]struct Track{node:usize,path:&'static str,times:Vec<f32>,values:Vec<f32>,width:usize}
 impl Track{
     fn push(&mut self,frame:usize,fps:usize,values:&[f32],end:bool)->Result<()>{
         if values.len()!=self.width||values.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual portable animation sample".into());}
@@ -558,7 +558,15 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
     Ok((tracks,travel_values,witness))
 }
 
-fn append_tracks(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mut tracks:Vec<Track>,b:&mut Numeric,c:&AtomicBool)->Result<Vec<u8>>{
+fn append_tracks(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,tracks:Vec<Track>,b:&mut Numeric,c:&AtomicBool)->Result<Vec<u8>>{
+    append_tracks_checked(raw,doc,json,bin,rig,tracks,&BTreeSet::new(),b,c,|_,_,_,_|Ok(()))
+}
+/// Existing learned and authored raster routes retain their exact sampled
+/// STEP contract. Only independently qualified source-transfer tracks may
+/// opt into continuous glTF interpolation.
+fn append_tracks_checked(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mut tracks:Vec<Track>,
+    linear:&BTreeSet<(usize,&'static str)>,b:&mut Numeric,c:&AtomicBool,
+    readback:impl FnOnce(&gltf::Document,&[u8],&mut Numeric,&AtomicBool)->Result<()>)->Result<Vec<u8>>{
     let source_scene=&json["scenes"][rig.scene];let mut output=json.clone();
     let reservation=crate::native_program::value_bytes(&output,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(reservation)?;
     if tracks.iter().any(|t|t.node==usize::MAX){
@@ -602,7 +610,7 @@ fn append_tracks(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mu
         let input=append(&track.times,1,"SCALAR",Some([track.times[0],*track.times.last().unwrap()]))?;
         let out=if track.path=="weights"{append(&track.values,1,"SCALAR",None)?}
             else{append(&track.values,track.width,if track.width==4{"VEC4"}else{"VEC3"},None)?};
-        let s=samplers.len();samplers.push(json!({"input":input,"output":out,"interpolation":"STEP"}));channels.push(json!({"sampler":s,"target":{"node":track.node,"path":track.path}}));
+        let s=samplers.len();samplers.push(json!({"input":input,"output":out,"interpolation":if linear.contains(&(track.node,track.path)){"LINEAR"}else{"STEP"}}));channels.push(json!({"sampler":s,"target":{"node":track.node,"path":track.path}}));
     }
     if output["animations"].is_null(){output["animations"]=json!([]);}let animations=output["animations"].as_array_mut().ok_or("E_SHAPE: original GLB animations")?;
     animations.push(json!({"name":"Asterion E04 observed motion","samplers":samplers,"channels":channels}));
@@ -616,6 +624,7 @@ fn append_tracks(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mu
     let reopened=gltf::binary::Glb::from_slice(&result)?;let newbin=reopened.bin.as_deref().ok_or("E_INTEGRITY: derivative GLB complete BIN")?;
     if newbin.get(..bin.len())!=Some(bin){return Err("E_INTEGRITY: original native geometry/material bytes changed".into());}
     let (actual_doc,actual,_)=crate::scene_asset::reopen_editable_glb_document(&result,&reopened.json,newbin,None,b,c)?;
+    readback(&actual_doc,newbin,b,c)?;
     if !decomposed.is_empty(){
         // Independently parse the serialized derivative, re-evaluate all
         // original node worlds before animation, and verify unchanged bind
@@ -1043,6 +1052,48 @@ mod tests{
             "accessors":access,"bufferViews":views,"buffers":[{"byteLength":bytes.len()}]});
         let mut header=serde_json::to_vec(&j)?;while header.len()%4!=0{header.push(b' ');}let total=28+header.len()+bytes.len();let mut out=Vec::new();
         for v in [0x46546c67u32,2,total as u32,header.len()as u32,0x4e4f534a]{out.extend_from_slice(&v.to_le_bytes());}out.extend(header);out.extend_from_slice(&(bytes.len()as u32).to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(bytes);Ok(out)
+    }
+    #[test]fn source_motion_retains_continuous_quaternion_and_subframe_discrete_events()->Result<()>{
+        let cancel=AtomicBool::new(false);let raw=original()?;let glb=gltf::binary::Glb::from_slice(&raw)?;
+        let bin=glb.bin.as_deref().unwrap();let mut b=Numeric::new(1<<28,1<<29);
+        let(doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut b,&cancel)?;
+        let rig=Rig::read(&doc,&j,bin,&mut b,&cancel)?;
+        // An actual held first half and a continuous second half. Preserve
+        // equal-valued original key rather than advancing its start early.
+        let mut values=vec![0f32,0.,0.,1.,0.,0.,0.,1.];
+        values.extend(qstep([1.,0.,0.],0.5).map(|v|v as f32));
+        let authored=Track{node:1,path:"rotation",times:vec![0.,0.5,1.],values,width:4};
+        let linear=BTreeSet::from([(1,"rotation")]);
+        let donor=append_tracks_checked(&raw,&doc,&j,bin,&rig,vec![authored],&linear,&mut b,&cancel,|_,_,_,_|Ok(()))?;
+        let(out,proof)=retarget::produce(&raw,&donor,Some(0),3,2,false,&mut b,&cancel)?;
+        let evidence=&proof["motion"]["editableContinuity"];
+        assert_eq!(evidence["linearTracks"],1);
+        assert!(evidence["actualSubFrameChecks"].as_u64().unwrap_or(0)>0);
+        assert!(evidence["actualSkinnedVertexChecks"].as_u64().unwrap_or(0)>0);
+        assert_eq!(evidence["serializedKeysAndInterpolationVerified"],true);
+        let glb=gltf::binary::Glb::from_slice(&out)?;let bin=glb.bin.as_deref().unwrap();
+        let(doc,_,_)=crate::scene_asset::reopen_editable_glb_document(&out,&glb.json,bin,None,&mut b,&cancel)?;
+        let animation=doc.animations().last().unwrap();let ch=animation.channels().next().unwrap();
+        assert_eq!(ch.sampler().interpolation(),gltf::animation::Interpolation::Linear);
+        let reader=ch.reader(|v|if v.index()==0{Some(bin)}else{None});
+        let times=reader.read_inputs().unwrap().collect::<Vec<_>>();
+        assert_eq!(times,vec![0.,0.5,1.]);
+        let keys=match reader.read_outputs().unwrap(){gltf::animation::util::ReadOutputs::Rotations(v)=>v.into_f32().collect::<Vec<_>>(),_=>panic!("expected rotation")};
+        let midpoint=crate::owned_spatial_rotation::sample(&times,&keys,"LINEAR",0.75)?;
+        let expected=qstep([1.,0.,0.],0.25);
+        assert!(midpoint.iter().zip(expected).all(|(a,z)|(a-z).abs()<2e-6));
+        let discrete=Track{node:1,path:"rotation",times:vec![0.,0.3,1.],values:vec![0.,0.,0.,1.,0.05,0.,0.,(1f32-0.05f32*0.05f32).sqrt(),0.05,0.,0.,(1f32-0.05f32*0.05f32).sqrt()],width:4};
+        let glb0=gltf::binary::Glb::from_slice(&raw)?;let bin0=glb0.bin.as_deref().unwrap();
+        let(doc0,j0,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb0.json,bin0,None,&mut b,&cancel)?;
+        let donor=append_tracks(&raw,&doc0,&j0,bin0,&rig,vec![discrete],&mut b,&cancel)?;
+        let(out,proof)=retarget::produce(&raw,&donor,Some(0),3,2,false,&mut b,&cancel)?;
+        assert_eq!(proof["motion"]["editableContinuity"]["exactDiscreteTracks"],1);
+        let glb=gltf::binary::Glb::from_slice(&out)?;let bin=glb.bin.as_deref().unwrap();
+        let(doc,_,_)=crate::scene_asset::reopen_editable_glb_document(&out,&glb.json,bin,None,&mut b,&cancel)?;
+        let animation=doc.animations().last().unwrap();let ch=animation.channels().next().unwrap();
+        assert_eq!(ch.sampler().interpolation(),gltf::animation::Interpolation::Step);
+        assert_eq!(ch.reader(|v|if v.index()==0{Some(bin)}else{None}).read_inputs().unwrap().collect::<Vec<_>>(),vec![0.,0.3,1.]);
+        Ok(())
     }
     #[test]fn exact_source_surface_enrollment_recovers_unskinned_original_and_applies_motion()->Result<()>{
         let cancel=AtomicBool::new(false);let donor_raw=original()?;
