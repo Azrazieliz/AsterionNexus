@@ -50,6 +50,14 @@ import org.json.JSONObject
     }
     fun label(row:JSONObject)=row.optString("title").ifBlank{labels[row.optString("profile")].orEmpty()}
     var rigModel by remember(project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+    var originalModel by remember(project){mutableStateOf<E04OriginalModel?>(null)}
+    val modelFile=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(!idle||uri==null)return@rememberLauncherForActivityResult
+        val signal=CancellationSignal();busy=signal;status="Retaining the original 3D model"
+        scope.launch{try{val original=withContext(Dispatchers.IO){E04OriginalModel.capture(app,uri,signal)}
+            signal.throwIfCanceled();originalModel=original;rigModel=null;status="Original model retained; rig verified during creation"
+        }catch(e:Exception){status=e.message?:"Original model unavailable"}finally{if(busy===signal)busy=null}}
+    }
     val soundFiles=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
         if(!idle||uris.isEmpty())return@rememberLauncherForActivityResult
         val signal=CancellationSignal();busy=signal;status="Retaining selected original audio"
@@ -63,8 +71,8 @@ import org.json.JSONObject
             val parts=resolution.trim().split(Regex("[xX×]"));val w=parts.getOrNull(0)?.trim()?.toIntOrNull();val h=parts.getOrNull(1)?.trim()?.toIntOrNull()
             if(parts.size!=2||w==null||h==null||w<=0||h<=0){status="Enter a resolution such as 1280 × 720, or leave Automatic";return};w to h
         }
-        val signal=CancellationSignal();busy=signal;output=null;val exact=selected.values.toList();val refs=references;val audio=sounds;val text=if(!direct)plan else "";val selectedMode=mode;val selectedFormat=format;val repeat=loop;val exactRig=rigModel
-        scope.launch{try{val id=withContext(Dispatchers.IO){NexusAnimationStudioJobs.enqueue(app,project,selectedMode,text,exact,refs,n,rate,repeat,selectedFormat,audio,signal,exactRig,chosenSteps,chosenResolution)}
+        val signal=CancellationSignal();busy=signal;output=null;val exact=selected.values.toList();val refs=references;val audio=sounds;val text=if(!direct)plan else "";val selectedMode=mode;val selectedFormat=format;val repeat=loop;val exactRig=rigModel;val exactOriginal=originalModel
+        scope.launch{try{val id=withContext(Dispatchers.IO){NexusAnimationStudioJobs.enqueue(app,project,selectedMode,text,exact,refs,n,rate,repeat,selectedFormat,audio,signal,exactRig,chosenSteps,chosenResolution,exactOriginal)}
             job=id;state="queued";status="Animation queued";refresh++
         }catch(e:Exception){status=e.message?:"Animation unavailable"}catch(e:LinkageError){status="The matching native Animation runtime is unavailable"}finally{if(busy===signal)busy=null}}
     }
@@ -80,7 +88,9 @@ import org.json.JSONObject
         else{
             Text("Choose a rigged 3D model. E04 can use Motion Knowledge or construct a motion guide from your plan and illustrations.")
             OutlinedTextField(plan,{plan=it},enabled=idle,label={Text("Action or pose plan (optional with Knowledge)")},minLines=2,modifier=Modifier.fillMaxWidth())
-            CreativeResultPicker(listOf("E03"),"model/gltf-binary",idle,project){item->rigModel=item}
+            CreativeResultPicker(listOf("E03"),"model/gltf-binary",idle,project){item->rigModel=item;originalModel=null}
+            OutlinedButton(enabled=idle,onClick={modelFile.launch(arrayOf("model/gltf-binary","application/octet-stream"))},modifier=Modifier.fillMaxWidth()){Text("Choose existing GLB model")}
+            originalModel?.let{Text("Original GLB · "+it.sha.take(8));TextButton(enabled=idle,onClick={originalModel=null}){Text("Remove model")}}
             rigModel?.let{Text(it.name);TextButton(enabled=idle,onClick={rigModel=null}){Text("Remove model")}}
         }
         OutlinedButton(enabled=idle,onClick={images.launch(arrayOf("image/*"))},modifier=Modifier.fillMaxWidth()){Text("Choose illustrations · ${references.size}")}
@@ -103,7 +113,7 @@ import org.json.JSONObject
         };sounds.forEach{sound->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("${sound.label?:sound.profile} · ${"%.1f".format(java.util.Locale.ROOT,sound.samples.toDouble()/sound.rate)} s");TextButton(enabled=idle,onClick={sounds=sounds.filterNot{it.sha==sound.sha}}){Text("Remove")}}}}
         if(running)OutlinedButton(onClick={val id=job?:return@OutlinedButton;scope.launch{withContext(Dispatchers.IO){NexusAnimationStudioJobs.pause(app,id)};refresh++}},modifier=Modifier.fillMaxWidth()){Text("Pause")}
         else if(busy!=null)OutlinedButton(onClick={busy?.cancel()},modifier=Modifier.fillMaxWidth()){Text("Stop")}
-        else Button(onClick=::create,enabled=idle&&(when(mode){NexusAnimationStudioPlan.Mode.REFERENCE->references.isNotEmpty();NexusAnimationStudioPlan.Mode.RIG->rigModel!=null&&(selected.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank());else->selected.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank()}),modifier=Modifier.fillMaxWidth()){Text("Create animation")}
+        else Button(onClick=::create,enabled=idle&&(when(mode){NexusAnimationStudioPlan.Mode.REFERENCE->references.isNotEmpty();NexusAnimationStudioPlan.Mode.RIG->(rigModel!=null||originalModel!=null)&&(selected.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank());else->selected.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank()}),modifier=Modifier.fillMaxWidth()){Text("Create animation")}
         if(state in setOf("paused","blocked")&&job!=null)TextButton(enabled=idle,onClick={val id=job?:return@TextButton;scope.launch{withContext(Dispatchers.IO){NexusAnimationStudioJobs.resume(app,id)};refresh++}}){Text("Continue same animation")}
         if(status.isNotBlank())Text(status,style=MaterialTheme.typography.bodyMedium)
         output?.let{result->Button(enabled=idle,onClick={activity.startActivity(result.intent(activity))},modifier=Modifier.fillMaxWidth()){Text("Play and inspect animation")}}

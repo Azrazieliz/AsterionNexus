@@ -44,11 +44,13 @@ internal data class E04Surface(
     val id:String=UUID.randomUUID().toString(),val from:List<Double> = neutral,val to:List<Double> = from,val ease:Boolean=true,
     val keys:List<E04SurfaceKey> = emptyList(),val planted:Boolean=false,val supportPlane:Boolean=false,val skin:E04Rig?=null,
     val followVertex:Int?=null,val motionMap:String?=null,val generalRigClip:String?=null,val generalRigStage:Boolean=false,
-    val phaseBindings:List<E04PhaseRigBinding> = emptyList()
+    val phaseBindings:List<E04PhaseRigBinding> = emptyList(),val ownerOriginal:Boolean=false
 ){
     init{
         val p=NexusCorpusProtocol
-        require(p.uuid.matches(result)&&p.uuid.matches(namespace)&&p.uuid.matches(id)&&file.matches(Regex("output-[0-9]+\\.glb")))
+        require(p.uuid.matches(result)&&p.uuid.matches(namespace)&&p.uuid.matches(id))
+        if(ownerOriginal){val original=E04OriginalModel(sha,size);require(file=="original.glb"&&result==original.id&&namespace==original.id&&producer==E04OriginalModel.custody&&revision==sha&&generalRigStage&&generalRigClip!=null)}
+        else require(file.matches(Regex("output-[0-9]+\\.glb")))
         require(size in 64..0xffff_ffffL&&listOf(sha,producer,revision).all{p.sha.matches(it)})
         require(!supportPlane||planted)
         require(motionMap==null||skin!=null&&p.sha.matches(motionMap))
@@ -91,7 +93,7 @@ internal data class E04Surface(
         val b=next?.pose?:to
         return List(7){a[it]*(1.0-phase)+b[it]*phase}
     }
-    fun json(publicView:Boolean=false)=JSONObject().put("id",id).put("profile","E03").put("namespace",namespace)
+    fun json(publicView:Boolean=false)=JSONObject().put("id",id).put("profile",if(ownerOriginal)"OriginalModel" else "E03").put("namespace",namespace)
         .put("sha256",sha).put("bytes",size).put("producer",producer).put("revision",revision)
         .put("from",JSONArray(from)).put("to",JSONArray(to)).put("ease",ease)
         .apply{
@@ -109,7 +111,7 @@ internal data class E04Surface(
                 val a=row.getJSONArray(k);require(a.length()==7)
                 return List(7){a.getDouble(it)}
             }
-            require(row.get("profile")=="E03")
+            val original=row.getString("profile")=="OriginalModel";require(original||row.get("profile")=="E03")
             return E04Surface(row.getString("result"),row.getString("file"),row.getLong("bytes"),row.getString("sha256"),
                 row.getString("namespace"),row.getString("producer"),row.getString("revision"),row.getString("id"),
                 pose("from"),pose("to"),row.getBoolean("ease"),
@@ -119,12 +121,17 @@ internal data class E04Surface(
                 if(row.has("followVertex"))row.get("followVertex") as Int else null,
                 if(row.has("motionMap"))row.get("motionMap") as String else null,
                 row.optString("generalRigClip").takeIf{it.isNotBlank()},exactFlag(row,"generalRigStage"),
-                row.optJSONArray("phaseBindings")?.let{v->List(v.length()){E04PhaseRigBinding.read(v.getJSONObject(it))}}?:emptyList())
+                row.optJSONArray("phaseBindings")?.let{v->List(v.length()){E04PhaseRigBinding.read(v.getJSONObject(it))}}?:emptyList(),original)
         }
         private fun exactFlag(row:JSONObject,field:String):Boolean{
             val value=row.opt(field)?:return false
             require(value is Boolean)
             return value
+        }
+        fun selectOriginal(original:E04OriginalModel,distance:Double,clip:String):E04Surface{
+            val pose=neutral.toMutableList().apply{set(2,-distance/2);set(3,distance*0.65)}
+            return E04Surface(original.id,"original.glb",original.bytes,original.sha,original.id,E04OriginalModel.custody,original.sha,
+                from=pose,generalRigClip=clip,generalRigStage=true,ownerOriginal=true)
         }
         fun select(saved:NexusIntegratedResults.Saved,distance:Double):E04Surface{
             require(saved.profile=="E03"&&saved.mime=="model/gltf-binary")

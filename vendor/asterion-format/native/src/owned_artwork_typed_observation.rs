@@ -32,7 +32,7 @@ fn whole(observation:&Value)->bool{
     }
     observation["artworkScale"]=="detail"&&observation["nativeWindowPreserved"]==true&&w["coordinateSystem"]=="original-source-index"&&w["validExtent"]==w["sourceShape"]&&w["sourceShape"].as_array().is_some_and(|v|v.len()==3&&v.iter().all(|n|n.as_u64().is_some_and(|v|v>0)))
 }
-fn identities(source:&Value,b:&mut Budget<'_>)->Result<Vec<String>>{
+pub(super) fn identities(source:&Value,b:&mut Budget<'_>)->Result<Vec<String>>{
     let mut seen=BTreeSet::new();let mut result=Vec::new();
     for row in source["canonicalAssociations"].as_array().into_iter().flatten(){
         b.branch()?;if row["scope"]=="image"&&row["sourceTable"]=="fusion_image_characters"{

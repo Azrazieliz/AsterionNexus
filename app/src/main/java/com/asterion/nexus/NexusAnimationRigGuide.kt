@@ -19,7 +19,7 @@ internal object NexusAnimationRigGuide {
         val actualFps=fps.coerceAtMost(240);val forward=if(loop&&!fullAuthoredLoop)targetFrames/2+targetFrames%2 else targetFrames
         return actualFps to maxOf(2,Math.toIntExact((forward.toLong()*actualFps+fps-1)/fps))
     }
-    fun create(c:Context,pin:NexusPrivateReviewSource.Binding,layout:JSONObject,item:NexusIntegratedResults.Saved,project:String,plan:String,
+    fun create(c:Context,pin:NexusPrivateReviewSource.Binding,layout:JSONObject,item:E04ModelSource,project:String,plan:String,
                selected:List<JSONObject>,refs:List<E04Original>,fps:Int,loop:Boolean,steps:Int?,targetFrames:Int,signal:CancellationSignal,
                modelAnchor:NexusAnimationGeneralRig.Opening?=null,visibilityGuidance:Boolean=false,authoredClock:Boolean=false,report:(String)->Unit={}):Guide=NexusPhoneBudget.exclusive(c,signal){
         val cap=layout.getInt("contextCapacity");val w=layout.getInt("width");val h=layout.getInt("height");val frames=layout.getInt("frames")

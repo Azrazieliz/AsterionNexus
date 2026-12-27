@@ -20,6 +20,18 @@ class NexusE04SurfaceKeysTest {
         assertTrue(edited.sameSource(original))
         assertFalse(surface().json().has("keys"))
     }
+    @Test fun exactOwnerModelSurvivesShotRoundTripWithoutE03Authority(){
+        val model=E04OriginalModel("d".repeat(64),2048L)
+        val original=E04Surface.selectOriginal(model,1.0,"e".repeat(64))
+        assertEquals(model,E04OriginalModel.read(model.json()))
+        assertEquals("OriginalModel",original.json().getString("profile"))
+        assertEquals(original,E04Surface.read(original.json()))
+        assertEquals("E03",surface().json().getString("profile"))
+        assertTrue(runCatching{E04Surface.read(original.json().put("profile","E03"))}.isFailure)
+        assertTrue(runCatching{E04Surface.read(original.json().put("revision","f".repeat(64)))}.isFailure)
+        assertTrue(runCatching{E04Surface.read(original.json().apply{remove("generalRigClip")})}.isFailure)
+        assertTrue(runCatching{E04OriginalModel.read(model.json().put("profile","E03"))}.isFailure)
+    }
     @Test fun aShortenedShotCannotSilentlyDropAPriorKey(){
         val edited=surface().copy(keys=listOf(E04SurfaceKey(2,pose(4.0))))
         assertTrue(runCatching{edited.check(3,1.0)}.isFailure)

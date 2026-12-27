@@ -478,7 +478,7 @@ pub(super) fn contextual_interpretations(method:&Value,selection:&Value,context:
     let instances=instances(authority,&atoms,context,b)?;
     let atoms=atoms.keys().copied().collect::<Vec<_>>();
     let mut seeds=Vec::new();let mut held=0;
-    let diverse=context["interpretationSearchPolicy"]=="operative-diverse-frontier/2";
+    let diverse=matches!(context["interpretationSearchPolicy"].as_str(),Some("operative-diverse-frontier/2"|"operative-diverse-frontier/3"));
     let effective=diverse||context["interpretationSearchPolicy"]=="effective-distinct-frontier/1";
     let mut meanings=BTreeSet::new();
     skeletons(&instances,&atoms,&required,0,&mut Vec::new(),count,&mut seeds,&mut held,effective.then_some(&mut meanings),b)?;

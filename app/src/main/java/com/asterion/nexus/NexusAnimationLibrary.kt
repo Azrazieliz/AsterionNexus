@@ -45,7 +45,7 @@ internal object NexusAnimationLibrary {
             // here (resuming its durable cursor if interrupted) before
             // opening/publishing it to the Library.
             val surface=checkNotNull(shot.surface)
-            val general=surface.generalRigClip?.let{NexusAnimationGeneralRig.open(c,pin,it,surface.sha,signal)}
+            val general=surface.generalRigClip?.let{NexusAnimationGeneralRig.open(c,pin,it,surface.sha,signal,if(surface.ownerOriginal)E04OriginalModel(surface.sha,surface.size) else null)}
             if(general!=null){
                 val evidence=result.record.getJSONArray("shotEvidence")
                 val proof=(0 until evidence.length()).map(evidence::getJSONObject).single{it.getString("id")==shot.id}.getJSONObject("generalRig")

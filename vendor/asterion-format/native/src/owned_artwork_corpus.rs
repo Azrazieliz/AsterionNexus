@@ -30,6 +30,7 @@ pub(crate) use coarse_velocity::fine as fine_velocity;
 #[path="owned_artwork_packed_growth.rs"] pub(crate) mod packed_growth;
 #[path="owned_artwork_enrollment.rs"] pub(crate) mod enrollment;
 #[path="owned_artwork_reviewed_regions.rs"] mod reviewed_regions;
+#[path="owned_artwork_subject_localizer.rs"] pub(crate) mod subject_localizer;
 #[path="owned_artwork_packed_migration.rs"] mod packed_migration;
 use detail::{LOCAL_DETAIL,local_detail_weights};
 fn roles(profile:&Value)->Result<&'static [&'static str]>{

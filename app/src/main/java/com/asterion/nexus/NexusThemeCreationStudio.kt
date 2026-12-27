@@ -105,7 +105,7 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
             val drafts=existing.getJSONObject("drafts")
             val distinct=drafts.keys().asSequence().count{drafts.getJSONObject(it).optString("interpretationState")=="distinct-relationship-interpretation"}
             status="${drafts.length()} of $count complete native text drafts."+
-                (if(existing.getJSONObject("plan").optInt("interpretationsPerSelection",1)>1)" $distinct distinct relationship interpretations measured." else "")+
+                (if(existing.getJSONObject("plan").optInt("interpretationsPerSelection",1)>1)" $distinct distinct coherent relation interpretations measured." else "")+
                 " Select a Theme to save."
         }
     }
@@ -184,7 +184,7 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
                 val candidates=plan.getJSONArray("candidates")
                 Text("Frozen atom sets · "+plan.optInt("atomicPopulation",candidates.length())+" · interpretations "+candidates.length())
                 plan.optJSONArray("interpretationDiagnostics")?.let{diagnostics->
-                    if(diagnostics.length()>0)Text("Some atom sets have fewer authored relation constructions than requested. Additional learned interpretations are attempted only where the Methodology permits.")
+                    if(diagnostics.length()>0)Text("Some atom sets have fewer authored relation constructions than requested. Additional learned interpretations may elaborate a feasible required graph without changing it.")
                 }
                 Button(enabled=running==null&&actual.getJSONObject("drafts").length()<candidates.length(),onClick={generate(JSONObject(actual.toString()))}){
                     Text(if(actual.getJSONObject("drafts").length()==0)"Develop themes" else "Continue development")
@@ -201,9 +201,12 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
                     Text(atoms.keys().asSequence().map{atoms.getJSONObject(it).getString("name")}.joinToString(" · "))
                     if(plan.optInt("interpretationsPerSelection",1)>1)Text("Atom set "+(candidate.optInt("selectionIndex",index)+1)+
                         " · interpretation "+(candidate.optInt("interpretationIndex",0)+1))
+                    if(candidate.optJSONObject("interpretation")?.optBoolean("learnedElaborationRequested")==true)
+                        Text("Additional learned interpretation · preserves authored construction")
                     if(draft!=null){
                         when(draft.optString("interpretationState")){
-                            "distinct-relationship-interpretation"->Text("Structurally distinct connected relationship interpretation")
+                            "distinct-relationship-interpretation"->Text(if(draft.optJSONObject("interpretationWitness")?.optJSONObject("operationalInterpretation")?.optBoolean("operationalCoherent")==true)
+                                "Distinct effective relationship interpretation" else "Structurally distinct relationship interpretation")
                             "repeated-interpretation"->Text("Repeats an earlier relationship interpretation")
                             "structural-distinction-unverified"->Text("Distinct relationship interpretation not verified")
                         }

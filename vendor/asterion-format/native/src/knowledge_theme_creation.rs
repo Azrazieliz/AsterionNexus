@@ -87,20 +87,37 @@ pub(crate) fn plan(snapshot:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         // additional interpretations; explicitly required authored relation
         // declarations, in contrast, must not be bypassed.
         let required=method["themeInterpretation"]["requiredRelations"].as_array().is_some_and(|v|!v.is_empty());
-        let available=if native&&required{authored}else{interpretation_count};
-        let mut variants=variants.unwrap_or_default().into_iter();
+        // When an exact authored graph is feasible, the acquired Creator
+        // may elaborate its meaning without changing that graph or heavy
+        // atom construction. An exhausted deterministic enumeration is not
+        // exhaustion of learned creative possibilities. Required relations
+        // with no feasible authored graph still cannot be bypassed.
+        let elaborate=q["interpretationSearchPolicy"]=="operative-diverse-frontier/3"&&required&&authored>0;
+        let available=if native&&required&&!elaborate{authored}else{interpretation_count};
+        let variants=variants.unwrap_or_default();
+        let mut next=variants.iter().cloned();
         if native&&authored<interpretation_count{
             let diagnostic=json!({"selectionIndex":index,"requested":interpretation_count,"authored":authored,"available":available,
-                "state":if required{"insufficient-distinct-required-relations"}else{"additional-learned-interpretations-needed"}});
+                "state":if elaborate{"additional-learned-interpretations-preserve-required-graph"}else if required{"insufficient-distinct-required-relations"}else{"additional-learned-interpretations-needed"}});
             retained=retained.checked_add(crate::native_program::value_bytes(&diagnostic,b.limits.memory_bytes,0)?+512)
                 .filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: Theme interpretation diagnostics")?;
             diagnostics.push(diagnostic);
         }
         for ordinal in 0..available{
-            let mut interpretation=variants.next().unwrap_or_else(||json!({
-                "schema":"asterion.theme-interpretation/1","state":"requires-owned-learned-construction","ordinal":ordinal,
-                "authoredAffordancesIncomplete":native,
-                "artisticQualityVerified":false}));
+            let mut interpretation=next.next().unwrap_or_else(||{
+                if elaborate{
+                    // Preserve exact original relation, scene effect, and
+                    // hierarchical group authority. This is an invitation
+                    // to learned realization, NOT a distinct authored graph.
+                    let mut baseline=variants[(ordinal-authored)%authored].clone();
+                    baseline["learnedElaborationRequested"]=json!(true);
+                    baseline["learnedElaborationBaselineOrdinal"]=json!((ordinal-authored)%authored);
+                    baseline
+                }else{json!({
+                    "schema":"asterion.theme-interpretation/1","state":"requires-owned-learned-construction","ordinal":ordinal,
+                    "authoredAffordancesIncomplete":native,
+                    "artisticQualityVerified":false})}
+            });
             interpretation["operationalClosurePolicy"]=json!(interpretations::OPERATIONAL_POLICY);
             let row=json!({"index":candidates.len(),"selectionIndex":index,"interpretationIndex":ordinal,
                 "selection":selection,"selectionDigest":digest,"frozen":true,"interpretation":interpretation});
@@ -111,11 +128,13 @@ pub(crate) fn plan(snapshot:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
             candidates.push(row);
         }
     }
-    Ok(json!({"schema":"asterion.theme-creation-plan/1","methodology":pin(snapshot),"seed":seed,
+    let mut result=json!({"schema":"asterion.theme-creation-plan/1","methodology":pin(snapshot),"seed":seed,
         "atomCount":atoms,"population":candidates.len(),"atomicPopulation":count,"interpretationsPerSelection":interpretation_count,
         "interpretationDiagnostics":diagnostics,"eligibleAtomCount":pool.len(),"scores":scores,
         "keywords":keywords,"constraints":constraints,"candidates":candidates,"keywordsInfluencedRoulette":false,
-        "state":"frozen-atoms-awaiting-owned-molecular-construction","artisticQualityVerified":false}))
+        "state":"frozen-atoms-awaiting-owned-molecular-construction","artisticQualityVerified":false});
+    if q["interpretationSearchPolicy"]=="operative-diverse-frontier/3"{result["interpretationSearchPolicy"]=q["interpretationSearchPolicy"].clone();}
+    Ok(result)
 }
 
 fn map<'a>(value:&'a Value,b:&mut Budget<'_>)->Result<BTreeMap<&'a str,&'a Value>>{
@@ -394,6 +413,40 @@ mod tests{
         incompatible["data"]["methodology"]["taxonomy"]["entries"]["z"]["fragment"]["bands"]=json!(["blue"]);
         q["constraints"]["environment"]=json!("mist");
         assert_eq!(plan(&incompatible,&q,&mut b).unwrap()["candidates"][0]["interpretation"]["state"],"requires-owned-learned-construction");
+    }
+
+    #[test]fn requested_learned_elaboration_retains_required_exact_authored_heavy_graph()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);
+        let mut snapshot=json!({"namespace":"method","revision":"r1","data":{"methodology":{
+            "taxonomy":{"roots":["pool"],"nodes":{"pool":{"children":[],"leaves":["a","z"]}},"entries":{
+                "a":{"name":"lantern","fragment":{"role":"source"}},
+                "z":{"name":"water","fragment":{"role":"receiver"}}}},
+            "themeInterpretation":{"schema":"asterion.theme-interpretation-authority/1","requiredRelations":["reflection"],
+                "relations":{"reflection":{"semantic":"material-response","type":"reflects",
+                    "ports":{"source":{"requires":{"/fragment/role":"source"}},"target":{"requires":{"/fragment/role":"receiver"}}}}},
+                "heavyAtomRules":{"assembly":{"type":"paired-material","requiresRelations":["reflection"]}}}}}});
+        let mut q=json!({"expected":"r1","count":1,"atomCount":2,"seed":5,"scores":{"D":9},"interpretationCount":3,
+            "interpretationSearchPolicy":"operative-diverse-frontier/2"});
+        let old=plan(&snapshot,&q,&mut b)?;assert_eq!(old["population"],1);
+        assert!(old.get("interpretationSearchPolicy").is_none());
+        q["interpretationSearchPolicy"]=json!("operative-diverse-frontier/3");
+        let fresh=plan(&snapshot,&q,&mut b)?;assert_eq!(fresh["population"],3);
+        let baseline=&fresh["candidates"][0];assert_eq!(baseline["selection"],old["candidates"][0]["selection"]);
+        let expected=&baseline["interpretation"];
+        assert!(expected["molecularConstruction"].is_object());
+        for row in fresh["candidates"].as_array().unwrap().iter().skip(1){
+            assert_eq!(row["selectionDigest"],baseline["selectionDigest"]);
+            let actual=&row["interpretation"];
+            assert_eq!(actual["state"],"authored-relational-construction");
+            assert_eq!(actual["learnedElaborationRequested"],true);
+            for key in ["relations","relationshipDigest","molecularConstruction","sceneRealization"]{assert_eq!(actual[key],expected[key]);}
+            assert_eq!(actual["artisticQualityVerified"],false);
+        }
+        // With no feasible authored required graph, never create a lexical
+        // fallback that silently omits the required relation.
+        snapshot["data"]["methodology"]["taxonomy"]["entries"]["z"]["fragment"]["role"]=json!("other");
+        assert_eq!(plan(&snapshot,&q,&mut b)?["population"],0);
+        Ok(())
     }
 
 }

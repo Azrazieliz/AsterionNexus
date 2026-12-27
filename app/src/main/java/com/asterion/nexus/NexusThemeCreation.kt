@@ -80,7 +80,7 @@ internal object NexusThemeCreation {
             val result=JSONObject(reader.request(JSONObject().put("method","themeCreationPlan").put("expected",method.revision)
                 .put("seed",seed).put("atomCount",atoms).put("count",count).put("interpretationCount",interpretations).put("scores",scores)
                 .put("keywords",JSONArray(keywords)).put("constraints",constraints)
-                .put("interpretationSearchPolicy","operative-diverse-frontier/2").toString()))
+                .put("interpretationSearchPolicy","operative-diverse-frontier/3").toString()))
             require(result.getString("schema")=="asterion.theme-creation-plan/1"&&
                 result.getJSONObject("methodology").getString("namespace")==method.namespace&&
                 result.getJSONObject("methodology").getString("revision")==method.revision&&
@@ -130,12 +130,23 @@ internal object NexusThemeCreation {
             val drafts=state.getJSONObject("drafts")
             for(j in 0 until index){
                 if(plan.getJSONArray("candidates").getJSONObject(j).getString("selectionDigest")!=selected.getString("selectionDigest"))continue
-                drafts.optJSONObject(j.toString())?.optJSONObject("interpretationWitness")?.let{prior.put(it)}
+                drafts.optJSONObject(j.toString())?.optJSONObject("interpretationWitness")?.let{witness->
+                    val measured=witness.optJSONObject("operationalInterpretation")
+                    if(plan.optString("interpretationSearchPolicy")!="operative-diverse-frontier/3"||
+                        (witness.optBoolean("connected")&&measured?.optBoolean("operationalCoherent")==true&&
+                            measured.optBoolean("strictOrderClosureComplete")&&p.sha.matches(measured.optString("effectiveMeaningDigest"))&&
+                            measured.optJSONObject("effectiveFacts")?.length()?.let{it>0}==true)){
+                        prior.put(witness)
+                    }
+                }
             }
             exact.put("previousRealizedInterpretations",prior)
             exact.put("interpretationTask",JSONObject().put("objective",if(selected.optJSONObject("interpretation")?.optString("operationalClosurePolicy") in setOf("strict-ordered-effects/2","strict-ordered-effects/3"))
                 "distinct-coherent-inter-atom-relationships/2" else "distinct-coherent-inter-atom-relationships")
-                .put("preserveFrozenAtoms",true).put("preserveOwnerScores",true).put("previousGraphsAreAlternativesNotTemplates",true))
+                .put("preserveFrozenAtoms",true).put("preserveOwnerScores",true).put("previousGraphsAreAlternativesNotTemplates",true)
+                .apply{if(selected.optJSONObject("interpretation")?.optBoolean("learnedElaborationRequested")==true){
+                    put("distinctLearnedElaboration","Retain the exact required authored relationship/effect graph and heavy-atom construction. Use acquired reasoning for an additional genuinely meaningful compatible relation or scenario, not a renamed copy. No change to frozen atoms or scores.")
+                }})
             // Freeze the actual interpretation context before native
             // construction; resuming or publishing never changes its seed
             // or incorporates a subsequently completed alternative.

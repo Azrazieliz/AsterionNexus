@@ -390,11 +390,24 @@ internal object NexusArtworkKnowledge {
             }
             context.put("scene",scene)
         }
-        if(profile in setOf("E03","E04")){
-            // Preserve a selected Methodology's actual typed procedures;
-            // it is not merely an instruction label supplied by the UI.
-            sources.singleOrNull{it.pin.getString("profile")=="K02"}?.let{method->
+        sources.singleOrNull{it.pin.getString("profile")=="K02"}?.let{method->
+            if(profile in setOf("E03","E04")){
+                // Retain earlier editions' authored typed Methodology.
                 method.data.optJSONObject("methodology")?.let{context.put("methodology",it)}
+            }
+            // New source-owned conditional procedure capability also applies
+            // to a compatible visual K02 selected for Artwork. No E09 call.
+            // Older editions remain exactly on their existing visual law.
+            if(NexusMethodologyProduction.OPERATION in method.exports){
+                val source=method.data.getJSONObject("methodology").getJSONObject("writtenPolicy").getString("source")
+                val input=NexusMethodologyProduction.input(profile,selected,context)
+                val observed=invoke(c,method,NexusMethodologyProduction.OPERATION,input,signal).getJSONObject("result")
+                val planned=NexusMethodologyProduction.context(observed,method.pin,input,p.digest(source))
+                if(planned.getJSONArray("procedures").length()>0){
+                    // Actual signed native plan enters the learned typed
+                    // construction encoder; unresolved branches stay open.
+                    context.put("methodologyProcedure",planned)
+                }
             }
         }
         // An old single-frame appearance operator cannot bind two Characters

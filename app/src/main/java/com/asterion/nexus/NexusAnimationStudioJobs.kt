@@ -40,12 +40,12 @@ internal object NexusAnimationStudioJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
     }
     @Synchronized fun enqueue(c:Context,project:String?,mode:NexusAnimationStudioPlan.Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null):String{
+                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null):String{
         require(knowledge.all{NexusVisualKnowledge.accepts(it,"E04")&&it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}})
         require(mode!=NexusAnimationStudioPlan.Mode.PLANNED||knowledge.none(NexusResponsiveMotion::accepts)){"Choose an illustration or rig for authored screen Motion."}
         val authoredMotion=mode==NexusAnimationStudioPlan.Mode.REFERENCE&&knowledge.any(NexusResponsiveMotion::accepts)
         if(authoredMotion)require(references.size==1&&knowledge.all(NexusResponsiveMotion::accepts)&&steps==null){"Direct authored screen Motion uses one illustration and Motion Knowledge; no learned scene or integration-step control."}
-        require(knowledge.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank()||rigModel!=null){"Choose Knowledge, a plan or an original illustration"}
+        require(knowledge.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank()||rigModel!=null||originalModel!=null){"Choose Knowledge, a plan or an original illustration"}
         val producer=NexusOrdinaryVisualEdition.open(c,"E04",signal)
         val layout=if(authoredMotion)JSONObject().put("width",references.single().width).put("height",references.single().height).put("contextCapacity",2) else NexusVisualKnowledge.read(c,producer,signal){native->
             val info=JSONObject(native.request(JSONObject().put("method","nativeAnimationSequence").put("mode","inspect").put("studioControls",true).put("expected",producer.revision).toString()))
@@ -64,10 +64,12 @@ internal object NexusAnimationStudioJobs {
             // Do not generate any motion synchronously in Create. Bind the
             // exact selected rig and authored request before durable worker
             // admission. The worker can pause and resume the same guide.
-            val model=requireNotNull(rigModel);require(model.profile=="E03")
-            val pending=JSONObject().put("authoredRigClock","e04.authored-rig-clock/1").put("directLearnedActionClock",NexusAnimationGeneralRig.ACTION_CLOCK).put("model",NexusIntegratedResults.uri(c,model).toString()).put("modelSha256",model.sha)
+            require((rigModel==null)!=(originalModel==null)){"Choose one actual rig source"}
+            rigModel?.let{require(it.profile=="E03"&&it.project.orEmpty()==project.orEmpty())}
+            val pending=JSONObject().put("authoredRigClock","e04.authored-rig-clock/1").put("directLearnedActionClock",NexusAnimationGeneralRig.ACTION_CLOCK).put("modelSha256",rigModel?.sha?:checkNotNull(originalModel).sha)
                 .put("plan",plan).put("references",JSONArray(references.map{it.json()})).put("seconds",seconds).put("fps",fps).put("loop",loop)
                 .put("sounds",JSONArray(sounds.map{it.json()})).put("steps",steps).put("resolution",detail?.let{JSONArray(listOf(it.first,it.second))})
+            if(originalModel!=null)pending.put("ownerOriginalModel",originalModel.json()) else pending.put("model",NexusIntegratedResults.uri(c,checkNotNull(rigModel)).toString())
             q.put("pendingRig",pending)
         }else{
             val take=NexusAnimationStudioPlan.build(project,mode,plan,knowledge,references,seconds,fps,loop,sounds,null,layout.getInt("contextCapacity"),steps,detail,
@@ -140,8 +142,15 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
             val key=NexusAnimationStudioJobs.takeKey(row)?:run{
                 val request=q.getJSONObject("pendingRig");progress("Opening the selected model and preparing its motion")
-                val model=NexusIntegratedResults.resolve(c,Uri.parse(request.getString("model"))).first
-                require(model.profile=="E03"&&model.sha==request.getString("modelSha256"))
+                val original=request.optJSONObject("ownerOriginalModel")?.let(E04OriginalModel::read)
+                require((original!=null)!=request.has("model"))
+                val model=if(original!=null){
+                    NexusAnimationGeneralRig.inspectOriginal(c,pin,original,signal);E04ModelSource.Original(original)
+                }else{
+                    val retained=NexusIntegratedResults.resolve(c,Uri.parse(request.getString("model"))).first
+                    require(retained.profile=="E03");E04ModelSource.Retained(retained)
+                }
+                require(model.sha==request.getString("modelSha256"))
                 val selected=exactKnowledge();val refs=request.getJSONArray("references").let{a->List(a.length()){E04Original.read(a.getJSONObject(it))}}
                 val audio=request.getJSONArray("sounds").let{a->List(a.length()){E04Sound.read(a.getJSONObject(it))}}
                 val seconds=request.getInt("seconds");val fps=request.getInt("fps");val total=Math.multiplyExact(seconds,fps);val loop=request.getBoolean("loop")
@@ -149,8 +158,9 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 val detail=request.optJSONArray("resolution")?.let{it.getInt(0) to it.getInt(1)}
                 val layout=NexusVisualKnowledge.read(c,pin,signal){native->JSONObject(native.request(JSONObject().put("method","nativeAnimationSequence")
                     .put("mode","inspect").put("studioControls",true).put("expected",pin.revision).toString())).also{require(it.getString("revision")==pin.revision&&it.getString("namespace")==pin.namespace)}}
-                val file=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,model)).second
-                val legacy=runCatching{NexusCreativeRig.reopen(file,model)}.isSuccess;signal.throwIfCanceled()
+                val retained=(model as? E04ModelSource.Retained)?.item
+                val legacy=retained?.let{item->val file=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,item)).second
+                    runCatching{NexusCreativeRig.reopen(file,item)}.isSuccess}?:false;signal.throwIfCanceled()
                 val exactClock=request.optString("authoredRigClock")=="e04.authored-rig-clock/1"
                 fun recoverableDirect(e:Exception):Boolean{
                     signal.throwIfCanceled()
@@ -175,7 +185,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     val anchor=if(!legacy&&refs.isEmpty()&&selected.none(NexusMotionPhaseCooperation::hasTrajectory))NexusAnimationGeneralRig.opening(c,pin,model,project,layout.getInt("width"),layout.getInt("height"),signal)else null
                     guide=if(selected.none(NexusMotionPhaseCooperation::hasTrajectory))NexusAnimationRigGuide.create(c,pin,layout,model,project,plan,selected,refs,fps,loop,steps,total,signal,anchor,!legacy,exactClock,::progress)else null
                     progress("Solving the actual model's rig over the selected duration")
-                    if(legacy)NexusAnimationRigMotion.construct(c,model,project,selected,total,fps,loop,signal,guide?.law)
+                    if(legacy)NexusAnimationRigMotion.construct(c,checkNotNull(retained),project,selected,total,fps,loop,signal,guide?.law)
                     else NexusAnimationGeneralRig.prepare(c,pin,model,project,selected,guide?.law,total,fps,loop,signal)
                 }
                 val prepared=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.RIG,plan,selected,refs,seconds,fps,loop,audio,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id,rigAuthoredClock=exactClock)

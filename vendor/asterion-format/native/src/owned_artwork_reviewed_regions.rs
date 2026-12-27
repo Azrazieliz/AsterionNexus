@@ -267,6 +267,58 @@ pub(super) fn spatial_apertures(source:&Value,original:&str,observation:&Value,s
         "claimsCanonicalTruth":false,"fullSubjectBoundsInferred":false})))
 }
 
+/// Native original-only cell labels, not projected/expanded bbox masks.
+/// Overlapping, partially reviewed, absent and nonvisible cells stay unknown.
+/// A distinct actually reviewed identity outside the selected K01 roster is
+/// known-other, never unreviewed background.
+pub(super) fn localization_cells(source:&Value,original:&str,observation:&Value,shape:&[usize],visibility:&[f32],latent:&[usize],queries:&[String],b:&mut Budget<'_>)->Result<Option<Vec<usize>>>{
+    const UNKNOWN:usize=usize::MAX;const OTHER:usize=usize::MAX-1;const CONFLICT:usize=usize::MAX-2;
+    if source["metadata"]["knowledgeStatus"]!="exact-source-and-digest-bound"||source["originalSha256"]!=original||observation["sha256"]!=original{return Ok(None);}
+    let [1,c,h,w]=shape else{return Err("E_SHAPE: localizer actual original raster".into())};
+    let [1,_,lh,lw]=latent else{return Err("E_SHAPE: localizer actual learned codec latent".into())};
+    let area=h.checked_mul(*w).ok_or("E_LIMIT: localizer reviewed original extent")?;
+    let cells=lh.checked_mul(*lw).ok_or("E_LIMIT: localizer latent cells")?;
+    if *c<3||*lh==0||*lw==0||h%lh!=0||w%lw!=0||c.checked_mul(area)!=Some(visibility.len()){
+        return Err("E_SHAPE: exact native original-to-latent support".into());
+    }
+    let actual=super::typed_observation::identities(source,b)?;
+    if queries.iter().collect::<std::collections::BTreeSet<_>>().len()!=queries.len()||queries.iter().any(|s|!actual.contains(s)){return Ok(None);}
+    let window=match Window::new(observation,shape){Ok(v)=>v,Err(e)if e.to_string().starts_with("E_EVIDENCE:")=>return Ok(None),Err(e)=>return Err(e)};
+    if (area as u64).checked_mul(2*std::mem::size_of::<usize>()as u64+2).is_none_or(|v|v>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: localizer exact reviewed support".into());}
+    let mut pixels=vec![UNKNOWN;area];let mut seen=BTreeMap::<String,(String,String)>::new();let mut authority=None;
+    for row in source["observations"].as_array().into_iter().flatten().filter(|r|r["scope"]=="reviewed-region"&&r["sourceTable"]=="fusion_e08_region_teaching"){
+        b.branch()?;let record=&row["record"];let pin=(&record["edition"],&record["authority"]);
+        if let Some(old)=authority{if old!=pin{return Ok(None);}}else{authority=Some(pin);}
+        let Some(id)=record["term"].as_str().and_then(|id|actual.iter().position(|v|v==id))else{continue;};
+        let Some(aperture)=record["aperture"].as_str()else{continue;};
+        let digest=match hex(&record["source_support_json"]["runDigest"]){Ok(v)=>v,Err(_)=>continue};
+        if seen.get(aperture).is_some_and(|(old,d)|old!=&actual[id]||d!=digest){return Ok(None);}
+        let selected=match decode(record,original,&window,b){Ok(v)=>v,Err(e)if e.to_string().starts_with("E_EVIDENCE:")=>continue,Err(e)=>return Err(e)};
+        if seen.insert(aperture.to_owned(),(actual[id].clone(),digest.to_owned())).is_some(){continue;}
+        b.charge(area as u64,0)?;
+        for (i,&present)in selected.iter().enumerate(){
+            if present==0{continue;}let p=&mut pixels[i];
+            if *p==UNKNOWN{*p=id;}else if *p!=id{*p=CONFLICT;}
+        }
+    }
+    let mut out=vec![UNKNOWN;cells];let dw=w/lw;let dh=h/lh;
+    b.charge((area as u64).checked_mul(8).ok_or("E_LIMIT: actual localizer cell projection")?,0)?;
+    for yy in 0..*lh{b.check()?;for xx in 0..*lw{
+        let mut label=None;let mut unresolved=false;
+        for y in yy*dh..(yy+1)*dh{for x in xx*dw..(xx+1)*dw{
+            let i=y**w+x;
+            // Only visible observed source pixels. Unknown boundaries and
+            // actual overlap cannot be converted into negative teaching.
+            if !(0..3).any(|k|visibility[k*area+i]>0.){continue;}
+            let n=pixels[i];
+            if n==UNKNOWN||n==CONFLICT||label.is_some_and(|old|old!=n){unresolved=true;}
+            else{label=Some(n);}
+        }}
+        if !unresolved{if let Some(n)=label{out[yy**lw+xx]=queries.iter().position(|v|v==&actual[n]).unwrap_or(OTHER);}}
+    }}
+    Ok(out.iter().any(|&v|v!=UNKNOWN).then_some(out))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
