@@ -78,7 +78,7 @@ internal object NexusRetainedSoundMix {
                 receipt.getLong("outputBytes")==extent&&previous.length==extent&&previous.mime=="audio/wav"){
                 "The saved mix receipt differs from this exact layer plan."
             }
-            if(registry.verifyOriginal(previous)){
+            if(registry.retainedOutput(previous)){
                 signal.throwIfCanceled()
                 for(layer in layers)if(registry.find(layer.sound.sha)!=null)
                     registry.linkDerivative(previous.sha256,layer.sound.sha,"derived_from",identity)
@@ -124,7 +124,7 @@ internal object NexusRetainedSoundMix {
                 }
                 registry.ingest(checked,"Mix-${sha.take(12)}.wav","audio/wav","nexus-sound","device",identity,extent,sha)
             }
-            require(item.sha256==sha&&item.length==extent&&registry.verifyOriginal(item))
+            require(item.sha256==sha&&item.length==extent&&registry.retainedOutput(item))
             val receipt=spec.put("outputSha256",sha).put("outputBytes",extent).put("libraryLocation",item.locationId)
             if(mastered){receipt.put("masterGain",masterGain);masterPeak?.let{receipt.put("masterPeak",it)}}
             val out=journal.startWrite()

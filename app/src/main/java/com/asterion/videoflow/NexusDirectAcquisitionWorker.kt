@@ -389,9 +389,11 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             NetworkRoute.acquisitionRoute(context,address)
             val shared=SharedDirectVideo.prepare(context,address,title(address),null,null,fromSearch=false)
             if(shared!=null)submitSharedPublic(context,shared,job,fromSearch=false)?.let{return it}
-            val destination=NexusCloudPublication.directDestination(context)
+            val destination=checkNotNull(NexusCloudPublication.directDestination(context)){
+                "Connect TeraBox before downloading an original."
+            }
             val sealed=DirectRetryVault.protect(DirectSubmission(job,address,destination).encode())
-            return enqueue(context,address,sealed,job,job,destination!=null)
+            return enqueue(context,address,sealed,job,job,true)
         }
         /** Selected Search result reaches this only after the actual
          * provider route and explicit origin/file choice have been checked. */

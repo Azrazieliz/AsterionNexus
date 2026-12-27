@@ -569,7 +569,7 @@ internal object NexusPdfEditor{
                                 val filename=name.substringBeforeLast('.')+" (edited).pdf"
                                 val identity="pdf-edit:"+source.selection.sha+":"+artifact.sha
                                 val item=artifact.file.inputStream().use{registry.ingestForPublication(it,filename,"application/pdf","pdf-edit","reader",identity,artifact.bytes,artifact.sha)}
-                                check(item.sha256==artifact.sha&&registry.verifyOriginal(item)){"Edited PDF registration did not verify"}
+                                check(item.sha256==artifact.sha&&registry.retainedOutput(item)){"Edited PDF registration did not verify"}
                                 if(registry.find(source.selection.sha)!=null)registry.linkDerivative(item.sha256,source.selection.sha,"derived_from",identity)
                                 NexusCloudPublication.enqueueIfConnected(context,item);item
                             }

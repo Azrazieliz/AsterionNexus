@@ -169,7 +169,7 @@ public final class NexusMediaOperations {
             JSONObject prior=new JSONObject(new String(java.nio.file.Files.readAllBytes(receipt.toPath()),StandardCharsets.UTF_8));
             if("INDEXED".equals(prior.optString("state"))){
                 NexusRegistry.Item old=registry.find(prior.optString("output_sha256"));
-                if(old!=null&&registry.verifyOriginal(old))return old;
+                if(old!=null&&registry.retainedOutput(old))return old;
             }
         }
         registry.job(identity,"QUEUED",0,null);
@@ -242,7 +242,7 @@ public final class NexusMediaOperations {
                 result=registry.ingestForPublication(in,NexusDerivativePolicy.name(item.displayName,operation,format),
                     outputMime,"nexus-derivative","device",identity,output.length(),sha);
             }
-            require(registry.verifyOriginal(result),"Registered derivative integrity mismatch");
+            require(registry.retainedOutput(result),"Registered derivative integrity mismatch");
             registry.linkDerivative(result.sha256,item.sha256,"derived_from",identity);
             journal.put("state","INDEXED").put("output_sha256",result.sha256).put("output_bytes",result.length)
                 .put("width",width).put("height",height).put("metadata_policy","Original metadata retained in source; derived image does not copy EXIF");

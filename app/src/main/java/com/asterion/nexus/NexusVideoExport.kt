@@ -365,13 +365,17 @@ object NexusVideoExport {
         val mime=if(profile.hevc)MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
         fun verified(item:NexusRegistry.Item):Boolean{
             stopped(cancel)
-            return registry.localPresent(item)&&NexusOriginalStore.matches(
+            return if(registry.localPresent(item))NexusOriginalStore.matches(
                 registry.original(item),item.length,item.sha256){stopped(cancel)}
+            else registry.retainedOutput(item)
         }
         fun publish():NexusRegistry.Item{
             val exact=checkNotNull(proof)
             if(output.isFile)NexusMediaOutputProof.requireExact(output,exact,cancel::get)
-            else check(durableState=="VERIFIED" && registry.hasMovedVideo(exact)){
+            else check(durableState=="VERIFIED" && (registry.hasMovedVideo(exact)||
+                registry.findSourceIdentity("nexus-video-edit","device",identity)?.let{
+                    it.sha256==exact.sha256()&&it.length==exact.bytes()&&registry.retainedOutput(it)
+                }==true)){
                 "Restore the verified export before registering it."
             }
             if(durableState!="VERIFIED"){

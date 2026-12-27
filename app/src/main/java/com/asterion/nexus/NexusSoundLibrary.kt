@@ -173,7 +173,7 @@ internal object NexusSoundLibrary{
                 else NexusDerivativePolicy.name(saved.name,"native ${saved.sha.take(12)}",saved.file.substringAfterLast('.'))
             registry.ingest(checked,name,mime,KIND,"device",key,saved.bytes,saved.sha)
         }
-        require(item.sha256==saved.sha&&item.length==saved.bytes&&item.mime==mime&&registry.verifyOriginal(item))
+        require(item.sha256==saved.sha&&item.length==saved.bytes&&item.mime==mime&&registry.retainedOutput(item))
         signal.throwIfCanceled()
         val queued=runCatching{NexusCloudPublication.enqueueIfConnected(c,item)}.getOrDefault(false)
         // The normal Library file is durable before retiring this obligation.
@@ -184,7 +184,7 @@ internal object NexusSoundLibrary{
         original(c,saved)
         val registry=NexusRegistry(c)
         val existing=registry.findSourceIdentity(KIND,"device",identity(saved))
-        if(existing!=null&&existing.sha256==saved.sha&&existing.length==saved.bytes&&existing.mime==audioMime(saved.mime)&&registry.verifyOriginal(existing)){
+        if(existing!=null&&existing.sha256==saved.sha&&existing.length==saved.bytes&&existing.mime==audioMime(saved.mime)&&registry.retainedOutput(existing)){
             pendingFile(c,Pending(saved.id,saved.sha,saved.file,saved.profile)).delete()
             return
         }

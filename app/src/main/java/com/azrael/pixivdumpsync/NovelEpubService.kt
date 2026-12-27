@@ -69,7 +69,9 @@ object NovelEpubService {
         return document
     }
     fun enqueue(context:Context,url:String,title:String):Boolean {
-        val destination=NovelPublication.destination(context)
+        val destination=checkNotNull(NovelPublication.destination(context)){
+            "Connect TeraBox before downloading a book."
+        }
         val fresh=NovelEpubQueue(context).use{it.enqueue(url,title,destination)}
         ensure(context)
         schedule(context)

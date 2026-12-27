@@ -71,13 +71,25 @@ internal object NovelPublication {
     /** Resolve the selected path once to a provider identity. Subsequent
      * retries and revisions cannot silently use a replacement folder. */
     fun bind(app:Context,db:NovelEpubQueue,task:NovelEpubTask,stop:()->Boolean):Binding{
-        if(task.scope==null)return Binding(task,null,0L).also{it.requireCurrent(app)}
-        return try{bindSelected(app,db,task,stop,task.scope)}
+        // Historic unassigned unfinished tasks have no contrary destination
+        // or saved edition. Bind them once to the sole owner when available;
+        // never turn a missing account into a local download.
+        val bound=if(task.scope==null){
+            val target=destination(app)?:throw DestinationIssue()
+            val updated=db.writableDatabase.update("novels",ContentValues().apply{
+                put("upload_scope",target.first);put("destination",target.second)
+            },"url=? AND selection=? AND claim=? AND state='WORKING' AND upload_scope IS NULL AND destination IS NULL "+
+                "AND folder_id=0 AND pending IS NULL AND saved_uri IS NULL",arrayOf(task.url,task.selection,task.claim))
+            if(updated!=1)throw DestinationIssue()
+            task.copy(scope=target.first,destination=target.second)
+        }else task
+        val scope=checkNotNull(bound.scope)
+        return try{bindSelected(app,db,bound,stop,scope)}
         catch(stopped:CancellationException){throw stopped}
         catch(stopped:InterruptedException){throw stopped}
         catch(error:Exception){
             val owner=com.openlocal.office.core.FgPermanentStorage.current(app)
-            val hold=owner==null||owner.upload!=task.scope||owner.paused||owner.expired||
+            val hold=owner==null||owner.upload!=scope||owner.paused||owner.expired||
                 error is com.asterion.nexus.DestinationMappingRequired||error is IllegalStateException||error is IllegalArgumentException
             val retry=if(hold)null else (error as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs
                 ?:System.currentTimeMillis()+60_000L

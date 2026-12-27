@@ -171,7 +171,6 @@ class NexusCorpusProvider:ContentProvider(){
     override fun openFile(uri:Uri,mode:String,signal:CancellationSignal?):ParcelFileDescriptor{
         val uid=Binder.getCallingUid()
         var local:ParcelFileDescriptor?=null
-        var cacheHandle:NexusVerifiedOriginalCache.Handle?=null
         val released=java.util.concurrent.atomic.AtomicBoolean(false)
         var permit=false
         fun returnPermit(){if(released.compareAndSet(false,true))readSlots.release()}
@@ -200,7 +199,7 @@ class NexusCorpusProvider:ContentProvider(){
                 val registry=NexusRegistry(app())
                 local=registry.corpusLocalContent(sha,extent)?.let{
                     ParcelFileDescriptor.open(it,ParcelFileDescriptor.MODE_READ_ONLY)
-                }?:NexusVerifiedOriginalCache.open(app(),sha,extent){signal?.throwIfCanceled()}?.also{cacheHandle=it}?.descriptor
+                }
             }else{
                 checkDevice(grant)
                 local=NexusCorpusDevice.open(app(),grant.source.account,grant.source.path,extent,
@@ -266,13 +265,13 @@ class NexusCorpusProvider:ContentProvider(){
                 }
                 @Synchronized override fun onRelease(){
                     window?.clear()
-                    try{if(cacheHandle!=null)cacheHandle?.close()else retained?.close()}finally{returnPermit()}
+                    try{retained?.close()}finally{returnPermit()}
                 }
             }
             val opened=storage.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY,callback,handler())
             local=null;permit=false;return opened
         }catch(e:Exception){
-            runCatching{if(cacheHandle!=null)cacheHandle?.close()else local?.close()}
+            runCatching{local?.close()}
             if(permit)returnPermit()
             throw FileNotFoundException(if(e is NexusCorpusProtocol.Denied)e.code+": "+e.safeReason else "Original unavailable")
         }finally{Binder.restoreCallingIdentity(identity)}
@@ -374,22 +373,20 @@ class NexusCorpusProvider:ContentProvider(){
             return actual
         }
         var retained:ParcelFileDescriptor?=null
-        var cache:NexusVerifiedOriginalCache.Handle?=null
         fun closeRetained(){
-            try{if(cache!=null)cache?.close()else retained?.close()}
-            finally{cache=null;retained=null}
+            try{retained?.close()}
+            finally{retained=null}
         }
         try{
-            // The verification pass may already have the exact bytes in the
-            // original store or disposable verification cache. Never retrieve
-            // them again merely because this is an ordinary Library opening.
-            // A missing proof/cache is not a read permission failure.
+            // Reuse a deliberate local original if present. Otherwise read
+            // bounded ranges directly from TeraBox; never populate a local
+            // whole-file cache merely by opening or verifying the Library.
             val sha=NexusObservedLibrary.retainedCloudDigest(c,original,source)
             if(sha!=null){
                 try{
                     retained=NexusRegistry(c).corpusLocalContent(sha,source.bytes)?.let{
                         ParcelFileDescriptor.open(it,ParcelFileDescriptor.MODE_READ_ONLY)
-                    }?:NexusVerifiedOriginalCache.open(c,sha,source.bytes){signal?.throwIfCanceled()}?.also{cache=it}?.descriptor
+                    }
                 }catch(_:java.io.IOException){closeRetained()}
             }
             val fd=retained

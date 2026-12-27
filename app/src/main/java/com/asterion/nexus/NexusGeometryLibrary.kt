@@ -20,7 +20,7 @@ internal object NexusGeometryLibrary {
             registry.ingest(it,"Model-"+saved.sha.take(12)+".glb",NexusGeometryRetained.MIME,
                 KIND,"device",key,saved.bytes,saved.sha)
         }
-        require(item.sha256==saved.sha&&item.length==saved.bytes&&item.mime==saved.mime&&registry.verifyOriginal(item))
+        require(item.sha256==saved.sha&&item.length==saved.bytes&&item.mime==saved.mime&&registry.retainedOutput(item))
         signal.throwIfCanceled()
         NexusCloudPublication.enqueueIfConnected(c,item)
         return item

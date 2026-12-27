@@ -130,9 +130,10 @@ internal object NexusObservedLibrary{
             }else{
                 val observed=cloud(c,s,e,true)
                 val existing=knownDigest(c,s,e)
-                val verified=existing?:NexusVerifiedOriginalCache.verify(c,
-                    NexusCloudOperations.Remote(s.account,e.fsId,e.path,e.bytes,e.md5),
-                    observed.uri,e.name,e.mime,stop).sha256
+                // Store the verified metadata receipt, never an unsolicited
+                // complete phone copy of a remote Library original.
+                val verified=existing?:NexusCloudIdentity.verifySelected(c,observed.uri,e.name,e.mime,
+                    NexusCloudOperations.Remote(s.account,e.fsId,e.path,e.bytes,e.md5),stop){_,_->}.sha256
                 active()
                 // For a fresh stream also verify the captured provider
                 // revision (including mtime), not merely its content hash.

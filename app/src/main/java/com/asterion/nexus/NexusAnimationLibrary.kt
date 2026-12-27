@@ -15,14 +15,14 @@ internal object NexusAnimationLibrary {
         fun ingest(file:File,bytes:Long,sha:String,mime:String,ext:String):NexusRegistry.Item{
             signal.throwIfCanceled();require(file.length()==bytes&&NexusCorpusProtocol.sha.matches(sha))
             return file.inputStream().use{registry.ingest(it,"Animation-"+saved.sha.take(12)+".$ext",mime,"nexus-animation","device",key,bytes,sha)}.also{
-                require(it.length==bytes&&it.sha256==sha&&it.mime==mime&&registry.verifyOriginal(it))
+                require(it.length==bytes&&it.sha256==sha&&it.mime==mime&&registry.retainedOutput(it))
             }
         }
         val opaque=if(format==NexusAnimationStudioPlan.Format.VIDEO&&result.take.cues.isEmpty()){
             if(result.record.has("opaque"))result.record.getBoolean("opaque")else NexusAnimationSilentMovie.opaque(result,signal)
         }else false
         val mime=if(format==NexusAnimationStudioPlan.Format.APNG)"image/apng" else if(result.take.cues.isEmpty()&&opaque)"video/mp4" else "video/quicktime"
-        val item=existing?.also{require(it.mime==mime&&registry.verifyOriginal(it))}?:when(format){
+        val item=existing?.also{require(it.mime==mime&&registry.retainedOutput(it))}?:when(format){
             NexusAnimationStudioPlan.Format.APNG->{require(result.take.cues.isEmpty());ingest(result.file,saved.bytes,saved.sha,mime,"apng")}
             NexusAnimationStudioPlan.Format.VIDEO->if(result.take.cues.isEmpty()){
                 if(opaque)NexusE04RetainedMp4.export(c,pin,result,signal){stage->ingest(stage.file,stage.bytes,stage.sha256,mime,"mp4")}
@@ -59,10 +59,10 @@ internal object NexusAnimationLibrary {
             val clip=if(general==null)NexusAnimationRigClip.prepare(c,pin,plan,shot.id,signal,report)else NexusAnimationRigClip.Artifact(general.file,general.sha,general.bytes,general.receipt)
             val key="animation-rig/1/"+saved.locator+"/"+(if(result.take.studioRigTimeline&&general!=null)general.key else shot.id)+"/"+clip.sha
             val item=registry.findSourceIdentity("nexus-animation","device",key)?.also{
-                require(it.mime==NexusAnimationRigClip.MIME&&it.sha256==clip.sha&&registry.verifyOriginal(it))
+                require(it.mime==NexusAnimationRigClip.MIME&&it.sha256==clip.sha&&registry.retainedOutput(it))
             }?:clip.file.inputStream().use{registry.ingest(it,"Animation-"+clip.sha.take(12)+".glb",NexusAnimationRigClip.MIME,
                 "nexus-animation","device",key,clip.bytes,clip.sha)}
-            require(item.length==clip.bytes&&item.sha256==clip.sha&&registry.verifyOriginal(item))
+            require(item.length==clip.bytes&&item.sha256==clip.sha&&registry.retainedOutput(item))
             NexusCloudPublication.enqueueIfConnected(c,item);item
         }
     }

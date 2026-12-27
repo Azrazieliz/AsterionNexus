@@ -93,7 +93,7 @@ internal object NexusPcmLibraryEdit {
                 val kept=output.inputStream().use{registry.ingestForPublication(it,
                     NexusDerivativePolicy.name(item.displayName,label,"wav"),"audio/wav","nexus-derivative",
                     "device",identity,expected,sha)}
-                require(kept.sha256==sha&&registry.verifyOriginal(kept)){"Saved Library edit failed verification"}
+                require(kept.sha256==sha&&registry.retainedOutput(kept)){"Saved Library edit failed verification"}
                 if(kept.sha256!=item.sha256)registry.linkDerivative(kept.sha256,item.sha256,"derived_from",identity)
                 registry.job(identity,"INDEXED",kept.length,null)
                 val queued=runCatching{NexusCloudPublication.enqueueIfConnected(c,kept)}.getOrDefault(false)

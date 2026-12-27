@@ -330,7 +330,8 @@ class NovelEpubQueue(context:Context):
      * bound publication scope; source-site login and owner pause stay held. */
     internal fun restoreStorage(scope:String):Int=writableDatabase.update("novels",ContentValues().apply{
         put("state","PENDING");put("retry_after",0L);putNull("last_error");put("last_update",System.currentTimeMillis())
-    },"state='WAIT_STORAGE' AND upload_scope=? AND (automatic=0 OR sync_enabled=1)",arrayOf(scope))
+    },"state='WAIT_STORAGE' AND (upload_scope=? OR (upload_scope IS NULL AND destination IS NULL AND "+
+        "folder_id=0 AND saved_uri IS NULL AND pending IS NULL)) AND (automatic=0 OR sync_enabled=1)",arrayOf(scope))
 
     internal fun waitForRoute(task:NovelEpubTask){
         writableDatabase.update("novels",ContentValues().apply{

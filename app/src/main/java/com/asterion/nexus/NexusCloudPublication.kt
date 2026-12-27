@@ -272,6 +272,7 @@ object NexusCloudPublication {
                 editionLocation=book?.locationId?:route?.folderObject?.let{item.locationId})
             if(route!=null)registry.markGalleryRouteQueued(route,item.locationId)
             if(item.sourceKind=="downloader-direct")registry.confirmDirectObligation(item)
+            registry.confirmOutputObligation(item)
         }
     }
 
@@ -714,6 +715,7 @@ object NexusCloudPublication {
                         queue.approvedBook(approved,uri.toString(),book.displayName,book.locationId,
                             registry.publicationEdition(book.sha256)==book.locationId)
                     }
+                    registry.confirmOutputObligation(item)
                     NduCloudScheduler.requestImmediate(context)
                     return@withArtworkIntakeLock true
                 }
@@ -727,6 +729,7 @@ object NexusCloudPublication {
             }
             if(route!=null)registry.markGalleryRouteQueued(route,item.locationId)
             if(item.sourceKind=="downloader-direct")registry.confirmDirectObligation(item)
+            registry.confirmOutputObligation(item)
             NduCloudScheduler.requestImmediate(context)
             true
         }.onFailure{

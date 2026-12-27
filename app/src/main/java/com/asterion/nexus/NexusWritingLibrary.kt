@@ -62,7 +62,7 @@ internal object NexusWritingLibrary {
             val checked=object:FilterInputStream(stream){override fun read():Int{signal.throwIfCanceled();return super.read()};override fun read(b:ByteArray,off:Int,len:Int):Int{signal.throwIfCanceled();return super.read(b,off,len)}}
             registry.ingest(checked,"${kind.title.replace(" / ","-")}-${saved.sha.take(12)}.txt","text/plain",KIND,"device",key,saved.bytes,saved.sha)
         }
-        require(item.sha256==saved.sha&&item.length==saved.bytes&&item.mime=="text/plain"&&registry.verifyOriginal(item))
+        require(item.sha256==saved.sha&&item.length==saved.bytes&&item.mime=="text/plain"&&registry.retainedOutput(item))
         signal.throwIfCanceled();NexusCloudPublication.enqueueIfConnected(c,item)
         file(c,value.id).delete()
     }

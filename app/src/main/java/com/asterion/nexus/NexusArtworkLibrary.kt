@@ -94,7 +94,7 @@ internal object NexusArtworkLibrary {
         val selected=format(native);val key=identity(saved,selected)
         val existing=registry.findSourceIdentity(KIND,"device",key)
         val item=if(existing!=null){
-            check(existing.mime==selected.mime&&registry.verifyOriginal(existing))
+            check(existing.mime==selected.mime&&registry.retainedOutput(existing))
             if(selected==NexusArtworkPlan.Format.PNG)check(existing.sha256==saved.sha&&existing.length==saved.bytes)
             existing
         }else{
@@ -105,11 +105,11 @@ internal object NexusArtworkLibrary {
                 "Artwork-${saved.sha.take(12)}.${selected.extension}",selected.mime,KIND,"device",key,encoded.bytes,encoded.sha)}}
             finally{if(encoded.file!=file)encoded.file.delete()}
         }
-        check(item.mime==selected.mime&&registry.verifyOriginal(item))
+        check(item.mime==selected.mime&&registry.retainedOutput(item))
         if(selected==NexusArtworkPlan.Format.PNG)check(item.sha256==saved.sha&&item.length==saved.bytes)
         signal.throwIfCanceled()
         // This consumes only the normal existing automatic upload scope.
-        // Local Library delivery remains valid while TeraBox is disconnected.
+        // Unpublished bytes remain temporary until verified cloud delivery.
         return Delivered(item,NexusCloudPublication.enqueueIfConnected(c,item))
     }
     fun enqueue(c:Context,saved:NexusIntegratedResults.Saved){

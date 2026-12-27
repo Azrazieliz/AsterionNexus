@@ -17,9 +17,14 @@ public final class NexusRegistry {
     private final Context app;
     private final File privateRoot;
     private static final String DB_NAME="nexus_registry_v1.sqlite";
+    private static final Set<String> CLOUD_OUTPUTS=Set.of("nexus-artwork","nexus-animation","nexus-sound",
+        "nexus-geometry","nexus-writing","nexus-assembly","nexus-video-edit","nexus-derivative","office-edit","pdf-edit");
+    private static final String CLOUD_OUTPUT_SQL="'nexus-artwork','nexus-animation','nexus-sound','nexus-geometry','nexus-writing',"+
+        "'nexus-assembly','nexus-video-edit','nexus-derivative','office-edit','pdf-edit'";
+    public static boolean cloudOutputKind(String kind){return CLOUD_OUTPUTS.contains(kind);}
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,27);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,28);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
             db.setCustomScalarFunction("nexus_fold_name",FgFilenameSearch::fold);
@@ -122,12 +127,23 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=27||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old<1||current!=28||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             else db.execSQL("CREATE INDEX IF NOT EXISTS idx_content_relation_source ON content_relations(source_sha,output_sha)");
             if(old<4)createCollections(db);
             createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);createPdfSourceReceipts(db);NexusRelationRevision.install(db);NexusRegistryInventoryRevision.install(db);NexusCorpusProofRevision.install(db);createRecognitionReviews(db);
+            // Old automatic Library derivatives were not explicitly pinned.
+            // Classify only exclusive automatic output custody; preserve all
+            // independently imported/device-owned or explicitly pinned bytes.
+            db.execSQL("INSERT OR IGNORE INTO publication_staging(sha256) SELECT DISTINCT l.sha256 FROM locations l "+
+                "WHERE l.source_kind IN ("+CLOUD_OUTPUT_SQL+") "+
+                "AND NOT EXISTS(SELECT 1 FROM locations independent WHERE independent.sha256=l.sha256 "+
+                "AND independent.source_kind NOT IN ('cloud-verified',"+CLOUD_OUTPUT_SQL+")) "+
+                "AND NOT EXISTS(SELECT 1 FROM remote_locations r WHERE r.sha256=l.sha256 AND r.pinned=1)");
+            db.execSQL("INSERT OR IGNORE INTO gallery_route_outbox(location_id,queued_at) SELECT l.id,0 FROM locations l "+
+                "JOIN publication_staging s ON s.sha256=l.sha256 WHERE l.source_kind IN ("+CLOUD_OUTPUT_SQL+") "+
+                "AND NOT EXISTS(SELECT 1 FROM local_evictions e WHERE e.sha256=l.sha256 AND e.state='EVICTED')");
         }
         private void createPdfSourceReceipts(SQLiteDatabase db){
             // A converted edition does not invent a registered local copy
@@ -444,7 +460,7 @@ public final class NexusRegistry {
         // The signed donor archive engine has an existing ingest entry point.
         // Apply Nexus storage policy without altering its verified page retrieval.
         return ingest(input,displayName,mime,sourceKind,accountKey,sourceIdentifier,expectedLength,expectedSha,
-            "nexus-comic".equals(sourceKind));
+            "nexus-comic".equals(sourceKind)||cloudOutputKind(sourceKind));
     }
 
     public Item ingestForPublication(InputStream input,String displayName,String mime,String sourceKind,
@@ -789,7 +805,7 @@ public final class NexusRegistry {
                 // and exact queue reservation. Another same-SHA upload may not
                 // release these bytes while this acquisition is interrupted.
                 if(staging && (kind.equals("downloader/video-selection")||kind.equals("downloader/comic-selection")||
-                        kind.equals("downloader/novel-selection")||kind.equals("downloader-direct"))){
+                        kind.equals("downloader/novel-selection")||kind.equals("downloader-direct")||cloudOutputKind(kind))){
                     db.execSQL("INSERT OR IGNORE INTO gallery_route_outbox(location_id,queued_at) "+
                         "SELECT id,0 FROM locations WHERE sha256=? AND source_kind=? AND account_key=? AND origin_key=?",
                         new Object[]{bytes.sha256,kind,account,origin});
@@ -1045,6 +1061,26 @@ public final class NexusRegistry {
         }finally{helper.close();}
     }
 
+    void confirmOutputObligation(Item item){
+        if(!cloudOutputKind(item.sourceKind))return;
+        Database helper=new Database(app);
+        try{
+            helper.getWritableDatabase().execSQL(
+                "UPDATE gallery_route_outbox SET queued_at=? WHERE location_id=? AND queued_at=0 "+
+                "AND EXISTS(SELECT 1 FROM locations l WHERE l.id=? AND l.sha256=? AND l.source_kind=? AND l.account_key=?)",
+                new Object[]{System.currentTimeMillis(),item.locationId,item.locationId,item.sha256,item.sourceKind,item.accountKey});
+        }finally{helper.close();}
+    }
+
+    /** Existing delivery may now be cloud-only. Never confuse intentionally
+     * released staging with a failed generation or materialize it again. */
+    boolean retainedOutput(Item item)throws IOException{
+        if(item==null||!cloudOutputKind(item.sourceKind))return false;
+        if(localPresent(item))return verifyOriginal(item);
+        RemoteLocation remote=evictedLocation(item);
+        return remote!=null&&remote.sha256.equals(item.sha256)&&remote.length==item.length&&hasVerifiedCloudLocation(remote);
+    }
+
     public List<Item> pendingAcquisitions(long after,long ceiling,int limit){
         if(after<0||ceiling<after||limit<1||limit>200)throw new IllegalArgumentException("Invalid staged page");
         ArrayList<Item> rows=new ArrayList<>();Database helper=new Database(app);
@@ -1053,6 +1089,7 @@ public final class NexusRegistry {
             "FROM locations l JOIN originals o ON l.sha256=o.sha256 "+
             "LEFT JOIN gallery_route_outbox q ON q.location_id=l.id WHERE l.id>? AND l.id<=? AND ("+
             "((q.location_id IS NULL OR q.queued_at=0) AND "+DIRECT_READY+") OR "+
+            "((q.location_id IS NULL OR q.queued_at=0) AND l.source_kind IN ("+CLOUD_OUTPUT_SQL+")) OR "+
             "(q.location_id IS NULL AND (l.source_kind IN ('nexus-assembly','nexus-video-edit',"+
             "'nexus-derivative','nexus-translation') OR (l.account_key='device' AND l.source_kind IN ("+
             "'nexus-artwork','nexus-animation','nexus-sound','nexus-geometry','nexus-writing')) OR "+

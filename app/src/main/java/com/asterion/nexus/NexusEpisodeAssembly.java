@@ -598,18 +598,20 @@ public final class NexusEpisodeAssembly {
         NexusMediaOutputProof.Proof proof=NexusMediaOutputProof.read(project);
         require("exact-packet-equality/1".equals(project.getString("validation"))&&project.getLong("duration_us")>0,
             "No completed exact-packet validation receipt");
+        NexusRegistry.Item retained=registry.findSourceIdentity("nexus-assembly","device",identity);
         if(output.isFile())NexusMediaOutputProof.requireExact(output,proof,()->Thread.currentThread().isInterrupted());
-        else require(registry.hasMovedVideo(proof),"Restore the verified assembly before registering it");
+        else require(registry.hasMovedVideo(proof)||(retained!=null&&retained.sha256.equals(proof.sha256())&&
+            retained.length==proof.bytes()&&registry.retainedOutput(retained)),"Restore the verified assembly before registering it");
         checkpoint();
         registry.job(identity,"VERIFIED",proof.bytes(),null);
         NexusRegistry.Item item=registry.findSourceIdentity("nexus-assembly","device",identity);
-        if(item==null||!item.sha256.equals(proof.sha256())||item.length!=proof.bytes()||!registry.verifyOriginal(item)){
+        if(item==null||!item.sha256.equals(proof.sha256())||item.length!=proof.bytes()||!registry.retainedOutput(item)){
             require(NexusPhoneBudget.INSTANCE.spendable(output.getParentFile())>=1048576L,
                 "Verified output retained. Free space above the reserve for Library registration");
             item=registry.adoptVideo(identity,false,name.replaceFirst("(?i)\\.mp4$","")+".mp4",proof,
                 ()->Thread.currentThread().isInterrupted());
         }
-        require(item.sha256.equals(proof.sha256())&&item.length==proof.bytes()&&registry.verifyOriginal(item),
+        require(item.sha256.equals(proof.sha256())&&item.length==proof.bytes()&&registry.retainedOutput(item),
             "Registered assembly does not match verified output");
         for(String sha:ids)registry.linkDerivative(item.sha256,sha,"assembled_from","exact-packet-assembly");
         project.put("state","INDEXED");journal(manifest,project);

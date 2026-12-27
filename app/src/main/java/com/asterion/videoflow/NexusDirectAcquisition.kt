@@ -42,6 +42,7 @@ object NexusDirectAcquisition {
         exactBinding:((verifyFolder:Boolean)->NetworkRoute.AcquisitionBinding)?=null
     ):NexusRegistry.Item {
         admissionProblem(url)?.let { throw IllegalArgumentException(it) }
+        check(destination!=null){"Connect TeraBox before acquiring this original. No phone copy was created."}
         if(cancelled())throw java.util.concurrent.CancellationException("Direct request cancelled")
         return withStage(context,origin,url,referer,cancelled){privateStage->
             receive(context,url,referer,origin,cancelled,progress,publish,route,onBytesComplete,privateStage,measured,destination,watch,exactFolder,exactBinding)
@@ -180,8 +181,7 @@ object NexusDirectAcquisition {
                         "ts" -> "mp2t"
                         else -> "x-matroska"
                     }
-                if(destination==null)registry.ingest(input,title,mime,"device-direct","device",origin,media.length(),sha)
-                else registry.ingestForPublication(input,title,mime,"downloader-direct",destination,origin,media.length(),sha)
+                registry.ingestForPublication(input,title,mime,"downloader-direct",checkNotNull(destination),origin,media.length(),sha)
             }
             check(result.sha256==sha){"Registry identity changed"}
             return result

@@ -478,7 +478,7 @@ internal object NexusOfficeEditor {
                             val item=artifact.file.inputStream().use{
                                 registry.ingestForPublication(it,fileName,mime,"office-edit","reader",operation,artifact.bytes,artifact.sha)
                             }
-                            check(item.sha256==artifact.sha&&registry.verifyOriginal(item)){"Edited file integrity could not be verified"}
+                            check(item.sha256==artifact.sha&&registry.retainedOutput(item)){"Edited file integrity could not be verified"}
                             if(registry.find(document.sourceHash)!=null)registry.linkDerivative(item.sha256,document.sourceHash,"derived_from",operation)
                             NexusCloudPublication.enqueueIfConnected(context,item);item
                         }
