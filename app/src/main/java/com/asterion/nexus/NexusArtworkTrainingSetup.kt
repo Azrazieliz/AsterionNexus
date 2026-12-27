@@ -183,12 +183,12 @@ internal object NexusArtworkTrainingSetup {
         else stored(c,uri.pathSegments.first()).getJSONObject("identity").optJSONObject("trainingSource")
     }.getOrNull()
     internal fun soundSelection()=JSONObject().put("kind","sound-curriculum").put("originalMimes",JSONArray(NexusNativePreparation.soundMimes)).put("eligibilityPolicy","actual-original-audio-packet-clock")
-    internal fun animationSelection()=JSONObject().put("kind","animation-curriculum").put("originalMimes",JSONArray(NexusNativePreparation.animationMimes)).put("eligibilityPolicy","actual-original-presentation-clock")
+    internal fun animationSelection(c:Context)=JSONObject().put("kind","animation-curriculum").put("originalMimes",JSONArray(NexusNativePreparation.animationMimes(c))).put("eligibilityPolicy","actual-original-presentation-clock")
     private fun sameSelection(c:Context,row:JSONObject,profile:String,account:String):Boolean=
-        row.optString("sourceProfile","E09")==profile&&recordedSelection(c,row)?.let{p.same(it,if(profile=="E04")animationSelection()else if(profile=="E05")soundSelection()else NexusArtworkTrainingFolder.selection(c,profile,account))}==true
+        row.optString("sourceProfile","E09")==profile&&recordedSelection(c,row)?.let{p.same(it,if(profile=="E04")animationSelection(c)else if(profile=="E05")soundSelection()else NexusArtworkTrainingFolder.selection(c,profile,account))}==true
     internal fun matchesSelection(c:Context,g:NexusNativeAcquisition.Grant,profile:String,account:String):Boolean{
         if(g.request.optString("derivative")!=profile||g.sourceProfile!=profile)return false
-        val expected=if(profile=="E04")animationSelection()else if(profile=="E05")soundSelection()else NexusArtworkTrainingFolder.selection(c,profile,account)
+        val expected=if(profile=="E04")animationSelection(c)else if(profile=="E05")soundSelection()else NexusArtworkTrainingFolder.selection(c,profile,account)
         val frontiers=NexusNativeAcquisition.frontiers(c,g)
         return frontiers.length()>0&&frontiers.keys().asSequence().all{name->
             frontiers.getJSONObject(name).getJSONObject("admission").optJSONObject("artworkPartition")
@@ -572,7 +572,7 @@ internal object NexusArtworkTrainingSetup {
             .put("preparations",JSONArray().put(original).put(metadata)))
         val identity=JSONObject().put("schema",RECORD).put("sourceProfile","E04").put("approval",p.digest(approved)).put("account",scope.account)
             .put("capture",NexusLibraryPreparedTraining.capture(scope,catalogue).capturePin).put("creator",seed.sha).put("revision",seed.revision).put("signer",signer).put("target",target)
-            .put("construction",bindings).put("development",development).put("sealed",sealed).put("trainingSource",animationSelection()).put("animationCurriculumRevision",2)
+            .put("construction",bindings).put("development",development).put("sealed",sealed).put("trainingSource",animationSelection(c)).put("animationCurriculumRevision",2)
         if(prior!=null)identity.put("incrementalParent",prior.proof).put("freshConstructionCount",fresh)
         if(targeted!=null)identity.put("targetedReplayCount",targeted)
         if(focus!=null)identity.put(NexusAnimationReplayFocus.FIELD,focus)

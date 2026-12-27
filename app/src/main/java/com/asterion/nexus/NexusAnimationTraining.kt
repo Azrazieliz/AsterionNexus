@@ -24,7 +24,7 @@ internal object NexusAnimationTraining {
     @Synchronized fun begin(c:Context,requested:String):String?{
         val actual=source(c,requested)?:return null;val account=actual.account;val epoch=actual.connectionEpoch.toString()
         NexusArtworkTrainingSetup.request(c,account,"E04")
-        check(prefs(c).edit().putString(key(account,"epoch"),epoch).putString(key(account,"message"),"Checking your Library for videos and GIFs…").putBoolean(key(account,"pending"),true).putBoolean(key(account,"choice"),false).putBoolean(key(account,"automatic"),true).commit())
+        check(prefs(c).edit().putString(key(account,"epoch"),epoch).putString(key(account,"message"),"Checking your Library for animated originals…").putBoolean(key(account,"pending"),true).putBoolean(key(account,"choice"),false).putBoolean(key(account,"automatic"),true).commit())
         val work=OneTimeWorkRequestBuilder<NexusAnimationTrainingWorker>().setInputData(workDataOf("account" to account,"epoch" to epoch))
             .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS).build()
@@ -99,7 +99,7 @@ internal object NexusAnimationTraining {
         if(active.isNotEmpty()||available.prepared.isNotEmpty()||available.choices.isNotEmpty()||available.saved.isNotEmpty())return Status("Reopen the retained Animation training run",choice=true)
         available.preparation?.let{NexusLibraryNativeTraining.prepare(c,it);return Status("Preparing the retained Library catalogue",pending=true)}
         val prior=NexusNativePreparation.records(c).firstOrNull{row->row.optBoolean("animationOriginalPreparation")&&!row.has("artworkPartitionRole")&&
-            row.optString("collection")==actual.id&&row.optString("inventoryKey")==review.observation?.key&&row.optString("state") in setOf("queued","running","prepared","paused","blocked")}
+            row.optString("collection")==actual.id&&row.optJSONArray("mimes")?.toString()==org.json.JSONArray(NexusNativePreparation.animationMimes(c)).toString()&&row.optString("inventoryKey")==review.observation?.key&&row.optString("state") in setOf("queued","running","prepared","paused","blocked")}
         if(prior!=null){return when(prior.getString("state")){
             "prepared"->{val seed=NexusIndependentAnimationSeed.open(c,signal)
                 val observed=NexusArtworkPartitions.advanceAnimation(c,prior,seed,signal,parent)
@@ -114,10 +114,10 @@ internal object NexusAnimationTraining {
                 }}
             "blocked"->Status(prior.optString("error","Animation source preparation blocked"),choice=true)
             "paused"->Status("Animation source preparation is paused",choice=true)
-            else->Status("Verifying original videos and GIFs",pending=true)
+            else->Status("Verifying original animation sources",pending=true)
         }}
         val id=NexusNativePreparation.startAnimation(c,review)
-        return if(id!=null)Status("Verifying original videos and GIFs",pending=true)else Status("No video or animated-image source in the retained catalogue",choice=true)
+        return if(id!=null)Status("Verifying original animation sources",pending=true)else Status("No moving-image or supported animated-model source in the retained catalogue",choice=true)
         }finally{advancing.set(false)}
     }
 }

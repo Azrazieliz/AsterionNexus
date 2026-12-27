@@ -155,8 +155,11 @@ internal object NexusWritingLibraryTeacher {
                 .put("foundation",foundation).put("rows",JSONArray(rows))
             val texts=verify(proof)
             val refs=NexusPrivateWritingOriginals.saveDerivedLesson(c,texts,signal).map{it.uri}
-            val maximum=NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir)
-            val selection=NexusCreatorWriting.inspectDerived(c,refs,proof,signal,maximum)
+            val physical=NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir)
+            val inspected=NexusCreatorWriting.inspectDerived(c,refs,proof,signal,physical)
+            val inherited=if(acquired==null)NexusCreatorTraining.writingFoundationCapacity(c,foundation,signal)else null
+            val maximum=NexusCreatorSpans.successorMaximum(c.noBackupFilesDir.canonicalFile,inspected.job,physical,inherited,signal)
+            val selection=if(maximum==physical)inspected else NexusCreatorWriting.inspectDerived(c,refs,proof,signal,maximum)
             val course=selection.continuation()
             retained=course
             NexusPhoneReview.save(file,course)

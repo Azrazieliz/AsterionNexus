@@ -50,6 +50,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_production_probe.rs"]mod production_probe;
 #[path="owned_audio_resource.rs"]mod audio_resource;
 #[path="owned_video_resource.rs"]mod video_resource;
+#[path="owned_video_spatial_source.rs"]mod spatial_video_resource;
 #[cfg(target_os="android")]
 pub(crate) fn observe_original_video(q:&Value,info:&Value,b:&mut Budget<'_>,read:impl FnMut(u64,u64,&mut Budget<'_>)->Result<Vec<u8>>)->Result<Value>{
     video_resource::condition(q,info,b,read)
@@ -675,6 +676,9 @@ fn project_original(snapshot:&PackageSnapshot,mut record:Value,transient_bytes:O
         };
         if q["operation"]=="conditionAudio"{audio_resource::condition(q,info,b,read)}
         else if q["operation"]=="conditionVideo"{
+            if q["nativeSpatialGlb"]==crate::owned_spatial_rotation::MARKER&&info["mime"]=="model/gltf-binary"{
+                return spatial_video_resource::condition(q,info,b,read);
+            }
             #[cfg(target_os="android")]
             if q["platformVideoDecode"]==true&&crate::android_video_decode::platform_candidate(info["mime"].as_str().unwrap_or("")){
                 let(path,limit)=_media_scratch.ok_or("E_PERMISSION: private decoder host directory")?;

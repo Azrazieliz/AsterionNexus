@@ -302,13 +302,71 @@ impl NativeSession{
         let mut choices=m.exports.keys().filter_map(|s|s.strip_prefix("owned/")?.strip_suffix("/flow-source"));
         let label=choices.next().ok_or("E_INCOMPLETE: acquired source-conditioned Animation field")?;
         use crate::owned_animation_corpus::appearance_memory;
-        let appearance_trained=label.ends_with(appearance_memory::FAMILY_SUFFIX);
+        let appearance_trained=label.ends_with(appearance_memory::FAMILY_SUFFIX)||label.strip_suffix(crate::owned_spatial_rotation::SUFFIX).is_some_and(|v|v.ends_with(appearance_memory::FAMILY_SUFFIX));
         if choices.next().is_some(){return Err("E_AMBIGUOUS: multiple Animation head families".into())}
         let op=|name:&str|format!("owned/{label}/{name}");
+        if q["mode"]=="general-rig-learned-motion"{
+            use crate::owned_spatial_rotation as learned;
+            if !m.exports.contains_key(&op("spatial-rotation")){return Err("E_CAPABILITY: no acquired direct spatial rotation head".into());}
+            let instruction=operative::field(q,"instruction")?;
+            let mut inspect=q.clone();inspect["mode"]=json!("general-rig-inspect");
+            let memory=self.available_memory()?.min(b.limits.memory_bytes);let hold=self.reserve_external(memory)?;let mut retained=None;
+            let rig=general_rig::request(&inspect,b,memory,None,&mut retained,&cancel)?;drop(hold);
+            let typed=self.animation_head(&op("native-construction"),b)?;
+            let nodes=positive(&typed["inputs"]["labels"]["shape"][1])?;let tokens=positive(&typed["inputs"]["labels"]["shape"][2])?;
+            let context=self.animation_head(&op("context"),b)?;let lex=&context["tokenizer"];
+            let width=positive(&context["encoder"]["nodes"].as_array().and_then(|v|v.last()).ok_or("E_MODEL: actual motion context output")?["shape"][2])?;
+            let slots=capacity.checked_add(nodes).ok_or("E_LIMIT: direct motion context")?;
+            let profile=json!({"nodes":nodes,"label_tokens":tokens,"maximum_depth":8});
+            let rows=rig["directJointContexts"].as_array().ok_or("E_MODEL: actual direct joint scope")?;
+            let mut tracks=Vec::new();let closed=q["loop"]==true;
+            let invoke=|key:&str,inputs:Value,b:&mut Budget<'_>|->Result<Value>{
+                let mut reply=self.invoke_metered(&json!({"operation":op(key),"inputs":inputs}),b,cancel.clone())?;
+                if reply["revision"]!=self.source.revision()||reply["namespace"]!=self.source.namespace(){return Err("E_STALE: direct learned motion revision".into());}
+                self.check_output_retention(&reply["dependencies"],"export",&cancel)?;Ok(reply["result"].take())
+            };
+            for row in rows{
+                b.check()?;
+                let joint=&row["joint"];let name=operative::field(joint,"joint")?;
+                let prompt=learned::prompt(instruction,name);
+                let mut text=match invoke("context",json!({"text":prompt}),b){
+                    Ok(v)=>v,Err(e)if e.to_string().starts_with("E_BUDGET:")||e.to_string().starts_with("E_LIMIT:")=>continue,Err(e)=>return Err(e)};
+                if text["context"]["shape"]!=json!([1,capacity,width])||text["mask"]["shape"]!=json!([1,1,1,capacity]){return Err("E_SHAPE: actual direct motion context".into());}
+                let fields=crate::native_session::typed_geometry(joint,&profile,&lex["merges"],b)?;
+                let typed=invoke("native-construction",fields,b)?;
+                if typed["outputs"]["context"]["shape"]!=json!([1,nodes,width])||typed["outputs"]["mask"]["shape"]!=json!([1,1,1,nodes]){
+                    return Err("E_SHAPE: actual learned spatial joint features".into());
+                }
+                for (name,shape,key) in [("context",json!([1,slots,width]),"context"),("mask",json!([1,1,1,slots]),"mask")]{
+                    let extra=typed["outputs"][key]["values"].as_array().ok_or("E_SHAPE: actual joint context features")?;
+                    text[name]["values"].as_array_mut().ok_or("E_SHAPE: actual text context")?.extend(extra.iter().cloned());
+                    text[name]["shape"]=shape;
+                }
+                let answer=invoke("spatial-rotation",json!({"context_tensor":text["context"],"context_mask":text["mask"]}),b)?;
+                if answer["complete"]!=true{continue;}
+                let candidates=answer["values"].as_array().ok_or("E_SHAPE: direct quaternion candidates")?;
+                let Some(selected)=candidates.iter().find(|v|{
+                    if let Ok(keys)=learned::read_keys(&v["value"]){
+                        let a=keys.first().unwrap().1;let z=keys.last().unwrap().1;
+                        !closed||(0..4).map(|i|a[i]*z[i]).sum::<f64>().abs()>=0.99999
+                    }else{false}
+                })else{continue;};
+                tracks.push(json!({"node":row["node"],"joint":joint,"curve":selected["value"],"decodePolicy":answer["decode_policy"]}));
+            }
+            if tracks.is_empty(){return Err("E_EVIDENCE: no complete native learned quaternion curves".into());}
+            let out=json!({"schema":learned::MARKER,"sourceSha256":rig["sourceSha256"],"rigDigest":rig["directRigDigest"],
+                "revision":self.source.revision(),"namespace":self.source.namespace(),"tracks":tracks,"rasterIkUsed":false,"independentMotionQualityVerified":false});
+            b.output(&out)?;return Ok(out);
+        }
         if matches!(q["mode"].as_str(),Some("general-rig-inspect"|"general-rig-build"|"general-rig-render")){
             // File capabilities come from the trusted owner embedding and
             // use the actual pinned E03 source bytes. No external path is
             // resolved by a file program; no unrelated E04 weights loaded.
+            if let Some(plan)=q.get("directLearnedMotion"){
+                if !m.exports.contains_key(&op("spatial-rotation"))||plan["revision"]!=self.source.revision()||plan["namespace"]!=self.source.namespace(){
+                    return Err("E_BINDING: actual acquired spatial motion producer changed".into());
+                }
+            }
             let key=general_rig::cache_key(q);
             let cached=key.as_ref().and_then(|key|self.scene_cache.borrow().find(key));
             // Single disposable scene; evict unrelated preparation before
@@ -379,6 +437,7 @@ impl NativeSession{
         let mut result=json!({"schema":"asterion.e04-window/1","revision":self.source.revision(),"namespace":self.source.namespace(),
             "width":w,"height":h,"frames":frames,"contextCapacity":capacity,"workspaceBytes":reserve,"family":label,"qualityAccepted":false,"knownMotionPrefixFrames":if motion_prefix{2}else{1}});
         if appearance_trained{result["appearanceMemory"]=json!(appearance_memory::MARKER);}
+        if m.exports.contains_key(&op("spatial-rotation")){result["directSpatialMotion"]=json!(crate::owned_spatial_rotation::MARKER);}
         // Authority, revision and the trained workspace were checked above.
         // Do not hold generation scratch while saving completed samples.
         if matches!(q["mode"].as_str(),Some("movie"|"movie-silent")){

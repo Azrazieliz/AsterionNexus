@@ -17,7 +17,8 @@ fn actual_source(row:&Value)->Result<&Value>{
     let r=receipts.next().ok_or("E_EVIDENCE: actual original video preparation")?;
     let o=&r["sourceObservation"];let h=operative::field(o,"sha256")?;
     if receipts.next().is_some()||h.len()!=64||o["decodedSourceSha256"]!=h||o["modality"]!="video"||
-       o["interpretation"]!="actual-decoded-source"||o["claimsCanonicalTruth"]!=false||
+       (o["interpretation"]!="actual-decoded-source"&&!(o["interpretation"]=="source-derived-authored-spatial-render"&&o["mime"]=="model/gltf-binary"&&
+           o["nativeMetadata"]["nativeSpatialMotion"]==crate::owned_spatial_rotation::MARKER))||o["claimsCanonicalTruth"]!=false||
        o["clock"]["digestCoversFullSource"]!=true||o["window"]["paddingIsObserved"]!=false||
        o["clock"]["frameClockDigest"].as_str().is_none_or(|v|v.len()!=64)||
        row["evidence"].as_array().is_none_or(|v|!v.iter().any(|e|e==h)){
@@ -469,6 +470,32 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
         let row=Arc::get_mut(shared).ok_or("E_INVARIANT: aliased animation study")?;
         let remember=row.as_object_mut().and_then(|row|row.remove("animationObservationReuseAuthorized")).is_some_and(|value|value==true);
         let source=actual_source(row)?.clone();
+        if role=="spatial-motion"&&a["source"]["animationProfile"]["nativeSpatialMotion"]==crate::owned_spatial_rotation::MARKER&&
+            source["nativeMetadata"]["authoredRotation"]["schema"]==crate::owned_spatial_rotation::MARKER{
+            let lesson=&source["nativeMetadata"]["authoredRotation"];let joint=&lesson["joint"];
+            let subject=operative::field(lesson,"authoredAction")?;let name=operative::field(joint,"joint")?;
+            let lex=crate::native_session::artwork_corpus_tokenizer(a,b)?;
+            let prompt=crate::owned_spatial_rotation::prompt(subject,name);
+            let cap=usize::try_from(graph["inputs"]["brief_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: actual spatial direction context")?)?;
+            let limit=usize::try_from(graph["inputs"]["tokens"]["shape"][1].as_u64().ok_or("E_MODEL: actual spatial target extent")?)?;
+            if let Ok(mut brief)=tokens(&prompt,cap,&lex,b){
+                let seq=tokens(&serde_json::to_string(&lesson["target"])?,limit+1,&lex,b)?;
+                crate::owned_spatial_rotation::read_keys(&lesson["target"])?;
+                brief.resize(cap,0);let mut x=seq[..seq.len()-1].to_vec();let mut y=seq[1..].to_vec();x.resize(limit,0);y.resize(limit,-100);
+                let mut profile=a["source"]["animationProfile"]["construction"].clone();profile["maximum_depth"]=json!(8);
+                let typed=crate::native_session::typed_geometry(joint,&profile,&lex["merges"],b)?;
+                let mut fields=typed.as_object().ok_or("E_MODEL: exact original rig joint fields")?.clone();
+                for (key,shape,values) in [("brief_tokens",cap,brief),("tokens",limit,x),("targets",limit,y)]{
+                    put(&mut fields,key,json!({"shape":[1,shape],"dtype":"int32","values":values}))?;
+                }
+                row["fields"]=Value::Object(fields);row["animationDirection"]=json!({"schema":"asterion.observed-animation-direction/1","originalSha256":source["sha256"],
+                    "literal":prompt,"claimsCanonicalTruth":false,"authoredLocalRotationTeacher":lesson});
+                let bytes=crate::native_program::value_bytes(row,b.limits.memory_bytes,0)?;
+                if bytes>maximum{return Err("E_RESOURCE_EXHAUSTED: actual direct spatial motion sample extent".into());}
+                held=held.checked_add(bytes).filter(|n|*n<=b.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: animation derived population")?;
+                continue;
+            }
+        }
         let (metadata_terms,mut direction)=animation_direction(row,operative::field(&source,"sha256")?,b)?;
         let mut media=tensor_for(&row["fields"]["media"],&codec["inputs"]["media"])?;
         let mut valid=tensor_for(&row["fields"]["valid"],&Value::Null)?;mask(&media,&valid)?;

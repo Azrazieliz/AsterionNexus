@@ -1640,9 +1640,9 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
     let tier=match q.get("spatialSourceTier"){None=> "legacy",Some(v)=>v.as_str().ok_or("E_TYPE: E04 direct source tier")?};
     let (bundle,limit):(&[u8],u64)=match tier{
         "legacy"=>(include_bytes!("animation_training_seed.json.gz").as_slice(),8u64<<20),
-        "professional"|"professional-appearance-memory-v1"=>(include_bytes!("animation_training_seed_professional.json.gz").as_slice(),8u64<<20),
-        "large"|"large-appearance-memory-v1"=>(include_bytes!("animation_training_seed_large.json.gz").as_slice(),8u64<<20),
-        "studio"|"studio-appearance-memory-v1"=>(include_bytes!("animation_training_seed_studio.json.gz").as_slice(),8u64<<20),
+        "professional"|"professional-appearance-memory-v1"|"professional-spatial-rotation-v2"=>(include_bytes!("animation_training_seed_professional.json.gz").as_slice(),8u64<<20),
+        "large"|"large-appearance-memory-v1"|"large-spatial-rotation-v2"=>(include_bytes!("animation_training_seed_large.json.gz").as_slice(),8u64<<20),
+        "studio"|"studio-appearance-memory-v1"|"studio-spatial-rotation-v2"=>(include_bytes!("animation_training_seed_studio.json.gz").as_slice(),8u64<<20),
         _=>return Err("E_TYPE: unknown direct E04 source tier".into())
     };
     let source_memory=b.limits.memory_bytes;
@@ -1652,6 +1652,10 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
     if raw.len()as u64>limit{return Err("E_LIMIT: bundled animation source definition".into());}
     let mut definition=super::parse(&raw,b)?;
     if tier.ends_with("-appearance-memory-v1"){animation::derive_appearance_memory_seed(&mut definition,tier,b)?;}
+    if let Some(base)=tier.strip_suffix(crate::owned_spatial_rotation::SUFFIX){
+        animation::derive_appearance_memory_seed(&mut definition,&format!("{base}-appearance-memory-v1"),b)?;
+        animation::spatial_seed::derive(&mut definition,tier,b)?;
+    }
     if definition["profile"]!="E04"{return Err("E_INTEGRITY: bundled animation source profile".into());}
     let source_tier=definition.get("sourceTier").cloned();
     if tier=="legacy"&&source_tier.is_some()||tier!="legacy"&&source_tier.as_ref().is_none_or(|m|

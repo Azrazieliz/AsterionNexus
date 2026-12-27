@@ -27,6 +27,12 @@ internal object NexusIndependentAnimationSeed {
     private fun read(f:AtomicFile):JSONObject?=try{f.openRead().use{
         require(it.channel.size() in 1..65536);JSONObject(it.readBytes().toString(Charsets.UTF_8))
     }}catch(e:FileNotFoundException){if(f.baseFile.exists())throw e else null}
+    /** The source selector never changes a retained legacy video-only edition. */
+    @Synchronized fun supportsSpatialOriginals(c:Context):Boolean{
+        val row=read(record(c))
+        return row?.optString("spatialSourceTier","legacy")?.endsWith("-spatial-rotation-v2")
+            ?:(!NexusIntegratedExecutables.hasRetainedState(c,"E04")&&NexusIntegratedExecutables.acquisition(c,"E04")==null)
+    }
     private fun write(f:AtomicFile,value:JSONObject){
         val out=f.startWrite();try{out.write(p.utf8(value.toString()));f.finishWrite(out)}
         catch(e:Throwable){f.failWrite(out);throw e}

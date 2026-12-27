@@ -1198,7 +1198,11 @@ internal object NexusCreatorTraining {
         }
         val freshEnrollment=writingNeedsFreshEnrollment(enrolled,staged!=null)
         val signed=staged?.json()
-        if(freshEnrollment)NexusCreatorSpans.review(c,"E07",id,maximum,signal)
+        val derived=reviewed.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optJSONObject("libraryDerivedWriting")
+        val rawParent=signed?.getJSONObject("proposal")?.getJSONObject("architecture")?.getJSONObject("source")?.optJSONObject("componentWritingInitialization")
+            ?:if(signed==null&&NexusIntegratedExecutables.acquisition(c,"E07")==null)derived?.getJSONObject("foundation")else null
+        val inherited=rawParent?.let{writingFoundationCapacity(c,it,signal)}
+        if(freshEnrollment)NexusCreatorSpans.review(c,"E07",id,maximum,signal,inherited)
         else {
             val existing=checkNotNull(signed)
             require(NexusGenesisWriting.admit(existing,true)==id&&NexusCreatorSpans.maximum(existing)==maximum&&
@@ -1209,7 +1213,7 @@ internal object NexusCreatorTraining {
         }
         approve()
         val recovered=journal.recover(c,"E07",maximum,signal)
-        if(freshEnrollment)NexusCreatorSpans.admit(base,id,maximum,signal)
+        if(freshEnrollment)NexusCreatorSpans.admit(base,id,maximum,signal,inherited)
         approve()
         val campaign=NexusImprovementCampaign.claim(c,reviewed,signed,signal)
         NexusLearningExperiment.bind(reviewed,signed,campaign,choice)
@@ -1284,7 +1288,7 @@ internal object NexusCreatorTraining {
             val deviceStart=if(pending==null)NexusTrainingTelemetry.sample(c)else null
             val bytes = storedSlice(pending?.raw,
                 {NexusCreatorSpans.verifyRetained(base,id,maximum,signal);approve()},
-                {NexusPhoneBudget.beforeSlice(c,signal,id,maximum);approve()},
+                {NexusPhoneBudget.beforeSlice(c,signal,id,maximum,inherited);approve()},
                 {if(head.request.getJSONObject("authority").has("textFoundationTransfer")){
                     require(parent==null);advanceTextFoundation(c,head.request,journal,head.approved,previous,signal)
                 }else if(head.request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").has("componentWritingInitialization"))
@@ -2277,6 +2281,14 @@ internal object NexusCreatorTraining {
                 put("baseArchitecture",p.copy(source.getJSONObject("ownedArchitecture")))
                 source.optJSONObject("componentWritingParent")?.let{put("parent",it)}
             }
+    }
+    internal fun writingFoundationCapacity(c:Context,head:JSONObject,signal:CancellationSignal):NexusCreatorSpans.ParentCapacity{
+        val id=head.getString("job");val actual=writingTerminal(c,id,signal);val digest=head.getString("checkpointSha256")
+        require(actual.getString("requestSha256")==head.getString("requestSha256")&&actual.getString("checkpointSha256")==digest)
+        retainedCapacityMemo.get()?.takeIf{it.job==id&&it.checkpoint==digest}?.let{return it}
+        val journal=Journal(c,id,signal=signal);val terminal=journal.read(STEPS)
+        require(sha(terminal.raw)==digest)
+        return signedParentCapacity(c,id,digest,terminal.json(),signal)
     }
     /** A previously completed Library pass can initialize full-role
      * self-supervision directly from its already authenticated byte pages.

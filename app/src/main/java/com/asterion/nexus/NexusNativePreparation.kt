@@ -209,10 +209,10 @@ internal object NexusNativePreparation {
     }
     /** Select original moving-image files directly from the maintained exact
      * catalogue, never every still photograph or a manually authored clip. */
-    internal val animationMimes=listOf("image/apng","image/gif","video/*")
+    internal fun animationMimes(c:Context)=listOf("image/apng","image/gif","video/*") + if(NexusIndependentAnimationSeed.supportsSpatialOriginals(c))listOf("model/gltf-binary")else emptyList()
     @Synchronized fun startAnimation(c:Context,review:SourceReview):String?{
-        review.observation?.takeIf{it.capture!=null&&it.mediaTypes.any{m->m.startsWith("video/")||m in setOf("image/*","image/apng","image/gif")}}?:return null
-        return start(c,review,animationMimes,automaticAnimation=true)
+        review.observation?.takeIf{it.capture!=null&&it.mediaTypes.any{m->m.startsWith("video/")||m in setOf("image/*","image/apng","image/gif")||NexusIndependentAnimationSeed.supportsSpatialOriginals(c)&&m in setOf("model/*","model/gltf-binary")}}?:return null
+        return start(c,review,animationMimes(c),automaticAnimation=true)
     }
     internal val soundMimes=listOf("audio/*","application/ogg","application/x-flac")
     @Synchronized fun startSound(c:Context,review:SourceReview):String?{
@@ -229,7 +229,7 @@ internal object NexusNativePreparation {
         require(!automaticWriting||!automaticArtwork&&!automaticGeometry&&!automaticAnimation&&!automaticSound&&review.scope.kind=="terabox"&&review.scope.inherited&&review.scope.root=="/"&&review.observation?.capture!=null&&mimes==writingMimes)
         if(automaticArtwork)require(NexusArtworkLearning.anyEnabled(c)&&review.scope.kind=="terabox"&&review.scope.inherited&&review.scope.root=="/"&&review.observation?.capture!=null)
         require(!automaticSound||!automaticArtwork&&!automaticGeometry&&!automaticAnimation&&review.scope.kind=="terabox"&&review.scope.inherited&&review.scope.root=="/"&&review.observation?.capture!=null&&mimes==soundMimes)
-        require(!automaticAnimation||!automaticArtwork&&!automaticGeometry&&review.scope.kind=="terabox"&&review.scope.inherited&&review.scope.root=="/"&&review.observation?.capture!=null&&mimes==animationMimes)
+        require(!automaticAnimation||!automaticArtwork&&!automaticGeometry&&review.scope.kind=="terabox"&&review.scope.inherited&&review.scope.root=="/"&&review.observation?.capture!=null&&mimes==animationMimes(c))
         require(!automaticGeometry||!automaticArtwork&&review.scope.kind=="terabox"&&review.scope.inherited&&
             review.scope.root=="/"&&review.observation?.capture!=null&&mimes==listOf("model/gltf-binary"))
         val collection=review.scope.id

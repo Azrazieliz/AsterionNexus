@@ -539,6 +539,13 @@ impl NativeSession{
             let workspace=crate::native_program::value_bytes(&heads,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: actual animation production projection")?;
             let _head_workspace=self.reserve_external(workspace)?;
             for(name,head)in heads.as_object().ok_or("E_MODEL: actual acquired animation production roster")?{
+                if name=="spatial-rotation" {
+                    let teacher=&state["consumedCorpus"]["authoredSpatialMotion"];
+                    let actual=&state["acquisitionCheckpoint"]["parameters"]["parameter/spatial_plan.logits.weight"]["acquisition"]["evidence"];
+                    if teacher["schema"]!=crate::owned_spatial_rotation::MARKER||
+                        !actual.as_array().is_some_and(|roots|roots.contains(&teacher["sampleDigest"])){continue;}
+                }
+
                 b.branch()?;let mut graph=head["graph"].clone();let mut program=head["program"].clone();
                 let kernel=operative::field(head,"kernel")?;
                 let book=match kernel{"tensor.program"=>&mut program,"tensor.flow"=>&mut program["field"],"sequence.encode"=>&mut program["encoder"],

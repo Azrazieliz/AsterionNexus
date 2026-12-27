@@ -130,7 +130,8 @@ fn read_page(session:&NativeSession,work:&Work,state:&Value,reference:&Value,b:&
     let page:Value=serde_json::from_slice(&raw)?;
     resident.shrink(crate::native_program::value_bytes(&page,b.limits.memory_bytes,0)?)?;
     if page["schema"]!=SCHEMA||page["job"]!=state["id"]||page["scope"]!=state["scope"]||page["requestDigest"]!=state["requestDigest"]||
-        page["sourceRevision"]!=state["baseline"]||page["firstStep"]!=reference["firstStep"]||page["endStep"]!=reference["endStep"]{
+        page["sourceRevision"]!=state["baseline"]||page["firstStep"]!=reference["firstStep"]||page["endStep"]!=reference["endStep"]||
+        page["authoredSpatialMotion"]!=reference["authoredSpatialMotion"]{
         return Err("E_INTEGRITY: committed consumed corpus page is outside its exact signed acquisition scope".into());
     }
     Ok((page,resident))
@@ -140,6 +141,7 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
     admission:&crate::owned_training::AcquisitionSlice,result:&Value,b:&mut Budget<'_>)->Result<Value>{
     let before=&state["acquisitionCheckpoint"];let previous=&state["consumedCorpus"];
     let mut records=Vec::new();let mut reservations=Vec::new();let mut projected=0u64;
+    let mut spatial_teacher=previous["authoredSpatialMotion"].clone();
     let (start,end)=completed_occurrences_admitted(recipe,batch,before,result,b,Some(admission),|name,cursor,ordinal,step,sample,b|{
         exact_hex(sample,"sampleDigest")?;
         let groups=sample["groups"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_INTEGRITY: consumed source work groups")?;
@@ -153,6 +155,15 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
         for group in groups{
             b.branch()?;
             if group.as_str().is_none_or(str::is_empty){return Err("E_INTEGRITY: consumed source work group".into());}
+        }
+        let lesson=&sample["animationDirection"]["authoredLocalRotationTeacher"];
+        if lesson["schema"]==crate::owned_spatial_rotation::MARKER {
+            let saved=&result["checkpoint"]["parameters"]["parameter/spatial_plan.logits.weight"];
+            if saved["acquisition"]["evidence"].as_array().is_some_and(|e|e.contains(&sample["sampleDigest"])) {
+                spatial_teacher=json!({"schema":crate::owned_spatial_rotation::MARKER,"sampleDigest":sample["sampleDigest"],
+                    "originalSha256":sample["animationDirection"]["originalSha256"],
+                    "teacherDigest":operative::digest("e04-consumed-authored-local-rotation/1",lesson)?,"step":step});
+            }
         }
         let corpus=operative::field(sample,"corpus")?;
         let size=crate::native_program::value_bytes(&sample["groups"],b.limits.memory_bytes,0)?
@@ -178,10 +189,11 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
     let checkpoint_digest=checkpoint_commitment(session,cp,b)?;
     // A resumed pre-ledger job may start at a nonzero step; its new suffix is
     // retained exactly, but the omitted history must never count as complete.
-    let page=json!({"schema":SCHEMA,"job":state["id"],"scope":state["scope"],"requestDigest":state["requestDigest"],
+    let mut page=json!({"schema":SCHEMA,"job":state["id"],"scope":state["scope"],"requestDigest":state["requestDigest"],
         "sourceRevision":cp["sourceRevision"],"program":cp["program"],"recipe":cp["recipe"],"samples":cp["samples"],
         "checkpointDigest":checkpoint_digest,"startStep":start,"endStep":end,"firstStep":first,"admittedSlice":admission.receipt(),
         "previous":previous,"occurrences":records});
+    if spatial_teacher.is_object(){page["authoredSpatialMotion"]=spatial_teacher.clone();}
     let (scratch,encoded)=crate::native_program::canonical_extent(&page,b.limits.memory_bytes,0)?;
     let _encoding=session.reserve_external(scratch.checked_mul(2).and_then(|n|n.checked_add(encoded)).ok_or("E_LIMIT: consumed corpus page encoding")?)?;
     b.charge(encoded.checked_mul(4).ok_or("E_LIMIT: consumed corpus page encoding and integrity work")?,0)?;
@@ -217,7 +229,9 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
         },
         Err(error)=>return Err(error.into()),
     }
-    Ok(json!({"sha256":sha256,"bytes":bytes,"firstStep":first,"endStep":end}))
+    let mut head=json!({"sha256":sha256,"bytes":bytes,"firstStep":first,"endStep":end});
+    if spatial_teacher.is_object(){head["authoredSpatialMotion"]=spatial_teacher;}
+    Ok(head)
 }
 
 

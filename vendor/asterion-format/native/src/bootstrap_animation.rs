@@ -8,6 +8,7 @@ use super::*;
 mod evidence;
 #[path = "bootstrap_animation_graphs.rs"]
 mod graphs;
+#[path="bootstrap_animation_spatial_seed.rs"]pub(super) mod spatial_seed;
 
 /// Fresh signed E04 source semantics; old numerical graphs and source
 /// identifiers remain reopenable. The exact profile family marks the
@@ -317,6 +318,18 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
             _=>(graph.clone(),"tensor.program",boundary(&ports("inputs")?,&ports("outputs")?)),
         };
         if matches!(kernel,"tensor.program"|"tensor.flow"){optional_tensor_boundary(&mut c,&graph)?;}
+        if role=="spatial-motion"&&profile["nativeSpatialMotion"]==crate::owned_spatial_rotation::MARKER{
+            let name=format!("owned/{label}/spatial-rotation");
+            let samples=usize::try_from(profile["extent"][0].as_u64().ok_or("E_MODEL: actual spatial motion samples")?)?;
+            let tokens=graph["inputs"]["tokens"]["shape"][1].as_u64().ok_or("E_MODEL: actual spatial motion token capacity")?;
+            let policy=json!({"beam_width":3,"max_tokens":tokens,"max_grammar_states":65536,"max_interpretations":3,
+                "plausibility_log_margin":4.0,"structural_progress":true,"revision":hash(&serde_json::to_vec(&crate::owned_spatial_rotation::schema(samples))?)});
+            let decoder=json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
+                "token_input":"tokens","logits_output":"logits","context_inputs":{"native":"context_tensor","native_mask":"context_mask"},
+                "tokenizer":lex,"policy":policy,"forward":graph,"schema":crate::owned_spatial_rotation::schema(samples)});
+            let c=contract("e04",&name,&["context_tensor","context_mask"],&["complete","values","decode_policy","bounded_search"]);
+            out.insert("spatial-rotation".into(),json!({"operation":name,"program":decoder,"graph":graph,"kernel":"sequence.decode","contract":c}));
+        }
         out.insert(role.into(),json!({"operation":name,"program":program,"graph":graph,"kernel":kernel,"contract":c}));
     }Ok(Value::Object(out))
 }

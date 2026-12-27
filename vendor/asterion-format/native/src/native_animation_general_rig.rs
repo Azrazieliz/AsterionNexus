@@ -6,7 +6,7 @@
 use crate::{owned_inference::Budget as Numeric,owned_spatial_corpus_surface::rig::{identity,inverse,mul,reconstruct,Matrix},operative::Budget,Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeSet,sync::{Arc,atomic::AtomicBool}};
+use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_general_stage.rs"]mod stage;
 #[path="native_animation_motion_field.rs"]mod motion_field;
 #[path="native_animation_registered_camera.rs"]mod registered;
@@ -656,6 +656,69 @@ fn append_tracks(raw:&[u8],doc:&gltf::Document,json:&Value,bin:&[u8],rig:&Rig,mu
         if actual[key].as_array().and_then(|v|v.get(..old.len()))!=Some(old){return Err("E_INTEGRITY: original editable GLB catalog changed".into());}}
     b.charge((raw.len()as u64).checked_add(total as u64).ok_or("E_LIMIT: actual output reread digest")?,c)?;Ok(result)
 }
+// The same actual named local joint and rest axes used by original-source
+// teacher; duplicated or unnamed source labels are not silently retargeted.
+fn direct_joint_contexts(rig:&Rig,doc:&gltf::Document)->Value{
+    let mut counts=std::collections::BTreeMap::<String,usize>::new();
+    for &i in &rig.joints{if let Some(name)=doc.nodes().nth(i).and_then(|n|n.name().map(str::to_owned)).filter(|s|!s.trim().is_empty()){
+        *counts.entry(name).or_default()+=1;}}
+    let mut rows=Vec::new();
+    for (slot,&i) in rig.joints.iter().enumerate(){
+        let Some(name)=doc.nodes().nth(i).and_then(|n|n.name().map(str::to_owned)).filter(|n|counts.get(n)==Some(&1))else{continue;};
+        let parent=rig.joint_parents[slot].and_then(|p|doc.nodes().nth(rig.joints[p])).and_then(|n|n.name().map(str::to_owned));
+        let l=rig.animated[i].unwrap();rows.push(json!({"node":i,"joint":crate::owned_spatial_rotation::joint_context(&name,parent.as_deref(),l.translation,l.rotation,l.scale)}));
+    }
+    json!(rows)
+}
+fn produce_direct(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    use crate::owned_spatial_rotation as learned;
+    if frames<2||fps==0||plan["schema"]!=learned::MARKER{return Err("E_CLOCK: actual learned quaternion action".into());}
+    let actual_sha=format!("{:x}",Sha256::digest(raw));if plan["sourceSha256"]!=actual_sha{return Err("E_BINDING: direct learned animation source changed".into());}
+    let glb=gltf::binary::Glb::from_slice(raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: original portable rig buffer")?;
+    let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,b,c)?;
+    let rig=Rig::read(&doc,&j,bin,b,c)?;let contexts=direct_joint_contexts(&rig,&doc);
+    let digest=crate::operative::digest("e04-actual-direct-rig-contexts/1",&contexts)?;
+    if plan["rigDigest"]!=digest{return Err("E_BINDING: actual learned motion target rig changed".into());}
+    let candidates=rows(&plan["tracks"])?;let mut learned_keys=std::collections::BTreeMap::new();
+    for row in candidates{
+        let node=index(&row["node"])?;
+        let actual=rows(&contexts)?.iter().find(|v|v["node"]==node as u64&&v["joint"]==row["joint"]).ok_or("E_BINDING: exact learned joint identity and rest axes")?;
+        let _=actual;let slot=rig.joint_index.get(node).copied().flatten().ok_or("E_BINDING: actual learned joint scope")?;
+        let keys=learned::read_keys(&row["curve"])?;
+        if closed{
+            let a=keys.first().unwrap().1;let z=keys.last().unwrap().1;
+            if (0..4).map(|i|a[i]*z[i]).sum::<f64>().abs()<0.99999{return Err("E_EVIDENCE: direct learned rotation is not a closed action".into());}
+        }
+        if learned_keys.insert(slot,keys).is_some(){return Err("E_BINDING: duplicate learned rotation joint".into());}
+    }
+    if learned_keys.is_empty(){return Err("E_EVIDENCE: no actual learned local rotation tracks".into());}
+    let count=learned_keys.len()as u64;
+    b.reserve(count.checked_mul(frames as u64).and_then(|n|n.checked_mul(32)).ok_or("E_LIMIT: actual direct quaternion tracks")?)?;
+    let bank=skin_quality::SkinQuality::read(&rig,&doc,bin,b,c)?;
+    let rest=vec![QID;rig.joints.len()];let mut tracks=learned_keys.keys().map(|&slot|Track{node:rig.joints[slot],path:"rotation",times:Vec::new(),values:Vec::new(),width:4}).collect::<Vec<_>>();
+    let mut moving=false;let mut checked=0usize;let mut first=BTreeMap::new();
+    for frame in 0..frames{
+        b.charge(count*96,c)?;let phase=frame as f64/(frames-1)as f64;let mut pose=rest.clone();let mut samples=Vec::new();
+        for (&slot,keys) in &learned_keys{
+            let r=rig.animated[rig.joints[slot]].unwrap().rotation;
+            let delta=learned::interpolate(keys,if closed&&frame==frames-1{0.}else{phase})?;
+            let target=learned::compose(r,delta)?;
+            let left=qnormalize(qmul(target,[-r[0],-r[1],-r[2],r[3]]))?;
+            pose[slot]=left;let initial=first.entry(slot).or_insert(target);moving|=(0..4).map(|i|initial[i]*target[i]).sum::<f64>().abs()<1.-1e-10;
+            samples.push(target.map(|v|v as f32));
+        }
+        if let Some(bank)=bank.as_ref(){
+            if !bank.nonworse(&rig,&rest,&rig,&pose,b,c)?{return Err("E_EVIDENCE: direct learned motion introduced an unresolved actual skinned-face collapse or exceeded pose check resources".into());}
+            checked+=1;
+        }
+        for (track,sample) in tracks.iter_mut().zip(samples){track.push(frame,fps,&sample,frame+1==frames)?;}
+    }
+    if !moving{return Err("E_EVIDENCE: direct learned rotation produces no actual motion".into());}
+    let output=append_tracks(raw,&doc,&j,bin,&rig,tracks,b,c)?;
+    Ok((output,json!({"rig":rig.description(),"motion":{"schema":learned::MARKER,"sourceBoundDirectLearnedLocalRotations":true,
+        "learnedTrackCount":count,"actualCheckedSkinSamples":checked,"independentCaptureClaimed":false,"rasterIkUsed":false,
+        "untargetedJointsRetained":true,"originalGeometryMaterialAndBindPreserved":true,"independentMotionQualityVerified":false}})))
+}
 fn produce(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     produce_with_visibility(raw,rules,frames,fps,closed,mirror,None,b,c)
 }
@@ -864,7 +927,12 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
                     Some(responsive_bank::Bank::open(descriptor(q,"responsiveFd",false)?,meta,expected,frames,fps,closed,&mut numeric,c)?)
                 },_=>return Err("E_BINDING: exact K06 responsive descriptor and metadata".into()),
             };
-            let (bytes,witness)=produce_with_response(&raw,&q["motionRules"],frames,fps,closed,q["generatedReflectedCycle"]==true,visibility,responsive,&mut numeric,c)?;
+            let (bytes,witness)=if let Some(plan)=q.get("directLearnedMotion"){
+                if visibility.is_some()||responsive.is_some()||q["motionRules"].as_array().is_none_or(|r|!r.is_empty()){
+                    return Err("E_SCOPE: direct learned local rotation is independent of raster/K06 trajectory".into());
+                }
+                produce_direct(&raw,plan,frames,fps,closed,&mut numeric,c)?
+            }else{produce_with_response(&raw,&q["motionRules"],frames,fps,closed,q["generatedReflectedCycle"]==true,visibility,responsive,&mut numeric,c)?};
             let length=bytes.len()as u64;
             if b.output_bytes.checked_add(length).is_none_or(|v|v>b.limits.output_bytes){return Err("E_RESOURCE_EXHAUSTED: general rig derivative output grant".into());}
             let mut out=descriptor(q,"destinationFd",true)?;
@@ -878,7 +946,10 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
         if mode=="general-rig-inspect"{
             let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: actual original embedded GLB")?;
             let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut numeric,c)?;
-            return Ok(Rig::read(&doc,&j,bin,&mut numeric,c)?.description());
+            let rig=Rig::read(&doc,&j,bin,&mut numeric,c)?;let mut description=rig.description();
+            description["directJointContexts"]=direct_joint_contexts(&rig,&doc);
+            description["directRigDigest"]=json!(crate::operative::digest("e04-actual-direct-rig-contexts/1",&description["directJointContexts"])?);
+            return Ok(description);
         }
         Err("E_OPERATION: general E04 rig operation".into())
     })();b.record_observed(numeric.work,0,false)?;let mut out=result?;out["sourceSha256"]=json!(expected);Ok(out)

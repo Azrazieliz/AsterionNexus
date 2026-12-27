@@ -76,6 +76,7 @@ pub mod owned_surface;
 mod owned_spatial_corpus_patch;
 mod owned_spatial_corpus_events;
 mod owned_spatial_corpus_surface;
+mod owned_spatial_rotation;
 mod owned_geometry_hierarchy;
 mod owned_spatial_corpus_texture;
 pub mod owned_poisson;

@@ -55,12 +55,21 @@ internal object NexusAnimationGeneralRig {
             registration.getString("rasterSha256")==rendered.getString("sha256")&&canvas.length()==2&&canvas.getInt(0)==w&&canvas.getInt(1)==h)
         return Opening(rgba,registration)
     }
+    fun directLearned(c:Context,pin:NexusPrivateReviewSource.Binding,source:NexusIntegratedResults.Saved,project:String,instruction:String,
+                      loop:Boolean,signal:CancellationSignal):JSONObject?{
+        val file=owner(c,source,project,signal)
+        return invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-learned-motion")
+            .put("instruction",instruction).put("loop",loop)).also{
+            require(it.getString("schema")=="actual-authored-local-quaternion-motion/2"&&it.getString("sourceSha256")==source.sha&&
+                it.getJSONArray("tracks").length()>0&&!it.getBoolean("rasterIkUsed"))
+        }
+    }
     fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,source:NexusIntegratedResults.Saved,project:String,knowledge:List<JSONObject>,
-                generated:JSONObject?,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal):E04Surface{
+                generated:JSONObject?,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal,direct:JSONObject?=null):E04Surface{
         val file=owner(c,source,project,signal)
         val selected=knowledge.filter(NexusMotionPhaseCooperation::hasTrajectory)
         val responsive=selected.filter(NexusResponsiveMotion::accepts);val visual=selected.filterNot(NexusResponsiveMotion::accepts)
-        val rules=if(visual.isNotEmpty())NexusVisualKnowledge.resolve(c,visual,signal,motionStack=true)else if(responsive.isNotEmpty())JSONArray()else{
+        val rules=if(direct!=null){require(selected.isEmpty()&&generated==null&&direct.getString("sourceSha256")==source.sha);JSONArray()}else if(visual.isNotEmpty())NexusVisualKnowledge.resolve(c,visual,signal,motionStack=true)else if(responsive.isNotEmpty())JSONArray()else{
             val guide=checkNotNull(generated);require(guide.getString("schema")=="asterion.e04-generated-motion-guide/1"&&!guide.getBoolean("independentMotionCapture"))
             JSONArray().put(JSONObject().put("strength",1.0).put("model",guide.getJSONObject("law")))
         }
@@ -69,6 +78,7 @@ internal object NexusAnimationGeneralRig {
             .put("source",source.sha).put("sourceId",source.id).put("project",project).put("frames",frames).put("fps",fps).put("loop",loop)
             .put("rules",p.digest(rules)).put("knowledge",JSONArray(knowledge.map{it.getString("sha256")})).put("generated",generated!=null)
         if(responsive.isNotEmpty())request.put("responsive",JSONArray(responsive.map(NexusResponsiveMotion::pin)))
+        direct?.let{request.put("directMotionDigest",p.digest(it))}
         val key=p.digest(request);val dir=store.directory(folder(c,pin),key);val record=File(dir,"receipt.json");val clip=File(dir,"animated.glb")
         if(record.exists())open(c,pin,key,source.sha,signal)else{
             val stage=File(dir,"temporary.glb");require(stage.canonicalFile==stage);if(stage.exists())require(stage.delete());require(stage.createNewFile())
@@ -76,6 +86,7 @@ internal object NexusAnimationGeneralRig {
             try{
                 val q=JSONObject().put("mode","general-rig-build").put("motionRules",rules)
                     .put("frames",frames).put("fps",fps).put("loop",loop).put("generatedReflectedCycle",generated!=null&&loop&&!generated.getJSONObject("law").optBoolean("cycle"))
+                direct?.let{q.put("directLearnedMotion",it)}
                 if(responsive.isNotEmpty()){
                     val rig=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-inspect"))
                     val joints=rig.getJSONArray("joints")
@@ -97,6 +108,7 @@ internal object NexusAnimationGeneralRig {
                         .put("loop",loop).put("laws",JSONArray(responsive.map(NexusResponsiveMotion::pin))).put("bytes",responseBank.length()).put("sha256",p.hex(digest.digest())))
                 }
                 val body=invoke(c,pin,signal,file,source.sha,source.bytes,q,stage,visibility,responseBank.takeIf{responsive.isNotEmpty()})
+                if(direct!=null)require(body.getJSONObject("witness").getJSONObject("motion").getBoolean("sourceBoundDirectLearnedLocalRotations"))
                 if(responsive.isNotEmpty())require(body.getJSONObject("witness").getJSONObject("motion").getJSONObject("responsiveK06").getString("bankSha256")==q.getJSONObject("responsiveBank").getString("sha256"))
                 require(body.getString("schema")==SCHEMA&&body.getBoolean("sourceUnchanged")&&!body.getBoolean("qualityAccepted")&&body.getInt("frames")==frames&&body.getInt("fps")==fps)
                 if(visibility!=null){

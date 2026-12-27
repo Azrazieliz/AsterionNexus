@@ -106,7 +106,9 @@ internal object NexusCreatorWriting {
         val raw=read(c,refs,signal).map{checkNotNull(it.sample)}
         require(raw.zip(text).all{(bytes,literal)->bytes.contentEquals(NexusCorpusProtocol.utf8(literal))})
         val boundaries="Source-derived literal ordering, continuation and reversible repair; no independently verified literary judgment. Evidence "+NexusCorpusProtocol.digest(proof)
-        val graph=NexusWritingGraphRouting.full(c,maximum,signal,allowSharedFoundation=true)
+        val graph=if(NexusIntegratedExecutables.acquisition(c,"E07")==null)
+            NexusWritingGraphRouting.libraryParent(c,proof.getJSONObject("foundation"),signal)
+            else NexusWritingGraphRouting.full(c,maximum,signal)
         val pin=NexusWritingIntake.inspect(refs.map(Uri::toString),raw,boundaries,maximum,graph)
         return Selection(refs,boundaries,pin,NexusCorpusProtocol.copy(proof))
     }

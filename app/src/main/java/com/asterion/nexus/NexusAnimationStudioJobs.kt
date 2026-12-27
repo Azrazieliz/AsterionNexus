@@ -150,11 +150,30 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 val file=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,model)).second
                 val legacy=runCatching{NexusCreativeRig.reopen(file,model)}.isSuccess;signal.throwIfCanceled()
                 val exactClock=request.optString("authoredRigClock")=="e04.authored-rig-clock/1"
-                val anchor=if(!legacy&&refs.isEmpty()&&selected.none(NexusMotionPhaseCooperation::hasTrajectory))NexusAnimationGeneralRig.opening(c,pin,model,project,layout.getInt("width"),layout.getInt("height"),signal)else null
-                val guide=if(selected.none(NexusMotionPhaseCooperation::hasTrajectory))NexusAnimationRigGuide.create(c,pin,layout,model,project,plan,selected,refs,fps,loop,steps,total,signal,anchor,!legacy,exactClock,::progress)else null
-                progress("Solving the actual model's rig over the selected duration")
-                val surface=if(legacy)NexusAnimationRigMotion.construct(c,model,project,selected,total,fps,loop,signal,guide?.law)
+                fun recoverableDirect(e:Exception):Boolean{
+                    signal.throwIfCanceled()
+                    val message=generateSequence<Throwable>(e){it.cause}.mapNotNull{it.message}.joinToString(" | ")
+                    return listOf("E_CAPABILITY:","E_EVIDENCE:","E_RESOURCE","E_BUDGET:","E_LIMIT:","E_CLOCK:").any(message::contains)
+                }
+                // Prefer native learned local 3D motion only on the exact
+                // enrolled source-free rig route. Selected authored K06
+                // and reference-image trajectories keep their full path.
+                var guide:NexusAnimationRigGuide.Guide?=null
+                val directSurface=if(!legacy&&refs.isEmpty()&&selected.none{it.optString("profile")=="K06"}&&
+                    layout.optString("directSpatialMotion")=="actual-authored-local-quaternion-motion/2"){
+                    try{
+                        progress("Constructing direct learned local 3D motion")
+                        val motion=NexusAnimationGeneralRig.directLearned(c,pin,model,project,plan,loop,signal)
+                        motion?.let{NexusAnimationGeneralRig.prepare(c,pin,model,project,selected,null,total,fps,loop,signal,it)}
+                    }catch(e:Exception){if(!recoverableDirect(e))throw e;null}
+                }else null
+                val surface=directSurface?:run{
+                    val anchor=if(!legacy&&refs.isEmpty()&&selected.none(NexusMotionPhaseCooperation::hasTrajectory))NexusAnimationGeneralRig.opening(c,pin,model,project,layout.getInt("width"),layout.getInt("height"),signal)else null
+                    guide=if(selected.none(NexusMotionPhaseCooperation::hasTrajectory))NexusAnimationRigGuide.create(c,pin,layout,model,project,plan,selected,refs,fps,loop,steps,total,signal,anchor,!legacy,exactClock,::progress)else null
+                    progress("Solving the actual model's rig over the selected duration")
+                    if(legacy)NexusAnimationRigMotion.construct(c,model,project,selected,total,fps,loop,signal,guide?.law)
                     else NexusAnimationGeneralRig.prepare(c,pin,model,project,selected,guide?.law,total,fps,loop,signal)
+                }
                 val prepared=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.RIG,plan,selected,refs,seconds,fps,loop,audio,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id,rigAuthoredClock=exactClock)
                 val result=NexusAnimationTakes.save(base,prepared);signal.throwIfCanceled()
                 require(NexusAnimationStudioJobs.retainPreparedTake(c,id,generation,result)){"The Animation job no longer owns this preparation"};result
