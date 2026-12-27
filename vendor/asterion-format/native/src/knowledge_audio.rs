@@ -270,6 +270,11 @@ fn supported_bands(frames:usize,rate:u32,support:&[f64],mut sample:impl FnMut(us
     Ok(Some(energy.map(|v|0.5*libm::log((v/total).max(1e-8)))))
 }
 pub(crate) fn periodic_voice_observation(samples:&[f64],rate:u32,b:&mut Budget<'_>)->Result<Option<Bands>>{
+    let hop=(rate as usize/100).max(1);
+    let work=(samples.len().div_ceil(hop)as u64).saturating_mul(850_000).saturating_add((samples.len()as u64).saturating_mul(80));
+    // This additional evidence is optional. Preserve the ordinary broad
+    // acoustic acquisition when the current physical grant cannot fit it.
+    if work>b.limits.work.saturating_sub(b.work)/2{return Ok(None)}
     let support=voicing_with(samples.len(),rate,|i|Ok(samples[i]),b)?;
     supported_bands(samples.len(),rate,&support,|i|Ok(samples[i]),b)
 }

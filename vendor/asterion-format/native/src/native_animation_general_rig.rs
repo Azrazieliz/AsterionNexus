@@ -11,6 +11,7 @@ use std::{collections::BTreeSet,sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_motion_field.rs"]mod motion_field;
 #[path="native_animation_registered_camera.rs"]mod registered;
 #[path="native_animation_visibility.rs"]mod visibility;
+#[path="native_animation_root_continuation.rs"]mod root_continuation;
 type Vec3=[f64;3];type Quat=[f64;4];
 const ZERO:Vec3=[0.;3];const QID:Quat=[0.,0.,0.,1.];
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_SCOPE: actual GLB ordinal")?)?)}
@@ -218,6 +219,8 @@ fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,c
     let actual_joint_intervals=paths.iter().try_fold(0usize,|sum,row|sum.checked_add(row.1).ok_or("E_LIMIT: actual fitted joint paths"))?;
     let mut tracks=rig.joints.iter().map(|&node|Track{node,path:"rotation",times:Vec::new(),values:Vec::new(),width:4}).collect::<Vec<_>>();
     let mut travel=Track{node:usize::MAX,path:"translation",times:Vec::new(),values:Vec::new(),width:3};let mut last_travel=[0.;2];let mut last_registered=ZERO;let mut q=vec![QID;n];let mut before=0.;let mut after=0.;let mut observed=0usize;
+    let branch_ids=root_continuation::labels(&rig.joint_parents);let mut direct_travel=false;let mut inferred_frames=0usize;let mut inferred_branches=0usize;
+    let mut inferred_samples=0usize;let mut root_baseline=0.;let mut root_withheld=0.;let mut root_applied=0.;
     let forward=if mirror{frames.div_ceil(2)}else{frames};if mirror&&(!closed||forward<2){return Err("E_CLOCK: generated reflected motion requires an actual forward interval".into());}
     let mut history=Vec::<(Vec<Quat>,Vec3)>::new();
     if mirror{b.reserve(bytes)?;}
@@ -232,7 +235,19 @@ fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,c
                     if let Some(world)=camera.unproject_at_rest_depth(point,rest[i]){registered_root=add(registered_root,sub(world,rest[i]));roots+=1;}
                 }else{root[0]+=delta[0];root[1]+=delta[1];roots+=1;}
             }}
-        }if roots>0{if camera.is_some(){last_registered=scale(registered_root,1./roots as f64);}else{last_travel=root.map(|v|v/roots as f64);}}
+        }if roots>0{
+            if camera.is_some(){last_registered=scale(registered_root,1./roots as f64);}else{last_travel=root.map(|v|v/roots as f64);}
+            if frame!=0&&!(closed&&!mirror&&frame==frames-1){direct_travel|=if camera.is_some(){norm(last_registered)>0.}else{last_travel!=[0.;2]};}
+        }else if frame!=0&&!(closed&&!mirror&&frame==frames-1){
+            let previous=if camera.is_some(){last_registered}else{[last_travel[0]*span/0.8,-last_travel[1]*span/0.8,0.]};
+            if let Some(inferred)=root_continuation::infer(rig,&q,&branch_ids,&target,&screen,&rest,span,camera,previous,b,c)?{
+                if camera.is_some(){last_registered=inferred.travel;}else{last_travel=[inferred.travel[0]*0.8/span,-inferred.travel[1]*0.8/span];}
+                inferred_frames=inferred_frames.checked_add(1).ok_or("E_LIMIT: actual inferred travel samples")?;
+                inferred_branches=inferred_branches.checked_add(inferred.branches).ok_or("E_LIMIT: actual inferred branch votes")?;
+                inferred_samples=inferred_samples.checked_add(inferred.samples).ok_or("E_LIMIT: actual inferred descendant samples")?;
+                root_baseline+=inferred.baseline;root_withheld+=inferred.withheld;root_applied+=inferred.applied;
+            }
+        }
         if camera.is_some()&&(frame==0||closed&&!mirror&&frame==frames-1){last_registered=ZERO;}
         root_motion=if camera.is_some(){last_registered}else{[last_travel[0]*span/0.8,-last_travel[1]*span/0.8,0.]};
         let desired=target.iter().enumerate().map(|(i,v)|v.map(|d|if let Some(camera)=camera{camera.target([screen[i][0]+d[0],screen[i][1]+d[1]])}
@@ -257,7 +272,11 @@ fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,c
     let travel_values=if travel_changed{let values=travel.values.clone();tracks.push(travel);values}else{Vec::new()};
     if tracks.is_empty(){return Err("E_EVIDENCE: actual acquired field did not establish changing general rig pose or root travel".into());}
     let mut witness=json!({"schema":"asterion.e04-general-affine-motion/1","observedJointSamples":observed,"projectedSquaredErrorBefore":before,"projectedSquaredErrorAfter":after,
-        "depthMotionIndependentlyObserved":false,"originalRestScalePreserved":true,"rootTravelObserved":travel_changed,"actualJointCount":n,"generatedReflectedCycle":mirror});
+        "depthMotionIndependentlyObserved":false,"originalRestScalePreserved":true,"rootTravelObserved":travel_changed&&direct_travel,"rootTravelChannelChanged":travel_changed,"actualJointCount":n,"generatedReflectedCycle":mirror});
+    if inferred_frames>0{witness["unsupportedRootContinuation"]=json!({"schema":"asterion.e04-withheld-branch-common-planar-travel/1",
+        "inferredPresentationSamples":inferred_frames,"branchVotes":inferred_branches,"supportedDescendantSamples":inferred_samples,
+        "retainPreviousTravelSquaredError":root_baseline,"leaveOneBranchOutSquaredError":root_withheld,"appliedCommonTravelSquaredError":root_applied,
+        "unknownRootBecameObserved":false,"independentMotionCapture":false,"distinctTargetRegionsRequired":true,"sharedMotionFieldNotIndependentCapture":true,"depthInferred":false,"cameraMotionInferred":false});}
     if let Some(proof)=visibility_witness{witness["sourceVisibility"]=proof;}
     if camera.is_some(){witness["actualOpeningProjection"]=json!({"actualRegisteredOpening":true,"projectedOpeningJoints":projected.iter().filter(|v|v.is_some()).count(),
         "metricResidualSpace":"opening-camera-reference-depth-plane","fullPerspectiveJacobian":true,"rootDepthAssumption":"original-opening-camera-plane",

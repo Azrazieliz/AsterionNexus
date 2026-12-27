@@ -1333,7 +1333,7 @@ impl CheckpointStorage for Storage{
         let fixed=inputs.iter().sum::<u64>()+outputs.iter().map(|n|(*n).min(1<<20)).sum::<u64>()+8192;
         let spare=b.max_bytes.saturating_sub(b.live_bytes).saturating_sub(fixed)
             .saturating_sub(metadata).saturating_sub(65536);
-        let device=b.acceleration.has_device_route("adamw","update");
+        let device=b.acceleration.optimizer_device_proposal_needed();
         // Preserve the signed optimizer's actual hardware specialization
         // whenever selected. Its separate comparison allowance still applies.
         let block=if device{n.min(65536)}else{n.min(65536).min(usize::try_from((spare/64).min(65536))?)};

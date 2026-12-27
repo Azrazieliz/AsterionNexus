@@ -25,7 +25,7 @@ struct Route {backend:u32,precision:u32,quantization:Value}
 #[derive(Clone,Debug)]
 struct Rule {routes:Vec<Route>,absolute:f64,relative:f64,required:bool,timeout_ns:u64,qualified:bool,boundaries:Value}
 #[derive(Default)]
-pub struct State {pruned_forward_nodes:u64,pruned_adjoint_edges:u64,pruned_reverse_nodes:u64,ordinary_training:bool,exact_view_observation:bool,consume_complete_paged_adjoint:bool,matrix_trial:bool,matrix_seen:[bool;2],rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,qnn_product_adjoint_used:bool,qnn_nonlinear_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
+pub struct State {pruned_forward_nodes:u64,pruned_adjoint_edges:u64,pruned_reverse_nodes:u64,ordinary_training:bool,exact_view_observation:bool,consume_complete_paged_adjoint:bool,avoided_optimizer_proposals:u64,avoided_optimizer_elements:u64,matrix_trial:bool,matrix_seen:[bool;2],rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,qnn_product_adjoint_used:bool,qnn_nonlinear_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
 // Costs are learned only from actual dispatches of the matching topology.
 // A heuristic is used only to order an as-yet unmeasured, admitted route.
 #[derive(Clone,Debug,Ord,PartialOrd,Eq,PartialEq)]
@@ -163,6 +163,14 @@ impl State {
     pub(crate) fn has_device_route(&self,op:&str,phase:&str)->bool{
         self.matrix_available(op)&&self.rules.contains_key(&format!("{op}/{phase}"))
     }
+    /// Exact master slots still need f64 CPU updates. An optional FP32
+    /// proposal cannot replace those calculations; ordinary learning therefore
+    /// admits the sparse exact route and resource-sized windows unless a real
+    /// qualification or mandatory dispatch is requested.
+    pub(crate) fn optimizer_device_proposal_needed(&self)->bool{
+        self.rules.get("adamw/update").is_some_and(|rule|!redundant_optimizer_proposal(
+            self.consume_complete_paged_adjoint,rule.required,self.qualifications.observing()))
+    }
     /// A signed owned program selects fidelity separately for each operation
     /// and each phase. Missing rules retain strict CPU reference semantics.
     pub fn configure(&mut self,program:&Value)->Result<()> {
@@ -232,7 +240,7 @@ impl State {
         "uploadNanoseconds":v.upload_ns,"executeNanoseconds":v.execute_ns,"downloadNanoseconds":v.download_ns,"referenceNanoseconds":v.reference_ns,
         "observedDriverBuffersPeakBytes":v.peak_bytes,"vendorInternalMemoryIncluded":false,"processRssPeakBytes":v.process_rss_peak,"minimumObservedAvailableMemoryBytes":v.minimum_available,"transferBytes":v.transfer_bytes,"cacheHits":v.cache_hits,
         "actualDevice":v.actual_device,"maximumObservedThermalStatus":v.maximum_thermal,"qualifiedCallsWithoutRepeatedOracle":v.qualified_calls,"lastIndependentQualification":v.last_qualification,"rejectedComparisons":v.rejected,"maximumAbsoluteError":v.maximum_absolute,"maximumRelativeError":v.maximum_relative,"diagnostic":v.diagnostic,"actualKernelVariants":v.kernels})).collect::<Vec<_>>();
-        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":self.qnn_adjoint_used,"qnnParameterAcquisitionScope":if self.qnn_nonlinear_adjoint_used{"accepted-explicit-FP16-matrix-product-or-nonlinear-adjoints"}else if self.qnn_product_adjoint_used{"accepted-explicit-FP16-matrix-or-same-shape-product-adjoints"}else{"accepted-explicit-FP16-matrix-adjoints-only"},"qnnOptimizer":false,"optimizerPublication":"exact-f64-moments-and-correctly-rounded-f32-master; FP32-device-proposal-compared","referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false,"selectiveForward":{"omittedObjectiveUnrelatedNodes":self.pruned_forward_nodes},"selectiveReverse":{"omittedDifferentiableAdjoints":self.pruned_adjoint_edges,"omittedReverseNodes":self.pruned_reverse_nodes},"pagedPrimitiveCalls":self.paged,"pagedMatrixTiles":{"acceptedForward":self.paged_forward_tiles,"acceptedAdjoint":self.paged_adjoint_tiles,"acceptedQnnProposals":self.paged_qnn_tiles,"publication":"ordered-f64-reductions; split reduction proposals are checked but authoritative ordered sums are published"},
+        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":self.qnn_adjoint_used,"qnnParameterAcquisitionScope":if self.qnn_nonlinear_adjoint_used{"accepted-explicit-FP16-matrix-product-or-nonlinear-adjoints"}else if self.qnn_product_adjoint_used{"accepted-explicit-FP16-matrix-or-same-shape-product-adjoints"}else{"accepted-explicit-FP16-matrix-adjoints-only"},"qnnOptimizer":false,"avoidedRedundantOptimizerProposals":{"calls":self.avoided_optimizer_proposals,"elements":self.avoided_optimizer_elements,"scope":"ordinary v5 optional FP32 proposals cannot replace authoritative exact f64 master update; explicit qualification and mandatory requests still dispatch"},"optimizerPublication":"exact-f64-moments-and-correctly-rounded-f32-master; FP32-device-proposal-compared","referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false,"selectiveForward":{"omittedObjectiveUnrelatedNodes":self.pruned_forward_nodes},"selectiveReverse":{"omittedDifferentiableAdjoints":self.pruned_adjoint_edges,"omittedReverseNodes":self.pruned_reverse_nodes},"pagedPrimitiveCalls":self.paged,"pagedMatrixTiles":{"acceptedForward":self.paged_forward_tiles,"acceptedAdjoint":self.paged_adjoint_tiles,"acceptedQnnProposals":self.paged_qnn_tiles,"publication":"ordered-f64-reductions; split reduction proposals are checked but authoritative ordered sums are published"},
             "heterogeneousScheduler":{"pairAttempts":self.overlap.attempts,"completedPairs":self.overlap.completed_pairs,
             "observedSubmissionWindowOverlaps":self.overlap.observed_windows,"submissionWindowOverlapNanoseconds":self.overlap.window_ns,
             "pairedHostWallNanoseconds":self.overlap.wall_ns,"shapeCostEntries":self.costs.len(),
@@ -884,12 +892,21 @@ pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value
     })();b.live_bytes=baseline;result
 }
 
+fn redundant_optimizer_proposal(ordinary_v5:bool,required:bool,observing:bool)->bool{
+    ordinary_v5&&!required&&!observing
+}
 /// Proposes an AdamW step on Vulkan, then compares parameters and both moments
 /// against independently computed f64 updates. Persist exact native moments and
 /// exactly rounded f32 master weights regardless of the FP32 proposal.
 pub(crate) fn adamw(values:&mut [f32],first:&mut[f64],second:&mut[f64],gradient:&[f64],coefficients:[f64;9],b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let Some(rule)=b.acceleration.rules.get("adamw/update").cloned()else{return Ok(false)};
     let n=values.len();if n==0||first.len()!=n||second.len()!=n||gradient.len()!=n{return Err("E_MODEL: actual optimizer slot extent".into());}
+    if redundant_optimizer_proposal(b.acceleration.consume_complete_paged_adjoint,rule.required,b.acceleration.qualifications.observing()){
+        cancellation(c)?;
+        b.acceleration.avoided_optimizer_proposals=b.acceleration.avoided_optimizer_proposals.saturating_add(1);
+        b.acceleration.avoided_optimizer_elements=b.acceleration.avoided_optimizer_elements.saturating_add(n as u64);
+        return Ok(false);
+    }
     if first.iter().chain(second.iter()).chain(gradient).chain(&coefficients).any(|v|!(*v as f32).is_finite()){
         if rule.required{return Err("E_NUMERIC: required device optimizer state exceeds selected finite precision".into());}return Ok(false);
     }
