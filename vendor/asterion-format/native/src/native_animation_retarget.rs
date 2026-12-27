@@ -482,21 +482,26 @@ fn produce_stage(raw:&[u8],donor:&[u8],requested_clip:Option<usize>,frames:usize
     let (sdoc,sjson,_)=crate::scene_asset::reopen_editable_glb_document(donor,&sg.json,donor_bin,None,b,c)?;
     let a=Rig::read(&sdoc,&sjson,donor_bin,b,c)?;
     let target_has_morph=tdoc.nodes().any(|n|n.mesh().is_some_and(|m|m.primitives().any(|p|p.morph_targets().any(|t|t.positions().is_some()))));
-    if tdoc.nodes().all(|n|n.skin().is_none())&&!target_has_morph{
-        // Enrollment preserves all target original geometry and adds only
-        // actual donor-supported skin fields. Never pretend a static mesh
-        // determines its own independent anatomy.
+    // A standalone morph-only target has its own editable basis. Keep
+    // the existing pure morph transfer when the selected donor motion
+    // has no active skeletal channels. If it does, a real donor surface
+    // can supply the missing skin without discarding the target shape
+    // keys; the later mixed retarget path qualifies both separately.
+    let eligible_motion=sdoc.animations().filter(|clip|clip.channels().any(|ch|
+        a.joint_index[ch.target().node().index()].is_some()||morph_transfer::actual_channel(&a,&ch))).collect::<Vec<_>>();
+    let clip=if let Some(i)=requested_clip{eligible_motion.iter().find(|r|r.index()==i).ok_or("E_SCOPE: selected original motion clip ordinal")?}
+        else if eligible_motion.len()==1{&eligible_motion[0]}else{return Err("E_SCOPE: choose one actual motion source clip".into());};
+    let selected_skeletal=clip.channels().any(|ch|
+        a.joint_index[ch.target().node().index()].is_some()&&ch.target().property()!=gltf::animation::Property::MorphTargetWeights);
+    if tdoc.nodes().all(|n|n.skin().is_none())&&(!target_has_morph||selected_skeletal){
+        // Keep all original target geometry, including separate authored
+        // morph targets. Infer only the missing donor-supported skin field.
         let (enrolled,proof)=surface_rig::enroll(raw,&tdoc,&tjson,target_bin,&a,&sdoc,donor_bin,b,c)?;
         return Ok(Stage::Enrolled(enrolled,proof));
     }
     let z=Rig::read(&tdoc,&tjson,target_bin,b,c)?;
     let source=Topology::build(&a,&sdoc,b,c)?;let target=Topology::build(&z,&tdoc,b,c)?;
     let map=correspondence(&source,&target,same,b,c)?;
-    // Select the exact authored animation ordinal, not a clip guessed from
-    // its filename or a convenient later sequence.
-    let clips=sdoc.animations().filter(|clip|clip.channels().any(|ch|a.joint_index[ch.target().node().index()].is_some()||morph_transfer::actual_channel(&a,&ch))).collect::<Vec<_>>();
-    let clip=if let Some(i)=requested_clip{clips.iter().find(|r|r.index()==i).ok_or("E_SCOPE: selected original motion clip ordinal")?}
-        else if clips.len()==1{&clips[0]}else{return Err("E_SCOPE: choose one actual motion source clip".into());};
     let mut lo=f64::INFINITY;let mut hi=f64::NEG_INFINITY;let mut channels=Vec::new();let mut omitted=Vec::new();
     let catalogs=if clip.channels().any(|v|morph_transfer::actual_channel(&a,&v)){
         Some((morph_transfer::Catalog::read(&a,&sdoc,donor_bin,b,c)?,morph_transfer::Catalog::read(&z,&tdoc,target_bin,b,c)?))

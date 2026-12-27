@@ -566,11 +566,12 @@ Complete draft to revise:
         guidance:&Value,mut method_evidence:Option<Value>,carriage:Option<&Value>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)
         ->Result<(Value,String,Option<Value>,Option<Value>)>{
         let policy=q["causalRetakePolicy"].as_str().unwrap_or("");
-        let joint=policy=="scoped-causal-temporal-repair/2";
+        let access=policy=="scoped-causal-temporal-repair/3";
+        let joint=access||policy=="scoped-causal-temporal-repair/2";
         if (!joint&&policy!="scoped-causal-temporal-repair/1")||q["mode"]!="continue"{
             return Ok((observed,captured,method_evidence,None))
         }
-        let schema=if joint{"asterion.writing-causal-retake/2"}else{"asterion.writing-causal-retake/1"};
+        let schema=if access{"asterion.writing-causal-retake/3"}else if joint{"asterion.writing-causal-retake/2"}else{"asterion.writing-causal-retake/1"};
         let base_digest=captured.clone();
         let base_operation=operative::digest_metered("production-probe",&observed["result"],&mut|n|b.charge(n,0))?;
         let first=observed["result"]["values"].as_array().and_then(|r|r.first()).ok_or("E_INCOMPLETE: actual Writing candidate")?;
@@ -582,7 +583,7 @@ Complete draft to revise:
         }
         let expected=replay.and_then(|r|r["attempts"].as_array());
         let resource=|error:&str|["E_RESOURCE","E_BUDGET","E_LIMIT","E_CAPACITY"].iter().any(|p|error.starts_with(p));
-        let mut attempts=Vec::new();let mut stop="no-measured-opposing-causal-or-temporal-relation";
+        let mut attempts=Vec::new();let mut stop=if access{"no-measured-opposing-event-or-unexplained-character-access-change"}else{"no-measured-opposing-causal-or-temporal-relation"};
         loop{
             b.check()?;
             if expected.is_some_and(|r|r.len()==attempts.len()){
@@ -592,7 +593,7 @@ Complete draft to revise:
             if observed["result"]["complete"]!=true{stop="incomplete-result";break}
             let current=observed["result"]["values"].as_array().and_then(|r|r.first()).ok_or("E_INCOMPLETE: actual corrective subject")?;
             let literal=text(&current["value"],"text")?;
-            let diagnosis=match b.with_memory_cap(b.limits.memory_bytes/3,|b|causal_retake::diagnose(current,carriage,joint,b)){
+            let diagnosis=match b.with_memory_cap(b.limits.memory_bytes/3,|b|causal_retake::diagnose(current,carriage,joint,access,b)){
                 Ok(Some(v))=>v,Ok(None)=>break,
                 Err(e)if resource(&e.to_string())&&replay.is_none()=>{stop="resource-pending";break},Err(e)=>return Err(e)
             };
@@ -609,7 +610,14 @@ Complete draft to revise:
                 if replay.is_some(){return Err("E_RESOURCE_EXHAUSTED: exact causal retake context replay".into())}
                 stop="actual-context-capacity-pending";break
             }
-            let correction=if joint{
+            let correction=if access{
+                format!("{base_capture}
+Review only actual scoped narrative discrepancies below. Where an unexplained same-character, same-matter access change is observed in successive passages, preserve the current asserted knowledge state and explicate its acquisition, discovery or forgetting if consistent with the owner's plot. A quote, promise, communication or someone else's knowledge does not itself establish a recipient's knowledge. Do not invent a different story state, remove a change, or equate belief with knowledge. Repair implicated event-order paths only as appropriate, preserving unrelated current claims, quotations, voice and Methodology. Intentional time loops, non-linear narration and unreliable speakers remain possible. Do not infer direct transitive cause.
+Actual acquired source and current draft evidence:
+{wire}
+Complete draft:
+{literal}")
+            }else if joint{
                 format!("{base_capture}
 Review only actual opposing scoped event relationships below. Earlier facts and current draft can jointly create a temporal loop even when no individual new statement reverses an earlier path. Find the implicated relation and explicitly repair it where appropriate to the owner's intended plot, preserving unaffected current and earlier facts, quotations, voice and Methodology. Intentional time loops, non-linear narration and unreliable speakers remain possible. Do not equate causal dependence with chronology or infer direct transitive cause.
 Actual acquired source and current draft paths:

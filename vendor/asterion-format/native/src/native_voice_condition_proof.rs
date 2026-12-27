@@ -34,13 +34,17 @@ fn own_decoded_route(rows:&[Value],audio:&Value,rate:usize)->Result<bool>{
         let index=rows.iter().position(|v|v["name"]==name).ok_or("E_INCOMPLETE: acquired own-wave refinement")?;
         if index>=consumer{return Ok(false)}
         let actual=find(rows,name)?;
-        let dry=actual.pointer("/else/fields/audio").ok_or("E_INCOMPATIBLE: exact own-wave disabled arm")?;
+        let score=name=="pitchRealization"&&actual.pointer("/then/request/fields/policy/value")
+            .is_some_and(|p|p==crate::native_program::voice_pitch_realization::SCORE_POLICY);
+        let speech=if score{&actual["else"]}else{actual};
+        let dry=speech.pointer("/else/fields/audio").ok_or("E_INCOMPATIBLE: exact own-wave disabled arm")?;
         let marker=json!({"op":"get","value":{"op":"input","path":""},"path":format!("/{port}"),"default":constant(Value::Null)});
         let correct=json!({"op":operation,"request":{"op":"record","fields":{
             "policy":constant(json!(policy)),"tensor":dry,"performance":named("performance"),"timeline":named("timeline"),"sampleRate":constant(json!(rate))
         }}});
         let default=json!({"op":"record","fields":{"audio":dry,"proof":constant(Value::Null)}});
         let expected=json!({"op":"if","condition":{"op":"compare","operator":"eq","args":[marker,constant(json!(policy))]},"then":correct,"else":default});
+        let expected=if score{crate::native_program::voice_pitch_realization::score_wrapper(dry.clone(),rate as u64,expected)}else{expected};
         if *actual!=expected{return Ok(false)}
         consumer=index;route=dry;
     }

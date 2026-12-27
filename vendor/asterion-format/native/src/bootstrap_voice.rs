@@ -439,6 +439,7 @@ fn window(
     if pitch_realization{
         crate::native_program::voice_pitch_realization::bind(&mut program,rate)?;
         templates["productionContract"]["inputs"]["voicePitchRealizationPolicy"]=contract("e06","produce/voice",&["voicePitchRealizationPolicy"],&[])["inputs"]["voicePitchRealizationPolicy"].clone();
+        templates["productionContract"]["inputs"]["voiceScorePitchRealizationPolicy"]=contract("e06","produce/voice",&["voiceScorePitchRealizationPolicy"],&[])["inputs"]["voiceScorePitchRealizationPolicy"].clone();
     }
     let spectral_realization=measured_performance&&src["voiceSpectralEnvelope"]=="asterion.voice-observed-spectral-envelope/1";
     if spectral_realization{
@@ -534,7 +535,10 @@ fn window(
         if matches!(src["voicePitchContour"].as_str(),Some("asterion.voice-observed-pitch-contour/1"|"asterion.voice-observed-relative-pitch-contour/1")){
             if dimension(&spec["context_width"])?<96{return Err("E_MODEL: acquired Voice expressive pitch bank extent".into())}
             production_card["prosodyPitchProjection"]=src["voicePitchContour"].clone();
-            if pitch_realization{production_card["pitchRealizationPolicy"]=json!(crate::native_program::voice_pitch_realization::POLICY);}
+            if pitch_realization{
+                production_card["pitchRealizationPolicy"]=json!(crate::native_program::voice_pitch_realization::POLICY);
+                production_card["scorePitchRealizationPolicy"]=json!(crate::native_program::voice_pitch_realization::SCORE_POLICY);
+            }
         }
         if src["voiceSpectralEnvelope"]=="asterion.voice-observed-spectral-envelope/1"{
             if dimension(&spec["context_width"])?<128{return Err("E_MODEL: acquired Voice spectral envelope bank extent".into())}

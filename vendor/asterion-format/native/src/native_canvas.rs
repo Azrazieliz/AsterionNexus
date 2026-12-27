@@ -692,7 +692,12 @@ impl NativeSession{
             q["mode"]!="layout"||q["artworkLattice"]["kind"]!="velocity"){
             return Err("E_SCOPE: actual source-free authored Foundation subject context".into());
         }
-        if q["mode"]=="inspect"{if relational_available{config["artworkRelationalContext"]=json!(crate::native_session::initial_acquisition::RELATIONAL_PAGES);config["artworkScopedContext"]=json!(scoped_context::SCHEMA);}
+        let hybrid_subjects=q["artworkHybridSubjectContext"]==scoped_context::HYBRID;
+        if q.get("artworkHybridSubjectContext").is_some()&&(!hybrid_subjects||
+            !(scoped_context||foundation_scope.is_some()||q["mode"]=="artworkSubjectLocalizer")){
+            return Err("E_SCOPE: exact pinned hybrid subject context".into());
+        }
+        if q["mode"]=="inspect"{if relational_available{config["artworkRelationalContext"]=json!(crate::native_session::initial_acquisition::RELATIONAL_PAGES);config["artworkScopedContext"]=json!(scoped_context::SCHEMA);config["artworkHybridSubjectContext"]=json!(scoped_context::HYBRID);}
             if subject_available{config["artworkFoundationSubjectContext"]=json!(scoped_context::FOUNDATION);}return Ok(config)}
         if q["mode"]=="artworkPhysicalReference"{
             if !studio||artwork.is_some()||correction{return Err("E_SCOPE: authored Artwork physical reference observation".into());}
@@ -807,7 +812,8 @@ impl NativeSession{
             if !studio||artwork.is_some()||correction{return Err("E_SCOPE: optional actual Artwork tentative subject observation".into());}
             let construction=&q["artworkConstruction"];let subjects=construction["characters"].as_array().ok_or("E_EVIDENCE: selected K01 character roster")?;
             let selected=subjects.iter().map(|r|operative::field(r,"id").map(str::to_owned)).collect::<Result<Vec<_>>>()?;
-            for id in &selected{if scene_review::subject_bounds(&construction["scene"],id,b)?.is_some(){return Err("E_SCOPE: tentative subject localization cannot replace authored apertures".into());}}
+            let (authored,distinct)=scoped_context::authored_apertures(construction,b)?;
+            if !distinct||authored.iter().all(Option::is_some)||(!hybrid_subjects&&authored.iter().any(Option::is_some)){return Err("E_SCOPE: tentative subject localization requires unplaced distinct selected subjects".into());}
             let source=&q["candidate"];let parent=operative::field(source,"parentRasterSha256")?;
             let frame:[usize;2]=serde_json::from_value(source["canvas"].clone())?;
             if frame.contains(&0)||source["width"]!=w||source["height"]!=h||parent.len()!=64{return Err("E_SHAPE: exact localizer parent overview".into());}
@@ -832,6 +838,7 @@ impl NativeSession{
             for y in 0..lh{b.check()?;for x in 0..lw{
                 if !(y*dy..(y+1)*dy).any(|j|(x*dx..(x+1)*dx).any(|i|raw[(j*w+i)*4+3]>0)){cells[y*lw+x]=Value::Null;}
             }}
+            if hybrid_subjects{scoped_context::protect_candidate_support(&mut result,&authored,frame,[lw,lh],b)?;}
             result["projectionSha256"]=json!(projection);result["canvas"]=json!(frame);result["producerRevision"]=json!(self.source.revision());
             result["artworkHead"]=json!(label);result["digest"]=json!(operative::digest_metered("artwork-tentative-subject-support/1",&result,&mut |n|b.charge(n,0))?);
             b.output(&result)?;return Ok(result);
@@ -1442,14 +1449,14 @@ impl NativeSession{
             let bytes=(subjects as u64).checked_mul(lh as u64).and_then(|v|v.checked_mul(lw as u64)).and_then(|v|v.checked_mul(2*(std::mem::size_of::<Value>()as u64+4))).and_then(|v|v.checked_add(construction_pages.len()as u64*64)).ok_or("E_LIMIT: actual local appearance scope workspace")?;
             if bytes>0{_scoped_memory=Some(self.reserve_external(bytes)?);}
             let (pages,weights,proof)=if let Some(frame)=foundation_scope{
-                scoped_context::route_foundation(construction_pages,&q["artworkConstruction"],if whole_frame_velocity.is_some(){[0,0,cw,ch]}else{[x,y,w,h]},[cw,ch],[lw,lh],frame,b)?
+                scoped_context::route_foundation(construction_pages,&q["artworkConstruction"],if whole_frame_velocity.is_some(){[0,0,cw,ch]}else{[x,y,w,h]},[cw,ch],[lw,lh],frame,hybrid_subjects,b)?
             }else if let Some(support)=q.get("artworkTentativeSubjectSupport"){
                 if !matches!(artwork,Some(ArtworkPhase::FineConstruction|ArtworkPhase::FinalCoherence))||support["producerRevision"]!=self.source.revision()||
                     support["artworkHead"]!=label||support["candidateSha256"]!=q["artworkTentativeParentSha256"]{
                     return Err("E_STALE: actual tentative subject support belongs to another candidate".into());
                 }
-                scoped_context::route_tentative(construction_pages,&q["artworkConstruction"],[x,y,w,h],[cw,ch],[lw,lh],support,b)?
-            }else{scoped_context::route(construction_pages,&q["artworkConstruction"],[x,y,w,h],[cw,ch],[lw,lh],b)?};
+                scoped_context::route_tentative(construction_pages,&q["artworkConstruction"],[x,y,w,h],[cw,ch],[lw,lh],support,hybrid_subjects,b)?
+            }else{scoped_context::route(construction_pages,&q["artworkConstruction"],[x,y,w,h],[cw,ch],[lw,lh],hybrid_subjects,b)?};
             construction_pages=pages;scoped_receipt=proof;Some(weights)
         }else{
             // Scope annotations are private acquired-page metadata, never

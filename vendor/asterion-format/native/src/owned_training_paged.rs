@@ -473,6 +473,11 @@ fn attention_forward_run(index:usize,count:usize,s:&[Vec<usize>],attrs:&Value,
     })
 }
 
+#[cfg(test)]
+pub(super) fn check_complete_reference(store:&dyn CheckpointStorage,op:&str,records:&[Value],expected:&Tensor,attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    operator_tiles::check_complete_reference(store,op,records,expected,attrs,b,c)
+}
+
 /// CPU convolution stripes consume each authenticated weight once for a
 /// horizontal output band. A lane retains exactly the scalar reference's
 /// bias, channel and kernel contribution order in f64. The band never

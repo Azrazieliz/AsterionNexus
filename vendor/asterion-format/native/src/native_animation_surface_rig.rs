@@ -1,7 +1,8 @@
 //! Enroll a skin on actual imported unskinned geometry using independent
 //! source rig/surface correspondence. The donor provides observed joint
-//! locations, hierarchy and skin fields; arbitrary static silhouettes do
-//! not establish their own physical joint pivots or deformation laws.
+//! locations, hierarchy and skin fields. Proportion-changed surfaces can
+//! reuse that field after an exact axis fit or reciprocal local projection;
+//! neither establishes independently measured target anatomy.
 use super::*;
 
 const EPS:f64=32.*f32::EPSILON as f64;
@@ -15,6 +16,9 @@ impl Box3{
     fn span(self)->f64{norm(sub(self.hi,self.lo))}
     fn near(self,p:Vec3)->bool{(0..3).all(|i|p[i]>=self.lo[i]-EPS&&p[i]<=self.hi[i]+EPS)}
     fn normalize(self,p:Vec3)->Vec3{scale(sub(p,self.centre()),1./self.span())}
+    fn distance(self,p:Vec3)->f64{
+        norm(std::array::from_fn(|i|(self.lo[i]-p[i]).max(p[i]-self.hi[i]).max(0.)))
+    }
 }
 fn point(m:Matrix,p:Vec3)->Vec3{std::array::from_fn(|r|m[r][3]+(0..3).map(|k|m[r][k]*p[k]).sum::<f64>())}
 struct Part{node:usize,mesh:usize,primitive:usize,points:Vec<Vec3>,triangles:Vec<[usize;3]>,skin:Option<Vec<Weights>>}
@@ -34,7 +38,11 @@ fn surface(doc:&gltf::Document,bin:&[u8],donor:Option<&Rig>,b:&mut Numeric,c:&At
             Some(node.skin().unwrap().joints().map(|j|source.joint_index[j.index()].ok_or("E_BINDING: actual source skin palette")).collect::<std::result::Result<Vec<_>,_>>()?)
         }else{None};
         for primitive in mesh.primitives(){
-            if primitive.mode()!=gltf::mesh::Mode::Triangles||primitive.morph_targets().len()>0{return Err("E_CAPABILITY: surface rig enrollment needs actual rest triangles without separate morph bases".into());}
+            // The skin belongs to the original base/bind POSITION rows.
+            // glTF morph deltas are applied before skinning. They remain
+            // untouched when a source-supported skin is added; they are
+            // not reinterpreted as base vertices or as joint observations.
+            if primitive.mode()!=gltf::mesh::Mode::Triangles{return Err("E_CAPABILITY: surface rig enrollment needs actual base rest triangles".into());}
             let reader=primitive.reader(|v|if v.index()==0{Some(bin)}else{None});
             let positions=reader.read_positions().ok_or("E_EVIDENCE: original mesh positions")?;let count=positions.len();
             b.reserve((count as u64).checked_mul(96).ok_or("E_LIMIT: original geometric correspondence workset")?)?;
@@ -76,6 +84,29 @@ fn surface(doc:&gltf::Document,bin:&[u8],donor:Option<&Rig>,b:&mut Numeric,c:&At
 
 #[derive(Clone)]struct Triangle{points:[Vec3;3],weights:[Weights;3],bounds:Box3}
 impl Triangle{
+    fn normal(&self)->Vec3{cross(sub(self.points[1],self.points[0]),sub(self.points[2],self.points[0]))}
+    fn extent(&self)->f64{(0..3).map(|i|norm(sub(self.points[i],self.points[(i+1)%3]))).fold(0.,f64::max)}
+    fn closest(&self,p:Vec3)->Option<([f64;3],Vec3,f64)>{
+        // Independent closest point on the *actual* source face, including
+        // boundary segments. The interpolation always uses a nonnegative
+        // barycentric partition, never an extrapolated nearest-bone vote.
+        let [a,z,w]=self.points;let u=sub(z,a);let v=sub(w,a);let q=sub(p,a);
+        let uu=dot(u,u);let uv=dot(u,v);let vv=dot(v,v);let det=uu*vv-uv*uv;
+        if det<=0.||!det.is_finite(){return None;}
+        let beta=(dot(q,u)*vv-dot(q,v)*uv)/det;let gamma=(dot(q,v)*uu-dot(q,u)*uv)/det;
+        let alpha=1.-beta-gamma;
+        if [alpha,beta,gamma].iter().all(|v|v.is_finite()&&*v>=0.){
+            let hit=add(add(scale(a,alpha),scale(z,beta)),scale(w,gamma));
+            return Some(([alpha,beta,gamma],hit,norm(sub(p,hit))));
+        }
+        let mut best=None::<([f64;3],Vec3,f64)>;
+        for i in 0..3{let j=(i+1)%3;let a=self.points[i];let d=sub(self.points[j],a);let n=dot(d,d);
+            if n<=0.||!n.is_finite(){continue;}
+            let t=(dot(sub(p,a),d)/n).clamp(0.,1.);let hit=add(a,scale(d,t));let distance=norm(sub(p,hit));
+            if distance.is_finite()&&best.is_none_or(|v|distance<v.2){let mut coefficients=[0.;3];coefficients[i]=1.-t;coefficients[j]=t;
+                best=Some((coefficients,hit,distance));}
+        }best
+    }
     fn sample(&self,p:Vec3)->Option<Weights>{
         let [a,z,w]=self.points;let u=sub(z,a);let v=sub(w,a);let q=sub(p,a);
         let uu=dot(u,u);let uv=dot(u,v);let vv=dot(v,v);let det=uu*vv-uv*uv;
@@ -115,15 +146,195 @@ impl Tree{
             Self::Branch(bounds,a,z)=>if bounds.near(p){a.query(p,triangles,result,b,c)?;z.query(p,triangles,result,b,c)?;},
         }Ok(())
     }
+    fn bounds(&self)->Box3{match self{Self::Leaf(bounds,_)|Self::Branch(bounds,..)=>*bounds}}
+    fn nearest(&self,p:Vec3,normal:Vec3,triangles:&[Triangle],weighted:bool,result:&mut Nearest,b:&mut Numeric,c:&AtomicBool)->Result<()>{
+        b.charge(32,c)?;
+        if result.hit.is_some_and(|h|self.bounds().distance(p)>h.distance+EPS){return Ok(());}
+        match self{
+            Self::Leaf(_,ids)=>for &i in ids{
+                let face=&triangles[i];b.charge(192,c)?;
+                if result.hit.is_some_and(|h|face.bounds.distance(p)>h.distance+EPS){continue;}
+                let Some((weights,point,distance))=face.closest(p)else{continue;};
+                if !distance.is_finite(){continue;}
+                let hit=Hit{face:i,coefficients:weights,point,distance};
+                if result.hit.is_none_or(|h|distance<h.distance-EPS){result.hit=Some(hit);result.conflict=false;continue;}
+                let old=result.hit.unwrap();
+                if (old.distance-distance).abs()>EPS{continue;}
+                if weighted{
+                    let influences=face.weights.iter().chain(&triangles[old.face].weights).map(|w|w.len()as u64).sum::<u64>();
+                    b.charge(influences.checked_mul(48).ok_or("E_LIMIT: actual competing donor skin influences")?,c)?;
+                    if discrepancy(&hit.weights(triangles),&old.weights(triangles))>EPS*4.{result.conflict=true;}
+                }
+                // Shared mesh edges can give several equally close samples.
+                // Keep an actual facing face where the field agrees, never
+                // settle a competing skin field by triangle ordinal.
+                let facing=dot(face.normal(),normal)>0.;let previous=dot(triangles[old.face].normal(),normal)>0.;
+                if (facing&&!previous)||(facing==previous&&distance<old.distance){result.hit=Some(hit);}
+            },
+            Self::Branch(_,a,z)=>{
+                let (first,second)=if a.bounds().distance(p)<=z.bounds().distance(p){(a,z)}else{(z,a)};
+                first.nearest(p,normal,triangles,weighted,result,b,c)?;
+                second.nearest(p,normal,triangles,weighted,result,b,c)?;
+            }
+        }Ok(())
+    }
 }
+#[derive(Clone,Copy)]struct Hit{face:usize,coefficients:[f64;3],point:Vec3,distance:f64}
+impl Hit{
+    fn weights(self,triangles:&[Triangle])->Weights{
+        let row=&triangles[self.face].weights;let mut result=blend([&row[0],&row[1],&row[2]],self.coefficients);
+        result.retain(|_,w|*w>0.);let sum=result.values().sum::<f64>();
+        if sum.is_finite()&&sum>0.{for w in result.values_mut(){*w/=sum;}}
+        result
+    }
+}
+#[derive(Default)]struct Nearest{hit:Option<Hit>,conflict:bool}
 fn discrepancy(a:&Weights,z:&Weights)->f64{a.iter().map(|(i,w)|(w-z.get(i).copied().unwrap_or(0.)).abs()).sum::<f64>()+
     z.iter().filter(|(i,_)|!a.contains_key(i)).map(|(_,w)|w.abs()).sum::<f64>()}
 fn blend(rows:[&Weights;3],coefficient:[f64;3])->Weights{
     let mut result=Weights::new();for (w,scale)in rows.into_iter().zip(coefficient){for (&j,&v)in w{*result.entry(j).or_default()+=v*scale;}}result
 }
-fn query(tree:&Tree,p:Vec3,triangles:&[Triangle],b:&mut Numeric,c:&AtomicBool)->Result<Weights>{
-    let mut result=None;tree.query(p,triangles,&mut result,b,c)?;
-    result.ok_or_else(||"E_EVIDENCE: target surface is not supported by actual donor geometry in the aligned source frame".into())
+fn query(tree:&Tree,p:Vec3,triangles:&[Triangle],b:&mut Numeric,c:&AtomicBool)->Result<Option<Weights>>{
+    let mut result=None;tree.query(p,triangles,&mut result,b,c)?;Ok(result)
+}
+
+#[derive(Clone,Copy)]struct Alignment{scale:Vec3,translation:Vec3,axis_fitted:bool}
+impl Alignment{
+    fn new(source:Box3,target:Box3,axis_fitted:bool)->Option<Self>{
+        let uniform=target.span()/source.span();
+        if !uniform.is_finite()||uniform<=0.{return None;}
+        let mut scale=[uniform;3];
+        if axis_fitted{
+            for i in 0..3{
+                let a=source.hi[i]-source.lo[i];let z=target.hi[i]-target.lo[i];
+                let flat_a=a<=EPS*source.span();let flat_z=z<=EPS*target.span();
+                if flat_a!=flat_z{return None;}
+                if !flat_a{scale[i]=z/a;}
+            }
+        }
+        if scale.iter().any(|v|!v.is_finite()||*v<=0.){return None;}
+        let a=source.centre();let z=target.centre();
+        let translation=std::array::from_fn(|i|z[i]-a[i]*scale[i]);
+        translation.iter().all(|v|v.is_finite()).then_some(Self{scale,translation,axis_fitted})
+    }
+    fn normalized(self,p:Vec3,source:Box3,target:Box3)->Vec3{
+        // Subtract the actual source frame before applying scale; an
+        // irrelevant large target world origin must not destroy precision.
+        let relative=sub(p,source.centre());
+        std::array::from_fn(|i|relative[i]*self.scale[i]/target.span())
+    }
+}
+fn triangles(surface:&Surface,normalize:impl Fn(Vec3)->Vec3,b:&mut Numeric,c:&AtomicBool)->Result<Vec<Triangle>>{
+    let mut result=Vec::new();
+    for part in &surface.parts{
+        for &face in &part.triangles{
+            b.charge(128,c)?;let p=face.map(|i|normalize(part.points[i]));
+            if norm(cross(sub(p[1],p[0]),sub(p[2],p[0])))==0.{continue;}
+            let mut bounds=Box3::empty();for &x in &p{bounds.include(x);}
+            let row=face.map(|i|part.skin.as_ref().map(|w|w[i].clone()).unwrap_or_default());
+            let memory=row.iter().map(|w|w.len()as u64*64).sum::<u64>();
+            b.reserve(memory.checked_add(384).ok_or("E_LIMIT: actual triangular surface field")?)?;
+            result.push(Triangle{points:p,weights:row,bounds});
+        }
+    }
+    Ok(result)
+}
+fn tree(triangles:&[Triangle],b:&mut Numeric,c:&AtomicBool)->Result<Tree>{
+    if triangles.is_empty(){return Err("E_EVIDENCE: original surface has no nondegenerate triangles".into());}
+    b.reserve((triangles.len()as u64).checked_mul(256).ok_or("E_LIMIT: actual surface spatial tree")?)?;
+    Tree::build((0..triangles.len()).collect(),triangles,b,c)
+}
+#[derive(Default)]struct SurfaceWitness{vertices:usize,heldout:usize,reverse:usize,max_distance:f64,max_reciprocal:f64,max_field_error:f64,max_baseline_error:f64}
+struct Field{rows:Vec<Vec<Weights>>,witness:SurfaceWitness,alignment:Alignment,projected:bool}
+impl Field{
+    fn live_bytes(&self)->Result<u64>{
+        self.rows.iter().flatten().try_fold(0u64,|size,w|size.checked_add((w.len()as u64).checked_mul(64)?.checked_add(64)?))
+            .ok_or_else(||"E_LIMIT: retained donor field memory".into())
+    }
+}
+/// Reciprocal support in both observed meshes. Distance is compared against
+/// the actual local face/incident edge extent, not the overall object or an
+/// arbitrary nearest-bone radius. A contrary facing face, competing skin
+/// field or excessive sideways round-trip cannot silently attach a limb.
+fn project(p:Vec3,normal:Vec3,local_extent:f64,destination:&[Triangle],to:&Tree,source:&[Triangle],from:&Tree,
+    destination_weighted:bool,source_weighted:bool,witness:&mut SurfaceWitness,b:&mut Numeric,c:&AtomicBool)->Result<Option<Hit>>{
+    if local_extent<=0.||norm(normal)<=0.{return Ok(None);}
+    let mut nearest=Nearest::default();to.nearest(p,normal,destination,destination_weighted,&mut nearest,b,c)?;
+    let Some(hit)=nearest.hit else{return Ok(None)};
+    let face=&destination[hit.face];
+    if nearest.conflict||dot(face.normal(),normal)<=0.||hit.distance>local_extent.min(face.extent())+EPS{return Ok(None);}
+    let mut reverse=Nearest::default();from.nearest(hit.point,face.normal(),source,source_weighted,&mut reverse,b,c)?;
+    let Some(back)=reverse.hit else{return Ok(None)};let round_trip=norm(sub(back.point,p));
+    if reverse.conflict||dot(source[back.face].normal(),face.normal())<=0.||
+        round_trip>hit.distance+EPS*8.||back.distance>local_extent.min(face.extent())+EPS{return Ok(None);}
+    witness.max_distance=witness.max_distance.max(hit.distance);witness.max_reciprocal=witness.max_reciprocal.max(round_trip);
+    Ok(Some(hit))
+}
+fn build_fields(source:&Surface,target:&Surface,alignment:Alignment,projected:bool,b:&mut Numeric,c:&AtomicBool)->Result<Option<Field>>{
+    let donor=triangles(source,|p|alignment.normalized(p,source.bounds,target.bounds),b,c)?;let donor_tree=tree(&donor,b,c)?;
+    let target_triangles=if projected{triangles(target,|p|target.bounds.normalize(p),b,c)?}else{Vec::new()};
+    let target_tree=if projected{Some(tree(&target_triangles,b,c)?)}else{None};
+    let mut fields=Vec::<Vec<Weights>>::new();let mut witness=SurfaceWitness::default();
+    for part in &target.parts{
+        b.reserve((part.points.len()as u64).checked_mul(96).ok_or("E_LIMIT: local target surface correspondence workset")?)?;
+        let points=part.points.iter().map(|&p|target.bounds.normalize(p)).collect::<Vec<_>>();
+        let mut normals=vec![ZERO;points.len()];let mut extents=vec![0f64;points.len()];
+        if projected{for &face in &part.triangles{
+            b.charge(96,c)?;let [a,z,w]=face.map(|i|points[i]);let n=cross(sub(z,a),sub(w,a));
+            let extent=norm(sub(z,a)).max(norm(sub(w,a))).max(norm(sub(w,z)));
+            if norm(n)==0.{continue;}
+            for &i in &face{normals[i]=add(normals[i],n);extents[i]=extents[i].max(extent);}
+        }}
+        let mut rows=Vec::new();
+        for (i,&p)in points.iter().enumerate(){
+            let w=if let Some(back)=target_tree.as_ref(){
+                let Some(hit)=project(p,normals[i],extents[i],&donor,&donor_tree,&target_triangles,back,true,false,&mut witness,b,c)?else{return Ok(None)};
+                let influences=donor[hit.face].weights.iter().map(|w|w.len()as u64).sum::<u64>();b.charge(influences.checked_mul(48).ok_or("E_LIMIT: donor projected influence field")?,c)?;
+                hit.weights(&donor)
+            }else{
+                let Some(w)=query(&donor_tree,p,&donor,b,c)?else{return Ok(None)};w
+            };
+            b.reserve((w.len()as u64).checked_mul(64).and_then(|v|v.checked_add(64)).ok_or("E_LIMIT: actual target influence field")?)?;
+            rows.push(w);witness.vertices+=1;
+        }
+        // Verify face centers and edges not used to fit vertex attributes.
+        // On projected geometry compare the smooth transferred field with
+        // an independently observed donor field and the best local
+        // nearest-vertex estimate, rather than asserting exact equality.
+        for &face in &part.triangles{
+            let p=face.map(|i|points[i]);let w=face.map(|i|&rows[i]);let normal=cross(sub(p[1],p[0]),sub(p[2],p[0]));
+            if norm(normal)==0.{continue;}
+            let extent=norm(sub(p[1],p[0])).max(norm(sub(p[2],p[0]))).max(norm(sub(p[2],p[1])));
+            for coefficient in [[1./3.;3],[0.5,0.5,0.],[0.5,0.,0.5],[0.,0.5,0.5]]{
+                b.charge(96,c)?;let q=(0..3).fold(ZERO,|v,i|add(v,scale(p[i],coefficient[i])));
+                let actual=if let Some(back)=target_tree.as_ref(){
+                    let Some(hit)=project(q,normal,extent,&donor,&donor_tree,&target_triangles,back,true,false,&mut witness,b,c)?else{return Ok(None)};
+                    let influences=donor[hit.face].weights.iter().map(|w|w.len()as u64).sum::<u64>();b.charge(influences.checked_mul(48).ok_or("E_LIMIT: actual held-out donor influence sample")?,c)?;
+                    hit.weights(&donor)
+                }else{let Some(w)=query(&donor_tree,q,&donor,b,c)?else{return Ok(None)};w};
+                let error=discrepancy(&actual,&blend(w,coefficient));
+                witness.max_field_error=witness.max_field_error.max(error);
+                if projected{
+                    let nearest=(0..3).map(|i|norm(sub(p[i],q))).fold(f64::INFINITY,f64::min);
+                    let baseline=(0..3).filter(|&i|norm(sub(p[i],q))<=nearest+EPS).map(|i|discrepancy(w[i],&actual)).fold(f64::INFINITY,f64::min);
+                    witness.max_baseline_error=witness.max_baseline_error.max(baseline);
+                    if error>baseline+EPS*4.{return Ok(None);}
+                }else if error>EPS*4.{return Ok(None);}
+                witness.heldout+=1;
+            }
+        }
+        fields.push(rows);
+    }
+    if witness.heldout==0{return Ok(None);}
+    // Also cover the source's actual nondegenerate face interiors. Without
+    // reverse coverage a nearby unrelated surface subset could satisfy
+    // every target-only query; it is not sufficient donor evidence.
+    if let Some(back)=target_tree.as_ref(){for face in &donor{
+        let p=scale(add(add(face.points[0],face.points[1]),face.points[2]),1./3.);
+        if project(p,face.normal(),face.extent(),&target_triangles,back,&donor,&donor_tree,false,true,&mut witness,b,c)?.is_none(){return Ok(None);}
+        witness.reverse+=1;
+    }}
+    Ok(Some(Field{rows:fields,witness,alignment,projected}))
 }
 fn accessor(j:&mut Value,bin:&mut Vec<u8>,data:&[u8],kind:&str,component:u32,count:usize,b:&mut Numeric,c:&AtomicBool)->Result<usize>{
     b.reserve(data.len()as u64+512)?;b.charge(data.len()as u64*4,c)?;
@@ -137,46 +348,20 @@ fn accessor(j:&mut Value,bin:&mut Vec<u8>,data:&[u8],kind:&str,component:u32,cou
 pub(super) fn enroll(raw:&[u8],tdoc:&gltf::Document,tjson:&Value,tbin:&[u8],donor:&Rig,sdoc:&gltf::Document,sbin:&[u8],b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     if tdoc.animations().len()!=0{return Err("E_CAPABILITY: target already has independently authored animations; no silent rig enrollment over those tracks".into());}
     let source=surface(sdoc,sbin,Some(donor),b,c)?;let target=surface(tdoc,tbin,None,b,c)?;
-    let source_span=source.bounds.span();let target_span=target.bounds.span();let ratio=target_span/source_span;
-    if !ratio.is_finite()||ratio<=0.{return Err("E_NUMERIC: actual source/target object scale".into());}
-    // Exact geometry support after corresponding rest-frame scale and
-    // translation, not a guessed semantic assignment of an unrelated mesh.
-    let mut triangles=Vec::new();
-    for part in &source.parts{let weights=part.skin.as_ref().unwrap();
-        for &face in &part.triangles{
-            b.charge(128,c)?;let p=face.map(|i|source.bounds.normalize(part.points[i]));
-            if norm(cross(sub(p[1],p[0]),sub(p[2],p[0])))==0.{continue;}
-            let mut bounds=Box3::empty();for &x in &p{bounds.include(x);}
-            let row=face.map(|i|weights[i].clone());let memory=row.iter().map(|w|w.len()as u64*64).sum::<u64>();
-            b.reserve(memory.checked_add(384).ok_or("E_LIMIT: actual donor triangular influence field")?)?;
-            triangles.push(Triangle{points:p,weights:row,bounds});
-        }
+    let uniform=Alignment::new(source.bounds,target.bounds,false).ok_or("E_NUMERIC: original source/target geometric alignment")?;
+    let axes=Alignment::new(source.bounds,target.bounds,true).filter(|a|a.scale!=uniform.scale);
+    // Exact uniform proof remains first. The additional routes only
+    // handle a formerly unresolved source/target correspondence.
+    let mut field=b.with_live_scope(|b|build_fields(&source,&target,uniform,false,b,c))?;
+    if field.is_none(){if let Some(axis)=axes{field=b.with_live_scope(|b|build_fields(&source,&target,axis,false,b,c))?;}}
+    if field.is_none(){
+        let alignment=axes.unwrap_or(uniform);
+        field=b.with_live_scope(|b|build_fields(&source,&target,alignment,true,b,c))?;
+        if field.is_none()&&axes.is_some(){field=b.with_live_scope(|b|build_fields(&source,&target,uniform,true,b,c))?;}
     }
-    if triangles.is_empty(){return Err("E_EVIDENCE: donor has no nondegenerate weighted surface".into());}
-    b.reserve((triangles.len()as u64).checked_mul(256).ok_or("E_LIMIT: actual donor spatial tree")?)?;
-    let tree=Tree::build((0..triangles.len()).collect(),&triangles,b,c)?;
-    let mut fields=Vec::<Vec<Weights>>::new();let mut vertices=0usize;let mut heldout=0usize;
-    for part in &target.parts{
-        let mut rows=Vec::new();for &p in &part.points{
-            let w=query(&tree,target.bounds.normalize(p),&triangles,b,c)?;
-            b.reserve((w.len()as u64).checked_mul(64).and_then(|v|v.checked_add(64)).ok_or("E_LIMIT: actual target influence field")?)?;
-            rows.push(w);vertices+=1;
-        }
-        // Verify support at independently sampled face interiors and edge
-        // midpoints, not merely coincident vertex coordinates. A topology
-        // change whose interpolated deformation law disagrees is unresolved.
-        for &face in &part.triangles{let p=face.map(|i|target.bounds.normalize(part.points[i]));let w=face.map(|i|&rows[i]);
-            if norm(cross(sub(p[1],p[0]),sub(p[2],p[0])))==0.{continue;}
-            for coefficient in [[1./3.;3],[0.5,0.5,0.],[0.5,0.,0.5],[0.,0.5,0.5]]{
-                b.charge(96,c)?;let q=(0..3).fold(ZERO,|v,i|add(v,scale(p[i],coefficient[i])));
-                let actual=query(&tree,q,&triangles,b,c)?;
-                if discrepancy(&actual,&blend(w,coefficient))>EPS*4.{return Err("E_EVIDENCE: target topology does not preserve the donor's actual surface deformation field".into());}
-                heldout+=1;
-            }
-        }
-        fields.push(rows);
-    }
-    if heldout==0{return Err("E_EVIDENCE: no nondegenerate target surface deformation witnesses".into());}
+    let field=field.ok_or("E_EVIDENCE: no complete exact or reciprocal surface-supported donor deformation field")?;
+    b.reserve(field.live_bytes()?)?;
+    let Field{rows:fields,witness,alignment,projected}=field;
     b.reserve(crate::native_program::value_bytes(tjson,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
     let mut j=tjson.clone();b.reserve(tbin.len()as u64)?;let mut bin=tbin.to_vec();
     if j["skins"].is_null(){j["skins"]=json!([]);}
@@ -185,10 +370,10 @@ pub(super) fn enroll(raw:&[u8],tdoc:&gltf::Document,tjson:&Value,tbin:&[u8],dono
     let mut needed=BTreeSet::new();for &node in &donor.joints{let mut current=Some(node);while let Some(i)=current{needed.insert(i);current=donor.parents[i];}}
     let start=j["nodes"].as_array().ok_or("E_SHAPE: target original nodes")?.len();
     let map=donor.order.iter().copied().filter(|i|needed.contains(i)).enumerate().map(|(k,i)|(i,start+1+k)).collect::<BTreeMap<_,_>>();
-    let shift=sub(target.bounds.centre(),scale(source.bounds.centre(),ratio));
-    let transform=reconstruct(shift,QID,[ratio;3]);
+    let shift=alignment.translation;
+    let transform=reconstruct(shift,QID,alignment.scale);
     let roots=donor.order.iter().copied().filter(|i|needed.contains(i)&&donor.parents[*i].is_none()).map(|i|map[&i]).collect::<Vec<_>>();
-    j["nodes"].as_array_mut().unwrap().push(json!({"name":"Asterion exact source rig enrollment","translation":shift,"scale":[ratio,ratio,ratio],"children":roots}));
+    j["nodes"].as_array_mut().unwrap().push(json!({"name":"Asterion source surface rig enrollment","translation":shift,"scale":alignment.scale,"children":roots}));
     j["scenes"][target.scene]["nodes"].as_array_mut().ok_or("E_SHAPE: target original scene roots")?.push(json!(start));
     for &i in &donor.order{if !needed.contains(&i){continue;}b.charge(128,c)?;
         let mut row=json!({});if let Some(name)=sdoc.nodes().nth(i).and_then(|n|n.name().map(str::to_owned)){row["name"]=json!(name);}
@@ -235,7 +420,48 @@ pub(super) fn enroll(raw:&[u8],tdoc:&gltf::Document,tjson:&Value,tbin:&[u8],dono
     let rig=Rig::read(&doc,&j,embedded,b,c)?;
     if rig.joints.len()!=donor.joints.len(){return Err("E_INTEGRITY: actual enrolled original joint roster changed".into());}
     Ok((derivative,json!({"schema":"asterion.e04-source-surface-rig-enrollment/1","originalSha256":format!("{:x}",Sha256::digest(raw)),
-        "sourceJointCount":donor.joints.len(),"targetVertexCorrespondences":vertices,"independentFaceFieldWitnesses":heldout,
-        "alignedOriginalUniformScale":ratio,"alignedOriginalTranslation":shift,"exactTargetOriginalBinaryRetained":true,
+        "sourceJointCount":donor.joints.len(),"targetVertexCorrespondences":witness.vertices,"independentFaceFieldWitnesses":witness.heldout,
+        "reverseDonorFaceWitnesses":witness.reverse,
+        "alignedOriginalUniformScale":(!alignment.axis_fitted).then_some(alignment.scale[0]),"alignedOriginalScaleXYZ":alignment.scale,"alignedOriginalTranslation":shift,
+        "surfaceCorrespondence":if projected{"bidirectional-local-surface-projection"}else if alignment.axis_fitted{"exact-axis-proportion-alignment"}else{"exact-uniform-alignment"},
+        "maximumNormalizedSurfaceDistance":witness.max_distance,"maximumNormalizedRoundTripError":witness.max_reciprocal,
+        "maximumHeldoutInfluenceL1":witness.max_field_error,"maximumHeldoutNearestVertexBaselineL1":projected.then_some(witness.max_baseline_error),
+        "inferredSurfaceCorrespondence":projected,"targetJointPositionsIndependentlyMeasured":false,"exactTargetOriginalBinaryRetained":true,
+        "originalMorphBasisRetained":true,"surfaceCorrespondenceUsesBaseBindPositions":true,
         "actualBindResidual":rig.bind_error,"independentUnseenDeformationVerified":false,"arbitraryShapeJointInferenceClaimed":false})))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn surface_from(points:Vec<Vec3>,faces:Vec<[usize;3]>,skin:Option<Vec<Weights>>)->Surface{
+        let mut bounds=Box3::empty();for &p in &points{bounds.include(p);}
+        Surface{scene:0,world:vec![identity()],parts:vec![Part{node:0,mesh:0,primitive:0,points,triangles:faces,skin}],bounds}
+    }
+    fn weights(u:f64)->Weights{
+        [(0,1.-u),(1,u)].into_iter().filter(|(_,w)|*w>0.).collect()
+    }
+    #[test]fn remodeled_tessellation_transfers_actual_continuous_donor_skin_field()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Numeric::new(1<<24,1<<26);
+        let source=surface_from(vec![[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]],
+            vec![[0,1,2],[0,2,3]],Some(vec![weights(0.),weights(1.),weights(1.),weights(0.)]));
+        let target=surface_from(vec![[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.],[0.5,0.5,0.03]],
+            vec![[0,1,4],[1,2,4],[2,3,4],[3,0,4]],None);
+        let alignment=Alignment::new(source.bounds,target.bounds,false).unwrap();
+        assert!(build_fields(&source,&target,alignment,false,&mut b,&c)?.is_none());
+        let field=build_fields(&source,&target,alignment,true,&mut b,&c)?.expect("real nearby remeshed target correspondence");
+        assert_eq!(field.witness.vertices,5);
+        assert_eq!(field.witness.heldout,16);
+        assert_eq!(field.witness.reverse,2);
+        assert!(field.witness.max_distance>EPS);
+        assert!(discrepancy(&field.rows[0][4],&weights(0.5))<EPS*8.);
+        assert!(field.witness.max_field_error<=field.witness.max_baseline_error+EPS*4.);
+        // An equally close *different* source skin field cannot be
+        // selected by incidental traversal order.
+        let other=Part{node:0,mesh:0,primitive:1,points:source.parts[0].points.clone(),
+            triangles:source.parts[0].triangles.clone(),skin:Some(vec![weights(1.),weights(0.),weights(0.),weights(1.)])};
+        let mut source=source;source.parts.push(other);
+        assert!(build_fields(&source,&target,alignment,true,&mut b,&c)?.is_none());
+        Ok(())
+    }
 }

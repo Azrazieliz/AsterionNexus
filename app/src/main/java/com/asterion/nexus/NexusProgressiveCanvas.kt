@@ -511,6 +511,7 @@ internal object NexusProgressiveCanvas {
             if(artwork.globalContextFusion&&artwork.candidates>2&&artwork.renderingProtocol=="coverage-native/2")record.put("artworkGlobalFieldProtocol",NexusArtworkGlobalField.SCHEMA)
             if(artwork.relationalContext)record.put("artworkRelationalContextProtocol",NexusArtworkGlobalField.RELATIONAL_CONTEXT)
             if(artwork.relationalContext&&artwork.scopedAppearanceContext)record.put("artworkScopedContextProtocol",NexusArtworkGlobalField.SCOPED_CONTEXT)
+            if(artwork.hybridSubjectContext&&artwork.relationalContext)record.put("artworkHybridSubjectContextProtocol",NexusArtworkGlobalField.HYBRID_SUBJECT_CONTEXT)
             if(artwork.relationalContext&&artwork.foundationSubjectContext)record.put("artworkFoundationSubjectContextProtocol",NexusArtworkGlobalField.FOUNDATION_SUBJECT_CONTEXT)
             if(artwork.foundationGlobalBand)record.put("artworkFoundationGlobalVelocityProtocol",NexusArtworkLattice.GLOBAL_BAND)
             if(artwork.latentDetailDecode)record.put("artworkLatentDetailProtocol",LATENT_DETAIL)
@@ -873,6 +874,10 @@ internal object NexusProgressiveCanvas {
                             NexusArtworkIdentityReference.subjects(construction)!=null)return null
                         val characters=construction.optJSONArray("characters")?:return null
                         val identities=(0 until characters.length()).map{characters.getJSONObject(it).getString("id")}
+                        val authored=NexusArtworkIdentityReference.authoredSubjects(construction).associateBy{it.id}
+                        val unplaced=identities.indices.filter{identities[it] !in authored}.toSet()
+                        val hybrid=record.has("artworkHybridSubjectContextProtocol")&&spec.optString("artworkHybridSubjectContext")==NexusArtworkGlobalField.HYBRID_SUBJECT_CONTEXT
+                        if(authored.isNotEmpty()&&!hybrid)return null
                         val queries=retained.artifact.getJSONArray("queries")
                         val available=(0 until queries.length()).map{queries.getJSONObject(it).getString("identity")}.toSet()
                         val transfer=retained.artifact.getString("schema")==NexusArtworkSubjectLocalization.TRANSFER
@@ -902,7 +907,16 @@ internal object NexusProgressiveCanvas {
                             val grid=result.getJSONArray("grid");require(grid.length()==2)
                             val w=grid.getInt(0);val h=grid.getInt(1);val cells=result.getJSONArray("cells")
                             require(w>0&&h>0&&Math.multiplyExact(w,h)==cells.length())
-                            for(i in 0 until cells.length())if(!cells.isNull(i))require(cells.getInt(i) in identities.indices)
+                            for(i in 0 until cells.length())if(!cells.isNull(i))require(cells.getInt(i) in unplaced)
+                            if(authored.isNotEmpty()){
+                                val apertures=result.getJSONArray("hybridAuthoredApertures")
+                                require(apertures.length()==identities.size)
+                                for(i in identities.indices){
+                                    val expected=authored[identities[i]]?.box
+                                    if(expected==null)require(apertures.isNull(i))
+                                    else {val bound=apertures.getJSONArray(i);require(bound.length()==4&&(0..3).all{bound.getDouble(it)==expected[it]})}
+                                }
+                            }else require(!result.has("hybridAuthoredApertures"))
                             return result
                         }
                         NexusPhoneReview.load(stored)?.let{saved->
@@ -918,6 +932,7 @@ internal object NexusProgressiveCanvas {
                             .put("artworkConstruction",construction).put("candidate",JSONObject().put("parentRasterSha256",parentSha)
                                 .put("projectionSha256",projection).put("canvas",JSONArray(listOf(parent.w,parent.h))).put("width",tw)
                                 .put("height",th).put("rgba",p.hex(rgba)))
+                        if(hybrid)q.put("artworkHybridSubjectContext",NexusArtworkGlobalField.HYBRID_SUBJECT_CONTEXT)
                         if(transfer){
                             if(!localizerReferencesAttempted){
                                 localizerReferencesAttempted=true
@@ -956,7 +971,8 @@ internal object NexusProgressiveCanvas {
                         }
                         val supported=observed?.takeIf{result->
                             val cells=result.getJSONArray("cells")
-                            (0 until cells.length()).mapNotNull{i->if(cells.isNull(i))null else cells.getInt(i)}.distinct().size>=2
+                            val observed=(0 until cells.length()).mapNotNull{i->if(cells.isNull(i))null else cells.getInt(i)}.toSet()
+                            if(authored.isEmpty())observed.size>=2 else observed.any{it in unplaced}
                         }
                         NexusPhoneReview.save(stored,JSONObject().put("work",workId).put("parent",parentSha).put("artifact",artifact)
                             .put("support",supported?:JSONObject.NULL).put("state",if(supported!=null)"tentative" else reason?:"insufficient-resolved-subjects"))
@@ -1187,6 +1203,8 @@ internal object NexusProgressiveCanvas {
                         if(q.has("artworkRelationalContext")&&record.has("artworkScopedContextProtocol")&&spec.optString("artworkScopedContext")==NexusArtworkGlobalField.SCOPED_CONTEXT&&
                             q.optString("artworkPhase") in setOf("fine-construction","final-coherence")){
                             q.put("artworkScopedContext",NexusArtworkGlobalField.SCOPED_CONTEXT)
+                            if(record.has("artworkHybridSubjectContextProtocol")&&spec.optString("artworkHybridSubjectContext")==NexusArtworkGlobalField.HYBRID_SUBJECT_CONTEXT)
+                                q.put("artworkHybridSubjectContext",NexusArtworkGlobalField.HYBRID_SUBJECT_CONTEXT)
                             tentativeSupport?.let{support->q.put("artworkTentativeSubjectSupport",support)
                                 .put("artworkTentativeParentSha256",support.getString("candidateSha256"))}
                         }
@@ -1285,7 +1303,7 @@ internal object NexusProgressiveCanvas {
                                 require(scope.getString("schema")==NexusArtworkGlobalField.SCOPED_CONTEXT&&global>0&&scoped>=0&&skipped>=0&&active in 0L..scoped&&
                                     Math.addExact(global,scoped)==scope.getLong("actualFlowPages")&&Math.addExact(Math.addExact(global,scoped),skipped)==total&&
                                     total==r.getJSONObject("artworkRelationalContext").getLong("totalPages")&&p.canonical(scope.getJSONArray("grid"))==p.canonical(spec.getJSONArray("latent"))&&
-                                    p.sha.matches(scope.getString("weightsSha256"))&&scope.getBoolean("exclusiveApertureSupport")&&scope.getBoolean("globalRelationsRetained"))
+                                    p.sha.matches(scope.getString("weightsSha256"))&&NexusArtworkGlobalField.scopedOwnershipObserved(scope,scoped)&&scope.getBoolean("globalRelationsRetained"))
                                 val tentative=q.optJSONObject("artworkTentativeSubjectSupport")
                                 if(tentative!=null){
                                     require(!scope.getBoolean("authoredScopeOnly")&&scope.getString("tentativeSubjectSupportDigest")==tentative.getString("digest"))
@@ -1666,7 +1684,11 @@ internal object NexusProgressiveCanvas {
                             // crop alternatives. No guessed identity or region is allowed.
                             val subjectCrop=if(relationKey.isNotEmpty()&&record.has("artworkFoundationSubjectContextProtocol")&&
                                 spec.optString("artworkFoundationSubjectContext")==NexusArtworkGlobalField.FOUNDATION_SUBJECT_CONTEXT&&
-                                nativeArtwork?.construction?.let{NexusArtworkIdentityReference.subjects(it)?.isNotEmpty()}==true)
+                                nativeArtwork?.construction?.let{
+                                    if(record.has("artworkHybridSubjectContextProtocol")&&spec.optString("artworkHybridSubjectContext")==NexusArtworkGlobalField.HYBRID_SUBJECT_CONTEXT)
+                                        NexusArtworkIdentityReference.authoredSubjects(it).isNotEmpty()
+                                    else NexusArtworkIdentityReference.subjects(it)?.isNotEmpty()
+                                }==true)
                                 NexusArtworkFraming.candidates(g.frameW,g.frameH,width,height,true).first() else null
                             val subjectScope=subjectCrop?.let{crop->JSONObject().put("schema",NexusArtworkGlobalField.FOUNDATION_SUBJECT_CONTEXT)
                                 .put("frame",JSONArray(listOf(g.frameW,g.frameH))).put("target",JSONArray(listOf(width,height)))
@@ -1691,7 +1713,11 @@ internal object NexusProgressiveCanvas {
                                     .put("artworkLattice",scope).put("artworkSteps",steps)
                                 nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
                                 if(kind=="velocity"){
-                                    relationalContext(q);subjectScope?.let{q.put("artworkFoundationSubjectContext",it)}
+                                    relationalContext(q);subjectScope?.let{
+                                        q.put("artworkFoundationSubjectContext",it)
+                                        if(record.has("artworkHybridSubjectContextProtocol")&&spec.optString("artworkHybridSubjectContext")==NexusArtworkGlobalField.HYBRID_SUBJECT_CONTEXT)
+                                            q.put("artworkHybridSubjectContext",NexusArtworkGlobalField.HYBRID_SUBJECT_CONTEXT)
+                                    }
                                 }
                                 if(kind=="decode"){styleFrame?.let{q.put("artworkStyleRankFrame",it)};if(latentDetailActive)q.put("artworkLatentDetail",LATENT_DETAIL);if(independentDetailActive)q.put("artworkIndependentDetailFlow",INDEPENDENT_DETAIL_FLOW)}
                                 // The latent receptive frame may be padded for a portrait crop.
@@ -1711,7 +1737,7 @@ internal object NexusProgressiveCanvas {
                                         global>0&&local>=0&&skipped>=0&&active in 0L..local&&Math.addExact(global,local)==scope.getLong("actualFlowPages")&&
                                         Math.addExact(Math.addExact(global,local),skipped)==scope.getLong("sourcePages")&&scope.getLong("sourcePages")==answer.getJSONObject("artworkRelationalContext").getLong("totalPages")&&
                                         p.canonical(scope.getJSONArray("grid"))==p.canonical(spec.getJSONArray("latent"))&&p.sha.matches(scope.getString("weightsSha256"))&&scope.getBoolean("sourceFreeVelocity")&&
-                                        scope.getBoolean("authoredScopeOnly")&&scope.getBoolean("exclusiveApertureSupport")&&scope.getBoolean("globalRelationsRetained"))
+                                        scope.getBoolean("authoredScopeOnly")&&NexusArtworkGlobalField.scopedOwnershipObserved(scope,local)&&scope.getBoolean("globalRelationsRetained"))
                                     scopedVelocityCalls=Math.addExact(scopedVelocityCalls,1);scopedPages=Math.addExact(scopedPages,local);activeSubjectApertures=Math.addExact(activeSubjectApertures,active)
                                 }else require(!answer.has("artworkFoundationSubjectContext"))
                                 val receipt=answer.getJSONObject("artworkLattice")

@@ -2073,7 +2073,7 @@ impl NativeSession{
             let(base,retention,fresh)=incremental_base(retained.as_ref(),provider,image,b)?;
             (base,retention,fresh,prior["teachingCadence"].clone(),prior["matchedTeachingCadence"].clone())
         }else{(provider.clone(),None,BTreeSet::new(),Value::Null,Value::Null)};
-        if configuration["graphAcquisition"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE&&state["matchedTeachingCadence"].is_null(){
+        if crate::native_acceleration::matched_teaching(&configuration["graphAcquisition"]["trainingAcceleration"])&&state["matchedTeachingCadence"].is_null(){
             *matched_out=Some(crate::owned_training::cadence::inherit_matched(&prior_matched,b)?);
         }
         if crate::owned_artwork_corpus::replay::focused(configuration){
@@ -2705,7 +2705,7 @@ impl NativeSession{
                 .values().flat_map(|graph|graph["nodes"].as_array().into_iter().flatten())
                 .filter_map(|row|row["attrs"]["optionalSpecialist"].as_str()).collect::<BTreeSet<_>>();
             let rotation=domain_growth::rotating_family(&base,components.len()as u64,b)?;
-            let matched=configuration["graphAcquisition"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE;
+            let matched=crate::native_acceleration::matched_teaching(&configuration["graphAcquisition"]["trainingAcceleration"]);
             let mut observed=Vec::new();let mut eligible=Vec::new();
             for choice in domain_growth::families(&base,b)?{
                 let anchor=domain_growth::anchors(&base,Some(&choice),b)?;
@@ -2895,7 +2895,7 @@ impl NativeSession{
             checked.recipe["refinementFocus"]=json!(crate::owned_artwork_corpus::stochastic_detail::RADIANCE_POLICY);
             checked.recipe["refinementGroup"]=json!(groups);
             configure_image_hierarchy_routes(&mut checked,b)?;
-            if configuration["graphAcquisition"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE{focus_image_detail_objectives(&mut checked,b)?;}
+            if crate::native_acceleration::matched_teaching(&configuration["graphAcquisition"]["trainingAcceleration"]){focus_image_detail_objectives(&mut checked,b)?;}
         }
         if let Some(proof)=state["topologyRetention"].get("detailConditionCourse"){
             let (selected,roles)=detail_condition_course_parameters(effective_proposal(state),b)?;
@@ -2912,7 +2912,7 @@ impl NativeSession{
             checked.recipe["refinementFocus"]=json!(crate::owned_artwork_corpus::stochastic_detail::CONDITION_POLICY);
             checked.recipe["refinementGroup"]=json!(groups);
             configure_image_hierarchy_routes(&mut checked,b)?;
-            if configuration["graphAcquisition"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE{
+            if crate::native_acceleration::matched_teaching(&configuration["graphAcquisition"]["trainingAcceleration"]){
                 focus_image_detail_objectives(&mut checked,b)?;
             }
         }
@@ -2991,7 +2991,7 @@ impl NativeSession{
                     super::initial_acquisition::configure_sparse_specialist_training(&mut checked,&json!({"components":selected}),b)?;
                 }else if matches!(growth["growthKind"].as_str(),Some("latent-detail"|"independent-detail-flow"|"detail-semantic"|"scene-grid"|"coarse-velocity"|"fine-velocity"|"scene-grid-and-coarse"|"scene-hierarchy")){
                     configure_image_hierarchy_routes(&mut checked,b)?;
-                    if configuration["graphAcquisition"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE&&
+                    if crate::native_acceleration::matched_teaching(&configuration["graphAcquisition"]["trainingAcceleration"])&&
                         (matches!(growth["growthKind"].as_str(),Some("independent-detail-flow"|"detail-semantic"))||
                             growth["plan"].get("independent-detail-flow").is_some()||growth["plan"].get("detail-semantic").is_some()){
                         focus_image_detail_objectives(&mut checked,b)?;
@@ -4445,7 +4445,7 @@ impl NativeSession{
                 }
                 if let Some(rows)=outcome["result"].get("stepTeachingObservations"){
                     state["progress"]["stepTeachingObservations"]=rows.clone();
-                    if configuration["graphAcquisition"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE{
+                    if crate::native_acceleration::matched_teaching(&configuration["graphAcquisition"]["trainingAcceleration"]){
                         if let Some(stages)=outcome["result"].get("stageTeachingObservations"){
                             let course=operative::field(state,"requestDigest")?;
                             let demand=matches!(state["request"]["specialistCapacityGrowth"]["schema"].as_str(),Some("asterion.progressive-image-specialist/2"|"asterion.progressive-domain-specialist/2"));

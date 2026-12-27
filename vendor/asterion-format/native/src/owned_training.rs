@@ -924,7 +924,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
         let mut optimizer_element_steps=0u64;let mut optimizer_tensor_steps=0u64;let mut optimizer_steps_executed=0u64;
         let mut teaching=cadence::SliceCadence::default();
         let observe_teaching=crate::native_acceleration::teaching_observation(&program["policy"]["trainingAcceleration"]);
-        let observe_cost=program["policy"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE;
+        let observe_cost=crate::native_acceleration::matched_teaching(&program["policy"]["trainingAcceleration"]);
         for step in start..end{
             let cost_started=observe_cost.then(||(b.work,std::time::Instant::now()));
             b.charge(1,c)?;let at=step%total_weight;let(_,stage,graph,rows,count)=schedule.iter().find(|(limit,_,_,_,_)|at<*limit).ok_or("E_INVARIANT: native acquisition schedule")?;
@@ -1485,6 +1485,14 @@ pub(crate) fn paged_reference_fixture(store:&dyn CheckpointStorage,b:&mut Budget
         let refs=args.iter().collect::<Vec<_>>();
         let expected=forward::primitive_reference(op,&refs,&attrs,b,c)?;
         let records=args.iter().map(|t|b.with_live_scope(|b|store.save_f32(t,b,c))).collect::<Result<Vec<_>>>()?;
+        if matches!(op,"add"|"sub"|"mul"|"rms_norm"|"group_norm"|"softmax"|"attention"|"conv"){
+            let mode=json!(crate::native_acceleration::TRAINING_MODE);
+            let mut selected=Budget::new(b.max_bytes,b.max_work.saturating_sub(b.work));
+            selected.acceleration.configure(&json!({"policy":{"trainingAcceleration":mode,"acceleration":
+                crate::native_acceleration::training_policy(&mode)?}}))?;
+            paged::check_complete_reference(store,op,&records,&expected,&attrs,&mut selected,c)?;
+            b.charge(selected.work,c)?;
+        }
         let actual=b.with_live_scope(|b|paged::run_forward(store,op,&records,&expected.shape,&attrs,b,c))?;
         let actual=store.load_f32(&actual,b,c)?;
         assert_eq!(actual.shape,expected.shape,"{op}");

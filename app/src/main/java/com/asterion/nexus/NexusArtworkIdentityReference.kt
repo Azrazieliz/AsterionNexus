@@ -122,11 +122,18 @@ internal object NexusArtworkIdentityReference {
     /** Match the native authored subject bounds contract. No positional
      * inference, order-based ownership, or automatic face localization. */
     fun subjects(construction:JSONObject):List<Subject>?{
-        val chars=construction.optJSONArray("characters")?:return null
-        val scene=construction.optJSONObject("scene")?:return null
+        val actual=authoredSubjects(construction)
+        return actual.takeIf{it.isNotEmpty()&&it.size==construction.optJSONArray("characters")?.length()}
+    }
+    /** Partial arrangement remains useful: an absent/ambiguous aperture is
+     * not ownership evidence, nor grounds to discard other authored regions. */
+    fun authoredSubjects(construction:JSONObject):List<Subject>{
+        val chars=construction.optJSONArray("characters")?:return emptyList()
+        val scene=construction.optJSONObject("scene")?:return emptyList()
+        val ids=(0 until chars.length()).map{chars.getJSONObject(it).getString("id")}
+        if(ids.any(String::isBlank)||ids.toSet().size!=ids.size)return emptyList()
         val output=mutableListOf<Subject>()
-        for(i in 0 until chars.length()){
-            val id=chars.getJSONObject(i).getString("id");if(output.any{it.id==id})return null
+        for(id in ids){
             val matches=linkedSetOf<List<Double>>();val pending=ArrayDeque<Any>();pending.add(scene)
             while(pending.isNotEmpty())when(val value=pending.removeLast()){
                 is JSONObject->{
@@ -140,9 +147,9 @@ internal object NexusArtworkIdentityReference {
                 }
                 is JSONArray->for(j in 0 until value.length())value.opt(j)?.let{pending.add(it)}
             }
-            if(matches.size!=1)return null;output.add(Subject(id,matches.single()))
+            if(matches.size==1)output.add(Subject(id,matches.single()))
         }
-        return output.takeIf{it.isNotEmpty()}
+        return output
     }
     private fun inside(box:List<Double>,x:Double,y:Double)=x>=box[0]&&x<box[2]&&y>=box[1]&&y<box[3]
     fun parent(file:RandomAccessFile,w:Int,h:Int,subject:Subject,all:List<Subject>,side:Int,rasterSha:String,cancel:()->Unit):JSONObject?=parent(file,w,h,subject,all,side,rasterSha,cancel,false)

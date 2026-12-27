@@ -214,7 +214,8 @@ internal object NexusIntegratedLearning {
                     source.optString("voiceSpectralEnvelope")=="asterion.voice-observed-spectral-envelope/1"&&
                     info.optString("spectralRealizationPolicy")!=NexusVoiceSpectralRealization.POLICY||
                     source.optString("voicePitchContour")=="asterion.voice-observed-relative-pitch-contour/1"&&
-                    info.optString("pitchRealizationPolicy")!=NexusVoicePitchRealization.POLICY)){
+                    (info.optString("pitchRealizationPolicy")!=NexusVoicePitchRealization.POLICY||
+                        info.optString("scorePitchRealizationPolicy")!=NexusVoicePitchRealization.SCORE_POLICY))){
                 "The accepted Voice controller already exposes its current acquired production capabilities."
             }
             val terminal=NexusCreatorDrafts(c,prior.getString("job")).exclusive{checkNotNull(NexusCreatorTraining.fullTerminal(c,prior.getString("job"),"E06",signal))}

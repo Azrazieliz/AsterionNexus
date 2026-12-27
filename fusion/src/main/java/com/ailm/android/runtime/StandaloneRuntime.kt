@@ -4886,8 +4886,16 @@ object StandaloneRuntime {
                                 WHERE image_id=? AND review_type='owner_analysis_review' AND status='pending'""",
                                 arrayOf(System.currentTimeMillis(),imageId))
                         } else if (!alreadyFiled) {
+                            val stable=output.nativeRecognition?.let{raw->runCatching{
+                                val body=JSONObject(raw)
+                                if(body.optJSONObject("invariantPartitionGroups")?.optBoolean("complete")!=true)null
+                                else body.optJSONArray("acceptedSeriesSubjects")?.let{rows->
+                                    (0 until rows.length()).mapNotNull{rows.optJSONObject(it)?.optString("name")?.takeIf(String::isNotBlank)}.distinct()
+                                }
+                            }.getOrNull()}.orEmpty()
                             resolutionStore.queueReview(imageId, "owner_analysis_review",
                                 if (move != null) move["message"]?.toString()?.take(240) ?: "Review the configured destination."
+                                else if (stable.isNotEmpty()) "Recognized "+stable.joinToString(", ")+". Their Series memberships are retained; other subject groupings need Review before filing."
                                 else if (output.abstained) "Analysis could not identify this original. Check its identity and required tags."
                                 else "Check identity and required tags before filing. Analysis suggestions are unconfirmed.",
                                 mapOf("processing_revision" to revision,

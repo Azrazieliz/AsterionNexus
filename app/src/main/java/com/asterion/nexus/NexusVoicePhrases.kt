@@ -322,6 +322,24 @@ internal object NexusVoicePhrases {
         }else false
         val pitchRealization=owned==null&&!oldPitchRetained&&choiceInfo?.optString("pitchRealizationPolicy")==NexusVoicePitchRealization.POLICY
         if(pitchRealization)identity.put("pitchRealizationPolicy",NexusVoicePitchRealization.POLICY)
+        // A score owns its exact notes and durations. Opt in only on the
+        // new signed full ordinary controller; retained older takes preserve
+        // their original work identity and exact PCM checkpoints.
+        val oldScorePitch=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/${p.digest(identity)}")
+        val oldScorePitchRetained=if(oldScorePitch.isDirectory){
+            require(oldScorePitch.canonicalFile==oldScorePitch)
+            File(oldScorePitch,"0.json").isFile||File(oldScorePitch,"0.json.bak").isFile||
+                File(oldScorePitch,"phrases.wav").length()>44L||File(oldScorePitch,"audio-publication.signed").isFile||
+                File(oldScorePitch,"audio-publication.signed.bak").isFile
+        }else false
+        val scorePitchEligible=route==null&&requiredVoice==null&&approvedTask==null&&owned==null&&
+            !oldScorePitchRetained&&lines.any(NexusVoicePitchRealization::scored)
+        val scorePitchInfo=if(scorePitchEligible)choiceInfo?:pauseInfo?:lexicalInfo?:knowledgeInfo?:NexusVisualKnowledge.read(c,pin,signal){native->
+            JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect")
+                .put("expected",pin.revision).toString())).also{require(it.getString("revision")==pin.revision)}
+        }else null
+        val scorePitchRealization=scorePitchInfo?.optString("scorePitchRealizationPolicy")==NexusVoicePitchRealization.SCORE_POLICY
+        if(scorePitchRealization)identity.put("scorePitchRealizationPolicy",NexusVoicePitchRealization.SCORE_POLICY)
         val oldArtistEnvelope=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/${p.digest(identity)}")
         val retainedArtistEnvelope=if(oldArtistEnvelope.isDirectory){
             require(oldArtistEnvelope.canonicalFile==oldArtistEnvelope)
@@ -361,6 +379,15 @@ internal object NexusVoicePhrases {
                     for(i in lines.indices)if(NexusVoicePronunciationChoice.automatic(lines[i])){
                         val phrase=retained.row(i)
                         NexusVoicePitchRealization.verify(phrase,phrase.getJSONObject("timeline").getInt("end"),phrase.getInt("channels"))
+                    }
+                }
+                if(scorePitchRealization){
+                    require(record.getString("scorePitchRealizationPolicy")==NexusVoicePitchRealization.SCORE_POLICY)
+                    val retained=NexusVoiceTimeline.open(c,record,signal::throwIfCanceled)
+                    require(retained.size==lines.size)
+                    for(i in lines.indices)if(NexusVoicePitchRealization.scored(lines[i])){
+                        val phrase=retained.row(i)
+                        NexusVoicePitchRealization.verifyScore(phrase,phrase.getJSONObject("timeline").getInt("end"),phrase.getInt("channels"))
                     }
                 }
                 if(spectralRealization){
@@ -561,6 +588,7 @@ internal object NexusVoicePhrases {
 
             require(delivery==null||limits.optString("deliveryControlPolicy")==NexusVoiceDelivery.POLICY){"The selected Voice edition has no acquired delivery control."}
             require(!pitchRealization||limits.optString("pitchRealizationPolicy")==NexusVoicePitchRealization.POLICY){"The selected Voice edition has no acquired pitch realization."}
+            require(!scorePitchRealization||limits.optString("scorePitchRealizationPolicy")==NexusVoicePitchRealization.SCORE_POLICY){"The selected Voice edition has no acquired own-wave score pitch realization."}
             require(!spectralRealization||limits.optString("spectralRealizationPolicy")==NexusVoiceSpectralRealization.POLICY){"The selected Voice edition has no acquired spectral realization."}
             require(!pronunciationChoice||limits.optString("pronunciationChoicePolicy")==NexusVoicePronunciationChoice.POLICY){"The selected Voice edition has no acquired literal pronunciation selector."}
             val continuityAvailable=limits.optString("continuityPolicy")=="asterion.voice-causal-continuity/1"&&
@@ -605,6 +633,8 @@ internal object NexusVoicePhrases {
                     owned?.let{request.put("ownedVocalArticulation",it)}
                     val realizePitch=pitchRealization&&NexusVoicePronunciationChoice.automatic(line)
                     if(realizePitch)request.put("pitchRealizationPolicy",NexusVoicePitchRealization.POLICY)
+                    val realizeScorePitch=scorePitchRealization&&NexusVoicePitchRealization.scored(line)
+                    if(realizeScorePitch)request.put("scorePitchRealizationPolicy",NexusVoicePitchRealization.SCORE_POLICY)
                     val realizeSpectrum=spectralRealization&&NexusVoicePronunciationChoice.automatic(line)
                     if(realizeSpectrum)request.put("spectralRealizationPolicy",NexusVoiceSpectralRealization.POLICY)
                     val choosePronunciation=pronunciationChoice&&NexusVoicePronunciationChoice.automatic(line)
@@ -638,6 +668,7 @@ internal object NexusVoicePhrases {
                     }else null
                     val record=prior?:checkNotNull(fresh)
                     if(realizePitch)NexusVoicePitchRealization.verify(record,record.getJSONObject("timeline").getInt("end"),record.getInt("channels"))
+                    if(realizeScorePitch)NexusVoicePitchRealization.verifyScore(record,record.getJSONObject("timeline").getInt("end"),record.getInt("channels"))
                     if(realizeSpectrum)NexusVoiceSpectralRealization.verify(record,record.getJSONObject("timeline").getInt("end"),record.getInt("channels"))
                     if(choosePronunciation)NexusVoicePronunciationChoice.verify(record,line.getString("text"),record.getString("language"),
                         record.getJSONObject("timeline").getJSONArray("segments").length())

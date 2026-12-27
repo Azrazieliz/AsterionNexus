@@ -6,7 +6,7 @@ use super::*;
 use crate::native_acceleration::{self as device,BilinearWindow};
 
 struct Tile{
-    args:Vec<Tensor>,attrs:Value,selected:Vec<usize>,take:usize,window:Option<BilinearWindow>,
+    args:Vec<Tensor>,attrs:Value,selected:Vec<usize>,take:usize,window:Option<BilinearWindow>,complete_reference:bool,
 }
 fn fit(elements:usize,output:usize,reverse:bool,b:&Budget)->bool{
     (elements as u64).checked_mul(if reverse{48}else{16}).and_then(|n|n.checked_add((output as u64).checked_mul(if reverse{32}else{16})?))
@@ -20,23 +20,70 @@ fn gather(p:&mut Pages<'_>,arg:usize,shape:Vec<usize>,mut index:impl FnMut(usize
     for i in 0..n{if i%4096==0{b.charge(1,c)?;}values.push(if let Some(k)=index(i)?{p.get(arg,k,b,c)?as f32}else{0.0});}
     Tensor::new(shape,values)
 }
-fn contiguous(p:&mut Pages<'_>,arg:usize,shape:Vec<usize>,start:usize,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{gather(p,arg,shape,|i|Ok(Some(start+i)),b,c)}
+fn contiguous(p:&mut Pages<'_>,arg:usize,shape:Vec<usize>,start:usize,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
+    if !b.acceleration.complete_paged_forward(){return gather(p,arg,shape,|i|Ok(Some(start+i)),b,c);}
+    let n=extent(&shape)?;let mut values=Vec::new();values.try_reserve_exact(n)?;
+    p.append_f32(arg,start,n,&mut values,b,c)?;Tensor::new(shape,values)
+}
+/// A query block is an actual full attention operation over the same K/V
+/// prefix. All heads share the acquired K/V storage rather than gathering
+/// them separately per query/head. A causal row-offset is encoded in the
+/// actual local mask (not an inferred or changed generation objective).
+fn attention_block(start:usize,count:usize,s:&[Vec<usize>],attrs:&Value,p:&mut Pages<'_>,b:&mut Budget,c:&AtomicBool)->Result<Option<Tile>>{
+    let heads=integer(attrs,"heads")?;let width=s[0][2];let queries=s[0][1];let keys=s[1][1];
+    if start%width!=0||count<width{return Ok(None);}
+    let batch=start/(queries*width);let row=start/width%queries;let causal=attrs["causal"].as_bool().unwrap_or(false);
+    let end=p.attention_key_end(s,b,c)?;let mut rows=(count/width).min(queries-row);
+    let live_keys=loop{
+        let live=if causal{end.min(row+rows)}else{end};if live==0{return Ok(None);}
+        let output=rows.checked_mul(width).ok_or("E_LIMIT: complete attention query block")?;
+        let mask=if causal||s.len()==4{heads.checked_mul(rows).and_then(|v|v.checked_mul(live)).ok_or("E_LIMIT: complete attention mask")?}else{0};
+        let elements=live.checked_mul(width).and_then(|v|v.checked_mul(2)).and_then(|v|v.checked_add(output)).and_then(|v|v.checked_add(mask)).ok_or("E_LIMIT: complete attention block residency")?;
+        // Reserve multiple query rows only within actual physical and
+        // arithmetic headroom. There is no permanent query/sequence ceiling.
+        let work=(output as u64).checked_mul(live as u64).and_then(|v|v.checked_mul((width/heads)as u64)).and_then(|v|v.checked_mul(256));
+        if fit(elements,output,false,b)&&work.is_some_and(|v|v<=b.max_work.saturating_sub(b.work)){
+            admit(elements,output,b)?;break live;
+        }
+        if rows<=1{return Ok(None);}rows=(rows/2).max(1);
+    };
+    let mut args=Vec::new();
+    args.push(contiguous(p,0,vec![1,rows,width],(batch*queries+row)*width,b,c)?);
+    for arg in [1,2]{args.push(contiguous(p,arg,vec![1,live_keys,width],batch*keys*width,b,c)?);}
+    if causal||s.len()==4{
+        let shape=vec![1,heads,rows,live_keys];let total=extent(&shape)?;let mut mask=Vec::new();mask.try_reserve_exact(total)?;
+        for h in 0..heads{for q in 0..rows{for k in 0..live_keys{
+            if k%1024==0{b.charge(0,c)?;}
+            let value=if causal&&k>row+q{0.0}else if s.len()==4{p.get(3,broadcast_index(&[batch,h,row+q,k],&s[3]),b,c)?as f32}else{1.0};
+            mask.push(value);
+        }}}
+        args.push(Tensor::new(shape,mask)?);
+    }
+    let mut attrs=attrs.clone();attrs["causal"]=json!(false);
+    let take=rows*width;Ok(Some(Tile{args,attrs,selected:(0..take).collect(),take,window:None,complete_reference:true}))
+}
 fn make(op:&str,start:usize,count:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Value,p:&mut Pages<'_>,reverse:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Tile>>{
     if count==0{return Err("E_INVARIANT: empty operator tile".into());}
+    let adaptive=!reverse&&b.acceleration.complete_paged_forward();
+    if adaptive&&op=="attention"{if let Some(tile)=attention_block(start,count,s,attrs,p,b,c)?{return Ok(Some(tile));}}
     let mut args=Vec::new();let mut local_attrs=attrs.clone();let mut selected=Vec::new();let mut window=None;
+    let mut complete_reference=matches!(op,"add"|"sub"|"mul"|"div"|"relu"|"sigmoid"|"silu"|"tanh"|"exp"|"log"|"sqrt"|"sin"|"cos"|"softplus"|"clamp"|"rms_norm"|"group_norm"|"softmax"|"attention");
     let take=match op{
         "add"|"sub"|"mul"|"div"|"relu"|"sigmoid"|"silu"|"tanh"|"exp"|"log"|"sqrt"|"sin"|"cos"|"softplus"|"clamp"=>{
             // Expanded broadcast inputs use their actual per-position values.
             // Cap reverse chunks to avoid quadratic generic scatter kernels.
-            let mut n=count.min(if reverse{1024}else{16384});
+            let mut n=if adaptive{count}else{count.min(if reverse{1024}else{16384})};
             while !fit(n.checked_mul(s.len()).ok_or("E_LIMIT: elementwise tile")?,n,reverse,b){if n==1{return Ok(None);}n=(n/2).max(1);}
             admit(n*s.len(),n,b)?;
-            for(a,sh)in s.iter().enumerate(){args.push(gather(p,a,vec![n],|i|Ok(Some(broadcast_index(&coordinates(start+i,shape),sh))),b,c)?);}
+            for(a,sh)in s.iter().enumerate(){
+                args.push(if adaptive&&sh.as_slice()==shape{contiguous(p,a,vec![n],start,b,c)?}
+                    else{gather(p,a,vec![n],|i|Ok(Some(broadcast_index(&coordinates(start+i,shape),sh))),b,c)?});
+            }
             selected.extend(0..n);n
         },
         "rms_norm"=>{
             let width=*s[0].last().ok_or("E_MODEL: RMS tile width")?;let row=start/width;let col=start%width;
-            let mut rows=if col==0{(count/width).max(1).min(64)}else{1};
+            let mut rows=if col==0{let r=(count/width).max(1);if adaptive{r}else{r.min(64)}}else{1};
             rows=rows.min(extent(&s[0])?/width-row);
             while !fit(rows.checked_add(1).and_then(|v|v.checked_mul(width)).ok_or("E_LIMIT: RMS tile")?,rows*width,reverse,b){if rows==1{return Ok(None);}rows=(rows/2).max(1);}
             let n=rows*width;admit(n+width,n,b)?;
@@ -56,7 +103,7 @@ fn make(op:&str,start:usize,count:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Va
         "softmax"=>{
             let axis=integer(attrs,"axis")?;let width=shape[axis];let inner=extent(&shape[axis+1..])?;
             let row=start/(width*inner);let lane=start%inner;let level=(start/inner)%width;
-            let mut cols=(inner-lane).min(count).min(256);
+            let mut cols=(inner-lane).min(count);if !adaptive{cols=cols.min(256);}
             while !fit(width.checked_mul(cols).ok_or("E_LIMIT: softmax tile")?,width*cols,reverse,b){if cols==1{return Ok(None);}cols=(cols/2).max(1);}
             let n=width*cols;admit(n,n,b)?;
             args.push(gather(p,0,vec![width,cols],|i|Ok(Some((row*width+i/cols)*inner+lane+i%cols)),b,c)?);
@@ -86,7 +133,26 @@ fn make(op:&str,start:usize,count:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Va
             let stride=integers(&attrs["stride"])?;let pad=integers(&attrs["padding"])?;
             let ins=extent(input)?;let outs=extent(output)?;let ks=extent(kernel)?;let(ic,oc)=(s[0][1],shape[1]);
             let batch=start/(oc*outs);let channel=start/outs%oc;let coord=coordinates(start%outs,output);let last=coord.len()-1;
-            let mut take=(output[last]-coord[last]).min(count).min(64);
+            let mut take=(output[last]-coord[last]).min(count);if !adaptive{take=take.min(64);}
+            if adaptive&&!transposed{
+                // Isolate padding boundaries so a long interior stripe can
+                // use the complete local route. Keep the existing distinct
+                // original-padding oracle on border samples (including
+                // their signed-zero reduction behavior).
+                let interval=|axis:usize|->Option<(usize,usize)>{
+                    let lo=pad[axis].div_ceil(stride[axis]);
+                    let end=input[axis].checked_add(pad[axis])?.checked_sub(kernel[axis])?;
+                    Some((lo,end/stride[axis]+1))
+                };
+                let other_interior=(0..last).all(|axis|interval(axis).is_some_and(|(lo,hi)|coord[axis]>=lo&&coord[axis]<hi));
+                if other_interior{
+                    if let Some((lo,hi))=interval(last){
+                        let col=coord[last];
+                        if col<lo{take=take.min(lo-col);}
+                        else if col<hi{take=take.min(hi-col);}
+                    }
+                }
+            }
             let (origin,local,local_out,output_origin)=loop{
                 let mut origin=Vec::<i128>::new();let mut local=Vec::new();let mut local_out=Vec::new();let mut output_origin=Vec::new();
                 for axis in 0..coord.len(){
@@ -118,6 +184,7 @@ fn make(op:&str,start:usize,count:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Va
                 if fit(elements,out,reverse,b){admit(elements,out,b)?;break (origin,local,local_out,output_origin);}
                 if take==1{return Ok(None);}take=(take/2).max(1);
             };
+            complete_reference=!transposed&&origin.iter().zip(&local).zip(input).all(|((&o,&len),&bound)|o>=0&&o+len as i128<=bound as i128);
             let local_ins=extent(&local)?;let mut local_shape=vec![1,ic];local_shape.extend(&local);let input_stride=strides(input);
             args.push(gather(p,0,local_shape,|i|{
                 let ch=i/local_ins;let coord=coordinates(i%local_ins,&local);let mut actual=Vec::new();
@@ -151,7 +218,7 @@ fn make(op:&str,start:usize,count:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Va
         },
         _=>return Ok(None),
     };
-    Ok(Some(Tile{args,attrs:local_attrs,selected,take,window}))
+    Ok(Some(Tile{args,attrs:local_attrs,selected,take,window,complete_reference}))
 }
 fn bilinear_coefficients(window:BilinearWindow,local_width:usize,x:usize)->[(usize,f64);4]{
     let [ih,iw]=window.original_input;let[oh,ow]=window.original_output;let[oy,ox]=window.output_origin;let[iy,ix]=window.input_origin;
@@ -165,6 +232,22 @@ pub(super) fn forward(op:&str,start:usize,count:usize,s:&[Vec<usize>],shape:&[us
     b.with_live_scope(|b|{
         let Some(tile)=make(op,start,count,s,shape,attrs,p,false,b,c)?else{return Ok(None);};
         let args=tile.args.iter().collect::<Vec<_>>();
+        if b.acceleration.complete_paged_forward()&&tile.complete_reference&&tile.window.is_none(){
+            // The local operands are the complete equivalent source problem.
+            // Reuse ordinary actual dispatch + numerical qualification. The
+            // distinct CPU reference (if needed) runs once, not once per
+            // paged scalar and then again over the same operand tile.
+            // Account for material projection and complete reductions even
+            // when the CPU primitive normally has no per-element work charge.
+            let scalars=tile.args.iter().try_fold(0u64,|sum,t|sum.checked_add(t.values.len()as u64).ok_or("E_LIMIT: local forward work"))?;
+            b.charge(scalars.checked_add(tile.take as u64).ok_or("E_LIMIT: local forward work")?,c)?;
+            let result=super::forward::primitive(op,&args,&tile.attrs,b,c)?;
+            if tile.selected.iter().any(|i|*i>=result.values.len()){
+                return Err("E_INVARIANT: complete operator projection".into());
+            }
+            b.acceleration.record_complete_paged_forward(op);
+            return Ok(Some((tile.take,tile.selected.iter().map(|i|result.values[*i]).collect())));
+        }
         let mut stats=Stats::default();let mut original=Vec::new();original.try_reserve_exact(tile.take)?;
         let conv=if matches!(op,"conv"|"conv_transpose"){Some(ConvolutionAxes::new(s,shape,attrs)?)}else{None};
         for index in start..start+tile.take{original.push(forward_scalar(op,index,s,shape,attrs,conv.as_ref(),p,&mut stats,b,c)?);}
@@ -205,5 +288,28 @@ pub(super) fn backward_proposals(op:&str,s:&[Vec<usize>],shape:&[usize],attrs:&V
         match take{Some(n)if n>0=>start=start.checked_add(n).ok_or("E_LIMIT: reverse operator tile progress")?,
             _=>{if b.acceleration.requires_device(op,"backward"){return Err("E_RESOURCE_EXHAUSTED: required device route has no complete admitted operator subproblem".into());}break;}}
     }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn check_complete_reference(store:&dyn CheckpointStorage,op:&str,records:&[Value],expected:&Tensor,attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let s=shape_list(records)?;let refs=records.iter().collect::<Vec<_>>();let mut pages=Pages::new(store,&refs,b,c)?;
+    let total=expected.values.len();
+    let mut checked=0usize;let mut batched=false;let mut start=0usize;
+    while start<total{
+        let take=b.with_live_scope(|b|{
+            let Some(tile)=make(op,start,total-start,&s,&expected.shape,attrs,&mut pages,false,b,c)?else{return Ok(1usize);};
+            if tile.complete_reference{
+                let args=tile.args.iter().collect::<Vec<_>>();let local=super::forward::primitive_reference(op,&args,&tile.attrs,b,c)?;
+                for (i,&j) in tile.selected.iter().enumerate(){assert_eq!(local.values[j].to_bits(),expected.values[start+i].to_bits(),"complete local {op} at {}",start+i);}
+                checked+=tile.take;
+                if op=="attention"&&tile.args[0].shape[1]>1{batched=true;}
+            }
+            Ok(tile.take)
+        })?;
+        start+=take;
+    }
+    if matches!(op,"add"|"sub"|"mul"|"rms_norm"|"group_norm"|"softmax"){assert_eq!(checked,total,"all complete {op}");}
+    if op=="attention"&&s[0][1]>1&&s.len()==3{assert!(batched,"multi-query attention was not actually lowered");}
     Ok(())
 }

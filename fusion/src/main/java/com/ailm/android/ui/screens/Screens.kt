@@ -7635,6 +7635,8 @@ private fun reviewIdentityCandidates(payloadJson: String, selectedSubjectIndex: 
         val payload=org.json.JSONObject(payloadJson)
         val native=payload.optString("native_recognition").takeIf{it.isNotBlank()}?.let{org.json.JSONObject(it)}
         if(native!=null){
+            if(native.optJSONObject("invariantPartitionGroups")!=null&&!native.has("nativeSubjectSlots"))
+                return@runCatching emptyList()
             val subjects=native.optJSONArray("subjects")?:return@runCatching emptyList()
             return@runCatching buildList {
                 for(i in 0 until subjects.length()){

@@ -3,6 +3,7 @@
 //! direct causation or chronology. Attributed and hypothetical readings
 //! remain untouched. No story fact is promoted to canonical truth.
 use super::*;
+#[path="native_writing_access_retake.rs"]mod access_retake;
 use std::collections::{BTreeMap,BTreeSet,VecDeque};
 type Edge=(String,String,String,String); // scope, relation family, from, to
 type Graph=BTreeMap<(String,String),BTreeMap<String,BTreeMap<String,Value>>>;
@@ -142,15 +143,20 @@ fn reading_policy(obs:&Value,prior:&Graph,joint:bool,b:&mut Budget<'_>)->Result<
     }
     Ok(out)
 }
-pub(super) struct Diagnosis{parser:Value,prior:Graph,current:Reading,pub feedback:Value,joint:bool}
-pub(super) fn diagnose(row:&Value,carriage:&Value,joint:bool,b:&mut Budget<'_>)->Result<Option<Diagnosis>>{
+pub(super) struct Diagnosis{parser:Value,prior:Graph,current:Reading,pub feedback:Value,joint:bool,access:Option<(access_retake::Prior,access_retake::Conflicts)>}
+pub(super) fn diagnose(row:&Value,carriage:&Value,joint:bool,access_enabled:bool,b:&mut Budget<'_>)->Result<Option<Diagnosis>>{
     if carriage["schema"]!="asterion.writing-narrative-carriage/1"||carriage["independentAcceptance"]!=false||carriage["canonicalWrite"]!=false{return Ok(None)}
     let literal=text(&row["value"],"text")?;
     let Some(observation)=compact_narrative_observation(literal,&row["semanticReadback"],b)?else{return Ok(None)};
     let parser=observation["parserProgramDigest"].clone();
     let prior=prior_graph(carriage,&parser,b)?;
     let current=reading_policy(&observation,&prior,joint,b)?;
-    if current.conflicts.is_empty()&&current.joint.is_empty(){return Ok(None)}
+    let access=if access_enabled{
+        let prior=access_retake::prior(carriage,&parser,b)?;
+        let conflicts=access_retake::diagnose(&prior,&observation,b)?;
+        Some((prior,conflicts))
+    }else{None};
+    if current.conflicts.is_empty()&&current.joint.is_empty()&&access.as_ref().is_none_or(|(_,c)|c.is_empty()){return Ok(None)}
     let mut conflicts=Vec::new();
     for(e,reverse)in &current.conflicts{
         let links=&prior[&(e.0.clone(),e.1.clone())];
@@ -168,7 +174,11 @@ pub(super) fn diagnose(row:&Value,carriage:&Value,joint:bool,b:&mut Budget<'_>)-
             "atLeastOneEarlierAndOneNewEdge":true,"whichNewRelationIsIncorrectEstablished":false
         })).collect::<Vec<_>>());
     }
-    Ok(Some(Diagnosis{parser,prior,current,feedback,joint}))
+    if let Some((_,conflicts))=&access{
+        feedback["schema"]=json!("asterion.writing-scoped-causal-retake-diagnosis/3");
+        feedback["unexplainedCharacterAccessChanges"]=access_retake::feedback(conflicts);
+    }
+    Ok(Some(Diagnosis{parser,prior,current,feedback,joint,access}))
 }
 pub(super) fn compare(d:&Diagnosis,row:&Value,b:&mut Budget<'_>)->Result<Value>{
     let unchanged=||json!({"improved":false,"state":"no-comparable-exact-acquired-reading"});
@@ -213,9 +223,17 @@ fn compare_observation(d:&Diagnosis,obs:&Value,b:&mut Budget<'_>)->Result<Value>
         if path(&next.graph,e,true,b)?.is_some()&&!next.joint.contains_key(e){repaired+=1}
         else{unsupported_removal+=1}
     }
-    let initial_count=d.current.conflicts.len()+d.current.joint.len();
-    let next_count=next.conflicts.len()+next.joint.len();
-    let mut result=json!({"improved":repaired>0&&newly_opposing==0&&newly_joint==0&&missing.is_empty()&&opposing_unrelated.is_empty()&&unsupported_removal==0&&next_count<initial_count,
+    let mut initial_count=d.current.conflicts.len()+d.current.joint.len();
+    let mut next_count=next.conflicts.len()+next.joint.len();
+    let mut newly_access=0;let mut unsupported_access=0;
+    let access_comparison=if let Some((prior,initial))=&d.access{
+        let comparison=access_retake::compare(prior,initial,obs,b)?;
+        initial_count+=initial.len();next_count+=comparison.remaining;
+        repaired+=comparison.repaired;unsupported_access=comparison.unsupported_removal;
+        newly_access=comparison.newly_unexplained;
+        Some((initial.len(),comparison))
+    }else{None};
+    let mut result=json!({"improved":repaired>0&&newly_opposing==0&&newly_joint==0&&newly_access==0&&missing.is_empty()&&opposing_unrelated.is_empty()&&unsupported_removal==0&&unsupported_access==0&&next_count<initial_count,
         "initialOpposingRelations":d.current.conflicts.len(),"remainingOpposingRelations":next.conflicts.len(),"explicitlyRepaired":repaired,
         "unverifiedRemovedRelations":unsupported_removal,"newOpposingRelations":newly_opposing,"missingUnrelatedClaimDigests":missing,"newlyNegatedUnrelatedClaimDigests":opposing_unrelated,
         "causalOrderDoesNotEstablishChronology":true,"canonicalTruthEstablished":false,"qualityAccepted":false});
@@ -224,12 +242,62 @@ fn compare_observation(d:&Diagnosis,obs:&Value,b:&mut Budget<'_>)->Result<Value>
         result["remainingJointTemporalRelations"]=json!(next.joint.len());
         result["newJointTemporalRelations"]=json!(newly_joint);
     }
+    if let Some((initial,comparison))=access_comparison{
+        result["initialUnexplainedAccessChanges"]=json!(initial);
+        result["remainingUnexplainedAccessChanges"]=json!(comparison.remaining);
+        result["newUnexplainedAccessChanges"]=json!(comparison.newly_unexplained);
+        result["explicitlyExplainedAccessChanges"]=json!(comparison.repaired);
+        result["unverifiedRemovedAccessChanges"]=json!(comparison.unsupported_removal);
+        result["characterAccessChangeReversalAccepted"]=json!(false);
+    }
     Ok(result)
 }
 
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn ordinary_v3_retake_uses_exact_readback_to_preserve_plot_and_explain_access()->Result<()>{
+        use sha2::{Digest,Sha256};
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let parser="a".repeat(64);
+        let atom=|predicate:&str,negative:bool|json!({"predicate":predicate,"scope":"observatory","negative":negative,
+            "arguments":[{"entity":"Ila","type":"character"},{"entity":"the hidden stair","type":"object"}]});
+        let before="Ila did not know of the hidden stair.";
+        let prior_claim=json!({"atom":atom("knows",true),"commitment":"asserted","speaker":null,
+            "span":[0,before.chars().count()],"spanSha256":format!("{:x}",Sha256::digest(before.as_bytes()))});
+        let q=json!({"mode":"continue","sectionOrdinal":2,"opening":before,"previous":before,"manuscriptSemantic":[
+            {"section":1,"observation":{"schema":"asterion.writing-narrative-observation/1","literalSha256":sha_text(before),
+                "parserProgramDigest":parser,"canonicalWrite":false,"independentAcceptance":false,"claims":[prior_claim]}}]});
+        let carriage=narrative_carriage(&q,&mut b)?.unwrap();
+        let draft="Ila knew the hidden stair. Dawn approached.";
+        let build_row=|literal:&str,clauses:Vec<(Value,&str,&str,Value)>|{
+            let claims=clauses.into_iter().map(|(a,part,commitment,speaker)|{
+                let byte=literal.find(part).unwrap();
+                let start=literal[..byte].chars().count();
+                json!({"claim":a,"literal":{"commitment":commitment,"speaker":speaker,
+                    "span":{"start":start,"end":start+part.chars().count(),"text":part}}})
+            }).collect::<Vec<_>>();
+            json!({"value":{"text":literal},"semanticReadback":{"observerExecuted":true,"boundedSearch":{"truncated":false},
+                "literalSha256":sha_text(literal),"parserProgramDigest":parser,"readings":[{"check":{"completeLiteralCoverage":true,"claims":claims}}]}})
+        };
+        let dawn=json!({"predicate":"approaches","scope":"observatory","negative":false,
+            "arguments":[{"type":"event","entity":"dawn"}]});
+        let first=build_row(draft,vec![(atom("knows",false),"Ila knew the hidden stair.","asserted",Value::Null),
+            (dawn.clone(),"Dawn approached.","asserted",Value::Null)]);
+        assert!(diagnose(&first,&carriage,true,false,&mut b)?.is_none()); // exact old replay behavior
+        let diagnosis=diagnose(&first,&carriage,true,true,&mut b)?.unwrap();
+        assert_eq!(diagnosis.feedback["schema"],"asterion.writing-scoped-causal-retake-diagnosis/3");
+        assert_eq!(diagnosis.feedback["unexplainedCharacterAccessChanges"][0]["earlierSource"]["sourceLiteralSha256"],sha_text(before));
+        let next="Ila discovered the hidden stair. Ila knew the hidden stair. Dawn approached.";
+        let preserved=vec![(atom("discovers",false),"Ila discovered the hidden stair.","asserted",Value::Null),
+            (atom("knows",false),"Ila knew the hidden stair.","asserted",Value::Null),
+            (dawn,"Dawn approached.","asserted",Value::Null)];
+        assert_eq!(compare(&diagnosis,&build_row(next,preserved.clone()),&mut b)?["improved"],true);
+        assert_eq!(compare(&diagnosis,&build_row(next,preserved[..2].to_vec()),&mut b)?["improved"],false);
+        let mut quote=preserved;quote[0].2="quoted";quote[0].3=json!("the guard");
+        assert_eq!(compare(&diagnosis,&build_row(next,quote),&mut b)?["improved"],false);
+        Ok(())
+    }
     #[test]fn jointly_opposing_temporal_path_requires_explicit_correction_and_preserves_other_edges()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
         let claim=|predicate:&str,a:&str,z:&str,scope:&str|json!({"atom":{"predicate":predicate,"arguments":[
@@ -248,7 +316,7 @@ fn compare_observation(d:&Diagnosis,obs:&Value,b:&mut Budget<'_>)->Result<Value>
         assert_eq!(next.joint.len(),2);
         for path in next.joint.values(){assert!(path.iter().any(|(_,_,earlier,a)|*earlier&&a["sourceLiteralSha256"]=="earlier"));
             assert!(path.iter().any(|(_,_,earlier,a)|!*earlier&&a["sourceLiteralSha256"]=="draft"));}
-        let d=Diagnosis{parser:json!("same"),prior:graph,current:next,feedback:Value::Null,joint:true};
+        let d=Diagnosis{parser:json!("same"),prior:graph,current:next,feedback:Value::Null,joint:true,access:None};
         let corrected=claim("before","A","C","city");
         assert_eq!(compare_observation(&d,&json!({"claims":[bc,ba_causal,quote]}),&mut b)?["improved"],false);
         assert_eq!(compare_observation(&d,&json!({"claims":[corrected,bc,quote]}),&mut b)?["improved"],false);
@@ -269,7 +337,7 @@ fn compare_observation(d:&Diagnosis,obs:&Value,b:&mut Budget<'_>)->Result<Value>
         let graph=prior_graph(&prior,&json!("same"),&mut b)?;
         let current=reading(&json!({"claims":[reverse,quote,temporal]}),&graph,&mut b)?;
         assert_eq!(current.conflicts.len(),1);
-        let d=Diagnosis{parser:json!("same"),prior:graph,current,feedback:Value::Null,joint:false};
+        let d=Diagnosis{parser:json!("same"),prior:graph,current,feedback:Value::Null,joint:false,access:None};
         let direct=claim("causes","arrival","farewell","city");
         assert_eq!(compare_observation(&d,&json!({"claims":[direct,quote,temporal]}),&mut b)?["improved"],false);
         assert_eq!(compare_observation(&d,&json!({"claims":[quote,temporal]}),&mut b)?["improved"],false);

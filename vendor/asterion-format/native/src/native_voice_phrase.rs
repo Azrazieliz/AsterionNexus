@@ -613,7 +613,7 @@ impl NativeSession{
         }
         let owned=if q.get("ownedVocalArticulation").is_some(){
             if condition.is_some()||q.get("audioSpecialistRoute").is_some()||q["reviewTransition"]==true||
-                q.get("pitchRealizationPolicy").is_some()||q.get("spectralRealizationPolicy").is_some()||
+                q.get("pitchRealizationPolicy").is_some()||q.get("scorePitchRealizationPolicy").is_some()||q.get("spectralRealizationPolicy").is_some()||
                 !matches!(q["mode"].as_str(),Some("inspect"|"produce"))||
                 q["knowledge"].as_array().is_some_and(|rows|!rows.is_empty()){
                 return Err("E_SCOPE: owned original Artist articulation is independent of envelope or unrelated routes".into());
@@ -631,6 +631,7 @@ impl NativeSession{
             }
             if config["pronunciationChoicePolicy"]==pronunciation_choice::POLICY{result["pronunciationChoicePolicy"]=json!(pronunciation_choice::POLICY);}
             if config["pitchRealizationPolicy"]==pitch_realization::POLICY{result["pitchRealizationPolicy"]=json!(pitch_realization::POLICY);}
+            if config["scorePitchRealizationPolicy"]==pitch_realization::SCORE_POLICY{result["scorePitchRealizationPolicy"]=json!(pitch_realization::SCORE_POLICY);}
             if config["spectralRealizationPolicy"]==spectral_realization::POLICY{result["spectralRealizationPolicy"]=json!(spectral_realization::POLICY);}
             if config["deliveryControlPolicy"]==delivery_control::POLICY{result["deliveryControlPolicy"]=json!(delivery_control::POLICY);}
             if config["acousticStressPolicy"]==delivery_control::ACOUSTIC_STRESS_POLICY{result["acousticStressPolicy"]=json!(delivery_control::ACOUSTIC_STRESS_POLICY);}
@@ -762,6 +763,12 @@ impl NativeSession{
             config["prosodyPitchProjection"]!=prosody::RELATIVE_PITCH_POLICY||q["reviewTransition"]==true||planning||!phones.is_empty()||!notes.is_empty()){
             return Err("E_SCOPE: acquired own-wave expressive pitch realization unavailable".into())
         }
+        let realize_score_pitch=q["scorePitchRealizationPolicy"]==pitch_realization::SCORE_POLICY;
+        if q.get("scorePitchRealizationPolicy").is_some()&&(!realize_score_pitch||
+            config["scorePitchRealizationPolicy"]!=pitch_realization::SCORE_POLICY||q["reviewTransition"]==true||
+            planning||phones.is_empty()||notes.is_empty()||condition.is_some()||owned.is_some()||realize_pitch){
+            return Err("E_SCOPE: own-wave authored score pitch correction unavailable".into())
+        }
         let realize_spectrum=q["spectralRealizationPolicy"]==spectral_realization::POLICY;
         if q.get("spectralRealizationPolicy").is_some()&&(!realize_spectrum||config["spectralRealizationPolicy"]!=spectral_realization::POLICY||
             config["prosodySpectralProjection"]!=prosody::SPECTRAL_POLICY||q["reviewTransition"]==true||planning||!phones.is_empty()||!notes.is_empty()){
@@ -860,6 +867,7 @@ impl NativeSession{
             input["voiceOwnedArticulation"]=json!(true);
         }
         if realize_pitch{input["voicePitchRealizationPolicy"]=json!(pitch_realization::POLICY);}
+        if realize_score_pitch{input["voiceScorePitchRealizationPolicy"]=json!(pitch_realization::SCORE_POLICY);}
         if realize_spectrum{input["voiceSpectralRealizationPolicy"]=json!(spectral_realization::POLICY);}
         if select_pronunciation{input["voicePronunciationChoice"]=json!(pronunciation_choice::POLICY);input["voicePronunciationLanguage"]=json!(locale);}
         if let Some(value)=delivery{input["voiceDelivery"]=value.clone();}
@@ -968,6 +976,7 @@ impl NativeSession{
         }
         if pcm.len()!=end*channels{return Err("E_INCOMPLETE: vocal waveform truncated".into())}
         if realize_pitch{pitch_realization::verify(&payload["pitchRealization"],end,channels)?;}
+        if realize_score_pitch{pitch_realization::verify_score(&payload["pitchRealization"],end,channels)?;}
         if realize_spectrum{spectral_realization::verify(&payload["spectralRealization"],end,channels)?;}
         let rms=power.into_iter().zip(segments).map(|(x,s)|{
             let frames=s["end"].as_u64().unwrap_or(0)-s["start"].as_u64().unwrap_or(0);
@@ -1021,6 +1030,7 @@ impl NativeSession{
             output["ownedVocalArticulation"]=owned_articulation::readback(selection,payload,&response["dependencies"],&artifact["sha256"],rate,end)?;
         }
         if realize_pitch{output["pitchRealization"]=payload["pitchRealization"].clone();}
+        if realize_score_pitch{output["scorePitchRealization"]=payload["pitchRealization"].clone();}
         if realize_spectrum{output["spectralRealization"]=payload["spectralRealization"].clone();}
         if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
         if let Some(value)=delivery{

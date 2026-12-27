@@ -107,7 +107,7 @@ import org.json.JSONObject
             if(!authored)OutlinedTextField(plan,{plan=it},enabled=idle,label={Text("Action to animate (optional)")},minLines=2,modifier=Modifier.fillMaxWidth())
         }
         else{
-            Text("Choose a 3D model. Use Motion Knowledge or a plan for rigged models, or select actual authored GLB motion to transfer supported rig and skin from its original surface.")
+            Text("Choose a 3D model. Use Motion Knowledge or a plan for rigged models, or select authored GLB motion to transfer its supported rig and skin to corresponding original surfaces, including proportion-changed or remodeled models.")
             OutlinedTextField(plan,{plan=it},enabled=idle,label={Text("Action or pose plan (optional with Knowledge)")},minLines=2,modifier=Modifier.fillMaxWidth())
             CreativeResultPicker(listOf("E03"),"model/gltf-binary",idle,project){item->rigModel=item;originalModel=null}
             OutlinedButton(enabled=idle,onClick={modelFile.launch(arrayOf("model/gltf-binary","application/octet-stream"))},modifier=Modifier.fillMaxWidth()){Text("Choose existing GLB model")}

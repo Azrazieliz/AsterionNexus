@@ -297,14 +297,46 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             NexusE08ConceptEvidence.fitSnapshot(native,pin.revision,ref.edition,snapshot,retryPendingIdentityMetric=true)
         }
 
+    /** Obtain the actual page-complete invariant groups of an ambiguous
+     * E08 result. The host cannot select an alternative or claim that the
+     * whole image is understood. Existing signed recognition outputs work
+     * without rerunning the original or changing their calibration. */
+    private fun invariantPartitions(native:NativePackage,pin:NexusPrivateReviewSource.Binding,id:String,
+                                    original:JSONObject,signal:CancellationSignal,current:()->Unit):JSONObject {
+        signal.throwIfCanceled();current()
+        val result=JSONObject(native.request(JSONObject().put("method","viewRecognitionEvidence")
+            .put("operation","partitionConsensus").put("namespace",pin.namespace).put("expected",pin.revision).put("revision",pin.revision)
+            .put("object",id).toString()))
+        signal.throwIfCanceled();current()
+        val selection=result.getJSONObject("selection")
+        require(result.getString("schema")=="asterion.recognition-partition-consensus/1"&&
+            selection.getString("object")==id&&selection.getString("namespace")==pin.namespace&&
+            selection.getString("revision")==pin.revision&&p.same(result.getJSONObject("source"),original)&&
+            result.getBoolean("complete")&&!result.getBoolean("canonicalWrite")&&!result.getBoolean("wholeImageAuthority")&&
+            result.getLong("readings")>0&&result.getLong("alternatives")>=result.getLong("readings"))
+        val groups=result.getJSONArray("groups");val decisions=result.getJSONArray("identifications")
+        require(groups.length()==decisions.length())
+        val seen=hashSetOf<String>();val regions=hashSetOf<Int>()
+        for(i in 0 until groups.length()){
+            val group=groups.getJSONObject(i);val decision=decisions.getJSONObject(i)
+            val groupId=group.getString("identity")
+            require(groupId.isNotBlank()&&seen.add(groupId)&&groupId==decision.getString("subject")&&
+                p.same(group.getJSONObject("source"),original)&&!group.getBoolean("canonicalWrite")&&!decision.getBoolean("canonical_write"))
+            val observed=group.getJSONArray("regions")
+            require(observed.length()>0)
+            for(j in 0 until observed.length())require(observed.getInt(j)>=0&&regions.add(observed.getInt(j)))
+        }
+        return result
+    }
+
     /** The source inference and all exact original measurements already
      * exist in the completed task. Recover the very same learned features
      * without opening, downloading, decoding or rerunning the image. */
     private fun retainedFeatures(native:NativePackage,pin:NexusPrivateReviewSource.Binding,id:String,state:String,
                                  sha:String,signal:CancellationSignal,current:()->Unit,
-                                 onGroups:((JSONArray)->Unit)?=null):JSONObject {
+                                 selectedGroups:JSONArray?=null,onGroups:((JSONArray)->Unit)?=null):JSONObject {
         val features=query(native,pin,id,"/payload/observations/features") as JSONObject
-        val groups=if(state=="grounded-interpretation")query(native,pin,id,"/payload/subjects") as JSONArray else JSONArray()
+        val groups=selectedGroups?:if(state=="grounded-interpretation")query(native,pin,id,"/payload/subjects") as JSONArray else JSONArray()
         onGroups?.invoke(groups)
         val measurements=JSONArray()
         for(region in 0 until features.getJSONArray("shape").getInt(1)){
@@ -414,16 +446,37 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             val observed=query(native,pin,id,"/payload/source") as JSONObject
             require(observed.getString("sha256")==original.sha&&observed.getLong("size")==original.bytes)
             require(query(native,pin,id,"/payload/canonical_write")==false&&query(native,pin,id,"/payload/traversalComplete")==true)
-            val subjects=query(native,pin,id,"/payload/identifications") as JSONArray
+            val primarySubjects=query(native,pin,id,"/payload/identifications") as JSONArray
             val scene=query(native,pin,id,"/payload/scene")
             val state=query(native,pin,id,"/payload/interpretationState") as String
             val taxonomy=query(native,pin,id,"/payload/taxonomy") as JSONObject
+            var consensusHold:String?=null
+            val invariant=if(state=="ambiguous-interpretation")try{
+                invariantPartitions(native,pin,id,observed,signal,current)
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(failure:Exception){signal.throwIfCanceled();current();consensusHold=failure.javaClass.simpleName;null}
+            else null
+            val invariantGroups=invariant?.getJSONArray("groups")
+            val subjects=invariant?.getJSONArray("identifications")?:primarySubjects
             val evidence=JSONObject().put("schema","nexus.core-native-recognition/1").put("task",task.id)
                 .put("spec",task.spec).put("checkpoint",checkpoint).put("object",id).put("original",observed)
                 .put("taxonomy",taxonomy).put("interpretation",state).put("subjects",subjects)
                 .put("recognitionRosterDigest",roster)
                 .put("recognitionReviewDigest",original.reviewedConceptSnapshot?.reviewDigest.orEmpty())
                 .put("scene",scene?:JSONObject.NULL)
+            consensusHold?.let{evidence.put("partitionConsensusHold",it)}
+            invariant?.let{actual->
+                // Store exact group identifiers and region addresses, not another
+                // copy of the large mask or a whole-image completion claim.
+                val stableGroups=checkNotNull(invariantGroups)
+                evidence.put("invariantPartitionGroups",JSONObject().put("schema",actual.getString("schema"))
+                    .put("complete",true).put("readings",actual.getLong("readings"))
+                    .put("alternatives",actual.getLong("alternatives")).put("wholeImageAuthority",false)
+                    .put("groups",JSONArray((0 until stableGroups.length()).map{i->
+                        val group=stableGroups.getJSONObject(i)
+                        JSONObject().put("identity",group.getString("identity")).put("regions",group.getJSONArray("regions"))
+                    })))
+            }
             val rasterWitness=try{query(native,pin,id,"/payload/measurements/decodedRasterWitness") as? JSONObject}
                 catch(cancel:android.os.OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();current();null}
             if(com.ailm.android.runtime.CoreE08RasterWitness.key(rasterWitness,original.sha)!=null)evidence.put("decodedRasterWitness",rasterWitness)
@@ -432,9 +485,21 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             run {
                 try {
                     var retainedProposals=emptyMap<Int,JSONArray>()
-                    val learned=retainedFeatures(native,pin,id,state,original.sha,signal,current){groups->
-                        if(conceptModel!=null)retainedProposals=NexusE08RetainedProposalReuse.singletons(groups,original.sha)
+                    val projected=retainedFeatures(native,pin,id,state,original.sha,signal,current,invariantGroups){groups->
+                        if(conceptModel!=null&&state=="grounded-interpretation")retainedProposals=NexusE08RetainedProposalReuse.singletons(groups,original.sha)
                     }
+                    // An invariant subset is not the population of *all*
+                    // subjects. Retain its exact useful aperture features
+                    // separately so eventual complete observations can still
+                    // acquire the correct subject population moments.
+                    val learned=if(invariantGroups!=null){
+                        evidence.put("invariantPartitionFeatures",JSONObject()
+                            .put("groupCount",projected.getInt("groupCount"))
+                            .put("subjects",projected.getJSONArray("subjects"))
+                            .put("learningAllowed",projected.getBoolean("learningAllowed"))
+                            .put("wholeImageAuthority",false))
+                        projected.put("groupCount",0).put("subjects",JSONArray())
+                    }else projected
                     evidence.put("learnedFeatures",learned)
                     if(scopedConcepts!=null){
                         val proposals=NexusE08ConceptEvidence.proposals(native,pin.revision,ref.edition,original.sha,null,
@@ -444,8 +509,8 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 }catch(cancel:android.os.OperationCanceledException){throw cancel}
                 catch(failure:Exception){signal.throwIfCanceled();current();evidence.put("conceptLearningHold",failure.javaClass.simpleName)}
             }
-            val recognized=if(state=="grounded-interpretation")try{
-                recognizedSubjects(native,pin,id,subjects,taxonomy,rows,signal,current)
+            val recognized=if(state=="grounded-interpretation"||invariantGroups!=null)try{
+                recognizedSubjects(native,pin,id,subjects,taxonomy,rows,signal,current,invariantGroups)
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(failure:Exception){signal.throwIfCanceled();current();evidence.put("seriesMembershipHold",failure.javaClass.simpleName);emptyList()}
             else emptyList()
@@ -750,7 +815,8 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
      * unrelated unresolved subject or absent RT must not hide a different
      * independently matched Character from the virtual Series catalogue. */
     private fun recognizedSubjects(native:NativePackage,pin:NexusPrivateReviewSource.Binding,id:String,subjects:JSONArray,
-                     taxonomy:JSONObject,rows:List<NexusPrivateReviewSource.Binding>,signal:CancellationSignal,current:()->Unit):List<Pair<Int,CoreOwnerArtworkAnalysis.RecognizedSubject>> {
+                     taxonomy:JSONObject,rows:List<NexusPrivateReviewSource.Binding>,signal:CancellationSignal,current:()->Unit,
+                     invariantGroups:JSONArray?=null):List<Pair<Int,CoreOwnerArtworkAnalysis.RecognizedSubject>> {
         val catalog=rows.single{it.profile=="K07"}
         if(taxonomy.optString("namespace")!=catalog.namespace||taxonomy.optString("revision")!=catalog.revision)return emptyList()
         val calibrated=query(native,pin,id,"/payload/calibrations") as JSONObject
@@ -809,9 +875,13 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                         .singleOrNull()?.getJSONObject("target")?.optString("canonicalId")?.takeIf{it.isNotBlank()}?:return null
                     val name=canonical.optString("canonicalName").takeIf{it.isNotBlank()}?:return null
                     val seriesName=entry("SE",series)?.optString("canonicalName")?.takeIf{it.isNotBlank()}?:return null
-                    val group=query(native,pin,id,"/payload/subjects/$i/identity") as? String?:return null
-                    if(group!=subject.optString("subject"))return null
-                    val mask=query(native,pin,id,"/payload/subjects/$i/mask") as? JSONArray?:return null
+                    val actualGroup=invariantGroups?.optJSONObject(i)
+                    val group=if(invariantGroups!=null)actualGroup?.optString("identity")
+                        else query(native,pin,id,"/payload/subjects/$i/identity") as? String
+                    if(group.isNullOrBlank()||group!=subject.optString("subject"))return null
+                    val mask=if(invariantGroups!=null)actualGroup?.optJSONArray("mask")
+                        else query(native,pin,id,"/payload/subjects/$i/mask") as? JSONArray
+                    if(mask==null)return null
                     if(mask.length()==0)return null
                     val prominence=(0 until mask.length()).count{mask.getBoolean(it)}.toDouble()/mask.length()
                     if(prominence<=0.0)return null

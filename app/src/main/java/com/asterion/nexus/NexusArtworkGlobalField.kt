@@ -14,6 +14,16 @@ import kotlin.math.roundToInt
 internal object NexusArtworkGlobalField {
     const val AXIS_LAYOUT="asterion.artwork-observed-scene-axis-layout/1"
     const val SCOPED_CONTEXT="asterion.artwork-local-appearance-pages/1"
+    const val HYBRID_SUBJECT_CONTEXT="asterion.artwork-hybrid-subject-context/1"
+    /** Exclusive identity support and unresolved shared appearance are
+     * separate. The latter is allowed only as explicitly unassigned residual,
+     * never as a successful localized identity. */
+    fun scopedOwnershipObserved(scope:JSONObject,scopedPages:Long):Boolean{
+        val residual=scope.optLong("unassignedAppearancePages",0)
+        if(residual==0L)return scope.getBoolean("exclusiveApertureSupport")
+        return residual in 1L..scopedPages&&scope.opt("exclusiveApertureSupport")==false&&
+            scope.opt("unassignedAppearanceClaimsOwnership")==false&&scope.optString("hybridSubjectContext")==HYBRID_SUBJECT_CONTEXT
+    }
     const val FOUNDATION_SUBJECT_CONTEXT="asterion.artwork-foundation-subject-pages/1"
     const val RELATIONAL_CONTEXT="asterion.artwork-typed-relation-pages/1"
     const val BAND="asterion.artwork-coarse-band-velocity/1"

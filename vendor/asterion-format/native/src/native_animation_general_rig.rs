@@ -1229,11 +1229,42 @@ mod tests{
         assert_eq!(j["nodes"][0]["translation"],target["nodes"][0]["translation"]);
         assert!(j["nodes"][0]["skin"].is_number());
         assert_eq!(proof["motion"]["targetSha256"],format!("{:x}",Sha256::digest(&target_raw)));
-        // A missing physical surface correspondence may never be replaced
-        // by fabricated skin weights or nearest-bone assumptions.
-        let mut unsupported=target.clone();unsupported["nodes"][0]["scale"]=json!([3.,1.,2.]);
-        let unsupported=crate::owned_codec::pack_glb(&unsupported,bin,&mut b,&cancel)?;
-        assert!(retarget::produce(&unsupported,&donor,Some(0),2,24,false,&mut b,&cancel).is_err());
+        // Different measured axis proportions with the same actual
+        // corresponding surface are now directly enrollable, including
+        // correct portable inverse binds and the original authored motion.
+        let mut proportioned=target.clone();proportioned["nodes"][0]["scale"]=json!([3.,1.,2.]);
+        let proportioned=crate::owned_codec::pack_glb(&proportioned,bin,&mut b,&cancel)?;
+        let (output,proof)=retarget::produce(&proportioned,&donor,Some(0),2,24,false,&mut b,&cancel)?;
+        let evidence=&proof["motion"]["sourceSurfaceRigEnrollment"];
+        assert_eq!(evidence["surfaceCorrespondence"],"exact-axis-proportion-alignment");
+        assert_eq!(evidence["targetVertexCorrespondences"],6);
+        assert_eq!(evidence["independentFaceFieldWitnesses"],8);
+        let glb=gltf::binary::Glb::from_slice(&output)?;
+        assert!(glb.bin.as_ref().unwrap().starts_with(bin));
+        let j:Value=serde_json::from_slice(&glb.json)?;
+        assert_eq!(j["nodes"][0]["scale"],json!([3.,1.,2.]));
+        assert!(j["nodes"][0]["skin"].is_number());
+
+        // Preserve the actual target's editable positional morph basis
+        // while adding the donor-supported missing skeletal field.
+        let mut shape=target.clone();let mut shape_bin=bin.to_vec();let offset=shape_bin.len();
+        for v in [0f32,0.,0.,0.,0.,0.,0.,0.,0.2]{shape_bin.extend(v.to_le_bytes());}
+        let view=shape["bufferViews"].as_array().unwrap().len();
+        shape["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0,"byteOffset":offset,"byteLength":36}));
+        let accessor=shape["accessors"].as_array().unwrap().len();
+        shape["accessors"].as_array_mut().unwrap().push(json!({"bufferView":view,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[0,0,0.2]}));
+        for primitive in shape["meshes"][0]["primitives"].as_array_mut().unwrap(){primitive["targets"]=json!([{"POSITION":accessor}]);}
+        shape["meshes"][0]["weights"]=json!([0.15]);shape["nodes"][0]["weights"]=json!([0.25]);
+        shape["buffers"][0]["byteLength"]=json!(shape_bin.len());
+        let target_shape=crate::owned_codec::pack_glb(&shape,&shape_bin,&mut b,&cancel)?;
+        let (output,proof)=retarget::produce(&target_shape,&donor,Some(0),2,24,false,&mut b,&cancel)?;
+        assert_eq!(proof["motion"]["sourceSurfaceRigEnrollment"]["originalMorphBasisRetained"],true);
+        let glb=gltf::binary::Glb::from_slice(&output)?;assert!(glb.bin.as_ref().unwrap().starts_with(&shape_bin));
+        let j:Value=serde_json::from_slice(&glb.json)?;let mesh=j["nodes"][0]["mesh"].as_u64().unwrap()as usize;
+        assert_eq!(j["meshes"][mesh]["weights"],shape["meshes"][0]["weights"]);
+        assert_eq!(j["nodes"][0]["weights"],shape["nodes"][0]["weights"]);
+        assert_eq!(j["meshes"][mesh]["primitives"][0]["targets"],shape["meshes"][0]["primitives"][0]["targets"]);
+        assert!(j["nodes"][0]["skin"].is_number());
         Ok(())
     }
     #[test]fn original_authored_retarget_preserves_target_bytes_and_transfers_actual_joint_motion()->Result<()>{

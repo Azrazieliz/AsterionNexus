@@ -57,10 +57,140 @@ fn pointer<'a>(page:&'a Value,path:&str)->Result<&'a Value>{
 pub(super) fn open(snapshot:&Value,id:&str,path:&str)->Value{
     let mut q=action(snapshot,"viewRecognitionEvidence");q["object"]=json!(id);q["pagePath"]=json!(path);q["pointer"]=json!("/content");q
 }
+/// Preserve only exact source groups present in *every* complete reading and
+/// partition. No equivalence based solely on a shared character label: two
+/// instances of one character may have different regions and masks.
+fn paired_groups<'a>(alternative:&'a Value,source:&Value)->Result<std::collections::BTreeMap<&'a str,(&'a Value,&'a Value)>>{
+    use std::collections::{BTreeMap,BTreeSet};
+    let subjects=alternative["subjects"].as_array().ok_or("E_TYPE: actual partition subjects")?;
+    let decisions=alternative["identifications"].as_array().ok_or("E_TYPE: actual partition decisions")?;
+    if subjects.len()!=decisions.len(){return Err("E_INTEGRITY: incomplete partition decisions".into());}
+    let mut by_subject=BTreeMap::new();
+    for row in decisions{
+        let id=row["subject"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: partition decision subject")?;
+        if row["canonical_write"]!=false||by_subject.insert(id,row).is_some(){
+            return Err("E_INTEGRITY: duplicate or writing partition decision".into());
+        }
+    }
+    let mut used=BTreeSet::new();let mut regions=BTreeSet::new();
+    let mut out=BTreeMap::new();
+    for group in subjects{
+        let id=group["identity"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual group identity")?;
+        let members=group["regions"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual group regions")?;
+        let mask=group["mask"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual group mask")?;
+        if group["source"]!=*source||group["canonicalWrite"]!=false||!used.insert(id)||
+            !mask.iter().all(Value::is_boolean){return Err("E_INTEGRITY: partition group scope or mask".into());}
+        for region in members{if !regions.insert(region.as_u64().ok_or("E_TYPE: observed region index")?){
+            return Err("E_INTEGRITY: overlapping or repeated partition regions".into());
+        }}
+        let decision=by_subject.get(id).ok_or("E_INTEGRITY: absent matching partition decision")?;
+        out.insert(id,(group,*decision));
+    }
+    Ok(out)
+}
+
+fn agree(group:&Value,decision:&Value,pairs:&std::collections::BTreeMap<&str,(&Value,&Value)>)->bool{
+    group["identity"].as_str().and_then(|id|pairs.get(id)).is_some_and(|(g,d)|*g==group&&*d==decision)
+}
+
+/// Read-only reduction of already-authenticated retained pages. Do not rank
+/// the alternatives, drop unresolved members, or invent an identity score.
+/// The common group remains a local observation, never authority to file the
+/// whole original. A resource interruption produces no partial consensus.
+fn partition_consensus(native:&Value,id:&str,snapshot:&Value,grant:&media::Grant<'_>,c:&AtomicBool)->Result<Value>{
+    use std::collections::{BTreeMap,BTreeSet};
+    if native["canonical_write"]!=false||native["traversalComplete"]!=true||
+        native["correction"]["decoderComplete"]!=true{
+        return Err("E_INCOMPLETE: complete decoded E08 interpretation required".into());
+    }
+    let source=&native["source"];
+    let readings=native["interpretations"].as_array().filter(|r|!r.is_empty()).ok_or("E_INCOMPLETE: actual E08 readings")?;
+    let mut stable=BTreeMap::<String,(Value,Value,media::MemoryScope<'_>)>::new();
+    let mut reviewed=0u64;
+    let mut absorb=|alternative:&Value,expected:&BTreeSet<u64>|->Result<()>{
+        check(c)?;let footprint=value_memory(&[alternative])?;
+        // Account for validation, exact-value agreement and retention under
+        // the existing work and memory admission rather than a new cap.
+        grant.charge(footprint.checked_mul(2).ok_or("E_LIMIT: consensus validation")?.div_ceil(16)+1)?;
+        let groups=alternative["subjects"].as_array().ok_or("E_TYPE: actual partition subjects")?;
+        let count=groups.iter().try_fold(0u64,|sum,g|{
+            sum.checked_add(g["regions"].as_array().ok_or("E_TYPE: actual group regions")?.len()as u64)
+                .ok_or("E_LIMIT: consensus region count")
+        })?;
+        let index_bytes=(groups.len()as u64).checked_mul(384).and_then(|n|n.checked_add(count.checked_mul(96)?))
+            .and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: consensus indexing")?;
+        let _scratch=grant.hold(index_bytes)?;
+        let pairs=paired_groups(alternative,source)?;
+        let actual=pairs.values().flat_map(|(group,_)|group["regions"].as_array().into_iter().flatten().filter_map(Value::as_u64))
+            .collect::<BTreeSet<_>>();
+        if &actual!=expected{return Err("E_INTEGRITY: partition does not cover every observed region".into());}
+        if reviewed==0{
+            for (key,(group,decision)) in pairs {
+                let memory=value_memory(&[group,decision])?.checked_add(key.len()as u64+256).ok_or("E_LIMIT: stable group evidence")?;
+                let hold=grant.hold(memory)?;
+                stable.insert(key.to_owned(),(group.clone(),decision.clone(),hold));
+            }
+        }else{
+            stable.retain(|_,(group,decision,_)|agree(group,decision,&pairs));
+        }
+        reviewed=reviewed.checked_add(1).ok_or("E_LIMIT: consensus alternatives")?;
+        Ok(())
+    };
+    for (reading,row) in readings.iter().enumerate(){
+        check(c)?;let partition=&row["partitions"];
+        let observed=row["subjects"].as_array().ok_or("E_TYPE: actual reading subjects")?;
+        let _regions=grant.hold((observed.len()as u64).checked_mul(64).ok_or("E_LIMIT: reading region index")?)?;
+        let expected=observed.iter().map(|subject|subject["region"].as_u64().ok_or("E_TYPE: actual region subject")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
+        if expected.len()!=observed.len(){return Err("E_INTEGRITY: duplicate observed region".into());}
+        if partition["complete"]!=true||partition["canonicalWrite"]!=false{return Err("E_INCOMPLETE: all actual partitions required".into());}
+        if partition["alternativeStorage"]=="actual-native-evidence-pages/1"{
+            let count=partition["alternativeCount"].as_u64().filter(|v|*v>0).ok_or("E_INCOMPLETE: retained partition count")?;
+            let pages=partition["alternativePages"].as_array().filter(|v|!v.is_empty()).ok_or("E_INCOMPLETE: retained partition pages")?;
+            let mut cursor=0u64;
+            for (page_index,descriptor) in pages.iter().enumerate(){
+                check(c)?;
+                let selection=&descriptor["selection"];
+                let rows=selection["count"].as_u64().filter(|v|*v>0).ok_or("E_INTEGRITY: retained partition page count")?;
+                if selection["ordinal"].as_u64()!=Some(page_index as u64)||selection["start"].as_u64()!=Some(cursor){
+                    return Err("E_INTEGRITY: missing or repeated partition page".into());
+                }
+                let path=format!("/interpretations/{reading}/partitions/alternativePages/{page_index}");
+                let page=load(native,&path,grant,c)?;let _hold=grant.hold(value_memory(&[&page])?)?;
+                let alternatives=page["content"]["alternatives"].as_array().ok_or("E_TYPE: actual partition alternatives")?;
+                // load already validates descriptor identity, source, digest and actual row count.
+                if alternatives.len() as u64!=rows||page["content"]["canonicalWrite"]!=false||
+                    page["content"]["calibration"]!=partition["calibration"]{
+                    return Err("E_INTEGRITY: actual partition count or calibration scope".into());
+                }
+                for alternative in alternatives{absorb(alternative,&expected)?;}
+                cursor=cursor.checked_add(rows).filter(|v|*v<=count).ok_or("E_INTEGRITY: retained partition extent")?;
+            }
+            if cursor!=count{return Err("E_INCOMPLETE: missing actual partition alternatives".into());}
+        }else{
+            let alternatives=partition["alternatives"].as_array().filter(|v|!v.is_empty()).ok_or("E_INCOMPLETE: complete inline partitions")?;
+            for alternative in alternatives{absorb(alternative,&expected)?;}
+        }
+    }
+    drop(absorb);
+    let mut groups=Vec::with_capacity(stable.len());let mut decisions=Vec::with_capacity(stable.len());
+    let mut retained=Vec::with_capacity(stable.len());
+    // Order by actual region coordinates (not opaque digest ordering).
+    let mut rows=stable.into_values().collect::<Vec<_>>();
+    rows.sort_by_key(|(group,_,_)|group["regions"][0].as_u64().unwrap_or(u64::MAX));
+    for (group,decision,hold) in rows{groups.push(group);decisions.push(decision);retained.push(hold);}
+    let mut result=json!({"schema":"asterion.recognition-partition-consensus/1","selection":{"object":id,
+        "namespace":snapshot["namespace"],"revision":snapshot["revision"]},"source":source,
+        "complete":true,"readings":readings.len(),"alternatives":reviewed,
+        "canonicalWrite":false,"wholeImageAuthority":false});
+    result["groups"]=Value::Array(groups);result["identifications"]=Value::Array(decisions);
+    drop(retained);Ok(result)
+}
+
 pub(super) fn request(_s:&NativeSession,snapshot:&Value,q:&Value,grant:&media::Grant<'_>,_held:u64,state:&mut Value,c:&AtomicBool)->Result<Value>{
     let id=q["object"].as_str().ok_or("E_TYPE: actual recognition result")?;let native=body(object(snapshot,id)?);
     if !identification::applicable(native){return Err("E_TYPE: retained identification result required".into());}
     if q["operation"]=="close"{state["recognitionPage"]=Value::Null;return Ok(json!({"object":id,"closed":true,"revision":snapshot["revision"]}));}
+    if q["operation"]=="partitionConsensus"{return partition_consensus(native,id,snapshot,grant,c);}
     let path=q["pagePath"].as_str().ok_or("E_TYPE: actual result-owned evidence page")?;
     let page=load(native,path,grant,c)?;let _page=grant.hold(value_memory(&[&page])?)?;
     let at=q["pointer"].as_str().unwrap_or("/content");let selected=pointer(&page,at)?;let offset=q["offset"].as_u64().unwrap_or(0);
@@ -272,5 +402,46 @@ pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
         assert!(validate(&native,&page,&value,"candidate-comparisons").is_ok());let mut altered=value.clone();altered["content"]["candidates"][0]["probability"]=json!(0.9);
         assert!(validate(&native,&page,&altered,"candidate-comparisons").is_err());let mut altered=page.clone();altered["selection"]["count"]=json!(2);
         assert!(validate(&native,&altered,&value,"candidate-comparisons").is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod invariant_group_tests{
+    use super::*;
+    fn original()->Value{json!({"sha256":"exact-original"})}
+    fn group(identity:&str,regions:&[u64],mask:&[bool])->Value{
+        json!({"identity":identity,"regions":regions,"mask":mask,"source":original(),"canonicalWrite":false})
+    }
+    fn decision(group:&str,identity:&str)->Value{
+        json!({"subject":group,"identity":identity,"status":"identified-inferred","canonical_write":false})
+    }
+    #[test]
+    fn unrelated_ambiguous_subject_partition_keeps_only_invariant_exact_observation()->Result<()>{
+        let a=group("A",&[0],&[true,false,false]);let da=decision("A","CH1");
+        let first=json!({"subjects":[a,group("B",&[1],&[false,true,false]),group("C",&[2],&[false,false,true])],
+            "identifications":[da,decision("B","CH2"),decision("C","CH3")]});
+        let second=json!({"subjects":[a,group("BC",&[1,2],&[false,true,true])],
+            "identifications":[da,decision("BC","CH2")]});
+        let one=paired_groups(&first,&original())?;let two=paired_groups(&second,&original())?;
+        let shared=one.values().filter(|(g,d)|agree(g,d,&two)).collect::<Vec<_>>();
+        assert_eq!(shared.len(),1);assert_eq!(shared[0].0["identity"],"A");
+        // Even a common canonical character is not agreement if a source
+        // mask or decision differs between admissible alternatives.
+        let wrong=json!({"subjects":[group("A",&[0],&[true,true,false])],"identifications":[da]});
+        assert!(!agree(&a,&da,&paired_groups(&wrong,&original())?));
+        let conflict=json!({"subjects":[a],"identifications":[decision("A","CH9")]});
+        assert!(!agree(&a,&da,&paired_groups(&conflict,&original())?));
+        Ok(())
+    }
+    #[test]
+    fn incomplete_mismatched_or_duplicate_observations_cannot_enter_consensus(){
+        let a=group("A",&[0],&[true,false]);let da=decision("A","CH1");
+        let missing=json!({"subjects":[a],"identifications":[]});
+        assert!(paired_groups(&missing,&original()).is_err());
+        let overlap=json!({"subjects":[a,group("B",&[0],&[true,false])],"identifications":[da,decision("B","CH2")]});
+        assert!(paired_groups(&overlap,&original()).is_err());
+        let foreign=json!({"subjects":[a],"identifications":[da]});
+        assert!(paired_groups(&foreign,&json!({"sha256":"another-original"})).is_err());
     }
 }
