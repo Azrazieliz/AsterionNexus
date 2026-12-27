@@ -200,17 +200,45 @@ fn render_detail(construction:&Value,wire:&str,canvas:[usize;2],window:[usize;4]
 /// exact local canvas aperture. Blend only the physical observation's visible
 /// support into the existing parent source, never paste physical pixels into
 /// the artwork. Full scene composition remains in the previous winner.
+pub(super) const PARTITION:&str="asterion.artwork-character-material-partition/1";
+/// The same exact pooling aperture as Character latent conditioning. An
+/// intersection with any authored subject reserves the whole latent cell,
+/// including straddling boundary cells, rather than averaging over its
+/// background pixels and thereby overwriting Character-specific codes.
+pub(super) fn subject_partition(shape:&Value,window:[usize;4],canvas:[usize;2],subjects:&[[f64;4]],b:&mut crate::operative::Budget<'_>)->Result<(Vec<bool>,u64)>{
+    let [1,_,lh,lw]:[usize;4]=serde_json::from_value(shape.clone())? else{return Err("E_SHAPE: physical partition latent".into())};
+    let [x,y,w,h]=window;let [cw,ch]=canvas;
+    if [lh,lw,w,h,cw,ch].contains(&0)||subjects.is_empty()||x.checked_add(w).is_none()||y.checked_add(h).is_none()||
+        subjects.iter().any(|a|a.iter().any(|v|!v.is_finite()||!(0.0..=1.0).contains(v))||a[0]>=a[2]||a[1]>=a[3]){
+        return Err("E_INCONCLUSIVE: actual authored Character apertures unavailable".into())
+    }
+    let extent=lh.checked_mul(lw).ok_or("E_LIMIT: physical partition extent")?;
+    if lw.checked_mul(w).is_none()||lh.checked_mul(h).is_none(){return Err("E_LIMIT: physical partition aperture".into())}
+    b.charge((extent as u64).checked_mul((subjects.len()as u64).checked_mul(8).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: partition work")?).ok_or("E_LIMIT: partition work")?,0)?;
+    let mut reserved=Vec::with_capacity(extent);let mut count=0;
+    for j in 0..lh{b.check()?;for i in 0..lw{
+        let l=x+i*w/lw;let r=(x+((i+1)*w).div_ceil(lw).min(w)).min(cw);
+        let t=y+j*h/lh;let bot=(y+((j+1)*h).div_ceil(lh).min(h)).min(ch);
+        let overlap=l<r&&t<bot&&subjects.iter().any(|a| (l as f64)/(cw as f64)<a[2]&&(r as f64)/(cw as f64)>a[0]&&(t as f64)/(ch as f64)<a[3]&&(bot as f64)/(ch as f64)>a[1]);
+        reserved.push(overlap);if overlap{count+=1}
+    }}
+    Ok((reserved,count))
+}
 pub(super) fn blend_detail(parent:&mut Value,physical:&Value,support:&[f32],w:usize,h:usize,b:&mut crate::operative::Budget<'_>)->Result<(u64,u64)>{
+    blend_detail_partitioned(parent,physical,support,w,h,None,b)
+}
+pub(super) fn blend_detail_partitioned(parent:&mut Value,physical:&Value,support:&[f32],w:usize,h:usize,reserved:Option<&[bool]>,b:&mut crate::operative::Budget<'_>)->Result<(u64,u64)>{
     let [1,c,lh,lw]:[usize;4]=serde_json::from_value(parent["shape"].clone())? else{return Err("E_SHAPE: actual physical detail latent".into())};
     if parent["shape"]!=physical["shape"]||[c,lh,lw,w,h].contains(&0)||w.checked_mul(h)!=Some(support.len()){return Err("E_SHAPE: actual physical local latent and support".into());}
     let extent=lh.checked_mul(lw).ok_or("E_LIMIT: physical latent area")?;
+    if reserved.is_some_and(|r|r.len()!=extent){return Err("E_SHAPE: actual physical cell partition".into());}
     let source=physical["values"].as_array().filter(|v|extent.checked_mul(c)==Some(v.len())).ok_or("E_SHAPE: actual acquired physical latent codes")?;
     let target=parent["values"].as_array_mut().filter(|v|extent.checked_mul(c)==Some(v.len())).ok_or("E_SHAPE: actual acquired parent latent codes")?;
     let mut cells=0u64;let mut codes=0u64;
     for y in 0..lh{b.check()?;for x in 0..lw{let l=x*w/lw;let r=((x+1)*w).div_ceil(lw).min(w);let t=y*h/lh;let bot=((y+1)*h).div_ceil(lh).min(h);
         let mut sum=0f64;for yy in t..bot{for xx in l..r{let mass=support[yy*w+xx];if !mass.is_finite()||!(0.0..=1.0).contains(&mass){return Err("E_NUMERIC: actual physical detail support".into());}sum+=mass as f64;}}
         b.charge(((r-l)*(bot-t))as u64+c as u64*8+1,0)?;
-        if sum==0.{continue;}let weight=0.5*sum/((r-l)*(bot-t))as f64;let mut changed=0;
+        if sum==0.||reserved.is_some_and(|r|r[y*lw+x]){continue;}let weight=0.5*sum/((r-l)*(bot-t))as f64;let mut changed=0;
         for k in 0..c{let at=k*extent+y*lw+x;let p=finite(&target[at])?;let s=finite(&source[at])?;let z=(p+(s-p)*weight)as f32;
             if !z.is_finite(){return Err("E_NUMERIC: physical detail latent blend".into());}if z!=p as f32{target[at]=json!(z);changed+=1;}}
         if changed>0{cells+=1;codes+=changed;}
@@ -288,6 +316,26 @@ use super::*;
     let mut ob=crate::operative::Budget::new(Default::default(),&c);
     let changed=blend_detail(&mut p,&encoded,&[0.,0.,1.,1.],4,1,&mut ob)?;
     assert_eq!(changed,(1,1));assert_eq!(p["values"][0],10.);assert_eq!(p["values"][1],15.);
+    Ok(())
+}
+#[test]fn joint_character_material_conditioning_keeps_whole_straddling_cells_exact()->Result<()>{
+    let cancel=AtomicBool::new(false);let mut b=crate::operative::Budget::new(Default::default(),&cancel);
+    // Non-square, off-origin, fractional subject aperture intersects the
+    // first two cells in the middle row. The entire straddling cells are
+    // reserved even when less than one physical pixel belongs to a subject.
+    let mut parent=json!({"shape":[1,2,2,3],"values":[1.,2.,3.,4.,5.,6.,11.,12.,13.,14.,15.,16.]});
+    let physical=json!({"shape":[1,2,2,3],"values":[31.,32.,33.,34.,35.,36.,41.,42.,43.,44.,45.,46.]});
+    let (reserved,count)=subject_partition(&parent["shape"],[2,1,6,4],[10,10],&[[0.39,0.29,0.41,0.31]],&mut b)?;
+    assert_eq!(reserved,vec![true,true,false,true,true,false]);assert_eq!(count,4);
+    let original=parent.clone();
+    assert_eq!(blend_detail_partitioned(&mut parent,&physical,&[1.;24],6,4,Some(&reserved),&mut b)?,(2,4));
+    for ch in 0..2{for i in 0..6{
+        if reserved[i]{assert_eq!(parent["values"][ch*6+i],original["values"][ch*6+i]);}
+        else{assert_eq!(finite(&parent["values"][ch*6+i])?,finite(&original["values"][ch*6+i])?+15.);}
+    }}
+    let mut old=original;
+    assert_eq!(blend_detail(&mut old,&physical,&[1.;24],6,4,&mut b)?,(6,12));
+    assert!(subject_partition(&parent["shape"],[2,1,6,4],[10,10],&[],&mut b).is_err());
     Ok(())
 }
 #[test]fn actual_authored_physical_geometry_material_and_camera_reach_display_projection()->Result<()>{

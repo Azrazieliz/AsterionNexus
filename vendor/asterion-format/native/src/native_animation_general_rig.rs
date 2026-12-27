@@ -11,6 +11,7 @@ use std::{collections::BTreeSet,sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_motion_field.rs"]mod motion_field;
 #[path="native_animation_registered_camera.rs"]mod registered;
 #[path="native_animation_visibility.rs"]mod visibility;
+#[path="native_animation_responsive_bank.rs"]mod responsive_bank;
 #[path="native_animation_root_continuation.rs"]mod root_continuation;
 type Vec3=[f64;3];type Quat=[f64;4];
 const ZERO:Vec3=[0.;3];const QID:Quat=[0.,0.,0.,1.];
@@ -196,8 +197,12 @@ impl Track{
     }
 }
 fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,camera:Option<&registered::Projection>,visibility:Option<visibility::Visibility>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
+    motion_with_response(rig,rules,frames,fps,closed,mirror,camera,visibility,None,b,c)
+}
+fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,camera:Option<&registered::Projection>,visibility:Option<visibility::Visibility>,mut responsive:Option<responsive_bank::Bank>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Track>,Vec<f32>,Value)>{
+    if responsive.is_some()&&(mirror||camera.is_some()||visibility.is_some()){return Err("E_SCOPE: authored responsive receiver is separate from generated registered motion".into());}
     if frames<2||fps==0{return Err("E_CLOCK: actual E04 animation duration".into());}
-    let laws=rows(rules)?.iter().map(|v|Law::read(v,b,c)).collect::<Result<Vec<_>>>()?;if laws.iter().all(|m|m.strength==0.)||closed&&!mirror&&laws.iter().any(|m|m.strength>0.&&!m.closed){return Err("E_EVIDENCE: actual motion law cannot establish requested playback".into());}
+    let laws=rows(rules)?.iter().map(|v|Law::read(v,b,c)).collect::<Result<Vec<_>>>()?;if responsive.is_none()&&laws.iter().all(|m|m.strength==0.)||closed&&!mirror&&laws.iter().any(|m|m.strength>0.&&!m.closed){return Err("E_EVIDENCE: actual motion law cannot establish requested playback".into());}
     let rest=rig.joints.iter().map(|&i|origin(rig.rest[i])).collect::<Vec<_>>();let mut lo=[f64::INFINITY;2];let mut hi=[f64::NEG_INFINITY;2];for p in &rest{for i in 0..2{lo[i]=lo[i].min(p[i]);hi[i]=hi[i].max(p[i]);}}
     let span=if camera.is_some(){let low=rest.iter().map(|p|p[2]).fold(f64::INFINITY,f64::min);let high=rest.iter().map(|p|p[2]).fold(f64::NEG_INFINITY,f64::max);
         (hi[0]-lo[0]).hypot(hi[1]-lo[1]).hypot(high-low)}else{(hi[0]-lo[0]).max(hi[1]-lo[1])};
@@ -222,14 +227,16 @@ fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,c
     let branch_ids=root_continuation::labels(&rig.joint_parents);let mut direct_travel=false;let mut inferred_frames=0usize;let mut inferred_branches=0usize;
     let mut inferred_samples=0usize;let mut root_baseline=0.;let mut root_withheld=0.;let mut root_applied=0.;
     let forward=if mirror{frames.div_ceil(2)}else{frames};if mirror&&(!closed||forward<2){return Err("E_CLOCK: generated reflected motion requires an actual forward interval".into());}
-    let mut history=Vec::<(Vec<Quat>,Vec3)>::new();
+    let mut history=Vec::<(Vec<Quat>,Vec3)>::new();let mut response_initial=None::<(Vec<Quat>,Vec3)>;
     if mirror{b.reserve(bytes)?;}
     for frame in 0..frames{b.charge(n as u64*32,c)?;
         let root_motion;
         if mirror&&frame>=forward{let (pose,root)=&history[frames-1-frame];q.clone_from(pose);root_motion=*root;}
         else{
+        let responsive_fields=responsive.as_mut().map(|bank|bank.frame(frame,b,c)).transpose()?.unwrap_or_default();
         let mut target=vec![None;n];let mut root=[0.;2];let mut registered_root=ZERO;let mut roots=0usize;
         for i in 0..n{if projected[i].is_none(){continue;}let mut sum=[0.;2];let mut mass=0.;for (k,m) in laws.iter().enumerate(){if m.strength==0.{continue;}if let Some(p)=m.point(&paths[k].0[i],frame,forward,fps as f64,closed&&!mirror,screen[i]){for a in 0..2{sum[a]+=m.strength*(p[a]-screen[i][a]);}mass+=m.strength;}}
+            for field in &responsive_fields{b.charge(32,c)?;if let Some(delta)=motion_field::grid(field,screen[i],None){for a in 0..2{sum[a]+=delta[a];}mass+=1.;}}
             if mass>0.{let delta=sum.map(|v|v/mass.max(1.));target[i]=Some(delta);observed+=1;if rig.joint_parents[i].is_none(){
                 if let Some(camera)=camera{let point=[screen[i][0]+delta[0],screen[i][1]+delta[1]];
                     if let Some(world)=camera.unproject_at_rest_depth(point,rest[i]){registered_root=add(registered_root,sub(world,rest[i]));roots+=1;}
@@ -249,10 +256,13 @@ fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,c
             }
         }
         if camera.is_some()&&(frame==0||closed&&!mirror&&frame==frames-1){last_registered=ZERO;}
+        if responsive.is_some()&&closed&&frame==frames-1{if let Some((_,root))=&response_initial{last_travel=[root[0]*0.8/span,-root[1]*0.8/span];}}
         root_motion=if camera.is_some(){last_registered}else{[last_travel[0]*span/0.8,-last_travel[1]*span/0.8,0.]};
         let desired=target.iter().enumerate().map(|(i,v)|v.map(|d|if let Some(camera)=camera{camera.target([screen[i][0]+d[0],screen[i][1]+d[1]])}
             else{add(rest[i],[(d[0]-last_travel[0])*span/0.8,-(d[1]-last_travel[1])*span/0.8,0.])})).collect::<Vec<_>>();
-        if frame!=0&&!(closed&&!mirror&&frame==frames-1){let (next,a,z)=if camera.is_some(){solve_with_camera(rig,&q,&desired,span,camera,root_motion,b,c)?}else{solve(rig,&q,&desired,span,b,c)?};q=next;before+=a;after+=z;}else{q.fill(QID);}
+        if responsive.is_some()&&closed&&frame==frames-1{q.clone_from(&response_initial.as_ref().ok_or("E_CLOCK: actual responsive initial pose")?.0);}
+        else if (frame!=0||responsive.is_some())&&!(closed&&!mirror&&frame==frames-1){let (next,a,z)=if camera.is_some(){solve_with_camera(rig,&q,&desired,span,camera,root_motion,b,c)?}else{solve(rig,&q,&desired,span,b,c)?};q=next;before+=a;after+=z;}else{q.fill(QID);}
+        if responsive.is_some()&&frame==0{response_initial=Some((q.clone(),root_motion));}
         if mirror{history.push((q.clone(),root_motion));}
         }
         for (i,&node) in rig.joints.iter().enumerate(){let local=rig.animated[node].unwrap();let mut rotation=qnormalize(qmul(q[i],local.rotation))?.map(|v|v as f32);
@@ -267,16 +277,18 @@ fn motion(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,c
     // Constant channels need no appended animation sampler; original node
     // rest values already express the exact samples. Keep one closed hold
     // when the entire observation is static to preserve the user clock.
-    tracks.retain(|t|t.values.chunks_exact(t.width).any(|v|v!=&t.values[..t.width]));
-    let travel_changed=travel.values.chunks_exact(3).any(|v|v!=&travel.values[..3]);
+    tracks.retain(|t|t.values.chunks_exact(t.width).any(|v|v!=&t.values[..t.width])||
+        responsive.is_some()&&t.values[..4]!=rig.animated[t.node].unwrap().rotation.map(|v|v as f32));
+    let travel_changed=travel.values.chunks_exact(3).any(|v|v!=&travel.values[..3])||responsive.is_some()&&travel.values[..3]!=[0.;3];
     let travel_values=if travel_changed{let values=travel.values.clone();tracks.push(travel);values}else{Vec::new()};
     if tracks.is_empty(){return Err("E_EVIDENCE: actual acquired field did not establish changing general rig pose or root travel".into());}
     let mut witness=json!({"schema":"asterion.e04-general-affine-motion/1","observedJointSamples":observed,"projectedSquaredErrorBefore":before,"projectedSquaredErrorAfter":after,
-        "depthMotionIndependentlyObserved":false,"originalRestScalePreserved":true,"rootTravelObserved":travel_changed&&direct_travel,"rootTravelChannelChanged":travel_changed,"actualJointCount":n,"generatedReflectedCycle":mirror});
+        "depthMotionIndependentlyObserved":false,"originalRestScalePreserved":true,"rootTravelObserved":travel_changed&&direct_travel&&responsive.is_none(),"rootTravelChannelChanged":travel_changed,"actualJointCount":n,"generatedReflectedCycle":mirror});
     if inferred_frames>0{witness["unsupportedRootContinuation"]=json!({"schema":"asterion.e04-withheld-branch-common-planar-travel/1",
         "inferredPresentationSamples":inferred_frames,"branchVotes":inferred_branches,"supportedDescendantSamples":inferred_samples,
         "retainPreviousTravelSquaredError":root_baseline,"leaveOneBranchOutSquaredError":root_withheld,"appliedCommonTravelSquaredError":root_applied,
         "unknownRootBecameObserved":false,"independentMotionCapture":false,"distinctTargetRegionsRequired":true,"sharedMotionFieldNotIndependentCapture":true,"depthInferred":false,"cameraMotionInferred":false});}
+    if let Some(bank)=responsive.as_ref(){witness["responsiveK06"]=bank.proof()?;}
     if let Some(proof)=visibility_witness{witness["sourceVisibility"]=proof;}
     if camera.is_some(){witness["actualOpeningProjection"]=json!({"actualRegisteredOpening":true,"projectedOpeningJoints":projected.iter().filter(|v|v.is_some()).count(),
         "metricResidualSpace":"opening-camera-reference-depth-plane","fullPerspectiveJacobian":true,"rootDepthAssumption":"original-opening-camera-plane",
@@ -334,6 +346,9 @@ fn produce(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool
     produce_with_visibility(raw,rules,frames,fps,closed,mirror,None,b,c)
 }
 fn produce_with_visibility(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,visibility_file:Option<std::fs::File>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    produce_with_response(raw,rules,frames,fps,closed,mirror,visibility_file,None,b,c)
+}
+fn produce_with_response(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,visibility_file:Option<std::fs::File>,responsive:Option<responsive_bank::Bank>,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     let glb=gltf::binary::Glb::from_slice(raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: actual original embedded GLB")?;
     let (doc,json,_)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,b,c)?;
     let rig=Rig::read(&doc,&json,bin,b,c)?;let description=rig.description();
@@ -353,7 +368,7 @@ fn produce_with_visibility(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:
         },
         _=>return Err("E_BINDING: exact source motion visibility bank descriptor".into()),
     };
-    let (tracks,_,witness)=motion(&rig,rules,frames,fps,closed,mirror,camera.as_ref(),visibility,b,c)?;
+    let (tracks,_,witness)=motion_with_response(&rig,rules,frames,fps,closed,mirror,camera.as_ref(),visibility,responsive,b,c)?;
     let result=append_tracks(raw,&doc,&json,bin,&rig,tracks,b,c)?;Ok((result,json!({"rig":description,"motion":witness})))
 }
 
@@ -495,7 +510,14 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
         if mode=="general-rig-build"{
             let frames=index(&q["frames"])?;let fps=index(&q["fps"])?;let closed=q["loop"].as_bool().ok_or("E_CLOCK: actual general rig loop choice")?;
             let visibility=q.get("visibilityFd").map(|_|descriptor(q,"visibilityFd",false)).transpose()?;
-            let (bytes,witness)=produce_with_visibility(&raw,&q["motionRules"],frames,fps,closed,q["generatedReflectedCycle"]==true,visibility,&mut numeric,c)?;
+            let responsive=match (q.get("responsiveFd"),q.get("responsiveBank")){
+                (None,None)=>None,(Some(_),Some(meta))=>{
+                    let extent=meta["bytes"].as_u64().ok_or("E_TYPE: actual response extent")?;
+                    b.charge(0,extent.checked_mul(2).ok_or("E_LIMIT: actual response read accounting")?)?;
+                    Some(responsive_bank::Bank::open(descriptor(q,"responsiveFd",false)?,meta,expected,frames,fps,closed,&mut numeric,c)?)
+                },_=>return Err("E_BINDING: exact K06 responsive descriptor and metadata".into()),
+            };
+            let (bytes,witness)=produce_with_response(&raw,&q["motionRules"],frames,fps,closed,q["generatedReflectedCycle"]==true,visibility,responsive,&mut numeric,c)?;
             let length=bytes.len()as u64;
             if b.output_bytes.checked_add(length).is_none_or(|v|v>b.limits.output_bytes){return Err("E_RESOURCE_EXHAUSTED: general rig derivative output grant".into());}
             let mut out=descriptor(q,"destinationFd",true)?;
@@ -538,6 +560,23 @@ mod tests{
             "accessors":access,"bufferViews":views,"buffers":[{"byteLength":bytes.len()}]});
         let mut header=serde_json::to_vec(&j)?;while header.len()%4!=0{header.push(b' ');}let total=28+header.len()+bytes.len();let mut out=Vec::new();
         for v in [0x46546c67u32,2,total as u32,header.len()as u32,0x4e4f534a]{out.extend_from_slice(&v.to_le_bytes());}out.extend(header);out.extend_from_slice(&(bytes.len()as u32).to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(bytes);Ok(out)
+    }
+    #[test]fn exact_k06_responsive_bank_drives_full_portable_glb_without_optical_flow()->Result<()>{
+        use std::{fs::OpenOptions,io::Write};
+        let cancel=AtomicBool::new(false);let raw=original()?;let mut b=Numeric::new(1<<28,1<<29);
+        let mut bytes=Vec::new();for frame in 0..3{for _ in 0..16{bytes.push(1u8);bytes.extend((frame as f64*0.02).to_le_bytes());bytes.extend(0f64.to_le_bytes());}}
+        let sha=format!("{:x}",Sha256::digest(&raw));let meta=json!({"schema":"e04.actual-k06-responsive-bank/1","source":sha,"frames":3,"fps":24,"loop":false,"bytes":bytes.len(),
+            "sha256":format!("{:x}",Sha256::digest(&bytes)),"laws":[{"profile":"K06","namespace":"fixture","revision":"b".repeat(64),"sha256":"c".repeat(64),"manifestChunk":"d".repeat(64)}]});
+        let path=std::env::temp_dir().join(format!("e04-responsive-{}-{:?}",std::process::id(),std::thread::current().id()));
+        let mut file=OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+        let result=(||->Result<()>{use std::io::{Seek,SeekFrom};file.write_all(&bytes)?;file.sync_all()?;file.seek(SeekFrom::Start(0))?;
+            let bank=responsive_bank::Bank::open(file.try_clone()?,&meta,&sha,3,24,false,&mut b,&cancel)?;
+            let (new,witness)=produce_with_response(&raw,&json!([]),3,24,false,false,None,Some(bank),&mut b,&cancel)?;
+            assert_eq!(witness["motion"]["responsiveK06"]["bankSha256"],meta["sha256"]);assert_eq!(witness["motion"]["responsiveK06"]["opticalFlowClaimed"],false);
+            assert_eq!(witness["motion"]["rootTravelObserved"],false);assert_eq!(witness["motion"]["rootTravelChannelChanged"],true);
+            let original=gltf::binary::Glb::from_slice(&raw)?;let changed=gltf::binary::Glb::from_slice(&new)?;
+            let bin=original.bin.as_deref().unwrap();assert_eq!(changed.bin.as_deref().unwrap().get(..bin.len()),Some(bin));Ok(())
+        })();let _=std::fs::remove_file(path);result
     }
     #[test]fn exact_source_scoped_preparation_keys_do_not_alias_rest_and_animation(){
         let source="a".repeat(64);let q=json!({"mode":"general-rig-render","sourceSha256":source,"rest":true,"offset":0,"count":1});

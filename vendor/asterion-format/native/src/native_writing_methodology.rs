@@ -101,6 +101,54 @@ fn relevant(value:&Value,b:&mut Budget<'_>)->Result<bool>{
         _=>Ok(false)
     }
 }
+// Explicitly authored writing facts are useful creative intentions even
+// when neither the literal evaluator nor the acquired parser can measure
+// them. Do not infer their truth or count them as verified constraints.
+fn authored_writing_operand(value:&Value,b:&mut Budget<'_>)->Result<bool>{
+    b.charge(1,0)?;
+    match value{
+        Value::Object(rows)=>{
+            if value["from"]=="native"&&value["path"].as_str().is_some_and(|p|p.starts_with("/writing/")){return Ok(true)}
+            for child in rows.values(){if authored_writing_operand(child,b)?{return Ok(true)}}Ok(false)
+        },
+        Value::Array(rows)=>{for child in rows{if authored_writing_operand(child,b)?{return Ok(true)}}Ok(false)},
+        _=>Ok(false)
+    }
+}
+fn procedure_edges(condition:&Value,rule:&str,edges:&mut BTreeMap<String,BTreeSet<(String,String,String)>>,b:&mut Budget<'_>)->Result<()>{
+    b.charge(1,0)?;
+    if let Some(children)=condition["all"].as_array(){for child in children{procedure_edges(child,rule,edges,b)?;}return Ok(())}
+    let Some(procedure)=condition.get("procedure")else{return Ok(())};
+    if procedure["trace"]["from"]!="native"{return Ok(())}
+    let(Some(path),Some(before),Some(after))=(procedure["trace"]["path"].as_str(),procedure["before"].as_str(),procedure["after"].as_str())else{return Ok(())};
+    if path.starts_with("/writing/")&&!before.is_empty()&&!after.is_empty(){
+        b.charge((path.len()+before.len()+after.len()+rule.len())as u64,0)?;
+        edges.entry(path.to_owned()).or_default().insert((before.to_owned(),after.to_owned(),rule.to_owned()));
+    }Ok(())
+}
+fn procedure_plan(edges:BTreeMap<String,BTreeSet<(String,String,String)>>,b:&mut Budget<'_>)->Result<Vec<Value>>{
+    let mut plans=Vec::new();
+    for(path,rows)in edges{
+        let mut incoming=BTreeMap::<String,usize>::new();let mut outgoing=BTreeMap::<String,BTreeSet<String>>::new();
+        for(a,z,_)in &rows{
+            b.charge(1,0)?;incoming.entry(a.clone()).or_default();incoming.entry(z.clone()).or_default();
+            if outgoing.entry(a.clone()).or_default().insert(z.clone()){*incoming.get_mut(z).unwrap()+=1;}
+        }
+        let mut ready=incoming.iter().filter(|(_,n)|**n==0).map(|(id,_)|id.clone()).collect::<BTreeSet<_>>();
+        let mut layers=Vec::new();let mut covered=0;
+        while !ready.is_empty(){
+            let stage=std::mem::take(&mut ready);covered+=stage.len();
+            for node in &stage{for dest in outgoing.get(node).into_iter().flatten(){
+                b.charge(1,0)?;let n=incoming.get_mut(dest).unwrap();*n-=1;if *n==0{ready.insert(dest.clone());}
+            }}
+            layers.push(stage);
+        }
+        // A cyclic or contradictory author graph does not establish order.
+        if covered==incoming.len(){plans.push(json!({"tracePath":path,"parallelFrontiers":layers,
+            "strictEdges":rows.into_iter().map(|(a,z,r)|json!({"before":a,"after":z,"rule":r})).collect::<Vec<_>>(),
+            "independentAcceptance":false}));}
+    }Ok(plans)
+}
 /// Actual complete source spans only. Preserve the owner's full brief and
 /// selected continuity before trying Methodology guidance; never chop a
 /// rule or assume an unrelated technical policy is a writing instruction.
@@ -110,39 +158,58 @@ pub(super) fn condition_capture(q:&Value,base:String,b:&mut Budget<'_>,
     let case=case(q)?;
     let mut capture=base;let mut receipts=Vec::new();let mut added=BTreeSet::<(&str,usize,usize)>::new();
     let outline=case["writing"]["phase"]=="outline";
+    let intent=q["methodologyAdaptiveRevision"]=="native-verified/3";
     for policy in policies{
         // Re-use the exact authored byte-span evaluator with only known
         // case observations. Case exemptions are not instructions.
         let prior=crate::knowledge_native::evaluate_written_policy(policy.policy,&case,&Value::Null,b)?;
         let rows=policy.policy["rules"].as_array().ok_or("E_TYPE: exact written rules")?;
         let statuses=prior["trace"].as_array().filter(|v|v.len()==rows.len()).ok_or("E_INTEGRITY: written Methodology trace")?;
-        for (row,status) in rows.iter().zip(statuses){
+        let mut ordered=rows.iter().zip(statuses).collect::<Vec<_>>();
+        if intent{ordered.sort_by_key(|(row,_)|if row["kind"]=="constraint"{0}else{1});}
+        let mut edges=BTreeMap::new();
+        for (row,status) in ordered{
             b.branch()?;
             let rule=operative::field(row,"id")?;
             if status["rule"]!=rule{return Err("E_INTEGRITY: written Methodology rule trace shifted".into());}
             let mut state="no-observed-writing-operand";
             let relevant=relevant(&row["condition"],b)?;
+            let qualitative=intent&&!relevant&&authored_writing_operand(&row["condition"],b)?;
             let start=usize::try_from(row["span"]["startByte"].as_u64().ok_or("E_EVIDENCE: exact Methodology rule byte start")?)?;
             let end=usize::try_from(row["span"]["endByte"].as_u64().ok_or("E_EVIDENCE: exact Methodology rule byte end")?)?;
             let span=policy.source.get(start..end).ok_or("E_EVIDENCE: exact Methodology rule source span")?;
             if outline{state="deferred-to-actual-manuscript";}
             else if status["status"]=="exempt"{state="authored-case-exemption";}
-            else if relevant{
+            else if relevant||qualitative{
                 let source=operative::field(policy.row,"writtenSourceSha256")?;
-                if added.contains(&(source,start,end)){state="already-conditioned-exact-span";}
+                if added.contains(&(source,start,end)){state=if qualitative{"already-conditioned-authored-intent-unmeasured"}else{"already-conditioned-exact-span"};}
                 else{
                     let separator="\nSelected authored Methodology:\n";
                     let extent=capture.len().checked_add(separator.len()).and_then(|n|n.checked_add(span.len())).ok_or("E_LIMIT: exact writing guidance bytes")?;
                     if extent as u64>b.limits.memory_bytes{state="actual-context-capacity-pending";}
                     else{
                         let mut candidate=String::with_capacity(extent);candidate.push_str(&capture);candidate.push_str(separator);candidate.push_str(span);
-                        if fits(&candidate,b)?{capture=candidate;added.insert((source,start,end));state="conditioned-exact-source-span";}
+                        if fits(&candidate,b)?{capture=candidate;added.insert((source,start,end));state=if qualitative{"conditioned-authored-intent-unmeasured"}else{"conditioned-exact-source-span"};}
                         else{state="actual-context-capacity-pending";}
                     }
                 }
             }
+            if intent&&state.contains("conditioned")&&row["kind"]=="constraint"&&row.get("exceptions").is_none(){
+                procedure_edges(&row["condition"],rule,&mut edges,b)?;
+            }
             receipts.push(json!({"namespace":policy.row["namespace"],"revision":policy.row["revision"],"sha256":policy.row["sha256"],
                 "sourceSha256":policy.row["writtenSourceSha256"],"rule":rule,"span":row["span"],"spanSha256":digest(span),"state":state}));
+        }
+        if intent{
+            let plan=procedure_plan(edges,b)?;
+            if !plan.is_empty(){
+                let wire=serde_json::to_string(&plan)?;
+                let separator="\nAuthored writing procedure (only strictEdges prescribe order; frontiers are scheduling groups):\n";
+                if capture.len().checked_add(separator.len()).and_then(|n|n.checked_add(wire.len())).is_some_and(|n|n as u64<=b.limits.memory_bytes){
+                    let candidate=format!("{capture}{separator}{wire}");
+                    if fits(&candidate,b)?{capture=candidate;}
+                }
+            }
         }
     }
     Ok((capture,json!(receipts)))
@@ -191,6 +258,27 @@ pub(super) fn evaluate_output(q:&Value,literal:&str,guidance:Value,b:&mut Budget
         json!({"mode":"open","writingContext":{"kind":"light-novel","genres":["Fantasy"],"sectionOrdinal":1,"sections":1,"phase":"production"},
             "knowledge":[{"profile":"K02","namespace":"native-K02","revision":"a".repeat(64),"sha256":"b".repeat(64),"manifestChunk":"c".repeat(64),
                 "writtenSourceSha256":digest(text),"writtenPolicy":policy}]})
+    }
+    #[test]fn fresh_intent_guides_qualitative_rules_and_only_authored_partial_order()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let mut q=request();q["methodologyAdaptiveRevision"]=json!("native-verified/3");
+        let source="Preserve narrative meaning. Reveal the cause before the reckoning. Establish the setting before the reckoning.";
+        q["knowledge"][0]["writtenSourceSha256"]=json!(digest(source));q["knowledge"][0]["writtenPolicy"]["source"]=json!(source);
+        let rule=|id:&str,fragment:&str,condition:Value|{let a=source.find(fragment).unwrap();json!({"id":id,"kind":"constraint",
+            "span":{"startByte":a,"endByte":a+fragment.len()},"condition":condition})};
+        let edge=|before:&str,after:&str|json!({"procedure":{"trace":{"from":"native","path":"/writing/steps"},"before":before,"after":after}});
+        q["knowledge"][0]["writtenPolicy"]["rules"]=json!([
+            rule("meaning","Preserve narrative meaning.",json!({"from":"native","path":"/writing/facts/preservedMeaning","op":"eq","value":true})),
+            rule("cause","Reveal the cause before the reckoning.",edge("cause","reckoning")),
+            rule("setting","Establish the setting before the reckoning.",edge("setting","reckoning"))]);
+        let (capture,guidance)=condition_capture(&q,"Owner brief".into(),&mut b,|_,_|Ok(true))?;
+        assert!(capture.contains("Preserve narrative meaning."));assert!(capture.contains("strictEdges"));
+        assert!(capture.contains(r#"["cause","setting"]"#));assert_eq!(guidance[0]["state"],"conditioned-authored-intent-unmeasured");
+        let actual=evaluate_output(&q,"Draft",guidance,&mut b)?;
+        assert_eq!(actual["policies"][0]["evaluation"]["trace"][0]["status"],"insufficient-observation");
+        q["knowledge"][0]["writtenPolicy"]["rules"][2]["condition"]=edge("reckoning","cause");
+        let (conflict,_)=condition_capture(&q,"Owner brief".into(),&mut b,|_,_|Ok(true))?;
+        assert!(!conflict.contains("strictEdges"));Ok(())
     }
     #[test]fn retained_literal_arguments_recompute_exact_unicode_facts_and_writer_context()->Result<()>{
         let cancel=std::sync::atomic::AtomicBool::new(false);

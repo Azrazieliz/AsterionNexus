@@ -497,6 +497,8 @@ internal object NexusProgressiveCanvas {
             nativePlan.physicalReference?.let{record.put("artworkPhysicalReferenceProtocol",NexusArtworkPhysicalReference.VIEW).put("artworkPhysicalAuthority",it.getJSONObject("authority"))
                 if(artwork.globalContextFusion&&artwork.renderingProtocol=="coverage-native/2"&&artwork.candidates>1)record.put("artworkPhysicalFeedbackProtocol",NexusArtworkPhysicalReference.FEEDBACK)
                 if(artwork.renderingProtocol=="coverage-native/2"&&artwork.candidates>1&&NexusArtworkPhysicalReference.detailAdmitted(it,width,height))record.put("artworkPhysicalDetailProtocol",NexusArtworkPhysicalReference.DETAIL)}
+            if(artwork.jointFineEvidence&&artwork.candidates>2&&record.has("artworkPhysicalDetailProtocol")&&record.has("artworkFineReferenceProtocol"))
+                record.put("artworkJointFineProtocol",NexusArtworkPhysicalReference.PARTITION)
         }else if(artworkCorrection){
             val nativePlan=checkNotNull(nativeArtwork)
             record.put("artworkCorrection",true).put("artworkHead",checkNotNull(approved?.grid?.artworkHead))
@@ -915,6 +917,7 @@ internal object NexusProgressiveCanvas {
                         return actual
                     }
                     var physicalDetailSource:JSONObject?=null
+                    var physicalDetailPartitioned=false
                     var physicalDetailFallbacks=JSONObject()
                     var physicalDetailRoute:AtomicFile?=null
                     var physicalDetailRequests=0L;var physicalDetailObserved=0L;var physicalDetailPixels=0L;var physicalDetailCells=0L;var physicalDetailCodes=0L
@@ -978,7 +981,8 @@ internal object NexusProgressiveCanvas {
                         if(detailSource!=null&&src!=null&&overview==null&&!physicalDetailFallbacks.has(physicalWindow)){
                             val authority=detailSource.getJSONObject("authority")
                             val physicalSeed=p.digest(record.getString("seed")+"/authored-physical/"+authority.getString("physicalSourceSha256"))
-                            q.put("artworkPhysicalDetail",JSONObject().put("schema",NexusArtworkPhysicalReference.DETAIL).put("wire",detailSource.getString("wire")).put("seed",physicalSeed))
+                            q.put("artworkPhysicalDetail",JSONObject().put("schema",NexusArtworkPhysicalReference.DETAIL).put("wire",detailSource.getString("wire")).put("seed",physicalSeed)
+                                .also{if(physicalDetailPartitioned)it.put("subjectPartition",NexusArtworkPhysicalReference.PARTITION)})
                             if(q.toString().toByteArray(Charsets.UTF_8).size.toLong()>JNI_REQUEST_BYTES){q.remove("artworkPhysicalDetail");deferPhysicalDetail(physicalWindow,"transport-capacity")}
                         }
                         if(overview!=null){
@@ -1005,6 +1009,15 @@ internal object NexusProgressiveCanvas {
                             q.optJSONObject("artworkPhysicalDetail")?.let{detail->
                                 val actual=NexusArtworkPhysicalReference.verifyDetail(checkNotNull(detailSource),r.getJSONObject("artworkPhysicalDetail"),pin.revision,spec.getString("artworkHead"),
                                     detail.getString("seed"),w,h,x,y,tw,th)
+                                if(detail.has("subjectPartition")){
+                                    val partition=actual.getJSONObject("subjectPartition");val grid=partition.getJSONArray("grid")
+                                    val total=Math.multiplyExact(grid.getLong(0),grid.getLong(1));val reserved=partition.getLong("reservedLatentCells")
+                                    val characters=checkNotNull(nativeArtwork).construction.getJSONArray("characters")
+                                    require(partition.getString("schema")==NexusArtworkPhysicalReference.PARTITION&&partition.getInt("authoredSubjects")==characters.length()&&characters.length()>0&&
+                                        grid.length()==2&&grid.getLong(0)>0&&grid.getLong(1)>0&&reserved in 0L..total&&
+                                        actual.getLong("changedLatentCells")<=total-reserved&&partition.getBoolean("physicalCellsDisjointFromAuthoredSubjects")&&
+                                        partition.getBoolean("actualK01LocalConditioning")==q.has("artworkIdentityReferencePlans"))
+                                }else require(!actual.has("subjectPartition"))
                                 physicalDetailObserved++;physicalDetailPixels+=actual.getLong("coveredPixels");physicalDetailCells+=actual.getLong("changedLatentCells");physicalDetailCodes+=actual.getLong("changedLatentCodes")
                                 physicalDetailReceiptChain=p.digest(physicalDetailReceiptChain+"/"+p.canonical(actual))
                                 if(actual.optBoolean("actualPreparedSceneReuse"))physicalDetailPreparedReuse++
@@ -1024,29 +1037,31 @@ internal object NexusProgressiveCanvas {
                             }
                             rgba(r.getString("rgba"))
                         }
-                        val result=try{execute()}catch(e:Exception){
+                        var result:ByteArray?=null
+                        while(result==null){try{result=execute()}catch(e:Exception){
                             signal.throwIfCanceled()
                             val message=e.message.orEmpty()
                             // A wider-context hypothesis is optional. If its
                             // actual resource envelope won't fit this window,
                             // render the signed local field instead. A failed
                             // attempt does not advance the exact window journal.
-                            if(q.has("artworkFineReference")){
+                            val joint=q.optJSONObject("artworkPhysicalDetail")?.optString("subjectPartition")==NexusArtworkPhysicalReference.PARTITION
+                            if(q.has("artworkPhysicalDetail")&&(joint||!q.has("artworkFineReference"))){
+                                val reason=listOf("E_RESOURCE","E_BUDGET","E_PENDING","E_UNAVAILABLE","E_INCOMPLETE","E_TYPE","E_SHAPE","E_RANGE","E_GEOMETRY","E_NUMERIC","E_UNSUPPORTED","E_INCONSISTENT","E_UNACCEPTED","E_INCONCLUSIVE").firstOrNull{message.contains(it)}?:throw e
+                                deferPhysicalDetail(physicalWindow,reason);q.remove("artworkPhysicalDetail")
+                            }else if(q.has("artworkFineReference")){
                                 val reason=listOf("E_RESOURCE","E_BUDGET","E_PENDING","E_UNAVAILABLE","E_INCONCLUSIVE").firstOrNull{message.contains(it)}?:throw e
-                                deferFineReference(fineWindow,reason);q.remove("artworkFineReference");q.remove("artworkIdentityReferencePlans");q.remove("artworkIdentityParent");execute()
-                            }else if(q.has("artworkPhysicalDetail")){
-                                val reason=listOf("E_RESOURCE","E_BUDGET","E_PENDING","E_UNAVAILABLE","E_INCOMPLETE","E_TYPE","E_SHAPE","E_RANGE","E_GEOMETRY","E_NUMERIC","E_UNSUPPORTED","E_INCONSISTENT","E_UNACCEPTED").firstOrNull{message.contains(it)}?:throw e
-                                deferPhysicalDetail(physicalWindow,reason);q.remove("artworkPhysicalDetail");execute()
+                                deferFineReference(fineWindow,reason);q.remove("artworkFineReference");q.remove("artworkIdentityReferencePlans");q.remove("artworkIdentityParent")
                             }else{
                                 if(!q.has("artworkOverview")||!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")))throw e
-                                q.remove("artworkOverview");execute()
+                                q.remove("artworkOverview")
                             }
-                        }
+                        }}
                         if(q.has("artworkOverview")){contextWindows++;if(q.getJSONObject("artworkOverview").getString("schema") in setOf(NexusArtworkGlobalField.SCHEMA,NexusArtworkPhysicalReference.VIEW))wholeRequests++}
                         if(q.has("artworkPhysicalDetail"))physicalDetailRequests++
                         if(q.has("artworkStyleRankFrame"))styleWindows++
                         if(q.has("artworkIdentityReferencePlans"))identityRequests++
-                        return result
+                        return checkNotNull(result)
                     }
                     RandomAccessFile(windows,"rw").use{f->
                         val journal=NexusCanvasWindowJournal(f,tw*th*4,workId,signal::throwIfCanceled){index->
@@ -1455,7 +1470,9 @@ internal object NexusProgressiveCanvas {
                                     else if(attempt==1)selectedReferencePlans?.let{rows->JSONArray((0 until rows.length()).map(rows::getJSONObject)
                                         .filter(NexusArtworkIdentityReference::hasDirection)).takeIf{it.length()>0}} else null
                                     identityParent=if(identityPlans!=null)parentSha else null;beginFineReference(detailAttempt&&identityPlans!=null)
-                                    val physicalFine=if(hasPhysicalFine&&attempt==1)nativeArtwork?.physicalReference else null
+                                    val jointFine=hasPhysicalFine&&detailAttempt&&identityPlans!=null&&record.has("artworkJointFineProtocol")
+                                    val physicalFine=if(hasPhysicalFine&&(attempt==1||jointFine))nativeArtwork?.physicalReference else null
+                                    physicalDetailPartitioned=jointFine
                                     beginPhysicalDetail(physicalFine)
                                     val contextScale=if(identityPlans==null&&artwork.globalContextFusion&&attempt>0&&artwork.renderingProtocol=="coverage-native/2"&&
                                         phase in setOf(NexusArtworkPlan.Phase.IDENTITY_GEOMETRY,NexusArtworkPlan.Phase.MATERIAL_LIGHT))if(attempt%2==1)1.5 else 2.0 else null
@@ -1489,6 +1506,7 @@ internal object NexusProgressiveCanvas {
                                             specialist?.let{row.put("specialistMaterialization",it.receipt())};styleUse()?.let{row.put("globalStyleRank",it)};identityUse()?.let{row.put("k01ReferenceConditioning",it)}
                                             referenceFeedback?.let{row.put("k01ObservedAppearance",it)}
                                             physicalFine?.let{row.put("authoredPhysicalDetail",JSONObject().put("schema",NexusArtworkPhysicalReference.DETAIL).put("source",it.getJSONObject("authority"))
+                                                .also{proof->if(jointFine)proof.put("subjectPartition",NexusArtworkPhysicalReference.PARTITION)}
                                                 .put("requestBoundWindows",physicalDetailRequests).put("nativeObservedWindowsThisRun",physicalDetailObserved).put("coveredPixelObservationsThisRun",physicalDetailPixels)
                                                 .put("changedLatentCellsThisRun",physicalDetailCells).put("changedLatentCodesThisRun",physicalDetailCodes).put("receiptChainThisRun",physicalDetailReceiptChain)
                                                 .put("actualPreparedReuseWindowsThisRun",physicalDetailPreparedReuse).put("actualScenePreparationWorkThisRun",physicalDetailPreparationWork)

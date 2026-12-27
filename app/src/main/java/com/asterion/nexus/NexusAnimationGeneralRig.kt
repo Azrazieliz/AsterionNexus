@@ -30,16 +30,17 @@ internal object NexusAnimationGeneralRig {
         require(retained.has("geometryStudio")){"Choose a complete native E03 Studio model"}
         return file
     }
-    private fun invoke(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,source:File,sha:String,size:Long,q:JSONObject,destination:File?=null,visibility:File?=null):JSONObject{
+    private fun invoke(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,source:File,sha:String,size:Long,q:JSONObject,destination:File?=null,visibility:File?=null,responsive:File?=null):JSONObject{
         return NexusVisualKnowledge.read(c,pin,signal){native->
             ParcelFileDescriptor.open(source,ParcelFileDescriptor.MODE_READ_ONLY).use{input->
                 fun request():JSONObject=JSONObject(native.request(q.put("method","nativeAnimationSequence").put("expected",pin.revision)
                     .put("sourceFd",input.fd).put("sourceSha256",sha).put("sourceBytes",size).toString())).also{
                     require(it.getString("revision")==pin.revision&&it.getString("namespace")==pin.namespace&&it.getString("sourceSha256")==sha)}
                 fun destinationRequest():JSONObject=if(destination==null)request() else ParcelFileDescriptor.open(destination,ParcelFileDescriptor.MODE_READ_WRITE).use{out->q.put("destinationFd",out.fd);request()}
-                if(visibility==null)destinationRequest() else ParcelFileDescriptor.open(visibility,ParcelFileDescriptor.MODE_READ_ONLY).use{mask->
+                fun withVisibility():JSONObject=if(visibility==null)destinationRequest() else ParcelFileDescriptor.open(visibility,ParcelFileDescriptor.MODE_READ_ONLY).use{mask->
                     q.put("visibilityFd",mask.fd);destinationRequest()
                 }
+                if(responsive==null)withVisibility() else ParcelFileDescriptor.open(responsive,ParcelFileDescriptor.MODE_READ_ONLY).use{bank->q.put("responsiveFd",bank.fd);withVisibility()}
             }
         }
     }
@@ -58,8 +59,8 @@ internal object NexusAnimationGeneralRig {
                 generated:JSONObject?,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal):E04Surface{
         val file=owner(c,source,project,signal)
         val selected=knowledge.filter{it.optString("profile")=="K06"}
-        require(selected.none(NexusResponsiveMotion::accepts)){"The selected responsive Motion field is not yet a general joint-law representation."}
-        val rules=if(selected.isNotEmpty())NexusVisualKnowledge.resolve(c,selected,signal,motionStack=true)else{
+        val responsive=selected.filter(NexusResponsiveMotion::accepts);val visual=selected.filterNot(NexusResponsiveMotion::accepts)
+        val rules=if(visual.isNotEmpty())NexusVisualKnowledge.resolve(c,visual,signal,motionStack=true)else if(responsive.isNotEmpty())JSONArray()else{
             val guide=checkNotNull(generated);require(guide.getString("schema")=="asterion.e04-generated-motion-guide/1"&&!guide.getBoolean("independentMotionCapture"))
             JSONArray().put(JSONObject().put("strength",1.0).put("model",guide.getJSONObject("law")))
         }
@@ -67,12 +68,36 @@ internal object NexusAnimationGeneralRig {
         val request=JSONObject().put("schema","nexus.e04-general-rig-request/1").put("producer",pin.sha).put("revision",pin.revision)
             .put("source",source.sha).put("sourceId",source.id).put("project",project).put("frames",frames).put("fps",fps).put("loop",loop)
             .put("rules",p.digest(rules)).put("knowledge",JSONArray(knowledge.map{it.getString("sha256")})).put("generated",generated!=null)
+        if(responsive.isNotEmpty())request.put("responsive",JSONArray(responsive.map(NexusResponsiveMotion::pin)))
         val key=p.digest(request);val dir=store.directory(folder(c,pin),key);val record=File(dir,"receipt.json");val clip=File(dir,"animated.glb")
         if(record.exists())open(c,pin,key,source.sha,signal)else{
             val stage=File(dir,"temporary.glb");require(stage.canonicalFile==stage);if(stage.exists())require(stage.delete());require(stage.createNewFile())
+            val responseBank=File(dir,"responsive.tmp");require(responseBank.canonicalFile==responseBank)
             try{
-                val body=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-build").put("motionRules",rules)
-                    .put("frames",frames).put("fps",fps).put("loop",loop).put("generatedReflectedCycle",generated!=null&&loop),stage,visibility)
+                val q=JSONObject().put("mode","general-rig-build").put("motionRules",rules)
+                    .put("frames",frames).put("fps",fps).put("loop",loop).put("generatedReflectedCycle",generated!=null&&loop)
+                if(responsive.isNotEmpty()){
+                    val rig=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-inspect"))
+                    val joints=rig.getJSONArray("joints")
+                    val parents=List(joints.length()){i->val joint=joints.getJSONObject(i);if(joint.isNull("parentJoint"))-1 else joint.getInt("parentJoint")}
+                    val positions=List(joints.length()){i->val pos=joints.getJSONObject(i).getJSONArray("restWorld");List(3){pos.getDouble(it)}}
+                    val expectedBankBytes=Math.multiplyExact(Math.multiplyExact(frames.toLong(),responsive.size.toLong()),16L*17L)
+                    require(expectedBankBytes<=NexusPhoneBudget.spendable(dir)){"Not enough actual temporary storage for the responsive motion clock"}
+                    val fields=responsive.map{law->NexusResponsiveMotion.open(c,law,parents,positions,frames,fps,loop,signal)}
+                    if(responseBank.exists())require(responseBank.delete());require(responseBank.createNewFile())
+                    val digest=MessageDigest.getInstance("SHA-256")
+                    responseBank.outputStream().use{output->
+                        val writer=java.security.DigestOutputStream(output,digest);val row=java.nio.ByteBuffer.allocate(17).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        for(frame in 0 until frames){signal.throwIfCanceled();for(field in fields)for(point in field.positions[frame]){
+                            row.clear();row.put(if(point==null)0.toByte() else 1.toByte());row.putDouble(point?.get(0)?:0.0);row.putDouble(point?.get(1)?:0.0);writer.write(row.array())
+                        }};writer.flush();output.fd.sync()
+                    }
+                    require(responseBank.length()==expectedBankBytes)
+                    q.put("responsiveBank",JSONObject().put("schema","e04.actual-k06-responsive-bank/1").put("source",source.sha).put("frames",frames).put("fps",fps)
+                        .put("loop",loop).put("laws",JSONArray(responsive.map(NexusResponsiveMotion::pin))).put("bytes",responseBank.length()).put("sha256",p.hex(digest.digest())))
+                }
+                val body=invoke(c,pin,signal,file,source.sha,source.bytes,q,stage,visibility,responseBank.takeIf{responsive.isNotEmpty()})
+                if(responsive.isNotEmpty())require(body.getJSONObject("witness").getJSONObject("motion").getJSONObject("responsiveK06").getString("bankSha256")==q.getJSONObject("responsiveBank").getString("sha256"))
                 require(body.getString("schema")==SCHEMA&&body.getBoolean("sourceUnchanged")&&!body.getBoolean("qualityAccepted")&&body.getInt("frames")==frames&&body.getInt("fps")==fps)
                 if(visibility!=null){
                     val expected=checkNotNull(generated).getJSONObject("law").getJSONObject("visibilityBank")
@@ -85,7 +110,7 @@ internal object NexusAnimationGeneralRig {
                 else require(stage.renameTo(clip))
                 val row=JSONObject().put("request",request).put("native",body)
                 row.put("receipt",p.digest(row));store.write(record,p.utf8(p.canonical(row)))
-            }finally{if(stage.exists())stage.delete()}
+            }finally{if(stage.exists())stage.delete();if(responseBank.exists())responseBank.delete()}
         }
         return E04Surface.select(source,E04Shot.neutral[2]).copy(generalRigClip=key,generalRigStage=true)
     }

@@ -11,6 +11,7 @@ internal object NexusArtworkPhysicalReference {
     const val VIEW="asterion.artwork-physical-reference/1"
     const val RECEIPT="asterion.artwork-authored-radiometric-observation/1"
     const val DETAIL="asterion.artwork-authored-physical-detail/1"
+    const val PARTITION="asterion.artwork-character-material-partition/1"
     private val p=NexusCorpusProtocol
     fun capture(scene:JSONObject,authority:JSONObject):JSONObject?{
         val actual=scene.optJSONObject("physicalScene")?.takeIf{it.optString("schema")==SOURCE}?:return null

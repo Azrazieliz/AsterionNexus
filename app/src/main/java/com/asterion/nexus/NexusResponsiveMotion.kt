@@ -54,11 +54,15 @@ internal object NexusResponsiveMotion {
     /** The signed law sees actual geometry and timing, plus any explicitly
      * authored context. Never guess wind, contact, force or hidden depth. */
     fun context(tree:E04PivotTree,frames:Int,fps:Int,source:JSONObject):JSONObject{
+        return context(tree.parents.toList(),List(tree.count){i->List(3){tree.point(i,it)}},frames,fps,source)
+    }
+    fun context(parents:List<Int>,positions:List<List<Double>>,frames:Int,fps:Int,source:JSONObject):JSONObject{
+        require(parents.size==positions.size&&parents.isNotEmpty()&&parents.indices.all{i->parents[i] in -1 until i&&positions[i].size==3&&positions[i].all(Double::isFinite)})
         val value=source.optJSONObject("context")?.let(p::copy)?:JSONObject()
         require(!value.has("rig")&&!value.has("shot")){"Authored Motion context collides with actual receiver context"}
         value.put("rig",JSONObject().put("frame","receiver-bind-space")
-            .put("parents",JSONArray(tree.parents.toList()))
-            .put("positions",JSONArray(List(tree.count){i->JSONArray(List(3){tree.point(i,it)})})))
+            .put("parents",JSONArray(parents))
+            .put("positions",JSONArray(positions.map{JSONArray(it)})))
         value.put("shot",JSONObject().put("fps",fps).put("frames",frames)
             .put("duration",(frames-1).toDouble()/fps))
         return value
@@ -133,6 +137,9 @@ internal object NexusResponsiveMotion {
         return Field(positions,paths)
     }
     fun open(c:Context,row:JSONObject,tree:E04PivotTree,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal):Field{
+        return open(c,row,tree.parents.toList(),List(tree.count){i->List(3){tree.point(i,it)}},frames,fps,loop,signal)
+    }
+    fun open(c:Context,row:JSONObject,parents:List<Int>,positions:List<List<Double>>,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal):Field{
         require(accepts(row));val exact=NexusKnowledgeFiles.requireStudySelection(c,row)
         return NexusVisualKnowledge.read(c,exact,signal){native->
             fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
@@ -148,7 +155,7 @@ internal object NexusResponsiveMotion {
             val records=result.getJSONArray("records");require(result.getBoolean("complete")&&records.length()==1&&
                 records.getJSONObject(0).getString("id")==id&&records.getJSONObject(0).getBoolean("present"))
             val motion=records.getJSONObject(0).getJSONObject("value")
-            sample(motion.getJSONObject("drivers"),context(tree,frames,fps,motion),frames,fps,loop,signal::throwIfCanceled){inputs->
+            sample(motion.getJSONObject("drivers"),context(parents,positions,frames,fps,motion),frames,fps,loop,signal::throwIfCanceled){inputs->
                 JSONObject(native.request(JSONObject().put("method","nativeInvoke").put("operation","motion.respond")
                     .put("inputs",inputs).toString())).getJSONObject("result")
             }

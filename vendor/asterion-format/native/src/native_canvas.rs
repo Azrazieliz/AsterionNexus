@@ -805,8 +805,10 @@ impl NativeSession{
         if fine_reference&&q.get("artworkIdentityReferencePlans").is_none(){return Err("E_SCOPE: actual current-parent fine reference plans required".into());}
         if q.get("artworkIdentityReferencePlans").is_some()&&(!studio||!creative_coverage||artwork!=Some(reference_phase)||stage!="refine"||texture_requested||global_weight.is_some()){
             return Err("E_SCOPE: actual K01 reference-conditioned identity or fine candidate".into());}
+        let partitioned_physical=q["artworkPhysicalDetail"]["subjectPartition"]==physical_reference::PARTITION;
+        if q["artworkPhysicalDetail"].get("subjectPartition").is_some()&&!partitioned_physical{return Err("E_SCOPE: actual physical Character partition protocol".into());}
         if q.get("artworkPhysicalDetail").is_some()&&(!studio||!creative_coverage||correction||texture_requested||global_weight.is_some()||lattice_kind.is_some()||
-            artwork!=Some(ArtworkPhase::FineConstruction)||stage!="refine"||q.get("artworkIdentityReferencePlans").is_some()){
+            artwork!=Some(ArtworkPhase::FineConstruction)||stage!="refine"||(q.get("artworkIdentityReferencePlans").is_some()&&(!partitioned_physical||!fine_reference))){
             return Err("E_SCOPE: actual authored fine-construction local physical hypothesis".into());}
         let specialist_selection=q.get("artworkSpecialists");
         let state=if lattice_decode{
@@ -988,6 +990,16 @@ impl NativeSession{
                 if detail["schema"]!=physical_reference::DETAIL{return Err("E_SCOPE: exact authored physical detail protocol".into());}
                 let wire=operative::field(detail,"wire")?;let physical_seed=bytes(operative::field(detail,"seed")?,32)?;
                 b.charge((wire.len()as u64).checked_mul(8).ok_or("E_LIMIT: physical detail source scope")?,0)?;
+                let _partition_memory=if partitioned_physical{Some(self.reserve_external((lh as u64).checked_mul(lw as u64).ok_or("E_LIMIT: physical Character partition")?)?)}else{None};
+                let partition=if partitioned_physical{
+                    let mut subjects=Vec::new();
+                    for row in q["artworkConstruction"]["characters"].as_array().ok_or("E_INCONCLUSIVE: no authored physical Character apertures")?{
+                        let identity=operative::field(row,"id")?;
+                        subjects.push(scene_review::subject_bounds(&q["artworkConstruction"]["scene"],identity,b)?.ok_or("E_INCONCLUSIVE: unbound physical Character aperture")?);
+                    }
+                    let (reserved,count)=physical_reference::subject_partition(&args["source"]["shape"],[x,y,w,h],[cw,ch],&subjects,b)?;
+                    Some((reserved,count,subjects.len()))
+                }else{None};
                 let mut observation={
                     let mut retained=self.artwork_physical_detail_cache.borrow_mut();
                     if let Some(cache)=retained.as_ref(){
@@ -1018,7 +1030,8 @@ impl NativeSession{
                     actual.receipt["preparedSceneRetained"]=json!(retained.is_some());actual
                 };
                 let mut receipt=observation.receipt.take();
-                let(cells,codes)=if observation.support.iter().any(|v|*v>0.){
+                let executed=observation.support.iter().any(|v|*v>0.)&&partition.as_ref().is_none_or(|(reserved,_,_)|reserved.iter().any(|v|!*v));
+                let(cells,codes)=if executed{
                     let held_bytes=(observation.rgba.len()as u64).checked_add((observation.support.len()as u64).checked_mul(4).ok_or("E_LIMIT: physical detail support")?).ok_or("E_LIMIT: retained physical detail source")?;
                     let _detail_memory=match self.reserve_external(held_bytes){Ok(v)=>v,Err(e)=>{
                         if self.artwork_physical_detail_cache.borrow().is_none(){return Err(e);}
@@ -1028,9 +1041,15 @@ impl NativeSession{
                     let mut encoded=call("source-encode",json!({"media":{"shape":[1,channels,h,w],"values":values}}),b)?;
                     let latent=encoded["outputs"]["latent"].take();
                     if latent["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired physical local detail encoder output".into());}
-                    physical_reference::blend_detail(&mut args["source"],&latent,&observation.support,w,h,b)?
+                    if let Some((reserved,_,_))=&partition{
+                        physical_reference::blend_detail_partitioned(&mut args["source"],&latent,&observation.support,w,h,Some(reserved),b)?
+                    }else{physical_reference::blend_detail(&mut args["source"],&latent,&observation.support,w,h,b)?}
                 }else{(0,0)};
-                receipt["changedLatentCells"]=json!(cells);receipt["changedLatentCodes"]=json!(codes);receipt["nativeSourceEncoderExecuted"]=json!(observation.support.iter().any(|v|*v>0.));
+                if let Some((_,reserved,subjects))=partition{
+                    receipt["subjectPartition"]=json!({"schema":physical_reference::PARTITION,"authoredSubjects":subjects,"grid":[lw,lh],"reservedLatentCells":reserved,
+                        "actualK01LocalConditioning":reference_applied.is_some(),"physicalCellsDisjointFromAuthoredSubjects":true});
+                }
+                receipt["changedLatentCells"]=json!(cells);receipt["changedLatentCodes"]=json!(codes);receipt["nativeSourceEncoderExecuted"]=json!(executed);
                 physical_detail_receipt=Some(receipt);
             }
             source=Some(rgba);
