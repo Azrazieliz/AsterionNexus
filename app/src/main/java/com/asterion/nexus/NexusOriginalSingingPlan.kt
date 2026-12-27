@@ -11,6 +11,7 @@ import org.json.JSONObject
 internal object NexusOriginalSingingPlan{
     const val POLICY="asterion.voice-acquired-original-singing-plan/1"
     private const val SCHEMA="nexus.original-singing-plan/1"
+    private const val FORM_POLICY="asterion.voice-original-form-continuity/1"
     private val p=NexusCorpusProtocol
     private fun covers(script:String,phrases:List<String>):Boolean{
         var at=0
@@ -33,6 +34,21 @@ internal object NexusOriginalSingingPlan{
         val entries=row.getJSONArray("phrases");require(entries.length()>0)
         val evidence=List(entries.length()){i->p.copy(entries.getJSONObject(i))}
         require(covers(script,evidence.map{it.getString("text")})){"The retained singing plan changed the original words."}
+        if(row.has("originalFormPolicy")){
+            require(row.getString("originalFormPolicy")==FORM_POLICY)
+            var prior:Any=JSONObject.NULL
+            for((i,entry)in evidence.withIndex()){
+                val form=entry.getJSONObject("originalForm")
+                require(form.getString("policy")==FORM_POLICY&&form.getInt("ordinal")==i&&
+                    p.canonical(form.get("previous"))==p.canonical(prior)&&!form.getBoolean("claimsIndependentMusicalQuality")&&
+                    form.getInt("nativeScoreCandidate")>=0&&form.getInt("alignmentCandidatesTried")>0&&
+                    form.getDouble("meanTokenNll").let{it.isFinite()&&it>=0.0}&&form.getDouble("continuityPrior").let{it.isFinite()&&it>=0.0})
+                val next=form.getJSONObject("next");val body=next.getJSONObject("body")
+                require(p.sha.matches(next.getString("digest"))&&body.getString("policy")==FORM_POLICY&&body.getString("revision")==revision&&
+                    body.getInt("through")==i+1&&body.getJSONArray("summary").length()==4)
+                prior=next
+            }
+        }else require(evidence.none{it.has("originalForm")})
         val result=ArrayList<JSONObject>();val renderedEvidence=ArrayList<JSONObject>();val pauses=ArrayList<Long?>();val phraseBoundary=ArrayList<Boolean>()
         for(entry in evidence){
             val rate=entry.getInt("sampleRate");val notes=entry.getJSONArray("notes");val phones=entry.getJSONArray("phones")
@@ -184,11 +200,14 @@ internal object NexusOriginalSingingPlan{
         val inspect=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("expected",pin.revision).put("mode","inspect").toString()))
         val inventory=NexusVoiceInventory.read(inspect,pin.revision);require(inventory.automaticSinging){"The current Voice edition has no acquired original singing planner."}
         val accepted=ArrayList<JSONObject>();var attempted=0
+        val originalForm=inspect.optString("originalFormPolicy")==FORM_POLICY
         NexusVoicePhrasePlan.measuredDraft(script,signal::throwIfCanceled){text->
             progress("Planning original sung phrases · ${++attempted} measured segments")
             try{
                 val request=JSONObject().put("method","nativeVoicePhrase").put("expected",pin.revision).put("mode","plan-singing").put("text",text)
                     .put("instruction","Construct a new original vocal performance")
+                if(originalForm)request.put("originalForm",JSONObject().put("policy",FORM_POLICY).put("ordinal",accepted.size)
+                    .put("previous",accepted.lastOrNull()?.getJSONObject("originalForm")?.getJSONObject("next")?:JSONObject.NULL))
                 val plan=JSONObject(native.request(request.toString())).put("text",text)
                 require(plan.getString("revision")==pin.revision&&plan.getString("policy")==POLICY&&plan.getInt("sampleRate")==inventory.rate&&plan.getInt("frames") in 1..inventory.samples&&
                     plan.getJSONArray("phones").length() in 1..inventory.capacity)
@@ -199,6 +218,7 @@ internal object NexusOriginalSingingPlan{
             }
         }
         val plan=JSONObject().put("schema",SCHEMA).put("policy",POLICY).put("producer",pin.sha).put("revision",pin.revision).put("scriptDigest",p.digest(script)).put("phrases",JSONArray(accepted))
+        if(originalForm)plan.put("originalFormPolicy",FORM_POLICY)
         val wire=p.canonical(plan);require(NexusJournalWire.admitLocal(p.utf8(wire).size.toLong())){"Insufficient memory for the exact planned vocal work."}
         read(wire,script,pin.sha,pin.revision);wire
     }

@@ -197,6 +197,12 @@ impl ReadMeter{
     pub fn new(maximum:u64)->Self{Self{maximum,used:AtomicU64::new(0),parent:None}}
     fn nested(maximum:u64,parent:Option<Arc<Self>>)->Self{Self{maximum,used:AtomicU64::new(0),parent}}
     pub fn used(&self)->u64{self.used.load(Ordering::Acquire)}
+    /// Advisory admission for optional exact computational reuse. Actual
+    /// I/O still reserves through the complete nested read grant.
+    pub(crate) fn remaining(&self)->u64{
+        let own=self.maximum.saturating_sub(self.used());
+        self.parent.as_ref().map_or(own,|p|own.min(p.remaining()))
+    }
     pub fn reserve(&self,bytes:u64)->Result<()>{
         self.used.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|next|*next<=self.maximum))
             .map_err(|_|"E_RESOURCE_EXHAUSTED: aggregate nested native read grant")?;

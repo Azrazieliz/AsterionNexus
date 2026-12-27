@@ -48,6 +48,61 @@ impl ZeroDigestMemo{
 static ZERO_DIGESTS:OnceLock<Mutex<ZeroDigestMemo>>=OnceLock::new();
 
 
+// A bounded process-local index of canonical immutable spans that were
+// actually published in this application's independent learning journals.
+// It owns no extra hardlink or numerical bytes; retirement of all real
+// journal references releases the inode. An index entry is only a hint:
+// a newly produced exact byte stream must independently authenticate any
+// candidate link before its own current journal may consume it.
+#[derive(Default)]
+struct SharedPublishedSpans{
+    paths:BTreeMap<(PathBuf,String),PathBuf>,
+    fifo:VecDeque<(PathBuf,String)>,
+}
+impl SharedPublishedSpans{
+    fn trim(&mut self,capacity:usize){
+        while self.paths.len()>capacity{
+            if let Some(old)=self.fifo.pop_front(){self.paths.remove(&old);}else{self.paths.clear();break;}
+        }
+    }
+    fn remember(&mut self,scope:&Path,key:&str,path:PathBuf,capacity:usize){
+        if capacity==0{self.trim(0);return;}
+        let index=(scope.to_owned(),key.to_owned());
+        if !self.paths.contains_key(&index){self.fifo.push_back(index.clone());}
+        self.paths.insert(index,path);self.trim(capacity);
+    }
+    fn get(&mut self,scope:&Path,key:&str,capacity:usize)->Option<PathBuf>{
+        self.trim(capacity);self.paths.get(&(scope.to_owned(),key.to_owned())).cloned()
+    }
+}
+static SHARED_PUBLISHED:OnceLock<Mutex<SharedPublishedSpans>>=OnceLock::new();
+fn shared_scope(root:&Path)->Option<PathBuf>{
+    if root.file_name()?.to_str()? !="spans"||std::fs::canonicalize(root).ok()?!=root{return None;}
+    let job=root.parent()?;let id=job.file_name()?.to_str()?;
+    if id.len()!=36||id.bytes().enumerate().any(|(i,v)|if [8,13,18,23].contains(&i){v!=b'-'}else{!v.is_ascii_hexdigit()}){return None;}
+    let scope=job.parent()?;
+    (scope.file_name()?.to_str()?=="nexus-creator-components").then(||scope.to_owned())
+}
+fn shared_capacity(b:&NumericBudget)->usize{
+    // Bound locator metadata from the live numerical memory grant, not
+    // parameter count, model size or number of eligible journals.
+    (b.max_bytes/65536).min(32768)as usize
+}
+fn remember_shared(scope:Option<&Path>,key:&str,path:PathBuf,b:&NumericBudget){
+    if let Some(scope)=scope{
+        if let Ok(mut memo)=SHARED_PUBLISHED.get_or_init(||Mutex::new(SharedPublishedSpans::default())).lock(){
+            memo.remember(scope,key,path,shared_capacity(b));
+        }
+    }
+}
+fn find_shared(scope:Option<&Path>,key:&str,b:&NumericBudget)->Option<PathBuf>{
+    let scope=scope?;
+    let path=SHARED_PUBLISHED.get_or_init(||Mutex::new(SharedPublishedSpans::default())).lock().ok()?.get(scope,key,shared_capacity(b))?;
+    // Revalidate scope at use as journal directories can be retired.
+    if path.file_name()?.to_str()?!=format!("acquisition-span-{key}")||shared_scope(path.parent()?).as_deref()!=Some(scope){return None;}
+    Some(path)
+}
+
 struct FingerprintWriter<'a>{hash:&'a mut Sha256,bytes:u64}
 impl Write for FingerprintWriter<'_>{
     fn write(&mut self,buf:&[u8])->std::io::Result<usize>{self.hash.update(buf);self.bytes=self.bytes.saturating_add(buf.len()as u64);Ok(buf.len())}
@@ -389,7 +444,7 @@ impl Drop for SpanReservation<'_>{
     fn drop(&mut self){self.counter.fetch_sub(self.bytes,Ordering::AcqRel);}
 }
 pub(crate) struct Storage{
-    root:PathBuf,maximum:u64,used:AtomicU64,written:AtomicU64,
+    root:PathBuf,shared_scope:Option<PathBuf>,maximum:u64,used:AtomicU64,written:AtomicU64,
     metadata:AtomicU64,metadata_limit:AtomicU64,entries:AtomicU64,entry_limit:u64,
     references:Mutex<BTreeMap<String,Value>>,pinned:BTreeSet<String>,created:Mutex<BTreeMap<String,Option<[u64;9]>>>,grants:Mutex<Option<Grants>>,result:Mutex<Option<String>>,
     zero_page:Mutex<Option<(Value,[u64;9])>>,
@@ -466,7 +521,7 @@ impl Storage{
             }
         }
         let pinned=references.keys().cloned().collect();
-        Ok(Self{root:root.into(),maximum,entries:AtomicU64::new(files),entry_limit,used:AtomicU64::new(used),written:AtomicU64::new(0),metadata:AtomicU64::new(metadata),metadata_limit:AtomicU64::new(0),references:Mutex::new(references),pinned,created:Mutex::new(BTreeMap::new()),grants:Mutex::new(None),result:Mutex::new(None),zero_page:Mutex::new(None)})
+        Ok(Self{root:root.into(),shared_scope:shared_scope(root),maximum,entries:AtomicU64::new(files),entry_limit,used:AtomicU64::new(used),written:AtomicU64::new(0),metadata:AtomicU64::new(metadata),metadata_limit:AtomicU64::new(0),references:Mutex::new(references),pinned,created:Mutex::new(BTreeMap::new()),grants:Mutex::new(None),result:Mutex::new(None),zero_page:Mutex::new(None)})
     }
     pub(super) fn admit_metadata(&self,maximum:u64)->Result<()> {
         if self.metadata.load(Ordering::Acquire)>maximum||self.metadata_limit.compare_exchange(0,maximum,Ordering::AcqRel,Ordering::Acquire).is_err(){
@@ -662,7 +717,6 @@ impl Storage{
 
         }else{
             let bytes=raw.len()as u64;
-            self.admit_device_write(bytes)?;
             let entry=SpanReservation::take(&self.entries,1,self.entry_limit,"E_RESOURCE_EXHAUSTED: learning span directory grant")?;
             // create_new and same-directory durable::replace transfer the
             // name of one inode. No payload copy is made between stage,
@@ -670,6 +724,39 @@ impl Storage{
             // adjoints remain independently charged throughout the transfer.
             let space=SpanReservation::take(&self.used,bytes,self.maximum,
                 "E_RESOURCE_EXHAUSTED: immutable acquisition span storage")?;
+            let optional_read=self.grants.lock().map_err(|_|"E_INTERNAL: acquisition read grant")?.as_ref().is_some_and(|grant|
+                // Keep at least two additional actual span reads available
+                // for the required publication and consumption path.
+                grant.reads.remaining()>=bytes.saturating_add(1).saturating_mul(3)&&
+                b.max_work.saturating_sub(b.work)>=bytes.saturating_mul(16)&&
+                b.max_bytes.saturating_sub(b.live_bytes)>=65536);
+            if let Some(candidate)=optional_read.then(||find_shared(self.shared_scope.as_deref(),&sha,b)).flatten(){
+                // Share only exact newly produced bytes. This is not an
+                // authority to import a different journal's values or grant;
+                // both the current raw SHA and native chunk hash are known.
+                if shareable_span(&candidate,bytes).unwrap_or(false)&&self.admit_device_write(4096).is_ok()&&
+                    std::fs::hard_link(&candidate,&scratch).is_ok(){
+                    let verified=(||->Result<()>{
+                        if !shareable_span(&scratch,bytes)?{return Err("E_INTEGRITY: shared acquisition span is writable".into());}
+                        self.read_span_at(&reference,&scratch,b,c,|_|Ok(()))?;
+                        operative::durable::sync_directory(&self.root)?;Ok(())
+                    })();
+                    match verified{
+                        Ok(())=>{
+                            entry.keep(1);space.keep(bytes);
+                            created.insert(sha.clone(),Self::produced_stamp(&scratch,bytes));
+                            allowed.insert(sha,reference.clone());index.keep(extra);return Ok(reference);
+                        }
+                        Err(error)=>{
+                            if std::fs::remove_file(&scratch).is_err(){entry.keep(1);space.keep(bytes);return Err(error);}
+                            if c.load(Ordering::Relaxed){return Err(error);}
+                            // The original computation remains authoritative;
+                            // an unavailable shared locator cannot replace it.
+                        }
+                    }
+                }
+            }
+            self.admit_device_write(bytes)?;
             let maximum=self.grants.lock().map_err(|_|"E_INTERNAL: retained output capability")?.as_ref()
                 .ok_or("E_PERMISSION: retained acquisition output capability")?.output;
             let writes=SpanReservation::take(&self.written,bytes,maximum,
@@ -866,11 +953,16 @@ impl Storage{
                     #[cfg(unix)]{
                         use std::os::unix::fs::PermissionsExt;
                         let mut permissions=std::fs::metadata(&scratch)?.permissions();
-                        permissions.set_mode(permissions.mode()&!0o222);
-                        std::fs::set_permissions(&scratch,permissions)?;
+                        if permissions.mode()&0o222!=0{
+                            permissions.set_mode(permissions.mode()&!0o222);
+                            std::fs::set_permissions(&scratch,permissions)?;
+                        }
+                        // Shared immutable links must never modify another
+                        // journal's already sealed inode permissions.
                         File::open(&scratch)?.sync_all()?;
                     }
                     operative::durable::replace(&scratch,&canonical)?;
+                    remember_shared(self.shared_scope.as_deref(),key,canonical,b);
                     self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.remove(key);
                 }
             }
@@ -1650,6 +1742,41 @@ mod tests{
         let bytes=b"actual retained native parameter bytes";let mut stream=chunk_hash(bytes.len()as u64);
         stream.update(&bytes[..7]);stream.update(&bytes[7..]);
         assert_eq!(format!("{:x}",stream.finalize()),Digest::chunk(ChunkKind::NATIVE,bytes).to_string());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn independent_owned_journals_share_only_newly_produced_exact_immutable_bytes()->Result<()>{
+        use std::os::unix::fs::MetadataExt;
+        let root=tempfile::tempdir()?;let base=root.path().join("nexus-creator-components");
+        let a=base.join("00000000-0000-0000-0000-000000000001/spans");
+        let z=base.join("00000000-0000-0000-0000-000000000002/spans");
+        std::fs::create_dir_all(&a)?;std::fs::create_dir_all(&z)?;
+        let a=std::fs::canonicalize(a)?;let z=std::fs::canonicalize(z)?;
+        let c=AtomicBool::new(false);let mut host=Budget::new(Limits::default(),&c);
+        let first=Storage::open(&a,16<<20,None,&mut host)?;
+        first.admit_metadata(1<<20)?;first.grant(Arc::new(operative::ReadMeter::new(16<<20)),8<<20)?;
+        let mut b=NumericBudget::new(16<<20,1<<28);
+        let tensor=Tensor::new(vec![16384],vec![0.125;16384])?;
+        let record=first.save_f32(&tensor,&mut b,&c)?;
+        let promote=|record:&Value|json!({"parameters":{"owned":{"tensor":record,"first":record,"second":record}}});
+        first.publish_parameters(&promote(&record),&mut b,&c)?;
+        let reference=&record["nativeSpans"][0];let origin=span_path(&a,reference)?;
+        let second=Storage::open(&z,16<<20,None,&mut host)?;
+        second.admit_metadata(1<<20)?;second.grant(Arc::new(operative::ReadMeter::new(16<<20)),8<<20)?;
+        let same=second.save_f32(&tensor,&mut b,&c)?;
+        assert_eq!(same,record);assert_eq!(second.written(),0);
+        second.publish_parameters(&promote(&same),&mut b,&c)?;
+        let target=span_path(&z,&same["nativeSpans"][0])?;
+        assert_eq!(std::fs::metadata(&origin)?.ino(),std::fs::metadata(&target)?.ino());
+        assert_eq!(std::fs::metadata(&target)?.nlink(),2);
+        let changed=Tensor::new(vec![16384],vec![0.25;16384])?;
+        let different=second.save_f32(&changed,&mut b,&c)?;
+        assert_ne!(different,record);assert!(second.written()>0);
+        std::fs::remove_file(&origin)?;
+        assert!(target.is_file());assert_eq!(std::fs::metadata(&target)?.nlink(),1);
+        std::fs::remove_file(&target)?;
+        // The process-local locator owns no link and cannot keep old bytes.
+        assert!(!target.exists());Ok(())
     }
     #[test]
     fn large_lineage_fingerprint_keeps_canonical_bytes_and_bounds_workspace(){

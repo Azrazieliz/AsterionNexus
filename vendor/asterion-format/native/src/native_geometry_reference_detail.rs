@@ -24,7 +24,7 @@ fn skin(part:&Value,i:usize,joints:usize)->Result<BTreeMap<usize,f64>>{
 fn allowed(part:&Value,req:&Value)->bool{
     // This route is the freshly decoded ordinary E03 component schema.
     // Never silently lose additional vertex-indexed original data.
-    part.as_object().is_some_and(|m|m.keys().all(|k|matches!(k.as_str(),"id"|"vertices"|"triangles"|"uv"|"uvs"|"normals"|"joint_indices"|"weights"|"material"|"faceMaterials")))
+    part.as_object().is_some_and(|m|m.keys().all(|k|matches!(k.as_str(),"id"|"vertices"|"triangles"|"uv"|"uvs"|"normals"|"tangents"|"joint_indices"|"weights"|"material"|"faceMaterials")))
         &&req["faceLabels"].as_array().is_some_and(|r|part["triangles"].as_array().is_some_and(|v|v.len()==r.len()))
 }
 fn split(part:&mut Value,req:&mut Value,e:[usize;2],incidence:&[usize],joints:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,usize)>>{
@@ -73,6 +73,24 @@ fn split(part:&mut Value,req:&mut Value,e:[usize;2],incidence:&[usize],joints:us
                 fields.push((key,json!(q.map(|x|x/len))));
             }else{let a=finite::<2>(&rows[e[0]])?;let z=finite::<2>(&rows[e[1]])?;
                 fields.push((key,json!([a[0]*0.5+z[0]*0.5,a[1]*0.5+z[1]*0.5])));}
+        }
+    }
+    if let Some(tangents)=part.get("tangents").filter(|v|!v.is_null()){
+        let tangents=rows(tangents)?;
+        if !tangents.is_empty(){
+            if tangents.len()!=n{return Ok(None);}
+            let a=finite::<4>(&tangents[e[0]])?;let z=finite::<4>(&tangents[e[1]])?;
+            // A mirrored UV boundary has two distinct tangent spaces.
+            // Don't blend opposite authored handedness or invent a sign.
+            if a[3]!=z[3]||a[3]!=1.&&a[3]!=-1.{return Ok(None);}
+            let Some((_,normal))=fields.iter().find(|(key,_)|*key=="normals")else{return Ok(None);};
+            let normal=finite::<3>(normal)?;
+            let average=std::array::from_fn::<_,3,_>(|i|(a[i]+z[i])*0.5);
+            let along=(0..3).map(|i|average[i]*normal[i]).sum::<f64>();
+            let tangent=std::array::from_fn::<_,3,_>(|i|average[i]-along*normal[i]);
+            let length=tangent[0].hypot(tangent[1]).hypot(tangent[2]);
+            if !length.is_finite()||length<=0.{return Ok(None);}
+            fields.push(("tangents",json!([tangent[0]/length,tangent[1]/length,tangent[2]/length,a[3]])));
         }
     }
     if rows(&part["weights"])?.len()>0{
@@ -135,7 +153,7 @@ pub(super) fn refine(asset:&Value,evidence:&[Evidence],b:&mut Budget,c:&AtomicBo
         let work=(incidence.len()as u64).saturating_mul(4096).saturating_add(8192);
         let part=&proposed["components"][component];
         let attribute=plan.edge.iter().try_fold(8192u64,|sum,&i|->Result<u64>{
-            let mut bytes=sum;for field in ["uv","uvs","normals","joint_indices","weights"]{if let Some(row)=part[field].as_array().and_then(|v|v.get(i)){
+            let mut bytes=sum;for field in ["uv","uvs","normals","tangents","joint_indices","weights"]{if let Some(row)=part[field].as_array().and_then(|v|v.get(i)){
                 bytes=bytes.checked_add(crate::native_program::value_bytes(row,b.max_bytes,0)?).ok_or("E_LIMIT: actual fine geometry interpolation fields")?;
             }}
             Ok(bytes)

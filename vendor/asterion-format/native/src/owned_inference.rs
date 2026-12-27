@@ -673,15 +673,19 @@ pub(crate) fn flow_needs_spill(program:&Value,state:&Tensor,b:&mut Budget,c:&Ato
 }
 pub(crate) fn integrate_paged(store:&dyn crate::owned_training::CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
     state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
-    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,&[],None,None,true,b,c)
+    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,&[],None,None,None,true,b,c)
 }
 pub(crate) fn integrate_paged_artwork(store:&dyn crate::owned_training::CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
     state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,contexts:&[(Tensor,Tensor)],global:Option<(&Tensor,f32)>,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
-    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,contexts,global,None,true,b,c)
+    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,contexts,None,global,None,true,b,c)
 }
 pub(crate) fn integrate_paged_artwork_aligned(store:&dyn crate::owned_training::CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
     state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,contexts:&[(Tensor,Tensor)],global:Option<(&Tensor,f32)>,frame:Option<&artwork_frame::ArtworkFieldFrame>,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
-    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,contexts,global,frame,true,b,c)
+    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,contexts,None,global,frame,true,b,c)
+}
+pub(crate) fn integrate_paged_artwork_scoped(store:&dyn crate::owned_training::CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
+    state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,contexts:&[(Tensor,Tensor)],scoped:Option<&[Option<Vec<f32>>]>,global:Option<(&Tensor,f32)>,frame:Option<&artwork_frame::ArtworkFieldFrame>,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
+    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,contexts,scoped,global,frame,true,b,c)
 }
 pub(crate) fn execute_resident(program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,budget:&mut Budget,cancelled:&AtomicBool)->Result<BTreeMap<String,Tensor>>{
     if program["version"]!=1||program["origin"]!="asterion-developed"{return Err("E_MODEL: unowned or unsupported program".into());}

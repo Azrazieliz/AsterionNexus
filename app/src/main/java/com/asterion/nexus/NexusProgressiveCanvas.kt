@@ -493,6 +493,7 @@ internal object NexusProgressiveCanvas {
                 record.put("artworkMatchedStyleDetailProtocol","asterion.k04-coarse-matched-detail/1")
             if(artwork.globalContextFusion&&artwork.candidates>2&&artwork.renderingProtocol=="coverage-native/2")record.put("artworkGlobalFieldProtocol",NexusArtworkGlobalField.SCHEMA)
             if(artwork.relationalContext)record.put("artworkRelationalContextProtocol",NexusArtworkGlobalField.RELATIONAL_CONTEXT)
+            if(artwork.relationalContext&&artwork.scopedAppearanceContext)record.put("artworkScopedContextProtocol",NexusArtworkGlobalField.SCOPED_CONTEXT)
             if(artwork.globalContextFusion&&artwork.globalBandVelocity&&artwork.renderingProtocol=="coverage-native/2")
                 record.put("artworkGlobalBandProtocol",NexusArtworkGlobalField.BAND)
             if(artwork.lateGlobalRefinement&&record.has("artworkGlobalFieldProtocol"))record.put("artworkLateGlobalProtocol","asterion.artwork-late-global-field/1")
@@ -1003,6 +1004,9 @@ internal object NexusProgressiveCanvas {
                     fun relationalContext(q:JSONObject){
                         if(record.has("artworkRelationalContextProtocol")&&spec.optString("artworkRelationalContext")==NexusArtworkGlobalField.RELATIONAL_CONTEXT&&q.has("artworkConstruction"))
                             q.put("artworkRelationalContext",NexusArtworkGlobalField.RELATIONAL_CONTEXT)
+                        if(q.has("artworkRelationalContext")&&record.has("artworkScopedContextProtocol")&&spec.optString("artworkScopedContext")==NexusArtworkGlobalField.SCOPED_CONTEXT&&
+                            q.optString("artworkPhase") in setOf("fine-construction","final-coherence"))
+                            q.put("artworkScopedContext",NexusArtworkGlobalField.SCOPED_CONTEXT)
                     }
                     fun verifyRelationalContext(expected:Boolean,answer:JSONObject){
                         if(expected){
@@ -1084,6 +1088,15 @@ internal object NexusProgressiveCanvas {
                                 (if(textureCodec)r.optBoolean("artworkTextureCodec")&&r.optBoolean("artworkTexturePacked")==packedTexture&&r.getInt("artworkSteps")==0 else artwork.steps==null||r.getInt("artworkSteps")==artwork.steps)&&
                                 (artwork.renderingProtocol=="legacy/1"||r.getString("artworkCompositor")==artwork.renderingProtocol))
                             verifyRelationalContext(q.has("artworkRelationalContext"),r)
+                            if(q.has("artworkScopedContext")){
+                                val scope=r.getJSONObject("artworkScopedContext")
+                                val global=scope.getLong("globalPages");val scoped=scope.getLong("scopedPages");val skipped=scope.getLong("noExclusiveSupportPages");val total=scope.getLong("sourcePages")
+                                val active=scope.getLong("activeApertures")
+                                require(scope.getString("schema")==NexusArtworkGlobalField.SCOPED_CONTEXT&&global>0&&scoped>=0&&skipped>=0&&active in 0L..scoped&&
+                                    Math.addExact(global,scoped)==scope.getLong("actualFlowPages")&&Math.addExact(Math.addExact(global,scoped),skipped)==total&&
+                                    total==r.getJSONObject("artworkRelationalContext").getLong("totalPages")&&p.canonical(scope.getJSONArray("grid"))==p.canonical(spec.getJSONArray("latent"))&&
+                                    p.sha.matches(scope.getString("weightsSha256"))&&scope.getBoolean("authoredScopeOnly")&&scope.getBoolean("exclusiveApertureSupport")&&scope.getBoolean("globalRelationsRetained"))
+                            }else require(!r.has("artworkScopedContext"))
                             if(!textureCodec&&!q.optBoolean("artworkAnalyticFoundation"))requireSpecialistRoute(r)
                             if(textureCodec&&packedTexture&&q.has("artworkTrainedTextureInput")){
                                 val proof=r.getJSONObject("artworkTrainedTextureInput")

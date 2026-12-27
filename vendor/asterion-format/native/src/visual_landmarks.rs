@@ -5,6 +5,7 @@ use crate::{operative::Budget,Result};
 use serde_json::{json,Value};
 #[path="visual_landmark_affine.rs"]mod affine;
 #[path="visual_landmark_polar.rs"]pub(crate) mod polar;
+#[path="visual_landmark_chromatic.rs"]pub(crate) mod chromatic;
 
 pub(crate) fn detect(pixels:&[[f64;5]],stride:usize,origin:[usize;2],core:[usize;4],extent:[usize;2],
                      b:&mut Budget<'_>)->Result<Value>{
@@ -58,6 +59,36 @@ pub(crate) fn detect(pixels:&[[f64;5]],stride:usize,origin:[usize;2],core:[usize
     Ok(Value::Array(points))
 }
 
+/// Original source chromatic corners. This second family is collected
+/// only in the remaining real survey grant and never replaces luma rows.
+pub(crate) fn detect_chromatic(pixels:&[[f64;5]],stride:usize,origin:[usize;2],core:[usize;4],extent:[usize;2],
+                     b:&mut Budget<'_>)->Result<Value>{
+    let [x,y,w,h]=core;let [width,height]=extent;
+    let work=(w as u64).saturating_mul(h as u64).saturating_mul(900).saturating_add(16*16384);
+    if work>b.limits.work.saturating_sub(b.work){return Ok(json!([]))}
+    let mut peaks:[Option<(f64,usize,usize)>;16]=[None;16];
+    for j in y.max(4)..(y+h).min(height.saturating_sub(4)){
+        b.charge(w as u64*900,0)?;
+        for i in x.max(4)..(x+w).min(width.saturating_sub(4)){
+            let center=(j-origin[1])*stride+i-origin[0];
+            let at=|dx:isize,dy:isize|{let p=pixels[(center as isize+dy*stride as isize+dx)as usize];chromatic::opponent([p[0],p[1],p[2]])};
+            let response=chromatic::response(at);let slot=4*(4*(j-y)/h)+4*(i-x)/w;
+            if response<0.0004||peaks[slot].is_some_and(|(score,_,_)|score>=response){continue}
+            if (-4isize..=4).any(|dy|{let k=(center as isize+dy*stride as isize)as usize;pixels[k-4..=k+4].iter().any(|v|v[4]<0.99)}){continue}
+            peaks[slot]=Some((response,i,j));
+        }
+    }
+    let mut points=Vec::new();
+    for (response,i,j) in peaks.into_iter().flatten(){
+        b.charge(16384,0)?;let center=(j-origin[1])*stride+i-origin[0];
+        let stencil=chromatic::stencil(|dx,dy|{let p=pixels[(center as isize+dy*stride as isize+dx)as usize];chromatic::opponent([p[0],p[1],p[2]])});
+        let bits=chromatic::brief(&stencil);
+        if let Some(signature)=polar::signature(|dx,dy|stencil[((dy+4)*9+dx+4)as usize]){
+            points.push(json!([i,j,format!("{bits:016x}"),response,signature.value()]));
+        }
+    }
+    Ok(json!(points))
+}
 #[derive(Clone,Copy)]
 struct Point{x:f64,y:f64,bits:u64,polar:Option<polar::Polar>}
 fn parse(row:&Value)->Result<Vec<Point>>{
@@ -338,8 +369,8 @@ pub(crate) fn recurring(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Resu
     }
     // Additional assessed view families never replace existing rigid/
     // affine evidence, nor take its already reserved output and memory.
-    let additions:[(&str,fn(&[Value],&[usize],&mut Budget<'_>)->Result<Option<Value>>);4]=[
-        ("articulatedAtlas",affine::learn_articulated),("polarAtlas",affine::learn_polar),("registeredAtlas",affine::learn_registered),("registeredAngularAtlas",affine::learn_registered_angular)];
+    let additions:[(&str,fn(&[Value],&[usize],&mut Budget<'_>)->Result<Option<Value>>);5]=[
+        ("articulatedAtlas",affine::learn_articulated),("polarAtlas",affine::learn_polar),("registeredAtlas",affine::learn_registered),("registeredAngularAtlas",affine::learn_registered_angular),("chromaticAtlas",affine::learn_chromatic)];
     for (field,learn) in additions{
         let used=crate::native_program::value_bytes(&model,b.limits.memory_bytes,0)?;
         let limit=b.limits.work;
@@ -375,9 +406,9 @@ pub(crate) fn correspondence(model:&Value,query:&Value,b:&mut Budget<'_>)->Resul
             result["affineEvidence"]=b.with_memory_cap(free,|b|affine::compare(atlas,query,b))?;
         }else{result["affineEvidence"]=json!({"state":"resource-pending","identityClaim":false});}
     }
-    let additions:[(&str,&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Value>);4]=[
+    let additions:[(&str,&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Value>);5]=[
         ("articulatedAtlas","articulatedEvidence",affine::compare_articulated),("polarAtlas","angularEvidence",affine::compare_polar),
-        ("registeredAtlas","registeredLocalEvidence",affine::compare_registered),("registeredAngularAtlas","registeredAngularEvidence",affine::compare_registered)];
+        ("registeredAtlas","registeredLocalEvidence",affine::compare_registered),("registeredAngularAtlas","registeredAngularEvidence",affine::compare_registered),("chromaticAtlas","chromaticEvidence",affine::compare_chromatic)];
     for (key,field,compare) in additions{
         let Some(atlas)=model.get(key)else{continue;};
         let used=crate::native_program::value_bytes(model,b.limits.memory_bytes,0)?
@@ -429,6 +460,9 @@ pub(crate) fn affine_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Resu
 }
 pub(crate) fn articulated_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     if let Some(atlas)=model.get("articulatedAtlas"){Ok(Some(affine::compare_articulated(atlas,query,b)?))}else{Ok(None)}
+}
+pub(crate) fn chromatic_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if let Some(atlas)=model.get("chromaticAtlas"){Ok(Some(affine::compare_chromatic(atlas,query,b)?))}else{Ok(None)}
 }
 pub(crate) fn scaled_angular_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     if let Some(atlas)=model.get("polarAtlas"){Ok(Some(affine::compare_scaled_polar(atlas,query,b)?))}else{Ok(None)}

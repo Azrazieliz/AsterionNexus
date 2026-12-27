@@ -54,6 +54,19 @@ fn chart(rows:&[Value],points:&[Vec<Point>],anchor:usize,train:&[usize],b:&mut B
 }
 fn work(a:usize,z:usize)->u64{work_bound(a,z).saturating_add((a as u64).saturating_mul(z as u64).saturating_mul(384))}
 pub(super) fn learn(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Option<Value>>{
+    learn_mode(rows,distinct,None,b)
+}
+pub(super) fn learn_chromatic(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Option<Value>>{
+    let mut projected=Vec::with_capacity(rows.len());let mut free=b.limits.memory_bytes;
+    for row in rows{
+        let view=json!({"sha256":row["sha256"],"width":row["width"],"height":row["height"],"landmarks":row.get("chromaticLandmarks").cloned().unwrap_or_else(||json!([]))});
+        let Ok(bytes)=crate::native_program::value_bytes(&view,free,0)else{return Ok(None)};let Some(rest)=free.checked_sub(bytes+128)else{return Ok(None)};free=rest;projected.push(view);
+    }
+    let mut result=b.with_memory_cap(free,|b|learn_mode(&projected,distinct,Some(rows),b))?;
+    if let Some(atlas)=result.as_mut(){atlas["descriptorFamily"]=json!("opponent-distance-angular-rank/1");}
+    Ok(result)
+}
+fn learn_mode(rows:&[Value],distinct:&[usize],luma:Option<&[Value]>,b:&mut Budget<'_>)->Result<Option<Value>>{
     let mut train=Vec::new();let mut test=Vec::new();let mut sources=BTreeSet::new();
     let mut points=vec![Vec::<Point>::new();rows.len()];
     let mut held_bytes=rows.len()as u64*256;
@@ -89,14 +102,24 @@ pub(super) fn learn(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<O
     let mut measured=Vec::new();let mut direct_gains=0usize;let mut direct_regression=0usize;
     for &i in &test{
         let mut old=0;let mut new=0;
+        if let Some(originals)=luma{
+            // Compare against actual independent raw luminance references
+            // for every fit source, not a manufactured empty incumbent.
+            let z=parse(&originals[i])?;
+            for &j in &train{
+                let a=parse(&originals[j])?;
+                let Some(p)=fit(&a,&z,b)?else{return Ok(None)};old=old.max(p.len());
+                let Some(p)=fit_polar(&a,&z,b)?else{return Ok(None)};old=old.max(p.len());
+            }
+        }
         for c in &charts{
             let a=parse(c)?;let z=&points[i];
-            let Some(p)=fit(&a,z,b)?else{return Ok(None);};old=old.max(p.len());
+            if luma.is_none(){let Some(p)=fit(&a,z,b)?else{return Ok(None);};old=old.max(p.len());}
             let Some(p)=fit_polar(&a,z,b)?else{return Ok(None);};new=new.max(p.len());
         }
         if old<5&&new>=5{direct_gains+=1;}
-        if old>=5&&new<old{direct_regression+=1;}
-        measured.push(json!({"source":root(&rows[i])?,"fixedDescriptorAligned":old,"angularAligned":new}));
+        if luma.is_none()&&old>=5&&new<old{direct_regression+=1;}
+        measured.push(json!({"source":root(&rows[i])?,"fixedDescriptorAligned":old,"angularAligned":new,"actualLuminanceBaseline":luma.is_some()}));
     }
     // Direct qualified charts remain usable even if the additional mirror
     // assessment cannot fit real remaining work; only complete independent
@@ -123,7 +146,7 @@ pub(super) fn learn(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<O
                 // Runtime retains a complete direct witness whenever it
                 // exists; the reflected branch is only a fallback.
                 let actual=if direct>=5{direct}else{direct.max(*mirrored)};
-                if old>=5&&actual<old{alternative_regression+=1;}
+                if luma.is_none()&&old>=5&&actual<old{alternative_regression+=1;}
             }
             if reflection_gains>0&&alternative_regression==0{
                 regression=alternative_regression;
@@ -138,6 +161,15 @@ pub(super) fn learn(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<O
         "studySources":sources,"fitOriginals":train.len(),"fitFrontierComplete":complete,"heldOutOriginals":test.len(),
         "newlySupportedOriginals":gains,"regressedOriginals":regression,"reflectedNewlySupportedOriginals":reflection_gains,"reflectionAssessmentComplete":mirror_complete,"heldOut":measured,
         "independentNegativeIdentityEvidence":false,"identityClaim":false}})))
+}
+pub(super) fn compare_chromatic(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if atlas["descriptorFamily"]!="opponent-distance-angular-rank/1"{return Err("E_INTEGRITY: actual opponent-distance atlas family".into())}
+    let projected=json!({"sha256":query["sha256"],"width":query["width"],"height":query["height"],
+        "landmarks":query.get("chromaticLandmarks").cloned().unwrap_or_else(||json!([]))});
+    let bytes=crate::native_program::value_bytes(&projected,b.limits.memory_bytes,0)?;
+    let free=b.limits.memory_bytes.checked_sub(bytes).ok_or("E_RESOURCE_EXHAUSTED: chromatic source view")?;
+    let mut result=b.with_memory_cap(free,|b|compare_mode(atlas,&projected,false,None,b))?;
+    result["descriptorFamily"]=json!("opponent-distance-angular-rank/1");Ok(result)
 }
 pub(super) fn compare(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{
     compare_mode(atlas,query,false,None,b)
@@ -251,6 +283,37 @@ fn compare_mode(atlas:&Value,query:&Value,partial:bool,level:Option<&Value>,b:&m
                 let signature=polar::signature(|x,y|if x>=2{f64::NAN}else{1.-base(-y,x)})?;
                 Some(json!([(200.-y)as u64,(x+20.)as u64,signature.value()]))
             }).collect::<Vec<_>>()})
+    }
+    #[test]fn independent_chromatic_atlas_recovers_unseen_palette_structure_when_luma_is_absent(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,memory_bytes:16<<20,..Default::default()},&c);
+        let sample=|source:char,changed:bool,unrelated:bool|{
+            let points=[[40,40],[110,40],[40,110],[110,110],[70,75],[150,90]];
+            json!({"sha256":source.to_string().repeat(64),"width":300,"height":300,"landmarks":[],
+                "chromaticLandmarks":points.iter().enumerate().map(|(i,p)|{
+                    let seed=i as u32+if unrelated{100}else{1};
+                    let stencil=super::super::super::chromatic::stencil(|x,y|{
+                        let (x,y)=if changed{(-y,x)}else{(x,y)};
+                        let mut n=(x+4)as u32*0x45d9+(y+4)as u32*0x119d+seed.wrapping_mul(0x9e3779b9);
+                        n^=n>>16;n=n.wrapping_mul(0x7feb352d);n^=n>>15;n=n.wrapping_mul(0x846ca68b);n^=n>>16;
+                        let q=(n%253)as f64/253.-0.5;
+                        // A vector in the opponent plane, with actual spatial
+                        // chromatic structure and no arbitrary fixed bits.
+                        if changed{[0.,q,-q]}else{[q,-q,0.]}
+                    });
+                    let pol=polar::signature(|dx,dy|stencil[((dy+4)*9+dx+4)as usize]).unwrap().value();
+                    let bits=super::super::super::chromatic::brief(&stencil);
+                    let (x,y)=if changed{(200-p[1],p[0]+20)}else{(p[0],p[1])};
+                    json!([x,y,format!("{bits:016x}"),1.,pol])
+                }).collect::<Vec<_>>()})
+        };
+        let rows=vec![sample('1',false,false),sample('2',false,false),sample('3',false,false),sample('4',true,false)];
+        let model=learn_chromatic(&rows,&[0,1,2,3],&mut b).unwrap().unwrap();
+        assert_eq!(model["assessment"]["newlySupportedOriginals"],1);
+        assert_eq!(model["assessment"]["heldOut"][0]["actualLuminanceBaseline"],true);
+        let result=compare_chromatic(&model,&sample('5',true,false),&mut b).unwrap();
+        assert_eq!(result["state"],"positive-geometric-witness","{result}");assert_eq!(result["identityClaim"],false);
+        assert_eq!(compare_chromatic(&model,&sample('6',true,true),&mut b).unwrap()["state"],"no-positive-geometric-witness");
+        assert_eq!(compare_chromatic(&model,&sample('4',true,false),&mut b).unwrap()["state"],"reused-Character-source");
     }
     #[test]fn scaled_query_maps_actual_blocks_to_original_coordinates_and_keeps_identity_unassigned(){
         let c=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,memory_bytes:16<<20,..Default::default()},&c);

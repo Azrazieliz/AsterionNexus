@@ -238,7 +238,7 @@ internal fun NexusEditionBudgetUi(profile:String){
         scope.launch{
             try{
                 status=withContext(Dispatchers.IO){
-                    NexusIntegratedExecutables.learningLease(c,profile){
+                    val local=NexusIntegratedExecutables.learningLease(c,profile){
                         val learned=checkNotNull(NexusIntegratedExecutables.acquisition(c,profile))
                         require(learned.getString("checkpointSha256")==digest){"The checkpoint changed"}
                         val base=c.noBackupFilesDir.canonicalFile
@@ -248,6 +248,9 @@ internal fun NexusEditionBudgetUi(profile:String){
                         // its snapshot as an admission or a cloud usage claim.
                         selected+"\n"+NexusLearningPhysicalFootprint.measure(base,check).label()
                     }
+                    val cloud=try{NexusLearningCloudArchive.measure(c,check)?.label()}
+                    catch(e:Exception){check.throwIfCanceled();"TeraBox learning archive measurement unavailable; local result is independent."}
+                    local+(cloud?.let{"\n"+it}?:"")
                 }
             }catch(e:Exception){status=e.message?:"Storage measurement unavailable"}
             finally{task=null}

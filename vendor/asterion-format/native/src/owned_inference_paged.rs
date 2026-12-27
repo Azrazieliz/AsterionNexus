@@ -188,10 +188,15 @@ pub(super) fn execute(store:&dyn CheckpointStorage,program:&Value,inputs:&BTreeM
 /// Heun state, both velocity fields and the predictor live in authenticated
 /// private records. Keep exactly the f32 operations and rounding of integrate().
 pub(super) fn integrate(store:&dyn CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
-    state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,contexts:&[(Tensor,Tensor)],global:Option<(&Tensor,f32)>,frame:Option<&artwork_frame::ArtworkFieldFrame>,cache_parameters:bool,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
+    state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,contexts:&[(Tensor,Tensor)],scoped:Option<&[Option<Vec<f32>>]>,global:Option<(&Tensor,f32)>,frame:Option<&artwork_frame::ArtworkFieldFrame>,cache_parameters:bool,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
     if steps==0||steps.checked_mul(2).is_none()||state_name==time_name{return Err("E_MODEL: invalid paged flow integration".into());}
     let original=inputs.get(state_name).ok_or("E_MODEL: initial flow state")?;
     let shape=&original.shape;let count=extent(shape)?;
+    if let Some(weights)=scoped{
+        if shape.len()!=4||shape[0]!=1||weights.len()!=contexts.len()||weights.iter().flatten().any(|v|shape[2].checked_mul(shape[3])!=Some(v.len())){
+            return Err("E_SHAPE: actual scoped Artwork context weights".into());
+        }
+    }
     b.with_live_scope(|b|{
         let mut fixed=Records::new();for(name,t)in inputs{
             if name==state_name||name==time_name{continue;}
@@ -298,7 +303,11 @@ pub(super) fn integrate(store:&dyn CheckpointStorage,program:&Value,inputs:&BTre
                                 let left=a.take32(start,length,b,c)?;let right=z.take32(start,length,b,c)?;
                                 // Exactly the same recurrent f32 mean as the
                                 // resident field path; never merge rendered pixels.
-                                Ok(left.into_iter().zip(right).map(|(a,z)|a+(z-a)/n).collect())
+                                let weights=scoped.and_then(|v|v[i].as_ref());
+                                Ok(left.into_iter().zip(right).enumerate().map(|(offset,(a,z))|{
+                                    if let Some(weights)=weights{let weight=weights[(start+offset)%weights.len()];if weight==0.{a}else{a+(z-a)*weight}}
+                                    else{a+(z-a)/n}
+                                }).collect())
                             },b,c)?;
                             a.finish()?;z.finish()?;Ok(merged)
                         })?;

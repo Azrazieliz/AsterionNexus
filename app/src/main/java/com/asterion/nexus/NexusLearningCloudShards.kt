@@ -140,6 +140,17 @@ internal object NexusLearningCloudShards {
             row.optString("sha256")==pin.sha&&row.optLong("bytes")==pin.bytes&&
             row.optLong("verifiedAt")>0&&p.uuid.matches(row.optString("browser"))&&row.optLong("folderId")>0&&
             row.optString("verification")=="ordered-shared-exact-blocks"
+    fun footprintReferences(root:File,row:JSONObject,pin:NexusPrivateReviewSource.Binding):List<NexusLearningCloudFootprint.Reference>{
+        require(matches(row,pin))
+        val scope=row.getString("browser");val folderId=row.getLong("folderId")
+        return blocks(row,pin).distinctBy{it.sha}.map{block->
+            val exact=runCatching{NexusPhoneReview.load(pageFile(root,scope,block),32L shl 10)?.let{
+                revision(it,scope,folderId,block)
+            }}.getOrNull()
+            NexusLearningCloudFootprint.Reference(block.path,block.bytes,exact?.let{NexusLearningCloudFootprint.Pin(it.objectId,it.modified)})
+        }
+    }
+
     fun verifyManifest(root:File,row:JSONObject,pin:NexusPrivateReviewSource.Binding,client:FgTeraboxClient,
                        active:()->Unit){
         require(matches(row,pin));val scope=row.getString("browser");val folderId=row.getLong("folderId")

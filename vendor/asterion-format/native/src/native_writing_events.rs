@@ -35,6 +35,9 @@ fn event(v:&Value)->Option<&str>{
     v["entity"].as_str().filter(|v|!v.is_empty())
 }
 pub(super) fn questions(carriage:&Value,b:&mut Budget<'_>)->Result<Vec<Value>>{
+    questions_policy(carriage,false,b)
+}
+pub(super) fn questions_policy(carriage:&Value,include_single:bool,b:&mut Budget<'_>)->Result<Vec<Value>>{
     if carriage["schema"]!="asterion.writing-narrative-carriage/1"||carriage["independentAcceptance"]!=false||carriage["canonicalWrite"]!=false{return Ok(vec![])}
     let mut scopes=BTreeMap::<String,Scope>::new();let mut memory=0u64;
     for source in carriage["sources"].as_array().into_iter().flatten(){
@@ -93,7 +96,7 @@ pub(super) fn questions(carriage:&Value,b:&mut Budget<'_>)->Result<Vec<Value>>{
                 visited.insert(at.clone());pending.extend(adjacency[&at].iter().filter(|v|!members.contains(*v)).cloned());
                 selected.extend(incident[&at].iter().cloned());
             }
-            if selected.len()<2{continue}
+            if !include_single&&selected.len()<2{continue}
             let(mut temporal,mut causal)=(BTreeMap::new(),BTreeMap::new());
             for(is_temporal,edge)in selected{
                 let original=if is_temporal{&scope.temporal}else{&scope.causal};

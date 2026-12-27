@@ -35,7 +35,7 @@ internal object NexusLearningPhysicalFootprint {
         fun result()=Footprint(names,unique,logical,distinct,allocated)
     }
     private val workspaces=listOf("nexus-integrated-executables","nexus-native-creator","asterion-native-acquisition-work",
-        "nexus-creator-components","nexus-portable-learning","nexus-e09-private-candidates")
+        "nexus-creator-components","nexus-portable-learning","nexus-e09-private-candidates","nexus-learning-cloud-archive")
     fun measure(base:File,signal:CancellationSignal):Footprint{
         require(base.canonicalFile==base&&base.isDirectory)
         val sum=Accumulator()

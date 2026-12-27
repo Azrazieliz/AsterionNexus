@@ -11,6 +11,7 @@ use sha2::{Sha256,Digest as _};
 #[path="voice_articulation_readback.rs"]mod articulation;
 #[path="voice_intra_phrase.rs"]mod intra;
 #[path="voice_singing_plan.rs"]mod singing;
+#[path="voice_original_form.rs"]mod original_form;
 #[path="voice_score_condition.rs"]pub(crate) mod score_condition;
 #[path="voice_lexical_continuity.rs"]pub(crate) mod lexical;
 #[path="voice_score_dynamics.rs"]mod score_dynamics;
@@ -562,7 +563,7 @@ impl NativeSession{
                 "phoneCapacity":capacity,"textBytes":bytes,"inventory":entries,"independentAcceptance":false,
                 "nativePlanner":manifest.exports.contains_key("plan/voice")});
             if config["deliveryControlPolicy"]==delivery_control::POLICY{result["deliveryControlPolicy"]=json!(delivery_control::POLICY);}
-            if config["automaticSinging"]["policy"]==singing::POLICY{result["automaticSingingPolicy"]=json!(singing::POLICY);}
+            if config["automaticSinging"]["policy"]==singing::POLICY{result["automaticSingingPolicy"]=json!(singing::POLICY);result["originalFormPolicy"]=json!(original_form::POLICY);}
             if config["lexicalContinuationPolicy"]==lexical::POLICY&&(condition.is_none()||knowledge_continuity){
                 result["lexicalContinuationPolicy"]=json!(lexical::POLICY);result["lexicalHistoryPolicy"]=json!(lexical::HISTORY_POLICY);
             }
@@ -604,21 +605,36 @@ impl NativeSession{
                 if chosen.is_some(){specialists::receipt(route.as_ref().ok_or("E_MODEL: actual singing specialist selection")?,role,&reply["result"]["specialistRouting"])?;}
                 Ok(reply["result"].take())
             };
-            let decode=|role:&str,captured:Value,b:&mut Budget<'_>|->Result<Vec<Value>>{
+            let decode_rows=|role:&str,captured:Value,b:&mut Budget<'_>|->Result<Vec<Value>>{
                 let c=invoke("context",json!({"captured_context":captured}),b)?;
                 let d=invoke(role,json!({"context_tensor":c["context"],"context_mask":c["mask"]}),b)?;
                 if d["complete"]!=true{return Err("E_INCONCLUSIVE: acquired original singing decoder frontier".into())}
-                Ok(d["values"].as_array().ok_or("E_MODEL: actual original singing interpretations")?.iter().filter_map(|v|v.get("value").cloned()).collect())
+                Ok(d["values"].as_array().ok_or("E_MODEL: actual original singing interpretations")?.clone())
             };
+            let decode=|role:&str,captured:Value,b:&mut Budget<'_>|->Result<Vec<Value>>{
+                Ok(decode_rows(role,captured,b)?.into_iter().filter_map(|v|v.get("value").cloned()).collect())
+            };
+            let form=original_form::Form::open(q,self.source.revision())?;
             let pronunciation=decode("phonology",json!({"transcript":text,"instruction":"","sourceScore":null}),b)?.into_iter()
                 .find(|v|singing::pronunciation(v,text,&languages,capacity).is_ok()).ok_or("E_INCONCLUSIVE: complete original singing pronunciation")?;
             let mut captured=json!({"transcript":text,"instruction":instruction,"pronunciation":pronunciation});
             if card["scoreDeliveryMode"]==true{captured["deliveryMode"]=json!("singing");}
-            let candidates=decode("score",captured,b)?;
-            let score=candidates.into_iter().find(|v|singing::score(v,text,rate,capacity,samples).is_ok()).ok_or("E_INCONCLUSIVE: complete original singing score on supported phrase clock")?;
-            let candidates=decode("alignment",json!({"transcript":text,"pronunciation":pronunciation,"score":score}),b)?;
-            let mut selected=None;
-            for alignment in candidates{if let Ok(mut plan)=singing::lower(&pronunciation,&score,&alignment,text,rate,capacity,samples){
+            let rows=decode_rows("score",captured,b)?;
+            let ranks=if let Some(form)=&form{form.rank(&rows,text,rate,capacity,samples)?}else{
+                rows.iter().position(|v|singing::score(&v["value"],text,rate,capacity,samples).is_ok())
+                    .map(|i|vec![(i,0.,0.)]).unwrap_or_default()
+            };
+            if ranks.is_empty(){return Err("E_INCONCLUSIVE: complete original singing score on supported phrase clock".into())}
+            let mut selected=None;let mut tried=0usize;
+            'scores: for rank in ranks{
+                b.check()?;
+                let score=&rows[rank.0]["value"];
+                tried+=1;
+                let candidates=match decode("alignment",json!({"transcript":text,"pronunciation":pronunciation,"score":score}),b){
+                    Ok(v)=>v,Err(e) if form.is_some()&&e.to_string().contains("E_INCONCLUSIVE: acquired original singing decoder frontier")=>continue,
+                    Err(e)=>return Err(e)
+                };
+                for alignment in candidates{if let Ok(mut plan)=singing::lower(&pronunciation,score,&alignment,text,rate,capacity,samples){
                 if let Some(route)=&route{plan["actualPlanningSpecialistSelection"]=route.clone();}
                 if config["scoreConditioningPolicy"]==score_condition::POLICY{
                     plan["scoreConditioningPolicy"]=json!(score_condition::POLICY);
@@ -627,8 +643,9 @@ impl NativeSession{
                     plan["scoreDynamicsReadbackPolicy"]=json!(score_dynamics::POLICY);
                 }
                 plan["revision"]=json!(self.source.revision());plan["sampleRate"]=json!(rate);plan["pronunciation"]=pronunciation.clone();plan["originalScore"]=score.clone();plan["alignment"]=alignment;
-                selected=Some(plan);break;
-            }}
+                if let Some(form)=&form{plan["originalForm"]=form.receipt(score,rank,tried)?;}
+                selected=Some(plan);break 'scores;
+            }}}
             let output=selected.ok_or("E_INCONCLUSIVE: acquired original singing alignment and clock")?;b.output(&output)?;return Ok(output);
         }
         let learned_route=q.get("audioSpecialistRoute");

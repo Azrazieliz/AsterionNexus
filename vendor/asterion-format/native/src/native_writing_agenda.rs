@@ -115,6 +115,16 @@ pub(super) fn event_questions(carriage:&Value,b:&mut Budget<'_>)->Result<Vec<Val
     rows.sort_by(|a,z|z["latestSection"].as_u64().cmp(&a["latestSection"].as_u64()).then(a["questionDigest"].as_str().cmp(&z["questionDigest"].as_str())));
     Ok(rows)
 }
+#[path="native_writing_event_recall.rs"]mod event_recall;
+pub(super) fn focused_questions(carriage:&Value,b:&mut Budget<'_>)->Result<Vec<Value>>{
+    let mut rows=combined_questions(carriage,b)?;
+    rows.extend(events::questions_policy(carriage,true,b)?);
+    Ok(rows)
+}
+pub(super) fn focused_condition(capture:String,rows:&[Value],carriage:&Value,b:&mut Budget<'_>,
+    fits:impl FnMut(&str,&mut Budget<'_>)->Result<bool>)->Result<(String,Value)>{
+    event_recall::condition(capture,rows,carriage,b,fits)
+}
 pub(super) fn condition(mut capture:String,rows:&[Value],b:&mut Budget<'_>,
     mut fits:impl FnMut(&str,&mut Budget<'_>)->Result<bool>)->Result<(String,Value)>{
     let mut admitted=Vec::new();let mut omitted=Vec::new();let mut perspectives=Vec::new();let mut event_graphs=Vec::new();

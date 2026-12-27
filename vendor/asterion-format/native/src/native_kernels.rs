@@ -651,6 +651,34 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                     artwork_contexts.push((native,mask));
                 }
             }
+            let scoped_blends=if let Some(raw)=q["inputs"]["controls"].get("artworkContextWeights"){
+                if animation_pages.is_some()||artwork_pages.is_none()||!matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2)))||original.shape.len()!=4||original.shape[0]!=1{
+                    return Err("E_SCOPE: actual scoped Artwork context".into());
+                }
+                let plane=original.shape[2].checked_mul(original.shape[3]).filter(|v|*v>0).ok_or("E_LIMIT: actual scoped Artwork plane")?;
+                let rows=raw["pages"].as_array().filter(|v|v.len()==artwork_contexts.len()).ok_or("E_SHAPE: actual scoped Artwork page roster")?;
+                let masks=raw["masks"].as_array().ok_or("E_SHAPE: actual distinct Artwork appearance apertures")?;
+                let bytes=(plane as u64).checked_mul(4).ok_or("E_LIMIT: actual scoped Artwork page weight memory")?;
+                numeric.reserve(bytes)?;let mut mass=vec![1f32;plane];let mut result=Vec::<Option<Vec<f32>>>::new();let mut seen_scoped=false;
+                for row in rows{
+                    numeric.charge(plane as u64*8+1,cancelled)?;
+                    if row.is_null(){
+                        if seen_scoped{return Err("E_SCOPE: global Artwork pages precede local appearance pages".into());}
+                        for value in &mut mass{*value+=1.;}result.push(None);
+                    }else{
+                        seen_scoped=true;
+                        let index=usize::try_from(row.as_u64().ok_or("E_TYPE: actual scoped Artwork aperture index")?)?;
+                        let actual=masks.get(index).and_then(Value::as_array).filter(|v|v.len()==plane).ok_or("E_SHAPE: actual scoped Artwork page weight")?;
+                        numeric.reserve(bytes)?;let mut weights=Vec::with_capacity(plane);
+                        for (i,v) in actual.iter().enumerate(){
+                            let support=v.as_f64().filter(|v|v.is_finite()&&(0.0..=1.).contains(v)).ok_or("E_NUMERIC: actual scoped Artwork appearance support")? as f32;
+                            mass[i]+=support;weights.push(support/mass[i]);
+                        }
+                        result.push(Some(weights));
+                    }
+                }
+                numeric.release(bytes);Some(result)
+            }else{None};
             let global_source=if let Some(row)=q["inputs"]["controls"].get("artworkGlobalSource"){
                 if !matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2))){
                     return Err("E_SCOPE: wider source context belongs to Artwork".into());
@@ -699,7 +727,11 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                                 if next.shape!=combined.shape{return Err("E_SHAPE: artwork page velocity".into());}
                                 b.charge(combined.values.len()as u64*4,cancelled)?;
                                 let count=(index+2) as f32;
-                                for (a,z) in combined.values.iter_mut().zip(next.values){*a+= (z-*a)/count;}
+                                let weights=scoped_blends.as_ref().and_then(|v|v[index].as_ref());
+                                for (i,(a,z)) in combined.values.iter_mut().zip(next.values).enumerate(){
+                                    if let Some(weights)=weights{let weight=weights[i%weights.len()];if weight!=0.{*a+=(z-*a)*weight;}}
+                                    else{*a+=(z-*a)/count;}
+                                }
                             }
                             Ok(())
                         })();b.release(amount);result?;
@@ -736,7 +768,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                 calculate(original,t,&mut numeric)?
             }else if let Some(storage)=spill{
                 if matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2)))||!artwork_contexts.is_empty(){
-                    owned_inference::integrate_paged_artwork_aligned(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&artwork_contexts,global_source.as_ref().map(|(v,g)|(v,*g)),global_frame.as_ref(),&mut numeric,cancelled)?
+                    owned_inference::integrate_paged_artwork_scoped(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&artwork_contexts,scoped_blends.as_deref(),global_source.as_ref().map(|(v,g)|(v,*g)),global_frame.as_ref(),&mut numeric,cancelled)?
                 }else{owned_inference::integrate_paged(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&mut numeric,cancelled)?}
             }else{
                 if numeric.live_bytes.checked_add(original.bytes()?).is_none_or(|bytes|bytes>numeric.max_bytes){return Err("E_RESOURCE_EXHAUSTED: initial flow state copy".into());}
@@ -758,6 +790,9 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     if q["kernel"]=="tensor.flow"&&matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2))){
         value["artworkParameterCacheHits"]=json!(parameters.cache_hits.get());
         if q["inputs"]["controls"]["artworkVelocityProbe"]==true{value["artworkVelocityProbe"]=json!(true);}
+    }
+    if q["kernel"]=="tensor.flow"&&q["inputs"]["controls"].get("artworkContextWeights").is_some(){
+        value["artworkScopedContextExecuted"]=json!("asterion.artwork-local-appearance-pages/1");
     }
     if q["kernel"]=="tensor.flow"&&q["inputs"]["controls"].get("artworkGlobalFrame").is_some(){
         value["artworkGlobalFrameExecuted"]=json!(true);

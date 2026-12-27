@@ -107,6 +107,23 @@ impl NativeSession{
             "energy":activity/(cw*ch)as f64,"detail":detail/(cw*ch)as f64,
             "focus":[(x+cw*(2*(best%4)+1)/8)*step,(y+ch*(2*(best/4)+1)/8)*step]});
         if chromatic{result["chromaLift"]=json!(chroma_lift);}
+        if step==1&&q["landmarks"]==true{
+            // Reserve the actual incumbent survey output before optional
+            // chromatic acquisition, including its signed representation.
+            let base=crate::native_program::canonical_extent(&result,b.limits.memory_bytes,0)?.1;
+            let remaining=b.limits.output_bytes.saturating_sub(b.output_bytes);
+            let output_reserve=base.div_ceil(64).saturating_add(128);
+            let limit=b.limits.work;
+            if base.saturating_add(16*1024)<=remaining&&output_reserve<limit.saturating_sub(b.work){
+                b.limits.work=limit-output_reserve;
+                let extra=crate::visual_landmarks::detect_chromatic(&pixels,nx,[left,top],[x,y,cw,ch],[w,h],b);
+                b.limits.work=limit;
+                let extra=extra?;
+                if crate::native_program::canonical_extent(&extra,b.limits.memory_bytes,0).is_ok_and(|(_,n)|base.saturating_add(n).saturating_add(128)<=remaining){
+                    result["chromaticLandmarks"]=extra;
+                }
+            }
+        }
         b.output(&result)?;Ok(result)
     }
 }

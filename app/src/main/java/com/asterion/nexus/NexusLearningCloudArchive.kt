@@ -366,6 +366,71 @@ internal object NexusLearningCloudArchive {
         }finally{uploading.unlock()}
     }
 
+    /** Explicit on-demand inventory; no background rescans or transfers.
+     * Classification uses independently verified signed receipt identity
+     * and actual provider object/extent/clock. Unproven files remain
+     * unclassified. All active scope and predecessor pins are frozen and
+     * rechecked around one complete directory observation. */
+    fun measure(c:Context,signal:CancellationSignal):NexusLearningCloudFootprint.Result?{
+        val upload=NexusCloudPublication.directDestination(c)?:return null
+        val scope=NduSettings.browserForReceipt(c,upload)?:return null
+        val account=NduSettings.uploadAccount(c,scope)?.takeIf{it.scope==upload}?:return null
+        val client=FgTeraboxClient.forScope(c,scope);client.requireScope(scope)
+        fun activePins()=NexusIntegratedExecutables.profiles.flatMap{profile->
+            signal.throwIfCanceled();NexusIntegratedExecutables.archiveTargets(c,profile)
+        }.toSet()
+        val active=activePins()
+        val folderId=client.directoryIdentity(scope,folder);require(folderId>0)
+        val directory=root(c)
+        val records=ArrayList<Pair<NexusPrivateReviewSource.Binding,JSONObject>>()
+        for(file in directory.listFiles().orEmpty()){
+            signal.throwIfCanceled()
+            if(!file.name.matches(Regex("E0[1-9]-[0-9a-f]{64}-${scope}\\.json"))||
+                file.canonicalFile!=file||!Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS))continue
+            val row=runCatching{NexusPhoneReview.load(AtomicFile(file),receiptRoom,true)}.getOrNull()?:continue
+            val pin=runCatching{NexusPrivateReviewSource.Binding("integrated",row.getString("sha256"),row.getString("namespace"),
+                row.getString("profile"),row.getString("revision"),row.getString("sha256"),row.getLong("bytes")).also{
+                NexusPrivateReviewSource.validate(it)
+            }}.getOrNull()?:continue
+            if(row.optString("browser")==scope&&row.optLong("folderId")==folderId&&record(c,pin,scope).baseFile==file&&
+                (matches(row,pin)||NexusLearningCloudShards.matches(row,pin)))records.add(pin to row)
+        }
+        val absent=active-records.map{it.first}.toSet()
+        val result=NexusLearningCloudFootprint.Accumulator(absent.size,absent.fold(0L){sum,pin->Math.addExact(sum,pin.bytes)})
+        for((pin,row) in records){
+            signal.throwIfCanceled()
+            val required=pin in active
+            if(NexusLearningCloudShards.matches(row,pin)){
+                NexusLearningCloudShards.footprintReferences(directory,row,pin).forEach{result.retain(it,required)}
+            }else result.retain(NexusLearningCloudFootprint.Reference(path(pin),pin.bytes,
+                NexusLearningCloudFootprint.Pin(row.getLong("objectId"),row.getLong("modified"))),required)
+            // Count actual manifest bytes too, even if its remote anchor
+            // is absent. Only an exact signed provider anchor is classified.
+            val local=record(c,pin,scope)
+            val manifest=local.baseFile
+            val sha=manifest.inputStream().buffered().use{input->
+                val hash=MessageDigest.getInstance("SHA-256");val buffer=ByteArray(128*1024)
+                while(true){signal.throwIfCanceled();val n=input.read(buffer);if(n<0)break;if(n>0)hash.update(buffer,0,n)}
+                p.hex(hash.digest())
+            }
+            val name=receiptName(sha,pin)
+            val anchor=runCatching{NexusPhoneReview.load(sidecar(local,".remote"),32L shl 10)}.getOrNull()?.takeIf{
+                it.optString("schema")=="nexus.retained-cloud-receipt-anchor/1"&&it.optString("name")==name&&
+                    it.optString("sha256")==sha&&it.optString("browser")==scope&&it.optLong("folderId")==folderId&&it.optLong("bytes")==manifest.length()
+            }
+            result.retain(NexusLearningCloudFootprint.Reference("$folder/$name",manifest.length(),
+                anchor?.let{NexusLearningCloudFootprint.Pin(it.getLong("objectId"),it.getLong("modified"))}),required)
+        }
+        NexusOrganizationListing.walk(c,client,scope,folder,{signal.isCanceled},folderId,refresh=true){_,row->
+            val bytes=if(row.folder)0 else FgCloudRevision.number(row.raw,"size",-1L)
+            val mtime=FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(row.raw,"server_mtime",-1L))
+            result.observe(row.path,bytes,row.folder,row.id,mtime)
+        }
+        signal.throwIfCanceled();require(NexusCloudPublication.directDestination(c)==upload&&NduSettings.stillAuthorized(c,account))
+        require(activePins()==active){"Accepted combination changed during cloud measurement; measure again"}
+        return result.finish()
+    }
+
     /** Missing local archive package recovery.
      * Verify the exact remote provider pin and every restored byte, then
      * publish the private file atomically. The native opener verifies its

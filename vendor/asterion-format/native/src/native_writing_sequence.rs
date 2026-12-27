@@ -536,7 +536,7 @@ Complete draft to revise:
                 })?
             }else{(base,Value::Null)};
             let carriage=narrative_carriage(q,b)?;
-            let (capture,agenda_receipt)=if matches!(q["manuscriptAgendaPolicy"].as_str(),Some("same-scope-questions/1"|"attributed-perspectives/2"|"scoped-event-dependencies/3"))&&q["mode"]=="continue"{
+            let (capture,agenda_receipt)=if matches!(q["manuscriptAgendaPolicy"].as_str(),Some("same-scope-questions/1"|"attributed-perspectives/2"|"scoped-event-dependencies/3"|"focused-event-recall/4"))&&q["mode"]=="continue"{
                 if let Some(carriage)=&carriage{
                     // Optional agenda preparation cannot consume the
                     // producer's remaining working grant. Keep the exact
@@ -544,17 +544,20 @@ Complete draft to revise:
                     let old_work=b.limits.work;
                     b.limits.work=b.work.saturating_add(old_work.saturating_sub(b.work)/8);
                     let attempt=b.with_memory_cap(b.limits.memory_bytes/4,|b|{
-                        let rows=if q["manuscriptAgendaPolicy"]=="scoped-event-dependencies/3"{agenda::event_questions(carriage,b)?}else if q["manuscriptAgendaPolicy"]=="attributed-perspectives/2"{agenda::combined_questions(carriage,b)?}else{agenda::questions(carriage,b)?};
+                        let focused=q["manuscriptAgendaPolicy"]=="focused-event-recall/4";
+                        let rows=if focused{agenda::focused_questions(carriage,b)?}else if q["manuscriptAgendaPolicy"]=="scoped-event-dependencies/3"{agenda::event_questions(carriage,b)?}else if q["manuscriptAgendaPolicy"]=="attributed-perspectives/2"{agenda::combined_questions(carriage,b)?}else{agenda::questions(carriage,b)?};
                         if rows.is_empty(){return Ok(None)}
                         let bound=self.probe_input_slots("produce/document","tokens",b)?;
                         if capture.len()as u64>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: retained continuity capture".into())}
-                        agenda::condition(capture.clone(),&rows,b,|value,b|{
+                        let fits=|value:&str,b:&mut Budget<'_>|{
                             match self.probe_text("produce/document",&serde_json::to_string(value)?,bound,true,b){
                                 Ok(_)=>Ok(true),
                                 Err(e)if e.to_string().starts_with("E_BUDGET: actual native token sequence exceeds")=>Ok(false),
                                 Err(e)=>Err(e)
                             }
-                        }).map(Some)
+                        };
+                        if focused{agenda::focused_condition(capture.clone(),&rows,carriage,b,fits).map(Some)}
+                        else{agenda::condition(capture.clone(),&rows,b,fits).map(Some)}
                     });
                     b.limits.work=old_work;
                     match attempt{

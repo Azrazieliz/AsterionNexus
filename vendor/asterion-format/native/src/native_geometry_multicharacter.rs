@@ -22,6 +22,97 @@ fn scoped(asset:&Value,components:&BTreeSet<String>)->Result<Value>{
         .map(|p|json!({"id":p["id"],"vertices":p["vertices"],"triangles":p["triangles"]})).collect::<Vec<_>>();
     Ok(json!({"components":selected}))
 }
+// Refine only new, independently corroborated midpoint degrees of
+// freedom after the accepted coarse result. Each actor's measured outline
+// is formed exclusively from its own original-view group, not the scene's
+// other subjects. A failed optional proposal never replaces the coarse fit.
+fn refine_detail(coarse:&Value,references:&[Value],cameras:&[Value],sources:&[Value],
+    camera_groups:&[String],source_indices:&[(usize,BTreeSet<(String,usize)>,bool)],
+    groups:&BTreeMap<String,BTreeSet<String>>,point_rows:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let mut evidence=Vec::new();
+    let components=rows(&coarse["components"])?;
+    let mut component_group=BTreeMap::<usize,String>::new();
+    for(group,parts)in groups{
+        let ordinals=components.iter().enumerate().filter_map(|(i,p)|p["id"].as_str().filter(|id|parts.contains(*id)).map(|_|i)).collect::<Vec<_>>();
+        let subject=scoped(coarse,parts)?;let subject_bytes=crate::native_program::value_bytes(&subject,b.max_bytes,0)?;b.reserve(subject_bytes)?;
+        let mut observed=Vec::new();
+        for(view,((source,excluded,held),g))in source_indices.iter().zip(camera_groups).enumerate(){
+            if g!=group{continue;}
+            if let Some(mut e)=silhouette::measure(&subject,&references[*source],&cameras[view],view,*held,excluded,b,c)?{
+                // Silhouette uses local scoped component ordinal. Remap to
+                // the exact full scene before any global topology edit.
+                for edge in &mut e.edges{edge.component=*ordinals.get(edge.component).ok_or("E_SCOPE: actual source group detail component")?;}
+                let bytes=crate::native_program::value_bytes(&json!(e.rows),b.max_bytes,0)?
+                    .checked_add((e.edges.capacity()as u64).checked_mul(std::mem::size_of::<silhouette::EdgeObservation>()as u64).ok_or("E_LIMIT: actual group edge observations")?).ok_or("E_LIMIT: actual group detail observations")?;
+                b.reserve(bytes)?;observed.push(e);
+            }
+        }
+        b.release(subject_bytes);
+        if observed.iter().any(|e|source_indices[e.view].2)&&observed.iter().filter(|e|!source_indices[e.view].2&&!e.edges.is_empty()).count()>=2{
+            for i in ordinals{component_group.insert(i,group.clone());}
+            evidence.extend(observed);
+        }
+    }
+    let Some(detail)=reference_detail::refine(coarse,&evidence,b,c)?else{return Ok(None);};
+    let affected=detail.inserted.iter().map(|(i,_)|component_group.get(i).cloned().ok_or("E_SCOPE: actual detail group ownership")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
+    if affected.is_empty(){return Ok(None);}
+    let point_bytes=point_rows.iter().try_fold(0u64,|sum,row|->Result<u64>{sum.checked_add(crate::native_program::value_bytes(row,b.max_bytes,0)?).ok_or_else(||"E_LIMIT: actual retained detail point rows".into())})?;
+    b.reserve(point_bytes)?;let mut observations=point_rows.to_vec();
+    // All coarse original points and all unrelated components are frozen.
+    // The only moving parameters are actual new source-nominated vertices.
+    for row in &detail.rows{
+        let view=count(&row["view"])?;let n=point_rows.iter().filter(|r|r["view"]==view&&r["partition"]=="fit").count().max(1);
+        let extra=detail.rows.iter().filter(|r|r["view"]==view).count();
+        let sigma=(extra as f64/n as f64).sqrt().max(1.);
+        let mut row=row.clone();row["sigma"]=json!([sigma,sigma]);b.reserve(crate::native_program::value_bytes(&row,b.max_bytes,0)?)?;observations.push(row);
+    }
+    let mut request=fit_policy(&detail.asset,observations,b,c)?;
+    for part in components{
+        let id=part["id"].as_str().ok_or("E_TYPE: original coarse editable component")?;
+        for vertex in 0..rows(&part["vertices"])?.len(){
+            b.reserve(128+id.len()as u64)?;request["protected"].as_array_mut().unwrap().push(json!({"component":id,"vertex":vertex}));
+        }
+    }
+    let result=b.with_live_scope(|b|super::super::surface_fit::fit_reference_contact(&detail.asset,&json!(cameras),&json!(sources),&request,b,c))?;
+    if result["state"]!="fitted"||result["contactCorrection"]["finalDelta"]["sameExactFaceContactIncidence"]==false{return Ok(None);}
+    let mut candidate=result["asset"].clone();
+    b.reserve(crate::native_program::value_bytes(&candidate,b.max_bytes,0)?)?;
+    let changed_components=detail.inserted.iter().map(|&(component,_)|component).collect::<BTreeSet<_>>();
+    for (i,(old,new)) in components.iter().zip(candidate["components"].as_array_mut().ok_or("E_SHAPE: actual refined detail components")?).enumerate(){
+        let prior=rows(&old["vertices"])?;
+        if new["id"]!=old["id"]||rows(&new["vertices"])?.get(..prior.len())!=Some(prior.as_slice()){return Ok(None);}
+        // Unchanged components retain exact original shading/metadata too.
+        if !changed_components.contains(&i){*new=old.clone();}
+    }
+    // Preserve all previous source-supported point locations. A midpoint
+    // is only retained as detail if the whole unseen outline improves for
+    // *every* affected subject, not by averaging unlike actors together.
+    let mut improved=BTreeSet::new();let mut checked=Vec::new();
+    for e in &evidence{
+        let group=&camera_groups[e.view];if !affected.contains(group){continue;}
+        let(source,_,held)=&source_indices[e.view];
+        let compared=b.with_live_scope(|b|->Result<Option<Value>>{
+            let subject=scoped(&candidate,&groups[group])?;
+            b.reserve(crate::native_program::value_bytes(&subject,b.max_bytes,0)?)?;
+            silhouette::evaluate(e,&subject,&references[*source],&cameras[e.view],b,c)
+        })?;
+        let Some(mut row)=compared else{return Ok(None);};
+        let a=scalar(&row["originalRelativeSilhouetteError"])?;let z=scalar(&row["refinedRelativeSilhouetteError"])?;
+        if z>a{return Ok(None);}if *held&&z<a{improved.insert(group.clone());}
+        row["characterSha256"]=json!(group);row["heldout"]=json!(held);checked.push(row);
+    }
+    if improved!=affected||!intersection_free(&candidate,b,c)?{return Ok(None);}
+    let contacts=if let Some(proof)=result.get("contactCorrection"){proof["finalDelta"].clone()}else{contact_delta(&detail.asset,&candidate,b,c)?};
+    if contacts["sameExactFaceContactIncidence"]!=true{return Ok(None);}
+    let moved=reference_detail::protect(&mut candidate,&detail)?;
+    if moved==0{return Ok(None);}
+    let mut proof=detail.receipt.clone();proof["preservedDuringLaterRemeshing"]=json!(moved);
+    proof["allAffectedGroupsIndependentlyImproved"]=json!(affected);
+    proof["groupCutoutComparison"]=json!(checked);proof["previousCoarseVerticesPreserved"]=json!(true);
+    proof["exactSubdividedBaselineCrossComponentContactPreserved"]=json!(true);
+    proof["crossComponentContactDelta"]=contacts;
+    Ok(Some(json!({"asset":candidate,"detail":proof,"pointSupport":result["pointSupport"]})))
+}
 pub(super) fn refine(asset:&Value,references:&[Value],decoded:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let result=b.with_live_scope(|b|->Result<Value>{
         let Some(proposal)=decoded["values"].as_array().and_then(|v|v.first()).map(|v|&v["value"])else{return Ok(unresolved("acquired-group-correspondence-did-not-decode",asset,json!([])));};
@@ -182,6 +273,25 @@ pub(super) fn refine(asset:&Value,references:&[Value],decoded:&Value,b:&mut Budg
             "groups":groups_proof,"unassignedComponents":rows(&asset["components"])?.iter().filter(|r|r["id"].as_str().is_some_and(|id|!owned.contains(id))).map(|v|v["id"].clone()).collect::<Vec<_>>(),
             "heldoutExcludedFromComponentOwnershipAndFit":true,"competingFitGroupObservationsUnassigned":true,"wholeGroupCutoutObservations":silhouette_proof,
             "combinedGlobalComponentContactPreserved":true,"identityIndependentlyEstablished":false,"metricScenePlacementEstablished":false});
+        // Keep the already verified coarse output if new optional detail
+        // cannot improve all affected groups within its actual grant.
+        let limit=b.max_work;b.max_work=b.work.saturating_add(limit.saturating_sub(b.work)/2);
+        let refined=b.with_live_scope(|b|refine_detail(&output["asset"],references,&cameras,&sources,&camera_groups,&source_indices,&accepted_groups,&point_observations,b,c));
+        b.max_work=limit;
+        match refined{
+            Ok(Some(mut refined))=>{
+                let bytes=crate::native_program::value_bytes(&refined,b.max_bytes,0)?;
+                if bytes<=b.max_bytes.saturating_sub(b.live_bytes){
+                    b.reserve(bytes)?;
+                    output["asset"]=refined["asset"].take();
+                    output["sourceFineGeometrySubdivision"]=refined["detail"].take();
+                    output["pointSupport"]=refined["pointSupport"].take();
+                }
+            },
+            Ok(None)=>{},
+            Err(e)if ["E_BUDGET","E_LIMIT","E_RESOURCE","E_GEOMETRY","E_TOPOLOGY"].iter().any(|code|e.to_string().contains(code))=>{},
+            Err(e)=>return Err(e),
+        }
         output["worldCalibrationEstablished"]=json!(false);output["independentGeometryVerified"]=json!(false);
         output["exactCrossComponentFaceContactIncidencePreserved"]=json!(true);output["crossComponentContactDelta"]=contacts;
         output["heldoutViewExcludedFromShapeFit"]=json!(true);output["disjointCameraAndShapeRows"]=json!(true);
@@ -191,6 +301,36 @@ pub(super) fn refine(asset:&Value,references:&[Value],decoded:&Value,b:&mut Budg
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn actual_two_subject_cutouts_refine_only_the_corresponding_editable_surface()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
+        let component=|id:&str,dx:f64|json!({"id":id,"vertices":[[4.+dx,4.,1.],[16.+dx,4.,1.],[16.+dx,16.,1.],[4.+dx,16.,1.]],
+            "triangles":[[0,1,2],[0,2,3]],"uv":[[0.,0.],[1.,0.],[1.,1.],[0.,1.]],"normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],
+            "weights":[[1.],[1.],[1.],[1.]],"joint_indices":[[0],[0],[0],[0]],"material":0,"faceMaterials":[0,0]});
+        let coarse=json!({"components":[component("panelA",0.),component("panelB",32.)],"joints":[{}],
+            "surfaceConstruction":{"components":[{"component":"panelA","protectedVertices":[],"featureEdges":[],"faceLabels":["a","a"]},
+                {"component":"panelB","protectedVertices":[],"featureEdges":[],"faceLabels":["b","b"]}]}});
+        let mut refs=Vec::new();let mut cameras=Vec::new();let mut sources=Vec::new();let mut camera_groups=Vec::new();let mut indices=Vec::new();let mut points=Vec::new();
+        let groups=BTreeMap::from([("A".into(),BTreeSet::from(["panelA".into()])),("B".into(),BTreeSet::from(["panelB".into()]))]);
+        for(group,id,dx)in [("A","panelA",0.),("B","panelB",32.)]{for local in 0..3usize{
+            let view=refs.len();let dy=local as f64;let held=local==2;let (w,h)=(24usize,24usize);let area=w*h;
+            let mut values=vec![-1.;4*area];
+            for x in 4..=16{let start=if group=="B"&&(8..=12).contains(&x){2}else{4};for y in start+local..=16+local{values[3*area+y*w+x]=1.;}}
+            refs.push(json!({"media":{"shape":[1,4,h,w],"values":values}}));
+            let handle=json!({"id":format!("source-{view}")});
+            cameras.push(json!({"matrix":[[1.,0.,0.,-dx],[0.,1.,0.,dy],[0.,0.,0.,1.]],"source":handle,"calibrationEstablished":true}));
+            sources.push(json!({"handle":handle,"sha256":format!("{:064x}",view+1)}));
+            camera_groups.push(group.to_owned());indices.push((view,BTreeSet::new(),held));
+            // These point rows are independent of the new alpha edge.
+            points.push(json!({"component":id,"vertex":2,"view":view,"partition":if held{"heldout"}else{"fit"},"image":[16.,16.+dy],"sigma":[1.,1.]}));
+        }}
+        let output=refine_detail(&coarse,&refs,&cameras,&sources,&camera_groups,&indices,&groups,&points,&mut b,&c)?
+            .expect("actual independently improved panel B detail");
+        assert_eq!(output["asset"]["components"][0],coarse["components"][0]);
+        assert_eq!(output["detail"]["allAffectedGroupsIndependentlyImproved"],json!(["B"]));
+        assert_eq!(output["asset"]["components"][1]["vertices"].as_array().unwrap()[..4],coarse["components"][1]["vertices"].as_array().unwrap()[..]);
+        assert!(output["asset"]["components"][1]["vertices"].as_array().unwrap().len()>4);
+        Ok(())
+    }
     #[test]fn exclusive_component_mapping_never_uses_heldout_or_ambiguous_actor_evidence(){
         let view=|original,group:&str,held,components:&[&str]|View{original,group:group.into(),held,handle:Value::Null,digest:String::new(),model:String::new(),
             rows:components.iter().map(|id|json!({"component":id})).collect()};

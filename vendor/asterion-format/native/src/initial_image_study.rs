@@ -228,7 +228,7 @@ pub(crate) fn typed_geometry(construction:&Value,profile:&Value,merges:&Value,b:
 /// the flow integrates the separate contexts at the same latent/time, not
 /// by concatenating beyond its signed tensor capacity or dropping fields.
 pub(crate) fn typed_pages(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<usize>{
-    Ok(typed_pages_internal(construction,profile,merges,b,None,false,use_page)?.0)
+    Ok(typed_pages_internal(construction,profile,merges,b,None,false,false,use_page)?.0)
 }
 /// A curriculum visit teaches one actual production page, without building
 /// every page's numerical adjacency and padding or allocating all pages.
@@ -236,17 +236,21 @@ pub(crate) fn typed_pages(construction:&Value,profile:&Value,merges:&Value,b:&mu
 /// an occurrence-specific ordinal; production still traverses every page.
 pub(crate) fn typed_selected_page(construction:&Value,profile:&Value,merges:&Value,ordinal:u64,b:&mut Budget<'_>)->Result<(Value,usize,usize)>{
     let mut selected=None;
-    let (count,_)=typed_pages_internal(construction,profile,merges,b,Some(ordinal),false,|page,_|{selected=Some(page);Ok(())})?;
+    let (count,_)=typed_pages_internal(construction,profile,merges,b,Some(ordinal),false,false,|page,_|{selected=Some(page);Ok(())})?;
     if count==0{return Err("E_INVARIANT: actual typed Artwork page count".into());}
     Ok((selected.ok_or("E_INVARIANT: actual typed Artwork selected page")?,(ordinal%count as u64)as usize,count))
 }
 pub(crate) const RELATIONAL_PAGES:&str="asterion.artwork-typed-relation-pages/1";
 pub(crate) fn typed_relational_pages(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<(usize,usize)>{
-    typed_pages_internal(construction,profile,merges,b,None,true,use_page)
+    typed_pages_internal(construction,profile,merges,b,None,true,false,use_page)
+}
+/// Same exact graph pages with internal source-path-only locality metadata.
+pub(crate) fn typed_scoped_relational_pages(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<(usize,usize)>{
+    typed_pages_internal(construction,profile,merges,b,None,true,true,use_page)
 }
 pub(crate) fn typed_relational_selected_page(construction:&Value,profile:&Value,merges:&Value,ordinal:u64,b:&mut Budget<'_>)->Result<(Value,usize,usize,usize)>{
     let mut selected=None;
-    let (count,bridges)=typed_pages_internal(construction,profile,merges,b,Some(ordinal),true,|page,_|{selected=Some(page);Ok(())})?;
+    let (count,bridges)=typed_pages_internal(construction,profile,merges,b,Some(ordinal),true,false,|page,_|{selected=Some(page);Ok(())})?;
     if count==0{return Err("E_INVARIANT: actual relational Artwork page count".into());}
     Ok((selected.ok_or("E_INVARIANT: actual relational Artwork selected page")?,(ordinal%count as u64)as usize,count,bridges))
 }
@@ -306,7 +310,7 @@ fn relation_pages(rows:&[Row<'_>],segments:&[(usize,Vec<usize>)],n:usize,availab
     // as well as retained page storage; no fixed relation-count ceiling.
     Ok((pages,used))
 }
-fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,selected:Option<u64>,relations:bool,mut use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<(usize,usize)>{
+fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,selected:Option<u64>,relations:bool,annotate_scope:bool,mut use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<(usize,usize)>{
     let n=extent(&profile["construction"]["nodes"],65536)?;
     let capacity=extent(&profile["construction"]["label_tokens"],65536)?;
     if capacity<3{return Err("E_MODEL: native Artwork label needs BOS, content and EOS".into());}
@@ -380,10 +384,22 @@ fn typed_pages_internal(construction:&Value,profile:&Value,merges:&Value,b:&mut 
                 }
                 let total:f32=edges.iter().sum();adjacency.extend(edges.into_iter().map(|x|x/total));
             }
-            let fields=json!({"labels":{"dtype":"int32","shape":[1,n,capacity],"values":labels},
+            let mut fields=json!({"labels":{"dtype":"int32","shape":[1,n,capacity],"values":labels},
                 "fields":{"dtype":"f32le","shape":[1,n,16],"values":numbers},
                 "adjacency":{"dtype":"f32le","shape":[1,n,n],"values":adjacency},
                 "valid":{"dtype":"f32le","shape":[1,n],"values":valid}});
+            if annotate_scope{
+                let mut single=None;let mut complete=true;
+                for i in 0..n{
+                    let Some((index,_))=segment_at(i)else{continue};
+                    let path=&rows[*index].label["path"];
+                    let subject=if path[0]=="characters"&&matches!(path[2].as_str(),Some("appearance"|"localReferenceAppearance")){path[1].as_u64()}else{None};
+                    let Some(subject)=subject else{complete=false;break;};
+                    if single.is_some_and(|v|v!=subject){complete=false;break;}
+                    single=Some(subject);
+                }
+                if complete{if let Some(subject)=single{fields["appearanceSubjectIndex"]=json!(subject);}}
+            }
             use_page(fields,b)?;
         }
         Ok((count,bridges.len()))
@@ -619,6 +635,20 @@ mod tests {
             assert_eq!((selected_count,selected_bridges,index),(count,bridges,ordinal%count));
             assert_eq!(page,actual[index]);
         }
+        Ok(())
+    }
+    #[test]
+    fn actual_local_appearance_page_annotations_do_not_change_graph_tensors()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let source=json!({"characters":[{"id":"A","appearance":{"eyes":"blue","hair":"long","material":"silk","value":"fine"}},{"id":"B","appearance":{"eyes":"brown","hair":"short"}}],"scene":{"subject":"A"}});
+        let profile=json!({"construction":{"nodes":2,"label_tokens":256}});
+        let mut ordinary=Vec::new();typed_relational_pages(&source,&profile,&json!([]),&mut b,|page,_|{ordinary.push(page);Ok(())})?;
+        let mut annotated=Vec::new();let mut scopes=Vec::new();
+        typed_scoped_relational_pages(&source,&profile,&json!([]),&mut b,|mut page,_|{
+            if let Some(scope)=page.as_object_mut().unwrap().remove("appearanceSubjectIndex"){scopes.push(scope);}
+            annotated.push(page);Ok(())
+        })?;
+        assert_eq!(annotated,ordinary);assert!(scopes.iter().any(|v|*v==0));
         Ok(())
     }
     fn sample() -> (Value, Value) {
