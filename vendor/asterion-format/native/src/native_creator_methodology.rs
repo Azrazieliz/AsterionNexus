@@ -146,6 +146,50 @@ pub(super) fn diagnose_budgeted(candidate:&Value,b:&mut Budget,c:&AtomicBool)->R
 pub(super) fn diagnose_relational_budgeted(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     diagnose_budgeted_policy(candidate,true,b,c)
 }
+#[path="native_creator_method_branches.rs"]mod branches;
+pub(super) fn diagnose_branching_budgeted(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    // Obtain the original policy's exact rule digests and already useful
+    // scalar/relative witness. Only unresolved alternatives invite search.
+    let mut baseline=match b.with_live_scope(|b|diagnose_policy_internal(candidate,true,true,b,c)){
+        Ok(Some(report))=>report,Ok(None)=>return Ok(None),
+        Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|p|error.to_string().starts_with(p))=>{
+            return Ok(Some(json!({"path":"/data/methodology/writtenPolicy","sourceRoot":Value::Null,"left":"written-policy-native-witness","right":"resource-pending",
+                "predicate":"construct-executable-methodology-witness","metric":Value::Null,"state":"unresolved","exactSourceContradiction":false,
+                "observations":[{"association":"methodology-witness-resource-pending","actual":{"reason":error.to_string(),"authorMeaningEstablished":false}}],"canonicalTruth":false})))
+        },
+        Err(error)=>return Err(error)
+    };
+    let mut retained_size=crate::native_program::value_bytes(&baseline,b.max_bytes,0)?.checked_add(512).ok_or("E_LIMIT: actual authored witness memory")?;
+    b.reserve(retained_size)?;
+    if baseline["state"]=="unresolved"{
+        let old=b.max_work;b.max_work=b.work.saturating_add(old.saturating_sub(b.work)/2);
+        let alternative=b.with_live_scope(|b|branches::construct(candidate,b,c));b.max_work=old;
+        match alternative{
+            Ok(Some(witness))=>{
+                let added=crate::native_program::value_bytes(&witness,b.max_bytes,0)?.checked_mul(2).and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: actual alternative witness receipt")?;
+                if b.reserve(added).is_ok(){
+                    retained_size=retained_size.checked_add(added).ok_or("E_LIMIT: retained method witness")?;
+                    baseline["state"]=json!("supported");
+                    let detail=&mut baseline["observations"][0]["actual"];
+                    let initial=detail["positiveSyntheticWitness"].take();detail["initialUnresolvedWitness"]=initial;
+                    detail["positiveSyntheticWitness"]=witness["positiveSyntheticWitness"].clone();
+                    detail["positiveAlternativeWitness"]=witness;
+                    detail["negativeExercisesReferToInitialWitness"]=json!(true);
+                }else{baseline["observations"][0]["actual"]["alternativeWitnessState"]=json!("resource-pending");}
+            },
+            Ok(None)=>{},
+            Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|p|error.to_string().starts_with(p))=>{
+                baseline["observations"][0]["actual"]["alternativeWitnessState"]=json!("resource-pending");
+            },
+            Err(error)=>return Err(error)
+        }
+    }
+    let extent=crate::native_program::value_bytes(&baseline,b.max_bytes,0)?;
+    let final_size=extent.checked_add(256).ok_or("E_LIMIT: retained authored alternative witness")?;
+    if final_size>retained_size{b.reserve(final_size-retained_size)?}else{b.release(retained_size-final_size)}
+    Ok(Some(baseline))
+}
+
 fn diagnose_budgeted_policy(candidate:&Value,relational:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let result=b.with_live_scope(|b|diagnose_policy(candidate,relational,b,c));
     let report=match result{
@@ -165,6 +209,9 @@ fn diagnose_budgeted_policy(candidate:&Value,relational:bool,b:&mut Budget,c:&At
 }
 pub(super) fn diagnose(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{diagnose_policy(candidate,false,b,c)}
 fn diagnose_policy(candidate:&Value,relational:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    diagnose_policy_internal(candidate,relational,false,b,c)
+}
+fn diagnose_policy_internal(candidate:&Value,relational:bool,allow_empty:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     if candidate["derivative"]!="K02"{return Ok(None)}
     let policy=&candidate["data"]["methodology"]["writtenPolicy"];
     let(Some(source),Some(rules))=(policy["source"].as_str(),policy["rules"].as_array())else{return Ok(None)};
@@ -182,7 +229,7 @@ fn diagnose_policy(candidate:&Value,relational:bool,b:&mut Budget,c:&AtomicBool)
         if rule["kind"]=="constraint"&&rule.get("exceptions").is_none(){collect(&rule["condition"],rule,&mut groups,b,c)?;}
     }
     let joint=if relational{Some(relations::construct(rules,&groups,b,c)?)}else{None};
-    if groups.is_empty()&&joint.as_ref().is_none_or(|j|j.covered.is_empty()){return Ok(None)}
+    if !allow_empty&&groups.is_empty()&&joint.as_ref().is_none_or(|j|j.covered.is_empty()){return Ok(None)}
     let roster=rules.iter().map(|rule|json!({"id":rule["id"],"kind":rule["kind"],"span":rule["span"]})).collect::<Vec<_>>();
     let mut roster=roster;roster.sort_by(|a,z|a["id"].as_str().cmp(&z["id"].as_str()));
     let roster_digest=crate::operative::digest_metered("creator-written-methodology-rule-roster/1",&json!(roster),&mut|n|b.charge(n,c))?;
@@ -362,6 +409,29 @@ fn diagnose_policy(candidate:&Value,relational:bool,b:&mut Budget,c:&AtomicBool)
         assert_eq!(proof["impossibleNecessaryConstraints"][0]["proof"]["reason"],"strict-integer-relational-positive-cycle");
         assert!(proof["protectedNonimplicatedRules"].get("minimum").is_some());
         Ok(())
+    }
+
+    #[test]fn alternate_source_rule_witness_rechecks_original_nested_boolean_policy()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,50_000_000);
+        let source="Either choose a short setup or establish the full scene and one of two ending modes.";
+        let term=|path:&str,op:&str,value:i64|json!({"from":"native","path":path,"op":op,"value":value});
+        let rule=|id:&str,condition:Value|json!({"id":id,"kind":"constraint","span":{"startByte":0,"endByte":source.len()},"condition":condition});
+        let mut q=json!({"derivative":"K02","data":{"methodology":{"writtenPolicy":{"schema":"asterion.written-method-rules/6","source":source,
+            "rules":[rule("minimum",term("/setup","ge",5)),rule("alternatives",json!({"any":[term("/setup","le",3),
+                {"all":[term("/scene","ge",4),{"any":[term("/ending","eq",2),term("/ending","eq",3)]}]}]}))]}}}});
+        let prior=diagnose_relational_budgeted(&q,&mut b,&c)?.unwrap();assert_eq!(prior["state"],"unresolved");
+        let actual=diagnose_branching_budgeted(&q,&mut b,&c)?.unwrap();assert_eq!(actual["state"],"supported");
+        let old=&prior["observations"][0]["actual"];let new=&actual["observations"][0]["actual"];
+        assert_eq!(new["policyDigest"],old["policyDigest"]);assert_eq!(new["ruleDigests"],old["ruleDigests"]);
+        let witness=&new["positiveAlternativeWitness"];assert_eq!(witness["actualBranchesExercised"],2);
+        assert_eq!(witness["selectedBranches"][0]["choiceOrdinal"],1);
+        assert_eq!(witness["originalPolicyUnmodified"],true);
+        let positive=&new["positiveSyntheticWitness"];
+        assert_eq!(positive["actualEvaluatorResult"]["constraintsSatisfied"],true);
+        assert_eq!(positive["native"]["scene"],4);assert_eq!(positive["native"]["ending"],2);
+        q["data"]["methodology"]["writtenPolicy"]["rules"][1]["condition"]=json!({"any":[term("/setup","lt",0),term("/setup","le",3)]});
+        let unresolved=diagnose_branching_budgeted(&q,&mut b,&c)?.unwrap();
+        assert_eq!(unresolved["state"],"unresolved");assert_eq!(unresolved["exactSourceContradiction"],false);Ok(())
     }
 
 }

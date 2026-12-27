@@ -109,25 +109,35 @@ pub(super) fn combined_questions(carriage:&Value,b:&mut Budget<'_>)->Result<Vec<
     rows.sort_by(|a,z|z["latestSection"].as_u64().cmp(&a["latestSection"].as_u64()).then(a["questionDigest"].as_str().cmp(&z["questionDigest"].as_str())));
     Ok(rows)
 }
+#[path="native_writing_events.rs"]mod events;
+pub(super) fn event_questions(carriage:&Value,b:&mut Budget<'_>)->Result<Vec<Value>>{
+    let mut rows=combined_questions(carriage,b)?;rows.extend(events::questions(carriage,b)?);
+    rows.sort_by(|a,z|z["latestSection"].as_u64().cmp(&a["latestSection"].as_u64()).then(a["questionDigest"].as_str().cmp(&z["questionDigest"].as_str())));
+    Ok(rows)
+}
 pub(super) fn condition(mut capture:String,rows:&[Value],b:&mut Budget<'_>,
     mut fits:impl FnMut(&str,&mut Budget<'_>)->Result<bool>)->Result<(String,Value)>{
-    let mut admitted=Vec::new();let mut omitted=Vec::new();let mut perspectives=Vec::new();
+    let mut admitted=Vec::new();let mut omitted=Vec::new();let mut perspectives=Vec::new();let mut event_graphs=Vec::new();
     for row in rows{
         b.branch()?;
         let wire=serde_json::to_string(row)?;
         let header=if row["state"]=="opposing-acquired-narrative-perspectives"{
             "\nDistinct attributed perspectives on the same manuscript matter (preserve the speaker-specific knowledge or deliberate disagreement; follow the owner's direction):\n"
+        }else if row["state"]=="source-scoped-event-order-and-dependency"{
+            "\nEarlier acquired event relationships in one exact narrative scope. Preserve causal dependencies and explicit temporal order, not the presentation order; nonlinear chronology or unresolved cycles may be deliberate. Follow the owner's direction:\n"
         }else{"\nUnresolved manuscript continuity question (reconcile or preserve an intentional ambiguity; follow the owner's direction):\n"};
         let size=capture.len().checked_add(header.len()).and_then(|n|n.checked_add(wire.len())).ok_or("E_LIMIT: narrative continuity agenda extent")?;
         if size as u64<=b.limits.memory_bytes{
             let candidate=format!("{capture}{header}{wire}");
-            if fits(&candidate,b)?{capture=candidate;admitted.push(row["questionDigest"].clone());if row["state"]=="opposing-acquired-narrative-perspectives"{perspectives.push(row["questionDigest"].clone());}continue}
+            if fits(&candidate,b)?{capture=candidate;admitted.push(row["questionDigest"].clone());if row["state"]=="opposing-acquired-narrative-perspectives"{perspectives.push(row["questionDigest"].clone());}
+                if row["state"]=="source-scoped-event-order-and-dependency"{event_graphs.push(row["questionDigest"].clone());}continue}
         }
         omitted.push(row["questionDigest"].clone());
     }
     let mut receipt=json!({"schema":"asterion.writing-continuity-agenda/1","conditionedQuestions":admitted,"capacityPendingQuestions":omitted,
         "qualityAccepted":false,"canonicalWrite":false,"outputVetoed":false});
     if !perspectives.is_empty(){receipt["conditionedPerspectiveQuestions"]=json!(perspectives);}
+    if !event_graphs.is_empty(){receipt["conditionedEventGraphs"]=json!(event_graphs);}
     Ok((capture,receipt))
 }
 #[cfg(test)]mod tests{

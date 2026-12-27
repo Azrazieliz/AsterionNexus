@@ -101,7 +101,16 @@ pub(crate) fn extent_mask(view:&Value,valid:&Value,b:&mut Budget<'_>)->Result<Va
     let mut result=json!({"shape":[1,c,h,w],"dtype":"f32le"});result["values"]=Value::Array(values);Ok(result)
 }
 
+pub(crate) const SERVING:&str="asterion.artwork-trained-texture-input/1";
 pub(crate) fn condition(tensor:&Value,valid:&Value,scale:&Value,source:&Value,b:&mut Budget<'_>)->Result<Value>{
+    condition_mode(tensor,valid,scale,source,true,b)
+}
+/// Exactly the signed training input, without allocating original-dependent
+/// residual or validity targets during production. This is not acquisition.
+pub(crate) fn serving_input(tensor:&Value,valid:&Value,scale:&Value,source:&Value,b:&mut Budget<'_>)->Result<Value>{
+    Ok(condition_mode(tensor,valid,scale,source,false,b)?["textureSource"].take())
+}
+fn condition_mode(tensor:&Value,valid:&Value,scale:&Value,source:&Value,targets:bool,b:&mut Budget<'_>)->Result<Value>{
     let s=tensor["shape"].as_array().filter(|v|v.len()==4&&v[0]==1).ok_or("E_SHAPE: actual NCHW texture original")?;
     let (channels,h,w)=(axis(&s[1])?,axis(&s[2])?,axis(&s[3])?);
     let extent=valid.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: original texture validity")?;
@@ -122,7 +131,7 @@ pub(crate) fn condition(tensor:&Value,valid:&Value,scale:&Value,source:&Value,b:
     let row_bytes=(lw as u64).checked_mul(2*std::mem::size_of::<Cell>() as u64)
         .and_then(|n|n.checked_add((vw as u64).checked_mul(std::mem::size_of::<Interpolation>() as u64)?))
         .ok_or("E_LIMIT: Artwork texture scanline work")?;
-    let required=(count as u64).checked_mul(3*std::mem::size_of::<Value>()as u64)
+    let required=(count as u64).checked_mul((if targets{3}else{1})*std::mem::size_of::<Value>()as u64)
         .and_then(|n|n.checked_add(row_bytes)).and_then(|n|n.checked_add(65536+SrgbMemo::SLOTS as u64*16+4096))
         .ok_or("E_LIMIT: Artwork texture conditioning storage")?;
     if required>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: exact Artwork texture observation workspace".into());}
@@ -132,7 +141,7 @@ pub(crate) fn condition(tensor:&Value,valid:&Value,scale:&Value,source:&Value,b:
     let mut current_id=None;let mut following_id=None;
     let horizontal=(0..vw).map(|x|interpolation(x,factor,lw)).collect::<Vec<_>>();
     let mut memo=SrgbMemo::new();
-    let mut low_rgb=zero_json_array(count)?;let mut residual=zero_json_array(count)?;let mut mask=zero_json_array(count)?;
+    let mut low_rgb=zero_json_array(count)?;let mut residual=if targets{zero_json_array(count)?}else{Vec::new()};let mut mask=if targets{zero_json_array(count)?}else{Vec::new()};
     for y in 0..vh{
         b.check()?;let Interpolation{first:y0,second:y1,fraction:dy}=interpolation(y,factor,lh);
         if current_id!=Some(y0){
@@ -153,7 +162,7 @@ pub(crate) fn condition(tensor:&Value,valid:&Value,scale:&Value,source:&Value,b:
                 let decoded=if c==3{alpha}else if alpha>0.{memo.apply(taps.iter().map(|(cell,f)|cell.rgb[c]*f).sum::<f64>()/alpha)}else{0.};
                 let index=c*area+at;let conditioning=(2.*decoded-1.) as f32;
                 low_rgb[index]=json!(conditioning);
-                if c==3||actual_alpha>0.{
+                if targets&&(c==3||actual_alpha>0.){
                     mask[index]=json!(1f32);residual[index]=json!(sample(&raw[index])? as f32-conditioning);
                 }
             }
@@ -161,7 +170,7 @@ pub(crate) fn condition(tensor:&Value,valid:&Value,scale:&Value,source:&Value,b:
     }
     let mut result=json!({"schema":"asterion.artwork-same-original-texture-conditioning/1","sourceSha256":source,"scale":factor,
         "textureLowShape":[1,channels,lh,lw],"derivedInput":true,"targetIsOriginal":true,"paddingIsObserved":false});
-    result["textureSource"]=tensor_record(s,low_rgb);result["textureResidual"]=tensor_record(s,residual);result["textureValid"]=tensor_record(s,mask);
+    result["textureSource"]=tensor_record(s,low_rgb);if targets{result["textureResidual"]=tensor_record(s,residual);result["textureValid"]=tensor_record(s,mask);}
     Ok(result)
 }
 
@@ -231,6 +240,10 @@ mod tests{
             if w>=256{assert!(new_bytes<old_bytes);}
             limits.memory_bytes=new_bytes;
             let actual=condition(&input,&json!([c,vh,vw]),&json!(factor),&json!("c".repeat(64)),&mut Budget::new(limits,&cancel))?;
+            let mut serving_limits=crate::operative::Limits::default();serving_limits.work=(n as u64)*64+1024;
+            serving_limits.memory_bytes=new_bytes-2*n as u64*std::mem::size_of::<Value>()as u64;
+            let serving=serving_input(&input,&json!([c,vh,vw]),&json!(factor),&json!("c".repeat(64)),&mut Budget::new(serving_limits,&cancel))?;
+            assert_eq!(serving,actual["textureSource"]);
             for (record,wanted) in ["textureSource","textureResidual","textureValid"].iter().zip(expected){
                 let observed=actual[*record]["values"].as_array().unwrap();assert_eq!(observed.len(),wanted.len());
                 for (i,(a,b)) in observed.iter().zip(wanted).enumerate(){assert_eq!((a.as_f64().unwrap() as f32).to_bits(),b.to_bits(),"{record} {c}x{h}x{w} factor {factor} index {i}");}

@@ -228,6 +228,20 @@ def candidate_priority_functions():
                 {"op":"and","items":[compare("ne",get(var("association_term"),"/lifecycle","active"),const("retired")),
                     compare("eq",get(at(get(definition,"/families"),get(var("association_term"),"/family")),"/scope"),const("subject"))]}),
             const(False)),const(True))
+    # A learned CH conjunction is a retrieval priority only. Both
+    # signed cue terms must still be active subject attributes in distinct
+    # families, and the native proposal binds to this exact subject region.
+    compound_cues=get(proposed,"/associationCues",[])
+    cue=var("compound_cue")
+    compound_families=map_(compound_cues,"compound_cue",get(at(get(definition,"/terms"),cue),"/family"))
+    compound_active=branch(compare("eq",get(proposed,"/retrievalBasis",None),const("held-reviewed-compound-cue-association")),
+        branch({"op":"and","items":[compare("eq",length(compound_cues),const(2)),
+            all_(compound_cues,"compound_cue",compare("in",cue,keys(get(definition,"/terms"))))]},
+            {"op":"and","items":[compare("eq",length({"op":"unique","value":compound_families}),const(2)),
+                all_(compound_cues,"compound_cue",bind([("compound_term",at(get(definition,"/terms"),cue))],
+                    {"op":"and","items":[compare("ne",get(var("compound_term"),"/lifecycle","active"),const("retired")),
+                        compare("eq",get(at(get(definition,"/families"),get(var("compound_term"),"/family")),"/scope"),const("subject"))]}))]},
+            const(False)),const(True))
     contrast=get(proposed,"/identityContrastEvidence",None)
     contrast_margin=get(contrast,"/margin",None)
     qualified_contrast={"op":"and","items":[compare("eq",get(contrast,"/sourceDisjoint",False),const(True)),
@@ -244,7 +258,7 @@ def candidate_priority_functions():
                 compare("ne",get(subject,"/region",None),const(None)),
                 compare("eq",get(proposed,"/region",None),get(subject,"/region",None)),
                 compare("in",get(proposed,"/status"),const(["learned-concept-proposal","learned-positive-retrieval"])),
-                compare("eq",get(proposed,"/calibrated"),const(False)),association_active,compare("eq",contrast_negative,const(False)),compare("gt",length(proposed_id),const(2))]},
+                compare("eq",get(proposed,"/calibrated"),const(False)),association_active,compound_active,compare("eq",contrast_negative,const(False)),compare("gt",length(proposed_id),const(2))]},
                 compare("eq",{"op":"text.slice","value":proposed_id,"start":const(0),"end":const(2)},const("CH")),const(False))),
             "proposal",proposed_id)},const([])))
     # The reviewed retrieval routes use overlapping teaching originals;

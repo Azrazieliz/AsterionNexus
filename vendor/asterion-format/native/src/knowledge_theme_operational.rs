@@ -123,6 +123,7 @@ fn scene(composition:&Value,graph:&mut Graph,b:&mut Budget<'_>)->Result<(bool,Ve
         graph.hashed("effect",&meaning,b)?;
         match kind{
             "left"|"above" if row["minimum"].as_f64().is_some_and(|n|n>0.)=>graph.order(if kind=="left"{"horizontal"}else{"vertical"},BTreeSet::from([from.to_owned()]),BTreeSet::from([to.to_owned()]),b)?,
+            "separate-x"|"separate-y"=>graph.order(if kind=="separate-x"{"horizontal"}else{"vertical"},BTreeSet::from([from.to_owned()]),BTreeSet::from([to.to_owned()]),b)?,
             "larger" if row["minimum"].as_f64().is_some_and(|n|n>0.)=>{ratios.push((to.into(),from.into(),row["minimum"].as_f64().unwrap().ln(),meaning));},
             "inside-bounds"=>{ratios.push((from.into(),to.into(),0.,meaning));},_=>{}
         }

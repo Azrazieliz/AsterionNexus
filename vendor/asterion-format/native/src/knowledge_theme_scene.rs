@@ -59,7 +59,7 @@ pub(super) fn effect(rule:&Value,ports:&BTreeMap<String,String>,atoms:&BTreeMap<
     let e=&rule["sceneEffect"];if e.is_null(){return Ok(None);}
     if e["schema"]!="asterion.theme-scene-effect/1"{return Err("E_TYPE: authored Theme scene effect".into());}
     let kind=operative::field(e,"kind")?;
-    if !matches!(kind,"left"|"above"|"inside-bounds"|"larger"|"touch"|"focus"|"light-ratio"|"align-x"|"align-y"|"mirror-x"|"mirror-y"|"interpolate-x"|"interpolate-y"){return Err("E_TYPE: supported authored raster relation kind".into());}
+    if !matches!(kind,"left"|"above"|"separate-x"|"separate-y"|"inside-bounds"|"larger"|"touch"|"focus"|"light-ratio"|"align-x"|"align-y"|"mirror-x"|"mirror-y"|"interpolate-x"|"interpolate-y"){return Err("E_TYPE: supported authored raster relation kind".into());}
     let from=operative::field(e,"from")?;let to=operative::field(e,"to")?;
     if from==to{return Err("E_REFERENT: distinct authored scene roles".into());}
     let f=ports.get(from).ok_or("E_REFERENT: scene relation source role")?;
@@ -157,7 +157,7 @@ pub(super) fn validate(composition:&Value,b:&mut Budget<'_>)->Result<()>{
             endpoints.iter().all(|(role,atom)|r["ports"][*role].as_str().and_then(|id|members.get(id)).is_some_and(|v|v.contains(*atom)))){
             return Err("E_INCOMPLETE: scene effect has no actual corresponding molecular relationship".into());}
         let kind=operative::field(row,"kind")?;
-        if !matches!(kind,"left"|"above"|"inside-bounds"|"larger"|"touch"|"focus"|"light-ratio"|"align-x"|"align-y"|"mirror-x"|"mirror-y"|"interpolate-x"|"interpolate-y"){return Err("E_TYPE: authored scene effect kind".into());}
+        if !matches!(kind,"left"|"above"|"separate-x"|"separate-y"|"inside-bounds"|"larger"|"touch"|"focus"|"light-ratio"|"align-x"|"align-y"|"mirror-x"|"mirror-y"|"interpolate-x"|"interpolate-y"){return Err("E_TYPE: authored scene effect kind".into());}
         if kind=="light-ratio"{
             let values=row["ratio"].as_array().filter(|v|v.len()==2).ok_or("E_RANGE: authored luminance ratio")?;
             if values[0].as_f64().zip(values[1].as_f64()).is_none_or(|(a,z)|!a.is_finite()||!z.is_finite()||a<0.||z<a){return Err("E_RANGE: authored luminance ratio".into());}
@@ -198,6 +198,12 @@ fn layout(regions:&mut BTreeMap<String,Region>,effects:&serde_json::Map<String,V
         if row["kind"]==kind{
             let margin=row["minimum"].as_f64().ok_or("E_RANGE: ordered scene margin")?;
             edges.push((a,z,margin));
+        }else if row["kind"]==(if axis==0{"separate-x"}else{"separate-y"}){
+            let gap=row["minimum"].as_f64().ok_or("E_RANGE: exact authored separation")?;
+            // Unlike ordinary center ordering, a compositional clearance
+            // means the actual extents are disjoint with this empty
+            // projection interval between the designated roles.
+            edges.push((a,z,span[a]+span[z]+gap));
         }else if row["kind"]=="inside-bounds"{
             let room=span[z]-span[a];if room< -1e-12{return Ok(false);}
             edges.push((a,z,-room.max(0.)));edges.push((z,a,-room.max(0.)));
@@ -342,6 +348,12 @@ fn scalable_layout_policy(regions:&mut BTreeMap<String,Region>,effects:&serde_js
                 let k=if row["kind"]=="left"{0}else{1};
                 if !add(vec![(v+k,1.),(w+k,-1.)],-n)?{return Ok(false);}
             },
+            Some("separate-x"|"separate-y")=>{
+                let k=if row["kind"]=="separate-x"{0}else{1};
+                // Center difference must cover both actual half extents
+                // at their chosen uniform scales, plus authored clearance.
+                if !add(vec![(v+k,1.),(w+k,-1.),(v+2,half[a][k]),(w+2,half[z][k])],-n)?{return Ok(false);}
+            },
             Some("interpolate-x"|"interpolate-y")=>{
                 let k=if row["kind"]=="interpolate-x"{0}else{1};
                 let target=index[operative::field(&row["at"],"regionId")?];
@@ -468,6 +480,8 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
         let observed=match kind{
             "left"=>Some(cx(z,0)-cx(a,0)+1e-9>=n),
             "above"=>Some(cx(z,1)-cx(a,1)+1e-9>=n),
+            "separate-x"=>Some(z[0]-a[2]+1e-9>=n),
+            "separate-y"=>Some(z[1]-a[3]+1e-9>=n),
             "larger"=>Some(area(a)+1e-9>=area(z)*n),
             "interpolate-x"|"interpolate-y"=>{
                 let target=operative::field(&row["at"],"regionId")?;
@@ -566,6 +580,30 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
         assert_eq!(extent(&regions.iter().find(|r|r["id"]=="a").unwrap()["bounds"])? ,[0.1,0.2,0.3,0.4]);
         assert_eq!(extent(&regions.iter().find(|r|r["id"]=="z").unwrap()["bounds"])? ,[0.7,0.2,0.9,0.4]);
         assert_eq!(actual["artworkObservation"]["relations"][0]["at"],"t");Ok(())
+    }
+    #[test]fn authored_clearance_retains_roles_and_fixed_scale_while_rejecting_overlap()->Result<()>{
+        let c=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&c);
+        let selection=json!({"atoms":{"a":atom("a","first","free-image-plane"),"z":atom("z","last","fixed")}});
+        let method=json!({"themeInterpretation":{"schema":"asterion.theme-interpretation-authority/1","relations":{"clearance":{
+            "semantic":"spatial","type":"separation","ports":{"first":{"requires":{"/fragment/role":"prop"}},"last":{"requires":{"/fragment/role":"prop"}}},
+            "sceneEffect":{"schema":"asterion.theme-scene-effect/1","kind":"separate-x","from":"first","to":"last","minimum":0.15}}}}});
+        let rows=super::super::interpretations::interpretations(&method,&selection,2,&mut b)?.unwrap();
+        let native=json!({"props":{"first":{"bounds":[0.4,0.2,0.6,0.4],"swatch":"ff0000"},
+            "last":{"bounds":[0.5,0.2,0.7,0.4],"swatch":"00ff00"}}});
+        let mut outcomes=Vec::new();
+        for row in rows{
+            let composition=json!({"atoms":selection["atoms"],"heavyAtoms":{},"molecule":{"components":["a","z"],"relations":row["relations"]},"sceneRealization":row["sceneRealization"]});
+            let actual=project(&composition,&native,&mut b)?.unwrap();
+            if actual["state"]!="actual-source-bound-theme-realization"{continue;}
+            let regions=actual["artworkObservation"]["regions"].as_array().unwrap();
+            let a=extent(&regions.iter().find(|r|r["id"]=="a").unwrap()["bounds"])?;
+            let z=extent(&regions.iter().find(|r|r["id"]=="z").unwrap()["bounds"])?;
+            assert_eq!(z,[0.5,0.2,0.7,0.4]);assert!((a[2]-a[0]-0.2).abs()<1e-8);
+            let relation=&actual["artworkObservation"]["relations"][0];
+            let gap=if relation["from"]=="a"{z[0]-a[2]}else{a[0]-z[2]};
+            assert!(gap>=0.15-1e-8);outcomes.push(gap);
+        }
+        assert!(!outcomes.is_empty());Ok(())
     }
     #[test]fn fresh_layout_balances_required_separation_and_preserves_fixed_geometry(){
         let c=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&c);

@@ -23,8 +23,9 @@ internal object NexusSoundGoalPin {
         return file.isFile||File(file.path+".bak").isFile
     }
     @Synchronized fun obtain(c:Context,basis:String,revision:String,route:JSONObject?,count:Int,capacity:Int,
-                             signal:CancellationSignal,construct:(List<String>)->JSONObject):JSONObject {
+                             signal:CancellationSignal,samplingSeed:String?=null,construct:(List<String>)->JSONObject):JSONObject {
         require(p.sha.matches(basis)&&p.sha.matches(revision)&&count>0&&capacity>2)
+        require(samplingSeed==null||p.sha.matches(samplingSeed))
         val root=File(c.noBackupFilesDir.canonicalFile,"nexus-sound-goal-plans")
         require(root.canonicalFile==root&&(root.isDirectory||root.mkdirs()||root.isDirectory))
         val path=File(root,basis+".signed");require(path.canonicalFile==path)
@@ -38,6 +39,11 @@ internal object NexusSoundGoalPin {
                 val goal=goals.getJSONObject(i)
                 require(goal.getString("revision")==revision&&goal.getString("policy")==POLICY&&!goal.getBoolean("claimsObservedFuture")&&!goal.getBoolean("independentMusicalQualityAccepted")&&
                     goal.getString("goal").isNotBlank()&&p.utf8(goal.getString("goal")).size+2<=capacity&&goal.getDouble("scoreNll").isFinite())
+                if(samplingSeed!=null){
+                    val draw=goal.getJSONObject("goalSampling")
+                    require(draw.length()==3&&draw.getString("policy")=="asterion.sound-seeded-acquired-goal/1"&&
+                        draw.getString("seed")==samplingSeed&&draw.getInt("section")==i)
+                }else require(!goal.has("goalSampling"))
             }
             return row
         }

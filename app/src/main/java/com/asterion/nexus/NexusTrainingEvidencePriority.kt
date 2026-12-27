@@ -341,41 +341,53 @@ internal object NexusTrainingEvidencePriority {
         private val helper=Database(c)
         private val localized=NexusArtworkLocalizedReplay.Reader(c,job)
         private val adaptiveBank=if(exact(policy)||policy==PREVIOUS_POLICY)bank(helper.readableDatabase,job)else null
-        fun score(asset:JSONObject):Double {
-            val sha=asset.getString("originalSha256")
-            if(localized.available){
-                val local=localized.priority(sha)
-                if(policy==DIRECTION_POLICY){
-                    // Actual hard fine-detail windows still deserve a
-                    // bounded preference; their raw residual cannot erase
-                    // recurrent useful learning or reward stalled replay
-                    // regardless of its measured yield.
-                    val gain=genericScore(asset).let{it/(1.0+it)}
-                    return gain+(local?.let{0.5+0.5*it/(1.0+it)}?:0.0)
-                }
-                local?.let{return 1.0+it/(1.0+it)};return genericScore(asset).let{it/(1.0+it)}
+        fun score(asset:JSONObject):Double=scores(listOf(asset))[0]
+        /** Evaluate actual witnessed evidence for an entire admitted metadata
+         * page with one grouped query per evidence bank. The original score
+         * and ordered replay frontier are unchanged, including duplicate SHA
+         * aliases, absent witnesses and ties. No media is decoded. */
+        fun scores(assets:List<JSONObject>):DoubleArray {
+            val shas=assets.map{it.getString("originalSha256").also{sha->require(protocol.sha.matches(sha))}}
+            val generic=genericScores(shas)
+            val local=localized.priorities(shas)
+            return DoubleArray(shas.size){i->
+                val sha=shas[i];val observed=generic[sha]?:ln1p(1.0);val detail=local[sha]
+                if(!localized.available)observed
+                else if(policy==DIRECTION_POLICY)observed/(1.0+observed)+(detail?.let{0.5+0.5*it/(1.0+it)}?:0.0)
+                else detail?.let{1.0+it/(1.0+it)}?:observed/(1.0+observed)
             }
-            return genericScore(asset)
         }
-        private fun genericScore(asset:JSONObject):Double {
-            val sha=asset.getString("originalSha256")
-            adaptiveBank?.let{lineage->
-                val table=if(exact(policy))"exact_view_evidence" else "objective_evidence"
-                val roles=if(exact(policy))(soundGroup?.let{NexusSoundReplayFocus.stages(it)}?:animationGroup?.let{NexusAnimationReplayFocus.stages(it)}.orEmpty())else emptyList()
-                val clause=if(roles.isEmpty())"" else " AND e.name IN ("+roles.joinToString(","){"?"}+")"
-                val directed=policy==DIRECTION_POLICY
-                val metered=directed||policy==RESOURCE_POLICY||policy==TIME_POLICY
-                val score=when(policy){DIRECTION_POLICY->directionalTimeScore;TIME_POLICY->timeScore;RESOURCE_POLICY->resourceScore;else->"e.priority"}
-                val query="SELECT MAX($score) FROM $table e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective"+
-                    (if(metered)resourceJoin else "")+(if(directed)directionJoin else "")+" WHERE e.bank=? AND e.sha=?$clause"
-                val observed=helper.readableDatabase.rawQuery(query,(listOf(lineage,sha)+roles).toTypedArray()).use{
-                    if(it.moveToFirst()&&!it.isNull(0))it.getDouble(0)else null
+        fun adapter()=object:org.asterion.runtime.NexusCorpusStore.ArtworkPriority {
+            override fun score(verifiedAsset:JSONObject)=this@Reader.score(verifiedAsset)
+            override fun scores(verifiedAssets:MutableList<JSONObject>)=this@Reader.scores(verifiedAssets)
+        }
+        private fun genericScores(shas:List<String>):Map<String,Double>{
+            val result=HashMap<String,Double>()
+            for(group in shas.distinct().chunked(256)){
+                val marks=group.joinToString(","){"?"}
+                val lineage=adaptiveBank
+                val query:String;val args:Array<String>
+                if(lineage!=null){
+                    val table=if(exact(policy))"exact_view_evidence" else "objective_evidence"
+                    val roles=if(exact(policy))(soundGroup?.let{NexusSoundReplayFocus.stages(it)}?:animationGroup?.let{NexusAnimationReplayFocus.stages(it)}.orEmpty())else emptyList()
+                    val clause=if(roles.isEmpty())"" else " AND e.name IN ("+roles.joinToString(","){"?"}+")"
+                    val directed=policy==DIRECTION_POLICY
+                    val metered=directed||policy==RESOURCE_POLICY||policy==TIME_POLICY
+                    val score=when(policy){DIRECTION_POLICY->directionalTimeScore;TIME_POLICY->timeScore;RESOURCE_POLICY->resourceScore;else->"e.priority"}
+                    query="SELECT e.sha,MAX($score) FROM $table e JOIN current_objective s ON e.bank=s.bank AND e.name=s.name AND e.objective=s.objective"+
+                        (if(metered)resourceJoin else "")+(if(directed)directionJoin else "")+" WHERE e.bank=? AND e.sha IN ($marks)$clause GROUP BY e.sha"
+                    args=(listOf(lineage)+group+roles).toTypedArray()
+                }else{
+                    query="SELECT sha,MAX(score) FROM evidence WHERE job=? AND sha IN ($marks) GROUP BY sha"
+                    args=(listOf(job)+group).toTypedArray()
                 }
-                return observed?.takeIf{it.isFinite()&&it>=0}?:ln1p(1.0)
+                helper.readableDatabase.rawQuery(query,args).use{rows->
+                    while(rows.moveToNext())if(!rows.isNull(1)){
+                        val v=rows.getDouble(1);if(v.isFinite()&&v>=0)result[rows.getString(0)]=v
+                    }
+                }
             }
-            return helper.readableDatabase.rawQuery("SELECT MAX(score) FROM evidence WHERE job=? AND sha=?",arrayOf(job,sha)).use{
-                if(it.moveToFirst()&&!it.isNull(0))it.getDouble(0)else ln1p(1.0)
-            }.takeIf{it.isFinite()&&it>=0}?:ln1p(1.0)
+            return result
         }
         override fun close(){try{localized.close()}finally{helper.close()}}
     }

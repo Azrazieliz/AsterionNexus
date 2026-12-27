@@ -143,6 +143,12 @@ fn curved_edges(asset:&Value,camera:&Value,view:usize,alpha:&Alpha<'_>,r:&Raster
     }Ok(output)
 }
 pub(super) fn measure(asset:&Value,reference:&Value,camera:&Value,view:usize,heldout:bool,excluded:&BTreeSet<(String,usize)>,b:&mut Budget,c:&AtomicBool)->Result<Option<Evidence>>{
+    measure_inner(asset,reference,camera,view,heldout,true,excluded,b,c)
+}
+pub(super) fn measure_without_subdivision(asset:&Value,reference:&Value,camera:&Value,view:usize,heldout:bool,excluded:&BTreeSet<(String,usize)>,b:&mut Budget,c:&AtomicBool)->Result<Option<Evidence>>{
+    measure_inner(asset,reference,camera,view,heldout,false,excluded,b,c)
+}
+fn measure_inner(asset:&Value,reference:&Value,camera:&Value,view:usize,heldout:bool,details:bool,excluded:&BTreeSet<(String,usize)>,b:&mut Budget,c:&AtomicBool)->Result<Option<Evidence>>{
     b.with_live_scope(|b|{
         let Some(alpha)=Alpha::read(reference,b,c)?else{return Ok(None)};
         let Some(r)=raster(asset,camera,alpha.w,alpha.h,b,c)?else{return Ok(None)};
@@ -165,7 +171,7 @@ pub(super) fn measure(asset:&Value,reference:&Value,camera:&Value,view:usize,hel
                 }
             }
         }
-        let edges=if heldout{Vec::new()}else{
+        let edges=if heldout||!details{Vec::new()}else{
             let limit=b.max_work;b.max_work=b.work.saturating_add(limit.saturating_sub(b.work)/2);
             let measured=b.with_live_scope(|b|curved_edges(asset,camera,view,&alpha,&r,b,c));b.max_work=limit;
             match measured{Ok(edges)=>edges,Err(e)if ["E_BUDGET","E_LIMIT","E_RESOURCE"].iter().any(|code|e.to_string().contains(code))=>Vec::new(),Err(e)=>return Err(e)}

@@ -164,8 +164,13 @@ internal object NexusLearningCloudArchive {
         }
         active()
         val receipt=record(c,pin,scope)
-        val known=NexusPhoneReview.load(receipt,32L shl 10)
+        val known=NexusPhoneReview.load(receipt,(8L shl 20)+512L,true)
         if(known!=null){
+            if(NexusLearningCloudShards.matches(known,pin)){
+                require(known.getString("browser")==scope&&known.getLong("folderId")==folderId)
+                NexusLearningCloudShards.verifyManifest(root(c),known,pin,client,::active)
+                return
+            }
             require(matches(known,pin)&&known.getLong("folderId")==folderId)
             val at=C.locate(c,client,scope,path(pin),stop,folderId,refresh=true,allowed={ !signal.isCanceled })?:error("Verified archive is temporarily unavailable")
             val node=C.fileNode(client,scope,at,name(pin),false,stop)
@@ -175,11 +180,15 @@ internal object NexusLearningCloudArchive {
             }
             return
         }
-        // Provider transfer limits are not a model ceiling. A larger package
-        // remains available locally until bounded cloud shard transport exists.
-        if(pin.bytes>NduBoundUpload.MAX_SOURCE_BYTES)return
         val local=NexusIntegratedExecutables.file(c,pin,signal)
         require(local.canonicalFile==local&&Files.isRegularFile(local.toPath(),LinkOption.NOFOLLOW_LINKS)&&local.length()==pin.bytes)
+        // Large packages use content-addressed immutable blocks instead of
+        // the provider's single-object ceiling. Unchanged exact blocks are
+        // shared across accepted revisions and profiles in this account.
+        if(pin.bytes>=NexusLearningCloudShards.threshold){
+            NexusLearningCloudShards.backup(c,root(c),receipt,pin,local,client,account,folderId,signal,stop,::active)
+            return
+        }
         val plan=retainedPlan(receipt,pin,local,signal,stop)
         active()
         val prior=C.locate(c,client,scope,path(pin),stop,folderId,refresh=true,allowed={ !signal.isCanceled })
@@ -248,8 +257,8 @@ internal object NexusLearningCloudArchive {
             if(Files.exists(target.toPath(),LinkOption.NOFOLLOW_LINKS))return@synchronized false
             val rows=root(c).listFiles().orEmpty().filter{it.name.startsWith("${pin.profile}-${pin.sha}-")&&it.name.endsWith(".json")&&
                 it.canonicalFile==it&&Files.isRegularFile(it.toPath(),LinkOption.NOFOLLOW_LINKS)}
-                .mapNotNull{runCatching{NexusPhoneReview.load(AtomicFile(it),32L shl 10)}.getOrNull()}
-                .filter{matches(it,pin)}.sortedByDescending{it.getLong("verifiedAt")}
+                .mapNotNull{runCatching{NexusPhoneReview.load(AtomicFile(it),(8L shl 20)+512L,true)}.getOrNull()}
+                .filter{matches(it,pin)||NexusLearningCloudShards.matches(it,pin)}.sortedByDescending{it.getLong("verifiedAt")}
             if(rows.isEmpty())return@synchronized false
             val parent=checkNotNull(target.parentFile)
             require(NexusPhoneBudget.spendable(parent)>=pin.bytes){"Not enough private storage to recover the accepted cloud edition"}
@@ -261,6 +270,20 @@ internal object NexusLearningCloudArchive {
                 try{
                     val client=FgTeraboxClient.forScope(c,scope);client.requireScope(scope)
                     require(client.directoryIdentity(scope,folder)==row.getLong("folderId"))
+                    if(NexusLearningCloudShards.matches(row,pin)){
+                        FileOutputStream(temp).use{out->
+                            NexusLearningCloudShards.restore(root(c),row,pin,client,signal,out){remaining->
+                                require(NexusPhoneBudget.spendable(parent)>=remaining){"Phone storage changed during shared cloud recovery"}
+                            }
+                            out.fd.sync()
+                        }
+                        require(temp.length()==pin.bytes)
+                        client.requireScope(scope);signal.throwIfCanceled();require(temp.setReadOnly())
+                        if(Files.exists(target.toPath(),LinkOption.NOFOLLOW_LINKS))return@synchronized false
+                        Files.move(temp.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE)
+                        sync(parent)
+                        return@synchronized true
+                    }
                     val at=C.locate(c,client,scope,path(pin),stop,row.getLong("folderId"),refresh=true,allowed={ !signal.isCanceled })?:continue
                     val node=C.fileNode(client,scope,at,name(pin),false,stop)
                     require(node.id==row.getLong("objectId")&&node.bytes==pin.bytes&&node.modified==row.getLong("modified")&&

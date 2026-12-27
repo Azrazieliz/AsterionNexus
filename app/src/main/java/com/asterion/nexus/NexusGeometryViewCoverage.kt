@@ -21,6 +21,17 @@ internal class NexusGeometryViewCoverage<T>(private val capacity:Int,private val
     }
     private fun distance(a:FloatArray,b:FloatArray):Double{var total=0.0;for(i in a.indices){if(i%12288==0)check();total+=abs(a[i]-b[i])};return total/area}
     private fun contribution(e:Entry<T>,others:List<Entry<T>>):Double=others.asSequence().filter{it.view.group==e.view.group&&it!==e}.map{distance(e.signature,it.signature)}.minOrNull()?:1.0
+    private data class FitCoverage(val complete:Int,val supported:Int):Comparable<FitCoverage>{
+        override fun compareTo(other:FitCoverage)=compareValuesBy(this,other,FitCoverage::complete,FitCoverage::supported)
+    }
+    // Three distinct source views allow the ordinary native geometry
+    // solver to hold out a whole original while fitting two. Prioritize
+    // completing that evidence for multiple identities before increasing
+    // redundant density. Actual capacity remains the signed graph slots.
+    private fun fitCoverage(rows:List<Entry<T>>):FitCoverage{
+        val counts=rows.groupingBy{it.view.group}.eachCount().values
+        return FitCoverage(counts.count{it>=3},counts.sumOf{minOf(it,3)})
+    }
     fun offer(view:View<T>):String{
         check();require(view.rgba.size==Math.multiplyExact(area,4));if(!seen.add(view.group to view.source))return "duplicate-source"
         if(!view.canonical&&selected.none{it.view.group==view.group&&it.view.canonical})return "unavailable-canonical-slot"
@@ -31,9 +42,15 @@ internal class NexusGeometryViewCoverage<T>(private val capacity:Int,private val
         val entry=Entry(view,feature);if(contribution(entry,selected)==0.0)return "identical-measured-structure"
         if(selected.count{!it.view.canonical}<capacity-canonicalSlots){selected.add(entry);return "selected-distinct-view"}
         val eligible=selected.indices.filter{!selected[it].view.canonical};if(eligible.isEmpty())return "signed-view-capacity"
-        val worst=eligible.minWithOrNull(compareBy<Int>{contribution(selected[it],selected)}.thenByDescending{it})!!
-        val previous=selected[worst];val others=selected.filterIndexed{i,_->i!=worst}
-        if(contribution(entry,others)<=contribution(previous,others))return "lower-measured-coverage"
-        selected[worst]=entry;return "selected-coverage-improvement"
+        val prior=fitCoverage(selected)
+        val ranked=eligible.map{i->val others=selected.filterIndexed{j,_->i!=j}
+            Triple(i,fitCoverage(others+entry),contribution(selected[i],selected))
+        }
+        val best=ranked.maxWithOrNull(compareBy<Triple<Int,FitCoverage,Double>>{it.second}.thenBy{-it.third}.thenBy{it.first})!!
+        if(best.second<prior)return "retained-independent-fitting-views"
+        val worst=best.first;val previous=selected[worst];val others=selected.filterIndexed{i,_->i!=worst}
+        if(best.second==prior&&contribution(entry,others)<=contribution(previous,others))return "lower-measured-coverage"
+        selected[worst]=entry
+        return if(best.second>prior)"selected-independent-character-view-coverage" else "selected-coverage-improvement"
     }
 }

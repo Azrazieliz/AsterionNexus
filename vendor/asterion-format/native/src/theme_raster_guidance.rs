@@ -188,11 +188,18 @@ pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[
     let mut contacts=BTreeSet::new();for (i,&label) in owner.iter().enumerate(){if label==unbound{continue;}for j in neighbours(i,w,n){if owner[j]!=unbound&&owner[j]!=label{contacts.insert((label,owner[j]));}}}
     let mut relationships=Vec::new();for relation in &plan.relations{
         b.charge(128,0)?;let a=&moments[relation.from];let z=&moments[relation.to];let visible=!plan.regions[relation.from].plane&&!plan.regions[relation.to].plane&&relation.at.is_none_or(|i|!plan.regions[i].plane);
-        let eligible=matches!(relation.kind.as_str(),"focus"|"light-ratio")||visible&&matches!(relation.kind.as_str(),"left"|"above"|"larger"|"touch"|"inside-bounds"|"align-x"|"align-y"|"mirror-x"|"mirror-y"|"interpolate-x"|"interpolate-y");
+        let eligible=matches!(relation.kind.as_str(),"focus"|"light-ratio")||visible&&matches!(relation.kind.as_str(),"left"|"above"|"separate-x"|"separate-y"|"larger"|"touch"|"inside-bounds"|"align-x"|"align-y"|"mirror-x"|"mirror-y"|"interpolate-x"|"interpolate-y");
         let anchored=[relation.from,relation.to].into_iter().chain(relation.at).all(|i|plan.regions[i].plane||plan.regions[i].swatch.is_some());
         let residual=if !eligible||!anchored||a.n==0||z.n==0{None}else{match relation.kind.as_str(){
             "left"=>Some((a.center(w,h)[0]+relation.range[0]-z.center(w,h)[0]).max(0.)),
             "above"=>Some((a.center(w,h)[1]+relation.range[0]-z.center(w,h)[1]).max(0.)),
+            "separate-x"|"separate-y"=>{
+                let k=if relation.kind=="separate-x"{0}else{1};
+                // Measure actual independently attributable visible
+                // boundaries, not the requested center placement or a
+                // hypothetical physical gap.
+                Some((a.normalized(w,h)[k+2]+relation.range[0]-z.normalized(w,h)[k]).max(0.))
+            },
             "interpolate-x"|"interpolate-y"=>{
                 let k=if relation.kind=="interpolate-x"{0}else{1};
                 let target=&moments[relation.at.unwrap()];
@@ -357,6 +364,25 @@ pub(super) fn register_projection(construction:&Value,knowledge:&Value,raw:&[u8]
             regions.push(json!({"id":id,"bounds":[destination as f64/w as f64,10./h as f64,(destination+4)as f64/w as f64,14./h as f64],"swatch":swatch,"colorTolerance":0.01}));
         }
         c["themeRasterSource"]=json!({"schema":SCHEMA,"regions":regions,"relations":[{"id":"separation","kind":"left","from":"A","to":"B","minimum":0.5}]});
+        c["scene"]["artworkObservation"]=c["themeRasterSource"].clone();let wire=serde_json::to_string(&c["themeRasterSource"])?;
+        c["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));c["themeRasterWire"]=json!(wire);
+        assert!(register_projection(&c,&Value::Null,&raw,w,h,[0,0,w,h],&mut b)?.is_none());
+        let(output,proof)=axis_correction(&c,&Value::Null,&raw,w,h,[0,0,w,h],&mut b)?.unwrap();
+        assert_eq!(proof["schema"],AXIS_LAYOUT);assert_eq!(proof["rigidObservedApertures"],true);
+        assert_eq!(&output[(11*w+5)*4..(11*w+5)*4+4],&[255,0,0,255]);
+        assert_eq!(&output[(11*w+23)*4..(11*w+23)*4+4],&[0,255,0,255]);
+        let rel=proof["actualGeometry"].as_array().unwrap().iter().find(|r|r["key"]=="relation/theme/separation").unwrap();
+        assert!(rel["before"].as_f64().unwrap()>0.);assert_eq!(rel["after"],0.);
+        Ok(())
+    }
+    #[test]fn authored_negative_space_changes_actual_visible_boundary_separation()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let mut c=construction();let(w,h)=(32,32);let mut raw=vec![0u8;w*h*4];let mut regions=Vec::new();
+        for (id,x,destination,color,swatch) in [("A",8,4,[255,0,0,255],"ff0000"),("B",18,22,[0,255,0,255],"00ff00")]{
+            for y in 10..14{for ix in x..x+4{let at=(y*w+ix)*4;raw[at..at+4].copy_from_slice(&color);}}
+            regions.push(json!({"id":id,"bounds":[destination as f64/w as f64,10./h as f64,(destination+4)as f64/w as f64,14./h as f64],"swatch":swatch,"colorTolerance":0.01}));
+        }
+        c["themeRasterSource"]=json!({"schema":SCHEMA,"regions":regions,"relations":[{"id":"separation","kind":"separate-x","from":"A","to":"B","minimum":0.35}]});
         c["scene"]["artworkObservation"]=c["themeRasterSource"].clone();let wire=serde_json::to_string(&c["themeRasterSource"])?;
         c["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));c["themeRasterWire"]=json!(wire);
         assert!(register_projection(&c,&Value::Null,&raw,w,h,[0,0,w,h],&mut b)?.is_none());

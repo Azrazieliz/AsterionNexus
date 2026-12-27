@@ -731,7 +731,7 @@ internal object NexusIntegratedExecutables {
             val head=list.getString(list.length()-1)
             val actual=routing(dir,snapshot,profile)?:return@locked emptyList()
             val required=linkedSetOf(head,actual.general.binding.sha)
-            actual.allMeasured.forEach{required.add(it.pin.sha)}
+            NexusMeasuredProduction.retainedCombination(actual.allMeasured).forEach{required.add(it.pin.sha)}
             snapshot.optJSONObject("activation")?.takeIf{it.optString("candidate")==head}?.let{
                 val report=activation(dir,snapshot,head)
                 required.add(report.getString("baseline"))

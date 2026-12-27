@@ -509,6 +509,9 @@ internal object NexusProgressiveCanvas {
                 if(artwork.renderingProtocol=="coverage-native/2"&&artwork.candidates>1&&NexusArtworkPhysicalReference.detailAdmitted(it,width,height))record.put("artworkPhysicalDetailProtocol",NexusArtworkPhysicalReference.DETAIL)}
             if(artwork.physicalSurfaceVisibility&&record.has("artworkPhysicalDetailProtocol"))
                 record.put("artworkPhysicalVisibilityProtocol",NexusArtworkPhysicalReference.VISIBILITY)
+            if(artwork.trainedTextureInput)record.put("artworkTrainedTextureInputProtocol",NexusArtworkPhysicalReference.TRAINED_TEXTURE)
+            if(artwork.physicalParentContext&&record.has("artworkPhysicalDetailProtocol"))
+                record.put("artworkPhysicalParentContextProtocol",NexusArtworkPhysicalReference.PARENT_CONTEXT)
             if(artwork.physicalFoundation&&artwork.candidates>1&&artwork.frameFit=="aspect-native/1"&&artwork.renderingProtocol=="coverage-native/2"&&record.has("artworkPhysicalReferenceProtocol"))
                 record.put("artworkPhysicalFoundationProtocol",NexusArtworkPhysicalReference.FOUNDATION)
             if(artwork.jointFineEvidence&&artwork.candidates>2&&record.has("artworkPhysicalDetailProtocol")&&record.has("artworkFineReferenceProtocol"))
@@ -982,6 +985,15 @@ internal object NexusProgressiveCanvas {
                         NexusPhoneReview.save(proof,JSONObject().put("schema",NexusArtworkPhysicalReference.DETAIL).put("work",workId).put("seed",layoutSeed)
                             .put("sourceSha256",source.getJSONObject("authority").getString("physicalSourceSha256")).put("fallbacks",physicalDetailFallbacks).put("packedFallbacks",physicalPackedFallbacks))
                     }
+                    fun trainedTexturePhase(base:Int):Int{
+                        if(!record.has("artworkTrainedTextureInputProtocol"))return base
+                        val scale=spec.optInt("artworkTextureScale",1)
+                        if(base<2||scale<2)return 1
+                        var a=base;var b=scale
+                        while(b!=0){val r=a%b;a=b;b=r}
+                        val phase=base.toLong()/a*scale
+                        return if(phase<=minOf(tw,th))phase.toInt() else 1
+                    }
                     fun generate(journal:NexusCanvasWindowJournal,mode:String,w:Int,h:Int,x:Int,y:Int,src:ByteArray?,overview:WiderView?=null):ByteArray{
                         signal.throwIfCanceled()
                         val q=request(mode).put("width",w).put("height",h).put("x",x).put("y",y)
@@ -1027,9 +1039,12 @@ internal object NexusProgressiveCanvas {
                             q.put("artworkPhysicalDetail",JSONObject().put("schema",NexusArtworkPhysicalReference.DETAIL).put("wire",detailSource.getString("wire")).put("seed",physicalSeed)
                                 .also{if(physicalDetailPartitioned)it.put("subjectPartition",NexusArtworkPhysicalReference.PARTITION)
                                     if(record.has("artworkPhysicalVisibilityProtocol"))it.put("visibility",NexusArtworkPhysicalReference.VISIBILITY)
+                                    if(record.has("artworkPhysicalParentContextProtocol"))it.put("parentContext",NexusArtworkPhysicalReference.PARENT_CONTEXT)
                                     if(physicalPackedPhase>1&&!physicalPackedFallbacks.has(physicalWindow))it.put("packedResidual",NexusArtworkPhysicalReference.PACKED_RESIDUAL)})
                             if(q.toString().toByteArray(Charsets.UTF_8).size.toLong()>JNI_REQUEST_BYTES){q.remove("artworkPhysicalDetail");deferPhysicalDetail(physicalWindow,"transport-capacity")}
                         }
+                        if(record.has("artworkTrainedTextureInputProtocol")&&(packedTexture||q.optJSONObject("artworkPhysicalDetail")?.has("packedResidual")==true))
+                            q.put("artworkTrainedTextureInput",NexusArtworkPhysicalReference.TRAINED_TEXTURE)
                         if(overview!=null){
                             val view=overview.wire()
                             if(q.toString().toByteArray(Charsets.UTF_8).size.toLong()+view.toString().length+(if(view.optString("sceneRegistration") in setOf(NexusArtworkGlobalField.REGISTRATION,NexusArtworkGlobalField.AXIS_LAYOUT)||view.optString("lightRegistration")==NexusArtworkGlobalField.LIGHT_FIELD)160 else 64)<=JNI_REQUEST_BYTES){
@@ -1048,6 +1063,10 @@ internal object NexusProgressiveCanvas {
                                 (if(textureCodec)r.optBoolean("artworkTextureCodec")&&r.optBoolean("artworkTexturePacked")==packedTexture&&r.getInt("artworkSteps")==0 else artwork.steps==null||r.getInt("artworkSteps")==artwork.steps)&&
                                 (artwork.renderingProtocol=="legacy/1"||r.getString("artworkCompositor")==artwork.renderingProtocol))
                             if(!textureCodec&&!q.optBoolean("artworkAnalyticFoundation"))requireSpecialistRoute(r)
+                            if(textureCodec&&packedTexture&&q.has("artworkTrainedTextureInput")){
+                                val proof=r.getJSONObject("artworkTrainedTextureInput")
+                                require(proof.getString("schema")==NexusArtworkPhysicalReference.TRAINED_TEXTURE&&proof.getInt("scale")==spec.getInt("artworkTextureScale")&&!proof.getBoolean("trainingTargetsAllocated"))
+                            }
                             if(textureCodec&&packedTexture)packedRoute?.observe(r.getJSONObject("artworkTextureSpecialistRouting"))
                             q.optJSONObject("artworkStyleRankFrame")?.let{NexusArtworkStyleRank.verify(it,r.getJSONObject("artworkStyleTransport"))}
                             if(q.has("artworkStyleDetail")){
@@ -1092,7 +1111,9 @@ internal object NexusProgressiveCanvas {
                             q.optJSONObject("artworkPhysicalDetail")?.let{detail->
                                 val actual=NexusArtworkPhysicalReference.verifyDetail(checkNotNull(detailSource),r.getJSONObject("artworkPhysicalDetail"),pin.revision,spec.getString("artworkHead"),
                                     detail.getString("seed"),w,h,x,y,tw,th)
-                                if(detail.has("packedResidual")){val packed=actual.getJSONObject("packedResidual");require(packed.getInt("packingPhase")==physicalPackedPhase);if(packed.getString("state")=="actual-learned-residual"){physicalPackedWindows++;physicalPackedPixels+=packed.getLong("actualObservedSamples");physicalPackedChanges+=packed.getLong("actualChangedSamples")}}else require(!actual.has("packedResidual"))
+                                if(detail.has("packedResidual")){val packed=actual.getJSONObject("packedResidual");require(packed.getInt("packingPhase")==physicalPackedPhase);if(q.has("artworkTrainedTextureInput")&&packed.has("baseSpecialistRoute")){
+                                    val proof=packed.getJSONObject("trainedTextureInput");require(proof.getString("schema")==NexusArtworkPhysicalReference.TRAINED_TEXTURE&&proof.getInt("scale")==spec.getInt("artworkTextureScale")&&proof.getBoolean("actualReconstructedMedia")&&!proof.getBoolean("trainingTargetsAllocated"))
+                                };if(packed.getString("state")=="actual-learned-residual"){physicalPackedWindows++;physicalPackedPixels+=packed.getLong("actualObservedSamples");physicalPackedChanges+=packed.getLong("actualChangedSamples")}}else require(!actual.has("packedResidual"))
                                 if(detail.has("subjectPartition")){
                                     val partition=actual.getJSONObject("subjectPartition");val grid=partition.getJSONArray("grid")
                                     val total=Math.multiplyExact(grid.getLong(0),grid.getLong(1));val reserved=partition.getLong("reservedLatentCells")
@@ -1102,6 +1123,17 @@ internal object NexusProgressiveCanvas {
                                         actual.getLong("changedLatentCells")<=total-reserved&&partition.getBoolean("physicalCellsDisjointFromAuthoredSubjects")&&
                                         partition.getBoolean("actualK01LocalConditioning")==q.has("artworkIdentityReferencePlans"))
                                 }else require(!actual.has("subjectPartition"))
+                                if(detail.has("parentContext")){
+                                    val context=actual.getJSONObject("parentContext")
+                                    require(context.getString("schema")==NexusArtworkPhysicalReference.PARENT_CONTEXT&&!context.getBoolean("rawSourcePixelsPastedIntoOutput"))
+                                    if(context.optString("state")=="no-supported-aperture")require(!actual.getBoolean("nativeSourceEncoderExecuted"))
+                                    else {
+                                        val observed=context.getLong("physicalObservedPixels");val retained=context.getLong("parentRetainedPixels")
+                                        val changed=context.getLong("changedPixels")
+                                        require(actual.getBoolean("nativeSourceEncoderExecuted")&&observed>=0&&retained>=0&&Math.addExact(observed,retained)==Math.multiplyExact(tw.toLong(),th.toLong())&&changed in 0L..observed&&
+                                            context.getString("sourceSha256")==actual.getString("sourceProjectionSha256")&&p.sha.matches(context.getString("encoderInputSha256"))&&context.getString("parentSha256")==wire(digest(checkNotNull(src))))
+                                    }
+                                }else require(!actual.has("parentContext"))
                                 if(detail.has("visibility")){
                                     val evidence=actual.getJSONObject("firstSurfaceVisibility")
                                     val observed=evidence.getLong("observedPixels");val mixed=evidence.getLong("mixedPixels")
@@ -1209,10 +1241,10 @@ internal object NexusProgressiveCanvas {
                                 physicalPackedFallbacks.put(physicalWindow,message.substringBefore(':'))
                                 NexusPhoneReview.save(proof,JSONObject().put("schema",NexusArtworkPhysicalReference.DETAIL).put("work",workId).put("seed",layoutSeed)
                                     .put("sourceSha256",physicalSource.getJSONObject("authority").getString("physicalSourceSha256")).put("fallbacks",physicalDetailFallbacks).put("packedFallbacks",physicalPackedFallbacks))
-                                checkNotNull(packedDetail).remove("packedResidual")
+                                checkNotNull(packedDetail).remove("packedResidual");q.remove("artworkTrainedTextureInput")
                             }else if(q.has("artworkPhysicalDetail")&&(joint||!q.has("artworkFineReference"))){
                                 val reason=listOf("E_RESOURCE","E_BUDGET","E_PENDING","E_UNAVAILABLE","E_INCOMPLETE","E_TYPE","E_SHAPE","E_RANGE","E_GEOMETRY","E_NUMERIC","E_UNSUPPORTED","E_INCONSISTENT","E_UNACCEPTED","E_INCONCLUSIVE").firstOrNull{message.contains(it)}?:throw e
-                                deferPhysicalDetail(physicalWindow,reason);q.remove("artworkPhysicalDetail")
+                                deferPhysicalDetail(physicalWindow,reason);q.remove("artworkPhysicalDetail");q.remove("artworkTrainedTextureInput")
                             }else if(q.has("artworkFineReference")){
                                 val reason=listOf("E_RESOURCE","E_BUDGET","E_PENDING","E_UNAVAILABLE","E_INCONCLUSIVE").firstOrNull{message.contains(it)}?:throw e
                                 deferFineReference(fineWindow,reason);q.remove("artworkFineReference");q.remove("artworkIdentityReferencePlans");q.remove("artworkIdentityParent")
@@ -1690,7 +1722,7 @@ internal object NexusProgressiveCanvas {
                                     val jointFine=hasPhysicalFine&&detailAttempt&&identityPlans!=null&&record.has("artworkJointFineProtocol")
                                     val physicalFine=if(hasPhysicalFine&&(attempt==1||jointFine))nativeArtwork?.physicalReference else null
                                     physicalDetailPartitioned=jointFine
-                                    val packing=spec.optInt("artworkPackedBasePhase",1)
+                                    val packing=trainedTexturePhase(spec.optInt("artworkPackedBasePhase",1))
                                     physicalPackedPhase=if(physicalFine!=null&&artwork.physicalPackedResidual&&packing in 2..minOf(tw,th)&&
                                         NexusArtworkPackedGrid.origins(width,tw,packing).aligned&&NexusArtworkPackedGrid.origins(height,th,packing).aligned)packing else 1
                                     beginPhysicalDetail(physicalFine)
@@ -1874,7 +1906,12 @@ internal object NexusProgressiveCanvas {
                                     record.getJSONObject("artworkEnhancement").put("selected",false).put("supersededBy",reason)
                                 }
                                 try{
-                                    refine(raw,texture,tw,th,journal,null,signal,progress,true,packingPhase=packedRoute?.packingPhase?:1){x,y,data,view->
+                                    val actualPacking=if(packed&&record.has("artworkTrainedTextureInputProtocol")){
+                                        val phase=trainedTexturePhase(packedRoute?.packingPhase?:spec.optInt("artworkPackedBasePhase",1))
+                                        check(phase>1&&NexusArtworkPackedGrid.origins(width,tw,phase).aligned&&NexusArtworkPackedGrid.origins(height,th,phase).aligned){"E_RESOURCE_EXHAUSTED: actual trained texture grid phase"}
+                                        phase
+                                    }else packedRoute?.packingPhase?:1
+                                    refine(raw,texture,tw,th,journal,null,signal,progress,true,packingPhase=actualPacking){x,y,data,view->
                                         generate(journal,"refine",width,height,x,y,data,view)
                                     }
                                     val measured=observe(texture,rawObservation)
@@ -1898,13 +1935,15 @@ internal object NexusProgressiveCanvas {
                                         val routeReceipt=selected.recover(previous,measuredAudit.getString("rgbaSha256"),journal.index-firstWindow)
                                         if(routeReceipt.getBoolean("allWindowsObserved"))NexusPhoneReview.save(packedProof,JSONObject()
                                             .put("schema","nexus.artwork-packed-specialist-proof/1").put("work",workId).put("revision",pin.revision).put("selection",selected.plan()).put("materialization",routeReceipt))
-                                        val phase=selected.packingPhase
+                                        val phase=actualPacking
                                         textureReceipt.put("specialistSelection",selected.plan()).put("specialistMaterialization",routeReceipt)
                                             .put("packingGrid",JSONObject().put("phase",phase)
                                                 .put("horizontalAligned",NexusArtworkPackedGrid.origins(width,tw,phase).aligned)
                                                 .put("verticalAligned",NexusArtworkPackedGrid.origins(height,th,phase).aligned)
                                                 .put("sameWindowCount",true))
                                     }
+                                    if(packed&&record.has("artworkTrainedTextureInputProtocol"))textureReceipt.put("trainedTextureInput",JSONObject()
+                                        .put("schema",NexusArtworkPhysicalReference.TRAINED_TEXTURE).put("scale",spec.getInt("artworkTextureScale")).put("packingPhase",actualPacking))
                                     record.put(detailKey,textureReceipt)
                                     if(choose)replaceTextureWinner(texture,measured,measuredAudit,"acquired-texture-$tag",textureFeedback,texturePhysicalObservation)
                                     // The independently acquired fine band can be useful even if

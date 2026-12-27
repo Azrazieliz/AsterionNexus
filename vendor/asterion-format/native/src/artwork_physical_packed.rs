@@ -4,6 +4,14 @@ use super::{Budget,Result,Value,sample};
 pub(super) const SCHEMA:&str="asterion.artwork-physical-packed-residual/1";
 pub(super) struct Field{pub delta:Vec<[f64;4]>,pub observed:usize}
 pub(super) fn field(residual:&Value,parent:&[u8],support:&[f32],channels:usize,w:usize,h:usize,window:[usize;2],canvas:[usize;2],subjects:&[[f64;4]],b:&mut Budget<'_>)->Result<Field>{
+    field_mode(residual,parent,support,channels,w,h,window,canvas,subjects,false,b)
+}
+/// In the enrolled-input route the actual packed media reconstruction is
+/// the target, not its residual relative to the reduced teacher input.
+pub(super) fn reconstructed_field(media:&Value,parent:&[u8],support:&[f32],channels:usize,w:usize,h:usize,window:[usize;2],canvas:[usize;2],subjects:&[[f64;4]],b:&mut Budget<'_>)->Result<Field>{
+    field_mode(media,parent,support,channels,w,h,window,canvas,subjects,true,b)
+}
+fn field_mode(residual:&Value,parent:&[u8],support:&[f32],channels:usize,w:usize,h:usize,window:[usize;2],canvas:[usize;2],subjects:&[[f64;4]],reconstructed:bool,b:&mut Budget<'_>)->Result<Field>{
     let n=w.checked_mul(h).ok_or("E_LIMIT: actual packed physical field")?;
     if !matches!(channels,3|4)||residual["shape"]!=serde_json::json!([1,channels,h,w])||parent.len()!=n.checked_mul(4).ok_or("E_LIMIT: physical packed parent")?||support.len()!=n||canvas.contains(&0){
         return Err("E_SHAPE: actual packed physical residual and source support".into());
@@ -30,13 +38,13 @@ pub(super) fn field(residual:&Value,parent:&[u8],support:&[f32],channels:usize,w
                 for k in 0..3{
                     // Signed acquired residual, relative to its own trained
                     // coarse source, not the physical source raster values.
-                    candidate[k]+=a*sample(&values[k*n+j])?*127.5;
+                    let v=sample(&values[k*n+j])?;candidate[k]+=a*(if reconstructed{v.clamp(-1.,1.)+1.}else{v})*127.5;
                     previous[k]+=a*f64::from(parent[j*4+k]);
                 }
             }if !complete{break}}
             if !complete||mass<=0.{continue}
             for k in 0..3{
-                let target=sample(&values[k*n+i])?*127.5-candidate[k]/mass;
+                let value=sample(&values[k*n+i])?;let target=(if reconstructed{value.clamp(-1.,1.)+1.}else{value})*127.5-candidate[k]/mass;
                 let old=f64::from(parent[i*4+k])-previous[k]/mass;
                 let difference=target-old;if !difference.is_finite(){return Err("E_NUMERIC: actual packed physical residual detail".into());}delta[i][k]=difference;
             }
@@ -69,6 +77,19 @@ mod tests{
         assert_eq!(protected.delta[i][3],0.);
         support[i+1]=0.;let uncertain=field(&residual,&parent,&support,3,w,h,[0,0],[w,h],&[],&mut b)?;
         assert_eq!(uncertain.delta[i][3],0.);assert_eq!(actual.delta[0][3],0.);Ok(())
+    }
+    #[test]fn actual_reconstructed_structure_remains_even_with_zero_learned_residual()->Result<()>{
+        let c=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:1_000_000,memory_bytes:16<<20,..Default::default()},&c);
+        let(w,h)=(9,9);let n=w*h;let i=4*w+4;
+        let mut values=vec![-1.;3*n];values[i]=1.;
+        let image=serde_json::json!({"shape":[1,3,h,w],"values":values});
+        let zero=serde_json::json!({"shape":[1,3,h,w],"values":vec![0.;3*n]});
+        let parent=vec![255;n*4];let support=vec![1.;n];
+        let reconstructed=reconstructed_field(&image,&parent,&support,3,w,h,[0,0],[w,h],&[],&mut b)?;
+        let residual_only=field(&zero,&parent,&support,3,w,h,[0,0],[w,h],&[],&mut b)?;
+        assert!((reconstructed.delta[i][0]-255.*(1.-36./256.)).abs()<1e-10);
+        assert_eq!(residual_only.delta[i][0],0.);assert_eq!(reconstructed.delta[i][3],1.);
+        Ok(())
     }
     #[test]fn physical_packed_prediction_preserves_style_chroma_and_uses_actual_confidence(){
         let flow=[1.,3.,5.];let target=[9.,7.,3.,0.25];

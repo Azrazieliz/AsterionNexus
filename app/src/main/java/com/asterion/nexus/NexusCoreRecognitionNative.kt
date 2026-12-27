@@ -482,6 +482,14 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                     if(basis=="held-reviewed-attribute-association"&&
                         Regex("^[A-Za-z]+").find(cue)?.value==Regex("^[A-Za-z]+").find(term)?.value)continue
                 }
+                if(basis=="held-reviewed-compound-cue-association"){
+                    val cues=row.optJSONArray("associationCues")?.takeIf{it.length()==2}?:continue
+                    val first=cues.optString(0);val second=cues.optString(1)
+                    val a=Regex("^[A-Za-z]+").find(first)?.value?:continue
+                    val z=Regex("^[A-Za-z]+").find(second)?.value?:continue
+                    if(a==z||row.optString("scope")!="subject"||activeName(first)==null||activeName(second)==null||
+                        scopes[first]!="subject"||scopes[second]!="subject")continue
+                }
                 val name=activeName(term)
                 if(name!=null){
                     if(basis=="held-reviewed-attribute-association"){

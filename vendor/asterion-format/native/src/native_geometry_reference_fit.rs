@@ -11,6 +11,7 @@ use sha2::{Digest,Sha256};
 #[path="native_geometry_reference_texture.rs"]pub(super) mod reference_texture;
 #[path="native_geometry_silhouette.rs"]mod silhouette;
 #[path="native_geometry_reference_detail.rs"]mod reference_detail;
+#[path="native_geometry_multicharacter.rs"]mod multicharacter;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual reference rows".into())}
 fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual reference ordinal")?)?)}
@@ -262,7 +263,7 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
     let result=b.with_live_scope(|b|->Result<Value>{
         let refs=rows(references)?;if refs.len()<3{return Ok(unresolved("fewer-than-three-distinct-fit-and-heldout-views",asset,json!([])));}
         let group=refs[0]["source"]["characterSha256"].as_str().ok_or("E_INTEGRITY: actual selected Character reference group")?;
-        if refs.iter().any(|v|v["source"]["characterSha256"]!=group){return Ok(unresolved("mixed-character-reference-groups-not-one-camera-subject",asset,json!([])));}
+        if refs.iter().any(|v|v["source"]["characterSha256"]!=group){return multicharacter::refine(asset,refs,decoded,b,c);}
         let Some(proposal)=decoded["values"].as_array().and_then(|rows|rows.first()).map(|r|&r["value"])else{return Ok(unresolved("acquired-correspondence-did-not-decode",asset,json!([])));};
         let views=rows(&proposal["views"])?;if views.len()!=refs.len(){return Ok(unresolved("incomplete-acquired-view-roster",asset,json!([])));}
         let vertices=points(asset)?;let mut unique_views=BTreeSet::new();let mut unique_sources=BTreeSet::new();let mut measurements=Vec::new();let mut occupied_anchors=BTreeMap::<usize,BTreeSet<(String,usize)>>::new();
@@ -586,4 +587,33 @@ pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget
         eprintln!("fit {} -> {}; heldout {} -> {}",got["originalFitRmsSigma"],got["fitRmsSigma"],got["originalHeldoutRmsSigma"],got["heldoutRmsSigma"]);
         assert_eq!(got["worldCalibrationEstablished"],false);assert_eq!(got["heldoutViewExcludedFromShapeFit"],true);
         assert_eq!(got["asset"]["components"][0]["triangles"],asset["components"][0]["triangles"]);assert_eq!(got["asset"]["components"][0]["uvs"],asset["components"][0]["uvs"]);Ok(())}
+    #[test]fn two_independent_actual_character_view_sets_fit_without_cross_subject_geometry_or_texture(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
+        let(mut asset,points)=original();let (mut refs,mut decoded)=evidence(&points).unwrap();
+        let mut second=asset["components"][0].clone();second["id"]=json!("second-panel");
+        for p in second["vertices"].as_array_mut().unwrap(){p[0]=json!(p[0].as_f64().unwrap()+8.);}
+        asset["components"].as_array_mut().unwrap().push(second);
+        asset["surfaceConstruction"]["components"].as_array_mut().unwrap().push(json!({"component":"second-panel","protectedVertices":[],"featureEdges":[]}));
+        let(mut other_refs,mut other_decoded)=evidence(&points).unwrap();
+        for(i,r)in other_refs.as_array_mut().unwrap().iter_mut().enumerate(){
+            r["source"]["characterSha256"]=json!("b".repeat(64));r["source"]["sourceResourceSha256"]=json!(format!("{:064x}",i+4));
+            let area=96*96;let values=r["media"]["values"].as_array_mut().unwrap();
+            // Distinct actual original colour, identical landmark locations.
+            for v in &mut values[..area]{*v=json!(v.as_f64().unwrap()*0.5-0.5);}
+            let mut hash=Sha256::new();for j in 0..area{for k in 0..4{hash.update([((values[k*area+j].as_f64().unwrap()+1.)*127.5).round()as u8]);}}
+            r["source"]["projectionSha256"]=json!(format!("{:x}",hash.finalize()));
+        }
+        for(i,v)in other_decoded["values"][0]["value"]["views"].as_array_mut().unwrap().iter_mut().enumerate(){
+            v["view"]=json!(i+3);for row in v["anchors"].as_array_mut().unwrap(){row["component"]=json!("second-panel");}
+        }
+        refs.as_array_mut().unwrap().append(other_refs.as_array_mut().unwrap());
+        decoded["values"][0]["value"]["views"].as_array_mut().unwrap().append(other_decoded["values"][0]["value"]["views"].as_array_mut().unwrap());
+        let got=refine(&asset,&refs,&decoded,&mut b,&c).unwrap();
+        assert_eq!(got["state"],"reference-reprojection-improved-candidate","{}",got.get("reason").unwrap_or(&Value::Null));
+        let groups=got["independentCharacterSourceGroups"]["groups"].as_array().unwrap();assert_eq!(groups.len(),2);
+        assert_eq!(groups[0]["components"],json!(["panel"]));assert_eq!(groups[1]["components"],json!(["second-panel"]));
+        for group in groups{assert!(group["fittedHeldoutRmsSigma"].as_f64().unwrap()<group["originalHeldoutRmsSigma"].as_f64().unwrap());}
+        assert_eq!(got["textureSources"]["schema"],"asterion.e03-reference-texture-source-groups/2");
+        assert_eq!(got["exactCrossComponentFaceContactIncidencePreserved"],true);
+    }
 }

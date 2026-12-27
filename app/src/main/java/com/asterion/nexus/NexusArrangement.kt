@@ -20,6 +20,7 @@ internal object NexusArrangement {
     private const val SECTION_RELATION="asterion.sound-actual-section-relation/1"
     private const val CAUSAL_ARTIST="asterion.sound-artist-causal-dynamics/1"
     private const val HARMONIC_JOIN="asterion.sound-periodic-join/1"
+    private const val HEADROOM_BRIDGE="asterion.sound-headroom-bridge/1"
     private const val MACRO_REPRISE="asterion.sound-acoustic-macro-reprise/1"
     internal fun header(frames:Int,rate:Int,channels:Int)=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply{
         val stride=Math.multiplyExact(3,channels)
@@ -99,6 +100,11 @@ internal object NexusArrangement {
         val expressiveVocabulary=previousVocabularyBasis!=null&&!NexusSoundGoalPin.has(c,previousVocabularyBasis)&&
             NexusSoundArrangementLookup.read(c,previousVocabularyBasis)==null
         if(expressiveVocabulary)record.put("automaticGoalVocabularyPolicy",originalVocabulary)
+        val samplingPolicy="asterion.sound-seeded-acquired-goal/1"
+        val oldSamplingBasis=if(expressiveVocabulary)NexusSoundWorkIdentity.lookup(p.copy(record),project,search)else null
+        val seededGoals=oldSamplingBasis!=null&&!NexusSoundGoalPin.has(c,oldSamplingBasis)&&
+            NexusSoundArrangementLookup.read(c,oldSamplingBasis)==null
+        if(seededGoals)record.put("automaticGoalSamplingPolicy",samplingPolicy)
         require(maximumWave in (1L shl 20)..(1L shl 32))
         val inputs=p.copy(record)
         val basis=NexusSoundWorkIdentity.lookup(inputs,project,search)
@@ -224,10 +230,11 @@ internal object NexusArrangement {
             val comparisons=JSONArray()
             if(autoGoal){
                 require(macroLanguageAvailable){"This edition has no acquired original acoustic goal vocabulary."}
-                val acquired=NexusSoundGoalPin.obtain(c,basis,pin.revision,learnedRoute,renderCount,edition.score,signal){previous->
+                val acquired=NexusSoundGoalPin.obtain(c,basis,pin.revision,learnedRoute,renderCount,edition.score,signal,if(seededGoals)p.digest(seed)else null){previous->
                     progress("Composing original acoustic direction · section ${previous.size+1} of ${renderCount}")
                     invoke(JSONObject().put("mode","compose-acoustic-goal").put("previous",JSONArray(previous)).apply{
                         if(expressiveVocabulary)put("goalVocabularyPolicy",originalVocabulary)
+                        if(seededGoals)put("goalSampling",JSONObject().put("policy",samplingPolicy).put("seed",p.digest(seed)).put("section",previous.size))
                     })
                 }
                 val rows=acquired.getJSONArray("goals")
@@ -316,6 +323,8 @@ internal object NexusArrangement {
             if(causalArtist){record.put("artistDynamicsPolicy",CAUSAL_ARTIST);selected=select(record)}
             val sectionRelation=autoPartition&&macroAvailable&&causalHistoryAvailable&&macroLanguageAvailable&&!retained(selected.work)
             if(sectionRelation){record.put("actualSectionRelationPolicy",SECTION_RELATION);selected=select(record)}
+            val headroomBridge=route==null&&approvedTask==null&&!barMemory&&!retained(selected.work)
+            if(headroomBridge){record.put("headroomBridgePolicy",HEADROOM_BRIDGE);selected=select(record)}
             val legacy=selected.legacySeed
             if(!legacy)record.put("streamPolicy",POLICY)
             val key=selected.work
@@ -543,6 +552,7 @@ internal object NexusArrangement {
                                 if(barMemory||ordinal%16==0)NexusPhoneBudget.ready(c,signal)
                                 val q=JSONObject().put("mode","continue").put("score",planned[section]).apply{
                                     if(harmonicJoin)put("harmonicJoinPolicy",HARMONIC_JOIN)
+                                    if(headroomBridge)put("headroomBridgePolicy",HEADROOM_BRIDGE)
                                     if(causalArtist)put("artistDynamicsPolicy",CAUSAL_ARTIST)
                                     if(sectionRelation)put("sectionClock",sectionClock(section))
                                 }

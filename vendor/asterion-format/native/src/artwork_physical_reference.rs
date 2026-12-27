@@ -312,6 +312,47 @@ pub(super) fn subject_partition(shape:&Value,window:[usize;4],canvas:[usize;2],s
     }}
     Ok((reserved,count))
 }
+/// The acquired encoder uses a spatial receptive field, so suppressing
+/// a latent cell after encoding an independent zero-padded camera image is
+/// not sufficient. Register a separate acquisition raster against the actual
+/// current parent. Outside optical support, and in every reserved Character
+/// aperture, encoder input is exactly the parent. Observation remains intact
+/// for independent evaluation; this raster is never itself a final image.
+pub(super) const CONTEXT:&str="asterion.artwork-physical-parent-context/1";
+pub(super) fn contextual_source(parent:&[u8],physical:&[u8],support:&[f32],w:usize,h:usize,shape:&Value,reserved:Option<&[bool]>,b:&mut crate::operative::Budget<'_>)->Result<(Vec<u8>,Value)>{
+    let [1,_,lh,lw]:[usize;4]=serde_json::from_value(shape.clone())? else{return Err("E_SHAPE: registered physical context latent".into())};
+    let n=w.checked_mul(h).ok_or("E_LIMIT: registered physical context extent")?;
+    if [w,h,lw,lh].contains(&0)||n.checked_mul(4)!=Some(parent.len())||parent.len()!=physical.len()||support.len()!=n||
+        lw.checked_mul(w).is_none()||lh.checked_mul(h).is_none()||reserved.is_some_and(|v|lh.checked_mul(lw)!=Some(v.len())){
+        return Err("E_SHAPE: registered physical context support".into())
+    }
+    let mut protected=vec![false;n];
+    if let Some(reserved)=reserved{
+        for j in 0..lh{b.check()?;for i in 0..lw{
+            if !reserved[j*lw+i]{continue}
+            let l=i*w/lw;let r=((i+1)*w).div_ceil(lw).min(w);
+            let t=j*h/lh;let bot=((j+1)*h).div_ceil(lh).min(h);
+            b.charge(((r-l)*(bot-t))as u64+1,0)?;
+            for yy in t..bot{protected[yy*w+l..yy*w+r].fill(true);}
+        }}
+    }
+    let mut out=parent.to_vec();let(mut observed,mut retained,mut changed)=(0u64,0u64,0u64);
+    for y in 0..h{b.check()?;b.charge(w as u64*24+1,0)?;for x in 0..w{
+        let i=y*w+x;let a=support[i];
+        if !a.is_finite()||!(0.0..=1.0).contains(&a){return Err("E_NUMERIC: registered physical context support".into())}
+        if protected[i]||a==0.||physical[4*i+3]==0{retained+=1;continue}
+        observed+=1;
+        // Straight RGBA input is conditioned in premultiplied form; hidden
+        // parent RGB cannot contaminate a newly observed visible sample.
+        let p=&parent[4*i..4*i+4];let q=&physical[4*i..4*i+4];
+        let a=a as f64;let left=(1.-a)*p[3]as f64;let right=a*q[3]as f64;let alpha=left+right;
+        let dst=&mut out[4*i..4*i+4];
+        if alpha>0.{for k in 0..3{dst[k]=((left*p[k]as f64+right*q[k]as f64)/alpha).round().clamp(0.,255.)as u8;}dst[3]=alpha.round().clamp(0.,255.)as u8;}
+        changed+=u64::from(&*dst!=p);
+    }}
+    let receipt=json!({"schema":CONTEXT,"parentSha256":sha(parent),"sourceSha256":sha(physical),"encoderInputSha256":sha(&out),
+        "physicalObservedPixels":observed,"parentRetainedPixels":retained,"changedPixels":changed,"rawSourcePixelsPastedIntoOutput":false});Ok((out,receipt))
+}
 pub(super) fn blend_detail(parent:&mut Value,physical:&Value,support:&[f32],w:usize,h:usize,b:&mut crate::operative::Budget<'_>)->Result<(u64,u64)>{
     blend_detail_partitioned(parent,physical,support,w,h,None,b)
 }
@@ -357,6 +398,25 @@ pub(super) fn verify(construction:&Value,overview:&Value,revision:&str,head:&str
 #[cfg(test)]
 mod tests{
 use super::*;
+#[test]fn registered_physical_encoder_context_retains_parent_and_character_apertures()->Result<()>{
+    let cancel=AtomicBool::new(false);let mut b=crate::operative::Budget::new(Default::default(),&cancel);
+    // Pixel 2 straddles the 5-pixel/2-latent boundary. Even though
+    // optically visible it belongs to the protected Character receptive area.
+    let parent=vec![30,60,90,255, 30,60,90,255, 30,60,90,255, 200,0,100,0, 30,60,90,255];
+    let physical=vec![0,0,0,0, 90,30,60,255, 90,30,60,255, 90,30,60,255, 90,30,60,255];
+    let support=[0.,1.,1.,0.5,1.];
+    let (actual,proof)=contextual_source(&parent,&physical,&support,5,1,&json!([1,3,1,2]),Some(&[true,false]),&mut b)?;
+    assert_eq!(&actual[..12],&parent[..12]);
+    assert_eq!(&actual[12..16],&[90,30,60,128]);
+    assert_eq!(&actual[16..20],&physical[16..20]);
+    assert_eq!(proof["parentRetainedPixels"],3);assert_eq!(proof["physicalObservedPixels"],2);assert_eq!(proof["changedPixels"],2);
+    assert_eq!(proof["parentSha256"],sha(&parent));assert_eq!(proof["sourceSha256"],sha(&physical));
+    assert_eq!(proof["encoderInputSha256"],sha(&actual));
+    let (none,_)=contextual_source(&parent,&physical,&[0.;5],5,1,&json!([1,3,1,2]),None,&mut b)?;
+    assert_eq!(none,parent);
+    Ok(())
+}
+
 #[test]fn exact_overlapping_physical_source_detail_uses_one_global_sensor_and_learned_support()->Result<()>{
     let c=AtomicBool::new(false);
     let scene=json!({"lengthUnit":"m","spectralUnit":"per-nm","environmentRadiance":[0.05],"media":[],"pointLights":[],

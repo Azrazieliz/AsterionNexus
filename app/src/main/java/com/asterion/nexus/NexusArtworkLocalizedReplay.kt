@@ -54,6 +54,22 @@ internal object NexusArtworkLocalizedReplay {
         fun priority(sha:String):Double?=helper.readableDatabase.rawQuery("SELECT MAX(loss) FROM local_view WHERE job=? AND sha=?",arrayOf(job,sha)).use{
             if(it.moveToFirst()&&!it.isNull(0))it.getDouble(0).takeIf{v->v.isFinite()&&v>=0}else null
         }
+        fun priorities(shas:List<String>):Map<String,Double>{
+            val result=HashMap<String,Double>()
+            if(!available)return result
+            // SQLite bind grants bound one query, not the number of eligible
+            // originals. Batches keep original-local evidence exact.
+            for(group in shas.distinct().chunked(256)){
+                val marks=group.joinToString(","){"?"}
+                helper.readableDatabase.rawQuery("SELECT sha,MAX(loss) FROM local_view WHERE job=? AND sha IN ($marks) GROUP BY sha",
+                    (listOf(job)+group).toTypedArray()).use{rows->
+                    while(rows.moveToNext())if(!rows.isNull(1)){
+                        val v=rows.getDouble(1);if(v.isFinite()&&v>=0)result[rows.getString(0)]=v
+                    }
+                }
+            }
+            return result
+        }
         override fun close(){helper.close()}
     }
     fun targetCount(c:Context,job:String,count:Long):Long?=runCatching{Database(c).use{h->

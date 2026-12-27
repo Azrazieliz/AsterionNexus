@@ -16,6 +16,7 @@ import java.io.RandomAccessFile;
 import java.nio.channels.FileLock;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /** Durable, disposable metadata/cursor replica and exact canonical outbox.
@@ -689,7 +690,14 @@ public final class NexusCorpusStore implements Closeable {
     }
 
     @FunctionalInterface public interface ArtworkRole { String role(JSONObject verifiedAsset)throws Exception; }
-    @FunctionalInterface public interface ArtworkPriority { double score(JSONObject verifiedAsset)throws Exception; }
+    @FunctionalInterface public interface ArtworkPriority {
+        double score(JSONObject verifiedAsset)throws Exception;
+        default double[] scores(List<JSONObject> verifiedAssets)throws Exception{
+            double[] result=new double[verifiedAssets.size()];
+            for(int i=0;i<result.length;i++)result[i]=score(verifiedAssets.get(i));
+            return result;
+        }
+    }
     private static final String[] ARTWORK_ROLES={"construction","development","sealed"};
     /** Advance one frozen full admission into three exact, disjoint selections.
      * Role assignment is provided by the owner's retained group plan, never
@@ -807,6 +815,8 @@ public final class NexusCorpusStore implements Closeable {
                 }
                 beginStorageTransaction();try{
                     long deferredInPage=0,freshInPage=0,excludedInPage=0;
+                    ArrayList<JSONObject> rankedAssets=new ArrayList<>();
+                    ArrayList<Long> rankedOrdinals=new ArrayList<>();
                     for(int i=0;i<rows.length();i++){
                         if(cancelled!=null)cancelled.throwIfCanceled();JSONObject asset=rows.getJSONObject(i);
                         if(!artworkFolderMatches(asset,sourceSelection)){if(!replay)excludedInPage++;continue;}
@@ -826,10 +836,7 @@ public final class NexusCorpusStore implements Closeable {
                             }
                             else if("construction-replay".equals(role)){
                                 if(ranked){
-                                    double score=priority.score(asset);
-                                    NexusCorpusClient.require(Double.isFinite(score)&&score>=0,"E_NUMERIC: finite observed rehearsal difficulty");
-                                    long ordinal=position+i,tie=Math.floorMod(ordinal-replayOffset,total);
-                                    db.execSQL("INSERT OR IGNORE INTO artwork_partition_ranked_replay(run,plan,ordinal,score,tie) VALUES(?,?,?,?,?)",new Object[]{inventory,plan,ordinal,score,tie});
+                                    rankedAssets.add(asset);rankedOrdinals.add(position+i);
                                 }
                                 continue;
                             }
@@ -848,6 +855,17 @@ public final class NexusCorpusStore implements Closeable {
                         db.execSQL("INSERT INTO observed_selection(run,snapshot,ordinal,asset) VALUES(?,?,?,?)",new Object[]{inventory,target,selected,id});
                         db.execSQL("UPDATE observed_admissions SET selected_count=?,chain=? WHERE run=? AND snapshot=? AND complete=0",new Object[]{selected+1,chain,inventory,target});
                         if(ranked&&replay)db.execSQL("UPDATE artwork_partition_ranked_replay SET processed=1 WHERE run=? AND plan=? AND ordinal=? AND processed=0",new Object[]{inventory,plan,replayOrdinals.get(i)});
+                    }
+                    if(!rankedAssets.isEmpty()){
+                        if(cancelled!=null)cancelled.throwIfCanceled();
+                        double[] scores=priority.scores(rankedAssets);
+                        NexusCorpusClient.require(scores.length==rankedAssets.size(),"E_INTEGRITY: exact rehearsal score extent");
+                        for(int i=0;i<scores.length;i++){
+                            if(cancelled!=null)cancelled.throwIfCanceled();
+                            double score=scores[i];long ordinal=rankedOrdinals.get(i),tie=Math.floorMod(ordinal-replayOffset,total);
+                            NexusCorpusClient.require(Double.isFinite(score)&&score>=0,"E_NUMERIC: finite observed rehearsal difficulty");
+                            db.execSQL("INSERT OR IGNORE INTO artwork_partition_ranked_replay(run,plan,ordinal,score,tie) VALUES(?,?,?,?,?)",new Object[]{inventory,plan,ordinal,score,tie});
+                        }
                     }
                     long next=Math.addExact(first,rows.length());boolean all;
                     if(ranked){

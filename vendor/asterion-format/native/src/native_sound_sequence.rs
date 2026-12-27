@@ -7,7 +7,9 @@ use super::*;
 #[path="native_sound_history.rs"]mod history;
 #[path="audio_specialist_plan.rs"]pub(crate) mod specialists;
 #[path="sound_acoustic_goal.rs"]mod acoustic_goal;
+#[path="sound_goal_draw.rs"]mod goal_draw;
 #[path="sound_harmonic_join.rs"]mod harmonic_join;
+#[path="sound_headroom_bridge.rs"]mod headroom_bridge;
 use sha2::{Sha256,Digest as _};
 
 struct Layout{
@@ -331,6 +333,8 @@ impl NativeSession{
             let previous=q["previous"].as_array().ok_or("E_TYPE: previous acoustic goals")?.iter().map(|v|v.as_str().filter(|v|!v.is_empty()&&v.len()+2<=layout.score).map(str::to_owned).ok_or("E_CAPACITY: previous acoustic goal")).collect::<std::result::Result<Vec<_>,_>>()?;
             let expressive=q["goalVocabularyPolicy"]==acoustic_goal::EXTENDED_POLICY;
             if q.get("goalVocabularyPolicy").is_some()&&!expressive{return Err("E_SCOPE: exact acquired expressive Sound goal vocabulary".into())}
+            let original_draw=goal_draw::Draw::open(q,previous.len())?;
+            if original_draw.is_some()&&!expressive{return Err("E_SCOPE: seeded original Sound goals require expressive vocabulary".into())}
             let mut branch_calls=0usize;let mut observed_branch_work=0u64;let mut observed_branch_wire=0u64;
             let mut choice=|prefix:&str,options:&[&str]|->Result<(usize,Value)>{
                 let optional=expressive&&branch_calls>=2;
@@ -366,7 +370,10 @@ impl NativeSession{
                     candidates.push((i,logit));
                 }
                 let mut proof=json!({"prefixDigest":operative::digest("acoustic-goal-branch",&json!(prefix))?,"logits":candidates});
-                let selected=if expressive&&options==["","\n",","]{
+                let selected=if let Some(draw)=&original_draw{
+                    let (selected,receipt)=draw.choose(prefix,options,&candidates,expressive&&options==["","\n",","])?;
+                    proof["acquiredDraw"]=receipt;selected
+                }else if expressive&&options==["","\n",","]{
                     let (end,new,more)=(candidates[0].1,candidates[1].1,candidates[2].1);
                     let high=end.max(new);let stop=high+libm::log(libm::exp(end-high)+libm::exp(new-high));
                     proof["terminationLogMass"]=json!(stop);
@@ -386,6 +393,7 @@ impl NativeSession{
             };
             let mut result=if expressive{acoustic_goal::compose_extended(&previous,layout.form,layout.score,&mut choice)?}else{acoustic_goal::compose(&previous,layout.form,layout.score,&mut choice)?};
             drop(choice);
+            if let Some(draw)=&original_draw{result["goalSampling"]=draw.receipt();}
             let tokens=self.sound_sequence_tokens(layout,operative::field(&result,"goal")?,layout.score,false,b)?;
             ctx["tokens"]=tokens.input;
             let response=call("structure",ctx,b)?;
@@ -631,6 +639,10 @@ impl NativeSession{
         for row in &mut pcm{for x in row{*x/=peak;}}
         let mut start=0;
         let mut harmonic_join_receipt=None;
+        let mut headroom_bridge_receipt=None;
+        if q.get("headroomBridgePolicy").is_some()&&q["headroomBridgePolicy"]!=headroom_bridge::POLICY{
+            return Err("E_SCOPE: exact Sound headroom bridge policy".into())
+        }
         if q.get("harmonicJoinPolicy").is_some()&&q["harmonicJoinPolicy"]!=harmonic_join::POLICY{
             return Err("E_SCOPE: exact Sound harmonic join policy".into())
         }
@@ -663,12 +675,14 @@ impl NativeSession{
                     }
                 }
             }
-            for ch in 0..channels{
+            if q["headroomBridgePolicy"]==headroom_bridge::POLICY&&taper>=2{
+                headroom_bridge_receipt=Some(headroom_bridge::apply(&prior,&mut pcm,start,taper,rate as usize,|n|b.charge(n,0))?);
+            }else{for ch in 0..channels{
                 let a=prior[ch][prefix-1];let slope=a-prior[ch][prefix-2];
                 let correction=a-pcm[ch][start-1];let delta=slope-(pcm[ch][start]-pcm[ch][start-1]);
                 for i in 0..taper{b.charge(16,0)?;let t=(i+1)as f64/taper as f64;
                     pcm[ch][start+i]+=(1.-t).powi(2)*((1.+2.*t)*correction+taper as f64*t*delta.clamp(-0.02,0.02));}
-            }
+            }}
         }
         let mut codes=Vec::new();codes.try_reserve_exact((frames-start)*channels)?;
         for i in start..frames{b.charge(channels as u64*4,0)?;
@@ -676,6 +690,7 @@ impl NativeSession{
         let mut result=json!({"revision":self.source.revision(),"sampleRate":rate,"channels":channels,"frames":frames-start,
             "prefixFrames":prefix,"recalled":recalled,"splice":start,"pcm24":codes,"qualityAccepted":false});
         if let Some(receipt)=harmonic_join_receipt{result["harmonicJoin"]=receipt;}
+        if let Some(receipt)=headroom_bridge_receipt{result["headroomBridge"]=receipt;}
         if let Some((power,count))=artist_reference{
             result["artistDynamicsReference"]=json!({"policy":crate::knowledge_audio::CAUSAL_ARTIST_DYNAMICS,
                 "observedFrames":count,"foldedPower":power,"usesDeliveredHistory":true,"usesFutureTarget":false});

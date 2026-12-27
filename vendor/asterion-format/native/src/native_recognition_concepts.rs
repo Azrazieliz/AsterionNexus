@@ -12,6 +12,7 @@ use std::sync::atomic::AtomicBool;
 #[path="native_attribute_projection.rs"]mod attribute_projection;
 #[path="native_attribute_aperture.rs"]mod attribute_aperture;
 #[path="native_reviewed_association.rs"]mod reviewed_association;
+#[path="native_reviewed_compound.rs"]mod reviewed_compound;
 use sha2::{Digest,Sha256};
 
 fn vector(v: &Value) -> Result<Vec<f64>> {
@@ -616,6 +617,12 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         Ok(v)=>(v,false),Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>(json!({}),true),
         Err(e)=>return Err(e),
     };
+    let mut compound_budget=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+    let compound=reviewed_compound::fit(rows,&mut compound_budget,c);b.charge(compound_budget.work,c)?;
+    let (compound,compound_pending)=match compound{
+        Ok(v)=>(v,false),Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>(json!({}),true),
+        Err(e)=>return Err(e),
+    };
     let attribute_pending=models.values().any(|row|row["attributeProjectionState"]=="resource-pending"||row["attributeApertureState"]=="resource-pending"||row["identityContrastState"]=="resource-pending");
     let mut source_aliases=serde_json::Map::new();
     for (source,group) in &qualification_groups{
@@ -626,7 +633,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         "reviewSourceGroupAliases":source_aliases,
         "identityContrastSourceGroups":contrast_groups,
         "qualificationGrouping":"exact-original-or-linked-reviewed-source-location/1",
-        "attributeProjectionPending":attribute_pending,"associationPending":association_pending||attribute_association_pending||image_association_pending,"reviewedImageAttributeAssociations":image_associations,"reviewedAssociations":associations,"reviewedAttributeAssociations":attribute_associations,"concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
+        "attributeProjectionPending":attribute_pending,"associationPending":association_pending||attribute_association_pending||image_association_pending||compound_pending,"reviewedCompoundIdentityAssociations":compound,"reviewedImageAttributeAssociations":image_associations,"reviewedAssociations":associations,"reviewedAttributeAssociations":attribute_associations,"concepts":models.into_values().collect::<Vec<_>>(),"population":population,"representation":"adaptive-angular-modes/1","identityMetric":identity_metric,
         "calibrated":false,"canonicalWrite":false,"fitReuseCache":cache}))
 }
 fn similarity(a:&[f64],v:&Value,population:&Value,weights:Option<&[f64]>)->Result<Option<f64>>{
@@ -904,10 +911,14 @@ fn predict_with_model(q:&Value,model:&Value,prepared:Option<&QueryRoster<'_>>,b:
     if sc=="subject"{
         let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
         let extra=reviewed_association::priorities(model,&proposals,source,&mut sub,c);b.charge(sub.work,c)?;
+        let mut compound_budget=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+        let compound=reviewed_compound::priorities(model,&proposals,source,&mut compound_budget,c);b.charge(compound_budget.work,c)?;
+
         let mut cue_budget=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
         let cue_extra=reviewed_association::attribute_priorities(model,&proposals,source,&mut cue_budget,c);b.charge(cue_budget.work,c)?;
         match cue_extra{Ok(v)=>proposals.extend(v),Err(e) if e.to_string().starts_with("E_BUDGET")=>{},Err(e)=>return Err(e)}
 
+        match compound{Ok(v)=>proposals.extend(v),Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>{},Err(e)=>return Err(e)}
         match extra{Ok(v)=>proposals.extend(v),Err(e) if e.to_string().starts_with("E_BUDGET")=>{},Err(e)=>return Err(e)}
     }
     if sc=="image"{

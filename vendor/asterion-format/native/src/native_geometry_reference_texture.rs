@@ -54,7 +54,7 @@ fn actual_faces(asset:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Fac
         }
     }Ok(Some(faces))
 }
-fn observe<'a>(faces:&[Face],reference:&'a Value,camera:&Value,deadline:u64,b:&mut Budget,c:&AtomicBool)->Result<Option<View<'a>>>{
+fn observe<'a>(faces:&[Face],scope:Option<&BTreeSet<usize>>,reference:&'a Value,camera:&Value,deadline:u64,b:&mut Budget,c:&AtomicBool)->Result<Option<View<'a>>>{
     if camera["model"]!="perspective"{return Ok(None);}
     let media=&reference["media"];let shape=rows(&media["shape"])?;if shape.len()!=4||shape[0]!=1||shape[1]!=4{return Ok(None);}
     let (h,w)=(count(&shape[2])?,count(&shape[3])?);if w<2||h<2{return Ok(None);}
@@ -70,6 +70,7 @@ fn observe<'a>(faces:&[Face],reference:&'a Value,camera:&Value,deadline:u64,b:&m
     let matrix=[vector(&camera["matrix"][0])?,vector(&camera["matrix"][1])?,vector(&camera["matrix"][2])?];
     b.reserve(bytes)?;let mut raster=vec![Pixel{depth:f64::INFINITY,face:NONE};area];
     for (index,face) in faces.iter().enumerate(){
+        if scope.is_some_and(|s|!s.contains(&face.component)){continue;}
         if deadline.saturating_sub(b.work)<64{return Ok(None);}b.charge(64,c)?;
         let [Some(a),Some(z),Some(q)]=face.p.map(|p|projected(p,matrix))else{return Ok(None)};
         let p=[[a[0],a[1]],[z[0],z[1]],[q[0],q[1]]];let Some(boxed)=extent(p,w,h,0.)else{continue};
@@ -121,6 +122,30 @@ fn remap_material(component:&mut Value,source:usize,derived:usize)->Result<()>{
     Ok(())
 }
 pub(crate) fn refine(mut asset:Value,references:&Value,proof:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if proof["schema"]!="asterion.e03-reference-texture-source-groups/2"{
+        return refine_scoped(asset,references,proof,None,b,c);
+    }
+    let groups=rows(&proof["groups"])?;let mut used=BTreeSet::new();let mut receipts=Vec::new();
+    for group in groups{
+        let components=rows(&group["components"])?;
+        let ids=components.iter().map(|v|v.as_str().ok_or("E_TYPE: exact source group component identity")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
+        let scoped=rows(&asset["components"])?.iter().enumerate().filter_map(|(i,p)|p["id"].as_str().filter(|id|ids.contains(id)).map(|_|i)).collect::<BTreeSet<_>>();
+        if scoped.is_empty()||scoped.len()!=ids.len()||scoped.iter().any(|i|!used.insert(*i)){
+            return Err("E_SCOPE: independent source texture group component ownership".into());
+        }
+        // Exact source view group preserved: do not mix unrelated images.
+        let sources=rows(&group["sources"])?;
+        if sources.iter().any(|r|r["handle"]["characterSha256"]!=group["characterSha256"]){
+            return Err("E_BINDING: independent source texture group custody".into());
+        }
+        let proof=json!({"schema":"asterion.e03-reference-texture-sources/1","cameras":group["cameras"],"sources":group["sources"]});
+        let mut output=refine_scoped(asset,references,&proof,Some(&scoped),b,c)?;
+        asset=output["asset"].take();receipts.push(json!({"characterSha256":group["characterSha256"],"components":components,"receipt":output["receipt"]}));
+    }
+    Ok(json!({"asset":asset,"receipt":{"schema":"asterion.e03-independent-source-texture-groups/1","groups":receipts,
+        "globalCrossCharacterMaterialTransfer":false,"independentIdentityVerified":false}}))
+}
+fn refine_scoped(mut asset:Value,references:&Value,proof:&Value,scope:Option<&BTreeSet<usize>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let fallback=|asset:Value|json!({"asset":asset,"receipt":null});
     let Some(cameras)=proof["cameras"].as_array().filter(|v|v.len()>=3)else{return Ok(fallback(asset))};
     let Some(sources)=proof["sources"].as_array().filter(|v|v.len()==cameras.len())else{return Ok(fallback(asset))};
@@ -137,7 +162,7 @@ pub(crate) fn refine(mut asset:Value,references:&Value,proof:&Value,b:&mut Budge
     let result=b.with_live_scope(|b|->Result<Value>{
         let Some(faces)=actual_faces(&asset,b,c)?else{return Ok(Value::Null)};
         let mut views=Vec::new();for(camera,reference)in selected{
-            let Some(v)=observe(&faces,reference,camera,deadline,b,c)?else{return Ok(Value::Null)};views.push(v);}
+            let Some(v)=observe(&faces,scope,reference,camera,deadline,b,c)?else{return Ok(Value::Null)};views.push(v);}
         let mut changes=Vec::new();let mut remaps=Vec::new();
         let original_count=rows(&asset["materials"])?.len();
         let mut domain_ids=rows(&asset["materials"])?.iter().filter_map(|v|v["id"].as_str().map(str::to_owned)).collect::<BTreeSet<_>>();
@@ -154,6 +179,7 @@ pub(crate) fn refine(mut asset:Value,references:&Value,proof:&Value,b:&mut Budge
             let Ok(copy_cost)=crate::native_program::value_bytes(row,b.max_bytes,0)else{continue};
             let mut proposals=Vec::new();
             for &component in &components{
+                if scope.is_some_and(|s|!s.contains(&component)){continue;}
                 if work>deadline.saturating_sub(b.work){break;}
                 // A complete derivative map is allocated only if its
                 // actual source evidence changes at least one texel.

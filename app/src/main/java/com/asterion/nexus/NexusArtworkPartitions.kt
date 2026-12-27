@@ -458,7 +458,7 @@ internal object NexusArtworkPartitions {
                     db.rawQuery("SELECT a.grouped,c.role,a.fresh,g.eligible FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root LEFT JOIN animation_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{r->
                         require(r.moveToFirst());if(r.getInt(0)==0)"deferred" else if(r.getInt(3)==0)"excluded-role" else{val role=r.getString(1)
                             if(prior!=null&&role=="construction")if(r.getInt(2)==1)"construction-new"else"construction-replay"else role}}
-                },reader?.let{r->NexusCorpusStore.ArtworkPriority{asset->r.score(asset)}},64,8,signal)}}
+                },reader?.adapter(),64,8,signal)}}
             if(!admission.getBoolean("complete"))return AnimationProgress("Admitting the exact moving-image populations")
             current(c,plan);val frontiers=JSONObject();for(role in roles)frontiers.put(role,JSONObject(full.toString()).put("snapshotRequestId",requests.getString(role)).put("snapshotId",targets.getString(role)).put("admission",admission.getJSONObject("roles").getJSONObject(role)).put("complete",true).put("stage","selection-admitted"))
             audit(c,client,store,frontiers,signal);current(c,plan)
@@ -695,7 +695,7 @@ internal object NexusArtworkPartitions {
                     db.rawQuery("SELECT a.grouped,c.role,a.fresh,g.eligible FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root LEFT JOIN sound_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{r->
                         require(r.moveToFirst());if(r.getInt(0)==0)"deferred" else if(r.getInt(3)==0)"excluded-role" else{val role=r.getString(1)
                             if(prior!=null&&role=="construction")if(r.getInt(2)==1)"construction-new"else"construction-replay"else role}}
-                },reader?.let{r->NexusCorpusStore.ArtworkPriority{asset->r.score(asset)}},64,8,signal)}}
+                },reader?.adapter(),64,8,signal)}}
             if(!admission.getBoolean("complete"))return SoundProgress("Admitting the exact audio populations")
             current(c,plan);val frontiers=JSONObject();for(role in roles)frontiers.put(role,JSONObject(full.toString()).put("snapshotRequestId",requests.getString(role)).put("snapshotId",targets.getString(role)).put("admission",admission.getJSONObject("roles").getJSONObject(role)).put("complete",true).put("stage","selection-admitted"))
             audit(c,client,store,frontiers,signal);current(c,plan)
@@ -744,7 +744,7 @@ internal object NexusArtworkPartitions {
                         require(it.moveToFirst());val role=it.getString(0)
                         if(prior!=null&&role=="construction")if(it.getInt(1)==1)"construction-new" else "construction-replay" else role
                     }
-                },reader?.let{r->NexusCorpusStore.ArtworkPriority{asset->r.score(asset)}},64,8,signal)}}
+                },reader?.adapter(),64,8,signal)}}
             if(!admission.getBoolean("complete"))return Progress("Admitting independent Artwork populations")
             current(c,plan);val frontiers=JSONObject()
             for(role in roles)frontiers.put(role,JSONObject(full.toString()).put("snapshotRequestId",plan.requests.getString(role))

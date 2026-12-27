@@ -19,6 +19,8 @@ internal object NexusArtworkPhysicalReference {
     const val PLANAR_REFRACTION="asterion.transport-planar-point-refraction/1"
     const val AREA_VISIBILITY="asterion.transport-null-area-mis/1"
     const val POINT_VISIBILITY="asterion.transport-point-null-visibility/1"
+    const val TRAINED_TEXTURE="asterion.artwork-trained-texture-input/1"
+    const val PARENT_CONTEXT="asterion.artwork-physical-parent-context/1"
     const val VISIBILITY="asterion.transport-first-surface-agreement/1"
     private val p=NexusCorpusProtocol
     fun capture(scene:JSONObject,authority:JSONObject):JSONObject?{

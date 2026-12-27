@@ -467,6 +467,10 @@ impl NativeSession{
         }else{None};
         let texture_available=texture_scale.is_some();
         let packed_requested=q["artworkTexturePacked"]==true;
+        let trained_texture=q["artworkTrainedTextureInput"]==crate::native_artwork_texture::SERVING;
+        if q.get("artworkTrainedTextureInput").is_some()&&(!trained_texture||(!packed_requested&&!physical_packed_requested)){
+            return Err("E_SCOPE: actual trained packed texture input".into());
+        }
         let mut packed_catalog=Value::Null;let mut packed_base_phase=1usize;
         let packed_available=if texture_available&&(q["mode"]=="inspect"||packed_requested||physical_packed_requested)&&manifest.exports.contains_key(&op("texture-detail")){
             match self.canvas_program(&op("texture-detail"),b){
@@ -511,6 +515,11 @@ impl NativeSession{
                 Err(error)=>return Err(error)
             }
         }else{false};
+        if trained_texture&&packed_available{
+            let scale=texture_scale.ok_or("E_MODEL: actual signed texture reduction")? as usize;
+            let(mut a,mut z)=(packed_base_phase,scale);while z!=0{let n=a%z;a=z;z=n;}
+            packed_base_phase=(packed_base_phase/a).checked_mul(scale).filter(|v|*v<=w.min(h)).ok_or("E_RESOURCE_EXHAUSTED: actual trained texture grid phase")?;
+        }
         let packed_selection=q.get("artworkTextureSpecialists");
         if packed_selection.is_some()&&!packed_requested{return Err("E_SCOPE: packed Artwork specialist selection requires acquired packed enhancement".into());}
         if packed_requested&&(!texture_requested||!packed_available){return Err("E_UNAVAILABLE: acquired packed Artwork detail specialist".into());}
@@ -885,6 +894,16 @@ impl NativeSession{
             Some(artwork.and_then(|p|p.global_context_weight(late_global.is_some())).ok_or("E_SCOPE: wider context requires spatial/material or versioned late phase")?)
         }else{None};
         if !matches!(q["artworkOverview"]["schema"].as_str(),Some(global_reference::SCHEMA|physical_reference::VIEW)){*self.artwork_global_reference_cache.borrow_mut()=None;}
+        let texture_input=|raster:&[u8],b:&mut Budget<'_>|->Result<Value>{
+            let _work=if trained_texture{Some(self.reserve_external((n as u64).checked_mul(channels as u64).and_then(|v|v.checked_mul(2*std::mem::size_of::<Value>()as u64+4)).and_then(|v|v.checked_add((w as u64).checked_mul(160)?)).and_then(|v|v.checked_add(65536+16384+4096)).ok_or("E_LIMIT: actual trained texture input workset")?)?)}else{None};
+            let values=(0..channels).flat_map(|k|raster.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
+            let tensor=json!({"shape":[1,channels,h,w],"values":values});
+            if !trained_texture{return Ok(tensor);}
+            let scale=texture_scale.ok_or("E_MODEL: actual signed texture reduction")?;
+            if x%(scale as usize)!=0||y%(scale as usize)!=0{return Err("E_RESOURCE_EXHAUSTED: globally registered trained texture input phase".into());}
+            let valid=json!([channels,h.min(ch.saturating_sub(y)),w.min(cw.saturating_sub(x))]);
+            crate::native_artwork_texture::serving_input(&tensor,&valid,&json!(scale),&json!(global_reference::sha(raster)),b)
+        };
         let mut source=None;let mut executed_specialist_route=Value::Null;let mut executed_packed_route=Value::Null;let mut packed_raster=None;let mut reference_applied=None;let mut global_reference_receipt=None;let mut physical_reference_receipt=None;let mut physical_detail_receipt=None;let mut physical_foundation_receipt=None;let mut _global_latent_copy=None;
         let mut physical_packed_input=None::<(Vec<u8>,Vec<f32>,Vec<[f64;4]>,memory::Reservation)>;
         let fine_reference=q["artworkFineReference"]==true;
@@ -902,8 +921,7 @@ impl NativeSession{
             lattice_tensor(&q["artworkLattice"]["state"],lc,lh,lw,b)?
         }else if texture_requested{
             let rgba=bytes(operative::field(q,"rgba")?,n*4)?;
-            let values=(0..channels).flat_map(|k|rgba.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
-            let input=json!({"media":{"shape":[1,channels,h,w],"values":values}});
+            let input=json!({"media":texture_input(&rgba,b)?});
             source=Some(rgba);
             if packed_requested{
                 let input=if let Some(active)=packed_selection{json!({"tensors":input,"controls":{"activeSpecialists":active}})}else{input};
@@ -1093,6 +1111,8 @@ impl NativeSession{
             if let Some(detail)=q.get("artworkPhysicalDetail"){
                 if detail["schema"]!=physical_reference::DETAIL{return Err("E_SCOPE: exact authored physical detail protocol".into());}
                 let visibility=detail["visibility"]==physical_reference::VISIBILITY;
+                let contextual=detail["parentContext"]==physical_reference::CONTEXT;
+                if detail.get("parentContext").is_some()&&!contextual{return Err("E_SCOPE: actual physical parent context protocol".into());}
                 if detail.get("visibility").is_some()&&!visibility{return Err("E_SCOPE: exact physical surface visibility protocol".into());}
                 let wire=operative::field(detail,"wire")?;let physical_seed=bytes(operative::field(detail,"seed")?,32)?;
                 b.charge((wire.len()as u64).checked_mul(8).ok_or("E_LIMIT: physical detail source scope")?,0)?;
@@ -1143,7 +1163,13 @@ impl NativeSession{
                         if self.artwork_physical_detail_cache.borrow().is_none(){return Err(e);}
                         *self.artwork_physical_detail_cache.borrow_mut()=None;receipt["preparedSceneRetained"]=json!(false);
                         self.reserve_external(held_bytes)?}};
-                    let values=(0..channels).flat_map(|k|observation.rgba.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
+                    let _context_memory=if contextual{Some(self.reserve_external((n as u64).checked_mul(5).ok_or("E_LIMIT: actual physical context workset")?)?)}else{None};
+                    let context_raster=if contextual{
+                        let (registered,proof)=physical_reference::contextual_source(&rgba,&observation.rgba,&observation.support,w,h,&args["source"]["shape"],partition.as_ref().map(|p|p.0.as_slice()),b)?;
+                        receipt["parentContext"]=proof;Some(registered)
+                    }else{None};
+                    let pixels=context_raster.as_deref().unwrap_or(&observation.rgba);
+                    let values=(0..channels).flat_map(|k|pixels.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
                     let mut encoded=call("source-encode",json!({"media":{"shape":[1,channels,h,w],"values":values}}),b)?;
                     let latent=encoded["outputs"]["latent"].take();
                     if latent["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired physical local detail encoder output".into());}
@@ -1159,10 +1185,13 @@ impl NativeSession{
                             let identity=operative::field(row,"id")?;
                             if let Some(bounds)=scene_review::subject_bounds(&q["artworkConstruction"]["scene"],identity,b)?{subjects.push(bounds)}else{complete=false;break;}
                         }
-                        if complete{physical_packed_input=Some((std::mem::take(&mut observation.rgba),std::mem::take(&mut observation.support),subjects,_detail_memory));}
+                        if complete{let packed_source=if trained_texture{context_raster.unwrap_or_else(||std::mem::take(&mut observation.rgba))}else{std::mem::take(&mut observation.rgba)};physical_packed_input=Some((packed_source,std::mem::take(&mut observation.support),subjects,_detail_memory));}
                     }
                     actual
                 }else{(0,0)};
+                if contextual&&receipt.get("parentContext").is_none(){
+                    receipt["parentContext"]=json!({"schema":physical_reference::CONTEXT,"state":"no-supported-aperture","rawSourcePixelsPastedIntoOutput":false});
+                }
                 if let Some((_,reserved,subjects))=partition{
                     receipt["subjectPartition"]=json!({"schema":physical_reference::PARTITION,"authoredSubjects":subjects,"grid":[lw,lh],"reservedLatentCells":reserved,
                         "actualK01LocalConditioning":reference_applied.is_some(),"physicalCellsDisjointFromAuthoredSubjects":true});
@@ -1306,20 +1335,23 @@ impl NativeSession{
                 if let Ok(reservation)=self.reserve_external(memory){
                     let before=b.limits.work;b.limits.work=before-tail;
                     let attempt=(||->Result<_>{
-                        let values=(0..channels).flat_map(|k|physical.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
+                        let media=texture_input(&physical,b)?;
                         // Explicit base route; no unrelated deep optional
                         // specialist is silently materialized here.
-                        let mut packed=call("texture-detail",json!({"tensors":{"media":{"shape":[1,channels,h,w],"values":values}},"controls":{"activeSpecialists":[]}}),b)?;
+                        let mut packed=call("texture-detail",json!({"tensors":{"media":media},"controls":{"activeSpecialists":[]}}),b)?;
                         let route=packed["specialistRouting"].take();
                         if route["schema"]!="asterion.explicit-specialist-route/1"||route["active"]!=json!([]){return Err("E_INTEGRITY: actual base packed physical specialist route".into());}
-                        let residual=packed["outputs"]["residual"].take();
-                        let result=physical_packed::field(&residual,source.as_ref().ok_or("E_EVIDENCE: actual physical packed parent")?,&support,channels,w,h,[x,y],[cw,ch],&subjects,b)?;
+                        let parent=source.as_ref().ok_or("E_EVIDENCE: actual physical packed parent")?;
+                        let result=if trained_texture{
+                            physical_packed::reconstructed_field(&packed["outputs"]["media"],parent,&support,channels,w,h,[x,y],[cw,ch],&subjects,b)?
+                        }else{physical_packed::field(&packed["outputs"]["residual"],parent,&support,channels,w,h,[x,y],[cw,ch],&subjects,b)?};
                         Ok((result,route))
                     })();b.limits.work=before;
                     match attempt{
                         Ok((field,route))=>{
                             outcome["state"]=json!(if field.observed>0{"actual-learned-residual"}else{"no-supported-aperture"});
                             outcome["actualObservedSamples"]=json!(field.observed);outcome["baseSpecialistRoute"]=route;
+                            if trained_texture{outcome["trainedTextureInput"]=json!({"schema":crate::native_artwork_texture::SERVING,"scale":texture_scale,"actualReconstructedMedia":true,"trainingTargetsAllocated":false});}
                             outcome["styleLuminanceOnly"]=json!(q["artworkConstruction"]["styleAuthority"].is_object()||q["knowledge"].as_array().into_iter().flatten().any(|r|r["profile"]=="K04"&&r["strength"].as_f64().is_some_and(|v|v>0.)));
                             if field.observed>0{_physical_packed_field_memory=Some(reservation);packed_physical_field=Some(field.delta);}
                         }
@@ -1534,7 +1566,7 @@ impl NativeSession{
             if late_global.is_some(){answer["artworkContextFusion"]["lateGlobalRefinement"]=json!("asterion.artwork-late-global-field/1");}
             if let Some(receipt)=global_reference_receipt{answer["artworkContextFusion"]["wholeParent"]=receipt;}
             if let Some(receipt)=physical_reference_receipt{answer["artworkContextFusion"]["physicalReference"]=json!({"schema":physical_reference::RECEIPT,"source":receipt["source"],"projectionSha256":receipt["projectionSha256"],"physicalReceiptSha256":q["artworkOverview"]["physicalReceiptSha256"],"samplingComplete":true,"artisticAcceptance":"unreviewed"});}}
-        if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(if texture_requested{0}else{steps.unwrap_or(regional_steps)});if texture_requested{answer["artworkTextureCodec"]=json!(true);if packed_requested{answer["artworkTexturePacked"]=json!(true);}}if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}
+        if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(if texture_requested{0}else{steps.unwrap_or(regional_steps)});if texture_requested{answer["artworkTextureCodec"]=json!(true);if packed_requested{answer["artworkTexturePacked"]=json!(true);if trained_texture{answer["artworkTrainedTextureInput"]=json!({"schema":crate::native_artwork_texture::SERVING,"scale":texture_scale,"trainingTargetsAllocated":false});}}}if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}
         if studio{answer["artworkHead"]=json!(label);if correction{answer["artworkCorrection"]=json!(true);}}
         if lattice_decode{
             answer["artworkSteps"]=json!(0);
