@@ -164,7 +164,7 @@ internal object NexusArtworkTrainingSetup {
     /** The last successfully acquired sibling and exact previously learned
      * population. It can be an independently retained candidate; never invent
      * a cursor from scheduler progress or silently restart if it is missing. */
-    internal data class Prior(val proof:JSONObject){
+    internal data class Prior(val proof:JSONObject,val candidateSha:String?=null,val capturePin:String?=null){
         val job get()=proof.getString("job")
         val requestDigest get()=proof.getString("requestDigest")
         val creator get()=proof.getString("creatorSha")
@@ -218,7 +218,22 @@ internal object NexusArtworkTrainingSetup {
             ?:error("The earlier Artwork learning has no single retained construction population")
         return Prior(JSONObject().put("job",g.job).put("requestDigest",b.getString("requestDigest")).put("creatorSha",creator)
             .put("sourceNamespace",g.namespace).put("sourceRevision",g.revision).put("targetNamespace",g.request.getString("namespace"))
-            .put("construction",p.copy(construction)))
+            .put("construction",p.copy(construction)),candidate.getString("sha256"),row.getJSONObject("preparedLibrary").getString("capturePin"))
+    }
+    /** Reuse the same exact parent at census, preparation and dispatch.
+     * Ordinary background training never takes an unaccepted same-capture
+     * candidate as its incumbent. An explicit Train retains its existing
+     * review pathway. */
+    private fun automaticParent(c:Context,profile:String,capture:String,prior:Prior?):Boolean{
+        if(prior==null||prior.capturePin!=capture||prior.candidateSha==null||!NexusArtworkLearning.enabled(c,profile))return false
+        val head=runCatching{NexusIntegratedExecutables.preparationHead(c,profile)}.getOrNull()?:return false
+        return head.sha==prior.candidateSha&&NexusTrainingEvidencePriority.automaticReplayCount(c,prior.job,prior.count)!=null
+    }
+    internal fun artworkCourseParent(c:Context,account:String,capture:String,signal:CancellationSignal,profile:String):Prior?{
+        val explicit=NexusArtworkLearning.explicitTrain(c,profile)
+        val latest=prior(c,account,capture,signal,profile,includeCurrent=true)
+        if(explicit||automaticParent(c,profile,capture,latest))return latest
+        return prior(c,account,capture,signal,profile)
     }
     internal fun learnedDirection(asset:JSONObject):String{
         // Match the source-derived literal direction consumed by native E01.
@@ -684,8 +699,9 @@ internal object NexusArtworkTrainingSetup {
         require(NexusArtworkLearning.enabled(c,profile));val approved=consent(c,scope.account,profile)?:return State.NO_CONSENT
         val capture=NexusLibraryPreparedTraining.capture(scope,catalogue).capturePin
         val explicit=NexusArtworkLearning.explicitTrain(c,profile)
-        val parent=prior(c,scope.account,capture,signal,profile,includeCurrent=explicit)
-        val canTarget=explicit&&parent?.let{NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,Long.MAX_VALUE)!=null}==true
+        val parent=artworkCourseParent(c,scope.account,capture,signal,profile)
+        val automatic=automaticParent(c,profile,capture,parent)
+        val canTarget=(explicit||automatic)&&parent?.let{NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,Long.MAX_VALUE)!=null}==true
         if(NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")==profile&&it.optJSONObject("preparedLibrary")?.optString("account")==scope.account&&
                 it.optJSONObject("preparedLibrary")?.optString("capturePin")==capture&&sameSelection(c,it,profile,scope.account)&&it.optString("state") in setOf("boundary","cancelled","paused","blocked")&&
                 !(canTarget&&it.optString("state")=="boundary"&&it.optJSONObject("receipt")?.optString("phase")=="complete")})return State.ALREADY_STARTED
@@ -693,8 +709,10 @@ internal object NexusArtworkTrainingSetup {
         NexusArtworkTrainingFolder.revalidate(c,NexusArtworkTrainingFolder.selection(c,profile,scope.account))
         val fresh=if(parent==null)null else parts.getValue("construction").getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").getLong("freshConstructionCount")
         val targeted=if(fresh==0L){
-            if(!explicit)return State.NO_NEW_ORIGINALS
-            parent?.let{NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,NexusArtworkTrainingSetup.binding(parts.getValue("construction")).getLong("selectionCount"))}?:return State.NO_NEW_ORIGINALS
+            if(!explicit&&!automatic)return State.NO_NEW_ORIGINALS
+            val available=NexusArtworkTrainingSetup.binding(parts.getValue("construction")).getLong("selectionCount")
+            parent?.let{if(explicit)NexusTrainingEvidencePriority.targetedReplayCount(c,it.job,available)
+                else NexusTrainingEvidencePriority.automaticReplayCount(c,it.job,available)}?:return State.NO_NEW_ORIGINALS
         }else null
         // Independently signed source-only image executable. Train acquires
         // its own weights from the real Library, never invokes File Creator.

@@ -144,11 +144,41 @@ fn encoder_root(graph:&Value,shape:&Value,prefix:&str)->Result<Value>{
         || &rows[split - 1]["id"] != latent
         || &rows[split - 1]["shape"] != shape
         || rows[0]["inputs"][0] != "media"
-        || graph["inputs"].as_object().is_none_or(|m| !(m.len()==1||(m.len()==2&&m.get("texture_source")==m.get("media"))))
     {
         return Err("E_MODEL: acquired visual codec is not the selected flow encoder".into());
     }
+    let inputs=graph["inputs"].as_object().ok_or("E_MODEL: actual codec input roster")?;
+    let media=inputs.get("media").ok_or("E_MODEL: actual acquired original codec input")?;
+    let radiance=crate::owned_artwork_corpus::radiance::EXTENT;
+    for (name,descriptor) in inputs{
+        if name=="media"{continue;}
+        if name=="texture_source"&&descriptor==media{continue;}
+        // Radiance's source-derived support enters only the verified
+        // detached teacher tail. It is never an encoder input. Other
+        // codecs retain their exact historical input roster.
+        if prefix=="parameter/codec."&&name==radiance{
+            let dims=media["shape"].as_array().filter(|v|v.len()==4&&v[0]==1).ok_or("E_MODEL: actual codec radiance source extent")?;
+            let mut expected=media.clone();expected["shape"]=json!([1,1,dims[2],dims[3]]);
+            if descriptor==&expected&&graph["outputs"].as_object().is_some_and(|m|m.keys().any(|k|k.starts_with("observed_radiance_"))){continue;}
+        }
+        return Err("E_MODEL: unrelated acquired codec input".into());
+    }
     let parameter_prefix=format!("{prefix}encoder.");
+    // Prove the extracted actual latent is exclusively source-bound.
+    // The additional authorized teacher cannot introduce a hidden
+    // dependency, nor can a caller smuggle a decoded target into it.
+    let mut produced=std::collections::BTreeSet::new();
+    for (i,node) in rows[..split].iter().enumerate(){
+        let id=node["id"].as_str().ok_or("E_MODEL: actual acquired encoder edge")?;
+        if id!=format!("value/{i:08}"){return Err("E_MODEL: canonical acquired encoder edge".into());}
+        for wire in node["inputs"].as_array().ok_or("E_MODEL: actual acquired encoder operands")?{
+            let key=wire.as_str().ok_or("E_MODEL: actual acquired encoder operand")?;
+            if key!="media"&&!produced.contains(key)&&!(key.starts_with(&parameter_prefix)&&graph["parameters"].get(key).is_some()){
+                return Err("E_MODEL: detached acquired encoder cannot consume teacher/support or unrelated slots".into());
+            }
+        }
+        produced.insert(id);
+    }
     let mut prefix = graph.clone();
     prefix["nodes"]
         .as_array_mut()

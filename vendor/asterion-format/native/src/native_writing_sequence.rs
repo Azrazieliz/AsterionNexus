@@ -7,6 +7,7 @@ use unicode_normalization::{char::is_combining_mark,UnicodeNormalization};
 #[path="native_writing_methodology.rs"]mod methodology;
 #[path="native_writing_revision.rs"]mod revision;
 #[path="native_writing_agenda.rs"]mod agenda;
+#[path="native_writing_future_outline.rs"]mod future_outline;
 
 fn text<'a>(q:&'a Value,key:&str)->Result<&'a str>{
     operative::field(q,key).and_then(|s|if s.trim().is_empty(){Err("E_TYPE: nonempty writing instruction".into())}else{Ok(s)})
@@ -568,6 +569,25 @@ Complete draft to revise:
                     }
                 })?
             }else{(base,Value::Null)};
+            let (capture,future_receipt)=if q["plannedFuturePolicy"]=="actual-outline-intent/1"&&matches!(q["mode"].as_str(),Some("open"|"continue")){
+                let old=b.limits.work;
+                b.limits.work=b.work.saturating_add(old.saturating_sub(b.work)/8);
+                let attempt=b.with_memory_cap(b.limits.memory_bytes/4,|b|{
+                    let bound=self.probe_input_slots("produce/document","tokens",b)?;
+                    future_outline::condition(capture.clone(),q,b,|value,b|{
+                        match self.probe_text("produce/document",&serde_json::to_string(value)?,bound,true,b){
+                            Ok(_)=>Ok(true),Err(e)if e.to_string().starts_with("E_BUDGET: actual native token sequence exceeds")=>Ok(false),Err(e)=>Err(e)
+                        }
+                    })
+                });
+                b.limits.work=old;
+                match attempt{
+                    Ok(v)=>v,
+                    Err(e)if ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|p|e.to_string().starts_with(p))=>{
+                        b.check()?;(capture,json!({"schema":"asterion.writing-future-outline-context/1","state":"resource-pending","futureEventsAsserted":false,"canonicalWrite":false,"qualityAccepted":false}))
+                    },Err(e)=>return Err(e)
+                }
+            }else{(capture,Value::Null)};
             let carriage=narrative_carriage(q,b)?;
             let (capture,agenda_receipt)=if matches!(q["manuscriptAgendaPolicy"].as_str(),Some("same-scope-questions/1"|"attributed-perspectives/2"|"scoped-event-dependencies/3"|"focused-event-recall/4"|"character-objective-recall/5"))&&q["mode"]=="continue"{
                 if let Some(carriage)=&carriage{
@@ -654,6 +674,7 @@ Complete draft to revise:
                 if let Some(report)=result["semanticProduction"].get("manuscriptNarrative"){answer["narrativeConditioning"]=report.clone();}
             }
             if !agenda_receipt.is_null(){answer["narrativeAgenda"]=agenda_receipt;}
+            if !future_receipt.is_null(){answer["futureOutlineConditioning"]=future_receipt;}
             if let Some(receipt)=retake_receipt{answer["methodologyAdaptiveEvidence"]=receipt;}
             if !methodology_guidance.is_null(){
                 let pending=||json!({"schema":"asterion.writing-methodology-observation/1","state":"resource-pending",

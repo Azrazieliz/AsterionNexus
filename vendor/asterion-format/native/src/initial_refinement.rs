@@ -437,6 +437,7 @@ fn admit_voice_component_parent(source:&Value,request:&Value,proof:&Value,parent
     }
     admit_raw_voice_proof(source,proof)
 }
+#[path="initial_writing_library.rs"]mod writing_library;
 // The raw Writing route uses the exact shared intent/sequence lowering,
 // never treats an unlabelled manuscript as a complete semantic lesson.
 pub(super) fn raw_writing_component(q:&Value)->bool{
@@ -444,12 +445,12 @@ pub(super) fn raw_writing_component(q:&Value)->bool{
     q["profile"]=="E07"&&source["purpose"]=="private-component-study"&&source["task"]=="writing.library-continuation"&&source["preparation"]=="verified-original-ordered-utf8-continuation/1"
 }
 pub(super) fn admit_writing_component(q:&Value)->Result<()>{
-    let arch=&q["proposal"]["architecture"];let source=&arch["source"];let graph=&arch["programs"]["writing.library-continuation"];
-    if !raw_writing_component(q)||arch["programs"].as_object().map_or(0,|v|v.len())!=1||
-        format!("{:x}",Sha256::digest(serde_json::to_vec(graph)?))!="40d9baf6679ba91ffbe0e7663abf3a543b05f2b762abd2dfdc0f08542fd91ffa"||
+    let arch=&q["proposal"]["architecture"];let source=&arch["source"];
+    if !raw_writing_component(q)||
         q["proposal"]["acquisition"]["stages"]!=json!([{"entry":"writing.library-continuation","corpus":"writing.library-continuation","inputs":{"brief_tokens":"brief_tokens","tokens":"tokens"},"objectives":[{"class_axis":2,"ignore_index":-100,"kind":"cross_entropy","output":"logits","target":"targets","weight":1}],"weight":1}]){
         return Err("E_MODEL: exact shared Writing continuation lowering".into());
     }
+    writing_library::topology(arch)?;
     let roots=q["authority"]["originals"].as_array().filter(|v|v.len()==1).ok_or("E_EVIDENCE: exact written work")?;
     let samples=q["samples"].as_array().ok_or("E_EVIDENCE: actual written observations")?;
     let windows=source["literalWindows"].as_array().filter(|v|!v.is_empty()&&v.len()==samples.len()).ok_or("E_EVIDENCE: ordered source spans")?;
@@ -464,10 +465,14 @@ pub(super) fn admit_writing_component(q:&Value)->Result<()>{
         }
         previous=Some(end);
     }
+    writing_library::literals(windows,samples)?;
     Ok(())
 }
 fn admit_writing_parent(source:&Value,request:&Value,proof:&Value,parent:&Parent<'_>)->Result<()>{
     admit_writing_component(source)?;admit_writing_component(request)?;
+    if source["proposal"]["architecture"]["source"]["ownedArchitecture"]!=request["proposal"]["architecture"]["source"]["ownedArchitecture"]{
+        return Err("E_INCOMPATIBLE: continued Writer library topology changed".into())
+    }
     if proof["phase"]!="private-component-acquisition"||proof["gradientMovement"]!=true||
         request["proposal"]["architecture"]["source"]["componentWritingParent"]!=acoustic_parent_pin(source,parent){
         return Err("E_INCOMPATIBLE: exact completed Writing component parent required".into());
@@ -563,7 +568,7 @@ fn full_writing_target(q:&Value)->bool{
     q["profile"]=="E07"&&source["purpose"]=="initial-owned-acquisition"&&source.get("componentWritingInitialization").is_some()
 }
 fn writing_transfer_name(name:&str)->bool{
-    name.starts_with("parameter/intent.")||name.starts_with("parameter/blocks.0.")||matches!(name,"parameter/logits.weight"|"parameter/norm.weight"|"parameter/tokens.weight")
+    name.starts_with("parameter/intent.")||name.starts_with("parameter/blocks.")||matches!(name,"parameter/logits.weight"|"parameter/norm.weight"|"parameter/tokens.weight")
 }
 fn writing_transfer_plan(source:&Value,request:&Value,proof:&Value,parent:&Parent<'_>,old:&owned_graph::Checked,new:&owned_graph::Checked)->Result<(Value,BTreeSet<String>,BTreeSet<String>)>{
     admit_writing_component(source)?;
@@ -576,7 +581,7 @@ fn writing_transfer_plan(source:&Value,request:&Value,proof:&Value,parent:&Paren
     let old_catalog=old.parameters.as_object().ok_or("E_MODEL: Writing language bank")?;
     let catalog=new.parameters.as_object().ok_or("E_MODEL: full Writing parameter bank")?;
     let transferred:BTreeSet<String>=catalog.keys().filter(|n|writing_transfer_name(n)).cloned().collect();
-    if transferred.len()!=50||old_catalog.len()!=transferred.len()||transferred.iter().any(|name|old_catalog.get(name)!=catalog.get(name)){
+    if transferred.len()!=writing_library::transferred_count(&request["proposal"]["architecture"]["source"])?||old_catalog.len()!=transferred.len()||transferred.iter().any(|name|old_catalog.get(name)!=catalog.get(name)){
         return Err("E_INCOMPATIBLE: exact shared Writing parameter descriptors changed".into());
     }
     let fresh:BTreeSet<String>=catalog.keys().filter(|n|!transferred.contains(*n)).cloned().collect();
@@ -591,7 +596,7 @@ pub(super) fn check_writing_transfer_record(record:&Value,request:&Value)->Resul
     let catalog=request["proposal"]["architecture"]["parameters"].as_object().ok_or("E_MODEL: Writing target catalog")?;
     let transferred:BTreeSet<String>=catalog.keys().filter(|n|writing_transfer_name(n)).cloned().collect();
     let fresh:BTreeSet<String>=catalog.keys().filter(|n|!transferred.contains(*n)).cloned().collect();
-    if transferred.len()!=50||fresh.is_empty()||record["transferred"]!=json!(transferred)||record["fresh"]!=json!(fresh)||record["newLearnedParameters"]!=json!(fresh.len()){
+    if transferred.len()!=writing_library::transferred_count(&request["proposal"]["architecture"]["source"])?||fresh.is_empty()||record["transferred"]!=json!(transferred)||record["fresh"]!=json!(fresh)||record["newLearnedParameters"]!=json!(fresh.len()){
         return Err("E_INTEGRITY: shared Writing language and fresh specialist parameter roster".into());
     }
     Ok(fresh)

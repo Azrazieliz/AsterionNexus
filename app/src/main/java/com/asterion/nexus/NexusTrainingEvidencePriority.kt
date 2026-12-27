@@ -25,12 +25,12 @@ internal object NexusTrainingEvidencePriority {
     fun exact(policy:String)=policy==POLICY||policy==RESOURCE_POLICY||policy==TIME_POLICY||policy==DIRECTION_POLICY||policy==COVERAGE_POLICY
     fun supports(policy:String)=exact(policy)||policy==PREVIOUS_POLICY||policy==LEGACY_POLICY
     private val protocol=NexusCorpusProtocol
-    private class Database(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-learning-evidence-priority-v1.sqlite",null,5){
+    private class Database(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-learning-evidence-priority-v1.sqlite",null,6){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE stage(job TEXT NOT NULL,name TEXT NOT NULL,mean REAL NOT NULL,observations INTEGER NOT NULL,last_step INTEGER NOT NULL,PRIMARY KEY(job,name))")
             db.execSQL("CREATE TABLE evidence(job TEXT NOT NULL,sha TEXT NOT NULL,name TEXT NOT NULL,score REAL NOT NULL,observations INTEGER NOT NULL,PRIMARY KEY(job,sha,name))")
             db.execSQL("CREATE INDEX evidence_job_sha ON evidence(job,sha)")
-            createAdaptive(db);createExactViews(db);createResources(db);createDirectional(db)
+            createAdaptive(db);createExactViews(db);createResources(db);createDirectional(db);createCourseProgress(db)
         }
         private fun createAdaptive(db:SQLiteDatabase){
             // The bank is an independently acquired lineage, never a global
@@ -53,8 +53,11 @@ internal object NexusTrainingEvidencePriority {
         private fun createDirectional(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE directional_evidence(bank TEXT NOT NULL,sha TEXT NOT NULL,name TEXT NOT NULL,objective TEXT NOT NULL,net_gain REAL NOT NULL,regression REAL NOT NULL,paired INTEGER NOT NULL,priority REAL NOT NULL,PRIMARY KEY(bank,sha,name,objective))")
         }
+        private fun createCourseProgress(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE course_direction(job TEXT NOT NULL,sha TEXT NOT NULL,name TEXT NOT NULL,objective TEXT NOT NULL,gain REAL NOT NULL,regression REAL NOT NULL,paired INTEGER NOT NULL,PRIMARY KEY(job,sha,name,objective))")
+        }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(old in 1..4&&new==5)
+            require(old in 1..5&&new==6)
             if(old==1)createAdaptive(db)
             if(old<=2){
                 createExactViews(db)
@@ -65,7 +68,8 @@ internal object NexusTrainingEvidencePriority {
             if(old<=3)createResources(db)
             // Historical absolute loss changes carry no direction, so no
             // old oscillation is retroactively labelled improvement.
-            createDirectional(db)
+            if(old<=4)createDirectional(db)
+            createCourseProgress(db)
         }
     }
     private val resourceJoin=" LEFT JOIN resource_evidence r ON r.bank=e.bank AND r.sha=e.sha AND r.name=e.name AND r.objective=e.objective LEFT JOIN resource_stage w ON w.bank=e.bank AND w.name=e.name AND w.objective=e.objective"
@@ -278,6 +282,17 @@ internal object NexusTrainingEvidencePriority {
                         db.execSQL("INSERT OR REPLACE INTO exact_view_evidence(bank,sha,name,objective,difficulty,paired_change,priority,observations,paired,views) VALUES(?,?,?,?,?,?,?,?,?,?)",
                             arrayOf(inherited,sha,stage,objective,exactDifficulty,pairSignal,exactPriority,exactN,pairN,viewN))
                         val signed=signedPairedChange(actualView.takeIf{beforeView!=null},actualView,beforeView,loss)
+                        if(signed!=null){
+                            val local=db.rawQuery("SELECT gain,regression,paired FROM course_direction WHERE job=? AND sha=? AND name=? AND objective=?",
+                                arrayOf(job,sha,stage,objective)).use{if(it.moveToFirst())Triple(it.getDouble(0),it.getDouble(1),it.getLong(2))else null}
+                            val n=Math.addExact(local?.third?:0L,1L)
+                            val mean=local?.first?:0.0;val bad=local?.second?:0.0
+                            // Cumulative, not fading, within this exact course:
+                            // earlier regressions cannot be forgotten by the
+                            // inherited bank's moving average.
+                            db.execSQL("INSERT OR REPLACE INTO course_direction(job,sha,name,objective,gain,regression,paired) VALUES(?,?,?,?,?,?,?)",
+                                arrayOf(job,sha,stage,objective,mean+(signed-mean)/n,bad+((-signed).coerceAtLeast(0.0)-bad)/n,n))
+                        }
                         val direction=db.rawQuery("SELECT net_gain,regression,paired FROM directional_evidence WHERE bank=? AND sha=? AND name=? AND objective=?",
                             arrayOf(inherited,sha,stage,objective)).use{if(it.moveToFirst())Triple(it.getDouble(0),it.getDouble(1),it.getLong(2))else null}
                         if(signed!=null||direction!=null){
@@ -354,6 +369,22 @@ internal object NexusTrainingEvidencePriority {
             minOf(available,priority.coerceAtLeast(1L))
         }}.getOrNull()?:localizedTarget
     }
+    /** Unattended courses need current-course same-objective, same-view
+     * evidence of improvement rather than historical improvements or tied
+     * difficulty. Reuse the exact objective roster; never restart a full
+     * population purely because the Library is unchanged. */
+    fun automaticReplayCount(c:Context,job:String,available:Long):Long?{
+        if(available<=1)return null
+        val useful=runCatching{Database(c).use{h->
+            val db=h.readableDatabase;val lineage=bank(db,job)?:return@use 0L
+            db.rawQuery("SELECT COUNT(DISTINCT d.sha) FROM course_direction d JOIN current_objective o ON o.bank=? AND d.name=o.name AND d.objective=o.objective WHERE d.job=? AND d.paired>0 AND d.gain>d.regression AND d.gain>0",
+                arrayOf(lineage,job)).use{require(it.moveToFirst());it.getLong(0)}
+        }}.getOrNull()?:return null
+        if(useful<=0)return null
+        val directed=targetedReplayCount(c,job,available)?:return null
+        return minOf(useful,directed,available-1).takeIf{it>0}
+    }
+
     class Reader(c:Context,private val job:String,private val policy:String=LEGACY_POLICY,private val soundGroup:String?=null,private val animationGroup:String?=null):java.io.Closeable {
         private val helper=Database(c)
         private val localized=NexusArtworkLocalizedReplay.Reader(c,job)

@@ -531,6 +531,61 @@ internal object NexusWritingSequence {
             }}
             if(previous!=null&&specialistJournal!=null)require(p.canonical(specialistRoute)==p.canonical(previous.textSpecialistRoute)){"The retained manuscript uses a different acquired specialist route."}
             specialistRoute?.let{NexusTextSpecialistRouting.check(it,pin);receipt.put("textSpecialistRoute",it)}
+            // The learned outline is a provisional future plan, never
+            // narrator truth. Retain an exact admitted roster per section so
+            // a resumed manuscript cannot silently change its foreshadowing
+            // context because current memory availability changed.
+            fun futureOutline(index:Int):JSONArray{
+                if(signed!=null||plan.creative==null||plan.outline.isEmpty()||
+                    plan.outline.any{it.planningPolicy!="acquired-outline-context/2"}||index>=plan.outline.lastIndex)return JSONArray()
+                val journal=AtomicFile(File(base,"$id.$index.future-outline"))
+                fun source(number:Int):NexusWritingSemanticRecall.Source{
+                    val row=plan.outline[number-1]
+                    return NexusWritingSemanticRecall.Source(number,row.digest,row.narrativeObservation?.let(::JSONObject))
+                }
+                fun wire(number:Int):JSONObject{
+                    val row=plan.outline[number-1]
+                    return JSONObject().put("section",number).put("literal",row.literal).put("literalSha256",row.digest)
+                        .put("provisionalPlan",true).put("operationDigest",row.operation).put("capturedSha256",row.captured)
+                        .put("complete",row.complete).apply{row.narrativeObservation?.let{put("observation",JSONObject(it))}}
+                }
+                val frozen=NexusPhoneReview.load(journal)
+                val roster=if(frozen!=null){
+                    require(frozen.getString("schema")=="nexus.writing-future-outline/1"&&frozen.getString("plan")==id&&frozen.getInt("section")==index+1)
+                    val rows=frozen.getJSONArray("sources")
+                    (0 until rows.length()).map{i->rows.getJSONObject(i).let{row->
+                        val number=row.getInt("section");require(number in index+2..plan.outline.size&&row.getString("sha256")==plan.outline[number-1].digest)
+                        number
+                    }}.also{require(it==it.distinct().sorted())}
+                }else{
+                    val free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
+                    var allowance=minOf(max/16,free/24).coerceAtLeast(0L)
+                    val eligible=(index+2..plan.outline.size)
+                    val query=NexusWritingMemory.profile(plan.outline[index].literal)
+                    val candidates=eligible.mapNotNull{number->
+                        signal.throwIfCanceled()
+                        val row=plan.outline[number-1]
+                        val bytes=p.utf8(row.literal).size.toLong()+(row.narrativeObservation?.let{p.utf8(it).size.toLong()}?:0L)+512L
+                        if(bytes !in 1..allowance)null else NexusWritingMemory.Passage(number,row.digest,bytes,
+                            NexusWritingMemory.matching(memoryProfiles.acquire(row.digest){row.literal},query))
+                    }
+                    val typed=NexusWritingSemanticRecall.evidence(query,source(index+1),source(1),
+                        eligible.map(::source),free/16,trajectoryAware=true)
+                    val ranked=NexusWritingMemory.select(query,candidates,allowance,typed).map{it.section}
+                    val selected=mutableSetOf<Int>()
+                    val bySection=candidates.associateBy{it.section}
+                    for(number in (listOf(index+2,plan.outline.size)+ranked).distinct()){
+                        val count=bySection[number]?.bytes?:continue
+                        if(count<=allowance){allowance-=count;selected+=number}
+                    }
+                    selected.sorted().also{numbers->
+                        current()
+                        NexusPhoneReview.save(journal,JSONObject().put("schema","nexus.writing-future-outline/1").put("plan",id)
+                            .put("section",index+1).put("sources",JSONArray(numbers.map{number->JSONObject().put("section",number).put("sha256",plan.outline[number-1].digest)})))
+                    }
+                }
+                return JSONArray(roster.map(::wire))
+            }
             fun render(mode:String,index:Int,direction:String?,opening:String?,previousText:String?,draft:String?,change:String?=null,
                        earlier:JSONArray?=null,semantic:JSONArray?=null):JSONObject{
                 NexusPhoneBudget.ready(c,signal)
@@ -550,6 +605,11 @@ internal object NexusWritingSequence {
                             if(signed==null&&plan.creative!=null&&plan.earlier.isEmpty())put("retrievalContinuity",true)
                         }
                     }
+                if(mode=="open"||mode=="continue"){
+                    val future=futureOutline(index)
+                    if(future.length()>0)request.put("plannedFuturePolicy","actual-outline-intent/1").put("plannedFuture",future)
+                        .put("sectionOrdinal",index+1)
+                }
                 specialistRoute?.let{request.put("textSpecialistRoute",it)}
                 if(adaptiveMethodology!=null)request.put("methodologyAdaptiveRevision",adaptiveMethodology)
                 if(narrativeTrajectories)request.put("manuscriptTrajectoryPolicy","source-state-trajectories/1")

@@ -105,7 +105,7 @@ internal object NexusCreatorSuccession {
             report.getString("parentCheckpoint") == old.getString("parent") &&
             report.getString("checkpoint") == checkpoint && proof.getString("certificateDigest") == certificate &&
             proof.getString("candidate") == next.getString("revision") && proof.getString("baseline") == old.getString("revision") &&
-            proof.getString("namespace") == old.getString("namespace") && dependencies.getString("E07") == next.getString("interpreter"))
+            proof.getString("namespace") == old.getString("namespace") && dependencies.optString("E07") == next.getString("interpreter"))
         require(replay.getString("schema") == "nexus.campaign-replay/1" && replay.getString("profile") == "E09" &&
             replay.getString("candidate") == candidate && replay.getString("token") == token &&
             replay.getString("report") == digest && p.sha.matches(replay.getString("observation")))

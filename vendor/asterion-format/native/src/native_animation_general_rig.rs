@@ -513,6 +513,10 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
         "fitSquaredErrorBefore":morph_witness.fit_before,"fitSquaredErrorAfter":morph_witness.fit_after,
         "heldoutSquaredErrorBefore":morph_witness.held_before,"heldoutSquaredErrorAfter":morph_witness.held_after,
         "originalMorphBasisAndDefaultControlsPreserved":true,"actualPosedFaceCollapseChecked":true,
+        "completeOriginalCrossPartContactSceneRetained":opening.complete_contact_scene(),
+        "exactCrossPartContactChecks":morph_witness.contact_checked,"contactRejectedControlProposals":morph_witness.contact_rejected,
+        "contactCorrectedShorterShapeUpdates":morph_witness.contact_shortened,"contactDeferredForActualGrant":morph_witness.contact_deferred,
+        "continuousSweptOrSamePartContactEstablished":false,
         "sourceVisibilityAndMeasuredFieldSupportRequired":true,"independentDepthMotionObserved":false,
         "continuousMorphIdentityIndependentlyEstablished":false,"posedSelfIntersectionOrContinuousContactVerified":false});}
     if let Some(opening)=terminal_active{witness["actualTerminalSurfaceMotion"]=json!({"schema":"asterion.e04-registered-terminal-surface-motion/1",
@@ -692,7 +696,7 @@ fn produce_with_response(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bo
             let row=rows(&e["intervals"])?.first().ok_or("E_SCOPE: actual first anchor interval")?;
             let points=motion_field::MotionField::read(row,canvas,&field,b,c)?.source_points();
             if doc.nodes().any(|node|rig.order.contains(&node.index())&&node.mesh().is_some_and(|mesh|mesh.primitives().any(|p|p.morph_targets().len()>0))){
-                Ok((None,morph_motion::Opening::read(&rig,&doc,bin,camera,&points,b,c)?))
+                Ok((None,morph_motion::Opening::read(&rig,&doc,bin,camera,&points,frames,b,c)?))
             }else{Ok((terminal_motion::Opening::read(&rig,&doc,bin,camera,&points,b,c)?,None))}
         });b.max_work=limit;
         match result{

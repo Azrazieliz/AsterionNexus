@@ -100,8 +100,9 @@ internal object NexusImprovementCampaign {
             val extent=store.writingWindow(c)
             if(extent !in NexusWritingWindows.choices)basis.put("windowDimensions",org.json.JSONArray().put(extent.first).put(extent.second))
         }
+        else if(NexusJointActivation.direct(profile,journal))basis.put("interpreter","")
         else basis.put("interpreter",checkNotNull(store.operationalJournal(c,"E07")){
-            "Prepare the learned Writing interpreter first."
+            "Recover this historical edition’s embedded Writing interpreter first."
         }.getString("checkpointSha256"))
         return basis
     }
@@ -677,8 +678,9 @@ internal object NexusImprovementCampaign {
             (!s.has("checkpoint")||journal.getString("checkpointSha256")==s.getString("checkpoint"))){
             "The reviewed trial is not the signed campaign successor."
         }
-        if(pin.profile!="E07")require(journal.getString("resolverCheckpoint")==owner.getString("interpreter"))
-        else require(!journal.has("resolverCheckpoint"))
+        if(pin.profile=="E07")require(!journal.has("resolverCheckpoint"))
+        else if(owner.getString("interpreter").isEmpty())require(NexusJointActivation.direct(pin.profile,journal))
+        else require(journal.getString("resolverCheckpoint")==owner.getString("interpreter"))
         s.put("trial",pin.sha).put("checkpoint",journal.getString("checkpointSha256"))
     }
 

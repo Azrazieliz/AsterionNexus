@@ -8,10 +8,12 @@ import kotlin.math.*
 /** Deterministic, non-musical acoustic exercises, not real vocal identity. */
 internal object NexusVoiceLabSignals {
     const val RATE=48000
-    internal val constructionFamilies=listOf("open-resonance","nasal-resonance","breath-pulse","low-resonance")
-    internal val sealedFamilies=listOf("narrow-resonance","rough-phonation","aperiodic-breath")
+    internal val constructionFamilies=listOf("open-resonance","nasal-resonance","breath-pulse","low-resonance")+NexusVoiceLabArticulator.learningFamilies
+    internal val sealedFamilies=listOf("narrow-resonance","rough-phonation","aperiodic-breath")+NexusVoiceLabArticulator.testingFamilies
     internal val correctiveFamilies=setOf("dynamic-envelope","periodic-control","spectral-transition")
     internal fun waveform(family:String,round:String):ByteArray{
+        if(family in NexusVoiceLabArticulator.learningFamilies+NexusVoiceLabArticulator.testingFamilies)
+            return NexusVoiceLabArticulator.waveform(family,round,RATE)
         if(family.removeSuffix("-holdout") in correctiveFamilies)return corrective(family,round)
         require(family in constructionFamilies+sealedFamilies)
         val seed=MessageDigest.getInstance("SHA-256").digest("$family/$round".toByteArray(Charsets.UTF_8)).take(6).fold(0L){n,b->(n shl 8) or (b.toLong() and 255)}

@@ -45,7 +45,7 @@ fn edition_vector(q:&Value,side:&str,b:&mut Budget<'_>)->Result<BTreeMap<String,
     let binding=&q["edition"][side];
     let pins:BTreeMap<String,String>=serde_json::from_value(binding["dependencies"].clone())?;
     let profile=operative::field(q,"profile")?;
-    let resolver=match pins.get("E07"){Some(pin)=>pin.as_str(),None if profile=="E06"=>"",_=>return Err("E_INCOMPLETE: embedded E07 checkpoint".into())};
+    let resolver=match pins.get("E07"){Some(pin)=>pin.as_str(),None if matches!(profile,"E06"|"E09")=>"",_=>return Err("E_INCOMPLETE: embedded E07 checkpoint".into())};
     let session=open(q,side,b)?;
     // An empty resolver is allowed only for a physically reopened signed
     // direct Voice edition with no interpreter export.
@@ -114,8 +114,8 @@ fn freeze(q:&Value,id:&str,rows:&[Value],a:&Authority,state:&mut State,parent:Op
     let sensor=modalities::instrument(operative::field(q,"profile")?,q.get("edition").is_some())?;
     let dependencies_before=edition_vector(q,"baseline",b)?;
     let dependencies_after=edition_vector(q,"candidate",b)?;
-    if sensor.profile=="E06"&&sensor.whole&&dependencies_before.contains_key("E07")!=dependencies_after.contains_key("E07"){
-        return Err("E_SCOPE: compare like-for-like direct Voice or interpreted editions".into())
+    if matches!(sensor.profile,"E06"|"E09")&&sensor.whole&&dependencies_before.contains_key("E07")!=dependencies_after.contains_key("E07"){
+        return Err("E_SCOPE: compare like-for-like direct or interpreted editions".into())
     }
     if sensor.whole&&rows.iter().any(|r|r["case"]["utterance"].as_str().is_none_or(|s|s.trim().is_empty())){
         return Err("E_SCOPE: an independent language request is required for every production case".into())
@@ -416,6 +416,12 @@ fn observe(q:&Value,a:&Authority,id:&str,index:usize,row:&Value,side:&str,b:&mut
                     let producer=open(q,side,b)?;producer.phone_edition("E06","",b)?;drop(producer);
                     interpreted=Some(operative::digest("phone-direct-voice-input/1",&expected)?);
                     input_field="directInput";probe["case"]=expected;
+                }else if q["profile"]=="E09"&&binding["dependencies"].get("E07").is_none(){
+                    // The Creator directly receives the frozen public brief
+                    // and kind, never the independent targets or solutions.
+                    let producer=open(q,side,b)?;producer.phone_edition("E09","",b)?;drop(producer);
+                    interpreted=Some(operative::digest("phone-direct-creator-input/1",&expected)?);
+                    input_field="directInput";probe["case"]=expected;
                 }else{
                     let resolved={
                         let interpreter=open(q,dependencies(index,width(q)),b)?;
@@ -537,8 +543,9 @@ fn trial(a:&Authority,allocation:&Allocation,contract:&Contract,row:&Value,index
     if sensor.whole&&row["case"].get("utterance").is_some(){
         let mut expected=row["case"].clone();
         expected.as_object_mut().ok_or("E_TYPE: expected production arguments")?.remove("utterance");
-        let direct=contract.profile=="E06"&&!contract.dependencies_before.contains_key("E07")&&!contract.dependencies_after.contains_key("E07");
-        let (domain,field,role)=if direct{("phone-direct-voice-input/1","directInput","asterion.voice.direct-input")}
+        let direct=!contract.dependencies_before.contains_key("E07")&&!contract.dependencies_after.contains_key("E07");
+        let (domain,field,role)=if direct&&contract.profile=="E06"{("phone-direct-voice-input/1","directInput","asterion.voice.direct-input")}
+            else if direct&&contract.profile=="E09"{("phone-direct-creator-input/1","directInput","asterion.creator.direct-input")}
             else{("phone-interpreted-input","resolvedInput","asterion.request.resolve")};
         let digest=operative::digest(domain,&expected)?;
         if observation[field]!=digest{return Err("E_INTEGRITY: missing matched production input".into())}

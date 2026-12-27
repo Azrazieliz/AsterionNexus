@@ -86,12 +86,17 @@ fn proposal_markers(a:&Authority,row:&Value,excluded:&BTreeSet<String>,reserved:
 fn observe_proposals(q:&Value,side:&str,row:&Value,index:usize,owner:&Value,b:&mut Budget<'_>,
                      flag:&Arc<AtomicBool>)->Result<Value>{
     let dependency=dependencies(index,width(q));
-    let resolver=operative::field(&q["edition"][dependency]["dependencies"],"E07")?;
+    let resolver=q["edition"][dependency]["dependencies"].get("E07").and_then(Value::as_str).unwrap_or("");
     let mut receipts=Vec::new();
     for (sample,kind) in packet(row)?.iter().zip(KINDS){
         b.check()?;
         let case=&sample["case"];
-        let input=open(q,dependency,b)?.phone_interpret_proposal(operative::field(case,"utterance")?,resolver,kind,b,flag.clone())?;
+        let input=if resolver.is_empty(){
+            // Same public controls as ordinary direct Creator production.
+            // The separately bound question and assertions stay with the host.
+            open(q,side,b)?.phone_edition("E09","",b)?;
+            json!({"brief":case["brief"],"argument":kind})
+        }else{open(q,dependency,b)?.phone_interpret_proposal(operative::field(case,"utterance")?,resolver,kind,b,flag.clone())?};
         if input!=json!({"brief":case["brief"],"argument":kind}){
             return Err("E_INTERPRETATION: Creator request differs from the frozen proposal task".into())
         }
@@ -100,7 +105,7 @@ fn observe_proposals(q:&Value,side:&str,row:&Value,index:usize,owner:&Value,b:&m
         let mut receipt=b.with_memory_cap(free,|b|{
             open(q,side,b)?.phone_creator_proposal(owner,&input,&sample["target"],b,flag.clone())
         })?;
-        receipt["resolved"]=json!(operative::digest_metered("phone-interpreted-input",&input,&mut |n|b.charge(n,0))?);
+        receipt["resolved"]=json!(operative::digest_metered(if resolver.is_empty(){"phone-direct-creator-input/1"}else{"phone-interpreted-input"},&input,&mut |n|b.charge(n,0))?);
         receipts.push(receipt);
     }
     Ok(json!({"resolver":resolver,"deliveries":receipts}))
@@ -114,7 +119,7 @@ fn failures(row:&Value,receipts:&Value,resolver:&str,b:&mut Budget<'_>)->Result<
     for (sample,delivery) in packet(row)?.iter().zip(deliveries){
         let case=&sample["case"];
         let task=json!({"brief":case["brief"],"argument":case["argument"]});
-        let resolved=operative::digest_metered("phone-interpreted-input",&task,&mut |n|b.charge(n,0))?;
+        let resolved=operative::digest_metered(if resolver.is_empty(){"phone-direct-creator-input/1"}else{"phone-interpreted-input"},&task,&mut |n|b.charge(n,0))?;
         let sha=operative::field(delivery,"output")?;
         modalities::physical(sha)?;
         if delivery["kind"]!=case["argument"]||delivery["resolved"]!=resolved||!distinct.insert(sha){
@@ -147,7 +152,7 @@ pub(super) fn vector(q:&Value,pins:&BTreeMap<String,String>,b:&mut Budget<'_>)->
     let competing=&binding["competing"];
     if binding["issuePrivate"]!=true||binding["schema"]!="nexus.composition-consumer/1"||consumer["profile"]!="E01"||competing["profile"]!="K03"||
         consumer["namespace"]==competing["namespace"]||consumer["namespace"]==q["target"]["namespace"]||
-        competing["namespace"]==q["target"]["namespace"]||pins.len()!=4||
+        competing["namespace"]==q["target"]["namespace"]||pins.len()!=(if pins.contains_key("E07"){4}else{3})||
         pins.get("consumer:E01").map(String::as_str)!=Some(operative::field(consumer,"sha256")?)||
         pins.get("consumer:E07").map(String::as_str)!=Some(operative::field(consumer,"resolver")?)||
         pins.get("competing:K03").map(String::as_str)!=Some(operative::field(competing,"sha256")?){
@@ -447,7 +452,7 @@ pub(super) fn observe(q:&Value,side:&str,resolved:&Value,row:&Value,a:&Authority
         "published":false,"evaluatorOnly":true});
     if layout{receipt["progressiveExport"]=produced["progressiveExport"].clone();}
     if let Some(packet)=proposals{
-        let resolver=operative::field(&q["edition"][dependencies(index,width(q))]["dependencies"],"E07")?;
+        let resolver=q["edition"][dependencies(index,width(q))]["dependencies"].get("E07").and_then(Value::as_str).unwrap_or("");
         errors["creatorProposalFailures"]=json!(failures(row,&packet,resolver,b)?);
         receipt["creatorProposals"]=packet;
     }
@@ -473,7 +478,7 @@ fn fixed(receipt:&Value,b:&mut Budget<'_>)->Result<String>{
 pub(super) fn verify(a:&Authority,id:&str,index:usize,observation:&Value,row:&Value,dependencies:&Value,b:&mut Budget<'_>)->Result<()>{
     let receipt=&observation["downstream"];
     if row.get("creatorProposals").is_some(){
-        let count=failures(row,&receipt["creatorProposals"],operative::field(dependencies,"E07")?,b)?;
+        let count=failures(row,&receipt["creatorProposals"],dependencies.get("E07").and_then(Value::as_str).unwrap_or(""),b)?;
         if observation["errors"]["creatorProposalFailures"]!=count{return Err("E_INTEGRITY: changed Creator proposal verdict".into())}
     }else if receipt.get("creatorProposals").is_some()||observation["errors"].get("creatorProposalFailures").is_some(){
         return Err("E_SCOPE: unsolicited Creator proposal observation".into())

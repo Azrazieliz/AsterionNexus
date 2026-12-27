@@ -268,7 +268,7 @@ internal object NexusCreatorReview {
     }
 
     fun pins(vector:JSONObject,control:JSONObject){
-        require(vector.length()==1&&vector.has("E07"))
+        require(vector.length()==0||vector.length()==1&&vector.has("E07"))
         val consumer=control.getJSONObject("consumer")
         vector.put("consumer:E01",consumer.getString("sha256")).put("consumer:E07",consumer.getString("resolver"))
             .put("competing:K03",control.getJSONObject("competing").getString("sha256"))

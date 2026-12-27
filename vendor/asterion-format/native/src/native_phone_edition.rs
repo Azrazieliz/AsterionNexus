@@ -23,6 +23,9 @@ impl NativeSession{
             else if profile=="E06"&&resolver.is_empty(){
                 acquisition["directVoiceOnly"]==true&&acquisition["requestInterpreter"]=="not-included"&&
                     acquisition.get("requestResolver").is_none()&&!m.exports.contains_key("asterion.request.resolve")&&m.exports.contains_key("plan/voice")
+            }else if profile=="E09"&&resolver.is_empty(){
+                acquisition["directCreatorOnly"]==true&&acquisition["requestInterpreter"]=="not-included"&&
+                    acquisition.get("requestResolver").is_none()&&!m.exports.contains_key("asterion.request.resolve")&&m.exports.contains_key("produce/knowledge-proposal")
             }else{!resolver.is_empty()&&acquisition["requestResolver"]["checkpointSha256"]==resolver};
         if acquisition["profile"]!=profile||!pinned{
             return Err("E_STALE: embedded interpreter does not match the authorized closure".into())
