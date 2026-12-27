@@ -104,6 +104,35 @@ internal object NexusCapacityGrowthPlanner {
         return if(dense==null)compact?:basic else if(compact!=null&&compact.width>=dense.width&&compact.depth>=dense.depth&&
             (compact.width>dense.width||compact.depth>dense.depth))compact else dense
     }
+    /** Ordinary independently measured corrective work first tries a compact
+     * neutral branch at the actual semantic feature width. This is an
+     * experiment, not a model ceiling or a parameter-count milestone. A
+     * later independent result may select another branch or explicit growth. */
+    fun experiment(current:Long,channels:Long,positions:Long,contextual:Boolean,grant:Grant):Branch?{
+        require(current>0&&channels>0&&positions>0)
+        var width=minOf(channels,Int.MAX_VALUE.toLong()).toInt()
+        while(width>0){
+            val w=width.toLong();val heads=if(contextual)autoHeads(width)else 0
+            val rank=if(contextual)maxOf(heads.toLong(),w/8/heads*heads)else 0L
+            val hidden=if(contextual)compactHiddenRank(w)else 0L
+            val actual=runCatching{
+                val base=deepParameters(channels,w,1)
+                val ff=if(hidden>0)Math.multiplyExact(Math.multiplyExact(2L,w),hidden)else Math.multiplyExact(w,w)
+                val layer=Math.addExact(Math.addExact(ff,w),Math.multiplyExact(Math.multiplyExact(4L,w),rank))
+                val added=Math.addExact(base,layer)
+                val storage=Math.multiplyExact(added,40L)
+                val activation=Math.multiplyExact(Math.multiplyExact(positions,Math.addExact(Math.addExact(w,rank),hidden)),32L)
+                val work=Math.addExact(Math.multiplyExact(added,Math.multiplyExact(positions,8L)),
+                    Math.multiplyExact(Math.multiplyExact(Math.multiplyExact(positions,positions),rank),8L))
+                if(storage>grant.additionalStorageBytes||activation>grant.activeWorkspaceBytes||work>grant.sliceWork)null
+                else Branch(current,Math.addExact(current,added),width,2,added,Math.multiplyExact(added,20L),storage,
+                    activation,work,1,heads,rank.toInt(),hidden.toInt())
+            }.getOrNull()
+            if(actual!=null)return actual
+            width/=2
+        }
+        return null
+    }
     // Native admission will measure actual kernels; the estimates merely
     // choose a feasible initial proposal, not substitute for performance.
     fun next(current:Long,target:Long,channels:Long,positions:Long,baseDepth:Long,grant:Grant):Branch?{

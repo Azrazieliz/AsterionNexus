@@ -14,7 +14,7 @@ pub(crate) struct Roster{
     directory:PathBuf,tracks:Vec<(String,u64)>,pub workspace:u64,contour_bytes:u64,
 }
 pub(crate) struct Measurement{
-    pub bands:Bands,pub articulation:colour::Observation,pub spread:Option<f64>,pub attack:Option<f64>,pub release:Option<f64>,pub projection:Vec<f64>,
+    pub bands:Bands,pub spatial:Option<f64>,pub articulation:colour::Observation,pub spread:Option<f64>,pub attack:Option<f64>,pub release:Option<f64>,pub projection:Vec<f64>,
     pub observation:Value,pub descriptors:Vec<Value>,
     levels:Vec<f64>,spec:Spec,
 }
@@ -79,7 +79,7 @@ impl Roster{
         Ok(Self{directory,tracks,workspace,contour_bytes})
     }
     fn visit<T>(&self,index:usize,describe:bool,b:&mut Budget<'_>,
-        process:impl FnOnce(Spec,&mut dyn Iterator<Item=Result<f64>>,&mut Budget<'_>)->Result<T>)->Result<(T,Vec<Value>)>{
+        process:impl FnOnce(Spec,&mut dyn Iterator<Item=Result<f64>>,&mut Budget<'_>)->Result<T>)->Result<(T,Vec<Value>,Option<f64>)>{
         let (sha,bytes)=self.tracks.get(index).ok_or("E_SCOPE: Artist recording ordinal")?;
         let path=self.directory.join(format!("{sha}.wav"));
         if path.canonicalize()?!=path||!std::fs::symlink_metadata(&path)?.file_type().is_file(){
@@ -92,6 +92,7 @@ impl Roster{
             file,cancel:b.cancellation(),expected:sha,total:*bytes,remaining:*bytes,offset:0,describe,
             hash:Sha256::new(),page:Vec::with_capacity(if describe{PAGE as usize}else{0}),descriptors:Vec::new(),
         });
+        let mut spatial=space::Survey::default();
         let value={
             let mut wave=hound::WavReader::new(&mut input)?;
             let spec=wave.spec();
@@ -115,12 +116,13 @@ impl Roster{
                 Box::new(wave.samples::<i32>().map(move|s|->Result<f64>{Ok(s? as f64/scale)}))
             };
             let mut mono=(0..header.frames).map(|_|->Result<f64>{
-                let mut sum=0.;
-                for _ in 0..header.channels{
+                let mut sum=0.;let mut pair=[0.;2];
+                for channel in 0..header.channels{
                     let x=samples.next().ok_or("E_INTEGRITY: truncated Artist observations")??;
                     if !x.is_finite()||x.abs()>8.{return Err("E_NUMERIC: invalid channel sample".into())}
-                    sum+=x/header.channels as f64;
+                    sum+=x/header.channels as f64;pair[channel]=x;
                 }
+                if describe&&header.channels==2{spatial.add(pair[0],pair[1]);}
                 Ok(sum)
             });
             let value=process(header,&mut mono,b)?;
@@ -130,14 +132,14 @@ impl Roster{
         // Include ancillary chunks and trailing bytes in the original's
         // evidence digest, not just frames decoded by the WAV reader.
         io::copy(&mut input,&mut io::sink())?;
-        Ok((value,input.into_inner().finish()?))
+        Ok((value,input.into_inner().finish()?,spatial.ratio()))
     }
     pub(crate) fn measure(&self,index:usize,width:usize,channels:usize,b:&mut Budget<'_>)->Result<Measurement>{
         if !(1..=65536).contains(&width)||!(1..=2).contains(&channels){
             return Err("E_SHAPE: compact E09 audio projection".into())
         }
-        let ((spec,bands,spread,levels,articulation,projection),descriptors)=self.visit(index,true,b,|spec,pcm,b|{
-            b.charge(spec.frames as u64*148,0)?;
+        let ((spec,bands,spread,levels,articulation,projection),descriptors,spatial)=self.visit(index,true,b,|spec,pcm,b|{
+            b.charge(spec.frames as u64*(148+if spec.channels==2{16}else{0}),0)?;
             let mut measure=Survey::new(spec)?;
             let mut projection=Vec::new();projection.try_reserve_exact(width*channels)?;
             for (i,x) in pcm.enumerate(){
@@ -157,10 +159,10 @@ impl Roster{
         })?;
         let attack=attack_spread(&levels);
         let release=release_spread(&levels,spec.rate,b)?;
-        let observation=json!({"articulationSlopes":articulation.linear,"extendedArticulationSlopes":articulation.extended,"releaseDepthP75":release,"attackRiseP90":attack,"sha256":self.tracks[index].0,"frames":spec.frames,"channels":spec.channels,
+        let observation=json!({"spatialLogSideMid":spatial,"articulationSlopes":articulation.linear,"extendedArticulationSlopes":articulation.extended,"releaseDepthP75":release,"attackRiseP90":attack,"sha256":self.tracks[index].0,"frames":spec.frames,"channels":spec.channels,
             "sampleRate":spec.rate,"measurement":"complete mono fold-down","learnedProjectionFrames":width,
             "levelWindows":levels.len(),"control":index%2==0,"selection":index>=self.tracks.len()-2});
-        Ok(Measurement{spec,bands,spread,attack,release,projection,observation,descriptors,levels,articulation})
+        Ok(Measurement{spec,bands,spatial,spread,attack,release,projection,observation,descriptors,levels,articulation})
     }
     pub(crate) fn select(&self,control:&Measurement,pairs:&[Bands],levels:&[[Option<f64>;2]],
         attacks:&[[Option<f64>;2]],releases:&[[Option<f64>;2]],articulations:&[colour::Observation],
@@ -183,7 +185,7 @@ impl Roster{
         errors.try_reserve_exact(models.len())?;previews.try_reserve_exact(models.len())?;
         for group in models.chunks(batch){
             b.check()?;
-            let ((observed,auditions,measured),_)=self.visit(index,false,b,|spec,pcm,b|{
+            let ((observed,auditions,measured),_,_)=self.visit(index,false,b,|spec,pcm,b|{
                 if spec!=control.spec{return Err("E_INTEGRITY: changed Artist control shape".into())}
                 b.charge((spec.frames as u64).checked_mul(80+324*group.len()as u64).ok_or("E_LIMIT: Artist rendering")?,0)?;
                 let mut variants=Vec::new();

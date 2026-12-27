@@ -38,7 +38,7 @@ pub(super) struct Weld{pub part:Value,pub requirements:Value,pub evidence:Value,
 /// be unambiguous (two distinct boundary sides in opposite orientation).
 /// All faces preserve their original positions, normals, UVs and influences;
 /// topology aliases change only when actual declared topology is recovered.
-pub(super) fn plan(part:&Value,requirements:&Value,solid:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Weld>>{
+fn exact_plan(part:&Value,requirements:&Value,solid:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Weld>>{
     if solid||part.as_object().is_none_or(|fields|fields.keys().any(|k|!matches!(k.as_str(),"id"|"vertices"|"triangles"|"normals"|"uv"|"uvs"|"material"|"weights"|"joint_indices"|"faceMaterials")))||
         requirements.as_object().is_none_or(|fields|fields.keys().any(|k|!matches!(k.as_str(),"component"|"faceLabels"|"protectedVertices"|"featureEdges"|"targetEdgeLength"|"connectedComponents"|"boundaryLoops"|"genusSum"|"uvMode"|"solidBoundary"))){return Ok(None);}
     let n=part["vertices"].as_array().ok_or("E_TYPE: proposed seam positions")?.len();let f=part["triangles"].as_array().ok_or("E_TYPE: proposed seam triangles")?.len();
@@ -103,4 +103,120 @@ pub(super) fn plan(part:&Value,requirements:&Value,solid:bool,b:&mut Budget,c:&A
         let memory=crate::native_program::value_bytes(&target,b.max_bytes,0)?.checked_add(crate::native_program::value_bytes(&req,b.max_bytes,0)?).and_then(|v|v.checked_add(crate::native_program::value_bytes(&evidence,b.max_bytes,0).ok()?)).ok_or("E_LIMIT: retained exact seam candidate")?;
         Ok(Some(Weld{part:target,requirements:req,evidence,memory}))
     })?;if let Some(weld)=&answer{b.reserve(weld.memory)?;}Ok(answer)
+}
+
+// A decoded coarse edge and two fine opposite boundary edges can describe
+// the same exact physical surface. Reconcile their T-junction only when all
+// retained interpolants are proven identical and declared topology closes.
+pub(super) fn plan(part:&Value,requirements:&Value,solid:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Weld>>{
+    if let Some(weld)=exact_plan(part,requirements,solid,b,c)?{return Ok(Some(weld));}
+    if solid||part.as_object().is_none_or(|fields|fields.keys().any(|k|!matches!(k.as_str(),"id"|"vertices"|"triangles"|"normals"|"uv"|"uvs"|"material"|"weights"|"joint_indices"|"faceMaterials")))||
+        requirements.as_object().is_none_or(|fields|fields.keys().any(|k|!matches!(k.as_str(),"component"|"faceLabels"|"protectedVertices"|"featureEdges"|"targetEdgeLength"|"connectedComponents"|"boundaryLoops"|"genusSum"|"uvMode"|"solidBoundary"))){return Ok(None);}
+    let n=part["vertices"].as_array().ok_or("E_TYPE: generated T seam positions")?.len();
+    let f=part["triangles"].as_array().ok_or("E_TYPE: generated T seam faces")?.len();
+    let memory=crate::native_program::value_bytes(part,b.max_bytes,0)?.checked_add(crate::native_program::value_bytes(requirements,b.max_bytes,0)?).ok_or("E_LIMIT: generated T seam copy")?;
+    let answer=b.with_live_scope(|b|->Result<Option<Weld>>{
+        b.reserve(memory.checked_mul(3).and_then(|v|v.checked_add((n as u64).checked_mul(256)?)).and_then(|v|v.checked_add((f as u64).checked_mul(512)?)).ok_or("E_LIMIT: generated T seam workspace")?)?;
+        let Some(edges)=scan(&part["triangles"],n,b,c)?else{return Ok(None)};
+        let Some(before)=shape(&edges,n,b,c)?else{return Ok(None)};
+        if matches(before,requirements)||requirements["connectedComponents"].as_u64().is_none(){return Ok(None);}
+        let Some(labels)=requirements["faceLabels"].as_array().filter(|r|r.len()==f)else{return Ok(None)};
+        let face_materials=part.get("faceMaterials").filter(|v|!v.is_null());
+        if face_materials.is_some_and(|v|v.as_array().is_none_or(|r|r.len()!=f)){return Ok(None);}
+        let lanes=LANES.iter().filter_map(|&key|part.get(key).filter(|v|!v.is_null()).map(|v|(key,v))).collect::<Vec<_>>();
+        if lanes.iter().any(|(key,v)|v.as_array().is_none_or(|rows|rows.len()!=n&&!(matches!(*key,"weights"|"joint_indices")&&rows.is_empty()))){return Ok(None);}
+        let mut protected=BTreeSet::new();
+        let Some(fixed)=requirements["protectedVertices"].as_array()else{return Ok(None)};
+        let Some(features)=requirements["featureEdges"].as_array()else{return Ok(None)};
+        for v in fixed.iter().chain(features.iter().flat_map(|f|f["vertices"].as_array().into_iter().flatten())){
+            let Some(i)=v.as_u64().and_then(|v|usize::try_from(v).ok()).filter(|v|*v<n)else{return Ok(None)};protected.insert(i);
+        }
+        let points=part["vertices"].as_array().unwrap().iter().map(vec3).collect::<Option<Vec<_>>>();
+        let Some(points)=points else{return Ok(None)};
+        let key=|p:[f64;3]|p.map(|x|if x==0.{0}else{x.to_bits()});
+        let mut boundary=BTreeMap::<([u64;3],[u64;3]),Vec<[usize;2]>>::new();
+        let mut owners=BTreeMap::<[usize;2],usize>::new();
+        for (i,face) in edges.faces.iter().enumerate(){for k in 0..3{b.charge(16,c)?;
+            let mut index=[face[k],face[(k+1)%3]];index.sort_unstable();
+            if edges.uses[&index].len()==1{let directed=[face[k],face[(k+1)%3]];owners.insert(directed,i);boundary.entry((key(points[directed[0]]),key(points[directed[1]]))).or_default().push(directed);}
+        }}
+        let mut selected=Vec::new();let mut touched=BTreeSet::new();
+        for (&[a,z],&face) in &owners{b.charge(64,c)?;
+            if touched.contains(&face)||protected.contains(&a)||protected.contains(&z){continue;}
+            let (mid,error)=crate::native_geometry::midpoint_with_error(points[a],points[z],b,c)?;
+            if error!=0.||mid==points[a]||mid==points[z]{continue;}
+            let Some(left)=boundary.get(&(key(points[z]),key(mid)))else{continue};
+            let Some(right)=boundary.get(&(key(mid),key(points[a])))else{continue};
+            let ([left],[right])=(left.as_slice(),right.as_slice())else{continue};
+            let m=left[1];if m!=right[0]||[left[0],m,right[1]].iter().any(|i|protected.contains(i))||[a,z].contains(&m){continue;}
+            if owners[left]==face||owners[right]==face||touched.contains(&owners[left])||touched.contains(&owners[right]){continue;}
+            // Source coarse endpoint fields must match the fine chart
+            // endpoint fields. Skin and authored unit normals must be
+            // constant across the edge to preserve deformation everywhere.
+            let mut compatible=true;
+            for (k,v) in &lanes{let rows=v.as_array().unwrap();if rows.is_empty(){continue;}
+                if rows[a]!=rows[right[1]]||rows[z]!=rows[left[0]]{compatible=false;break;}
+                if matches!(*k,"uv"|"uvs"){
+                    let uv=|v:&Value|->Option<[f64;3]>{let r=v.as_array().filter(|r|r.len()==2)?;Some([r[0].as_f64()?,r[1].as_f64()?,0.])};
+                    let (Some(a),Some(z),Some(m))=(uv(&rows[a]),uv(&rows[z]),uv(&rows[m]))else{compatible=false;break};
+                    let(mid,e)=crate::native_geometry::midpoint_with_error(a,z,b,c)?;if e!=0.||mid!=m{compatible=false;break;}
+                }else if *k!="vertices"&&(rows[a]!=rows[z]||rows[a]!=rows[m]){compatible=false;break;}
+            }
+            if !compatible{continue;}
+            let Some(other)=edges.faces[face].iter().find(|i|**i!=a&&**i!=z).copied()else{continue};
+            touched.insert(face);touched.insert(owners[left]);touched.insert(owners[right]);selected.push((face,a,z,m,other));
+        }
+        if selected.is_empty(){return Ok(None);}
+        let mut target=part.clone();let mut req=requirements.clone();
+        for (ordinal,&(face,a,z,m,other)) in selected.iter().enumerate(){b.charge(64,c)?;
+            let mid=n+ordinal;
+            for (key,value) in &lanes{let rows=value.as_array().unwrap();if !rows.is_empty(){target[*key].as_array_mut().unwrap().push(rows[m].clone());}}
+            let faces=target["triangles"].as_array_mut().unwrap();faces[face]=json!([a,mid,other]);faces.push(json!([mid,z,other]));
+            req["faceLabels"].as_array_mut().unwrap().push(labels[face].clone());
+            if let Some(rows)=face_materials{target["faceMaterials"].as_array_mut().unwrap().push(rows[face].clone());}
+        }
+        let Some(mut weld)=exact_plan(&target,&req,false,b,c)?else{return Ok(None)};
+        let Some(points)=weld.part["vertices"].as_array().unwrap().iter().map(vec3).collect::<Option<Vec<_>>>()else{return Ok(None)};
+        let Some(faces)=weld.part["triangles"].as_array().unwrap().iter().map(|v|triple(v,points.len())).collect::<Option<Vec<_>>>()else{return Ok(None)};
+        let topology=crate::owned_surface::inspect_measured_open_topology(&points,&faces,b,c)?;
+        if topology[0]as u64!=req["connectedComponents"].as_u64().unwrap()||req["boundaryLoops"].as_u64().is_some_and(|v|v!=topology[1]as u64)||req["genusSum"].as_u64().is_some_and(|v|v!=topology[2]as u64){return Ok(None);}
+        let tree=crate::native_geometry::Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|v|points[v])),b,c)?;
+        let pair_bound=faces.len().checked_mul(faces.len().saturating_sub(1)).ok_or("E_LIMIT: actual T seam pair count")?/2;
+        let (_,findings)=tree.surface_intersections(&faces,pair_bound.max(1),1,b,c)?;
+        if !findings.is_empty(){return Ok(None);}
+        weld.evidence["independentExactSurfaceIntersectionCheck"]=json!(true);
+        weld.evidence["nonconformingSourceEdges"]=json!(selected.iter().map(|&(face,a,z,m,_)|json!({"sourceFace":face,"coarseEdge":[a,z],"fineMidpoint":m})).collect::<Vec<_>>());
+        weld.evidence["topologyBefore"]=shape_value(before);
+        weld.evidence["exactMidpointSubdivision"]=json!(true);
+        weld.memory=crate::native_program::value_bytes(&weld.part,b.max_bytes,0)?.checked_add(crate::native_program::value_bytes(&weld.requirements,b.max_bytes,0)?).and_then(|v|v.checked_add(crate::native_program::value_bytes(&weld.evidence,b.max_bytes,0).ok()?)).ok_or("E_LIMIT: retained T seam correction")?;
+        Ok(Some(weld))
+    })?;
+    if let Some(weld)=&answer{b.reserve(weld.memory)?;}Ok(answer)
+}
+
+#[cfg(test)]
+mod nonconforming_test{
+    use super::*;
+    #[test]fn actual_coarse_fine_chart_seam_preserves_surface_and_skin()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<29);
+        let part=json!({"id":"panel","vertices":[[0,0,0],[2,0,0],[0,1,0],[2,0,0],[1,0,0],[0,0,0],[1,-1,0]],
+            "triangles":[[0,1,2],[3,4,6],[4,5,6]],"normals":vec![[0,0,1];7],
+            "uv":[[0,0],[1,0],[0,1],[1,0],[0.5,0],[0,0],[0.5,1]],"weights":vec![[0.6,0.4];7],"joint_indices":vec![[0,1];7],
+            "faceMaterials":[0,1,1],"material":0});
+        let req=json!({"component":"panel","connectedComponents":1,"boundaryLoops":1,"genusSum":0,"faceLabels":["panel","trim","trim"],"protectedVertices":[],"featureEdges":[],"targetEdgeLength":1.,"uvMode":"preserve"});
+        let result=plan(&part,&req,false,&mut b,&c)?.expect("exactly conforming coarse and fine boundary");
+        assert_eq!(result.part["triangles"].as_array().unwrap().len(),4);
+        assert_eq!(result.part["vertices"].as_array().unwrap().len(),5);
+        assert_eq!(result.part["faceMaterials"],json!([0,1,1,0]));
+        assert_eq!(result.requirements["faceLabels"],json!(["panel","trim","trim","panel"]));
+        assert_eq!(result.evidence["topologyBefore"]["connectedComponents"],2);
+        assert_eq!(result.evidence["topologyAfter"]["connectedComponents"],1);
+        assert_eq!(result.evidence["exactMidpointSubdivision"],true);
+        assert!(result.part["weights"].as_array().unwrap().iter().all(|v|v==&json!([0.6,0.4])));
+        let mut invalid=part.clone();invalid["weights"][4]=json!([0.7,0.3]);
+        assert!(plan(&invalid,&req,false,&mut b,&c)?.is_none());
+        let mut invalid=part.clone();invalid["uv"][4]=json!([0.25,0]);
+        assert!(plan(&invalid,&req,false,&mut b,&c)?.is_none());
+        Ok(())
+    }
 }

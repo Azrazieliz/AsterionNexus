@@ -491,6 +491,8 @@ internal object NexusProgressiveCanvas {
             record.put("artworkHead",checkNotNull(approved?.grid?.artworkHead){"Choose the exact acquired Artwork head before starting"})
             val nativePlan=checkNotNull(nativeArtwork)
             record.put("artworkConstruction",nativePlan.construction).put("artworkKnowledgeEvidence",nativePlan.evidence)
+            if(artwork.sceneRegistration&&artwork.globalContextFusion&&artwork.candidates>2&&artwork.renderingProtocol=="coverage-native/2"&&nativePlan.construction.optJSONObject("themeRasterSource")!=null)
+                record.put("artworkSceneRegistrationProtocol",NexusArtworkGlobalField.REGISTRATION)
             if(nativePlan.visualReferences.length()>0)record.put("artworkIdentityReferenceProtocol",NexusArtworkIdentityReference.FEEDBACK_PLAN)
                 .put("artworkIdentityReferenceSources",NexusArtworkIdentityReference.manifest(nativePlan.visualReferences)).also{
                     if(artwork.renderingProtocol=="coverage-native/2"&&artwork.candidates>1)it.put("artworkFineReferenceProtocol",NexusArtworkIdentityReference.FINE)}
@@ -748,6 +750,7 @@ internal object NexusProgressiveCanvas {
                     var packedRoute:NexusArtworkPackedRoute.Selection?=null
                     var contextWindows=0L
                     var wholeKey:String?=null;var wholeLatent:String?=null;var wholeObserved=0L;var wholeReused=0L;var wholeRequests=0L
+                    var wholeRegistration:JSONObject?=null
                     var styleFrame:JSONObject?=null
                     var styleWindows=0L
                     fun styleUse():JSONObject?=styleFrame?.let{p.copy(it).apply{remove("counts");put("verifiedNativeWindows",styleWindows)}}
@@ -993,8 +996,10 @@ internal object NexusProgressiveCanvas {
                         }
                         if(overview!=null){
                             val view=overview.wire()
-                            if(q.toString().toByteArray(Charsets.UTF_8).size.toLong()+view.toString().length+64<=JNI_REQUEST_BYTES)
+                            if(q.toString().toByteArray(Charsets.UTF_8).size.toLong()+view.toString().length+(if(view.optString("sceneRegistration")==NexusArtworkGlobalField.REGISTRATION)160 else 64)<=JNI_REQUEST_BYTES){
                                 q.put("artworkOverview",view)
+                                if(view.optString("sceneRegistration")==NexusArtworkGlobalField.REGISTRATION)q.put("artworkSceneRegistration",NexusArtworkGlobalField.REGISTRATION)
+                            }
                         }
                         fun execute():ByteArray=journal.next(q.toString()){wire->
                             val r=JSONObject(native.request(wire))
@@ -1046,6 +1051,24 @@ internal object NexusProgressiveCanvas {
                                     if(view.getString("schema")==NexusArtworkPhysicalReference.VIEW)NexusArtworkPhysicalReference.verifyApplied(view,actual.getJSONObject("physicalReference"),checkNotNull(nativeArtwork).construction.getJSONObject("themePhysicalAuthority"))
                                     val proof=actual.getJSONObject("wholeParent")
                                     val(keys,latent)=NexusArtworkGlobalField.verify(view,proof,wholeLatent,wholeKey)
+                                    if(q.has("artworkSceneRegistration")){
+                                        val registration=proof.getJSONObject("sceneRegistration")
+                                        require(registration.getString("schema")==NexusArtworkGlobalField.REGISTRATION&&registration.getString("parentRasterSha256")==view.getString("parentRasterSha256")&&
+                                            registration.getString("projectionSha256")==view.getString("projectionSha256"))
+                                        when(registration.getString("state")){
+                                            "registered"->{
+                                                val transform=registration.getJSONArray("transform")
+                                                require(transform.length()==3&&transform.getDouble(0)>0.0&&(0..2).all{transform.getDouble(it).isFinite()}&&
+                                                    registration.getJSONArray("anchors").length()>=3&&registration.getBoolean("heldOutEveryAnchor")&&registration.getBoolean("positiveUniformScale")&&
+                                                    !registration.getBoolean("rawSourcePixelsPasted")&&registration.getString("artisticAcceptance")=="unreviewed"&&
+                                                    p.same(registration.getJSONObject("source"),checkNotNull(nativeArtwork).construction.getJSONObject("themeAuthority"))&&
+                                                    p.sha.matches(registration.getString("registeredProjectionSha256"))&&registration.getString("registeredProjectionSha256")!=view.getString("projectionSha256"))
+                                            }
+                                            "no-independent-registration"->Unit
+                                            else->error("Unknown actual Theme registration evidence")
+                                        }
+                                        require(wholeRegistration==null||p.same(checkNotNull(wholeRegistration),registration));wholeRegistration=registration
+                                    }else require(!proof.has("sceneRegistration"))
                                     wholeKey=keys;wholeLatent=latent;wholeObserved++;if(proof.getBoolean("reusedEncoder"))wholeReused++
                                 }
                             }
@@ -1068,7 +1091,7 @@ internal object NexusProgressiveCanvas {
                                 deferFineReference(fineWindow,reason);q.remove("artworkFineReference");q.remove("artworkIdentityReferencePlans");q.remove("artworkIdentityParent")
                             }else{
                                 if(!q.has("artworkOverview")||!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")))throw e
-                                q.remove("artworkOverview")
+                                q.remove("artworkOverview");q.remove("artworkSceneRegistration")
                             }
                         }}
                         if(q.has("artworkOverview")){contextWindows++;if(q.getJSONObject("artworkOverview").getString("schema") in setOf(NexusArtworkGlobalField.SCHEMA,NexusArtworkPhysicalReference.VIEW))wholeRequests++}
@@ -1530,7 +1553,7 @@ internal object NexusProgressiveCanvas {
                                     beginSpecialistCandidate(phase.ordinal,attempt,layoutSeed)
                                     progress("${phase.ordinal+1}/5 · ${phase.label} · ${attempt+1}/${artwork.candidates}")
                                     contextWindows=0;styleWindows=0;identityWindows=0;identityRequests=0;identityCells=0;identityCodes=0;identityLocalCells=0;identityLocalCodes=0
-                                    wholeKey=null;wholeLatent=null;wholeObserved=0;wholeReused=0;wholeRequests=0
+                                    wholeKey=null;wholeLatent=null;wholeObserved=0;wholeReused=0;wholeRequests=0;wholeRegistration=null
                                     val detailAttempt=phase==NexusArtworkPlan.Phase.FINE_CONSTRUCTION&&attempt==fineAttempt&&finePlans!=null
                                     identityPlans=if(detailAttempt)finePlans?.let{rows->JSONArray((0 until rows.length()).map(rows::getJSONObject)
                                         .filter(NexusArtworkIdentityReference::hasLocalDirection)).takeIf{it.length()>0}}
@@ -1547,11 +1570,13 @@ internal object NexusProgressiveCanvas {
                                     // candidate can see the same full-scene native representation
                                     // in every window, without rerunning its source encoder.
                                     val physical=if(contextScale!=null&&phase==NexusArtworkPlan.Phase.MATERIAL_LIGHT&&attempt==1)materialPhysical else null
-                                    val whole=physical?:if(contextScale!=null&&attempt==2&&(width>tw||height>th)&&parent.w==width&&parent.h==height){
+                                    val registerScene=phase==NexusArtworkPlan.Phase.IDENTITY_GEOMETRY&&record.has("artworkSceneRegistrationProtocol")
+                                    val whole=physical?:if(contextScale!=null&&attempt==2&&(width>tw||height>th||registerScene)&&parent.w==width&&parent.h==height){
                                         val ow=(tw/4).coerceAtLeast(1);val oh=(th/4).coerceAtLeast(1)
                                         val fitted=NexusArtworkGlobalField.fit(width,height,ow,oh)
                                         if(fitted[2]<=width&&fitted[3]<=height){
                                             val view=NexusArtworkGlobalField.project(parent.file,width,height,ow,oh,parentSha,signal::throwIfCanceled)
+                                            if(registerScene)view.put("sceneRegistration",NexusArtworkGlobalField.REGISTRATION)
                                             WiderView(ow,oh,0.0,0.0,width.toDouble(),height.toDouble(),ByteArray(0),view)
                                         }else null
                                     }else null
@@ -1569,7 +1594,8 @@ internal object NexusProgressiveCanvas {
                                         .put("observation",measured).put("fullRaster",audit).put("changes",NexusSceneGoals.changes(parentObservation,measured))
                                         .also{row->contextScale?.let{row.put("actualFusedWindows",contextWindows);if(whole==null)row.put("widerParentScale",it)}
                                             whole?.whole?.let{view->row.put(if(view.getString("schema")==NexusArtworkPhysicalReference.VIEW)"authoredPhysicalField" else "globalParentField",p.copy(view).apply{remove("rgba");put("requestBoundWindows",wholeRequests)
-                                                put("nativeObservedWindowsThisRun",wholeObserved);put("reusedEncoderWindowsThisRun",wholeReused);wholeKey?.let{put("encoderKey",it)};wholeLatent?.let{put("latentSha256",it)}})}
+                                                put("nativeObservedWindowsThisRun",wholeObserved);put("reusedEncoderWindowsThisRun",wholeReused);wholeKey?.let{put("encoderKey",it)};wholeLatent?.let{put("latentSha256",it)}
+                                                wholeRegistration?.let{put("actualSceneRegistration",it)}})}
                                             specialist?.let{row.put("specialistMaterialization",it.receipt())};styleUse()?.let{row.put("globalStyleRank",it)};identityUse()?.let{row.put("k01ReferenceConditioning",it)}
                                             referenceFeedback?.let{row.put("k01ObservedAppearance",it)}
                                             physicalFine?.let{row.put("authoredPhysicalDetail",JSONObject().put("schema",NexusArtworkPhysicalReference.DETAIL).put("source",it.getJSONObject("authority"))

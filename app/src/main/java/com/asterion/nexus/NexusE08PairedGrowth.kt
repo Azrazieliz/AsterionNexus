@@ -24,7 +24,7 @@ internal object NexusE08PairedGrowth {
     /** Automatic first neutral addition only. Additional owner-approved
      * capacity choices can use any positive native width/depth; no fixed
      * architectural ceiling or repeated-growth-on-every-original. */
-    fun choose(arch:JSONObject,memory:Long,store:Long):JSONArray?{
+    fun choose(arch:JSONObject,memory:Long,store:Long,economical:Boolean=false):JSONArray?{
         if(arch.getString("profile")!="E08"||roster(arch)!=null||memory<=0||store<=0)return null
         val source=arch.getJSONObject("source");if(source.optString("recognitionCapacityTier","historic")!="historic")return null
         val levels=source.getJSONObject("ownedArchitecture").getJSONArray("codec_widths").length()
@@ -38,7 +38,14 @@ internal object NexusE08PairedGrowth {
         val bank=arch.getJSONObject("parameters");val base=bank.keys().asSequence().sumOf{key->bank.getJSONObject(key).getJSONArray("shape").let{a->(0 until a.length()).fold(1L){n,i->Math.multiplyExact(n,a.getLong(i))}}}
         data class Candidate(val width:Int,val depth:Int,val count:Long)
         val eligible=mutableListOf<Candidate>();val work=NexusE08CapacityTiers.workCeiling(store)
-        for(width in listOf(8192,4096,2048,1024,512,256))for(depth in listOf(9,5,3)){
+        // Ordinary historical migration gets one inexpensive neutral
+        // specialty at the acquired pyramid's actual feature width. The
+        // explicit legacy sizing function is retained, as are all existing
+        // signed learned rosters and arbitrary legal future native plans.
+        val widths=if(economical)generateSequence(minOf(c,Int.MAX_VALUE.toLong()).toInt()){if(it>1)it/2 else null}.toList()
+            else listOf(8192,4096,2048,1024,512,256)
+        val depths=if(economical)listOf(2)else listOf(9,5,3)
+        for(width in widths)for(depth in depths){
             val wide=width.toLong();val lift=Math.multiplyExact(channels,wide);val hidden=Math.multiplyExact(wide,wide)
             val count=Math.addExact(Math.addExact(channels,2*lift),(depth-1)*(hidden+wide))
             val storage=Math.multiplyExact(base+count,40L)

@@ -15,7 +15,7 @@ const REFINEMENT:&str="asterion.canvas-refinement/2";
 /// Learned context is reusable only within the exact pinned native session
 /// and exact construction digest, never across revisions or source changes.
 pub(super) struct ArtworkGlobalReferenceCache{
-    key:String,latent:Value,latent_sha:String,bytes:u64,_reservation:memory::Reservation,
+    key:String,latent:Value,latent_sha:String,bytes:u64,registration:Value,_reservation:memory::Reservation,
 }
 pub(super) struct ArtworkPhysicalDetailCache{
     prepared:physical_reference::PreparedDetail,_reservation:memory::Reservation,
@@ -816,6 +816,9 @@ impl NativeSession{
             b.output(&answer)?;
             Ok(answer)
         };
+        let scene_registration=q.get("artworkSceneRegistration");
+        if scene_registration.is_some()&&(scene_registration.and_then(Value::as_str)!=Some(theme_raster::REGISTRATION)||
+            artwork!=Some(ArtworkPhase::IdentityGeometry)||q["artworkOverview"]["schema"]!=global_reference::SCHEMA){return Err("E_SCOPE: actual Theme whole-parent scene registration".into());}
         let global_weight=if q.get("artworkOverview").is_some(){
             if !studio||stage!="refine"||!creative_coverage{return Err("E_SCOPE: Artwork wider parent context needs a creative refinement".into());}
             Some(match artwork{
@@ -1114,36 +1117,60 @@ impl NativeSession{
                     let(u,v)=(axis(&overview["width"],w)?,axis(&overview["height"],h)?);
                     let raw=bytes(operative::field(overview,"rgba")?,u*v*4)?;
                     b.charge((raw.len() as u64).checked_mul(8).ok_or("E_LIMIT: whole Artwork projection verification")?,0)?;
-                    Some(global_reference::Observation::parse(overview,&raw,cw,ch,u,v,self.source.revision(),label)?)
+                    let mut observed=global_reference::Observation::parse(overview,&raw,cw,ch,u,v,self.source.revision(),label)?;
+                    if scene_registration.is_some(){
+                        let identity=operative::digest_metered("artwork-observed-scene-registration-cache/1",&json!({"parent":observed.key,
+                            "theme":q["artworkConstruction"]["themeAuthority"],"themeRasterWire":q["artworkConstruction"]["themeRasterWire"],
+                            "actualObservation":q["artworkConstruction"]["scene"]["artworkObservation"],"style":q["artworkConstruction"]["styleAuthority"],
+                            "styleRules":q["artworkConstruction"]["styleRules"],"knowledge":q["knowledge"]}),&mut |n|b.charge(n,0))?;
+                        observed.key=identity;
+                    }
+                    Some(observed)
                 }else{None};
                 let cached=if let Some(observation)=&whole{
                     let held=self.artwork_global_reference_cache.borrow();
                     if let Some(v)=held.as_ref().filter(|v|v.key==observation.key){
                         _global_latent_copy=Some(self.reserve_external(v.bytes)?);
                         b.charge(v.bytes.div_ceil(16)+1,0)?;
-                        Some((v.latent.clone(),v.latent_sha.clone()))
+                        Some((v.latent.clone(),v.latent_sha.clone(),v.registration.clone()))
                     }else{None}
                 }else{None};
-                let (global,digest,reused)=if let Some((latent,digest))=cached{(latent,digest,true)}else{
+                let (global,digest,reused,registration)=if let Some((latent,digest,registration))=cached{(latent,digest,true,registration)}else{
                     // Release the previous parent cache before the next
                     // independent source encoding. Only one actual parent
                     // representation is resident for this pinned session.
                     if whole.is_some(){*self.artwork_global_reference_cache.borrow_mut()=None;}
-                    let media=artwork_overview(overview,w,h,cw,ch,channels,b)?;
+                    let mut registration=Value::Null;
+                    let media=if scene_registration.is_some(){
+                        let observation=whole.as_ref().ok_or("E_EVIDENCE: actual scene registration observation")?;
+                        let raw=bytes(operative::field(overview,"rgba")?,observation.u*observation.v*4)?;
+                        let workspace=(observation.u as u64).checked_mul(observation.v as u64).and_then(|n|n.checked_mul(192)).and_then(|n|n.checked_add(1<<20)).ok_or("E_LIMIT: source scene registration working memory")?;
+                        let _workspace=self.reserve_external(workspace)?;
+                        let actual=theme_raster::register_projection(&q["artworkConstruction"],&q["knowledge"],&raw,observation.u,observation.v,observation.fitted,b)?;
+                        if let Some((raster,mut proof))=actual{
+                            proof["parentRasterSha256"]=json!(observation.parent);proof["projectionSha256"]=json!(observation.projection);
+                            proof["registeredProjectionSha256"]=json!(global_reference::sha(&raster));proof["state"]=json!("registered");
+                            registration=proof;
+                            artwork_overview_pixels(&raster,observation.u,observation.v,w,h,channels,b)?
+                        }else{
+                            registration=json!({"schema":theme_raster::REGISTRATION,"state":"no-independent-registration","parentRasterSha256":observation.parent,"projectionSha256":observation.projection});
+                            artwork_overview(overview,w,h,cw,ch,channels,b)?
+                        }
+                    }else{artwork_overview(overview,w,h,cw,ch,channels,b)?};
                     let mut encoded=call("source-encode",json!({"media":media}),b)?;
                     let global=encoded["outputs"]["latent"].take();
                     if global["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired wider parent latent".into());}
                     let digest=if let Some(observation)=&whole{
                         let wire=lattice_wire(&global,lc,lh,lw,b)?;
                         let digest=global_reference::sha(wire.as_bytes());
-                        let bytes=crate::native_program::value_bytes(&global,b.limits.memory_bytes,0)?;
+                        let bytes=crate::native_program::value_bytes(&global,b.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(&registration,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: retained scene registration")?;
                         // If memory is genuinely insufficient, the complete
                         // candidate can fall back to its ordinary local field.
                         let reservation=self.reserve_external(bytes)?;
-                        *self.artwork_global_reference_cache.borrow_mut()=Some(ArtworkGlobalReferenceCache{key:observation.key.clone(),latent:global.clone(),latent_sha:digest.clone(),bytes,_reservation:reservation});
+                        *self.artwork_global_reference_cache.borrow_mut()=Some(ArtworkGlobalReferenceCache{key:observation.key.clone(),latent:global.clone(),latent_sha:digest.clone(),bytes,registration:registration.clone(),_reservation:reservation});
                         digest
                     }else{String::new()};
-                    (global,digest,false)
+                    (global,digest,false,registration)
                 };
                 if global["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired wider parent latent".into());}
                 controls["artworkGlobalSource"]=global;controls["artworkGlobalWeight"]=json!(weight);
@@ -1151,7 +1178,9 @@ impl NativeSession{
                     let mut bridge_seed=key.clone();bridge_seed.update(b"artwork-whole-parent-field/3");
                     let seed=bridge_seed.finalize().iter().map(|v|format!("{v:02x}")).collect::<String>();
                     controls["artworkGlobalFrame"]=observation.frame(x,y,w,h,cw,ch,lw,lh,&seed)?;
-                    global_reference_receipt=Some(observation.receipt(reused,&digest));
+                    let mut receipt=observation.receipt(reused,&digest);
+                    if !registration.is_null(){receipt["sceneRegistration"]=registration;}
+                    global_reference_receipt=Some(receipt);
                 }else if overview["schema"]=="asterion.artwork-parent-overview/2"{
                     let frame=q["artworkOverview"]["frame"].as_array().ok_or("E_SHAPE: wider Artwork frame")?;
                     let(left,top,span_w,span_h)=(sample(&frame[0])?,sample(&frame[1])?,sample(&frame[2])?,sample(&frame[3])?);

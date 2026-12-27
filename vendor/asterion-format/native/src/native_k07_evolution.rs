@@ -54,6 +54,31 @@ fn conflicting_roster_source(row:&Value,work:&str,character:&str)->bool{
     row["evidence"].as_array().is_some_and(|rows|rows.iter().filter_map(Value::as_str)
         .any(|value|value.starts_with(&format!("wikidata-roster:{work}:"))&&value!=key))
 }
+// Current structured work observation is distinct from the imported
+// canonical name/aliases and historical sourceRecord (which may be user data).
+pub(crate) fn living_work_source(value:&Value)->Result<(String,u64)>{
+    if value["provider"]!="wikidata"{return Err("E_SCOPE: exact roster work provider".into());}
+    let work=qid(value,"work")?;
+    let revision=value["workRevision"].as_u64().filter(|n|*n>0).ok_or("E_EVIDENCE: exact public work revision")?;
+    let _:Digest=operative::field(value,"responseSha256")?.parse()?;
+    label(value,"workLabel")?;
+    Ok((work,revision))
+}
+fn prior_work_binding(row:&Value)->Result<Option<(String,u64)>>{
+    if let Some(value)=row.get("livingRosterSource").filter(|v|!v.is_null()){
+        return Ok(Some(living_work_source(value)?));
+    }
+    // Older add-series records retain a provider URL in owner provenance.
+    // Recover that exact identity, but do not invent a provider revision.
+    let mut ids=std::collections::BTreeSet::new();
+    for entry in row["provenance"]["evidence"].as_array().into_iter().flatten().filter_map(Value::as_str){
+        if let Some(id)=entry.strip_prefix("https://www.wikidata.org/wiki/"){
+            if qid(&json!({"id":id}),"id").is_ok(){ids.insert(id.to_owned());}
+        }
+    }
+    if ids.len()>1{return Err("E_CONFLICT: multiple source work bindings".into());}
+    Ok(ids.into_iter().next().map(|id|(id,0)))
+}
 fn evidence(source:&Value,character:bool)->Result<Vec<String>>{
     if source["provider"]!="wikidata"{return Err("E_SCOPE: admitted structured roster source".into());}
     let work=qid(source,"work")?;
@@ -147,6 +172,43 @@ impl NativeSession{
                 action["canonicalNamespace"]=json!("SE");action["evidence"]=json!(evidence(source,false)?);
                 action["entry"]=json!({"canonicalName":label(request,"name")?,"aliases":aliases(&request["aliases"])?});
             },
+            "refresh-series-source"=>{
+                let series=label(request,"series")?;
+                let reply=query(self,json!({"canonicalNamespace":"SE","mode":"get","canonicalId":series}),b)?;
+                let rows=reply["entries"].as_array().ok_or("E_TYPE: exact series lookup")?;
+                if rows.len()!=1||rows[0]["lifecycle"]=="retired"{return Ok(json!({"state":"series-review-required","published":false}));}
+                let row=&rows[0];
+                let source=&request["source"];let (work,revision)=living_work_source(source)?;
+                if let Some((prior,current))=prior_work_binding(row)?{
+                    if prior!=work{return Ok(json!({"state":"series-source-conflict","canonicalId":series,"published":false}));}
+                    if revision<current{return Ok(json!({"state":"source-revision-stale","canonicalId":series,"published":false}));}
+                }
+                let mut names=aliases(&request["aliases"])?;
+                let observed_name=label(source,"workLabel")?;
+                if !names.contains(&observed_name){names.push(observed_name);}
+                let mut kept=row["aliases"].as_array().ok_or("E_TYPE: retained series aliases")?.clone();
+                let mut conflicting=Vec::new();
+                for text in &names{
+                    if row["canonicalName"]==text.as_str()||kept.iter().any(|a|a==text.as_str()){continue;}
+                    let matches=query(self,json!({"canonicalNamespace":"SE","mode":"resolve","name":text}),b)?;
+                    if matches["entries"].as_array().ok_or("E_TYPE: actual series alias owners")?.iter().any(|entry|entry["canonicalId"]!=series){
+                        conflicting.push(text.clone());
+                    }else{kept.push(json!(text));}
+                }
+                let mut observed=source.clone();observed["observedAliases"]=json!(names);observed["conflictingAliases"]=json!(conflicting);
+                let prior=&row["livingRosterSource"];
+                // The provider response may differ in serialization at the
+                // same revision; don't rewrite merely for a new response hash.
+                if prior["work"]==work&&prior["workRevision"]==revision&&prior["observedAliases"]==observed["observedAliases"]&&
+                    prior["conflictingAliases"]==observed["conflictingAliases"]&&row["aliases"].as_array()==Some(&kept){
+                    return Ok(json!({"state":"existing","canonicalId":series,"published":false}));
+                }
+                action["operation"]=json!("update");action["canonicalNamespace"]=json!("SE");
+                action["canonicalId"]=json!(series);action["expectedEntryDigest"]=row["entryDigest"].clone();
+                action["evidence"]=json!(evidence(source,false)?);
+                action["changes"]=json!({"aliases":kept});
+                action["livingRosterSource"]=observed;
+            },
             "register-character"=>{
                 let series=label(request,"series")?;
                 let reply=query(self,json!({"canonicalNamespace":"SE","mode":"get","canonicalId":series}),b)?;
@@ -156,6 +218,9 @@ impl NativeSession{
                 let source=&request["source"];
                 let source_id=qid(source,"character")?;
                 let source_work=qid(source,"work")?;
+                if prior_work_binding(&rows[0])?.is_some_and(|(work,_)|work!=source_work){
+                    return Ok(json!({"state":"series-source-conflict","canonicalId":series,"published":false}));
+                }
                 action["evidence"]=json!(evidence(source,true)?);
                 let mut labels=aliases(&request["aliases"])?;
                 labels.retain(|a|a!=&name);
@@ -246,6 +311,20 @@ impl NativeSession{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn work_source_observation_preserves_exact_binding_and_requires_actual_revision()->Result<()>{
+        let mut source=json!({"provider":"wikidata","work":"Q100","workRevision":12,"workLabel":"New source label","responseSha256":"a".repeat(64)});
+        assert_eq!(living_work_source(&source)?,("Q100".into(),12));
+        let old=json!({"canonicalName":"Owner name","provenance":{"evidence":["https://www.wikidata.org/wiki/Q100","sha256:other"]}});
+        assert_eq!(prior_work_binding(&old)?,Some(("Q100".into(),0)));
+        let mut current=old.clone();current["livingRosterSource"]=source.clone();
+        current["provenance"]["evidence"]=json!(["https://www.wikidata.org/wiki/Q200"]);
+        assert_eq!(prior_work_binding(&current)?,Some(("Q100".into(),12)));
+        assert_eq!(prior_work_binding(&json!({"canonicalName":"Owner name"}))?,None);
+        assert!(prior_work_binding(&json!({"provenance":{"evidence":["https://www.wikidata.org/wiki/Q100","https://www.wikidata.org/wiki/Q200"]}})).is_err());
+        source["workRevision"]=json!(0);assert!(living_work_source(&source).is_err());
+        source["workRevision"]=json!(13);source["responseSha256"]=json!("not a hash");assert!(living_work_source(&source).is_err());
+        Ok(())
+    }
     #[test]fn membership_and_evidence_do_not_equate_namesakes_or_invent_provenance()->Result<()>{
         let same=json!({"canonicalId":"CH000001","scope":"SE1000","canonicalName":"Same name","character":{"namespace":"independent-K01"}});
         assert!(belongs(&same,"SE1000"));assert!(!belongs(&same,"SE1001"));

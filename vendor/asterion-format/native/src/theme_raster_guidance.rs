@@ -194,6 +194,86 @@ pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[
         "scope":"actual-raster-observation; not identity, physical radiance or artistic certification","qualityAccepted":false}))
 }
 
+pub(super) const REGISTRATION:&str="asterion.artwork-observed-scene-similarity/1";
+#[derive(Clone,Copy)]struct Anchor{actual:[f64;4],target:[f64;4],tolerance:f64}
+fn centre(r:[f64;4])->[f64;2]{[(r[0]+r[2])*0.5,(r[1]+r[3])*0.5]}
+fn similarity(anchors:&[Anchor],excluded:Option<usize>,resolution:[usize;2])->Option<[f64;3]>{
+    let points=anchors.iter().enumerate().filter(|(i,_)|Some(*i)!=excluded).map(|(_,a)| (centre(a.actual),centre(a.target))).collect::<Vec<_>>();
+    if points.len()<2{return None}let n=points.len()as f64;
+    let mut x=[0.;2];let mut y=[0.;2];
+    for(a,z)in &points{for k in 0..2{x[k]+=a[k]/n;y[k]+=z[k]/n;}}
+    let unit=[resolution[0]as f64,resolution[1]as f64];
+    let(mut numerator,mut denominator)=(0.,0.);
+    for(a,z)in &points{for k in 0..2{let u=(a[k]-x[k])*unit[k];numerator+=u*(z[k]-y[k])*unit[k];denominator+=u*u;}}
+    // A resolvable projection must have separated independent observations.
+    if denominator<1.{return None}
+    let scale=numerator/denominator;let shift=[y[0]-scale*x[0],y[1]-scale*x[1]];
+    (scale.is_finite()&&scale>0.&&shift.iter().all(|v|v.is_finite())).then_some([scale,shift[0],shift[1]])
+}
+fn transformed(r:[f64;4],t:[f64;3])->[f64;4]{[r[0]*t[0]+t[1],r[1]*t[0]+t[2],r[2]*t[0]+t[1],r[3]*t[0]+t[2]]}
+fn residual(a:Anchor,t:[f64;3],quantum:f64)->f64{
+    let z=transformed(a.actual,t);((0..4).map(|k|(z[k]-a.target[k]).abs()).fold(0.,f64::max)-a.tolerance-quantum).max(0.)
+}
+/// Independently omitted anchors must agree with a single nonreflecting
+/// global camera-like correction. A local pose discrepancy is not grounds
+/// to reposition a Character, nor can one anchor authorize the transform.
+fn supported_similarity(anchors:&[Anchor],resolution:[usize;2],b:&mut Budget<'_>)->Result<Option<[f64;3]>>{
+    if anchors.len()<3||resolution.contains(&0){return Ok(None)}
+    b.charge((anchors.len()as u64).checked_mul(anchors.len()as u64).and_then(|n|n.checked_mul(64)).ok_or("E_LIMIT: actual scene anchor registration")?,0)?;
+    let quantum=1./resolution[0].min(resolution[1])as f64;
+    for (i,a) in anchors.iter().enumerate(){
+        b.check()?;let Some(held)=similarity(anchors,Some(i),resolution)else{return Ok(None)};
+        let r=centre(transformed(a.actual,held));let target=centre(a.target);
+        if (r[0]-target[0]).abs().max((r[1]-target[1]).abs())>a.tolerance+quantum{return Ok(None)}
+    }
+    let Some(t)=similarity(anchors,None,resolution)else{return Ok(None)};
+    let mut improved=false;
+    for &a in anchors{
+        let r=transformed(a.actual,t);
+        if r.iter().any(|v|!(-quantum..=1.+quantum).contains(v)){return Ok(None)}
+        let old=residual(a,[1.,0.,0.],quantum);let new=residual(a,t,quantum);
+        if new>old+1e-12{return Ok(None)}improved|=old-new>quantum;
+    }
+    Ok(improved.then_some(t))
+}
+/// Reproject the prior *generated* whole scene only as a learned source
+/// hypothesis. No raw pixels are returned as the new production result.
+pub(super) fn register_projection(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,v:usize,fit:[usize;4],b:&mut Budget<'_>)->Result<Option<(Vec<u8>,Value)>>{
+    admit(construction,b)?;let Some(plan)=projection(construction,knowledge)else{return Ok(None)};
+    let [left,top,fw,fh]=fit;
+    let n=fw.checked_mul(fh).ok_or("E_LIMIT: actual scene observation area")?;
+    if [u,v,fw,fh].contains(&0)||left.checked_add(fw).is_none_or(|x|x>u)||top.checked_add(fh).is_none_or(|y|y>v)||
+        u.checked_mul(v).and_then(|a|a.checked_mul(4))!=Some(raw.len()){return Err("E_SHAPE: actual registered scene source".into())}
+    let mut cropped=Vec::with_capacity(n*4);
+    for y in top..top+fh{b.check()?;cropped.extend_from_slice(&raw[(y*u+left)*4..(y*u+left+fw)*4]);}
+    let pixels=cropped.chunks_exact(4).map(|r|[r[0]as f64/255.,r[1]as f64/255.,r[2]as f64/255.]).collect::<Vec<_>>();
+    let mut errors=BTreeMap::new();let observed=observe(construction,knowledge,&pixels,&vec![0.;n],&cropped,fw,fh,&mut errors,b)?;
+    let mut anchors=Vec::new();let mut evidence=Vec::new();
+    for (source,row) in plan.regions.iter().zip(observed["regions"].as_array().into_iter().flatten()){
+        if source.plane||source.swatch.is_none()||row["state"]!="observed"||row["id"]!=source.id{continue}
+        let Some(actual)=bounds(&row["bounds"])else{continue};
+        anchors.push(Anchor{actual,target:source.bounds,tolerance:source.geometry_tolerance});
+        evidence.push(json!({"id":source.id,"actual":actual,"authored":source.bounds,"tolerance":source.geometry_tolerance,"observedPixels":row["pixels"]}));
+    }
+    let Some(t)=supported_similarity(&anchors,[fw,fh],b)?else{return Ok(None)};
+    let mut output=vec![0u8;raw.len()];
+    for y in 0..fh{b.charge(fw as u64*64,0)?;for x in 0..fw{
+        let a=((x as f64+0.5)/fw as f64-t[1])/t[0];let z=((y as f64+0.5)/fh as f64-t[2])/t[0];
+        if !(0.0..1.).contains(&a)||!(0.0..1.).contains(&z){continue}
+        let px=(a*fw as f64-0.5).clamp(0.,fw as f64-1.);let py=(z*fh as f64-0.5).clamp(0.,fh as f64-1.);
+        let (ix,iy)=(px.floor()as usize,py.floor()as usize);let(dx,dy)=(px-ix as f64,py-iy as f64);
+        let(mut alpha,mut rgb)=(0.,[0.;3]);
+        for (xx,wx) in [(ix,1.-dx),((ix+1).min(fw-1),dx)]{for (yy,wy) in [(iy,1.-dy),((iy+1).min(fh-1),dy)]{
+            let at=(yy*fw+xx)*4;let mass=wx*wy*cropped[at+3]as f64;alpha+=mass;for k in 0..3{rgb[k]+=mass*cropped[at+k]as f64;}
+        }}
+        let at=((top+y)*u+left+x)*4;output[at+3]=alpha.round().clamp(0.,255.)as u8;
+        if output[at+3]>0{for k in 0..3{output[at+k]=(rgb[k]/alpha).round().clamp(0.,255.)as u8;}}
+    }}
+    if output==raw{return Ok(None)}
+    Ok(Some((output,json!({"schema":REGISTRATION,"source":plan.authority,"transform":t,"anchors":evidence,"heldOutEveryAnchor":true,
+        "positiveUniformScale":true,"rawSourcePixelsPasted":false,"artisticAcceptance":"unreviewed"}))))
+}
+
 #[cfg(test)]mod tests{
     use super::*;use std::sync::atomic::AtomicBool;
     fn construction()->Value{
@@ -213,6 +293,29 @@ pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[
     fn raster(swapped:bool)->(Vec<Rgb>,Vec<f64>,Vec<u8>){let mut p=Vec::new();let mut edge=Vec::new();let mut bytes=Vec::new();
         for i in 0..64{let left=(i%8)<4;let red=left!=swapped;let color=if red{[1.,0.,0.]}else{[0.,0.,1.]};
             p.push(color);edge.push(if red{0.6}else{0.2});bytes.extend(if red{[255,0,0,255]}else{[0,0,255,255]});} (p,edge,bytes)}
+    #[test]fn observed_scene_registration_moves_actual_source_only_with_independently_predictive_anchors()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let mut c=construction();let mut raw=vec![0u8;32*32*4];let mut regions=Vec::new();
+        for (id,x,y,color,swatch) in [("A",2,2,[255,0,0,255],"ff0000"),("B",10,14,[0,255,0,255],"00ff00"),("C",20,6,[0,0,255,255],"0000ff")]{
+            for yy in y..y+4{for xx in x..x+4{let at=(yy*32+xx)*4;raw[at..at+4].copy_from_slice(&color);}}
+            regions.push(json!({"id":id,"bounds":[(x+4)as f64/32.,(y+4)as f64/32.,(x+8)as f64/32.,(y+8)as f64/32.],"swatch":swatch,"colorTolerance":0.01}));
+        }
+        let bind=|c:&mut Value|->Result<()>{
+            c["scene"]["artworkObservation"]=c["themeRasterSource"].clone();
+            let wire=serde_json::to_string(&c["themeRasterSource"])?;
+            c["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));c["themeRasterWire"]=json!(wire);Ok(())
+        };
+        c["themeRasterSource"]=json!({"schema":SCHEMA,"regions":regions,"relations":[]});bind(&mut c)?;
+        let (registered,proof)=register_projection(&c,&Value::Null,&raw,32,32,[0,0,32,32],&mut b)?.unwrap();
+        let t=proof["transform"].as_array().unwrap();assert!((t[0].as_f64().unwrap()-1.).abs()<1e-12);
+        assert!((t[1].as_f64().unwrap()-0.125).abs()<1e-12);assert!((t[2].as_f64().unwrap()-0.125).abs()<1e-12);
+        assert_eq!(&registered[(6*32+6)*4..(6*32+6)*4+4],&[255,0,0,255]);
+        assert_eq!(&registered[(2*32+2)*4..(2*32+2)*4+4],&[0,0,0,0]);
+        assert_eq!(proof["heldOutEveryAnchor"],true);
+        c["themeRasterSource"]["regions"][2]["bounds"]=json!([0.3,0.3,0.425,0.425]);bind(&mut c)?;
+        assert!(register_projection(&c,&Value::Null,&raw,32,32,[0,0,32,32],&mut b)?.is_none());
+        Ok(())
+    }
     #[test]fn overlap_swatch_requires_exact_identity_binding_and_style_valid_anchor()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);let mut c=construction();
         c["themeRasterSource"]["regions"][0]["characterIdentity"]=json!("CH1");

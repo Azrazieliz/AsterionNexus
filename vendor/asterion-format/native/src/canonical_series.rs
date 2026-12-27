@@ -423,6 +423,14 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
                 let changes=action["changes"].as_object().filter(|o|!o.is_empty()&&o.keys().all(|k|matches!(k.as_str(),"canonical_name"|"aliases"|"verified")))
                     .ok_or("E_PERMISSION: explicit series metadata changes only; IDs/franchise remain immutable")?;
                 for (key,value) in changes{next["payload"][key]=value.clone();}
+                if let Some(source)=action.get("livingRosterSource"){
+                    let (work,revision)=crate::native_session::k07_evolution::living_work_source(source)?;
+                    if let Some(prior)=old["payload"].get("livingRosterSource"){
+                        let (old_work,old_revision)=crate::native_session::k07_evolution::living_work_source(prior)?;
+                        if work!=old_work||revision<old_revision{return Err("E_CONFLICT: living series source identity or revision changed".into());}
+                    }
+                    next["payload"]["livingRosterSource"]=source.clone();
+                }
                 if next["payload"]["canonical_name"]!=old["payload"]["canonical_name"]{
                     let old_name=old["payload"]["canonical_name"].clone();
                     let aliases=next["payload"]["aliases"].as_array_mut().ok_or("E_TYPE: series rename aliases")?;

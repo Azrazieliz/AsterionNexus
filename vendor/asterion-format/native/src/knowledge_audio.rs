@@ -4,6 +4,7 @@ use crate::{operative::Budget,Result};
 use serde_json::{json,Value};
 
 #[path="knowledge_audio_colour.rs"] mod colour;
+#[path="knowledge_audio_space.rs"] pub(super) mod space;
 #[path="knowledge_audio_stream.rs"] pub(crate) mod stream;
 type Bands=[f64;4];
 pub(crate) struct Recording{pub samples:Vec<f64>,pub rate:u32}
@@ -658,6 +659,7 @@ pub(crate) fn apply_causal_artist(mut tensor:Value,models:&Value,rate:u32,vocal:
                 *x=json!(result as f32);
             }
         }
+        if !vocal{space::apply(values,n,channels,model,gain,b)?;}
         return Ok(tensor)
     }
     let effort_gains=effort_location.iter().map(|&q|std::array::from_fn::<_,4,_>(|k|
@@ -697,6 +699,7 @@ pub(crate) fn apply_causal_artist(mut tensor:Value,models:&Value,rate:u32,vocal:
             *x=json!(result as f32);
         }
     }
+    if !vocal{space::apply(values,n,channels,model,gain,b)?;}
     Ok(tensor)
 }
 

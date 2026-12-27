@@ -17,6 +17,19 @@ class NexusCapacityGrowthPlannerTest {
         assertEquals(next.newParameters*20,next.branchStorageWithMoments)
         assertTrue(next.current+next.branchesToTarget*next.newParameters>=next.target)
     }
+    @Test fun independentCorrectiveExperimentUsesMeasuredFeatureWidthAndCompactFactors(){
+        val grant=NexusCapacityGrowthPlanner.Grant(4_000_000_000L,512L shl 20,800_000_000_000L)
+        val current=12_000_000_000L
+        val chosen=checkNotNull(NexusCapacityGrowthPlanner.experiment(current,384,512,true,grant))
+        val ladder=checkNotNull(NexusCapacityGrowthPlanner.nextContextual(current,NexusCapacityGrowthPlanner.nextTarget(current),384,512,12,grant))
+        assertEquals(384,chosen.width);assertEquals(2,chosen.depth);assertTrue(chosen.hiddenRank>0&&chosen.attentionRank>0)
+        assertEquals(current+chosen.newParameters,chosen.target)
+        assertEquals(384L+2L*384*chosen.width+2L*chosen.width*chosen.hiddenRank+chosen.width+4L*chosen.width*chosen.attentionRank,chosen.newParameters)
+        assertTrue(chosen.newParameters<ladder.newParameters&&chosen.operationEstimate<ladder.operationEstimate)
+        assertTrue(chosen.reserveForRetainedAndCandidate<=grant.additionalStorageBytes)
+        assertTrue(chosen.activationWorkspaceEstimate<=grant.activeWorkspaceBytes&&chosen.operationEstimate<=grant.sliceWork)
+        assertNull(NexusCapacityGrowthPlanner.experiment(current,384,512,true,NexusCapacityGrowthPlanner.Grant(1,1,1)))
+    }
     @Test fun targetsNeverBecomeAnArchitectureCeiling(){
         assertEquals(600_000_000L,NexusCapacityGrowthPlanner.nextTarget(121_930_149))
         assertEquals(1_500_000_000L,NexusCapacityGrowthPlanner.nextTarget(735_543_829))

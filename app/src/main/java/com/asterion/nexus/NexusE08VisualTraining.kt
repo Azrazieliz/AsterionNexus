@@ -230,7 +230,7 @@ internal object NexusE08VisualTraining {
         val inheritedRoster=parentRow?.optJSONObject(NexusE08PairedGrowth.FIELD)?.getJSONArray("components")
         val paired=if(old!=null)old.optJSONArray("pairedRoster") else inheritedRoster?:if(parent!=null&&tier.id=="historic"){
             val template=c.assets.open("asterion/"+tier.raw).use{JSONObject(it.readBytes().toString(Charsets.UTF_8))}
-            NexusE08PairedGrowth.choose(template.getJSONObject("architecture"),NexusResidentBudget.unclaimed(c),NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir))
+            NexusE08PairedGrowth.choose(template.getJSONObject("architecture"),NexusResidentBudget.unclaimed(c),NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir),economical=true)
         }else null
         val identity=JSONObject().put("schema","nexus.e08-visual-library-batch/1").put("scope",key).put("originalSha256",sha)
             .put("bytes",bytes).put("parent",parent?:JSONObject.NULL).put("template",tier.rawSha)

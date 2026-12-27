@@ -133,7 +133,13 @@ class NexusK07RosterWatchWorker(context:Context,parameters:WorkerParameters):Wor
                         val alias=a.opt(i);if(alias is String)terms.add(alias)else if(alias is JSONObject)terms.add(alias.optString("text"))
                     }}
                     NexusK07RosterWatch.state(c,id,"Looking up public series and roster")
-                    val work=NexusK07Wikidata.work(c,terms,locale,watch.optString("sourceItem"),signal)
+                    val signedSource=canonical?.optJSONObject("livingRosterSource")?.optString("work").orEmpty()
+                    val requestedSource=watch.optString("sourceItem")
+                    if(signedSource.isNotEmpty()&&requestedSource.isNotEmpty()&&signedSource!=requestedSource){
+                        NexusK07RosterWatch.state(c,id,"Watch source differs from signed series source")
+                        return Result.success()
+                    }
+                    val work=NexusK07Wikidata.work(c,terms,locale,signedSource.ifBlank{requestedSource},signal)
                     active()
                     if(canonical==null){
                         request(JSONObject().put("operation","add-series").put("name",entered)
@@ -144,6 +150,19 @@ class NexusK07RosterWatchWorker(context:Context,parameters:WorkerParameters):Wor
                         canonical=registered.getJSONObject(0)
                     }
                     val code=checkNotNull(canonical).getString("canonicalId")
+                    // Bind verified public Work identity/revision into the
+                    // signed series itself, not merely this watch's prefs.
+                    // New attributed labels can enrich the canonical alias
+                    // index without replacing an owner-authored series name.
+                    val refresh=request(JSONObject().put("operation","refresh-series-source")
+                        .put("series",code).put("source",work.evidence)
+                        .put("aliases",JSONArray(work.aliases)))
+                    val sourceReceipt=refresh.optJSONObject("canonicalMaintenance")?:refresh
+                    when(sourceReceipt.optString("state")){
+                        "existing","updated","update"->Unit
+                        "source-revision-stale"->{NexusK07RosterWatch.state(c,id,"Public work revision temporarily stale");return Result.retry()}
+                        else->{NexusK07RosterWatch.state(c,id,"Selected public work conflicts with signed series; review source binding");return Result.success()}
+                    }
                     NexusK07RosterWatch.bind(c,id,code,work.id)
                     NexusK07RosterLedger(c).use{ledger->
                         // Recover exact old source bindings from signed K07 once, including

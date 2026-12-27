@@ -75,7 +75,7 @@ internal object NexusTextSpecialistGrowth {
 
     /** One exact native deepResidual component. Serving mirrors share its
      * canonical parameters, never multiply the reported capacity count. */
-    fun propose(parent:JSONObject,profile:String,specialist:String,identity:String,grant:NexusCapacityGrowthPlanner.Grant):Proposal?{
+    fun propose(parent:JSONObject,profile:String,specialist:String,identity:String,grant:NexusCapacityGrowthPlanner.Grant,economical:Boolean=false):Proposal?{
         require(identity.matches(Regex("[A-Za-z0-9._-]{1,100}")))
         val architecture=parent.getJSONObject("proposal").getJSONObject("architecture")
         require(architecture.getString("profile")==profile)
@@ -86,9 +86,12 @@ internal object NexusTextSpecialistGrowth {
         // A serving mirror may have a longer token extent than the teacher.
         // Size against the largest actual graph, not the short training row.
         val positions=actual.maxOf{it.positions}
-        val target=NexusCapacityGrowthPlanner.nextTarget(current)
-        val capacity=(if(primary.rank==3)NexusCapacityGrowthPlanner.nextContextual(current,target,primary.channels,positions,baseDepth,grant)
-            else NexusCapacityGrowthPlanner.next(current,target,primary.channels,positions,baseDepth,grant))?:return null
+        val capacity=(if(economical)NexusCapacityGrowthPlanner.experiment(current,primary.channels,positions,primary.rank==3,grant)
+            else{
+                val target=NexusCapacityGrowthPlanner.nextTarget(current)
+                if(primary.rank==3)NexusCapacityGrowthPlanner.nextContextual(current,target,primary.channels,positions,baseDepth,grant)
+                else NexusCapacityGrowthPlanner.next(current,target,primary.channels,positions,baseDepth,grant)
+            })?:return null
         val component=JSONObject().put("id","specialist-"+identity.take(80)).put("graph",primary.graph).put("edge",primary.edge)
             .put("width",capacity.width).put("depth",capacity.depth).put("attentionHeads",capacity.attentionHeads).put("causal",true).put("deepResidual",true).put("optionalSpecialist",true)
         if(capacity.attentionRank>0)component.put("attentionRank",capacity.attentionRank)
