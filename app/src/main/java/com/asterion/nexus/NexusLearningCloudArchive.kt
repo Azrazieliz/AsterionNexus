@@ -202,9 +202,11 @@ internal object NexusLearningCloudArchive {
      * Cloud filenames or unverified remote JSON are never accepted as a
      * local activation or permission. */
     private fun recoverReceipt(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject?{
-        val upload=NexusCloudPublication.directDestination(c)?:return null
-        val scope=NduSettings.browserForReceipt(c,upload)?:return null
-        val account=NduSettings.uploadAccount(c,scope)?.takeIf{it.scope==upload}?:return null
+        // Remote restoration is read-only. Pausing outbound publications
+        // must not revoke the already bound filesystem or its old receipts.
+        val owner=com.openlocal.office.core.FgPermanentStorage.checked(c)?.takeUnless{it.expired}?:return null
+        val scope=owner.browser;val upload=owner.upload
+        val account=NduSettings.uploadAccount(c,scope)?.takeIf{it.scope==upload&&it.cipherIdentity==owner.generation}?:return null
         val client=FgTeraboxClient.forScope(c,scope);client.requireScope(scope)
         val folderId=client.directoryIdentity(scope,folder);require(folderId>0)
         val wanted=Regex("nexus-([0-9a-f]{64})-${pin.profile}-${pin.sha}-receipt\\.bin")
@@ -239,7 +241,8 @@ internal object NexusLearningCloudArchive {
                 if(!(matches(body,pin)||NexusLearningCloudShards.matches(body,pin))||
                     body.optString("browser")!=scope||body.optLong("folderId")!=folderId)continue
                 exact.requireDetails(client.selectedFileDetails(row.path));client.requireScope(scope)
-                require(NexusCloudPublication.directDestination(c)==upload&&NduSettings.stillAuthorized(c,account))
+                require(com.openlocal.office.core.FgPermanentStorage.current(c)?.let{it.generation==owner.generation&&!it.expired}==true&&
+                    NduSettings.stillAuthorized(c,account))
                 val target=record(c,pin,scope);val out=target.startWrite()
                 try{temp.inputStream().use{it.copyTo(out)};signal.throwIfCanceled();target.finishWrite(out)}
                 catch(error:Throwable){target.failWrite(out);throw error}
@@ -256,8 +259,8 @@ internal object NexusLearningCloudArchive {
         fun active(){
             signal.throwIfCanceled()
             NduBoundUpload.active{stop.get()}
-            require(NexusCloudPublication.directDestination(c)==account.scope&&NduSettings.stillAuthorized(c,account)){
-                "Learning archive account changed"
+            require(com.azrael.pixivdumpsync.AppPower.enabled(c)&&NexusCloudPublication.directDestination(c)==account.scope&&NduSettings.stillAuthorized(c,account)){
+                "Learning archive account changed or paused"
             }
             client.requireScope(scope)
             require(client.directoryIdentity(scope,folder)==folderId){"Learning archive folder changed"}
@@ -278,7 +281,7 @@ internal object NexusLearningCloudArchive {
             publishReceipt(c,pin,receipt,client,account,folderId,signal,stop,::active)
             return
         }
-        val local=NexusIntegratedExecutables.file(c,pin,signal)
+        val local=if(pin.kind=="knowledge")NexusKnowledgeFiles.file(c,pin) else NexusIntegratedExecutables.file(c,pin,signal)
         require(local.canonicalFile==local&&Files.isRegularFile(local.toPath(),LinkOption.NOFOLLOW_LINKS)&&local.length()==pin.bytes)
         // Large packages use content-addressed immutable blocks instead of
         // the provider's single-object ceiling. Unchanged exact blocks are
@@ -358,6 +361,30 @@ internal object NexusLearningCloudArchive {
         }finally{uploading.unlock()}
     }
 
+    /** The same immutable exact-byte archive and signed receipt authority
+     * also stores issued Knowledge. No second upload account, no private
+     * draft export, no local file eviction or semantic re-lowering. */
+    internal fun backupKnowledge(c:Context,pin:NexusPrivateReviewSource.Binding,scope:String,
+                                 stop:AtomicBoolean,signal:CancellationSignal):Boolean{
+        NexusPrivateReviewSource.validate(pin);require(pin.kind=="knowledge")
+        val upload=NexusCloudPublication.directDestination(c)?:return false
+        val account=NduSettings.uploadAccount(c,scope)?.takeIf{it.scope==upload}?:return false
+        if(!uploading.tryLock())return false
+        try{
+            val client=FgTeraboxClient.forScope(c,scope)
+            fun active(){signal.throwIfCanceled();NduBoundUpload.active{stop.get()}
+                require(com.azrael.pixivdumpsync.AppPower.enabled(c)&&NexusCloudPublication.directDestination(c)==upload&&
+                    NduSettings.stillAuthorized(c,account));client.requireScope(scope)}
+            active()
+            val existing=C.locate(c,client,scope,folder,stop,0L,refresh=true,allowed={ !signal.isCanceled })
+            val folderId=if(existing!=null){require(existing.folder&&existing.id>0);existing.id}
+                else client.createDirectorySelected(scope,"/",0L,folder.substringAfterLast('/')){active();true}
+            require(folderId>0&&client.directoryIdentity(scope,folder)==folderId)
+            one(c,pin,client,account,folderId,stop,signal)
+            active();return true
+        }finally{uploading.unlock()}
+    }
+
     /** Explicit on-demand inventory; no background rescans or transfers.
      * Classification uses independently verified signed receipt identity
      * and actual provider object/extent/clock. Unproven files remain
@@ -428,8 +455,9 @@ internal object NexusLearningCloudArchive {
      * publish the private file atomically. The native opener verifies its
      * authorized signed contents separately. */
     fun restore(c:Context,pin:NexusPrivateReviewSource.Binding,target:File,signal:CancellationSignal):Boolean{
-        NexusPrivateReviewSource.validate(pin);require(pin.kind=="integrated")
-        val expected=File(c.noBackupFilesDir.canonicalFile,"nexus-integrated-executables/${pin.profile}/${pin.sha}.asterion")
+        NexusPrivateReviewSource.validate(pin);require(pin.kind=="integrated"||pin.kind=="knowledge")
+        val expected=if(pin.kind=="knowledge")File(c.noBackupFilesDir.canonicalFile,"nexus-knowledge/${p.digest(pin.namespace)}/${pin.sha}.asterion")
+            else File(c.noBackupFilesDir.canonicalFile,"nexus-integrated-executables/${pin.profile}/${pin.sha}.asterion")
         require(target==expected&&target.canonicalFile==target)
         val lock=restores.computeIfAbsent(pin.profile){Any()}
         return synchronized(lock){

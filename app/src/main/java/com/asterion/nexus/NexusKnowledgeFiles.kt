@@ -71,8 +71,18 @@ internal object NexusKnowledgeFiles {
         row.getString("namespace"),row.getString("profile"),row.getString("revision"),row.getString("sha256"),row.getLong("bytes"))
     private fun extent(c:Context,pin:NexusPrivateReviewSource.Binding):File =
         File(folder(c,pin.namespace),pin.sha+".asterion").also{require(it.canonicalFile==it&&it.isFile&&it.length()==pin.bytes)}
-    fun file(c:Context,pin:NexusPrivateReviewSource.Binding):File{
+    fun file(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal?=null):File{
         metadata(c,pin)
+        // Metadata and signed native closure still determine admission. A
+        // worker opening a missing exact retained file may recover its
+        // verified cloud bytes; synchronous UI/index reads never do IO.
+        if(signal!=null){
+            val target=File(folder(c,pin.namespace),pin.sha+".asterion")
+            require(target.canonicalFile==target)
+            if(!java.nio.file.Files.exists(target.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)){
+                signal.throwIfCanceled();NexusLearningCloudArchive.restore(c,pin,target,signal)
+            }
+        }
         return extent(c,pin)
     }
     fun admission(c:Context,pin:NexusPrivateReviewSource.Binding)=

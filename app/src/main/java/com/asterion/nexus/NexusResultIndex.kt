@@ -153,6 +153,9 @@ internal object NexusResultIndex {
         try{
             val rows=read()
             open(c){store(c,it,rows)}
+            // Issued Knowledge storage is a Nexus-side outbox obligation,
+            // not a new learning operation or another content original.
+            runCatching{NexusKnowledgeCloudArchive.offer(c,rows.filter{it.knowledge})}
         }catch(_:Exception){generation.incrementAndGet()}
     }
 

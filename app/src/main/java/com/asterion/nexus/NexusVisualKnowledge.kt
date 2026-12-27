@@ -227,7 +227,7 @@ internal object NexusVisualKnowledge {
         require(knowledge||pin.kind=="integrated")
         val admission=if(knowledge){if(independentStudy)files.studyEvolutionAdmission(c,pin)else files.admission(c,pin)}
             else NexusIntegratedExecutables.retained(c,pin).admission
-        val target=if(knowledge)files.file(c,pin)else NexusIntegratedExecutables.file(c,pin,signal)
+        val target=if(knowledge)files.file(c,pin,signal)else NexusIntegratedExecutables.file(c,pin,signal)
         val options=p.copy(admission.trust).put("compute",true).put("edit",false)
             .put("revision",pin.revision).put("preservedBaselineSha256",pin.sha)
         // A production E01 edition can have much larger signed operands

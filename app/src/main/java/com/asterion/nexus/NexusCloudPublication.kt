@@ -87,6 +87,9 @@ object NexusCloudPublication {
         fun schedule(action:()->Unit){try{action()}catch(error:Exception){scheduleFailures.add(error)}}
         schedule{NexusFilesystemCatalogueJob.configure(context)}
         schedule{NduCloudScheduler.configure(context,!owner.paused)}
+        // Periodic archive outbox recovery also runs on ordinary reopen,
+        // without enumerating the private Knowledge roster on every launch.
+        if(!owner.paused)schedule{NexusKnowledgeCloudArchive.schedule(context)}
         if(!owner.recovery){
             if(scheduleFailures.isNotEmpty())throw java.io.IOException("Filesystem scheduler recovery deferred",scheduleFailures.first())
             return
@@ -144,6 +147,7 @@ object NexusCloudPublication {
             }
             restoreStep("translation-recovery"){NexusTranslationQueue(context).retryUnavailableCloudSources()}
             restoreStep("learning-archives"){NexusLearningCloudArchive.scheduleAll(context)}
+            restoreStep("knowledge-archive"){NexusKnowledgeCloudArchive.schedule(context)}
             restoreStep("organization"){NexusOrganizationJob.schedule(context,immediate=true)}
             restoreStep("publication-wake"){NduCloudScheduler.requestImmediate(context)}
         }
