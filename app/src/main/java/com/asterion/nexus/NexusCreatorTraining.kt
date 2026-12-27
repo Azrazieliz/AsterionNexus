@@ -1602,15 +1602,21 @@ internal object NexusCreatorTraining {
                 }
             }
             val corrective=(intake as? NexusLocalCreatorGenesis)?.correctiveFocus()
+            val exactCourse=(intake as? NexusLocalCreatorGenesis)?.exactSourceCourse()
+            require(corrective==null||exactCourse==null)
             val localGrowth=corrective?.takeIf{it.has("plan")}
-            val auto=corrective?.takeUnless{it.has("plan")}?.getString("role")
-            val localParent=if(corrective!=null&&selection==null&&recovered==null){
+            val auto=corrective?.takeUnless{it.has("plan")}?.getString("role")?:exactCourse?.getString("role")
+            val expectedParent=corrective?:exactCourse
+            val localParent=if(expectedParent!=null&&selection==null&&recovered==null){
                 val predecessor=checkNotNull(NexusIntegratedExecutables.acquisition(c,route.profile))
-                require(predecessor.getString("requestSha256")==corrective.getString("parentRequest")&&
+                require(predecessor.getString("requestSha256")==expectedParent.getString("parentRequest")&&
+                    (exactCourse==null||predecessor.getString("job")==exactCourse.getString("parentJob"))&&
                     NexusIntegratedExecutables.focus(c,route.profile)==null&&NexusIntegratedExecutables.expansion(c,route.profile)==null){
-                    "The automatic corrective experiment must retain its exact previously tested predecessor."
+                    "The automatic Creator course must retain its exact previously tested predecessor."
                 }
-                creatorRequest(c,predecessor.getString("job"),predecessor.getString("requestSha256"),signal)
+                creatorRequest(c,predecessor.getString("job"),predecessor.getString("requestSha256"),signal).also{parent->
+                    if(exactCourse!=null)require(NexusCreatorLearningPriority.independent(parent,route.roles,"native-construction"))
+                }
             }else null
             val architectureParent=localParent?:if(signedRequest==null&&recovered==null&&NexusIntegratedExecutables.operationalJournal(c,route.profile)!=null)
                 architectureSource(c,route.profile)else null
@@ -1630,6 +1636,9 @@ internal object NexusCreatorTraining {
             if(localGrowth!=null)require(reviewed.getJSONObject("authority").optString("adapterFocus")=="new-components-only/1")
             val focus=if(selection==null)NexusIntegratedExecutables.focus(c,route.profile)?:auto
                 else selection.optString("refinementFocus").takeIf{it.isNotBlank()}
+            if(exactCourse!=null)require(focus=="native-construction"&&!reviewed.getJSONObject("authority").has("adapterFocus")){
+                "Exact source course cannot update an unrelated role."
+            }
             if(focus!=null){
                 require(NexusIntegratedExecutables.acquisition(c,route.profile)!=null){"Component refinement needs an authenticated acquisition journal"}
                 reviewed.getJSONObject("authority").put("refinementFocus",focus)
@@ -2126,6 +2135,35 @@ internal object NexusCreatorTraining {
             require(it.getString("schema")=="asterion.local-laboratory-comparison/1"&&it.getString("requestSha256")==sha(head.request.raw)&&
                 it.getString("checkpointSha256")==sha(last.raw)&&it.getString("holdoutSha256")==sha(raw)&&
                 !it.getBoolean("heldoutConsumedByOptimizer")&&!it.getBoolean("canonicalWrite"))
+        }
+    }
+
+    /** Partial semantics can observe the actual signed raw pyramid without
+     * manufacturing a full production E08 edition. No update to its weights,
+     * training journal, signature approval or canonical filing occurs. */
+    internal fun rawRecognitionApertures(c:Context,parent:JSONObject,observation:JSONObject,signal:CancellationSignal):JSONObject{
+        val id=parent.getString("job")
+        NexusNativeHost.initialize(c)
+        return NexusCreatorDrafts(c,id).exclusive{
+            val actual=visualTerminal(c,id,signal)
+            require(actual.getString("requestSha256")==parent.getString("requestSha256")&&
+                actual.getString("checkpointSha256")==parent.getString("checkpointSha256"))
+            val journal=Journal(c,id,signal=signal);val request=journal.read(0);val last=journal.read(STEPS)
+            require(observation.optString("schema") in setOf("asterion.e08-raw-aperture-fit/1","asterion.e08-raw-aperture-query/1")&&
+                observation.get("canonicalWrite")==false)
+            val payload=p.copy(observation).put("rawRequestSha256",actual.getString("requestSha256"))
+                .put("rawCheckpointSha256",actual.getString("checkpointSha256"))
+            val wire=NexusSymbolicRequest.value(payload);val signed=sign(wire)
+            signal.throwIfCanceled()
+            val reply=org.asterion.runtime.InitialAcquisition.observeRawRecognitionApertures(request.raw,request.proof,last.raw,last.proof,
+                journal.publicKey(),journal.spans,NexusCreatorSpans.maximum(request.json()),signed.raw,signed.proof)
+            signal.throwIfCanceled()
+            JSONObject(reply.toString(Charsets.UTF_8)).also{
+                require(it.getString("schema")=="asterion.e08-raw-aperture-concepts/1"&&it.getString("rawRequestSha256")==sha(request.raw)&&
+                    it.getString("rawCheckpointSha256")==sha(last.raw)&&it.getString("sourcePayloadSha256")==sha(wire)&&
+                    it.getBoolean("reviewOnly")&&!it.getBoolean("calibrated")&&!it.getBoolean("canonicalWrite")&&
+                    !it.getBoolean("automaticFilingAuthority"))
+            }
         }
     }
 

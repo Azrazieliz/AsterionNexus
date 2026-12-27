@@ -58,7 +58,11 @@ internal object NexusCreatorAutoStudy {
         if(!NexusSelfTraining.creatorFutureAllowed(c))return
         val status=NexusSelfTraining.status(c,"E09")?:return
         Queue(c).use{queue->
-            status.optString("creatorAutoEvidenceSha").takeIf(p.sha::matches)?.let(queue::attempted)
+            // Fresh isolated source courses remain pending until actually
+            // attempted to completion. A deferred parent is not evidence
+            // consumed. Preserve historical course accounting.
+            if(!status.has("creatorAutoCourseFocus")||status.optString("phase")=="complete"&&!status.optBoolean("creatorAutoCourseDeferred"))
+                status.optString("creatorAutoEvidenceSha").takeIf(p.sha::matches)?.let(queue::attempted)
             if(status.optString("phase")!="complete"){
                 NexusSelfTraining.recoverCreatorAutomatic(c)
                 return
@@ -75,7 +79,7 @@ internal object NexusCreatorAutoStudy {
                     val current=NexusCreatorTaxonomyLessons.exact(c,pin,family,term,s)
                     if(current?.optString("sourceSha256")!=row.sha){queue.attempted(row.sha);continue}
                     if(!NexusSelfTraining.creatorFutureAllowed(c))return
-                    if(NexusSelfTraining.startCreatorFromEvidence(c,pin,row.sha,family,term))queue.attempted(row.sha)
+                    NexusSelfTraining.startCreatorFromEvidence(c,pin,row.sha,family,term,s)
                     return
                 }
                 val current=NexusKnowledgeFiles.current(c,row.namespace)
@@ -83,7 +87,7 @@ internal object NexusCreatorAutoStudy {
                 val pin=NexusKnowledgeFiles.binding(current)
                 if(pin.sha!=row.sha||pin.revision!=row.revision||pin.profile!=row.profile){queue.attempted(row.sha);continue}
                 if(!NexusSelfTraining.creatorFutureAllowed(c))return
-                if(NexusSelfTraining.startCreatorFromEvidence(c,pin))queue.attempted(row.sha)
+                NexusSelfTraining.startCreatorFromEvidence(c,pin,signal=s)
                 return
             }
         }

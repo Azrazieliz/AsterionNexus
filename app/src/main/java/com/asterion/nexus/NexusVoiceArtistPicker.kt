@@ -20,6 +20,45 @@ internal object NexusVoiceArtists {
     fun accepts(row:JSONObject,project:String)=row.optString("profile")=="K05"&&
         !row.optBoolean("visual")&&!row.optBoolean("incomplete")&&row.optBoolean("artistVoiceAvailable")&&
         row.optString("project").let{it.isBlank()||it==project}
+    const val OWNED_POLICY="asterion.voice-owned-artist-articulation/1"
+    /** Open the exact retained K05 dependency and restore only its existing
+     * signed source-owner clip. Selecting the source never creates a grant.
+     * The ordinary native bridge checks the actual compatible offer. */
+    fun ordinarySelection(c:android.content.Context,row:JSONObject,project:String,signal:CancellationSignal):JSONObject{
+        val pin=exact(c,row,project,signal)
+        val source=NexusAudioTaskContract.Source(pin.profile,pin.namespace,pin.revision,pin.sha,pin.bytes,row.getString("manifestChunk"))
+        return JSONObject().put("policy",OWNED_POLICY).put("source",source.json())
+    }
+    fun <T> ordinaryRead(c:android.content.Context,receiver:NexusPrivateReviewSource.Binding,source:JSONObject,signal:CancellationSignal,
+                         block:(org.asterion.runtime.NativePackage)->T):T{
+        val exact=NexusAudioTaskContract.Source.read(source.getJSONObject("source"));require(exact.profile=="K05"&&source.getString("policy")==OWNED_POLICY)
+        val row=NexusKnowledgeFiles.entries(c,signal).singleOrNull{it.optString("sha256")==exact.sha&&
+            it.optString("revision")==exact.revision&&it.optString("namespace")==exact.namespace}
+            ?:error("The exact retained Artist voice package is no longer available.")
+        val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
+        require(pin.bytes==exact.bytes&&row.getString("manifestChunk")==exact.manifest)
+        val uri=NexusPrivateReviewSource.uri(c,pin)
+        return NexusNativeDocumentSession.open(c,NexusPrivateReviewSource.uri(c,receiver),null,receiver.revision,
+            signal,dependencies=listOf(uri),ownedArtistVoice=true).use{session->
+            val native=session.runtime
+            signal.setOnCancelListener(native::cancel)
+            try{
+                val inspection=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect")
+                    .put("expected",receiver.revision).put("ownedVocalArticulation",source).toString()))
+                require(inspection.getString("revision")==receiver.revision&&inspection.getString("ownedVocalArticulationPolicy")==OWNED_POLICY&&
+                    inspection.getBoolean("ownedVocalArticulationActive")&&NexusCorpusProtocol.same(inspection.getJSONObject("ownedVocalArticulationSource"),source.getJSONObject("source")))
+                block(native)
+            }finally{signal.setOnCancelListener(null)}
+        }
+    }
+    fun verifyOrdinary(row:JSONObject,selection:JSONObject,rate:Int,frames:Int){
+        val proof=row.getJSONObject("ownedVocalArticulation")
+        require(proof.getString("policy")==OWNED_POLICY&&NexusCorpusProtocol.same(proof.getJSONObject("source"),selection.getJSONObject("source"))&&
+            proof.getString("operation")=="artist.voice"&&proof.getString("mode")=="articulatory-source-filter"&&
+            proof.getInt("sampleRate")==rate&&proof.getInt("frames")==frames&&proof.getString("wavSha256")==row.getString("wavSha256")&&
+            proof.getBoolean("boundNativeInvocation")&&!proof.getBoolean("sourceWaveformReplayed")&&!proof.getBoolean("claimsIdentity")&&
+            !proof.getBoolean("claimsIntelligibility")&&!proof.getBoolean("claimsIndependentQuality"))
+    }
     internal fun supportsArtistVoice(card:JSONObject):Boolean{
         val slots=card.optJSONArray("cooperationSlots")?:return false
         return (0 until slots.length()).any{i->

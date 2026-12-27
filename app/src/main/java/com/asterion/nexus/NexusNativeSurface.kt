@@ -366,7 +366,11 @@ internal class NexusNativeSurface(
                      publicTrust:NexusNativeOpeningSettings.Saved?=null){
         if(busy||disposed.get()||pickerPending()||recognitionReview!=null)return
         if(privateReview!=null&&((durable&&!savedCreativeKnowledge)||(!packedExecutable&&grant!=null)))return
-        val dependencies=if(grant!=null||durable&&savedCreativeKnowledge)dependencyUris.toList()else emptyList()
+        val artistDependency=if(integratedExecutable&&privateReview?.profile=="E06"&&!durable)
+            (pendingArtistVoice?:dependencyUris.singleOrNull())?.takeIf{uri->
+                runCatching{NexusPrivateReviewSource.parse(applicationContext,uri).let{it.kind=="knowledge"&&it.profile=="K05"}}.getOrDefault(false)
+            }else null
+        val dependencies=if(artistDependency!=null)listOf(artistDependency)else if(grant!=null||durable&&savedCreativeKnowledge)dependencyUris.toList()else emptyList()
         busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
         val drained=releaseView()
         status.text="Opening exact package revision…"
@@ -395,7 +399,7 @@ internal class NexusNativeSurface(
                     NexusIntegratedExecutables.productionKnowledge(applicationContext,pin)
                 }
                 cancellation.throwIfCanceled()
-                val next=NexusNativeDocumentSession.open(applicationContext,source,grant,expected,cancellation,durable,dependencies,if(grant==null)privateTrust else null,productionProject)
+                val next=NexusNativeDocumentSession.open(applicationContext,source,grant,expected,cancellation,durable,dependencies,if(grant==null)privateTrust else null,productionProject,ownedArtistVoice=artistDependency!=null)
                 val binding=privateReview
                 if(binding!=null&&(next.inspection.optString("namespace")!=binding.namespace||
                     next.inspection.optString("profile")!=binding.profile||next.revision!=binding.revision)){
@@ -756,7 +760,7 @@ internal class NexusNativeSurface(
                 setOnClickListener{chooseOperativeMethodology(surface,receiver,"K06")}
             })
         }
-        if((savedStyle||savedArtist||savedMotion)&&active?.durableTasks==true){
+        if((savedStyle||savedArtist||savedMotion)&&active?.durableTasks==true||integratedExecutable&&privateReview?.profile=="E06"&&active?.compute==true&&dependencyUris.size==1){
             panel.addView(Button(activity).apply{
                 text="Enroll signed cooperation grant";isAllCaps=false
                 setOnClickListener{
@@ -896,7 +900,8 @@ internal class NexusNativeSurface(
             val uri=data?.data
             val receiver=privateReview
             if(!wasPending||resultCode!=RESULT_OK||uri==null||receiver==null||busy||disposed.get()||
-                !(savedStyle||savedArtist||savedMotion)||active?.durableTasks!=true||!granted(uri,data?.flags?:0,Intent.FLAG_GRANT_READ_URI_PERMISSION))return
+                !((savedStyle||savedArtist||savedMotion)&&active?.durableTasks==true||integratedExecutable&&receiver.profile=="E06"&&active?.compute==true&&dependencyUris.size==1)||
+                !granted(uri,data?.flags?:0,Intent.FLAG_GRANT_READ_URI_PERMISSION))return
             val exact=dependencyUris.toList();val revision=displayedRevision?:return
             val session=active?:return
             busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
@@ -909,7 +914,7 @@ internal class NexusNativeSurface(
                 runOnUiThread{
                     if(disposed.get())return@runOnUiThread
                     busy=false;action.isEnabled=true
-                    result.fold(onSuccess={open(null,revision,durable=true)},onFailure={
+                    result.fold(onSuccess={open(null,revision,durable=receiver.profile!="E06")},onFailure={
                         status.text=it.message?:"Signed cooperation grant was not admitted"
                     })
                 }

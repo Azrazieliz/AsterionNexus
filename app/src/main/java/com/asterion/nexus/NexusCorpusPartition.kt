@@ -137,6 +137,86 @@ internal object NexusCorpusPartition {
         return admitted
     }
 
+    /** A subject localizer is fitted against a separate frozen codec.
+     * Independently protect the exact reference, fit, calibration and sealed
+     * originals from each other using the same durable source-relation
+     * frontier as the ordinary image admission. Only identities enter this
+     * audit; neither evaluation pixels nor labels enter the optimizer. */
+    @Synchronized fun auditLocalizer(c:Context,partitions:List<Set<String>>,signal:CancellationSignal):JSONObject{
+        val roles=listOf("reference","fit","calibration","sealed")
+        require(partitions.size==roles.size&&partitions.all{it.isNotEmpty()&&it.all(P.sha::matches)}&&
+            partitions.sumOf{it.size.toLong()}==partitions.flatten().distinct().size.toLong())
+        signal.throwIfCanceled()
+        return NexusRegistry(c).corpusReadDatabase().use{registry->
+            if(android.os.Build.VERSION.SDK_INT>=35)registry.beginTransactionReadOnly()
+            else registry.beginTransactionNonExclusive()
+            try{NexusCorpusEvidence.Reader(c).use{evidence->
+                val relationStamp=relationRevision(registry)
+                val manifest=JSONObject().put("schema","nexus.artwork-localizer-source-partitions/1")
+                    .put("partitions",JSONArray(roles.zip(partitions).map{(role,roots)->JSONObject()
+                        .put("role",role).put("originals",JSONArray(roots.sorted()))}))
+                    .put("evidenceRevision",evidence.revision).put("relations",relationStamp)
+                val id=P.digest(manifest)
+                AuditDb(c).use{helper->
+                    val db=helper.writableDatabase
+                    var checks=0
+                    fun protect(role:String,kind:String,value:String){
+                        signal.throwIfCanceled()
+                        if(kind=="sha")require(P.sha.matches(value))
+                        if(++checks%256==0&&NexusPhoneBudget.spendable(c.noBackupFilesDir)<=0)
+                            throw NexusResidentBudget.MemoryPressure()
+                        val conflicts=db.rawQuery("SELECT 1 FROM partition_nodes WHERE audit=? AND kind=? AND value=? AND role<>? LIMIT 1",
+                            arrayOf(id,kind,value,role)).use{it.moveToFirst()}
+                        P.require(!conflicts,"PERMISSION","Localizer source partitions overlap through actual group or derivative evidence")
+                        db.execSQL("INSERT OR IGNORE INTO partition_nodes(audit,role,kind,value) VALUES(?,?,?,?)",arrayOf(id,role,kind,value))
+                    }
+                    transaction(db){
+                        db.execSQL("INSERT OR IGNORE INTO partition_runs(id,manifest,updated) VALUES(?,?,?)",
+                            arrayOf(id,P.canonical(manifest),System.currentTimeMillis()))
+                        val done=db.rawQuery("SELECT complete FROM partition_runs WHERE id=?",arrayOf(id)).use{it.moveToFirst();it.getInt(0)!=0}
+                        if(!done)for((role,roots) in roles.zip(partitions)){
+                            for(sha in roots){
+                                // A hash alone cannot establish independence
+                                // from other registered originals of the same work.
+                                val keys=linkedSetOf<String>()
+                                evidence.keysForShas(listOf(sha)){keys.add(it)}
+                                P.require(keys.isNotEmpty(),"INCOMPLETE","Localizer original has no verified independent source grouping")
+                                protect(role,"sha",sha);keys.forEach{protect(role,"key",it)}
+                            }
+                        }
+                    }
+                    val done=db.rawQuery("SELECT complete FROM partition_runs WHERE id=?",arrayOf(id)).use{it.moveToFirst();it.getInt(0)!=0}
+                    if(!done){
+                        while(true){
+                            signal.throwIfCanceled()
+                            val nodes=db.rawQuery("SELECT role,kind,value FROM partition_nodes WHERE audit=? AND processed=0 ORDER BY role,kind,value LIMIT 64",arrayOf(id)).use{rows->
+                                buildList{while(rows.moveToNext())add(Triple(rows.getString(0),rows.getString(1),rows.getString(2)))}
+                            }
+                            if(nodes.isEmpty())break
+                            transaction(db){
+                                for((role,items) in nodes.groupBy{it.first}){
+                                    val keys=items.filter{it.second=="key"}.map{it.third}
+                                    val shas=items.filter{it.second=="sha"}.map{it.third}
+                                    evidence.shasForKeys(keys){protect(role,"sha",it)}
+                                    evidence.keysForShas(shas){protect(role,"key",it)}
+                                    neighbors(registry,shas){protect(role,"sha",it)}
+                                }
+                                for(node in nodes)db.execSQL("UPDATE partition_nodes SET processed=1 WHERE audit=? AND role=? AND kind=? AND value=?",
+                                    arrayOf(id,node.first,node.second,node.third))
+                            }
+                        }
+                        signal.throwIfCanceled()
+                        transaction(db){
+                            db.execSQL("UPDATE partition_runs SET complete=1,updated=? WHERE id=?",arrayOf(System.currentTimeMillis(),id))
+                            db.execSQL("DELETE FROM partition_nodes WHERE audit=?",arrayOf(id))
+                        }
+                    }
+                }
+                manifest.put("auditSha256",id).put("complete",true).put("labelsExposed",false)
+            }}finally{registry.endTransaction()}
+        }
+    }
+
     @Synchronized fun audit(c:Context,client:NexusCorpusClient,store:NexusCorpusStore,frontiers:JSONObject,
                             protected:JSONArray,signal:CancellationSignal,evaluation:JSONObject=JSONObject()):Stamp{
         signal.throwIfCanceled()

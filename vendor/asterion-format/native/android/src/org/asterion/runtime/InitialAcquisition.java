@@ -384,6 +384,17 @@ public final class InitialAcquisition {
             return laboratoryEvaluate0(request,progress,fingerprint(key),privateRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8),maximumBytes,holdout);
         }catch(GeneralSecurityException ex){throw new IOException("E_PERMISSION: laboratory observation authentication",ex);}
     }
+    /** Read exact acquired E08 visual features, fit an explicitly reviewed
+     * aperture concept population or serve an explicit query aperture. These
+     * are separate, uncalibrated Review-only observations, never a package,
+     * production recognition or canonical action. The enrolled host signs
+     * the actual source bytes and current owner-reviewed labels. */
+    public static byte[] observeRawRecognitionApertures(byte[] requestUtf8,byte[] requestSignature,
+            byte[] progressUtf8,byte[] progressSignature,PublicKey key,File privateRoot,long maximumBytes,
+            byte[] sourceUtf8,byte[] sourceSignature)throws IOException{
+        return evaluateLaboratory(requestUtf8,requestSignature,progressUtf8,progressSignature,key,
+                privateRoot,maximumBytes,sourceUtf8,sourceSignature);
+    }
     private static native byte[] laboratoryEvaluate0(byte[] request,byte[] previous,byte[] keyDigest,byte[] privatePath,long maximumBytes,byte[] holdout)throws IOException;
 
     private static native byte[] sequence0(byte[] request, byte[] previous, byte[] keyDigest,

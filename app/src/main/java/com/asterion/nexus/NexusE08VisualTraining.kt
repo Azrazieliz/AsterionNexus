@@ -406,13 +406,21 @@ class NexusE08VisualTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
             learning.promoteIfLong{setForegroundAsync(NexusBackgroundLearningDemand.foreground(applicationContext,key,"E08"))}
             signal.throwIfCanceled()
             val next=NexusE08VisualTraining.run(applicationContext,key,signal)?:run{
-                if(NexusE08VisualTraining.complete(applicationContext,key))NexusE08SemanticBootstrap.enqueue(applicationContext)
+                if(NexusE08VisualTraining.complete(applicationContext,key)){
+                    NexusE08RawApertures.afterRaw(applicationContext,signal)
+                    NexusE08SemanticBootstrap.enqueue(applicationContext)
+                }
                 return Result.success()
             }
             if(isStopped)return Result.success()
             if(next.retry)return Result.retry()
             if(NexusE08VisualTraining.status(applicationContext,key).running)NexusE08VisualTraining.schedule(applicationContext,key,true)
-            else if(next.complete)NexusE08SemanticBootstrap.enqueue(applicationContext)
+            else if(next.complete){
+                // This separate feature bank can learn partial owner
+                // semantics before complete decoder/geometry supervision.
+                NexusE08RawApertures.afterRaw(applicationContext,signal)
+                NexusE08SemanticBootstrap.enqueue(applicationContext)
+            }
             Result.success()
         }catch(e:InterruptedException){Thread.currentThread().interrupt();Result.retry()}
         catch(e:Exception){if(isStopped)Result.success()else{NexusE08VisualTraining.retry(applicationContext,key);Result.retry()}}

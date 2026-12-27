@@ -1643,6 +1643,40 @@ object StandaloneRuntime {
             return bytes
         }finally{file.delete()}
     }
+    /** Explicit owner decisions with their retained original aperture
+     * support; no previously computed producer embedding is transferred. */
+    fun e08RawReviewedApertures():List<JSONObject>{
+        ensureInitialized()
+        val db=database.readableDatabase
+        val groups=db.rawQuery("""SELECT source_sha,location_key FROM fusion_e08_review_source_links
+            ORDER BY source_sha,location_key""",null).use{rows->
+            CoreE08SourceGroups.group(sequence{while(rows.moveToNext())yield(rows.getString(0) to rows.getString(1))})
+        }
+        val candidates=mutableListOf<JSONObject>()
+        db.rawQuery("""SELECT edition,authority,source_sha,aperture,term,positive,proof,event,source_support_json,taxonomy_pin_json
+            FROM fusion_e08_region_teaching WHERE scope='subject' AND source_support_json<>'null'
+            ORDER BY source_sha,aperture,term,edition,authority""",null).use{rows->
+            while(rows.moveToNext()){
+                val sha=rows.getString(2)
+                candidates.add(JSONObject().put("edition",rows.getString(0)).put("authority",rows.getLong(1))
+                    .put("source_sha",sha).put("qualificationGroup",groups[sha]?:sha).put("aperture",rows.getString(3))
+                    .put("scope","subject").put("term",rows.getString(4)).put("positive",rows.getInt(5))
+                    .put("proof",rows.getString(6)).put("event",rows.getString(7))
+                    .put("source_support_json",JSONObject(rows.getString(8)))
+                    .put("taxonomyTermPin",if(rows.getString(9)=="null")JSONObject.NULL else JSONObject(rows.getString(9))))
+            }
+        }
+        return candidates.groupBy{it.getString("source_sha") to it.getString("aperture")}.values.flatMap{aperture->
+            // Incompatible historical supports are not one observation.
+            if(aperture.map{it.getJSONObject("source_support_json").toString()}.distinct().size!=1)emptyList()
+            else aperture.groupBy{it.getString("term")}.values.mapNotNull{same->
+                if(same.map{it.getInt("positive")}.distinct().size!=1||
+                    same.map{it.optJSONObject("taxonomyTermPin")?.optString("semanticDigest")}.distinct().size>1)null
+                else same.first()
+            }
+        }
+    }
+
     /** Diagnostics distinguish actual partial Review evidence from complete
      * owner-observed masks, boxes, landmarks and decoder supervision. */
     fun e08ReviewedApertureOriginalCount():Long{

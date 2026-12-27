@@ -64,6 +64,16 @@ internal object NexusE08DirectEvidence {
     }
     fun analyze(c:Context,uri:Uri,name:String,signal:CancellationSignal):JSONObject{
         val engine=NexusCoreRecognitionNative(c)
+        if(!engine.hasAcquiredContinuation(signal)){
+            val evidence=NexusE08RawApertures.analyze(c,uri,signal)
+            val receipt=p.digest(evidence)
+            val row=JSONObject().put("schema","nexus.e08-direct-receipt/1").put("name",name).put("receipt",receipt)
+                .put("edition",evidence.getJSONObject("rawReview").getString("edition")).put("source",evidence.getJSONObject("original").getString("sha256"))
+                .put("savedAt",System.currentTimeMillis()).put("evidence",evidence)
+            val f=AtomicFile(File(root(c),receipt+".json"));val out=f.startWrite()
+            try{out.write(p.utf8(row.toString()));f.finishWrite(out)}catch(t:Throwable){f.failWrite(out);throw t}
+            return row
+        }
         val selected=engine.selection() as? CoreOwnerArtworkAnalysis.Selection.Selected
             ?:error("No acquired Identification edition is available. Train or install the current E08.")
         fun current(){signal.throwIfCanceled();require(engine.selection()==selected){"Identification edition changed."}}
@@ -80,8 +90,8 @@ internal object NexusE08DirectEvidence {
     fun train(c:Context,signal:CancellationSignal):String{
         val engine=NexusCoreRecognitionNative(c)
         val selected=engine.selection() as? CoreOwnerArtworkAnalysis.Selection.Selected
-            ?:return "No acquired E08 edition is available. The initial perception curriculum is required first."
-        if(!engine.hasAcquiredContinuation(signal))return "The retained E08 is an initial visual observer. Full semantic acquisition and independent calibration are still needed."
+            ?:return NexusE08RawApertures.train(c,signal)
+        if(!engine.hasAcquiredContinuation(signal))return NexusE08RawApertures.train(c,signal)
         val examples=StandaloneRuntime.reviewedE08ConceptExamples(selected.ref)
             ?:return "There are no verified Review corrections for this E08 edition yet. Analyze images and correct their results in Review."
         fun current(){signal.throwIfCanceled();require(engine.selection()==selected){"Identification edition changed."}}
@@ -96,6 +106,19 @@ internal object NexusE08DirectEvidence {
 
     fun lines(record:JSONObject):List<String> = buildList{
         val body=record.getJSONObject("evidence")
+        if(body.optString("interpretation")=="review-only-raw-aperture"){
+            add("Whole selected image · raw visual concepts for Review only; subjects not independently localized.")
+            val rows=body.getJSONObject("rawReview").getJSONArray("evaluated")
+            val terms=linkedSetOf<String>()
+            for(i in 0 until rows.length()){
+                val proposals=rows.getJSONObject(i).getJSONArray("proposals")
+                for(j in 0 until proposals.length())terms.add(proposals.getJSONObject(j).getString("term"))
+            }
+            terms.forEach{add("Possible observed term: "+it)}
+            if(terms.isEmpty())add("No applicable learned aperture suggestion.")
+            add("No calibrated identity or filing decision; original retained.")
+            return@buildList
+        }
         add(when(body.optString("interpretation")){
             "grounded-interpretation"->"Subjects separated"
             "ambiguous-interpretation"->"Multiple plausible readings"
@@ -262,6 +285,7 @@ internal fun NexusE08TrainAction(host:Activity,project:String,onClose:()->Unit){
                     else NexusE08SemanticBootstrap.survey(host.applicationContext,signal).message()
                 }
                 message+="\n"+(semantic?:missing)
+                NexusE08RawApertures.status(host.applicationContext)?.let{message+="\n"+it}
                 while(NexusE08SemanticBootstrap.running(host.applicationContext)){
                     delay(1500)
                     message=NexusE08SemanticBootstrap.status(host.applicationContext)?:message

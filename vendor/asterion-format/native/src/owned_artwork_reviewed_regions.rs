@@ -51,11 +51,16 @@ fn varint(reader:&mut impl Read,hash:&mut Sha256,b:&mut Budget<'_>)->Result<u64>
         if raw[0]&128==0{if i!=0&&payload==0{return Err("E_EVIDENCE: noncanonical reviewed region run integer".into());}return Ok(result);}
     }Err("E_EVIDENCE: unbounded reviewed region run integer".into())
 }
-fn decode_runs(row:&Value,original:&str,source_extent:[u64;2],selected_area:usize,b:&mut Budget<'_>,mut visit:impl FnMut(u64,u64,&mut Budget<'_>)->Result<()>)->Result<()>{
+fn decode_runs(row:&Value,original:&str,source_extent:[u64;2],selected_area:usize,b:&mut Budget<'_>,visit:impl FnMut(u64,u64,&mut Budget<'_>)->Result<()>)->Result<()>{
+    decode_observed_runs(row,original,source_extent,selected_area,false,b,visit)
+}
+/// For E08 a disproved *term* may still have an exact observed aperture.
+/// This validates the same source runs without turning its label positive.
+pub(crate) fn decode_observed_runs(row:&Value,original:&str,source_extent:[u64;2],selected_area:usize,allow_negative:bool,b:&mut Budget<'_>,mut visit:impl FnMut(u64,u64,&mut Budget<'_>)->Result<()>)->Result<()>{
     let support=&row["source_support_json"];
     let [h,w]=pair(&support["sourceExtent"])?;let area=h.checked_mul(w).ok_or("E_EVIDENCE: reviewed source area")?;
     let count=axis(&support["sourcePixelCount"])?;let runs=axis(&support["runCount"])?;let expected=hex(&support["runDigest"])?;
-    if row["scope"]!="subject"||row["positive"].as_u64()!=Some(1)||row["source_sha"]!=original||hex(&row["edition"]).is_err()||hex(&row["proof"]).is_err()||
+    if row["scope"]!="subject"||!(row["positive"].as_u64()==Some(1)||allow_negative&&row["positive"].as_u64()==Some(0))||row["source_sha"]!=original||hex(&row["edition"]).is_err()||hex(&row["proof"]).is_err()||
         row["authority"].as_u64().is_none_or(|v|v==0)||row["event"].as_str().is_none_or(str::is_empty)||row["term"].as_str().is_none_or(str::is_empty)||
         support["schema"]!=SCHEMA||support["encoding"]!=ENCODING||support["sourceSha256"]!=original||support["aperture"]!=row["aperture"]||
         support["actualOriginalSupport"]!=true||support["claimsCanonicalTruth"]!=false||[h,w]!=source_extent||count==0||count>area||runs==0||runs>count{

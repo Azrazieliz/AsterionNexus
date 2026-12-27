@@ -73,13 +73,47 @@ fn mask(bounds:[f64;4],competing:&[[f64;4]],window:[usize;4],canvas:[usize;2],gr
     Ok(out)
 }
 pub(super) fn route(pages:Vec<Value>,construction:&Value,window:[usize;4],canvas:[usize;2],grid:[usize;2],b:&mut Budget<'_>)->Result<(Vec<Value>,Value,Value)>{
-    route_mode(pages,construction,window,canvas,grid,None,b)
+    route_mode(pages,construction,window,canvas,grid,None,None,b)
 }
 pub(super) fn route_foundation(pages:Vec<Value>,construction:&Value,window:[usize;4],canvas:[usize;2],grid:[usize;2],raw:&Value,b:&mut Budget<'_>)->Result<(Vec<Value>,Value,Value)>{
-    let crop=foundation_crop(raw,canvas)?;let (pages,weights,mut proof)=route_mode(pages,construction,window,canvas,grid,Some(crop),b)?;
+    let crop=foundation_crop(raw,canvas)?;let (pages,weights,mut proof)=route_mode(pages,construction,window,canvas,grid,Some(crop),None,b)?;
     proof["schema"]=json!(FOUNDATION);proof["frameBinding"]=raw.clone();proof["sourceFreeVelocity"]=json!(true);Ok((pages,weights,proof))
 }
-fn route_mode(pages:Vec<Value>,construction:&Value,window:[usize;4],canvas:[usize;2],grid:[usize;2],crop:Option<[usize;4]>,b:&mut Budget<'_>)->Result<(Vec<Value>,Value,Value)>{
+/// Tentative identity mask over a real generated candidate, never a
+/// synthetic scene position or a substitute for an authored aperture.
+pub(super) fn route_tentative(pages:Vec<Value>,construction:&Value,window:[usize;4],canvas:[usize;2],grid:[usize;2],support:&Value,b:&mut Budget<'_>)->Result<(Vec<Value>,Value,Value)>{
+    let mut unsigned=support.clone();let digest=support["digest"].as_str().ok_or("E_EVIDENCE: actual tentative support identity")?;
+    unsigned.as_object_mut().ok_or("E_EVIDENCE: actual tentative support")?.remove("digest");
+    if support["schema"]!="asterion.artwork-tentative-subject-support/1"||support["canvas"]!=json!(canvas)||support["authoredBounds"]!=false||
+        support["claimsCanonicalTruth"]!=false||digest!=crate::operative::digest_metered("artwork-tentative-subject-support/1",&unsigned,&mut |n|b.charge(n,0))?{
+        return Err("E_EVIDENCE: exact candidate-localizer evidence".into());
+    }
+    route_mode(pages,construction,window,canvas,grid,None,Some(support),b)
+}
+fn tentative_mask(support:&Value,index:usize,window:[usize;4],canvas:[usize;2],grid:[usize;2],b:&mut Budget<'_>)->Result<Option<Vec<f32>>>{
+    let [sw,sh]:[usize;2]=serde_json::from_value(support["grid"].clone())?;
+    let cells=support["cells"].as_array().filter(|v|sw.checked_mul(sh)==Some(v.len())).ok_or("E_SHAPE: exact tentative subject support grid")?;
+    let count=support["identities"].as_array().ok_or("E_EVIDENCE: actual tentative subject identities")?.len();
+    if [sw,sh].contains(&0)||cells.iter().any(|v|!v.is_null()&&v.as_u64().is_none_or(|j|j>=count as u64)){return Err("E_EVIDENCE: actual tentative subject labels".into());}
+    if !cells.iter().any(|v|v.as_u64()==Some(index as u64)){return Ok(None);}
+    let [x,y,w,h]=window;let [cw,ch]=canvas;let [lw,lh]=grid;
+    if [w,h,cw,ch,lw,lh].contains(&0){return Err("E_SHAPE: actual tentative local feature grid".into());}
+    let sx=cw as f64/sw as f64;let sy=ch as f64/sh as f64;let dx=w as f64/lw as f64;let dy=h as f64/lh as f64;
+    let mut out=Vec::with_capacity(lw.checked_mul(lh).ok_or("E_LIMIT: tentative mask grid")?);
+    for j in 0..lh{b.check()?;for i in 0..lw{
+        let left=x as f64+i as f64*dx;let right=(left+dx).min(cw as f64);
+        let top=y as f64+j as f64*dy;let bottom=(top+dy).min(ch as f64);
+        let mut observed=0.;
+        for yy in ((top/sy).floor()as usize).min(sh)..((bottom/sy).ceil()as usize).min(sh){
+            for xx in ((left/sx).floor()as usize).min(sw)..((right/sx).ceil()as usize).min(sw){b.charge(12,0)?;
+                if cells[yy*sw+xx].as_u64()!=Some(index as u64){continue;}
+                observed+=(right.min((xx+1)as f64*sx)-left.max(xx as f64*sx)).max(0.)*(bottom.min((yy+1)as f64*sy)-top.max(yy as f64*sy)).max(0.);
+            }
+        }
+        out.push((observed/(dx*dy)).clamp(0.,1.)as f32);
+    }}Ok(Some(out))
+}
+fn route_mode(pages:Vec<Value>,construction:&Value,window:[usize;4],canvas:[usize;2],grid:[usize;2],crop:Option<[usize;4]>,tentative:Option<&Value>,b:&mut Budget<'_>)->Result<(Vec<Value>,Value,Value)>{
     let actual=construction["characters"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let mut bounds=Vec::<Option<[f64;4]>>::new();
     let mut unique=std::collections::BTreeSet::<&str>::new();let mut complete=true;
@@ -88,6 +122,11 @@ fn route_mode(pages:Vec<Value>,construction:&Value,window:[usize;4],canvas:[usiz
         if !unique.insert(id){complete=false;}
         let observed=scene_review::subject_bounds(&construction["scene"],id,b)?.map(|rect|crop.map_or(rect,|fit|crop_bounds(rect,fit,canvas)));
         if observed.is_none(){complete=false;}bounds.push(observed);
+    }
+    if let Some(support)=tentative {
+        if bounds.iter().any(Option::is_some)||support["identities"]!=json!(actual.iter().map(|r|&r["id"]).collect::<Vec<_>>()){
+            return Err("E_SCOPE: tentative support cannot replace authored bounds or change selected roster".into());
+        }
     }
     let mut masks=Vec::<Vec<f32>>::new();let mut found=BTreeMap::<usize,Option<usize>>::new();
     // Global pages always precede local pages in the recurrent weighted
@@ -103,7 +142,11 @@ fn route_mode(pages:Vec<Value>,construction:&Value,window:[usize;4],canvas:[usiz
         let index=usize::try_from(subject.as_u64().ok_or("E_TYPE: actual appearance source path index")?)?;
         actual.get(index).ok_or("E_EVIDENCE: actual appearance source path")?;
         let position=if let Some(position)=found.get(&index){*position}else{
-            let position=if complete{
+            let position=if let Some(support)=tentative{
+                if let Some(weights)=tentative_mask(support,index,window,canvas,grid,b)?{
+                    let pos=masks.len();masks.push(weights);Some(pos)
+                }else{None}
+            }else if complete{
                 let own=bounds[index].ok_or("E_EVIDENCE: actual appearance aperture")?;
                 let others=bounds.iter().enumerate().filter_map(|(i,v)|if i!=index{*v}else{None}).collect::<Vec<_>>();
                 let weights=mask(own,&others,window,canvas,grid,b)?;
@@ -126,9 +169,10 @@ fn route_mode(pages:Vec<Value>,construction:&Value,window:[usize;4],canvas:[usiz
     }
     for values in &active{for v in values{digest.update(v.to_le_bytes());}}
     for v in &indices{digest.update(v.as_u64().unwrap_or(u64::MAX).to_le_bytes());}
-    let proof=json!({"schema":SCHEMA,"sourcePages":total,"globalPages":global_count,"scopedPages":scoped_count,"noExclusiveSupportPages":skipped,
+    let mut proof=json!({"schema":SCHEMA,"sourcePages":total,"globalPages":global_count,"scopedPages":scoped_count,"noExclusiveSupportPages":skipped,
         "actualFlowPages":global_count+scoped_count,"activeApertures":active.len(),"weightsSha256":format!("{:x}",digest.finalize()),
         "grid":grid,"authoredScopeOnly":true,"exclusiveApertureSupport":true,"globalRelationsRetained":true});
+    if let Some(support)=tentative{proof["authoredScopeOnly"]=json!(false);proof["tentativeSubjectSupportDigest"]=support["digest"].clone();}
     Ok((global,json!({"pages":indices,"masks":active}),proof))
 }
 

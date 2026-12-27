@@ -29,7 +29,7 @@ pub(crate) use coarse_velocity::fine as fine_velocity;
 #[path="owned_artwork_growth.rs"] pub(crate) mod growth;
 #[path="owned_artwork_packed_growth.rs"] pub(crate) mod packed_growth;
 #[path="owned_artwork_enrollment.rs"] pub(crate) mod enrollment;
-#[path="owned_artwork_reviewed_regions.rs"] mod reviewed_regions;
+#[path="owned_artwork_reviewed_regions.rs"] pub(crate) mod reviewed_regions;
 #[path="owned_artwork_subject_localizer.rs"] pub(crate) mod subject_localizer;
 #[path="owned_artwork_packed_migration.rs"] mod packed_migration;
 use detail::{LOCAL_DETAIL,local_detail_weights};
@@ -494,6 +494,51 @@ fn blank_brief(graph:&Value)->Result<Value>{
     let mut labels=vec![0i32;*capacity];labels[0]=1;labels[1]=2;
     Ok(json!({"shape":shape,"dtype":"int32","values":labels}))
 }
+/// Query-only evaluator original has already been decoded by the
+/// authorized native input reader and encoded by its actual signed accepted
+/// codec. Independent heldout labels are not returned to the optimizer.
+pub(crate) fn subject_localizer_review_course(codec:&str,original:&str,meta:&Value,observation:&Value,admission:&Value,media:&Tensor,valid:&Tensor,latent:&Tensor,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let identities=typed_observation::identities(meta,b)?;
+    if identities.is_empty(){return Ok(None);}
+    let visibility=actual_valid(media,valid)?;
+    let Some(target)=reviewed_regions::localization_cells(meta,original,observation,&media.shape,&visibility,&latent.shape,&identities,b)?else{return Ok(None)};
+    subject_localizer::course(codec,original,meta,observation,admission,latent,&identities,&target,b).map(Some)
+}
+
+/// An independently authorized subject-localizer course consumes the
+/// exact same prepared original and frozen acquired encoder used by ordinary
+/// image-flow learning. Only full native-cell reviewed source support is
+/// transported. The host retains this private course under its signed job
+/// partition; it is not itself an accepted acquired image edition.
+pub(crate) fn subject_localizer_course(checked:&Checked,checkpoint:&Value,store:&dyn CheckpointStorage,row:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let extent_field=if row["fields"].get("media_extent_valid").is_some(){"media_extent_valid"}else{"valid"};
+    let hash=actual_image(row,"media",Some(extent_field))?;
+    let Some(meta)=source_metadata(row,&hash)?else{return Ok(None)};
+    let identities=typed_observation::identities(meta,b)?;
+    if identities.is_empty(){return Ok(None);}
+    let observed=row["preparation"].as_array().into_iter().flatten().find(|r|r["fields"]["media"]=="/media"&&r["sourceObservation"]["sha256"]==hash)
+        .map(|r|&r["sourceObservation"]).ok_or("E_EVIDENCE: exact localizer source observation")?;
+    if observed["nativeWindowPreserved"]!=true{return Ok(None);}
+    let codec=checked.graphs.get("codec").ok_or("E_MODEL: actual localizer image codec")?;
+    let role=if checked.graphs.contains_key("image-flow"){"image-flow"}else{"realistic-image-flow"};
+    let graph=checked.graphs.get(role).ok_or("E_MODEL: actual localizer flow")?;
+    let shape=owned_inference::integers(&graph["inputs"]["state"]["shape"])?;
+    let media=tensor_for(&row["fields"]["media"],&codec["inputs"]["media"])?;
+    let valid=tensor_for(&row["fields"][extent_field],&Value::Null)?;
+    let visibility=actual_valid(&media,&valid)?;
+    let Some(target)=reviewed_regions::localization_cells(meta,&hash,observed,&media.shape,&visibility,&shape,&identities,b)?else{return Ok(None)};
+    let program=encoder(codec,&graph["inputs"]["state"]["shape"])?;
+    let identity=subject_localizer::checkpoint_codec(&program,checkpoint,b)?;
+    let scratch=(media.bytes()?).checked_mul(12).and_then(|v|v.checked_add(owned_inference::extent(&shape).ok()? as u64*32))
+        .and_then(|v|v.checked_add(crate::native_program::value_bytes(&program,b.limits.memory_bytes,0).ok()?)).ok_or("E_LIMIT: actual localizer course working extent")?;
+    let remaining=b.limits.memory_bytes.checked_sub(scratch).ok_or("E_RESOURCE_EXHAUSTED: actual localizer course workspace")?;
+    let cancel=b.cancellation();let mut numeric=Numeric::new(remaining,b.limits.work.saturating_sub(b.work));let source=Acquired{saved:checkpoint,store};
+    let result=crate::owned_artwork_flow::cached_encoder(&program,&media,&source,checkpoint,store,&mut numeric,cancel);
+    b.record_observed(numeric.work,0,false)?;
+    let latent=result?;
+    subject_localizer::course(&identity,&hash,meta,observed,row,&latent,&identities,&target,b).map(Some)
+}
+
 fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn CheckpointStorage,
     name:&str,ordinal:u64,shared:&mut Arc<Value>,stage:&Value,config:&Value,maximum:u64,b:&mut Budget<'_>)->Result<u64>{
     let role=operative::field(stage,"graph")?;

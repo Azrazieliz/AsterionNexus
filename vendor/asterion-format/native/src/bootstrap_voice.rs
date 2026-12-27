@@ -343,6 +343,10 @@ fn window(
     let lexical_continuity=causal_continuity&&crate::native_session::voice_phrase::lexical::admitted(src)?;
     let mut program = templates["window"].take();
     symbolically_bind(&mut program, &refs)?;
+    if !cooperation.is_null(){
+        crate::native_session::voice_phrase::owned_articulation::bind(&mut program)?;
+        templates["productionContract"]["inputs"]["voiceOwnedArticulation"]=contract("e06","produce/voice",&["voiceOwnedArticulation"],&[])["inputs"]["voiceOwnedArticulation"].clone();
+    }
     use crate::native_program::voice_pronunciation_choice as pronunciation_choice;
     pronunciation_choice::bind(&mut program,inventory,cap)?;
     for port in ["voicePronunciationChoice","voicePronunciationLanguage"]{
@@ -548,6 +552,7 @@ fn window(
     }
     if !cooperation.is_null(){
         production_card["cooperationSlots"]=json!([cooperation]);production_card["defaults"]["voiceIdentity"]=Value::Null;
+        production_card["ownedVocalArticulationPolicy"]=json!(crate::native_session::voice_phrase::owned_articulation::POLICY);
         production_card["inputDefaults"]=json!({"phones":[],"notes":[],"voiceIdentity":null,"visualKnowledge":[]});
         production_card["description"]=json!("Direct Voice or the actual acquired Character/Artist vocal realization on the learned performance clock. Identity and expressive quality remain subject to independent listening.");
     }

@@ -53,6 +53,15 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
     override fun prepare(c:Context,signal:CancellationSignal):JSONObject{
         require(!population.getBoolean("heldOut")){"Sealed Creator exercises are never optimizer inputs."}
         return request(c,signal).also{request->
+            exactSourceCourse()?.let{focus->
+                val route=checkNotNull(NexusFullAcquisition.route("E09"))
+                require(focus.getString("schema")=="nexus.creator-exact-source-course/1"&&
+                    focus.getString("role")=="native-construction"&&
+                    focus.getString("sourceSha256")==population.getJSONObject("fullPair").getString("sourceSha256")&&
+                    p.sha.matches(focus.getString("parentRequest"))&&p.uuid.matches(focus.getString("parentJob"))&&
+                    !population.has("correctiveFocus"))
+                NexusCreatorLearningPriority.apply(request,"native-construction",route.roles,route.steps)
+            }
             population.optJSONObject("correctiveFocus")?.let{focus->
                 val role=focus.getString("role")
                 require(focus.getString("comparisonSha256").let(p.sha::matches))
@@ -63,6 +72,7 @@ internal class NexusLocalCreatorGenesis private constructor(private val populati
         }
     }
     internal fun correctiveFocus():JSONObject?=population.optJSONObject("correctiveFocus")
+    internal fun exactSourceCourse():JSONObject?=population.optJSONObject("exactSourceCourse")
     fun heldout(c:Context,signal:CancellationSignal,
                 graph:NexusCreatorIntake.Graph=NexusCreatorIntake.Graph.frozen(population)):JSONObject{
         require(population.getBoolean("heldOut"))

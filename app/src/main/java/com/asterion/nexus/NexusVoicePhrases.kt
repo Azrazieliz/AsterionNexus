@@ -126,7 +126,7 @@ internal object NexusVoicePhrases {
 
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
                 signal:CancellationSignal,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,
-                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,backingHarmony:Boolean=false,backingHarmonyPolicy:String=NexusOriginalHarmony.POLICY,delivery:NexusVoiceDelivery?=null,originalSpeechScript:String?=null,
+                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,backingHarmony:Boolean=false,backingHarmonyPolicy:String=NexusOriginalHarmony.POLICY,delivery:NexusVoiceDelivery?=null,originalSpeechScript:String?=null,ownedArtist:Boolean=false,
                 progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
@@ -142,6 +142,7 @@ internal object NexusVoicePhrases {
             NexusListeningReview.requireReference(it)
         }else null
         val route=NexusMeasuredProduction.current(c,pin,permit)
+        require(!ownedArtist||route==null&&approvedTask==null&&permit==null&&character?.optString("profile")=="K05")
         if(approvedTask!=null)require(route==null&&permit==null&&literalText&&character!=null&&!listening&&!reopenOnly)
         fun current(){
             route?.check(c)
@@ -156,12 +157,13 @@ internal object NexusVoicePhrases {
             require(character==null&&seed=="0"){"Only seed 0 and the reviewed Knowledge are available here."}
             NexusVoiceScore.reviewedScript(lines,gapMs,route.phraseSequence)
         }
-        val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E06",listOfNotNull(character),signal)
+        val owned=if(ownedArtist)NexusVoiceArtists.ordinarySelection(c,checkNotNull(character),project.orEmpty(),signal)else null
+        val knowledge=if(owned!=null)JSONArray() else route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E06",listOfNotNull(character),signal)
         approvedTask?.voice(script,gapMs,seed,knowledge)
         // The ordinary Character selection must reach the same native
         // acoustic-conditioning operation as a signed task. This confirms
         // actual use of the selected envelope, not speaker identity or quality.
-        val requiredVoice=approvedTask?.requiredVocalSource()?:character?.takeIf{route==null}?.let{row->
+        val requiredVoice=approvedTask?.requiredVocalSource()?:character?.takeIf{route==null&&owned==null}?.let{row->
             val exact=NexusKnowledgeFiles.requireStudySelection(c,row)
             NexusAudioTaskContract.Source(exact.profile,exact.namespace,exact.revision,exact.sha,exact.bytes,row.getString("manifestChunk")).json()
         }
@@ -175,8 +177,9 @@ internal object NexusVoicePhrases {
         route?.mark(identity)
         approvedTask?.let{identity.put("signedTask",it.witness())}
         if(requiredVoice!=null)identity.put("vocalConditionReadbackPolicy",NexusVoiceConditionReadback.POLICY)
+        owned?.let{identity.put("ownedVocalArticulation",it)}
         if(!project.isNullOrBlank())identity.put("productionProject",project)
-        val learnedRoute=if(route==null&&requiredVoice==null&&approvedTask==null)voiceRoute(c,pin,signal)else null
+        val learnedRoute=if(route==null&&requiredVoice==null&&approvedTask==null&&owned==null)voiceRoute(c,pin,signal)else null
         learnedRoute?.let{identity.put("audioSpecialistSelection",it)}
         val lexicalPolicy="asterion.voice-acquired-lexical-continuation/1"
         val knowledgeContinuityPolicy="asterion.voice-knowledge-causal-continuity/1"
@@ -308,7 +311,7 @@ internal object NexusVoicePhrases {
                 File(oldSpectral,"phrases.wav").length()>44L||File(oldSpectral,"audio-publication.signed").isFile||
                 File(oldSpectral,"audio-publication.signed.bak").isFile
         }else false
-        val spectralRealization=!oldSpectralRetained&&choiceInfo?.optString("spectralRealizationPolicy")==NexusVoiceSpectralRealization.POLICY
+        val spectralRealization=owned==null&&!oldSpectralRetained&&choiceInfo?.optString("spectralRealizationPolicy")==NexusVoiceSpectralRealization.POLICY
         if(spectralRealization)identity.put("spectralRealizationPolicy",NexusVoiceSpectralRealization.POLICY)
         val oldPitch=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/${p.digest(identity)}")
         val oldPitchRetained=if(oldPitch.isDirectory){
@@ -317,7 +320,7 @@ internal object NexusVoicePhrases {
                 File(oldPitch,"phrases.wav").length()>44L||File(oldPitch,"audio-publication.signed").isFile||
                 File(oldPitch,"audio-publication.signed.bak").isFile
         }else false
-        val pitchRealization=!oldPitchRetained&&choiceInfo?.optString("pitchRealizationPolicy")==NexusVoicePitchRealization.POLICY
+        val pitchRealization=owned==null&&!oldPitchRetained&&choiceInfo?.optString("pitchRealizationPolicy")==NexusVoicePitchRealization.POLICY
         if(pitchRealization)identity.put("pitchRealizationPolicy",NexusVoicePitchRealization.POLICY)
         val oldArtistEnvelope=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/${p.digest(identity)}")
         val retainedArtistEnvelope=if(oldArtistEnvelope.isDirectory){
@@ -379,6 +382,15 @@ internal object NexusVoicePhrases {
                             phrase.getJSONObject("timeline").getJSONArray("segments").length())
                     }
                 }
+                if(owned!=null){
+                    require(p.same(owned,record.getJSONObject("ownedVocalArticulation")))
+                    val retained=NexusVoiceTimeline.open(c,record,signal::throwIfCanceled)
+                    require(retained.size==lines.size)
+                    for(i in lines.indices){
+                        val phrase=retained.row(i)
+                        NexusVoiceArtists.verifyOrdinary(phrase,owned,phrase.getInt("sampleRate"),phrase.getJSONObject("timeline").getInt("end"))
+                    }
+                }
                 if(requiredVoice!=null){
                     require(p.canonical(knowledge)==p.canonical(record.getJSONArray("knowledge")))
                     NexusVoiceConditionReadback.requirePolicy(record)
@@ -412,11 +424,14 @@ internal object NexusVoicePhrases {
         }
         require(!reopenOnly){"No completed take for these settings. Recheck the Voice inventory to render."}
         NexusAudioPublication.beforeWriting(wave)
-        NexusVisualKnowledge.read(c,pin,signal){native->
+        fun renderRead(block:(org.asterion.runtime.NativePackage)->NexusIntegratedResults.Saved):NexusIntegratedResults.Saved=
+            if(owned==null)NexusVisualKnowledge.read(c,pin,signal,block)else NexusVoiceArtists.ordinaryRead(c,pin,owned,signal,block)
+        renderRead{native->
             approvedTask?.verifyNative(native,signal)
             fun invoke(q:JSONObject):JSONObject{
                 signal.throwIfCanceled()
                 if(requiredVoice!=null)q.put("requiredVocalSource",requiredVoice).put("knowledge",knowledge)
+                owned?.let{q.put("ownedVocalArticulation",it)}
                 if(knowledgeContinuity)q.put("knowledgeContinuityPolicy",knowledgeContinuityPolicy)
                 if(knowledgeArticulation)q.put("knowledgeArticulationPolicy",knowledgeArticulationPolicy)
                 if(q.getString("mode")!="inspect")delivery?.let{q.put("voiceDelivery",it.wire())}
@@ -541,6 +556,9 @@ internal object NexusVoicePhrases {
                 }
             }
             val limits=invoke(JSONObject().put("mode","inspect"))
+            if(owned!=null)require(limits.getString("ownedVocalArticulationPolicy")==NexusVoiceArtists.OWNED_POLICY&&
+                limits.getBoolean("ownedVocalArticulationActive")&&p.same(limits.getJSONObject("ownedVocalArticulationSource"),owned.getJSONObject("source")))
+
             require(delivery==null||limits.optString("deliveryControlPolicy")==NexusVoiceDelivery.POLICY){"The selected Voice edition has no acquired delivery control."}
             require(!pitchRealization||limits.optString("pitchRealizationPolicy")==NexusVoicePitchRealization.POLICY){"The selected Voice edition has no acquired pitch realization."}
             require(!spectralRealization||limits.optString("spectralRealizationPolicy")==NexusVoiceSpectralRealization.POLICY){"The selected Voice edition has no acquired spectral realization."}
@@ -584,6 +602,7 @@ internal object NexusVoicePhrases {
                     val request=p.copy(line).put("mode","produce").put("knowledge",knowledge)
                         .put("seed",if(route==null)JSONArray(p.digest("$key/$index").chunked(2).map{it.toInt(16)})else JSONArray(List(32){0}))
                     if(artistEnvelope)request.put("artistVoiceEnvelopePolicy",NexusVoiceArtistEnvelope.POLICY)
+                    owned?.let{request.put("ownedVocalArticulation",it)}
                     val realizePitch=pitchRealization&&NexusVoicePronunciationChoice.automatic(line)
                     if(realizePitch)request.put("pitchRealizationPolicy",NexusVoicePitchRealization.POLICY)
                     val realizeSpectrum=spectralRealization&&NexusVoicePronunciationChoice.automatic(line)
@@ -623,6 +642,7 @@ internal object NexusVoicePhrases {
                     if(choosePronunciation)NexusVoicePronunciationChoice.verify(record,line.getString("text"),record.getString("language"),
                         record.getJSONObject("timeline").getJSONArray("segments").length())
                     if(requiredVoice!=null)NexusVoiceConditionReadback.requirePhrase(record,requiredVoice,knowledge)
+                    owned?.let{NexusVoiceArtists.verifyOrdinary(record,it,record.getInt("sampleRate"),record.getJSONObject("timeline").getInt("end"))}
                     if(knowledgeContinuity)require(record.getString("knowledgeContinuityPolicy")==knowledgeContinuityPolicy)
                     if(knowledgeArticulation)require(record.getString("knowledgeArticulationPolicy")==knowledgeArticulationPolicy)
                     delivery?.let{require(p.same(it.wire(),record.getJSONObject("voiceDelivery")))}
@@ -836,6 +856,8 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     var inventory by remember{mutableStateOf<NexusVoiceInventory.Snapshot?>(null)}
     var characters by remember{mutableStateOf(emptyList<JSONObject>())}
     var chosen by remember{mutableStateOf<JSONObject?>(null)}
+    var ownedArtist by remember{mutableStateOf(false)}
+    var ownedController by remember{mutableStateOf(false)}
     var active by remember{mutableStateOf<CancellationSignal?>(null)}
     var completed by remember(pin){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
     var latestAttemptSaved by remember(pin){mutableStateOf(false)}
@@ -849,7 +871,8 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     LaunchedEffect(pin,permit){
         if(!measured)try{
             val loaded=withContext(Dispatchers.IO){
-                val rows=NexusVisualKnowledge.list(c,"E06").filter{row->row.optString("project").let{it.isBlank()||it==project}}.onEach{NexusVisualKnowledge.label(it)}
+                val rows=NexusKnowledgeFiles.entries(c).filter{row->row.optString("project").let{it.isBlank()||it==project}&&
+                    (NexusVisualKnowledge.accepts(row,"E06")||NexusVoiceArtists.accepts(row,project))}.onEach{NexusVisualKnowledge.label(it)}
                 rows to NexusVoiceDirections.latest(c,pin,project,simpleTask)
             }
             characters=loaded.first;savedDirection=loaded.second
@@ -860,15 +883,17 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     LaunchedEffect(inspect){
         inventory=null
         try{
-            val (read,sequence)=withContext(Dispatchers.IO){
+            val (read,sequence,controller)=withContext(Dispatchers.IO){
                 val route=NexusMeasuredProduction.current(c,pin,permit)
                 NexusVisualKnowledge.read(c,pin,inspect){native->
-                    val info=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect").put("expected",pin.revision).toString()))
-                    NexusVoiceInventory.read(info,pin.revision)
-                } to (route?.phraseSequence==true)
+                    val info=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect").put("expected",pin.revision)
+                        .put("describeOwnedVocalArticulation",true).toString()))
+                    Triple(NexusVoiceInventory.read(info,pin.revision),route?.phraseSequence==true,
+                        info.optString("ownedVocalArticulationPolicy")==NexusVoiceArtists.OWNED_POLICY)
+                }
             }
             inventory=read
-            phraseSequence=sequence
+            phraseSequence=sequence;ownedController=controller
         }catch(e:CancellationException){throw e}
         catch(e:Exception){inspectNotice=NexusAudioReadiness.advice(e)?:"Voice inventory unavailable. Recheck this edition or reopen an already saved take."}
         catch(_:LinkageError){inspectNotice="The native Voice runtime is unavailable."}
@@ -932,7 +957,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             TextButton(enabled=idle,onClick={
                 script=plan.script;eventChoice=plan.event;singingMode=plan.singingPlan!=null;retainedSinging=plan.singingPlan;seed=plan.seed;gap=plan.pauseMs.toString();maximum=plan.maximumMiB.toString();listening=plan.listenerText
                 paceText=(plan.delivery?.pace?:1.0).toString();stressEmphasis=(plan.delivery?.emphasis?:0.0).toFloat()
-                chosen=characters.singleOrNull{it.optString("sha256")==plan.character}
+                chosen=characters.singleOrNull{it.optString("sha256")==plan.character};ownedArtist=plan.ownedArtist
                 missingVoice=plan.character?.takeIf{chosen==null};suggested=null
                 status=if(missingVoice!=null)"The original Character revision is unavailable. Select a replacement explicitly." else "Exact retained performance reopened."
             }){Text("Resume last performance")}
@@ -1018,11 +1043,21 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             OutlinedButton(enabled=idle,onClick={chooseVoice=true}){
                 Text(chosen?.let{NexusVisualKnowledge.label(it)}?:if(missingVoice!=null)"Select replacement voice" else "Voice · independent")
             }
-            if(chosen?.optString("profile")=="K05")Text("Artist acoustic conditioning · separate from the Artist vocal-realization workspace.",style=MaterialTheme.typography.bodySmall)
+            chosen?.takeIf{it.optString("profile")=="K05"}?.let{row->
+                if(NexusVoiceArtists.accepts(row,project)){
+                    Row{
+                        Checkbox(ownedArtist,{ownedArtist=it},enabled=idle&&ownedController&&(!ownedArtist||NexusVisualKnowledge.accepts(row,"E06")))
+                        Text("Owned original vocal realization",modifier=Modifier.padding(top=10.dp))
+                    }
+                    if(!ownedController)Text("Owned vocal realization is inactive until a compatible Voice controller is retained. Existing envelope conditioning is separate.",style=MaterialTheme.typography.bodySmall)
+                    else if(ownedArtist)Text("Uses the actual compatible acquired vocal law and existing source-owner clip. This is not an identity or listening-quality guarantee.",style=MaterialTheme.typography.bodySmall)
+                    else Text("Acoustic envelope conditioning only.",style=MaterialTheme.typography.bodySmall)
+                }else Text("Artist acoustic envelope conditioning.",style=MaterialTheme.typography.bodySmall)
+            }
             if(chooseVoice)AlertDialog(onDismissRequest={chooseVoice=false},title={Text("Choose voice")},text={
                 Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState())){
-                    TextButton(onClick={chosen=null;missingVoice=null;chooseVoice=false}){Text("Independent voice")}
-                    for(row in characters)TextButton(onClick={chosen=row;missingVoice=null;chooseVoice=false}){Text(NexusVisualKnowledge.label(row))}
+                    TextButton(onClick={chosen=null;ownedArtist=false;missingVoice=null;chooseVoice=false}){Text("Independent voice")}
+                    for(row in characters)TextButton(onClick={chosen=row;ownedArtist=NexusVoiceArtists.accepts(row,project)&&(ownedController||!NexusVisualKnowledge.accepts(row,"E06"));missingVoice=null;chooseVoice=false}){Text(NexusVisualKnowledge.label(row))}
                 }
             },confirmButton={TextButton(onClick={chooseVoice=false}){Text("Close")}})
         }
@@ -1083,7 +1118,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             if(deliverySpeed==null)Text("Enter a positive speaking speed.",color=MaterialTheme.colorScheme.error)
         }
         val fits=(!needsCheck||forecast?.let{it.issue==null}==true)&&(!deliveryAvailable||deliverySpeed!=null)
-        if(idle)Button(enabled=!inspecting&&fits&&missingVoice==null&&script.isNotBlank()&&seed.isNotBlank()&&limit!=null&&pause!=null,onClick={
+        if(idle)Button(enabled=!inspecting&&fits&&missingVoice==null&&(!ownedArtist||ownedController||inventory==null)&&script.isNotBlank()&&seed.isNotBlank()&&limit!=null&&pause!=null,onClick={
             val signal=CancellationSignal();active=signal;latestAttemptSaved=false
             scope.launch{
                 try{
@@ -1105,12 +1140,12 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
                         savedDirection?.takeIf{it.script==script}?.originalScript?:script else null
                     val direction=if(!measured)NexusVoiceDirections.Direction(pin.sha,pin.revision,project,if(expression!=null)script else exactScript,simpleTask,seed,
                         checkNotNull(pause),checkNotNull(limit),chosen?.getString("sha256"),listening,
-                        originalSpeech?.takeIf{it!=exactScript}?:script.takeIf{expression==null&&it!=exactScript},expression,originalPlan,delivery)else null
+                        originalSpeech?.takeIf{it!=exactScript}?:script.takeIf{expression==null&&it!=exactScript},expression,originalPlan,delivery,ownedArtist)else null
                     val selected=chosen
                     if(direction!=null)savedDirection=direction
                     val saved=withContext(Dispatchers.IO){
                         direction?.let{NexusVoiceDirections.save(c,it)}
-                        NexusVoicePhrases.produce(c,pin,exactScript,seed,checkNotNull(pause),selected,listening,signal,checkNotNull(limit) shl 20,project=project,permit=permit,reopenOnly=inventory==null,literalText=simpleTask&&expression==null,singingPlan=originalPlan,delivery=delivery,originalSpeechScript=originalSpeech){step->
+                        NexusVoicePhrases.produce(c,pin,exactScript,seed,checkNotNull(pause),selected,listening,signal,checkNotNull(limit) shl 20,project=project,permit=permit,reopenOnly=inventory==null,literalText=simpleTask&&expression==null,singingPlan=originalPlan,delivery=delivery,originalSpeechScript=originalSpeech,ownedArtist=ownedArtist){step->
                             scope.launch(Dispatchers.Main){if(active===signal)status=step}
                         }
                     }

@@ -114,7 +114,9 @@ internal object NexusCreatorFullPair {
         s.throwIfCanceled()
         if(profile(training)=="K07")return NexusCreatorTaxonomyLessons.heldout(c,s,training)?:throw IndependentExerciseUnavailable()
         val bank=Json.parseToJsonElement(c.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use{it.readText()}).jsonObject
-        return exercise(bank,id,true,profile=profile(training))
+        return exercise(bank,id,true,profile=profile(training),
+            excludedSealedSources=setOf(training.getString("sourceSha256")),
+            excludedSealedWorks=setOf(training.getString("workSha256")))
     }
     /** An adaptive experiment must use a different sealed construction work
      * from the one that suggested the intervention. IDs only cross this

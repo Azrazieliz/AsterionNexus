@@ -3090,8 +3090,8 @@ impl NativeSession{
     pub(super) fn corpus_acquisition(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let configuration=self.corpus_configuration()?;let operation=operative::field(q,"operation")?;
         if matches!(operation,"index-start"|"index-page"|"index-seal"|"index-status"){return self.nexus_index(&configuration,q,b);}
-        if !matches!(operation,"start"|"advance"|"inspect"|"candidate"|"pause"|"resume"|"cancel"|"index-plan"|"requirements"|"bind-original"){return Err("E_UNSUPPORTED: native corpus acquisition operation".into());}
-        let job=operative::field(q,"job")?;let work=Work::open(&configuration,job,!matches!(operation,"inspect"|"index-plan"|"candidate"))?;
+        if !matches!(operation,"start"|"advance"|"inspect"|"candidate"|"pause"|"resume"|"cancel"|"index-plan"|"requirements"|"bind-original"|"subject-localizer-course"|"subject-localizer-fit"){return Err("E_UNSUPPORTED: native corpus acquisition operation".into());}
+        let job=operative::field(q,"job")?;let work=Work::open(&configuration,job,!matches!(operation,"inspect"|"index-plan"|"candidate"|"subject-localizer-course"|"subject-localizer-fit"))?;
         let scope=authority_scope(&configuration)?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
         if current.as_ref().is_some_and(|state|state["schema"]!="asterion.native-corpus-acquisition/1"||
@@ -3108,6 +3108,83 @@ impl NativeSession{
                 "sourceNamespace":state["owner"],"sourceRevision":state["baseline"],"phase":state["phase"],
                 "status":acquisition_status(&state)?,"indexCorpora":indexes,"originalMediaCopied":false});
             b.output(&outcome)?;return Ok(outcome);
+        }
+        if operation=="subject-localizer-course"{
+            // Pure extraction from the exact retained approved construction
+            // corpus; never open development/sealed through the optimizer
+            // authority. Their separate read-only evaluator must supply
+            // corresponding independent source-bound course evidence.
+            let state=current.ok_or("E_UNAVAILABLE: actual localizer acquisition job")?;
+            let request=&state["request"];
+            if state["phase"]!="complete"||state["acquisitionCheckpoint"].is_null()||
+                !matches!(request["derivative"].as_str(),Some("E01"|"E02")){
+                return Err("E_PENDING: completed acquired Artwork encoder required".into());
+            }
+            let corpus=operative::field(q,"corpus")?;
+            let ordinal=q["ordinal"].as_u64().ok_or("E_TYPE: exact localizer construction ordinal")?;
+            let visit=q["visit"].as_u64().ok_or("E_TYPE: exact localizer original-window visit")?;
+            let profile=self.corpus_profile(b)?;
+            let (_,enrollment)=self.corpus_enrollment(&profile,operative::field(request,"acquisitionOperation")?,b)?;
+            let checked=self.admit_effective_corpus_proposal(&configuration,&profile,&enrollment,&state,b)?;
+            if !checked.recipe["stages"].as_array().is_some_and(|rows|rows.iter().any(|r|r["corpus"]==corpus&&r["graph"]=="codec")){
+                return Err("E_PERMISSION: exact approved Artwork codec construction corpus".into());
+            }
+            let mut index=nexus::IndexRead::default();
+            let row=self.corpus_sample(&configuration,&profile,corpus,ordinal,None,None,&state["characterMetricExclusion"],Some(visit),Some("codec"),false,None,&mut index,b,&cancel)?;
+            let checkpoint=&state["acquisitionCheckpoint"];
+            let storage=acquisition_storage::Storage::open(&work.root,work.storage,Some(checkpoint),b)?;
+            let course=crate::owned_artwork_corpus::subject_localizer_course(&checked,checkpoint,&storage,&row,b)?;
+            let mut answer=json!({"schema":"asterion.artwork-identity-localizer-construction-course/1","job":job,"requestDigest":state["requestDigest"],
+                "sourceRevision":self.source.revision(),"derivative":request["derivative"],"course":course,"authorizedPartition":"construction",
+                "checkpointUnchanged":true,"accepted":false});
+            use ed25519_dalek::Signer;
+            let signer=self.signing.as_ref().ok_or("E_AUTHORITY: exact localizer construction source signer")?;
+            let fingerprint=operative::digest_metered("artwork-localizer-source-course-receipt/1",&answer,&mut |n|b.charge(n,0))?;
+            answer["proof"]=json!({"publicKey":signer.verifying_key().to_bytes().iter().map(|v|format!("{v:02x}")).collect::<String>(),
+                "signature":signer.sign(fingerprint.as_bytes()).to_bytes().iter().map(|v|format!("{v:02x}")).collect::<String>()});
+            answer["receiptJson"]=json!(serde_json::to_string(&answer)?);
+            b.output(&answer)?;return Ok(answer);
+        }
+        if operation=="subject-localizer-fit"{
+            let state=current.ok_or("E_UNAVAILABLE: actual localizer fit job")?;
+            if state["phase"]!="complete"||!matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02")){
+                return Err("E_PENDING: completed acquired encoder source required".into());
+            }
+            let signer=self.signing.as_ref().ok_or("E_AUTHORITY: actual frozen source localizer fit")?;
+            let mut banks=Vec::new();
+            for role in ["reference","fit"]{
+                let rows=q[role].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: independently prepared localizer construction course roster")?;
+                let mut courses=Vec::new();
+                for raw in rows{
+                    b.branch()?;let row=if let Some(raw)=raw.as_str(){serde_json::from_str::<Value>(raw)?}else{raw.clone()};
+                    let mut unsigned=row.clone();unsigned.as_object_mut().ok_or("E_TYPE: signed localizer course")?.remove("receiptJson");
+                    let proof=unsigned.as_object_mut().and_then(|v|v.remove("proof")).ok_or("E_AUTHORITY: actual localizer course receipt signature")?;
+                    if row["schema"]!="asterion.artwork-identity-localizer-construction-course/1"||row["job"]!=job||row["requestDigest"]!=state["requestDigest"]||
+                       row["sourceRevision"]!=self.source.revision()||row["derivative"]!=state["request"]["derivative"]||
+                       row["authorizedPartition"]!="construction"||row["checkpointUnchanged"]!=true||row["accepted"]!=false||row["course"].is_null(){
+                        return Err("E_SCOPE: same authenticated completed construction courses only".into());
+                    }
+                    let fingerprint=operative::digest_metered("artwork-localizer-source-course-receipt/1",&unsigned,&mut |n|b.charge(n,0))?;
+                    let public=decode_hex::<32>(operative::field(&proof,"publicKey")?)?;
+                    if public!=signer.verifying_key().to_bytes(){return Err("E_AUTHORITY: localizer construction course signer changed".into());}
+                    let signature=ed25519_dalek::Signature::from_bytes(&decode_hex::<64>(operative::field(&proof,"signature")?)?);
+                    signer.verifying_key().verify_strict(fingerprint.as_bytes(),&signature)?;
+                    courses.push(row["course"].clone());
+                }banks.push(courses);
+            }
+            let codec=operative::field(&banks[0][0],"codec")?;
+            let rate=q["rate"].as_f64().filter(|v|v.is_finite()&&*v>0.).ok_or("E_TYPE: localizer learning rate")?;
+            let epochs=q["epochs"].as_u64().filter(|v|*v>0).ok_or("E_TYPE: actual localizer acquisition passes")?;
+            let fitted=crate::owned_artwork_corpus::subject_localizer::fit_reference(codec,&banks[0],&banks[1],rate,epochs,b)?;
+            let mut answer=json!({"schema":"asterion.artwork-identity-localizer-construction-fit/1","job":job,"requestDigest":state["requestDigest"],
+                "sourceRevision":self.source.revision(),"sourceNamespace":self.source.namespace(),"derivative":state["request"]["derivative"],
+                "frozen":fitted,"evaluationAccessed":false,"accepted":false});
+            use ed25519_dalek::Signer;
+            let fingerprint=operative::digest_metered("artwork-localizer-frozen-fit-receipt/1",&answer,&mut |n|b.charge(n,0))?;
+            answer["proof"]=json!({"publicKey":signer.verifying_key().to_bytes().iter().map(|v|format!("{v:02x}")).collect::<String>(),
+                "signature":signer.sign(fingerprint.as_bytes()).to_bytes().iter().map(|v|format!("{v:02x}")).collect::<String>()});
+            answer["receiptJson"]=json!(serde_json::to_string(&answer)?);
+            b.output(&answer)?;return Ok(answer);
         }
         if operation=="candidate"{
             let state=current.ok_or("E_UNAVAILABLE: actual acquisition job")?;

@@ -245,7 +245,7 @@ fn picked_editable_geometry(session:&NativeSession,source:&PackageSnapshot,q:&Va
         json!({"node":node,"primitive":primitive,"scene":scene,"sourceSha256":sha})))
 }
 
-fn cooperation_handle(offer:&Value)->Value{
+pub(super) fn cooperation_handle(offer:&Value)->Value{
     let mut value=serde_json::Map::new();
     for key in ["namespace","revision","operation","lease","lease_epoch","generation","selector","binding"]{
         if let Some(field)=offer.get(key){value.insert(key.into(),field.clone());}

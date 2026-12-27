@@ -4,6 +4,7 @@ use super::*;
 use crate::{native_session::{acquisition_storage::span_path,learning_cycle::Work},owned_inference};
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet},io::Read,fs::File};
 #[path="studio_spectral_observation.rs"]mod spectral_observation;
+#[path="initial_raw_recognition_apertures.rs"]mod raw_apertures;
 
 struct Parameters<'a>{work:&'a Work, saved:Option<&'a Value>, seed:&'a Value, declarations:&'a Value}
 impl ParameterSource for Parameters<'_>{
@@ -183,12 +184,15 @@ fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std
     // resident computation window. Evaluation is bounded by the very same
     // native storage-derived grant, not the historical exercise default.
     b.limits.work=private_work(&request,&grant)?;
+    let holdout=parse(holdout_raw,&mut b)?;
+    if holdout["schema"]=="asterion.e08-raw-aperture-fit/1"||holdout["schema"]=="asterion.e08-raw-aperture-query/1"{
+        return raw_apertures::run(&request,request_raw,previous,&holdout,holdout_raw,signer,&grant,&mut b,c);
+    }
     let full_creator=request["profile"]=="E09"&&request["proposal"]["architecture"]["source"]["purpose"]=="initial-owned-acquisition";
     if !full_creator&&(!matches!(request["profile"].as_str(),Some("E03"|"E06"|"E09"))||
         request["proposal"]["architecture"]["source"]["purpose"]!="private-component-study"){
         return Err("E_SCOPE: laboratory component or full Creator observation".into());
     }
-    let holdout=parse(holdout_raw,&mut b)?;
     if holdout["schema"]!="asterion.local-laboratory-holdout/1"||holdout["profile"]!=request["profile"]||
         holdout["authority"]["partition"]!="sealed"||holdout["authority"]["learningAllowed"]!=false||
         holdout["authority"]["sealedTruth"]!=true{return Err("E_SCOPE: actual separate sealed observation bank".into());}

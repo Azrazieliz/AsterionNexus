@@ -132,7 +132,9 @@ internal object NexusLayeredSound {
         }
         // Every pinned Artist must be available before preparing any layer.
         prepared.forEach{artist(it.layer)}
-        val voiceKnowledge=if(voicePin==null)emptyList()else NexusVisualKnowledge.list(c,"E06",signal)
+        val voiceKnowledge=if(voicePin==null)emptyList()else NexusKnowledgeFiles.entries(c,signal).filter{
+            NexusVisualKnowledge.accepts(it,"E06")||NexusVoiceArtists.accepts(it,plan.project)
+        }
         fun character(layer:VoiceLayer):JSONObject?{
             val sha=layer.direction.character?:return null
             return requireNotNull(voiceKnowledge.singleOrNull{row->row.optString("sha256")==sha&&row.optString("project").let{it.isBlank()||it==plan.project}}){
@@ -150,7 +152,7 @@ internal object NexusLayeredSound {
             current();val selected=checkNotNull(voicePin);val d=layer.direction
             progress("Voice ${i+1}/${plan.voices.size} · rendering the selected performance")
             val saved=NexusVoicePhrases.produce(c,selected,d.event?.line?:d.script,d.seed,d.pauseMs,character(layer),d.listenerText,
-                signal,Math.multiplyExact(d.maximumMiB,1L shl 20),project=plan.project,literalText=d.literal&&d.event==null,singingPlan=d.singingPlan,delivery=d.delivery,originalSpeechScript=d.originalScript){status->
+                signal,Math.multiplyExact(d.maximumMiB,1L shl 20),project=plan.project,literalText=d.literal&&d.event==null,singingPlan=d.singingPlan,delivery=d.delivery,originalSpeechScript=d.originalScript,ownedArtist=d.ownedArtist){status->
                 progress("Voice ${i+1}/${plan.voices.size} · $status")
             }
             val sound=E04Sound.approve(c,saved,signal,plan.project)
@@ -161,7 +163,7 @@ internal object NexusLayeredSound {
                 current();progress("Rendering original lower countervoice · Voice ${i+1}")
                 val harmony=NexusVoicePhrases.produce(c,selected,d.script,d.seed,d.pauseMs,character(layer),false,
                     signal,Math.multiplyExact(d.maximumMiB,1L shl 20),project=plan.project,literalText=true,
-                    singingPlan=d.singingPlan,backingHarmony=true,backingHarmonyPolicy=plan.harmonyPolicy){status->progress("Countervoice ${i+1} · $status")}
+                    singingPlan=d.singingPlan,backingHarmony=true,backingHarmonyPolicy=plan.harmonyPolicy,ownedArtist=d.ownedArtist){status->progress("Countervoice ${i+1} · $status")}
                 val extra=E04Sound.approve(c,harmony,signal,plan.project)
                 require(extra.producer==sound.producer&&extra.revision==sound.revision&&extra.rate==sound.rate&&extra.samples==sound.samples){
                     "The independently rendered countervoice did not preserve the original score and rest clock."

@@ -425,7 +425,8 @@ internal object NexusProgressiveCanvas {
             retainedEdit:NexusCanvasOriginal?=null,onSaved:((NexusIntegratedResults.Saved)->Unit)?=null,
             signedTask:JSONObject?=null,checkSignedTask:((NativePackage?)->Unit)?=null,
             checkSignedConditioning:((JSONArray)->Unit)?=null,artwork:NexusArtworkPlan?=null,
-            privateReview:NexusArtworkPrivateReview.Opening?=null,onPrivateSaved:((NexusArtworkPrivateReview.Result)->Unit)?=null,progress:(String)->Unit){
+            privateReview:NexusArtworkPrivateReview.Opening?=null,onPrivateSaved:((NexusArtworkPrivateReview.Result)->Unit)?=null,
+            subjectLocalizerDigest:String?=null,progress:(String)->Unit){
         require((signedTask==null)==(checkSignedTask==null)&&(signedTask==null)==(checkSignedConditioning==null))
         require((privateReview==null)==(onPrivateSaved==null))
         if(privateReview!=null){
@@ -469,6 +470,10 @@ internal object NexusProgressiveCanvas {
         require((source==null)==(rect==null))
         if(rect!=null)require(!rect.isEmpty&&Rect(0,0,width,height).contains(rect))
         val nativeArtwork=if(artworkCorrection)NexusArtworkKnowledge.prepareCorrection(c,selected,signal,pin.profile)else artwork?.let{NexusArtworkKnowledge.prepare(c,selected,seed,it,signal,pin.profile,approved?.grid,JNI_REQUEST_BYTES)}
+        val localizer=subjectLocalizerDigest?.let{digest->
+            require(privateReview==null&&measurement==null&&route==null&&artwork!=null&&pin.kind=="integrated")
+            NexusArtworkSubjectLocalization.read(c,pin,digest)
+        }
         val rules=nativeArtwork?.rules?:route?.operators(c,signal)?:NexusVisualKnowledge.production(c,pin.profile,selected,signal)
         checkSignedConditioning?.invoke(rules)
         NexusSceneGoals.compose(scene,rules)
@@ -485,6 +490,7 @@ internal object NexusProgressiveCanvas {
             .put("executable",pin.sha).put("width",width).put("height",height).put("brief",brief).put("scene",scene)
             .put("seed",p.digest(seed)).put("rules",rules).put("edit",rect?.flattenToString()).put("source",source?.nameWithoutExtension)
         if(artwork!=null){
+            localizer?.let{record.put("artworkSubjectLocalizerDigest",it.artifact.getString("digest"))}
             globalStyleRule?.let{record.put("artworkStyleTransportProtocol",NexusArtworkStyleRank.SCHEMA).put("artworkStyleTransportSource",NexusArtworkStyleRank.pin(it))}
             record.put("artworkPlan",artwork.wire())
             if(artwork.coarseMatchedStyleDetail&&artwork.renderingProtocol=="coverage-native/2"&&
@@ -645,6 +651,7 @@ internal object NexusProgressiveCanvas {
                         if(artworkRouting){q.put("artworkStudio",true).put("maximumWireBytes",JNI_REQUEST_BYTES)
                             approved?.grid?.artworkHead?.let{q.put("artworkHead",it)}
                             activeArtworkRoute?.let{q.put("artworkSpecialists",JSONArray(it.sorted()))}
+                            if(mode=="inspect"&&localizer!=null)q.put("artworkSubjectLocalizer",true)
                             if(mode=="inspect"&&artwork!=null&&(previousPublication==null||publishedFlowCatalog!=null))q.put("artworkSpecialistCatalog",true)
                             if(mode=="inspect"&&artwork!=null&&(previousPublication==null||previousPublication.optJSONObject("record")?.optJSONObject("artworkPackedTextureDetail")?.has("specialistMaterialization")==true))
                                 q.put("artworkPackedSpecialistCatalog",true)}}
@@ -838,6 +845,71 @@ internal object NexusProgressiveCanvas {
                             .put("actualNativeWindowsThisRun",chromaticWindows).put("actualObservedSamplesThisRun",chromaticObserved)
                             .put("actualChangedSamplesThisRun",chromaticChanged).put("resourceDeferredWindowsThisRun",chromaticDeferred))}
                     fun styleUse():JSONObject?=styleFrame?.let{p.copy(it).apply{remove("counts");put("verifiedNativeWindows",styleWindows)}}
+                    var tentativeSupport:JSONObject?=null
+                    var tentativeWindows=0L
+                    fun localize(parent:Layer,parentSha:String):JSONObject?{
+                        val retained=localizer?:return null
+                        val construction=nativeArtwork?.construction?:return null
+                        val cap=spec.optJSONObject("artworkSubjectLocalizer")?:return null
+                        if(cap.optString("policy")!=NexusArtworkSubjectLocalization.POLICY||
+                            cap.optString("codec")!=retained.artifact.getString("codec")||
+                            NexusArtworkIdentityReference.subjects(construction)!=null)return null
+                        val characters=construction.optJSONArray("characters")?:return null
+                        val identities=(0 until characters.length()).map{characters.getJSONObject(it).getString("id")}
+                        val queries=retained.artifact.getJSONArray("queries")
+                        val available=(0 until queries.length()).map{queries.getJSONObject(it).getString("identity")}.toSet()
+                        if(identities.size<2||identities.distinct()!=identities||!available.containsAll(identities))return null
+                        val artifact=retained.artifact.getString("digest")
+                        val key=p.digest(parentSha+"/"+artifact)
+                        val stored=AtomicFile(File(dir,"artwork-tentative-support-$key.signed"))
+                        fun verify(result:JSONObject):JSONObject{
+                            require(result.getString("schema")=="asterion.artwork-tentative-subject-support/1"&&
+                                result.getString("codec")==cap.getString("codec")&&result.getString("artifactDigest")==artifact&&
+                                result.getString("candidateSha256")==parentSha&&result.getString("producerRevision")==pin.revision&&
+                                result.getString("artworkHead")==spec.getString("artworkHead")&&!result.getBoolean("claimsCanonicalTruth")&&
+                                !result.getBoolean("backgroundAccuracyEstablished")&&!result.getBoolean("authoredBounds")&&
+                                p.sha.matches(result.getString("digest"))&&p.sha.matches(result.getString("projectionSha256"))&&
+                                p.canonical(result.getJSONArray("canvas"))==p.canonical(JSONArray(listOf(parent.w,parent.h)))&&
+                                p.canonical(result.getJSONArray("identities"))==p.canonical(JSONArray(identities)))
+                            val grid=result.getJSONArray("grid");require(grid.length()==2)
+                            val w=grid.getInt(0);val h=grid.getInt(1);val cells=result.getJSONArray("cells")
+                            require(w>0&&h>0&&Math.multiplyExact(w,h)==cells.length())
+                            for(i in 0 until cells.length())if(!cells.isNull(i))require(cells.getInt(i) in identities.indices)
+                            return result
+                        }
+                        NexusPhoneReview.load(stored)?.let{saved->
+                            require(saved.getString("work")==workId&&saved.getString("parent")==parentSha&&saved.getString("artifact")==artifact)
+                            return saved.optJSONObject("support")?.let(::verify)
+                        }
+                        val rgba=RandomAccessFile(parent.file,"r").use{file->
+                            NexusCanvasProjection.projectRegion(file,parent.w,parent.h,0.0,0.0,parent.w.toDouble(),parent.h.toDouble(),
+                                tw,th,parent.w,parent.h,true,signal::throwIfCanceled)
+                        }
+                        val projection=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(rgba))
+                        val q=request("artworkSubjectLocalizer").put("artifact",retained.raw)
+                            .put("artworkConstruction",construction).put("candidate",JSONObject().put("parentRasterSha256",parentSha)
+                                .put("projectionSha256",projection).put("canvas",JSONArray(listOf(parent.w,parent.h))).put("width",tw)
+                                .put("height",th).put("rgba",p.hex(rgba)))
+                        val wire=q.toString()
+                        var reason:String?=null
+                        val observed=if(p.utf8(wire).size.toLong()>JNI_REQUEST_BYTES){reason="transport-capacity";null}else try{
+                            signal.throwIfCanceled()
+                            verify(JSONObject(native.request(wire))).also{require(it.getString("projectionSha256")==projection)}
+                        }catch(error:Exception){
+                            signal.throwIfCanceled()
+                            val message=error.message.orEmpty()
+                            reason=listOf("E_RESOURCE","E_BUDGET","E_INCONCLUSIVE","E_UNAVAILABLE","E_PENDING","E_SCOPE","E_EVIDENCE")
+                                .firstOrNull{message.contains(it)}?:throw error
+                            null
+                        }
+                        val supported=observed?.takeIf{result->
+                            val cells=result.getJSONArray("cells")
+                            (0 until cells.length()).mapNotNull{i->if(cells.isNull(i))null else cells.getInt(i)}.distinct().size>=2
+                        }
+                        NexusPhoneReview.save(stored,JSONObject().put("work",workId).put("parent",parentSha).put("artifact",artifact)
+                            .put("support",supported?:JSONObject.NULL).put("state",if(supported!=null)"tentative" else reason?:"insufficient-resolved-subjects"))
+                        return supported
+                    }
                     var identityPlans:JSONArray?=null
                     var identityParent:String?=null
                     var fineReference=false
@@ -1061,8 +1133,11 @@ internal object NexusProgressiveCanvas {
                         if(record.has("artworkRelationalContextProtocol")&&spec.optString("artworkRelationalContext")==NexusArtworkGlobalField.RELATIONAL_CONTEXT&&q.has("artworkConstruction"))
                             q.put("artworkRelationalContext",NexusArtworkGlobalField.RELATIONAL_CONTEXT)
                         if(q.has("artworkRelationalContext")&&record.has("artworkScopedContextProtocol")&&spec.optString("artworkScopedContext")==NexusArtworkGlobalField.SCOPED_CONTEXT&&
-                            q.optString("artworkPhase") in setOf("fine-construction","final-coherence"))
+                            q.optString("artworkPhase") in setOf("fine-construction","final-coherence")){
                             q.put("artworkScopedContext",NexusArtworkGlobalField.SCOPED_CONTEXT)
+                            tentativeSupport?.let{support->q.put("artworkTentativeSubjectSupport",support)
+                                .put("artworkTentativeParentSha256",support.getString("candidateSha256"))}
+                        }
                     }
                     fun verifyRelationalContext(expected:Boolean,answer:JSONObject){
                         if(expected){
@@ -1138,6 +1213,9 @@ internal object NexusProgressiveCanvas {
                                 if(view.optString("styleRegistration")==NexusArtworkGlobalField.STYLE_FIELD)q.put("artworkStyleRegistration",NexusArtworkGlobalField.STYLE_FIELD)
                             }
                         }
+                        if(q.has("artworkTentativeSubjectSupport")&&p.utf8(q.toString()).size.toLong()>JNI_REQUEST_BYTES){
+                            q.remove("artworkTentativeSubjectSupport");q.remove("artworkTentativeParentSha256")
+                        }
                         fun execute():ByteArray=journal.next(q.toString()){wire->
                             val r=JSONObject(native.request(wire))
                             require(r.getString("revision")==pin.revision&&r.getInt("width")==tw&&r.getInt("height")==th)
@@ -1155,7 +1233,12 @@ internal object NexusProgressiveCanvas {
                                 require(scope.getString("schema")==NexusArtworkGlobalField.SCOPED_CONTEXT&&global>0&&scoped>=0&&skipped>=0&&active in 0L..scoped&&
                                     Math.addExact(global,scoped)==scope.getLong("actualFlowPages")&&Math.addExact(Math.addExact(global,scoped),skipped)==total&&
                                     total==r.getJSONObject("artworkRelationalContext").getLong("totalPages")&&p.canonical(scope.getJSONArray("grid"))==p.canonical(spec.getJSONArray("latent"))&&
-                                    p.sha.matches(scope.getString("weightsSha256"))&&scope.getBoolean("authoredScopeOnly")&&scope.getBoolean("exclusiveApertureSupport")&&scope.getBoolean("globalRelationsRetained"))
+                                    p.sha.matches(scope.getString("weightsSha256"))&&scope.getBoolean("exclusiveApertureSupport")&&scope.getBoolean("globalRelationsRetained"))
+                                val tentative=q.optJSONObject("artworkTentativeSubjectSupport")
+                                if(tentative!=null){
+                                    require(!scope.getBoolean("authoredScopeOnly")&&scope.getString("tentativeSubjectSupportDigest")==tentative.getString("digest"))
+                                    tentativeWindows=Math.addExact(tentativeWindows,1L)
+                                }else require(scope.getBoolean("authoredScopeOnly"))
                             }else require(!r.has("artworkScopedContext"))
                             if(!textureCodec&&!q.optBoolean("artworkAnalyticFoundation"))requireSpecialistRoute(r)
                             if(textureCodec&&packedTexture&&q.has("artworkTrainedTextureInput")){
@@ -1993,6 +2076,8 @@ internal object NexusProgressiveCanvas {
                                 }else -1
                                 val selectedReferencePlans=if(phase==NexusArtworkPlan.Phase.IDENTITY_GEOMETRY)referencePlans(parent,parentSha)else null
                                 val finePlans=if(fineAttempt>=1)referencePlans(parent,parentSha)else null
+                                val independentSupport=if(artwork.candidates>1&&phase in setOf(NexusArtworkPlan.Phase.FINE_CONSTRUCTION,NexusArtworkPlan.Phase.FINAL_COHERENCE))
+                                    localize(parent,parentSha) else null
                                 if(selectedReferencePlans!=null){acquiredIdentityEvidence=selectedReferencePlans;retainedIdentityFeedback=referenceAssessment(parent,parentSha,acquiredIdentityEvidence)}
                                 val trial=coverLayer(File(dir,"artwork-candidate.rgba"),width,height)
                                 val winner=coverLayer(File(dir,"artwork-winner-${phase.ordinal}.rgba"),width,height)
@@ -2005,6 +2090,8 @@ internal object NexusProgressiveCanvas {
                                 var bestPhysicalFeedback:JSONObject?=null
                                 for(attempt in 0 until artwork.candidates){
                                     signal.throwIfCanceled()
+                                    // Candidate zero always preserves the normal unscoped path.
+                                    tentativeSupport=if(attempt==1)independentSupport else null;tentativeWindows=0
                                     layoutSeed=p.digest(record.getString("seed")+"/"+phase.wire+"/"+attempt+"/"+parentSha)
                                     beginSpecialistCandidate(phase.ordinal,attempt,layoutSeed)
                                     progress("${phase.ordinal+1}/5 · ${phase.label} · ${attempt+1}/${artwork.candidates}")
@@ -2077,6 +2164,9 @@ internal object NexusProgressiveCanvas {
                                                 wholeRegistration?.let{put("actualSceneRegistration",it)};wholeLightRegistration?.let{put("actualLightRegistration",it)};wholeStyleRegistration?.let{put("actualStyleRegistration",it)}})}
                                             specialist?.let{row.put("specialistMaterialization",it.receipt())};latentDetailUse()?.let{row.put("acquiredLatentDetail",it)};independentDetailUse()?.let{row.put("acquiredIndependentDetail",it)};styleUse()?.let{row.put("globalStyleRank",it)};styleDetailUse()?.let{row.put("matchedStyleDetail",it)};identityUse()?.let{row.put("k01ReferenceConditioning",it)}
                                             referenceFeedback?.let{row.put("k01ObservedAppearance",it)}
+                                            tentativeSupport?.let{support->row.put("tentativeSubjectLocalization",JSONObject()
+                                                .put("supportDigest",support.getString("digest")).put("parentSha256",parentSha)
+                                                .put("actualNativeWindowsThisRun",tentativeWindows).put("canonicalIdentityEstablished",false))}
                                             physicalFine?.let{row.put("authoredPhysicalDetail",JSONObject().put("schema",NexusArtworkPhysicalReference.DETAIL).put("source",it.getJSONObject("authority"))
                                                 .also{proof->if(jointFine)proof.put("subjectPartition",NexusArtworkPhysicalReference.PARTITION)
                                                     if(record.has("artworkPhysicalVisibilityProtocol"))proof.put("firstSurfaceVisibility",JSONObject().put("schema",NexusArtworkPhysicalReference.VISIBILITY)

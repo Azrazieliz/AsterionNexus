@@ -458,6 +458,38 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         return NativePackage.openEmbedded(file,options.toString(),NexusNativeHost.workspaceLibrary(c))
     }
 
+    /** Current signed K07 term authority for private raw feature teaching.
+     * It neither opens an E08 producer nor transfers an old numerical basis. */
+    fun rawReviewTerms(rows:List<JSONObject>,signal:CancellationSignal):Pair<NexusPrivateReviewSource.Binding,List<JSONObject>>{
+        val indexed=NexusK07Transfer.catalogs(c,signal).map(NexusFirstFiles::binding)
+        val installed=knowledge.entries(c,signal).filter{it.optString("profile")=="K07"}.map(knowledge::binding)
+        val catalog=(installed.filter{a->indexed.none{it.namespace==a.namespace}}+indexed).single()
+        NexusNativeHost.initialize(c)
+        return catalog to openCatalog(catalog,signal).use{reader->
+            val verified=hashMapOf<String,JSONObject?>()
+            rows.filter{row->
+                signal.throwIfCanceled()
+                val term=row.getString("term");val family=Regex("^[A-Za-z]+").find(term)?.value?:return@filter false
+                val current=if(verified.containsKey(term))verified[term] else{
+                    val value=if(family=="CH"){
+                        val q=JSONObject().put("method","nativeQuery").put("operation","canonicalCatalog").put("mode","get")
+                            .put("namespace",catalog.namespace).put("revision",catalog.revision).put("canonicalNamespace",family).put("canonicalId",term)
+                        val response=JSONObject(reader.request(q.toString()))
+                        require(response.getString("canonicalAuthority")=="pinned-signed-K07"&&response.getString("namespace")==catalog.namespace&&
+                            response.getString("revision")==catalog.revision&&response.getBoolean("complete")&&!response.getBoolean("ownerWrite"))
+                        response.getJSONArray("entries").takeIf{it.length()==1}?.getJSONObject(0)
+                    }else semanticTerm(reader,catalog,family,term,signal,signal::throwIfCanceled)
+                    value?.takeIf{it.optString("canonicalId")==term&&it.optString("lifecycle")=="active"}.also{verified[term]=it}
+                }?:return@filter false
+                if(family=="CH")true else{
+                    val pin=row.optJSONObject("taxonomyTermPin")?:return@filter false
+                    pin.optString("namespace")==catalog.namespace&&pin.optString("term")==term&&pin.optString("family")==family&&
+                        current.optString("taxonomyScope")=="subject"&&pin.optString("semanticDigest")==NexusE08TaxonomyReviewScope.semanticDigest(current)
+                }
+            }
+        }
+    }
+
     private fun reviewSnapshot(examples:String):CoreOwnerArtworkAnalysis.ConceptSnapshot{
         val input=org.json.JSONTokener(examples).nextValue()
         val rows=if(input is JSONObject)input.getJSONArray("examples").toString()else (input as JSONArray).toString()

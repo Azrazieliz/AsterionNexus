@@ -211,6 +211,259 @@ impl Head{
         Ok(out)
     }
 }
+/// Exact codec computation identity, independent of publication metadata,
+/// graph entry names and descriptor storage format. The full detached
+/// encoder's node algebra, port identities and every actual master tensor
+/// digest/dimension are bound. Native publication can recompute from its
+/// signed source-encode program's actual descriptors.
+pub(crate) fn codec_identity(program:&serde_json::Value,masters:&serde_json::Value,b:&mut Budget<'_>)->Result<String>{
+    let parameters=program["parameters"].as_object().ok_or("E_MODEL: localizer codec parameter roster")?;
+    let roster=masters.as_object().ok_or("E_MODEL: exact localizer master roster")?;
+    if parameters.is_empty()||parameters.keys().collect::<BTreeSet<_>>()!=roster.keys().collect::<BTreeSet<_>>()||
+        program["inputs"].as_object().is_none_or(|v|v.len()!=1||!v.contains_key("media"))||
+        program["outputs"].as_object().is_none_or(|v|v.len()!=1||!v.contains_key("latent")){
+        return Err("E_MODEL: exact detached localizer codec".into());
+    }
+    for (key,p) in parameters{b.branch()?;let row=&roster[key];
+        if !key.starts_with("parameter/codec.encoder.")||row["dtype"]!="f32le"||
+            row["sha256"].as_str().is_none_or(|v|!sha(v))||
+            (!p["shape"].is_null()&&p["shape"]!=row["shape"]){return Err("E_INTEGRITY: actual localizer encoder master".into());}
+    }
+    crate::operative::digest_metered("artwork-localizer-frozen-codec/1",&serde_json::json!({
+        "inputs":program["inputs"],"nodes":program["nodes"],"outputs":program["outputs"],"numerical_policy":program["numerical_policy"],"masters":masters
+    }),&mut |n|b.charge(n,0))
+}
+pub(crate) fn checkpoint_codec(program:&serde_json::Value,checkpoint:&serde_json::Value,b:&mut Budget<'_>)->Result<String>{
+    let mut roster=serde_json::Map::new();
+    for (name,p) in program["parameters"].as_object().ok_or("E_MODEL: exact acquired localizer encoder")?{
+        let row=&checkpoint["parameters"][name];let t=&row["tensor"];
+        if p["acquisitionKey"]!=*name||t["shape"]!=p["shape"]||row["step"].as_u64().is_none_or(|v|v==0)||
+            row["acquisition"]["updates"].as_u64().is_none_or(|v|v<row["step"].as_u64().unwrap())||
+            row["acquisition"]["evidence"].as_array().is_none_or(Vec::is_empty)||row["acquisition"]["objectives"].as_array().is_none_or(Vec::is_empty)||
+            t["nativeSpans"].as_array().is_none_or(Vec::is_empty){return Err("E_INTEGRITY: actual acquired localizer codec checkpoint".into());}
+        roster.insert(name.clone(),serde_json::json!({"shape":t["shape"],"dtype":t["dtype"],"sha256":t["sha256"]}));
+    }
+    codec_identity(program,&serde_json::Value::Object(roster),b)
+}
+pub(crate) fn serving_codec(program:&serde_json::Value,b:&mut Budget<'_>)->Result<String>{
+    let roster=program["parameters"].as_object().ok_or("E_MODEL: signed localizer codec descriptors")?.iter()
+        .map(|(name,p)|(name.clone(),serde_json::json!({"shape":p["shape"],"dtype":p["dtype"],"sha256":p["sha256"]}))).collect::<serde_json::Map<_,_>>();
+    codec_identity(program,&serde_json::Value::Object(roster),b)
+}
+/// Serialize a detached original course in compact tensor form; private
+/// host custody must authenticate the entire record and its partition.
+pub(super) fn course(codec:&str,original:&str,meta:&serde_json::Value,observation:&serde_json::Value,admitted:&serde_json::Value,latent:&Tensor,ids:&[String],targets:&[usize],b:&mut Budget<'_>)->Result<serde_json::Value>{
+    let [1,_,h,w]=latent.shape.as_slice()else{return Err("E_SHAPE: actual reviewed localizer course latent".into())};
+    if h.checked_mul(*w)!=Some(targets.len())||!sha(codec)||!sha(original)||targets.iter().any(|&v|v!=UNKNOWN&&v>=ids.len()){
+        return Err("E_EVIDENCE: exact reviewed course indices".into());
+    }
+    let labels=targets.iter().map(|&i|ids.get(i).map(|v|v.as_str())).collect::<Vec<_>>();
+    let mut row=serde_json::json!({"schema":"asterion.artwork-identity-localizer-course/1","codec":codec,"originalSha256":original,
+        "metadataRevision":meta["metadataRevision"],"sourceWindow":observation["window"],"identities":ids,
+        "admission":{"sampleDigest":admitted["sampleDigest"],"groups":admitted["groups"],"evidence":admitted["evidence"],"rightsReceipt":admitted["rightsReceipt"],"partition":admitted["partition"],"corpus":admitted["corpus"],"ordinal":admitted["ordinal"]},
+        "reviewSourceSha256":crate::operative::digest_metered("artwork-localizer-source-metadata/1",meta,&mut |n|b.charge(n,0))?,
+        "latent":crate::native_kernels::compact_f32_record(&latent.shape,latent.values.clone())?,"reviewedLabels":labels});
+    row["digest"]=serde_json::json!(crate::operative::digest_metered("artwork-localizer-course/1",&row,&mut |n|b.charge(n,0))?);Ok(row)
+}
+struct Course{original:String,latent:Tensor,labels:Vec<Option<String>>,digest:String,groups:BTreeSet<String>,partition:String}
+fn courses(rows:&[serde_json::Value],codec:&str,b:&mut Budget<'_>)->Result<Vec<Course>>{
+    let mut out=Vec::new();let mut unique=BTreeSet::new();
+    for row in rows{
+        b.branch()?;let digest=row["digest"].as_str().ok_or("E_INTEGRITY: actual localizer course digest")?;
+        let mut unsigned=row.clone();unsigned.as_object_mut().ok_or("E_INTEGRITY: localizer course")?.remove("digest");
+        if row["schema"]!="asterion.artwork-identity-localizer-course/1"||row["codec"]!=codec||
+            row["reviewSourceSha256"].as_str().is_none_or(|v|!sha(v))||digest!=crate::operative::digest_metered("artwork-localizer-course/1",&unsigned,&mut |n|b.charge(n,0))?||
+            !unique.insert(digest.to_owned()){return Err("E_INTEGRITY: exact admitted original localizer course".into());}
+        let original=row["originalSha256"].as_str().filter(|v|sha(v)).ok_or("E_EVIDENCE: actual localizer original")?.to_owned();
+        let latent=crate::native_kernels::tensor_for(&row["latent"],&serde_json::Value::Null)?;
+        let [1,_,h,w]=latent.shape.as_slice()else{return Err("E_SHAPE: localizer course tensor".into())};
+        let labels:Vec<Option<String>>=serde_json::from_value(row["reviewedLabels"].clone())?;
+        if h.checked_mul(*w)!=Some(labels.len())||labels.iter().flatten().any(|v|!row["identities"].as_array().is_some_and(|ids|ids.iter().any(|id|id==v))){
+            return Err("E_EVIDENCE: admitted actual reviewed localizer labels".into());}
+        let groups: BTreeSet<String>=serde_json::from_value(row["admission"]["groups"].clone())?;
+        let partition=row["admission"]["partition"].as_str().filter(|v|matches!(*v,"construction"|"development"|"sealed")).ok_or("E_EVIDENCE: actual localizer partition")?.to_owned();
+        if groups.is_empty()||groups.iter().any(String::is_empty)||row["admission"]["sampleDigest"].as_str().is_none_or(|v|!sha(v))||
+            !row["admission"]["evidence"].as_array().is_some_and(|v|v.iter().any(|s|s==&original)){
+            return Err("E_EVIDENCE: actual localizer source group and admission".into());}
+        out.push(Course{original,latent,labels,digest:digest.to_owned(),groups,partition});
+    }Ok(out)
+}
+/// Build query descriptors from independently reviewed source originals of
+/// the exact canonical identity. Separate reference partition means no
+/// candidate supplies its own query vector. All actual covered latent cells
+/// contribute, not a guessed K03 or the generated candidate.
+fn reference_queries(rows:&[Course],width:usize,b:&mut Budget<'_>)->Result<Vec<Query>>{
+    use std::collections::BTreeMap;
+    let mut sums=BTreeMap::<String,(Vec<f64>,u64,BTreeSet<String>)>::new();
+    for row in rows{let area=row.labels.len();
+        if row.latent.shape[1]!=width{return Err("E_MODEL: actual localizer reference latent width".into());}
+        for (i,id)in row.labels.iter().enumerate(){let Some(id)=id else{continue;};b.charge(width as u64*2+1,0)?;
+            let q=sums.entry(id.clone()).or_insert_with(||(vec![0.;width],0,BTreeSet::new()));q.1+=1;q.2.insert(row.original.clone());
+            for c in 0..width{q.0[c]+=row.latent.values[c*area+i]as f64;}
+        }
+    }
+    Ok(sums.into_iter().map(|(identity,(sum,count,sources))|Query{identity,original_sha256:sources.into_iter().collect(),reference:sum.into_iter().map(|v|(v/count as f64)as f32).collect()}).collect())
+}
+fn targets(row:&Course,queries:&[Query])->Vec<usize>{
+    row.labels.iter().map(|id|id.as_ref().map_or(UNKNOWN,|id|queries.iter().position(|q|&q.identity==id).unwrap_or(OTHER))).collect()
+}
+/// Optimizer receives reference + fit only. The frozen returned fit
+/// package binds actual original and related work groups, independently
+/// verified by its source authority before either evaluation is opened.
+pub(crate) fn fit_reference(codec:&str,reference:&[serde_json::Value],fit:&[serde_json::Value],rate:f64,epochs:u64,b:&mut Budget<'_>)->Result<Option<serde_json::Value>>{
+    let banks=[courses(reference,codec,b)?,courses(fit,codec,b)?];
+    let mut originals=BTreeSet::new();let mut groups=BTreeSet::new();let mut partitions=Vec::new();
+    for bank in &banks{
+        let original=bank.iter().map(|c|c.original.clone()).collect::<BTreeSet<_>>();
+        let cohorts=bank.iter().flat_map(|c|c.groups.iter().cloned()).collect::<BTreeSet<_>>();
+        if original.is_empty()||cohorts.is_empty()||bank.iter().any(|r|r.partition!="construction")||
+            original.iter().any(|s|!originals.insert(s.clone()))||cohorts.iter().any(|s|!groups.insert(s.clone())){
+            return Err("E_EVIDENCE: independent authorized reference and fit construction groups".into());
+        }
+        partitions.push(serde_json::json!({"partition":"construction","originals":original,"groups":cohorts,"courseDigests":bank.iter().map(|v|&v.digest).collect::<Vec<_>>() }));
+    }
+    let width=banks[0][0].latent.shape[1];let queries=reference_queries(&banks[0],width,b)?;
+    if queries.len()<2||epochs==0{return Ok(None);}
+    let targets=banks[1].iter().map(|c|targets(c,&queries)).collect::<Vec<_>>();
+    let mut head=Head::new(codec.to_owned(),width,b)?;let mut loss=None;
+    for _ in 0..epochs{for(c,t)in banks[1].iter().zip(&targets){b.check()?;if let Some(v)=head.teach(codec,&c.original,&c.latent,&queries,t,rate,b)?{loss=Some(v);}}}
+    let Some(loss)=loss else{return Ok(None)};
+    let mut value=serde_json::json!({"schema":"asterion.artwork-identity-localizer-frozen-fit/1","codec":codec,
+        "head":head,"queries":queries,"sourcePartitions":partitions,"lastActualLoss":loss,"evaluationAccessed":false});
+    value["digest"]=serde_json::json!(crate::operative::digest_metered("artwork-identity-localizer-frozen-fit/1",&value,&mut |n|b.charge(n,0))?);Ok(Some(value))
+}
+/// Course custody/partition is enforced by the native signed host before
+/// this call. Every actual original must be confined to exactly one split.
+/// The reference bank is selected by canonical K01 identity and source
+/// custody, not by guessed position. A non-selected reviewed identity is a
+/// true other class. No fitting or calibration state is accepted from UI.
+pub(crate) fn fit_course(codec:&str,reference:&[serde_json::Value],fit:&[serde_json::Value],calibration:&[serde_json::Value],sealed:&[serde_json::Value],
+    rate:f64,epochs:u64,b:&mut Budget<'_>)->Result<Option<serde_json::Value>>{
+    let banks=[courses(reference,codec,b)?,courses(fit,codec,b)?,courses(calibration,codec,b)?,courses(sealed,codec,b)?];
+    let mut groups=BTreeSet::new();let mut cohorts=BTreeSet::new();let mut group_roster=Vec::new();
+    for (i,bank) in banks.iter().enumerate(){
+        let group=bank.iter().map(|c|c.original.clone()).collect::<BTreeSet<_>>();
+        if group.is_empty()||group.iter().any(|s|!groups.insert(s.clone())){return Err("E_EVIDENCE: disjoint localizer reference/fit/calibration/sealed originals".into());}
+        let source_groups=bank.iter().flat_map(|c|c.groups.iter().cloned()).collect::<BTreeSet<_>>();
+        let role=["construction","construction","development","sealed"][i];
+        if bank.iter().any(|r|r.partition!=role)||source_groups.iter().any(|g|!cohorts.insert(g.clone())){return Err("E_EVIDENCE: exact independent source partition and related group".into());}
+        group_roster.push(serde_json::json!({"originals":group,"groups":source_groups,"partition":role,"courseDigests":bank.iter().map(|v|&v.digest).collect::<Vec<_>>() }));
+    }
+    let width=banks[0][0].latent.shape[1];let queries=reference_queries(&banks[0],width,b)?;
+    if queries.len()<2||epochs==0{return Ok(None);}
+    let sets=banks[1..].iter().map(|bank|bank.iter().map(|c|targets(c,&queries)).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let mut head=Head::new(codec.to_owned(),width,b)?;let mut loss=None;
+    for _ in 0..epochs{for(c,t)in banks[1].iter().zip(&sets[0]){b.check()?;if let Some(v)=head.teach(codec,&c.original,&c.latent,&queries,t,rate,b)?{loss=Some(v);}}}
+    let Some(loss)=loss else{return Ok(None)};
+    let cal=banks[2].iter().zip(&sets[1]).map(|(c,t)|(c.original.as_str(),&c.latent,queries.as_slice(),t.as_slice())).collect::<Vec<_>>();
+    let Some(calibration)=head.calibrate(codec,&cal,b)?else{return Ok(None)};
+    let trial=banks[3].iter().zip(&sets[2]).map(|(c,t)|(c.original.as_str(),&c.latent,queries.as_slice(),t.as_slice())).collect::<Vec<_>>();
+    let review=head.sealed_review(codec,&calibration,&trial,b)?;
+    let mut report=serde_json::json!({"schema":"asterion.artwork-identity-localizer-acquisition/1","codec":codec,"head":head,"calibration":calibration,
+        "queries":queries,"sealedReview":review,"sourcePartitions":group_roster,"lastActualLoss":loss,"qualityAccepted":false,"claimsCanonicalTruth":false});
+    report["digest"]=serde_json::json!(crate::operative::digest_metered("artwork-identity-localizer-acquisition/1",&report,&mut |n|b.charge(n,0))?);Ok(Some(report))
+}
+
+/// Evaluation has no optimizer path. The native caller has verified the
+/// exact constructor-signed frozen receipt, and obtains each evaluation
+/// course by authorized query-only read of the original resource. The host
+/// retains the independently verified snapshot membership and source audit.
+pub(crate) fn evaluate_frozen(codec:&str,frozen:&serde_json::Value,role:&str,evidence:&[serde_json::Value],previous:Option<&serde_json::Value>,b:&mut Budget<'_>)->Result<Option<serde_json::Value>>{
+    let mut copy=frozen.clone();let digest=frozen["digest"].as_str().ok_or("E_INTEGRITY: frozen localizer fit digest")?;
+    copy.as_object_mut().ok_or("E_INTEGRITY: frozen fit record")?.remove("digest");
+    if frozen["schema"]!="asterion.artwork-identity-localizer-frozen-fit/1"||frozen["codec"]!=codec||frozen["evaluationAccessed"]!=false||
+        digest!=crate::operative::digest_metered("artwork-identity-localizer-frozen-fit/1",&copy,&mut |n|b.charge(n,0))?{
+        return Err("E_INTEGRITY: exact frozen localizer fit".into());
+    }
+    let head:Head=serde_json::from_value(frozen["head"].clone())?;let queries:Vec<Query>=serde_json::from_value(frozen["queries"].clone())?;
+    let mut parts=frozen["sourcePartitions"].as_array().filter(|v|v.len()==2).ok_or("E_EVIDENCE: frozen reference and fit partitions")?.clone();
+    let read= courses(evidence,codec,b)?;
+    let group=read.iter().map(|v|v.original.clone()).collect::<BTreeSet<_>>();
+    let groups=read.iter().flat_map(|c|c.groups.iter().cloned()).collect::<BTreeSet<_>>();
+    if group.is_empty()||groups.is_empty()||read.iter().any(|v|v.partition!=role){return Ok(None);}
+    let target=read.iter().map(|c|targets(c,&queries)).collect::<Vec<_>>();
+    let actual=read.iter().zip(&target).map(|(c,t)|(c.original.as_str(),&c.latent,queries.as_slice(),t.as_slice())).collect::<Vec<_>>();
+    let own=serde_json::json!({"partition":role,"originals":group,"groups":groups,"courseDigests":read.iter().map(|c|&c.digest).collect::<Vec<_>>()});
+    let cal=match role{
+        "development" if previous.is_none()=>None,
+        "sealed"=>{
+            let p=previous.ok_or("E_EVIDENCE: frozen development localizer calibration")?;
+            let mut unsigned=p.clone();unsigned.as_object_mut().ok_or("E_EVIDENCE: retained calibration")?.remove("digest");
+            if p["schema"]!="asterion.artwork-identity-localizer-calibrated-fit/1"||p["codec"]!=codec||p["frozenDigest"]!=digest||
+                p["digest"]!=crate::operative::digest_metered("artwork-localizer-calibrated-fit/1",&unsigned,&mut |n|b.charge(n,0))?||
+                p["partition"]["partition"]!="development"{return Err("E_INTEGRITY: actual fixed development localizer calibration".into());}
+            parts.push(p["partition"].clone());
+            Some(serde_json::from_value::<Calibration>(p["calibration"].clone())?)
+        }
+        _=>return Err("E_SCOPE: separate frozen localizer development or sealed evaluation".into()),
+    };
+    parts.push(own.clone());let mut roots=BTreeSet::new();let mut cohorts=BTreeSet::new();
+    for p in &parts{for (field,set) in [("originals",&mut roots),("groups",&mut cohorts)]{
+        let rows=p[field].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact independent localizer source groups")?;
+        for r in rows{let key=r.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: source group key")?;
+            if !set.insert(key.to_owned()){return Err("E_EVIDENCE: localizer source/work crosses independent partitions".into());}}
+    }}
+    if let Some(calibration)=cal{
+        let review=head.sealed_review(codec,&calibration,&actual,b)?;
+        let mut artifact=serde_json::json!({"schema":"asterion.artwork-identity-localizer-acquisition/1","codec":codec,"head":head,
+            "calibration":calibration,"queries":queries,"sourcePartitions":parts,"sealedReview":review,"lastActualLoss":frozen["lastActualLoss"],
+            "qualityAccepted":false,"claimsCanonicalTruth":false});
+        artifact["digest"]=serde_json::json!(crate::operative::digest_metered("artwork-identity-localizer-acquisition/1",&artifact,&mut |n|b.charge(n,0))?);
+        Ok(Some(artifact))
+    }else{
+        let Some(calibration)=head.calibrate(codec,&actual,b)?else{return Ok(None)};
+        let mut record=serde_json::json!({"schema":"asterion.artwork-identity-localizer-calibrated-fit/1","codec":codec,
+            "frozenDigest":digest,"calibration":calibration,"partition":own,"qualityAccepted":false});
+        record["digest"]=serde_json::json!(crate::operative::digest_metered("artwork-localizer-calibrated-fit/1",&record,&mut |n|b.charge(n,0))?);
+        Ok(Some(record))
+    }
+}
+/// Validate a device-authenticated retained artifact against the actual
+/// current signed encoder. All learned queries must use the same original
+/// reference partition. Scoring uses the entire calibrated roster before
+/// filtering selected K01 identities, so omission cannot inflate confidence.
+pub(crate) fn infer_artifact(codec:&str,artifact:&serde_json::Value,candidate:&str,latent:&Tensor,selected:&[String],b:&mut Budget<'_>)->Result<serde_json::Value>{
+    let mut unsigned=artifact.clone();
+    let digest=artifact["digest"].as_str().ok_or("E_INTEGRITY: signed localizer acquisition digest")?;
+    unsigned.as_object_mut().ok_or("E_INTEGRITY: retained localizer artifact")?.remove("digest");
+    if artifact["schema"]!="asterion.artwork-identity-localizer-acquisition/1"||artifact["codec"]!=codec||
+        artifact["qualityAccepted"]!=false||artifact["claimsCanonicalTruth"]!=false||
+        digest!=crate::operative::digest_metered("artwork-identity-localizer-acquisition/1",&unsigned,&mut |n|b.charge(n,0))?{
+        return Err("E_INTEGRITY: exact retained subject localizer acquisition".into());
+    }
+    let head:Head=serde_json::from_value(artifact["head"].clone())?;let cal:Calibration=serde_json::from_value(artifact["calibration"].clone())?;
+    let queries:Vec<Query>=serde_json::from_value(artifact["queries"].clone())?;
+    let partitions=artifact["sourcePartitions"].as_array().filter(|r|r.len()==4).ok_or("E_EVIDENCE: exact localizer source partitions")?;
+    let mut original_roster=BTreeSet::new();let mut group_roster=BTreeSet::new();let mut sources=Vec::new();
+    for (i,part) in partitions.iter().enumerate(){
+        let originals:BTreeSet<String>=serde_json::from_value(part["originals"].clone())?;
+        let groups:BTreeSet<String>=serde_json::from_value(part["groups"].clone())?;
+        if part["partition"]!=["construction","construction","development","sealed"][i]||originals.is_empty()||groups.is_empty()||
+            originals.iter().any(|v|!sha(v)||!original_roster.insert(v.clone()))||groups.iter().any(|v|v.is_empty()||!group_roster.insert(v.clone())){
+            return Err("E_EVIDENCE: disjoint original and related-source groups in retained localizer".into());
+        }sources.push(originals);
+    }
+    let review=&artifact["sealedReview"];
+    let cal_hash=crate::operative::digest_metered("artwork-identity-localizer-calibration/1",&serde_json::to_value(&cal)?,&mut |n|b.charge(n,0))?;
+    if review["schema"]!="asterion.artwork-identity-localizer-sealed-review/1"||review["headSha256"]!=head.digest(b)?||
+        review["calibrationSha256"]!=cal_hash||review["accepted"]!=false||review["backgroundAccuracyEstablished"]!=false||
+        review["claimsCanonicalTruth"]!=false||head.fitted_originals.iter().any(|s|!sources[1].contains(s))||
+        head.fitted_reference_originals.iter().any(|s|!sources[0].contains(s))||cal.originals!=sources[2]||
+        serde_json::from_value::<BTreeSet<String>>(review["originals"].clone())?!=sources[3]||
+        queries.iter().flat_map(|q|&q.original_sha256).any(|s|!sources[0].contains(s))||
+        selected.len()<2||selected.iter().collect::<BTreeSet<_>>().len()!=selected.len()||
+        selected.iter().any(|id|!queries.iter().any(|q|&q.identity==id)){
+        return Err("E_EVIDENCE: exact actual acquired query roster and independent sealed localizer proof".into());
+    }
+    // The host retains separate real quality admission; the native
+    // artifact never turns an evaluation report into owner acceptance.
+    let predictions=head.infer(codec,candidate,latent,&queries,&cal,b)?;
+    let mut cells=Vec::with_capacity(predictions.len());
+    for pred in predictions{cells.push(pred.and_then(|j|selected.iter().position(|id|id==&queries[j].identity)));}
+    Ok(serde_json::json!({"schema":"asterion.artwork-tentative-subject-support/1","codec":codec,"artifactDigest":digest,"candidateSha256":candidate,
+        "identities":selected,"grid":[latent.shape[3],latent.shape[2]],"cells":cells,"claimsCanonicalTruth":false,"backgroundAccuracyEstablished":false,"authoredBounds":false}))
+}
+
 /// Source adapter intentionally demands an exact known query roster. Native
 /// acquisition callers must bind the course's original and codec masters,
 /// run both fit and independent sealed partitions, and publish only after

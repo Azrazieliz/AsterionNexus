@@ -36,9 +36,14 @@ internal class NexusNativeDocumentSession private constructor(
         private const val STAGING_LIMIT=64L*1024*1024
         fun open(context:Context,uri:Uri,grant:NexusNativeTaskOptions.Admission?,expectedRevision:String?,
                  signal:CancellationSignal,durable:Boolean=false,dependencies:List<Uri> = emptyList(),
-                 inspectionTrust:JSONObject?=null,productionProject:String?=null):NexusNativeDocumentSession{
+                 inspectionTrust:JSONObject?=null,productionProject:String?=null,ownedArtistVoice:Boolean=false):NexusNativeDocumentSession{
             val integrated=if(uri.authority==context.packageName+".native-review")
                 NexusPrivateReviewSource.parse(context,uri).takeIf{it.kind in setOf("integrated","knowledge")} else null
+            if(ownedArtistVoice){
+                require(!durable&&integrated?.kind=="integrated"&&integrated.profile=="E06"&&dependencies.size==1)
+                val voice=NexusPrivateReviewSource.parse(context,dependencies.single())
+                require(voice.kind=="knowledge"&&voice.profile=="K05")
+            }
             val methodologyLab=durable&&integrated?.kind=="knowledge"&&integrated.profile=="K02"
             val themeWorkspace=durable&&integrated?.kind=="knowledge"&&integrated.profile=="K03"
             val styleWorkspace=durable&&integrated?.kind=="knowledge"&&integrated.profile=="K04"
@@ -55,7 +60,7 @@ internal class NexusNativeDocumentSession private constructor(
             require(!durable||(grant!=null||creativeWorkspace)&&expectedRevision!=null){"Inspect and explicitly authorize the exact task receiver first"}
             val options=if(inspectionTrust!=null)validatedTrust(inspectionTrust.toString())
                 else if(owner==null)JSONObject().put("inspectUntrusted",true)
-                else (if(creativeWorkspace)NexusMethodologyCooperators.trust(context,owner,dependencies)
+                else (if(creativeWorkspace||ownedArtistVoice)NexusMethodologyCooperators.trust(context,owner,dependencies)
                     else JSONObject(owner.trust.toString())).put("compute",true)
             if(expectedRevision!=null)options.put("revision",expectedRevision)
             if(uri.authority==context.packageName+".native-review"){
@@ -80,7 +85,7 @@ internal class NexusNativeDocumentSession private constructor(
                 signal.throwIfCanceled()
                 client.capabilities()
                 if(owner!=null&&dependencies.isNotEmpty()){
-                    pins=NexusNativeTaskOptions.DependencyPins.open(context,dependencies,signal,retainedMethodology=creativeWorkspace)
+                    pins=NexusNativeTaskOptions.DependencyPins.open(context,dependencies,signal,retainedMethodology=creativeWorkspace||ownedArtistVoice)
                     options.put("dependencies",pins.bindings)
                 }
                 if(durable)options.put("taskRuntime",NexusNativeTaskOptions.durable(context,
@@ -114,7 +119,7 @@ internal class NexusNativeDocumentSession private constructor(
                         capabilities.optBoolean("edit")||capabilities.optBoolean("compute")))
                         throw IOException("Private review requires exact trusted read-only native inspection")
                     signal.throwIfCanceled()
-                    val cooperationNotice=if(creativeWorkspace)NexusStyleCooperationGrants.restore(context,native,
+                    val cooperationNotice=if(creativeWorkspace||ownedArtistVoice)NexusStyleCooperationGrants.restore(context,native,
                         checkNotNull(integrated),dependencies,signal) else null
                     return NexusNativeDocumentSession(client,opened,pins,inspection,capabilities.optBoolean("compute"),durable,owner?.resources?.getLong("read_bytes")?:0L,cooperationNotice)
                 }finally{signal.setOnCancelListener(null)}

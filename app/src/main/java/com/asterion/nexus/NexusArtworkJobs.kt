@@ -56,7 +56,7 @@ internal object NexusArtworkJobs {
         .filter{it.getJSONObject("request").let{q->q.optString("project")==project.orEmpty()&&q.optString("profile","E01")==profile}}
         .maxByOrNull{it.optLong("updated")}
     data class Variation(val producer:NexusPrivateReviewSource.Binding,val knowledge:List<JSONObject>,val plan:NexusArtworkPlan,
-                         val grid:NexusCanvasCapacity.Grid,val width:Int,val height:Int,val seed:String)
+                         val grid:NexusCanvasCapacity.Grid,val width:Int,val height:Int,val seed:String,val localizerDigest:String?=null)
     /** Recover the exact authored run rather than guess which selections or
      * noise produced its PNG. A variation may retain the historical signed
      * edition even when a new edition is active; current authority is checked. */
@@ -78,7 +78,8 @@ internal object NexusArtworkJobs {
             require(row.getString("manifestChunk")==input.getString("manifest"));NexusKnowledgeFiles.requireStudySelection(c,row);row
         }
         val grid=NexusCanvasCapacity.Grid(producer.revision,request.getInt("gridWidth"),request.getInt("gridHeight"),request.getString("head"),request.optBoolean("packedTexture"))
-        return Variation(producer,knowledge,plan(request.getJSONObject("plan")),grid,request.getInt("width"),request.getInt("height"),request.getString("seed"))
+        return Variation(producer,knowledge,plan(request.getJSONObject("plan")),grid,request.getInt("width"),request.getInt("height"),request.getString("seed"),
+            request.optString("subjectLocalizerDigest").takeIf(p.sha::matches))
     }
     @Synchronized fun enqueue(c:Context,pin:NexusPrivateReviewSource.Binding,selected:List<JSONObject>,w:Int,h:Int,seed:String,
                               project:String?,plan:NexusArtworkPlan,signal:CancellationSignal,variation:Variation?=null,privateReview:NexusArtworkPrivateReview.Opening?=null):String{
@@ -106,6 +107,12 @@ internal object NexusArtworkJobs {
             .put("plan",requestedPlan.wire()).put("head",checkNotNull(grid.artworkHead)).put("gridWidth",grid.w).put("gridHeight",grid.h)
             .also{if(grid.packedTexture)it.put("packedTexture",true)}
         privateReview?.let{request.put("privateReviewJob",it.job).put("privateReviewGrant",it.targetGrantPin)}
+        // Pin only a previously retained exact specialist. Old jobs and
+        // controlled variations cannot silently acquire a later sidecar.
+        if(privateReview==null&&selected.count{it.optString("profile")=="K01"}>=2&&requestedPlan.scopedAppearanceContext){
+            val localizer=if(variation!=null)variation.localizerDigest else NexusArtworkSubjectLocalization.selection(c,pin)
+            localizer?.let{request.put("subjectLocalizerDigest",it)}
+        }
         val id=p.digest(request);val old=read(c,id)
         if(old!=null&&old.getString("state") in setOf("queued","running","complete"))return id
         val next=JSONObject().put("schema",schema).put("id",id).put("request",request)
@@ -238,6 +245,7 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             production.use{NexusIntegratedExecutables.learningLease(c,pin.profile){
                 NexusProgressiveCanvas.run(c,pin,if(pin.profile=="E02")"Original realistic photograph" else "Original anime illustration",width,height,q.getString("seed"),knowledge,null,null,signal,
                     approved=frame,project=if(privateReview==null)project else null,artwork=plan,
+                    subjectLocalizerDigest=q.optString("subjectLocalizerDigest").takeIf(p.sha::matches),
                     onSaved=if(privateReview==null)({saved=it})else null,privateReview=privateReview,
                     onPrivateSaved=if(privateReview!=null)({privateSaved=it})else null){message->
                     signal.throwIfCanceled()

@@ -86,19 +86,41 @@ internal object NexusSelfTraining {
             ?.let{schedule(c,it)}
     }
     @Synchronized fun startCreatorFromEvidence(c:Context,pin:NexusPrivateReviewSource.Binding,source:String=pin.sha,
-                                                 taxonomyFamily:String?=null,taxonomyTerm:String?=null):Boolean{
+                                                 taxonomyFamily:String?=null,taxonomyTerm:String?=null,signal:CancellationSignal=CancellationSignal()):Boolean{
         require(p.sha.matches(pin.sha)&&p.sha.matches(source)&&
             (pin.kind=="knowledge"&&pin.profile in setOf("K01","K02","K03","K04","K05","K06")&&source==pin.sha&&taxonomyFamily==null&&taxonomyTerm==null||
                 pin.kind=="first"&&pin.profile=="K07"&&!taxonomyFamily.isNullOrBlank()&&!taxonomyTerm.isNullOrBlank()))
         val prior=status(c,"E09")?:return false
         if(!prior.optBoolean("creatorFutureEnabled")||prior.optString("phase")!="complete"||
-            prior.optString("creatorAutoEvidenceSha")==source||creatorAlreadyStudied(c,source))return false
+            (prior.optString("creatorAutoEvidenceSha")==source&&!prior.optBoolean("creatorAutoCourseDeferred"))||creatorAlreadyStudied(c,source))return false
+        signal.throwIfCanceled()
+        // A source-triggered semantic course must not train seven unrelated
+        // marker/tone teachers. Bind it to the exact authenticated acquisition
+        // parent whose constructor has an independent parameter incidence.
+        val retained=NexusIntegratedExecutables.acquisition(c,"E09")
+        fun deferred(reason:String):Boolean{
+            prior.put("creatorDeferredEvidence",JSONObject().put("sourceSha256",source).put("reason",reason))
+                .put("message","New verified Knowledge remains queued: "+reason)
+            save(c,"E09",prior)
+            return false
+        }
+        if(retained==null)return deferred("an acquired Creator parent is needed for isolated construction learning.")
+        if(NexusIntegratedExecutables.focus(c,"E09")!=null||NexusIntegratedExecutables.expansion(c,"E09")!=null)
+            return deferred("the selected architecture work must finish first.")
+        val parentRequest=retained.getString("requestSha256")
+        val parentJob=retained.getString("job")
+        val authority=NexusCreatorTraining.creatorRequest(c,parentJob,parentRequest,signal)
+        val roles=checkNotNull(NexusFullAcquisition.route("E09")).roles
+        if(!NexusCreatorLearningPriority.independent(authority,roles,"native-construction"))
+            return deferred("the retained Creator has no independent constructor parameters; ordinary Train can develop them.")
         val id=UUID.randomUUID().toString()
         val row=JSONObject().put("schema","nexus.self-training/1").put("id",id).put("profile","E09")
             .put("requestedAt",prior.getLong("requestedAt")).put("creatorCampaign",id).put("structureCompleted",true)
             .put("phase","queued").put("message","Studying newly and independently verified Knowledge")
             .put("creatorFutureEnabled",true).put("creatorAutoEvidenceSha",source)
             .put("creatorAutoEvidenceNamespace",pin.namespace).put("creatorAutoEvidenceRevision",pin.revision)
+            .put("creatorAutoCourseFocus",JSONObject().put("schema","nexus.creator-exact-source-course/1")
+                .put("role","native-construction").put("sourceSha256",source).put("parentJob",parentJob).put("parentRequest",parentRequest))
         if(taxonomyFamily!=null)row.put("creatorAutoTaxonomyFamily",taxonomyFamily).put("creatorAutoTaxonomyTerm",taxonomyTerm)
         NexusPhoneReview.load(accepted(c,"E09"))?.let{row.put("parent",it)}
         NexusPhoneReview.save(AtomicFile(File(directory(c,prior.getString("id")),"round-result.signed")),prior)
@@ -401,6 +423,20 @@ internal object NexusSelfTraining {
             val fullSeen=row.optJSONObject("parent")?.optJSONArray("fullPairLearned")?.let{a->
                 (0 until a.length()).map(a::getString).toSet()}.orEmpty()
             val frozen=row.optJSONObject("fullCreatorPopulation")?:run{
+                val sourceCourse=row.optJSONObject("creatorAutoCourseFocus")
+                sourceCourse?.let{focus->
+                    val current=NexusIntegratedExecutables.acquisition(c,"E09")
+                    if(current?.optString("requestSha256")!=focus.getString("parentRequest")||
+                        current?.optString("job")!=focus.getString("parentJob")||
+                        NexusIntegratedExecutables.focus(c,"E09")!=null||NexusIntegratedExecutables.expansion(c,"E09")!=null){
+                        // No frozen population or optimizer request exists.
+                        // Keep its exact semantic queue entry pending for a
+                        // currently admissible parent, never rebind a signed run.
+                        row.put("creatorAutoCourseDeferred",true)
+                        record(c,row,"complete","New verified Knowledge remains queued; the isolated Creator parent changed before acquisition.",s)
+                        return false
+                    }
+                }
                 val graph=NexusCreatorTraining.localCreatorGraph(c,s)
                 // The old 128 MiB structure lesson envelope is not a full
                 // Creator storage limit. Retain the actual available training
@@ -416,6 +452,7 @@ internal object NexusSelfTraining {
                             .getInt("envelopeBytes")
                         if(measured>NexusLocalCreatorGenesis.envelopeCapacity())return false
                         val frozenCandidate=NexusLocalCreatorGenesis.freeze(id,at,fullMaximum,s,fullPair=candidate,graph=graph)
+                        sourceCourse?.let{frozenCandidate.put("exactSourceCourse",it)}
                         val actual=NexusLocalCreatorGenesis.restore(frozenCandidate,s).prepare(c,s)
                         return p.utf8(actual.toString()).size<=NexusJournalWire.request
                     }
@@ -446,7 +483,8 @@ internal object NexusSelfTraining {
                     return false
                 }
                 NexusLocalCreatorGenesis.freeze(id,at,fullMaximum,s,fullPair=pair,graph=graph).also{
-                    row.optJSONObject("creatorDiagnostic")?.let{diagnostic->
+                    sourceCourse?.let{focus->it.put("exactSourceCourse",focus)}
+                    row.optJSONObject("creatorDiagnostic")?.takeIf{sourceCourse==null}?.let{diagnostic->
                         if(NexusIntegratedExecutables.acquisition(c,profile)?.optString("requestSha256")==diagnostic.getString("parentRequest")&&
                             NexusIntegratedExecutables.focus(c,profile)==null&&NexusIntegratedExecutables.expansion(c,profile)==null){
                             it.put("correctiveFocus",diagnostic)
@@ -511,10 +549,31 @@ internal object NexusSelfTraining {
                     NexusCreatorTraining.evaluateFullCreatorLaboratory(c,old.getString("job"),observation,s)
                 }}.getJSONArray("after")
             }?:tested.getJSONArray("before")
-            val improved=beneficial(before,tested.getJSONArray("after"))
+            val after=tested.getJSONArray("after")
+            val sourceCourse=frozen.optJSONObject("exactSourceCourse")
+            val exactRoleImprovement=if(sourceCourse==null)true else{
+                // Match actual sealed native-construction observations, not
+                // incidental improvement in a different synthetic role.
+                val roles=checkNotNull(NexusFullAcquisition.route(profile)).roles
+                val samples=observation.getJSONArray("samples")
+                require(samples.length()==before.length()&&before.length()==after.length())
+                val indices=(0 until samples.length()).filter{i->
+                    samples.getJSONObject(i).optString("stage").removePrefix("stage-").toIntOrNull()
+                        ?.let{roles.getOrNull(it)}=="native-construction"
+                }
+                beneficial(JSONArray(indices.map{before.getDouble(it)}),JSONArray(indices.map{after.getDouble(it)}))
+            }
+            val improved=beneficial(before,after)&&exactRoleImprovement
             val actualRequest=NexusCreatorTraining.creatorRequest(c,intake.job,tested.getString("requestSha256"),s)
             val actualAuthority=actualRequest.getJSONObject("authority")
             val componentFocus=actualAuthority.optString("refinementFocus").takeIf{it.isNotBlank()}
+            if(sourceCourse!=null){
+                require(componentFocus=="native-construction"&&!actualAuthority.has("adapterFocus")&&
+                    previous?.getString("requestSha256")==sourceCourse.getString("parentRequest")){
+                    "Exact targeted source course did not retain its constructor-only acquisition parent."
+                }
+                row.put("exactSourceConstructorHoldoutImproved",exactRoleImprovement)
+            }
             val expandedFocus=actualAuthority.optString("adapterFocus").takeIf{it.isNotBlank()}?.let{
                 actualRequest.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
                     .getJSONObject("nativeEvolution").getJSONObject("plan").getJSONArray("components").let{rows->

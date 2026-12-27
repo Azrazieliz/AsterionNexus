@@ -18,6 +18,7 @@ use sha2::{Sha256,Digest as _};
 #[path="voice_lexical_continuity.rs"]pub(crate) mod lexical;
 #[path="voice_score_dynamics.rs"]mod score_dynamics;
 #[path="voice_actor_performance.rs"]mod actor_performance;
+#[path="voice_owned_articulation.rs"]pub(crate) mod owned_articulation;
 #[path="voice_delivery_control.rs"]pub(crate) mod delivery_control;
 
 // A measured phrase and the reviewer must hear exactly the same
@@ -405,7 +406,7 @@ impl NativeSession{
         let refinement_capacity=baseline["intraPhraseCausalCapacity"].as_u64().and_then(|n|usize::try_from(n).ok())
             .filter(|_|baseline["intraPhraseCausalPolicy"]==intra::POLICY&&baseline["timeline"]["segments"].as_array().is_some_and(|v|v.len()>1));
         let join_retry=baseline["phraseJoinFit"]["error"].as_f64().is_some_and(|v|v>1e-9);
-        let retry=baseline["performanceFit"]["error"].as_f64().is_some_and(|e|e>0.04||refinement_capacity.is_some()||
+        let retry=q.get("ownedVocalArticulation").is_none()&&baseline["performanceFit"]["error"].as_f64().is_some_and(|e|e>0.04||refinement_capacity.is_some()||
             baseline["articulationFit"]["phoneEditDistance"].as_u64().is_some_and(|n|n>0)||
             baseline["scoreDynamicsFit"]["error"].as_f64().is_some_and(|v|v>0.)||join_retry||actor_baseline.is_some())
             &&q["reviewTransition"]!=true&&(q.get("requiredVocalSource").is_none()||
@@ -610,10 +611,24 @@ impl NativeSession{
             let codec=self.source.record("objects",codec,b)?.ok_or("E_INCOMPLETE: owned Voice WAV codec")?;
             condition_proof::codec(&codec,rate)?;
         }
+        let owned=if q.get("ownedVocalArticulation").is_some(){
+            if condition.is_some()||q.get("audioSpecialistRoute").is_some()||q["reviewTransition"]==true||
+                q.get("pitchRealizationPolicy").is_some()||q.get("spectralRealizationPolicy").is_some()||
+                !matches!(q["mode"].as_str(),Some("inspect"|"produce"))||
+                q["knowledge"].as_array().is_some_and(|rows|!rows.is_empty()){
+                return Err("E_SCOPE: owned original Artist articulation is independent of envelope or unrelated routes".into());
+            }
+            Some(owned_articulation::select(self,config,q,b,&cancel)?)
+        }else{None};
         if q["mode"]=="inspect"{
             let mut result=json!({"revision":self.source.revision(),"sampleRate":rate,"maximumSamples":samples,
                 "phoneCapacity":capacity,"textBytes":bytes,"inventory":entries,"independentAcceptance":false,
                 "nativePlanner":manifest.exports.contains_key("plan/voice")});
+            if q["describeOwnedVocalArticulation"]==true||owned.is_some(){
+                result["ownedVocalArticulationPolicy"]=config["ownedVocalArticulationPolicy"].clone();
+                result["ownedVocalArticulationActive"]=json!(owned.is_some());
+                if let Some(selection)=&owned{result["ownedVocalArticulationSource"]=selection.source.clone();}
+            }
             if config["pronunciationChoicePolicy"]==pronunciation_choice::POLICY{result["pronunciationChoicePolicy"]=json!(pronunciation_choice::POLICY);}
             if config["pitchRealizationPolicy"]==pitch_realization::POLICY{result["pitchRealizationPolicy"]=json!(pitch_realization::POLICY);}
             if config["spectralRealizationPolicy"]==spectral_realization::POLICY{result["spectralRealizationPolicy"]=json!(spectral_realization::POLICY);}
@@ -836,6 +851,11 @@ impl NativeSession{
         let features=causal.as_ref().and_then(continuity::State::features);
         let mut input=json!({"instruction":text,"revision":self.source.revision(),"seed":seed,"phones":phones,"notes":notes,
             "visualKnowledge":q["knowledge"]});
+        if let Some(selection)=&owned{
+            input["visualKnowledge"]=json!([]);
+            input["voiceIdentity"]=selection.handle.clone();
+            input["voiceOwnedArticulation"]=json!(true);
+        }
         if realize_pitch{input["voicePitchRealizationPolicy"]=json!(pitch_realization::POLICY);}
         if realize_spectrum{input["voiceSpectralRealizationPolicy"]=json!(spectral_realization::POLICY);}
         if select_pronunciation{input["voicePronunciationChoice"]=json!(pronunciation_choice::POLICY);input["voicePronunciationLanguage"]=json!(locale);}
@@ -994,6 +1014,9 @@ impl NativeSession{
             "language":language,"explicitCorrection":!phones.is_empty(),"timeline":timeline,"segmentRms":rms,
             "wavSha256":artifact["sha256"],"pcm24":pcm,"intelligibility":"unverified","canonicalIdentity":null});
         if select_pronunciation{output["pronunciationChoice"]=payload["pronunciationChoice"].clone();}
+        if let Some(selection)=&owned{
+            output["ownedVocalArticulation"]=owned_articulation::readback(selection,payload,&response["dependencies"],&artifact["sha256"],rate,end)?;
+        }
         if realize_pitch{output["pitchRealization"]=payload["pitchRealization"].clone();}
         if realize_spectrum{output["spectralRealization"]=payload["spectralRealization"].clone();}
         if let Some(route)=learned_route{output["audioSpecialistSelection"]=route.clone();}
