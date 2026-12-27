@@ -14,6 +14,14 @@ pub(crate) const CONDITION_GAIN:&str="detail_condition_gain";
 pub(crate) const SEMANTIC_POLICY:&str="exact-reviewed-semantic-detail-conditioning/1";
 pub(crate) const SEMANTIC:&str="detail_semantic";
 pub(crate) const SEMANTIC_SUPPORT:&str="detail_semantic_support";
+pub(crate) const RADIANCE_POLICY:&str="exact-original-highband-linear-light-opponent-endpoint/1";
+pub(crate) const RADIANCE_OUTPUT:&str="observed_detail_radiance_endpoint";
+const RADIANCE_ANCHOR:&str="detail_radiance_encoded_cell_mean";
+const RADIANCE_LINEAR:&str="detail_radiance_linear_cell_mean";
+const RADIANCE_TARGET:&str="detail_radiance_target";
+const RADIANCE_VALID:&str="detail_radiance_valid";
+pub(crate) fn radiance_enabled(p:&Value)->bool{p["corpusFlowProjection"]["selfSupervision"]["detailRadianceEndpoint"]==RADIANCE_POLICY}
+pub(crate) fn detail_objective(name:&str)->bool{matches!(name,OUTPUT|RADIANCE_OUTPUT)}
 const SEMANTIC_PREFIX:&str="parameter/codec.stochastic_detail.semantic.";
 pub(crate) fn semantic(p:&Value)->bool{p["corpusFlowProjection"]["selfSupervision"]["detailSemanticCondition"]==SEMANTIC_POLICY}
 pub(crate) fn robust(p:&Value)->bool{p["corpusFlowProjection"]["selfSupervision"]["detailConditionCourse"]==CONDITION_POLICY}
@@ -224,12 +232,75 @@ pub(crate) fn semantic_field(width:usize,lh:usize,lw:usize,cues:&[Cue],window:[u
 pub(crate) fn training_semantics(codec:&Value,construction:&Value,whole:bool,local:bool,b:&mut Budget<'_>)->Result<(Value,Value,usize)>{
     let(g,_)=grid(codec)?;semantic_field(semantic_width(g)?,g.lh,g.lw,&cues(construction,whole,local),[0,0,g.w,g.h],[g.w,g.h],b)
 }
+fn radiance_inputs(g:Grid)->BTreeMap<String,Value>{
+    let desc=json!({"shape":[1,3,g.lh,g.lw],"dtype":"f32le"});
+    BTreeMap::from([(RADIANCE_ANCHOR.into(),desc.clone()),(RADIANCE_LINEAR.into(),desc)])
+}
+/// Teacher-only actual endpoint decode in signed RGB phase space. The
+/// pooled source's encoded mean is an original-bound teacher operand, not
+/// an additional serving input. Convert the predicted subcell colours to
+/// linear light and compare jointly coupled luminance and opponent contrast.
+fn radiance_suffix(g:Grid,velocity:&str,start:usize)->Result<(Vec<Value>,String)>{
+    let mut rows=Vec::new();let mut add=|op:&str,args:Vec<String>,shape:Value,attrs:Value|->Result<String>{
+        owned_inference::extent(&owned_inference::integers(&shape)?)?;
+        let id=edge(start+rows.len());rows.push(json!({"id":id,"op":op,"inputs":args,"shape":shape,"attrs":attrs}));Ok(id)
+    };
+    let phase=g.phase()*g.phase();let state=json!(g.state()?);let single=json!([1,phase,g.lh,g.lw]);
+    let tiled=json!([1,3,phase,g.lh,g.lw]);let anchors=json!([1,3,1,g.lh,g.lw]);
+    let one=add("constant",vec![],json!([1]),json!({"shape":[1],"values":[1.0]}))?;
+    let remaining=add("sub",vec![one,TIME.into()],json!([1]),json!({}))?;
+    let remaining=add("reshape",vec![remaining],json!([1,1,1,1]),json!({"shape":[1,1,1,1]}))?;
+    let delta=add("mul",vec![remaining,velocity.into()],state.clone(),json!({}))?;
+    let endpoint=add("add",vec![STATE.into(),delta],state.clone(),json!({}))?;
+    let mean=add("reshape",vec![RADIANCE_ANCHOR.into()],anchors.clone(),json!({"shape":anchors}))?;
+    let mean=add("expand",vec![mean],tiled.clone(),json!({"shape":tiled}))?;
+    let mean=add("reshape",vec![mean],state.clone(),json!({"shape":state}))?;
+    let rgb=add("add",vec![endpoint,mean],state.clone(),json!({}))?;
+    let rgb=add("add",vec![rgb],state.clone(),json!({"scalar":1.0}))?;
+    let rgb=add("mul",vec![rgb],state.clone(),json!({"scalar":0.5}))?;
+    let unit=add("clamp",vec![rgb],state.clone(),json!({"min":0.0,"max":1.0}))?;
+    let low=add("div",vec![unit.clone()],state.clone(),json!({"scalar":12.92}))?;
+    let high=add("add",vec![unit.clone()],state.clone(),json!({"scalar":0.055}))?;
+    let high=add("div",vec![high],state.clone(),json!({"scalar":1.055}))?;
+    let high=add("log",vec![high],state.clone(),json!({}))?;
+    let high=add("mul",vec![high],state.clone(),json!({"scalar":2.4}))?;
+    let high=add("exp",vec![high],state.clone(),json!({}))?;
+    let select=add("sub",vec![unit],state.clone(),json!({"scalar":0.04045}))?;
+    let select=add("relu",vec![select],state.clone(),json!({}))?;
+    let select=add("not_equal",vec![select],state.clone(),json!({"scalar":0.0}))?;
+    let diff=add("sub",vec![high,low.clone()],state.clone(),json!({}))?;
+    let diff=add("mul",vec![diff,select],state.clone(),json!({}))?;
+    let linear=add("add",vec![low,diff],state.clone(),json!({}))?;
+    let mean=add("reshape",vec![RADIANCE_LINEAR.into()],anchors.clone(),json!({"shape":anchors}))?;
+    let mean=add("expand",vec![mean],tiled.clone(),json!({"shape":tiled}))?;
+    let mean=add("reshape",vec![mean],state.clone(),json!({"shape":state}))?;
+    let x=add("sub",vec![linear,mean],state.clone(),json!({}))?;
+    let r=add("slice",vec![x.clone()],single.clone(),json!({"shape":single,"start":[0,0,0,0]}))?;
+    let z=add("slice",vec![x.clone()],single.clone(),json!({"shape":single,"start":[0,phase,0,0]}))?;
+    let bl=add("slice",vec![x],single.clone(),json!({"shape":single,"start":[0,phase*2,0,0]}))?;
+    let rg=add("sub",vec![r.clone(),z.clone()],single.clone(),json!({}))?;
+    let bg=add("sub",vec![bl.clone(),z.clone()],single.clone(),json!({}))?;
+    let r=add("mul",vec![r],single.clone(),json!({"scalar":0.2126}))?;
+    let z=add("mul",vec![z],single.clone(),json!({"scalar":0.7152}))?;
+    let bl=add("mul",vec![bl],single.clone(),json!({"scalar":0.0722}))?;
+    let y=add("add",vec![r,z],single.clone(),json!({}))?;
+    let y=add("add",vec![y,bl],single,json!({}))?;
+    let out=add("concat",vec![y,rg,bg],state,json!({"axis":1}))?;
+    Ok((rows,out))
+}
+fn radiance_objective()->Value{json!({"kind":"l1","output":RADIANCE_OUTPUT,"target":RADIANCE_TARGET,"validity":RADIANCE_VALID,"weight":0.25})}
+
 fn objective()->Value{json!({"kind":"mse","output":OUTPUT,"target":TARGET,"validity":VALIDITY,"weight":1.0})}
 pub(crate) fn verify_tail(p:&Value,g:&Value,start:usize,b:&mut Budget<'_>)->Result<()>{
     let rs=rows(g)?;let params=g["parameters"].as_object().ok_or("E_MODEL: actual independent detail roster")?;
-    if !enabled(p){if rs.len()!=start||g["outputs"].get(OUTPUT).is_some()||g["inputs"].get(STATE).is_some()||g["inputs"].get(TIME).is_some()||g["inputs"].get(CONDITION_GAIN).is_some()||g["inputs"].get(SEMANTIC).is_some()||g["inputs"].get(SEMANTIC_SUPPORT).is_some()||params.keys().any(|v|v.starts_with(PREFIX)){return Err("E_MODEL: undeclared independent detail flow".into());}return Ok(());}
+    if !enabled(p){if rs.len()!=start||g["outputs"].get(OUTPUT).is_some()||g["inputs"].get(STATE).is_some()||g["inputs"].get(TIME).is_some()||g["inputs"].get(CONDITION_GAIN).is_some()||g["inputs"].get(SEMANTIC).is_some()||g["inputs"].get(SEMANTIC_SUPPORT).is_some()||g["inputs"].get(RADIANCE_ANCHOR).is_some()||g["inputs"].get(RADIANCE_LINEAR).is_some()||g["outputs"].get(RADIANCE_OUTPUT).is_some()||params.keys().any(|v|v.starts_with(PREFIX)){return Err("E_MODEL: undeclared independent detail flow".into());}return Ok(());}
     let(layout,latent)=grid(g)?;let (mut nodes,mut out)=curriculum_branch(layout,&latent,start,robust(p),b)?;let mut names=declarations(layout)?;
     if semantic(p){let hidden=nodes[nodes.len()-2]["id"].as_str().unwrap();let (tail,last)=semantic_branch(layout,hidden,&out,start+nodes.len(),b)?;nodes.extend(tail);out=last;names.extend(semantic_declarations(layout)?);}
+    if radiance_enabled(p){
+        let (teacher,last)=radiance_suffix(layout,&out,start+nodes.len())?;for _ in &teacher{b.branch()?;}nodes.extend(teacher);
+        if g["outputs"][RADIANCE_OUTPUT]!=last{return Err("E_MODEL: exact actual highband radiance endpoint".into())}
+    }else if g["outputs"].get(RADIANCE_OUTPUT).is_some(){return Err("E_MODEL: undeclared highband radiance endpoint".into())}
+    if radiance_inputs(layout).iter().any(|(k,v)|if radiance_enabled(p){g["inputs"][k]!=*v}else{g["inputs"].get(k).is_some()}){return Err("E_MODEL: exact actual highband radiance anchors".into())}
     let semantic_ports=semantic_inputs(layout)?;
     if semantic_ports.iter().any(|(k,v)|if semantic(p){g["inputs"][k]!=*v}else{g["inputs"].get(k).is_some()}){return Err("E_MODEL: exact semantic detail inputs".into());}
     if rs.get(start..)!=Some(nodes.as_slice())||g["outputs"][OUTPUT]!=out||inputs(layout)?.iter().any(|(k,v)|g["inputs"][k]!=*v)||
@@ -252,6 +323,10 @@ pub(crate) fn verify_objectives(p:&Value,stage:&Value)->Result<()>{
     if !enabled(p){if count!=0||stage["inputs"].get(STATE).is_some()||stage["inputs"].get(TIME).is_some(){return Err("E_MODEL: undeclared independent detail teaching".into());}return Ok(());}
     let mut o=objective();o["target"]=json!(format!("/{TARGET}"));o["validity"]=json!(format!("/{VALIDITY}"));
     if [SEMANTIC,SEMANTIC_SUPPORT].iter().any(|k|if semantic(p){stage["inputs"][*k]!=format!("/{k}")}else{stage["inputs"].get(*k).is_some()}){return Err("E_MODEL: actual semantic detail teacher mapping".into());}
+    let mut r=radiance_objective();r["target"]=json!(format!("/{RADIANCE_TARGET}"));r["validity"]=json!(format!("/{RADIANCE_VALID}"));
+    if [RADIANCE_ANCHOR,RADIANCE_LINEAR].iter().any(|k|if radiance_enabled(p){stage["inputs"][*k]!=format!("/{k}")}else{stage["inputs"].get(*k).is_some()})||
+        rows.iter().filter(|v|v["output"]==RADIANCE_OUTPUT).count()!=usize::from(radiance_enabled(p))||
+        radiance_enabled(p)&&!rows.contains(&r){return Err("E_MODEL: exact highband radiance objective".into());}
     if count!=1||!rows.contains(&o)||stage["inputs"][STATE]!=format!("/{STATE}")||stage["inputs"][TIME]!=format!("/{TIME}")||
         (if robust(p){stage["inputs"][CONDITION_GAIN]!=format!("/{CONDITION_GAIN}")}else{stage["inputs"].get(CONDITION_GAIN).is_some()}){
         return Err("E_MODEL: exact original independent highband targets".into());}Ok(())
@@ -270,9 +345,10 @@ pub(crate) fn serving_cut(g:&Value)->Result<(usize,usize,String,String)>{
     Ok((start,end,latent,output))
 }
 pub(crate) fn teacher_input(g:&Value,name:&str,d:&Value)->Result<bool>{
-    if !matches!(name,STATE|TIME|CONDITION_GAIN|SEMANTIC|SEMANTIC_SUPPORT)||g["outputs"].get(OUTPUT).is_none(){return Ok(false);}
+    if !matches!(name,STATE|TIME|CONDITION_GAIN|SEMANTIC|SEMANTIC_SUPPORT|RADIANCE_ANCHOR|RADIANCE_LINEAR)||g["outputs"].get(OUTPUT).is_none(){return Ok(false);}
     if name==CONDITION_GAIN{return Ok(d==&gain_input());}
     if matches!(name,SEMANTIC|SEMANTIC_SUPPORT){return Ok(semantic_inputs(grid(g)?.0)?.get(name)==Some(d));}
+    if matches!(name,RADIANCE_ANCHOR|RADIANCE_LINEAR){return Ok(radiance_inputs(grid(g)?.0).get(name)==Some(d));}
     let expected=inputs(grid(g)?.0)?;Ok(expected.get(name)==Some(d))
 }
 pub(crate) fn construct(old:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
@@ -349,11 +425,13 @@ pub(crate) fn construct_semantic(old:&Value,b:&mut Budget<'_>)->Result<Option<Va
     verify(a)?;crate::native_session::verify_artwork_corpus_heads(a,b)?;
     let codec=&a["programs"]["codec"];let(g,_)=grid(codec)?;let(_,end,_,base)=serving_cut(codec)?;
     let hidden=rows(codec)?[end-2]["id"].as_str().ok_or("E_MODEL: inherited detail hidden state")?;
-    let(nodes,out)=semantic_branch(g,hidden,&base,end,b)?;
+    let(mut nodes,out)=semantic_branch(g,hidden,&base,end,b)?;
+    let radiance=if radiance_enabled(p){let (teacher,last)=radiance_suffix(g,&out,end+nodes.len())?;nodes.extend(teacher);Some(last)}else{None};
     let mut next=old.clone();let a=&mut next["architecture"];let id=a["profile"].as_str().ok_or("E_MODEL: actual visual profile")?.to_owned();
     for(k,d)in semantic_declarations(g)?{a["parameters"][&k]=d.clone();a["source"]["parameterNames"][&k]=json!(k.strip_prefix("parameter/").unwrap());a["programs"]["codec"]["parameters"][&k]=desc(&k,&d);}
     for(k,d)in semantic_inputs(g)?{a["programs"]["codec"]["inputs"][&k]=d;let mut boundary=a["boundaries"]["codec"]["inputs"]["media"].clone();boundary["semantic_id"]=json!(format!("asterion:{id}/{k}"));a["boundaries"]["codec"]["inputs"][&k]=boundary;}
-    a["programs"]["codec"]["nodes"].as_array_mut().ok_or("E_MODEL: actual detail semantic codec")?.extend(nodes);
+    let rows=a["programs"]["codec"]["nodes"].as_array_mut().ok_or("E_MODEL: actual detail semantic codec")?;rows.truncate(end);rows.extend(nodes);
+    if let Some(last)=radiance{a["programs"]["codec"]["outputs"][RADIANCE_OUTPUT]=json!(last);}
     a["programs"]["codec"]["outputs"][OUTPUT]=json!(out);
     a["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["detailSemanticCondition"]=json!(SEMANTIC_POLICY);
     a["limits"]=super::packed_growth::exact_resource_limits(a,&a["source"]["imageProfile"]["architectureLimits"],b)?;
@@ -376,6 +454,34 @@ pub(crate) fn semantic_capacity(old:&Value,b:&mut Budget<'_>)->Result<Value>{
         "derivedStateTargetSupportBytes":(semantic_width(g)?as u64+1)*area*8,"qualityVerified":false}))
 }
 
+pub(crate) fn construct_radiance(old:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let a=&old["architecture"];let p=&a["source"]["imageProfile"];
+    if !robust(p)||p["corpusFlowProjection"]["selfSupervision"].get("detailRadianceEndpoint").is_some(){return Ok(None)}
+    verify(a)?;crate::native_session::verify_artwork_corpus_heads(a,b)?;
+    let codec=&a["programs"]["codec"];let(g,_)=grid(codec)?;let(_,end,_,velocity)=serving_cut(codec)?;
+    let(nodes,out)=radiance_suffix(g,&velocity,end)?;for _ in &nodes{b.branch()?;}
+    let mut next=old.clone();let a=&mut next["architecture"];let id=a["profile"].as_str().ok_or("E_MODEL: actual detail profile")?.to_owned();
+    for(k,d)in radiance_inputs(g){a["programs"]["codec"]["inputs"][&k]=d;let mut boundary=a["boundaries"]["codec"]["inputs"]["media"].clone();boundary["semantic_id"]=json!(format!("asterion:{id}/{k}"));a["boundaries"]["codec"]["inputs"][&k]=boundary;}
+    a["programs"]["codec"]["nodes"].as_array_mut().ok_or("E_MODEL: actual detail radiance graph")?.extend(nodes);
+    a["programs"]["codec"]["outputs"][RADIANCE_OUTPUT]=json!(out);
+    let mut port=a["boundaries"]["codec"]["outputs"][OUTPUT].clone();port["semantic_id"]=json!(format!("asterion:{id}/{RADIANCE_OUTPUT}"));a["boundaries"]["codec"]["outputs"][RADIANCE_OUTPUT]=port;
+    a["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["detailRadianceEndpoint"]=json!(RADIANCE_POLICY);
+    a["limits"]=super::packed_growth::exact_resource_limits(a,&a["source"]["imageProfile"]["architectureLimits"],b)?;
+    let stage=next["acquisition"]["stages"].as_array_mut().and_then(|v|v.iter_mut().find(|r|r["entry"]=="codec")).ok_or("E_MODEL: actual radiance detail course")?;
+    stage["inputs"][RADIANCE_ANCHOR]=json!(RADIANCE_ANCHOR);stage["inputs"][RADIANCE_LINEAR]=json!(RADIANCE_LINEAR);
+    stage["objectives"].as_array_mut().ok_or("E_MODEL: actual detail radiance objective")?.push(radiance_objective());
+    verify(&next["architecture"])?;crate::native_session::verify_artwork_corpus_heads(&next["architecture"],b)?;Ok(Some(next))
+}
+pub(crate) fn exact_radiance_successor(old:&Value,new:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    if construct_radiance(old,b)?.as_ref()!=Some(new){return Err("E_INCOMPATIBLE: exact original detail radiance migration".into());}Ok(BTreeSet::new())
+}
+pub(crate) fn radiance_capacity(old:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let codec=&old["architecture"]["programs"]["codec"];let(g,_)=grid(codec)?;let(rows,_)=radiance_suffix(g,"velocity",0)?;
+    let(mut bytes,mut largest)=(0u64,0u64);for row in rows{b.branch()?;let size=(owned_inference::extent(&owned_inference::integers(&row["shape"])?)?as u64)*4;bytes=bytes.checked_add(size).ok_or("E_LIMIT: highband radiance work")?;largest=largest.max(size);}
+    let target=(owned_inference::extent(&g.state()?)?as u64).checked_mul(2).and_then(|v|v.checked_add((g.lh as u64).checked_mul(g.lw as u64)?.checked_mul(6)?)).and_then(|v|v.checked_mul(8)).ok_or("E_LIMIT: highband radiance target transport")?;
+    Ok(json!({"schema":RADIANCE_POLICY,"newParameters":0,"masterAndAdamBytes":0,"retainedAndRollbackBytes":0,"sumOfNewNodeF32Bytes":bytes,
+        "largestNewNodeF32Bytes":largest,"newForwardDenseMultiplyAccumulates":0,"derivedStateTargetSupportBytes":target,"qualityVerified":false}))
+}
 /// The optional semantic bank is exactly three independently owned slots.
 pub(crate) fn semantic_slot(name:&str)->bool{
     matches!(name.strip_prefix(SEMANTIC_PREFIX),Some("lift.weight"|"join.weight"|"project.weight"))
@@ -386,13 +492,18 @@ fn semantic_names()->BTreeSet<String>{["lift.weight","join.weight","project.weig
 pub(crate) fn base_detail_graph(graph:&Value)->Result<Value>{
     let rows=rows(graph)?;let first=rows.iter().position(|row|row["op"]=="conv"&&row["inputs"][1]==format!("{SEMANTIC_PREFIX}lift.weight")).filter(|i|*i>0).ok_or("E_MODEL: exact semantic detail suffix")?;
     let base=rows[first-1]["id"].as_str().ok_or("E_MODEL: actual base highband output")?;
-    if rows[first-1]["op"]!="conv"||rows[first-1]["inputs"][1]!=format!("{PREFIX}project.weight")||rows.len()!=first+9||
-        rows.last().is_none_or(|r|r["op"]!="add"||r["inputs"][0]!=base||graph["outputs"][OUTPUT]!=r["id"]){
+    if rows[first-1]["op"]!="conv"||rows[first-1]["inputs"][1]!=format!("{PREFIX}project.weight")||rows.get(first+8).is_none_or(|r|r["op"]!="add"||r["inputs"][0]!=base||graph["outputs"][OUTPUT]!=r["id"]){
         return Err("E_MODEL: unrelated graph suffix is not optional semantic detail".into());
     }
     let names=graph["parameters"].as_object().ok_or("E_MODEL: actual detail parameter book")?.keys().filter(|name|semantic_slot(name)).cloned().collect::<BTreeSet<_>>();
     if names!=semantic_names(){return Err("E_MODEL: exact optional semantic detail slots".into())}
     let mut out=graph.clone();out["nodes"].as_array_mut().unwrap().truncate(first);out["outputs"][OUTPUT]=json!(base);
+    if graph["outputs"].get(RADIANCE_OUTPUT).is_some(){
+        let(g,_)=grid(graph)?;let(original,expected)=radiance_suffix(g,rows[first+8]["id"].as_str().unwrap(),first+9)?;
+        if rows.get(first+9..)!=Some(original.as_slice())||graph["outputs"][RADIANCE_OUTPUT]!=expected{return Err("E_MODEL: exact teacher suffix after optional semantic branch".into())}
+        let(teacher,last)=radiance_suffix(g,base,first)?;out["nodes"].as_array_mut().unwrap().extend(teacher);out["outputs"][RADIANCE_OUTPUT]=json!(last);
+    }else if rows.len()!=first+9{return Err("E_MODEL: unregistered suffix after optional semantic branch".into())}
+
     for key in [SEMANTIC,SEMANTIC_SUPPORT]{out["inputs"].as_object_mut().ok_or("E_MODEL: actual detail graph inputs")?.remove(key);}
     for name in names{out["parameters"].as_object_mut().unwrap().remove(&name);}
     Ok(out)
@@ -459,30 +570,56 @@ pub(crate) fn serving_geometry(codec:&Value)->Result<Value>{let(g,_)=grid(codec)
 fn alpha(g:Grid,media:&Tensor,at:usize)->f64{if g.c==4{(f64::from(media.values[3*g.h*g.w+at])+1.)*0.5}else{1.}}
 /// Exact original observed subcell mean relative to its acquired-latent
 /// cell mean. Transparent, padding and unobserved pixels do not teach RGB.
-pub(crate) fn targets(codec:&Value,media:&Tensor,extent:&Tensor,mask:&[f32],seed:&Value,b:&mut Budget<'_>)->Result<(Tensor,f32,Tensor,Tensor)>{
+pub(crate) fn targets(codec:&Value,media:&Tensor,extent:&Tensor,mask:&[f32],seed:&Value,b:&mut Budget<'_>)->Result<(Tensor,f32,Tensor,Tensor,Vec<(&'static str,Tensor)>)>{
     let(g,_)=grid(codec)?;let shape=g.state()?;let count=owned_inference::extent(&shape)?;
     if media.shape!=vec![1,g.c,g.h,g.w]||media.values.len()!=mask.len()||extent.shape!=media.shape||extent.values.len()!=mask.len(){return Err("E_SHAPE: original detail image and support".into());}
-    let work=(media.values.len()as u64).checked_mul(32).ok_or("E_LIMIT: original highband preparation")?;b.charge(work,0)?;
-    let mem=(count as u64).checked_mul(24).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: original detail flow workspace")?;
+    let radiance=codec["inputs"].get(RADIANCE_ANCHOR).is_some();
+    let work=(media.values.len()as u64).checked_mul(if radiance{128}else{32}).ok_or("E_LIMIT: original highband preparation")?;b.charge(work,0)?;
+    let mem=(count as u64).checked_mul(if radiance{40}else{24}).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: original detail flow workspace")?;
     if mem>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: exact observed independent detail targets".into());}
     let mut target=vec![0f32;count];let mut valid=vec![0f32;count];let phase=g.phase();let area=g.h*g.w;
+    let latent_area=g.lh*g.lw;
+    let mut linear_target=if radiance{vec![0f32;count]}else{Vec::new()};
+    let mut encoded_mean=if radiance{vec![0f32;3*latent_area]}else{Vec::new()};
+    let mut linear_mean=if radiance{vec![0f32;3*latent_area]}else{Vec::new()};
     for c in 0..3{for cy in 0..g.lh{b.check()?;for cx in 0..g.lw{
         let mut sums=vec![0f64;phase*phase];let mut mass=vec![0f64;phase*phase];let mut emphasis=vec![0f64;phase*phase];let mut total=0.;let mut weight=0.;
+        let mut lights=if radiance{vec![0f64;phase*phase]}else{Vec::new()};let mut light_total=0.;
         for dy in 0..g.f.min(g.h-cy*g.f){for dx in 0..g.f.min(g.w-cx*g.f){
             let at=(cy*g.f+dy)*g.w+cx*g.f+dx;let i=c*area+at;
             let m=f64::from(extent.values[i])*alpha(g,media,at);let e=f64::from(mask[i])*alpha(g,media,at);if !m.is_finite()||!e.is_finite()||!(0.0..=1.0).contains(&m)||e<0.||e>m{return Err("E_EVIDENCE: exact visible original detail support".into());}
             let p=dy/g.sub*phase+dx/g.sub;let v=f64::from(media.values[i]);
-            if m>0.{sums[p]+=m*v;mass[p]+=m;emphasis[p]+=e;total+=m*v;weight+=m;}
+            if m>0.{sums[p]+=m*v;mass[p]+=m;emphasis[p]+=e;total+=m*v;weight+=m;
+                if radiance{let light=f64::from(super::radiance::linear(media.values[i]));lights[p]+=m*light;light_total+=m*light;}}
+
         }}
-        if weight>0.{let mean=total/weight;for py in 0..phase{for px in 0..phase{
+        if weight>0.{let mean=total/weight;let light_mean=light_total/weight;
+            if radiance{let q=(c*g.lh+cy)*g.lw+cx;encoded_mean[q]=mean as f32;linear_mean[q]=light_mean as f32;}
+            for py in 0..phase{for px in 0..phase{
             let p=py*phase+px;let at=g.offset(c,py,px,cy,cx);
-            if mass[p]>0.{target[at]=(sums[p]/mass[p]-mean)as f32;valid[at]=(emphasis[p]/(g.sub*g.sub)as f64)as f32;}
+            if mass[p]>0.{target[at]=(sums[p]/mass[p]-mean)as f32;valid[at]=(emphasis[p]/(g.sub*g.sub)as f64)as f32;
+                if radiance{linear_target[at]=(lights[p]/mass[p]-light_mean)as f32;}}
         }}}
     }}}
     let mut numeric=owned_inference::Budget::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));let c=b.cancellation();
     let result=crate::owned_artwork_flow::coordinates(Tensor::new(shape.clone(),target)?,seed,&mut numeric,c);
     b.record_observed(numeric.work,0,false)?;let (state,t,velocity)=result?;
-    Ok((state,t,velocity,Tensor::new(shape,valid)?))
+    let teachers=if radiance{
+        // Encode the actually observed linear-light luminance and
+        // opponent contrast jointly, with only common visible support.
+        let plane=count/3;let mut weights=vec![0f32;count];
+        for i in 0..plane{if i%1024==0{b.check()?;}
+            let (r,g,bl)=(linear_target[i],linear_target[plane+i],linear_target[plane*2+i]);
+            let m=valid[i].min(valid[plane+i]).min(valid[plane*2+i]);
+            linear_target[i]=(((f64::from(r)*0.2126)as f32+(f64::from(g)*0.7152)as f32)+(f64::from(bl)*0.0722)as f32)as f32;
+            linear_target[plane+i]=r-g;linear_target[plane*2+i]=bl-g;
+            weights[i]=m;weights[plane+i]=m;weights[plane*2+i]=m;
+        }
+        let anchor=vec![1,3,g.lh,g.lw];
+        vec![(RADIANCE_ANCHOR,Tensor::new(anchor.clone(),encoded_mean)?),(RADIANCE_LINEAR,Tensor::new(anchor,linear_mean)?),
+            (RADIANCE_TARGET,Tensor::new(shape.clone(),linear_target)?),(RADIANCE_VALID,Tensor::new(shape.clone(),weights)?)]
+    }else{Vec::new()};
+    Ok((state,t,velocity,Tensor::new(shape,valid)?,teachers))
 }
 /// Independent exact global coordinate noise; overlapping aligned windows
 /// observe the same phase state at each shared latent cell.
@@ -572,6 +709,16 @@ pub(crate) fn apply(g:Grid,base:&Tensor,detail:&Tensor,b:&mut Budget<'_>)->Resul
             let projected=crate::native_session::initial_acquisition::artwork_corpus_publication_heads(&base,&mut b)?;
             assert_eq!(&projected[ID]["program"],actual);
 
+            let radiance=construct_radiance(&enhanced,&mut b)?.expect("same-slot physical appearance teacher");
+            assert!(exact_radiance_successor(&enhanced,&radiance,&mut b)?.is_empty());
+            assert_eq!(radiance["architecture"]["parameters"],enhanced["architecture"]["parameters"]);
+            let radiance_program=crate::native_session::initial_acquisition::artwork_corpus_publication_heads(&radiance["architecture"],&mut b)?;
+            assert_eq!(radiance_program[ID]["program"],recovered_context[ID]["program"]);
+            let radiance_base=publication_base(&radiance["architecture"],&mut b)?;
+            let base_teacher=construct_radiance(&robust,&mut b)?.unwrap();
+            assert_eq!(radiance_base,base_teacher["architecture"]);
+            let semantic_after=construct_semantic(&base_teacher,&mut b)?.unwrap();
+            assert_eq!(radiance["architecture"],semantic_after["architecture"]);
             let retained=&robust["architecture"]["programs"]["codec"];
             assert_eq!(rows(retained)?.get(..rows(prior)?.len()),Some(rows(prior)?.as_slice()));
             let mut corrupt=robust.clone();let cut=serving_cut(retained)?;
@@ -652,6 +799,34 @@ pub(crate) fn apply(g:Grid,base:&Tensor,detail:&Tensor,b:&mut Budget<'_>)->Resul
         assert!(eligible(&proof,&Value::Null,&checkpoint).is_some());
         checkpoint["parameters"][format!("{SEMANTIC_PREFIX}project.weight")]["step"]=json!(0);
         assert!(eligible(&proof,&Value::Null,&checkpoint).is_none());
+        Ok(())
+    }
+    #[test]fn actual_highband_endpoint_observes_linear_light_opponent_contrast()->Result<()>{
+        let stop=AtomicBool::new(false);
+        let g=geometry(&[1,4,4,4],&[1,12,1,1],&[1,2,1,1],4,2)?;
+        let (rows,last)=radiance_suffix(g,"velocity",0)?;
+        let mut numeric=owned_inference::Budget::new(4<<20,1<<20);
+        let rgb=vec![0.4,-0.2,-0.1,-0.1,0.0,0.0,0.0,0.0,-0.4,0.2,0.1,0.1];
+        let mut vals=BTreeMap::from([
+            (STATE.to_owned(),Tensor::new(g.state()?,rgb.clone())?),
+            (TIME.to_owned(),Tensor::new(vec![1],vec![1.])?),
+            ("velocity".to_owned(),Tensor::new(g.state()?,vec![0.;12])?),
+            (RADIANCE_ANCHOR.to_owned(),Tensor::new(vec![1,3,1,1],vec![0.;3])?),
+            (RADIANCE_LINEAR.to_owned(),Tensor::new(vec![1,3,1,1],vec![super::super::radiance::linear(0.);3])?)]);
+        for row in rows{
+            let args=row["inputs"].as_array().unwrap().iter().map(|v|&vals[v.as_str().unwrap()]).collect::<Vec<_>>();
+            let output=owned_inference::primitive_reference(row["op"].as_str().unwrap(),&args,&row["attrs"],&mut numeric,&stop)?;
+            assert_eq!(json!(output.shape),row["shape"]);vals.insert(row["id"].as_str().unwrap().to_owned(),output);
+        }
+        let actual=vals.remove(&last).unwrap();let center=super::super::radiance::linear(0.);
+        for i in 0..4{
+            let r=super::super::radiance::linear(rgb[i])-center;let z=super::super::radiance::linear(rgb[4+i])-center;let bl=super::super::radiance::linear(rgb[8+i])-center;
+            assert!((actual.values[i]-(0.2126*r+0.7152*z+0.0722*bl)).abs()<1e-6);
+            assert!((actual.values[4+i]-(r-z)).abs()<1e-6);assert!((actual.values[8+i]-(bl-z)).abs()<1e-6);
+        }
+        // Equal-magnitude opposite encoded contrasts do not have equal
+        // linear-light energy. The actual teacher differentiates them.
+        assert!(actual.values[4].abs()>actual.values[8].abs());
         Ok(())
     }
 }

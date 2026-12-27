@@ -20,6 +20,9 @@ pub(super) fn compare_partial_polar(atlas:&Value,query:&Value,b:&mut Budget<'_>)
 pub(super) fn learn_registered(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Option<Value>>{registered::learn(rows,distinct,b)}
 pub(super) fn compare_registered(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{registered::compare(atlas,query,b)}
 pub(super) fn learn_registered_angular(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Option<Value>>{registered::learn_angular(rows,distinct,b)}
+#[path="visual_landmark_curved.rs"]mod curved;
+pub(super) fn learn_curved(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Result<Option<Value>>{curved::learn(rows,distinct,b)}
+pub(super) fn compare_curved(atlas:&Value,query:&Value,b:&mut Budget<'_>)->Result<Value>{curved::compare(atlas,query,b)}
 const SCHEMA:&str="asterion.character-affine-view-atlas/1";
 type Pair=(usize,usize);
 #[derive(Clone,Copy)]

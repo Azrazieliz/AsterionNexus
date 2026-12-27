@@ -186,12 +186,12 @@ internal object NexusCreatorIntake {
                 in 2..5 -> listOf("source")
                 else -> emptyList()
             }
-            lesson.exact(*keys.toTypedArray())
+            lesson.exact(*(if(i==0&&lesson.getString("schema")==NexusCreatorScopedFeedback.LESSON)keys+"scope" else keys).toTypedArray())
             val brief = lesson.get("brief") as String
             val answer = lesson.get("answer") as String
             val target = NexusCreatorApproval.document(answer)
             require(target.length() > 0)
-            if(i==0 && (lesson.getString("schema") in setOf("asterion.creator-full-construction-lesson/1","asterion.creator-full-construction-lesson/2"))){
+            if(i==0 && (lesson.getString("schema") in setOf("asterion.creator-full-construction-lesson/1","asterion.creator-full-construction-lesson/2",NexusCreatorScopedFeedback.LESSON))){
                 // Only raw signed context and exact typed answer are retained.
                 // Files independently serializes and tokenizes the full pair.
                 val type=target.getString("derivative")
@@ -266,7 +266,7 @@ internal object NexusCreatorIntake {
         architecture.getJSONObject("source").put("ownedAssets", bank.assets).put("approvalBinding", approved.binding)
         val stages=template.getJSONArray("stages")
         val blueprint=NexusCreatorApproval.document(approval.lessons.getValue("native-construction"))
-            .getString("schema") in setOf("asterion.creator-full-construction-lesson/2",NexusCreatorFullPair.BUNDLE)
+            .getString("schema") in setOf("asterion.creator-full-construction-lesson/2",NexusCreatorScopedFeedback.LESSON,NexusCreatorFullPair.BUNDLE)
         // A full semantic Blueprint job spends the available study updates
         // on its construction head after reserving one actual update for
         // each of the seven other independently owned roles. Earlier signed

@@ -79,7 +79,7 @@ pub(super) fn suffix(g:&Value,start:usize,b:&mut Budget<'_>)->Result<(Vec<Value>
 }
 fn unit(x:f32)->f32{let shifted=(f64::from(x)+1.)as f32;((f64::from(shifted)*0.5)as f32).clamp(0.,1.)}
 fn mul(x:f32,z:f32)->f32{(f64::from(x)*f64::from(z))as f32}
-fn linear(x:f32)->f32{
+pub(super) fn linear(x:f32)->f32{
     let u=unit(x);let low=(f64::from(u)/12.92)as f32;
     let a=(f64::from(u)+0.055)as f32;let a=(f64::from(a)/1.055)as f32;let a=libm::log(f64::from(a))as f32;
     let a=(f64::from(a)*2.4)as f32;let high=libm::exp(f64::from(a))as f32;

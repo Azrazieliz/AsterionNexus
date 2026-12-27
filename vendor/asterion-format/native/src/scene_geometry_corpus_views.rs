@@ -63,12 +63,18 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
     b.with_live_scope(|b|{
         let requested=selection["window"].as_u64().ok_or("E_TYPE: actual original geometry view window")?;
         let requested_kind=selection["kind"].as_str().ok_or("E_TYPE: actual derived geometry study kind")?;
+        let mut articulated_study=None;
         if requested_kind=="surface-reference"&&selection.get("articulatedHierarchyCurriculum").is_some(){
             let limit=b.max_work;b.max_work=b.work.saturating_add(limit.saturating_sub(b.work)/2);
             let result=crate::owned_spatial_corpus_surface::articulated::prepare(decoded,selection,policy,b,c);b.max_work=limit;
-            match result{Ok(Some(v))=>return Ok(v),Ok(None)=>{},Err(e)if ["E_LIMIT","E_BUDGET","E_RESOURCE"].iter().any(|v|e.to_string().contains(v))=>{},Err(e)=>return Err(e)}
+            match result{Ok(Some(v))=>{
+                if v["source"]["appearanceSurfaceTarget"]["nativeArticulatedHierarchy"]["requestedVisualTeacher"]==true{
+                    b.reserve(crate::native_program::value_bytes(&v,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+                    articulated_study=Some(v);
+                }else{return Ok(v)}
+            },Ok(None)=>{},Err(e)if ["E_LIMIT","E_BUDGET","E_RESOURCE"].iter().any(|v|e.to_string().contains(v))=>{},Err(e)=>return Err(e)}
         }
-        if requested_kind=="surface-reference"&&selection.get("hierarchicalSurfaceCurriculum").is_some(){
+        if articulated_study.is_none()&&requested_kind=="surface-reference"&&selection.get("hierarchicalSurfaceCurriculum").is_some(){
             let limit=b.max_work;b.max_work=b.work.saturating_add(limit.saturating_sub(b.work)/2);
             let result=crate::owned_spatial_corpus_surface::hierarchy::prepare(decoded,selection,policy,b,c);b.max_work=limit;
             match result{
@@ -78,13 +84,21 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
                 Err(e)=>return Err(e),
             }
         }
-        let surface=if matches!(requested_kind,"solid"|"surface-reference"){Some(crate::owned_spatial_corpus_surface::prepare(decoded,selection,&policy["surface"],b,c)?)}else{None};
-        let patch=if surface.is_none(){Some(crate::owned_spatial_corpus_patch::extract(decoded,selection,
+        let surface=if articulated_study.is_none()&&matches!(requested_kind,"solid"|"surface-reference"){Some(crate::owned_spatial_corpus_surface::prepare(decoded,selection,&policy["surface"],b,c)?)}else{None};
+        let patch=if surface.is_none()&&articulated_study.is_none(){Some(crate::owned_spatial_corpus_patch::extract(decoded,selection,
             &crate::owned_spatial_corpus_events::patch_policy(&policy["events"])?,b,c)?)}else{None};
-        let source=surface.as_ref().map(|v|&v["source"]["patch"]).or_else(||patch.as_ref().map(|v|&v["source"]))
+        // Reuse the immutable observed patch throughout the render. Only
+        // its source-coordinate metadata is copied, not the weighted mesh
+        // or full training fields subsequently moved into the result.
+        let articulated_patch=if let Some(study)=articulated_study.as_ref(){
+            let bytes=crate::native_program::value_bytes(&study["source"]["patch"],b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(bytes)?;Some(study["source"]["patch"].clone())
+        }else{None};
+        let source=articulated_patch.as_ref().or_else(||surface.as_ref().map(|v|&v["source"]["patch"])).or_else(||patch.as_ref().map(|v|&v["source"]))
             .ok_or("E_INTERNAL: actual original patch")?;
         let wanted=if requested_kind=="surface-reference"{
-            Some(appearance_view_count(&decoded["sourceSha256"],requested,dimensions(&policy["reference"])?.2)?)
+            let count=appearance_view_count(&decoded["sourceSha256"],requested,dimensions(&policy["reference"])?.2)?;
+            Some(if articulated_study.is_some(){count.max(1)}else{count})
         }else{None};
         if wanted==Some(0){
             // Preserve a text-only training route without unnecessarily
@@ -128,6 +142,17 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
                 spans.push((at("node")?,at("primitive")?,at("firstOriginalFace")?,at("pastLastOriginalFace")?));
             }
             if spans.len()<2||spans[0]!=(node,primitive,first,past){return Err("E_BINDING: actual assembly primary source face scope".into());}
+        }
+        if let Some(study)=&articulated_study{
+            let lesson=&study["source"]["appearanceSurfaceTarget"]["nativeArticulatedHierarchy"];
+            let mut actual=Vec::new();
+            for source in lesson["componentPatches"].as_array().ok_or("E_BINDING: complete articulated render scope")?{
+                let at=|key:&str|->Result<usize>{Ok(usize::try_from(source[key].as_u64().ok_or("E_BINDING: actual articulated source face scope")?)?)};
+                actual.push((at("node")?,at("primitive")?,at("firstOriginalFace")?,at("pastLastOriginalFace")?));
+            }
+            let selected=usize::try_from(lesson["selectedPart"].as_u64().ok_or("E_BINDING: actual selected articulated page")?)?;
+            if actual.len()<2||actual.get(selected)!=Some(&(node,primitive,first,past)){return Err("E_BINDING: articulated render and page scope mismatch".into());}
+            spans=actual;
         }
         let original=&decoded["nativeBytes"];let bytes=original.get("nativeBytes").unwrap_or(original).as_array().ok_or("E_EVIDENCE: exact original GLB bytes for derived study")?;
         let mut budget=RenderBudget::from_value(Some(&policy["render"]))?;
@@ -291,6 +316,29 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
                 drop(frame);b.live_bytes=baseline;
             }
         }
+        if let Some(mut original)=articulated_study.take(){
+            let lesson=&mut original["source"]["appearanceSurfaceTarget"]["nativeArticulatedHierarchy"];
+            let selected=usize::try_from(lesson["selectedPart"].as_u64().ok_or("E_BINDING: selected actual weighted page")?)?;
+            let mut coverage=vec![0u64;spans.len()];
+            for observation in &observations{
+                let pixels=observation["visibleOriginalAssemblyComponentPixels"].as_array().ok_or("E_BINDING: actual rendered articulated component evidence")?;
+                if pixels.len()!=coverage.len(){return Err("E_BINDING: complete rendered articulated roster".into());}
+                for (i,value) in pixels.iter().enumerate(){coverage[i]=coverage[i].checked_add(value.as_u64().ok_or("E_TYPE: exact source component pixel count")?).ok_or("E_LIMIT: rendered source support")?;}
+            }
+            // Retain the exact source-derived target but never claim an
+            // unsupported visual lesson for a wholly hidden page/layout.
+            let supported=ref_valid.iter().any(|v|*v>0.)&&if lesson["mode"]=="layout"{coverage.iter().all(|&n|n>0)}else{coverage.get(selected).is_some_and(|&n|n>0)};
+            lesson["sourceRenderedComponentPixels"]=json!(coverage);
+            lesson["actualReferenceTeacher"]=json!(supported);
+            if supported{
+                original["fields"]["reference_images"]=tensor(&[1,rn,channels,rh as usize,rw as usize],refs);
+                original["fields"]["reference_valid"]=tensor(&[1,rn],ref_valid);
+                original["source"]["appearanceSurfaceTarget"]["explicitReferenceDropout"]=json!(false);
+                original["source"]["appearanceSurfaceTarget"]["exactRenderedSourceFaceUnion"]=json!(true);
+                original["source"]["observations"]=json!(observations);
+            }
+            return Ok(original)
+        }
         let rig_without_visible=kind=="surface-reference"&&surface.as_ref().is_some_and(|s|s["source"].get("originalRigBindSurface").is_some())&&
             ref_valid.iter().all(|v|*v==0.);
         let morph_without_visible=kind=="surface-reference"&&surface.as_ref().is_some_and(|s|s["source"].get("originalMorphBasis").is_some())&&
@@ -448,6 +496,46 @@ mod tests{
         assert_eq!(appearance["exactRenderedSourceFaceUnion"],true);
         assert!(actual["source"]["observations"].as_array().unwrap().iter().any(|v|v["visibleOriginalAssemblyComponentPixels"].as_array().is_some_and(|r|r.iter().all(|v|v.as_u64().unwrap_or(0)>0))));
         assert_eq!(actual["source"]["independentEvaluation"],false);Ok(())
+    }
+    #[test]
+    fn actual_shared_bind_reference_layout_and_page_use_native_rendered_face_union()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
+        let part=|id:&str,x:f64,m:usize,j:usize|json!({"id":id,"vertices":[[x,-0.5,0.],[x+0.8,-0.5,0.],[x,0.5,0.]],
+            "triangles":[[0,1,2]],"normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"uv":[[0.,0.],[1.,0.],[0.,1.]],"material":m,
+            "joint_indices":[[j],[j],[0,j]],"weights":[[1.],[1.],[0.25,0.75]]});
+        let source=json!({"lengthUnit":"m","frame":"world","componentCoordinates":"bind-world","matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind",
+            "components":[part("left",-1.5,0,1),part("right",0.8,1,2)],
+            "joints":[{"id":"root","parent":null,"translation":[0.,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]},
+                {"id":"left","parent":0,"translation":[-1.,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]},
+                {"id":"right","parent":0,"translation":[1.,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]}],
+            "inverse_bind_matrices":[[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]],
+                [[1.,0.,0.,1.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]],
+                [[1.,0.,0.,-1.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]],
+            "materials":[{"id":"left","base_color":[0.8,0.2,0.1,1.],"metallic":0.,"roughness":0.8,"doubleSided":true},
+                {"id":"right","base_color":[0.1,0.4,0.7,1.],"metallic":0.,"roughness":0.9,"doubleSided":true}]});
+        let program=json!({"schema":"asterion.codec/1","format":"glb","input":"media"});
+        let encoded=crate::owned_codec::encode(&program,&json!({"media":source}),&mut b,&c)?;
+        let decoded=crate::owned_codec::decode(&program,&json!({"bytes":encoded["bytes"]}),&mut b,&c)?;
+        let events=json!({"maximumVertices":32,"maximumFaces":32,"maximumNodes":32,"tokenCapacity":8192,"jointCapacity":16,"briefCapacity":128});
+        let policy=json!({"events":events,"surface":{"events":events},"reference":{"height":48,"width":64,"views":4,"channels":4},"depth":{"height":16,"width":16,"views":4},
+            "render":{"resourceBytes":1<<25,"decodedBytes":1<<27,"vertices":1024,"triangles":1024,"texturePixels":1<<20,"fragmentWork":100_000_000,"nodes":32}});
+        let mut seen=std::collections::BTreeSet::new();
+        let phase=u64::from(u8::from_str_radix(&decoded["sourceSha256"].as_str().unwrap()[..2],16)?);
+        for visit in (0..10).filter(|v|(*v+phase)%5>=3){
+            let selected=json!({"schema":"asterion.original-spatial-patch-auto/1","window":visit,"kind":"surface-reference","role":"surface-assembly",
+                "materialMapCurriculum":"glTF-PBR-map-role/3","assemblyComponentCapacity":8,"assemblyMaterialCapacity":8,"hierarchyNameCapacity":128,
+                "articulatedHierarchyCurriculum":crate::owned_geometry_articulated_hierarchy::MARKER,
+                "articulatedReferenceCurriculum":crate::owned_geometry_articulated_hierarchy::REFERENCE_MARKER});
+            let mut lesson_budget=Budget::new(1<<29,1<<30);
+            let actual=geometry_corpus_views(&decoded,&selected,&policy,&mut lesson_budget,&c)?;
+            let a=&actual["source"]["appearanceSurfaceTarget"];let lesson=&a["nativeArticulatedHierarchy"];
+            if lesson["actualReferenceTeacher"]!=true{continue;}
+            assert_eq!(a["explicitReferenceDropout"],false);assert_eq!(a["exactRenderedSourceFaceUnion"],true);
+            assert_eq!(lesson["actualSceneBindMatchesTarget"],true);assert!(actual["fields"]["reference_valid"]["values"].as_array().unwrap().iter().any(|v|v==1.));
+            assert_eq!(actual["source"]["independentEvaluation"],false);
+            seen.insert(lesson["mode"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(seen,std::collections::BTreeSet::from(["layout".to_owned(),"page".to_owned()]));Ok(())
     }
     #[test]
     fn actual_glb_derived_views_reopen_source_faces_and_never_claim_independent_evidence()->Result<()>{

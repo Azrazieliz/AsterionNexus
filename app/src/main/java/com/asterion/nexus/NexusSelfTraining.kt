@@ -44,11 +44,15 @@ internal object NexusSelfTraining {
     @Synchronized fun begin(c:Context,profile:String):String{
         require(profile in profiles)
         val prior=status(c,profile)
-        if(prior!=null&&prior.optString("phase") in active){schedule(c,prior);return prior.getString("id")}
+        if(prior!=null&&prior.optString("phase") in active){
+            if(profile=="E09"){prior.put("creatorFutureEnabled",true);save(c,profile,prior)}
+            schedule(c,prior);return prior.getString("id")
+        }
         if(prior!=null&&prior.optString("phase") in setOf("paused","blocked")){
             // Re-entry after a temporary failure must not create another
             // population or discard a signed numerical cursor.
             prior.put("phase","queued").put("message","Resuming the exact retained laboratory.")
+            if(profile=="E09")prior.put("creatorFutureEnabled",true)
             save(c,profile,prior);schedule(c,prior);return prior.getString("id")
         }
         val id=UUID.randomUUID().toString();val at=System.currentTimeMillis()
@@ -61,17 +65,53 @@ internal object NexusSelfTraining {
             // Creator. Historical signed component studies still finish
             // their retained cursors, but are not a mandatory warm-up
             // for new full campaigns or the larger detail topology.
-            row.put("creatorCampaign",id).put("structureCompleted",true)
+            row.put("creatorCampaign",id).put("structureCompleted",true).put("creatorFutureEnabled",true)
         }
         NexusPhoneReview.load(accepted(c,profile))?.let{row.put("parent",it)}
         save(c,profile,row);schedule(c,row);return id
+    }
+    /** A previous explicit Creator Train enables future source-triggered
+     * local studies. Legacy rows without the owner's ongoing learning
+     * preference do not silently acquire it. */
+    @Synchronized fun creatorFutureAllowed(c:Context):Boolean=status(c,"E09")?.optBoolean("creatorFutureEnabled")==true
+    @Synchronized fun creatorAlreadyStudied(c:Context,sha:String):Boolean{
+        val roots=NexusPhoneReview.load(accepted(c,"E09"))?.optJSONArray("fullPairLearned")?:return false
+        return (0 until roots.length()).any{roots.optString(it)==sha}
+    }
+    @Synchronized fun recoverCreatorAutomatic(c:Context){
+        status(c,"E09")?.takeIf{it.optBoolean("creatorFutureEnabled")&&it.optString("phase") in active&&it.has("creatorAutoEvidenceSha")}
+            ?.let{schedule(c,it)}
+    }
+    @Synchronized fun startCreatorFromEvidence(c:Context,pin:NexusPrivateReviewSource.Binding):Boolean{
+        require(pin.kind=="knowledge"&&pin.profile in setOf("K01","K02","K03","K04","K05","K06")&&p.sha.matches(pin.sha))
+        val prior=status(c,"E09")?:return false
+        if(!prior.optBoolean("creatorFutureEnabled")||prior.optString("phase")!="complete"||
+            prior.optString("creatorAutoEvidenceSha")==pin.sha||creatorAlreadyStudied(c,pin.sha))return false
+        val id=UUID.randomUUID().toString()
+        val row=JSONObject().put("schema","nexus.self-training/1").put("id",id).put("profile","E09")
+            .put("requestedAt",prior.getLong("requestedAt")).put("creatorCampaign",id).put("structureCompleted",true)
+            .put("phase","queued").put("message","Studying newly and independently verified Knowledge")
+            .put("creatorFutureEnabled",true).put("creatorAutoEvidenceSha",pin.sha)
+            .put("creatorAutoEvidenceNamespace",pin.namespace).put("creatorAutoEvidenceRevision",pin.revision)
+        NexusPhoneReview.load(accepted(c,"E09"))?.let{row.put("parent",it)}
+        NexusPhoneReview.save(AtomicFile(File(directory(c,prior.getString("id")),"round-result.signed")),prior)
+        save(c,"E09",row)
+        try{schedule(c,row)}catch(error:Exception){
+            if(status(c,"E09")?.optString("id")==id)save(c,"E09",prior)
+            throw error
+        }
+        return true
     }
     @Synchronized fun recover(c:Context){
         for(profile in profiles)status(c,profile)?.takeIf{it.optString("phase") in active}?.let{schedule(c,it)}
     }
     @Synchronized fun pause(c:Context,profile:String){
         val row=status(c,profile)?:return
-        if(row.optString("phase") !in active)return
+        if(profile=="E09")row.put("creatorFutureEnabled",false)
+        if(row.optString("phase") !in active){
+            if(profile=="E09"){row.put("message","Future Creator learning paused. The retained edition remains available.");save(c,profile,row)}
+            return
+        }
         row.put("phase","paused").put("message","Paused. Exact source population and checkpoints retained.")
         save(c,profile,row);WorkManager.getInstance(c).cancelUniqueWork(name(row.getString("id")))
         row.optString("nativeJob").takeIf{it.isNotBlank()}?.let{NexusNativeAcquisitionJobs.pause(c,it)}
@@ -81,7 +121,9 @@ internal object NexusSelfTraining {
         require(live!=null&&live.getString("id")==row.getString("id")&&live.getString("phase") in active){"Laboratory paused or superseded."}
     }
     @Synchronized private fun record(c:Context,row:JSONObject,phase:String,message:String,s:CancellationSignal){
-        current(c,row,s);row.put("phase",phase).put("message",message)
+        current(c,row,s)
+        if(row.getString("profile")=="E09")status(c,"E09")?.opt("creatorFutureEnabled")?.let{row.put("creatorFutureEnabled",it)}
+        row.put("phase",phase).put("message",message)
         save(c,row.getString("profile"),row)
     }
     @Synchronized fun failure(c:Context,profile:String,id:String,message:String){
@@ -653,6 +695,8 @@ internal object NexusSelfTraining {
             .put("requestedAt",row.getLong("requestedAt")).put("creatorCampaign",campaign).put("creatorRound",Math.addExact(row.optInt("creatorRound",0),1))
             .put("previousLab",row.getString("id")).put("structureCompleted",true).put("phase","queued")
             .put("message","Continuing the full constructor with more independently verified Knowledge outputs.")
+            .put("creatorFutureEnabled",status(c,"E09")?.optBoolean("creatorFutureEnabled")==true)
+        for(field in listOf("creatorAutoEvidenceSha","creatorAutoEvidenceNamespace","creatorAutoEvidenceRevision"))row.opt(field)?.let{successor.put(field,it)}
         NexusPhoneReview.load(accepted(c,"E09"))?.let{successor.put("parent",it)}
         row.optJSONObject("nextCorrectiveFocus")?.let{successor.put("creatorDiagnostic",it)}
         NexusPhoneReview.save(AtomicFile(File(directory(c,row.getString("id")),"round-result.signed")),row)
@@ -865,6 +909,7 @@ class NexusSelfTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
             while(pending&&!isStopped&&android.os.SystemClock.elapsedRealtime()<deadline){
                 Thread.sleep(800);pending=NexusSelfTraining.advance(c,profile,id,signal)
             }
+            if(!pending&&!isStopped&&profile=="E09")NexusCreatorAutoStudy.wake(c,signal)
             if(pending&&!isStopped)Result.retry()else Result.success()
         }catch(_:OperationCanceledException){learning.reason()?.let{NexusSelfTraining.retrying(c,profile,id,it)};Result.retry()}
         catch(e:Exception){

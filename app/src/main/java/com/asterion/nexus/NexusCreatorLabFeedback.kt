@@ -24,7 +24,7 @@ internal object NexusCreatorLabFeedback {
     })
 
     private fun payload(c:Context,sha:String,kind:String,digest:String)=File(root(c),"$sha.$kind-$digest.json").also{
-        require(p.sha.matches(sha)&&p.sha.matches(digest)&&kind in setOf("proposal","pair")&&it.canonicalFile==it)
+        require(p.sha.matches(sha)&&p.sha.matches(digest)&&kind in setOf("proposal","pair","scoped")&&it.canonicalFile==it)
     }
     private fun retainPayload(c:Context,sha:String,kind:String,raw:ByteArray,s:CancellationSignal):String{
         val digest=NexusCreatorIntake.hash(raw);val file=payload(c,sha,kind,digest)
@@ -89,6 +89,10 @@ internal object NexusCreatorLabFeedback {
                     .put("teachingAttribution",NexusCreatorTeachingAttribution.assess(proposal,pair,proof))
             }
         }
+        NexusCreatorScopedFeedback.retain(proposal,proof)?.let{scoped->
+            val bytes=p.utf8(scoped.toString())
+            body.put("scopedPairSha256",retainPayload(c,fileSha,"scoped",bytes,s)).put("scopedPairBytes",bytes.size.toLong())
+        }
         NexusPhoneReview.save(construction(c,row.getString("sha256")),body)
     }
     private fun retainedConstruction(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal):JSONObject?{
@@ -108,6 +112,8 @@ internal object NexusCreatorLabFeedback {
         reopenPayload(c,pin.sha,"proposal",value.getLong("proposalBytes"),value.getString("proposalSha256"),s)?.let{value.put("proposal",it)}
         if(value.has("trainingPairBytes"))reopenPayload(c,pin.sha,"pair",value.getLong("trainingPairBytes"),value.getString("trainingPairSha256"),s)
             ?.let{value.put("trainingPair",it)}
+        if(value.has("scopedPairBytes"))reopenPayload(c,pin.sha,"scoped",value.getLong("scopedPairBytes"),value.getString("scopedPairSha256"),s)
+            ?.let{value.put("scopedPair",it)}
         return value
     }
 
@@ -209,11 +215,22 @@ internal object NexusCreatorLabFeedback {
             .map{pin->Triple(pin,NexusKnowledgeRatings.get(c,pin),runCatching{NexusCreatorDownstreamFeedback.summary(c,pin)}.getOrDefault(JSONObject()))}
             .sortedWith(compareBy<Triple<NexusPrivateReviewSource.Binding,Int,JSONObject>>{it.first.sha in learned}
                 .thenByDescending{NexusCreatorDownstreamFeedback.priority(it.third)}.thenByDescending{it.second}.thenBy{it.first.sha})
-            .mapNotNull{(pin,rating,downstream)->
+            .mapNotNull{(pin,rating,downstream)->testedRow(c,pin,rating,downstream,s)}
+            .distinctBy{it.getString("namespace")}
+    }
+    /** Reopen just the actual newly verified revision. An auto-study offer
+     * does not enumerate the existing Knowledge population to find itself. */
+    fun eligibleExactTeaching(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal):Boolean{
+        if(pin.kind!="knowledge"||pin.profile !in setOf("K01","K02","K03","K04","K05","K06"))return false
+        val row=testedRow(c,pin,0,JSONObject(),s)?:return false
+        return row.optBoolean("operationalTestPassed")&&
+            (row.optString("trainingPair").isNotBlank()||row.optString("scopedTrainingPair").isNotBlank())
+    }
+    private fun testedRow(c:Context,pin:NexusPrivateReviewSource.Binding,rating:Int,downstream:JSONObject,s:CancellationSignal):JSONObject?{
                 s.throwIfCanceled()
                 val test=try{verify(c,pin,s)}catch(stop:android.os.OperationCanceledException){throw stop}
-                    catch(_:Exception){s.throwIfCanceled();return@mapNotNull null}
-                val structure=test.optJSONObject("testedNativeStructure")?:return@mapNotNull null
+                    catch(_:Exception){s.throwIfCanceled();return null}
+                val structure=test.optJSONObject("testedNativeStructure")?:return null
                 val output=JSONObject().put("native",structure)
                 test.optJSONObject("testedRuleStructure")?.let{output.put("writtenRules",it)}
                 val operational=test.optJSONObject("domainOperationTests")
@@ -225,7 +242,7 @@ internal object NexusCreatorLabFeedback {
                 val checkedDomain=(operationalTotal>0||writtenTotal>0)&&
                     (operationalTotal==0||operational?.optInt("passed")==operationalTotal)&&
                     (writtenTotal==0||written?.optInt("matched")==writtenTotal)
-                JSONObject().put("namespace",pin.namespace).put("revision",pin.revision).put("fileSha256",pin.sha).put("profile",pin.profile)
+                return JSONObject().put("namespace",pin.namespace).put("revision",pin.revision).put("fileSha256",pin.sha).put("profile",pin.profile)
                     .put("structure",output).put("observationSha256",p.digest(test)).put("ownerRating",rating)
                     .put("operationalTestPassed",checkedDomain).put("downstreamEvidence",downstream)
                     .apply{(try{retainedConstruction(c,pin,s)}catch(stop:android.os.OperationCanceledException){throw stop}
@@ -253,8 +270,17 @@ internal object NexusCreatorLabFeedback {
                                 NexusCreatorDomainTrials.matchesTestedSource(pin.profile,JSONObject(proposal.toString()),test)){
                                 put("trainingPair",pair).put("trainingPairSha256",full.getString("trainingPairSha256"))
                             }
-                        }}}
-            }.distinctBy{it.getString("namespace")}
+                        }
+                        full.optString("scopedPair").takeIf{it.isNotBlank()}?.let{raw->
+                            require(p.digest(raw)==full.getString("scopedPairSha256"))
+                            val exact=full.optString("proposal").takeIf{it.isNotBlank()}
+                            if(exact!=null&&NexusJournalWire.admitLocal(Math.addExact(full.getLong("proposalBytes"),full.getLong("scopedPairBytes")),12)){
+                                NexusCreatorScopedFeedback.tested(raw,Json.parseToJsonElement(exact).jsonObject,pin,test,checkedDomain)?.let{pair->
+                                    put("scopedTrainingPair",pair).put("scopedTrainingPairSha256",p.digest(pair))
+                                }
+                            }
+                        }
+                        }}
     }
     fun ranked(c:Context,s:CancellationSignal):List<JSONObject>{
         // Scores are read from the same authoritative rating store each time;
@@ -277,6 +303,7 @@ class NexusCreatorLabFeedbackWorker(c:Context,p:WorkerParameters):Worker(c,p){
             val row=NexusKnowledgeFiles.resolve(applicationContext,namespace,sha)
             val pin=NexusKnowledgeFiles.binding(row)
             NexusCreatorLabFeedback.verify(applicationContext,pin,signal)
+            NexusCreatorAutoStudy.offer(applicationContext,pin,signal)
             Result.success()
         }catch(_:android.os.OperationCanceledException){Result.retry()}
         catch(_:Exception){if(runAttemptCount<3)Result.retry()else Result.failure()}

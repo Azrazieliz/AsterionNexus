@@ -184,6 +184,13 @@ pub(crate) fn compose_document_bridges(fragments:&Value,expected:&Value,context:
         document_windows::compose_document_bridges(fragments,expected,context,b,c)
     }else{compose_grounded_frontier(fragments,expected,context,b,c)}
 }
+#[path="native_creator_cross_source_recovery.rs"]mod cross_source_recovery;
+pub(crate) fn plan_cross_source_recovery(original:&Value,context:&Value,tokenizer:&Value,trained:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    cross_source_recovery::plan(original,context,tokenizer,trained,b,c)
+}
+pub(crate) fn recover_cross_source(original:&Value,revised:&Value,plan:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    cross_source_recovery::recover(original,revised,plan,b,c)
+}
 fn miss(reason:&str,detail:Value)->Value{
     json!({"complete":false,"values":[],"decode_policy":"source-partitioned-composition/1",
         "bounded_search":{"composition":{"state":"unresolved","reason":reason,"detail":detail,

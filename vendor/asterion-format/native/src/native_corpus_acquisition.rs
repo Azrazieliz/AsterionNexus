@@ -52,7 +52,7 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
     }
     if matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02")){
         if let Some(fields)=effective_proposal(state)["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"].as_object(){
-            let markers=["latentSubpixelDecoder","latentDetailEndpoint","independentDetailFlow","detailConditionCourse","detailSemanticCondition","subjectPartitionFields","globalSceneGrid",
+            let markers=["latentSubpixelDecoder","latentDetailEndpoint","independentDetailFlow","detailConditionCourse","detailSemanticCondition","detailRadianceEndpoint","subjectPartitionFields","globalSceneGrid",
                 "hierarchicalCoarseVelocity","hierarchicalFineVelocity"].into_iter()
                 .filter_map(|name|fields.get(name).map(|value|(name.to_owned(),value.clone()))).collect::<serde_json::Map<_,_>>();
             result["visualCurriculum"]=Value::Object(markers);
@@ -116,10 +116,11 @@ fn retained_parent_proposal<'a>(prior:&'a Value,current:&Value)->Result<std::bor
     if spatial&&prior["request"]["derivative"]=="E03"{
         let source=&mut rebound["architecture"]["source"];
         let curriculum=&receipt["enrollment"]["exactChangedCurriculum"];
-        let articulated=curriculum==crate::owned_geometry_articulated_hierarchy::MARKER;
+        let reference=curriculum==crate::owned_geometry_articulated_hierarchy::REFERENCE_MARKER;
+        let articulated=reference||curriculum==crate::owned_geometry_articulated_hierarchy::MARKER;
         if source["nativeSourceBriefTraining"]!="actual-authored-and-measured-surface-brief/7"||
             (!articulated&&curriculum!=crate::owned_geometry_hierarchy::MARKER)||
-            source.get("nativeArticulatedHierarchyTraining").is_some(){
+            source.get("nativeArticulatedReferenceTraining").is_some(){
             return Err("E_INTEGRITY: exact geometry source curriculum predecessor".into());
         }
         if source.get("nativeHierarchyTraining").is_none(){
@@ -129,7 +130,15 @@ fn retained_parent_proposal<'a>(prior:&'a Value,current:&Value)->Result<std::bor
         }
         if articulated{
             if source["nativeRiggedSurfaceTraining"]!="actual-original-bind-palette/2"{return Err("E_INTEGRITY: actual retained bind palette".into());}
-            source["nativeArticulatedHierarchyTraining"]=json!(crate::owned_geometry_articulated_hierarchy::MARKER);
+            if source.get("nativeArticulatedHierarchyTraining").is_none(){
+                source["nativeArticulatedHierarchyTraining"]=json!(crate::owned_geometry_articulated_hierarchy::MARKER);
+            }else if !reference||source["nativeArticulatedHierarchyTraining"]!=crate::owned_geometry_articulated_hierarchy::MARKER{
+                return Err("E_INTEGRITY: exact retained articulated hierarchy".into());
+            }
+        }
+        if reference{
+            if source["nativeReferenceSurfaceTraining"]!="actual-image-conditioned-native-surface/1"{return Err("E_INTEGRITY: actual retained reference heads".into());}
+            source["nativeArticulatedReferenceTraining"]=json!(crate::owned_geometry_articulated_hierarchy::REFERENCE_MARKER);
         }
     }else if spatial{
         let profile=&mut rebound["architecture"]["source"]["animationProfile"];
@@ -362,6 +371,20 @@ fn detail_condition_course_parameters(proposal:&Value,b:&mut Budget<'_>)->Result
     }
     Ok((selected,BTreeSet::from(["codec".to_owned()])))
 }
+fn detail_radiance_course_parameters(proposal:&Value,semantic_acquired:bool,b:&mut Budget<'_>)->Result<(BTreeSet<String>,BTreeSet<String>)>{
+    let architecture=&proposal["architecture"];let profile=&architecture["source"]["imageProfile"];
+    if !crate::owned_artwork_corpus::stochastic_detail::radiance_enabled(profile){return Err("E_MODEL: actual original detail radiance course".into());}
+    let mut selected=BTreeSet::new();
+    for name in architecture["parameters"].as_object().ok_or("E_MODEL: actual detail radiance parameters")?.keys(){
+        b.branch()?;
+        if name.starts_with("parameter/codec.stochastic_detail.")&&
+            (!crate::owned_artwork_corpus::stochastic_detail::semantic_slot(name)||semantic_acquired){selected.insert(name.clone());}
+    }
+    if selected.len()!=(if semantic_acquired{7}else{4})||selected.iter().any(|name|architecture["programs"]["codec"]["parameters"].get(name).is_none()){
+        return Err("E_INTEGRITY: exact acquired detail radiance weight roster".into());
+    }
+    Ok((selected,BTreeSet::from(["codec".to_owned()])))
+}
 /// The high-band branch is independent of every pre-existing codec output.
 /// An inherited course that updates only its four verified slots need not
 /// compute unrelated image/radiance/texture losses or their adjoints. The
@@ -397,12 +420,14 @@ fn focus_image_detail_objectives(checked:&mut crate::owned_graph::Checked,b:&mut
             .filter_map(|(_,d)|d["acquisitionKey"].as_str().filter(|name|selected.contains(*name)).map(str::to_owned))
             .collect::<BTreeSet<_>>();
         if reached.is_empty(){continue;}
-        if output!=crate::owned_artwork_corpus::stochastic_detail::OUTPUT||reached!=selected{
+        if !crate::owned_artwork_corpus::stochastic_detail::detail_objective(output)||reached!=selected{
             return Err("E_INTEGRITY: independent detail branch shares an unauthorized codec loss".into());
         }
         active.push(objective.clone());
     }
-    if active.len()!=1{return Err("E_MODEL: actual independent original detail target missing".into());}
+    let expected=1+usize::from(graph["outputs"].get(crate::owned_artwork_corpus::stochastic_detail::RADIANCE_OUTPUT).is_some());
+    if active.len()!=expected||!active.iter().any(|o|o["output"]==crate::owned_artwork_corpus::stochastic_detail::OUTPUT){
+        return Err("E_MODEL: actual independent original detail target missing".into());}
     stage["objectives"]=json!(active);
     Ok(())
 }
@@ -2386,6 +2411,43 @@ impl NativeSession{
                 }
             }
         }
+        if image&&state["request"].get("incrementalParent").is_some()&&earlier_fresh.is_empty()&&
+            state["request"].get("specialistCapacityGrowth").is_some(){
+            let extension=match crate::owned_artwork_corpus::stochastic_detail::construct_radiance(&base,b){
+                Ok(value)=>value,
+                Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                    interior_deferred=Some(error.to_string());None
+                }
+                Err(error)=>return Err(error),
+            };
+            if let Some(mut next)=extension{
+                let capacity=crate::owned_artwork_corpus::stochastic_detail::radiance_capacity(&base,b)?;
+                let bytes=capacity["sumOfNewNodeF32Bytes"].as_u64().ok_or("E_LIMIT: actual detail radiance activation")?;
+                let prepared=capacity["derivedStateTargetSupportBytes"].as_u64().unwrap_or(0);
+                let memory=bytes.checked_mul(4).and_then(|v|v.checked_add(prepared.checked_mul(2)?)).ok_or("E_LIMIT: radiance training workspace")?;
+                let work=bytes.checked_mul(8).and_then(|v|v.checked_add(prepared.checked_mul(8)?)).ok_or("E_LIMIT: radiance training work")?;
+                let maximum=state["request"]["specialistCapacityGrowth"]["maximumTrainingWork"].as_u64().ok_or("E_TYPE: actual detail radiance grant")?;
+                if memory<=self.available_memory()?.min(b.limits.memory_bytes)/2&&work<=maximum&&
+                    prepared<=next["acquisition"]["maximum_sample_bytes"].as_u64().ok_or("E_MODEL: actual signed sample grant")?{
+                    if !crate::owned_artwork_corpus::stochastic_detail::exact_radiance_successor(&base,&next,b)?.is_empty(){return Err("E_INTEGRITY: radiance course changed actual parameter slots".into());}
+                    let semantic_acquired=state["incrementalLineage"]["retainedSemanticDetailTeacher"].is_object();
+                    let (selected,roles)=detail_radiance_course_parameters(&next,semantic_acquired,b)?;
+                    let course=sparse_specialist_course(&base,&mut next,&selected,b)?;
+                    if course["activeRoles"]!=json!(roles){return Err("E_INTEGRITY: exact original detail radiance teaching role".into());}
+                    let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+                    match self.admit_corpus_proposal(configuration,profile,&enrollment,&next,b){
+                        Ok(_)=>{
+                            let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
+                            receipt["detailRadianceCourse"]=json!({"schema":crate::owned_artwork_corpus::stochastic_detail::RADIANCE_POLICY,
+                                "capacity":capacity,"semanticAcquired":semantic_acquired,"selected":selected,"roles":roles,"course":course,"qualityVerified":false});
+                            return Ok((Some(next),retention,None,None));
+                        }
+                        Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>interior_deferred=Some(error.to_string()),
+                        Err(error)=>return Err(error),
+                    }
+                }else{interior_deferred=Some("Actual resource grant cannot yet admit the original detail radiance objective".into());}
+            }
+        }
         // A genuine missing 2-D global relation mechanism is an explicit
         // independently teachable branch, not indiscriminate width growth.
         // Its zero terminal preserves the incumbent while the new slots
@@ -2408,13 +2470,14 @@ impl NativeSession{
             // Admit both independent missing global mechanisms together
             // whenever the real device grant allows. No forced intermediate
             // edition. The existing exact grid-only lineage remains valid.
-            for kind in ["latent-detail","independent-detail-flow","detail-condition-course","detail-semantic","scene-grid","coarse-velocity","fine-velocity","flow-detail-endpoint"]{
+            for kind in ["latent-detail","independent-detail-flow","detail-condition-course","detail-radiance-course","detail-semantic","scene-grid","coarse-velocity","fine-velocity","flow-detail-endpoint"]{
                 if kind=="flow-detail-endpoint"&&inherited{continue;}
-                if kind=="detail-condition-course"&&inherited&&!plans.contains_key("independent-detail-flow"){continue;}
+                if matches!(kind,"detail-condition-course"|"detail-radiance-course")&&inherited&&!plans.contains_key("independent-detail-flow"){continue;}
                 let extension=match if kind=="flow-detail-endpoint"{crate::owned_artwork_corpus::flow_detail::construct(&candidate,b)}
                     else if kind=="latent-detail"{crate::owned_artwork_corpus::latent_detail::construct(&candidate,b)}
                     else if kind=="independent-detail-flow"{crate::owned_artwork_corpus::stochastic_detail::construct(&candidate,b)}
                     else if kind=="detail-condition-course"{crate::owned_artwork_corpus::stochastic_detail::construct_robust(&candidate,b)}
+                    else if kind=="detail-radiance-course"{crate::owned_artwork_corpus::stochastic_detail::construct_radiance(&candidate,b)}
                     else if kind=="detail-semantic"{crate::owned_artwork_corpus::stochastic_detail::construct_semantic(&candidate,b)}
                     else if kind=="scene-grid"{crate::owned_artwork_corpus::scene_grid::construct(&candidate,b)}
                     else if kind=="coarse-velocity"{crate::owned_artwork_corpus::coarse_velocity::construct(&candidate,b)}
@@ -2438,6 +2501,9 @@ impl NativeSession{
                 }else if kind=="detail-condition-course"{
                     (crate::owned_artwork_corpus::stochastic_detail::robust_capacity(&candidate,b)?,
                         crate::owned_artwork_corpus::stochastic_detail::exact_robust_successor(&candidate,&next,b)?)
+                }else if kind=="detail-radiance-course"{
+                    (crate::owned_artwork_corpus::stochastic_detail::radiance_capacity(&candidate,b)?,
+                        crate::owned_artwork_corpus::stochastic_detail::exact_radiance_successor(&candidate,&next,b)?)
                 }else if kind=="detail-semantic"{
                     (crate::owned_artwork_corpus::stochastic_detail::semantic_capacity(&candidate,b)?,
                         crate::owned_artwork_corpus::stochastic_detail::exact_semantic_successor(&candidate,&next,b)?)
@@ -2481,7 +2547,7 @@ impl NativeSession{
                     Err(error)=>return Err(error),
                 }
             }
-            if !new_slots.is_empty()||!inherited&&(plans.contains_key("flow-detail-endpoint")||plans.contains_key("detail-condition-course")){
+            if !new_slots.is_empty()||!inherited&&(plans.contains_key("flow-detail-endpoint")||plans.contains_key("detail-condition-course")||plans.contains_key("detail-radiance-course")){
                 let actual=declared_parameters(&candidate)?;
                 if actual.checked_sub(current)!=Some(params){return Err("E_INTEGRITY: cumulative hierarchy extent".into());}
                 let mut combined=earlier_fresh.clone();combined.extend(new_slots.iter().cloned());
@@ -2789,6 +2855,23 @@ impl NativeSession{
             if actual!=roles{return Err("E_INTEGRITY: actual diagnosed geometry existing parameter consumer roster".into());}
             checked.recipe["exclusiveParameters"]=json!(selected);checked.recipe["refinementGraphs"]=json!(actual);
             checked.recipe["refinementGroup"]=json!(corpora);checked.recipe["refinementFocus"]=json!("source-bound-local-geometry-defect/1");
+        }
+        if let Some(proof)=state["topologyRetention"].get("detailRadianceCourse"){
+            let semantic_acquired=state["incrementalLineage"]["retainedSemanticDetailTeacher"].is_object();
+            let (selected,roles)=detail_radiance_course_parameters(effective_proposal(state),semantic_acquired,b)?;
+            let course=&proof["course"];
+            if proof["schema"]!=crate::owned_artwork_corpus::stochastic_detail::RADIANCE_POLICY||
+                proof["semanticAcquired"]!=semantic_acquired||proof["selected"]!=json!(selected)||proof["roles"]!=json!(roles)||
+                course["activeRoles"]!=json!(roles)||course["scheduledSteps"]!=checked.recipe["steps"]||state.get("specialistGrowthLineage").is_some(){
+                return Err("E_INTEGRITY: retained original radiance course or actual learned roster changed".into());}
+            let groups=checked.recipe["stages"].as_array().ok_or("E_MODEL: actual detail radiance stage")?.iter()
+                .filter(|row|row["graph"].as_str().is_some_and(|name|roles.contains(name)))
+                .map(|row|operative::field(row,"corpus").map(str::to_owned)).collect::<Result<BTreeSet<_>>>()?;
+            checked.recipe["exclusiveParameters"]=json!(selected);checked.recipe["refinementGraphs"]=json!(roles);
+            checked.recipe["refinementFocus"]=json!(crate::owned_artwork_corpus::stochastic_detail::RADIANCE_POLICY);
+            checked.recipe["refinementGroup"]=json!(groups);
+            configure_image_hierarchy_routes(&mut checked,b)?;
+            if configuration["graphAcquisition"]["trainingAcceleration"]==crate::native_acceleration::TRAINING_MODE{focus_image_detail_objectives(&mut checked,b)?;}
         }
         if let Some(proof)=state["topologyRetention"].get("detailConditionCourse"){
             let (selected,roles)=detail_condition_course_parameters(effective_proposal(state),b)?;
@@ -3407,6 +3490,18 @@ impl NativeSession{
                     if !crate::owned_artwork_corpus::typed_observation::exact_subject_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: subject partition changed learned slots".into());}
                     base=teacher;
                 }
+                if let Some(proof)=state["topologyRetention"].get("detailRadianceCourse"){
+                    let capacity=crate::owned_artwork_corpus::stochastic_detail::radiance_capacity(&base,b)?;
+                    let mut next=crate::owned_artwork_corpus::stochastic_detail::construct_radiance(&base,b)?.ok_or("E_INTEGRITY: recorded original radiance teacher unavailable")?;
+                    if !crate::owned_artwork_corpus::stochastic_detail::exact_radiance_successor(&base,&next,b)?.is_empty(){return Err("E_INTEGRITY: recorded radiance teacher changed acquired slots".into());}
+                    let semantic_acquired=state["incrementalLineage"]["retainedSemanticDetailTeacher"].is_object();
+                    let (selected,roles)=detail_radiance_course_parameters(&next,semantic_acquired,b)?;
+                    let course=sparse_specialist_course(&base,&mut next,&selected,b)?;
+                    if proof!=&json!({"schema":crate::owned_artwork_corpus::stochastic_detail::RADIANCE_POLICY,"capacity":capacity,
+                        "semanticAcquired":semantic_acquired,"selected":selected,"roles":roles,"course":course,"qualityVerified":false})||&next!=z{
+                        return Err("E_INTEGRITY: retained original radiance teacher or exact learning schedule changed".into());}
+                    return Ok(fresh);
+                }
                 if let Some(proof)=state["topologyRetention"].get("detailConditionCourse"){
                     let capacity=crate::owned_artwork_corpus::stochastic_detail::robust_capacity(&base,b)?;
                     let mut next=crate::owned_artwork_corpus::stochastic_detail::construct_robust(&base,b)?
@@ -3487,10 +3582,10 @@ impl NativeSession{
                 if !image{return Err("E_INTEGRITY: only actual image hierarchy may use scene growth".into());}
                 let both=growth["growthKind"]=="scene-grid-and-coarse";
                 let multiple=growth["growthKind"]=="scene-hierarchy";
-                if multiple&&growth["plan"].as_object().is_none_or(|m|m.len()<2||m.keys().any(|k|!matches!(k.as_str(),"latent-detail"|"independent-detail-flow"|"detail-condition-course"|"detail-semantic"|"scene-grid"|"coarse-velocity"|"fine-velocity"))){
+                if multiple&&growth["plan"].as_object().is_none_or(|m|m.len()<2||m.keys().any(|k|!matches!(k.as_str(),"latent-detail"|"independent-detail-flow"|"detail-condition-course"|"detail-radiance-course"|"detail-semantic"|"scene-grid"|"coarse-velocity"|"fine-velocity"))){
                     return Err("E_INTEGRITY: exact staged image hierarchy roster".into());}
                 let mut rebuilt=base.clone();let mut slots=BTreeSet::new();
-                for kind in ["latent-detail","independent-detail-flow","detail-condition-course","detail-semantic","scene-grid","coarse-velocity","fine-velocity"]{
+                for kind in ["latent-detail","independent-detail-flow","detail-condition-course","detail-radiance-course","detail-semantic","scene-grid","coarse-velocity","fine-velocity"]{
                     if both&&!matches!(kind,"scene-grid"|"coarse-velocity")||multiple&&growth["plan"].get(kind).is_none()||!both&&!multiple&&growth["growthKind"]!=kind{continue;}
                     let expected=if both||multiple{&growth["plan"][kind]}else{&growth["plan"]};
                     let (plan,next)=if kind=="latent-detail"{
@@ -3499,6 +3594,8 @@ impl NativeSession{
                         (crate::owned_artwork_corpus::stochastic_detail::capacity(&rebuilt,b)?,crate::owned_artwork_corpus::stochastic_detail::construct(&rebuilt,b)?)
                     }else if kind=="detail-condition-course"{
                         (crate::owned_artwork_corpus::stochastic_detail::robust_capacity(&rebuilt,b)?,crate::owned_artwork_corpus::stochastic_detail::construct_robust(&rebuilt,b)?)
+                    }else if kind=="detail-radiance-course"{
+                        (crate::owned_artwork_corpus::stochastic_detail::radiance_capacity(&rebuilt,b)?,crate::owned_artwork_corpus::stochastic_detail::construct_radiance(&rebuilt,b)?)
                     }else if kind=="detail-semantic"{
                         (crate::owned_artwork_corpus::stochastic_detail::semantic_capacity(&rebuilt,b)?,crate::owned_artwork_corpus::stochastic_detail::construct_semantic(&rebuilt,b)?)
                     }else if kind=="scene-grid"{
@@ -3513,6 +3610,7 @@ impl NativeSession{
                     let names=if kind=="latent-detail"{crate::owned_artwork_corpus::latent_detail::exact_successor(&rebuilt,&next,b)?}
                         else if kind=="independent-detail-flow"{crate::owned_artwork_corpus::stochastic_detail::exact_successor(&rebuilt,&next,b)?}
                         else if kind=="detail-condition-course"{crate::owned_artwork_corpus::stochastic_detail::exact_robust_successor(&rebuilt,&next,b)?}
+                        else if kind=="detail-radiance-course"{crate::owned_artwork_corpus::stochastic_detail::exact_radiance_successor(&rebuilt,&next,b)?}
                         else if kind=="detail-semantic"{crate::owned_artwork_corpus::stochastic_detail::exact_semantic_successor(&rebuilt,&next,b)?}
                         else if kind=="scene-grid"{crate::owned_artwork_corpus::scene_grid::exact_successor(&rebuilt,&next,b)?}
                         else if kind=="coarse-velocity"{crate::owned_artwork_corpus::coarse_velocity::exact_successor(&rebuilt,&next,b)?}

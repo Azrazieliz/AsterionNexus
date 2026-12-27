@@ -402,7 +402,7 @@ pub(super) fn corpus_publication_heads(arch:&Value,learned_hierarchy:bool,learne
     }
     Ok(Value::Object(result))
 }
-pub(super) fn corpus_auxiliary_operations(arch:&Value,learned_hierarchy:bool,learned_articulated:bool,b:&mut Budget<'_>)->Result<Value>{
+pub(super) fn corpus_auxiliary_operations(arch:&Value,learned_hierarchy:bool,learned_articulated:bool,learned_articulated_reference:bool,b:&mut Budget<'_>)->Result<Value>{
     let source=&arch["source"];let profile=&source["geometryProfile"];let production=&source["geometryProduction"];
     let label=nonempty(profile,"id")?;let name=format!("produce/{label}");let prefix=format!("owned/{label}/");
     let vocabulary=source["ownedArchitecture"]["vocabulary"].as_u64().ok_or("E_MODEL: geometry tokenizer")?;
@@ -434,8 +434,9 @@ pub(super) fn corpus_auxiliary_operations(arch:&Value,learned_hierarchy:bool,lea
         deps.push("geometry-acquired:geometry-production/assembly-layout".into());
         deps.push("geometry-acquired:geometry-production/assembly-page".into());
     }
-    if learned_articulated&&source["nativeArticulatedHierarchyTraining"]==crate::owned_geometry_articulated_hierarchy::MARKER{
-        hierarchy::wire_articulated(&mut controller,heads.get("surface").ok_or("E_MODEL: actual acquired articulated head")?,profile)?;
+    if (learned_articulated||learned_articulated_reference)&&source["nativeArticulatedHierarchyTraining"]==crate::owned_geometry_articulated_hierarchy::MARKER{
+        let visual=learned_articulated_reference&&source["nativeArticulatedReferenceTraining"]==crate::owned_geometry_articulated_hierarchy::REFERENCE_MARKER;
+        hierarchy::wire_articulated(&mut controller,heads.get("surface").ok_or("E_MODEL: actual acquired articulated head")?,profile,learned_articulated,visual)?;
         deps.push("geometry-acquired:geometry-production/articulated-layout".into());deps.push("geometry-acquired:geometry-production/articulated-page".into());
     }
     // Only this ordinary newly decoded geometry controller proposes local

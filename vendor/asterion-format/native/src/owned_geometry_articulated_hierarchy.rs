@@ -6,6 +6,7 @@ use crate::{Result,owned_inference::Budget,owned_geometry_hierarchy as static_wi
     owned_spatial_corpus_surface::rig::{identity,inverse,mul,reconstruct,Matrix}};
 use serde_json::{json,Value};
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
+pub(crate) const REFERENCE_MARKER:&str="actual-reference-conditioned-articulated-hierarchy/10";
 pub(crate) const MARKER:&str="actual-original-articulated-surface-hierarchy/9";
 pub(crate) fn schemas(surface:&Value)->Result<(Value,Value)>{
     let (mut layout,mut page)=static_wire::schemas(surface)?;

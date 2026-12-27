@@ -134,7 +134,7 @@ internal object NexusFullAcquisition {
             }
         } else null
         val blueprint=creator?.let{it.getString("native-construction")}
-            ?.let{NexusCreatorApproval.document(it).getString("schema") in setOf("asterion.creator-full-construction-lesson/2",NexusCreatorFullPair.BUNDLE)}==true
+            ?.let{NexusCreatorApproval.document(it).getString("schema") in setOf("asterion.creator-full-construction-lesson/2",NexusCreatorScopedFeedback.LESSON,NexusCreatorFullPair.BUNDLE)}==true
         val growthFocus=if(route.profile=="E09"&&auth.optString("adapterFocus") in setOf("adapter-only/1","new-components-only/1")){
             source.optJSONObject("nativeEvolution")?.optJSONObject("plan")?.optJSONArray("components")?.let{rows->
                 (0 until rows.length()).map{rows.getJSONObject(it).getString("graph")}.distinct().singleOrNull()
@@ -163,7 +163,7 @@ internal object NexusFullAcquisition {
                 require(evidence.size == (if (i in 2..6) 2 else 1) &&
                     evidence[if (i == 6) 1 else 0] == p.digest(lesson))
                 val original = NexusCreatorApproval.document(lesson)
-                val fullPair=role=="native-construction"&&(original.getString("schema") in setOf("asterion.creator-full-construction-lesson/1","asterion.creator-full-construction-lesson/2",NexusCreatorFullPair.BUNDLE))
+                val fullPair=role=="native-construction"&&(original.getString("schema") in setOf("asterion.creator-full-construction-lesson/1","asterion.creator-full-construction-lesson/2",NexusCreatorScopedFeedback.LESSON,NexusCreatorFullPair.BUNDLE))
                 require(original.get("role") == role && (fullPair||original.get("schema") == "asterion.creator-lesson/1"))
                 if(fullPair&&!stored){
                     val fields=row.getJSONObject("fields")

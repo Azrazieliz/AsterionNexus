@@ -17,6 +17,7 @@ use sha2::{Sha256,Digest as _};
 #[path="voice_score_condition.rs"]pub(crate) mod score_condition;
 #[path="voice_lexical_continuity.rs"]pub(crate) mod lexical;
 #[path="voice_score_dynamics.rs"]mod score_dynamics;
+#[path="voice_actor_performance.rs"]mod actor_performance;
 #[path="voice_delivery_control.rs"]pub(crate) mod delivery_control;
 
 // A measured phrase and the reviewer must hear exactly the same
@@ -68,7 +69,7 @@ fn observed_acoustics(pcm:&[i32],channels:usize,first:usize,end:usize,b:&mut Bud
     let trajectory=if split>0{(late[channel]/(frames-split) as f64).sqrt()-(early[channel]/split as f64).sqrt()}else{0.};
     Ok(([rms,peaks[channel],zcr,lag,trajectory],channel))
 }
-fn performance_fit(performance:&Value,pcm:&[i32],channels:usize,segments:&[Value],saturated:usize,prosodic:bool,pitch_policy:&str,spectral:bool,rate:usize,b:&mut Budget<'_>)->Result<Option<Value>>{
+fn performance_fit(performance:&Value,pcm:&[i32],channels:usize,segments:&[Value],saturated:usize,prosodic:bool,pitch_policy:&str,spectral:bool,rate:usize,observe_actor:bool,b:&mut Budget<'_>)->Result<Option<Value>>{
     let pitch_contour=prosody::pitch_policy(pitch_policy);
     let acoustic=&performance["acoustic"];
     let rows=acoustic["shape"][1].as_u64().and_then(|n|usize::try_from(n).ok()).unwrap_or(0);
@@ -88,6 +89,7 @@ fn performance_fit(performance:&Value,pcm:&[i32],channels:usize,segments:&[Value
     let(mut spectral_error,mut spectral_slots)=(0f64,Vec::<usize>::new());
     let mut extra_target=Vec::new();
     let(mut learned_contour,mut observed_contour)=(Vec::new(),Vec::new());
+    let mut actor_rows=actor_performance::Observation::new();
     for(i,segment)in segments.iter().enumerate(){
         let first=usize::try_from(segment["start"].as_u64().ok_or("E_CLOCK: learned Voice segment")?)?;
         let end=usize::try_from(segment["end"].as_u64().ok_or("E_CLOCK: learned Voice segment")?)?;
@@ -116,7 +118,12 @@ fn performance_fit(performance:&Value,pcm:&[i32],channels:usize,segments:&[Value
                     if next>remaining{return Err("E_RESOURCE_EXHAUSTED: Voice prosody readback".into());}used.set(next);Ok(())
                 };
                 let voiced=performance["voiced"]["values"][i].as_f64().filter(|v|v.is_finite()&&(0.0..=1.0).contains(v));
-                let actual=if pitch_policy==prosody::RELATIVE_PITCH_POLICY{prosody::project_relative_pitch(&samples,width,u32::try_from(rate)?,voiced.is_some_and(|v|v>=0.5),&charge).map(|p|p.0)}else if pitch_contour{prosody::project_pitch(&samples,width,u32::try_from(rate)?,voiced.is_some_and(|v|v>=0.5),&charge)}
+                let actual=if pitch_policy==prosody::RELATIVE_PITCH_POLICY{
+                    prosody::project_relative_pitch(&samples,width,u32::try_from(rate)?,voiced.is_some_and(|v|v>=0.5),&charge).and_then(|(actual,center,_)|{
+                        if observe_actor{if let Some(center)=center{
+                            actor_performance::observe(&mut actor_rows,segment["phone"].as_u64().ok_or("E_TYPE: actual actor phone")?,center,observed[2],observed[3])?;
+                        }}Ok(actual)
+                    })}else if pitch_contour{prosody::project_pitch(&samples,width,u32::try_from(rate)?,voiced.is_some_and(|v|v>=0.5),&charge)}
                     else{prosody::project(&samples,width,&charge)};
                 let mut actual=actual?;
                 if spectral{prosody::spectral_envelope(&mut actual,&samples,width,u32::try_from(rate)?,b.limits.memory_bytes.saturating_sub(scratch),&charge)?;}
@@ -179,9 +186,13 @@ fn performance_fit(performance:&Value,pcm:&[i32],channels:usize,segments:&[Value
         }
         result["error"]=json!(numerator/axes as f64);
     }
+    if observe_actor{result["actorObservation"]=actor_performance::observation(&actor_rows);}
     Ok(Some(result))
 }
 fn comparable_retake(a:&Value,z:&Value)->bool{
+    comparable_actor_retake(a,z,false)
+}
+fn comparable_actor_retake(a:&Value,z:&Value,actor_improved:bool)->bool{
     let x=&a["performanceFit"];let y=&z["performanceFit"];
     if x["policy"]!=PERFORMANCE_POLICY||y["policy"]!=PERFORMANCE_POLICY||x["targetDigest"]!=y["targetDigest"]||
         a["dialogueContext"]!=z["dialogueContext"]||
@@ -227,7 +238,7 @@ fn comparable_retake(a:&Value,z:&Value)->bool{
     let (dynamics_ok,dynamics_improved)=score_dynamics::comparison(a.get("scoreDynamicsFit"),z.get("scoreDynamicsFit"));
     let (join_ok,join_improved)=phrase_join::comparison(a.get("phraseJoinFit"),z.get("phraseJoinFit"));
     note_ok&&extra_ok&&pitch_ok&&spectrum_ok&&phones_ok&&dynamics_ok&&join_ok&&x["error"].as_f64().zip(y["error"].as_f64()).is_some_and(|(a,z)|
-        z+1e-6<a||((phones_improved||dynamics_improved||join_improved)&&z<=a+1e-6))&&
+        z+1e-6<a||((phones_improved||dynamics_improved||join_improved||actor_improved)&&z<=a+1e-6))&&
         // No measured acoustic axis can get worse to lower an aggregate.
         x["errors"].as_array().zip(y["errors"].as_array()).is_some_and(|(a,z)|a.len()==z.len()&&a.iter().zip(z).all(|(x,y)|{
             match(x.as_f64(),y.as_f64()){(Some(x),Some(y))=>y<=x+1e-6,(None,None)=>true,_=>false}
@@ -381,7 +392,11 @@ impl NativeSession{
         Ok(Some(observation))
     }
     pub(super) fn voice_phrase(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let actor=actor_performance::Context::open(q,self.source.revision())?;
         let mut baseline=self.voice_phrase_attempt(q,None,b,cancel.clone())?;
+        let observe_actor=|row:&Value|->Result<Option<Value>>{if let (Some(actor),Some(observation))=(&actor,row["performanceFit"].get("actorObservation")){actor.score(observation)}else{Ok(None)}};
+        let actor_baseline=observe_actor(&baseline)?;
+        let mut actor_seed=q["seed"].clone();
         if q["mode"]!="produce"{return Ok(baseline);}
         // Deliberate fixed-seed review and actual selected identity routes
         // retain their exact prior meaning. A free vocal phrase may attempt
@@ -392,7 +407,7 @@ impl NativeSession{
         let join_retry=baseline["phraseJoinFit"]["error"].as_f64().is_some_and(|v|v>1e-9);
         let retry=baseline["performanceFit"]["error"].as_f64().is_some_and(|e|e>0.04||refinement_capacity.is_some()||
             baseline["articulationFit"]["phoneEditDistance"].as_u64().is_some_and(|n|n>0)||
-            baseline["scoreDynamicsFit"]["error"].as_f64().is_some_and(|v|v>0.)||join_retry)
+            baseline["scoreDynamicsFit"]["error"].as_f64().is_some_and(|v|v>0.)||join_retry||actor_baseline.is_some())
             &&q["reviewTransition"]!=true&&(q.get("requiredVocalSource").is_none()||
                 baseline["knowledgeArticulationPolicy"]==KNOWLEDGE_ARTICULATION&&baseline.get("articulationFit").is_some());
         if retry{
@@ -420,7 +435,7 @@ impl NativeSession{
                 // acoustic draw under the identical prior context can
                 // improve its starting phase, unlike a purely later-phone
                 // refinement. Keep one bounded alternative either way.
-                let measured_rows=if let Some(capacity)=refinement_capacity.filter(|_|!join_retry){
+                let measured_rows=if let Some(capacity)=refinement_capacity.filter(|_|!join_retry&&actor_baseline.is_none()){
                     let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
                     let rows=intra::measure_tail(&baseline,capacity,tail_enabled,&|w|{b.check()?;let next=used.get().checked_add(w).ok_or("E_LIMIT: causal Voice refinement work")?;
                         if next>remaining{return Err("E_RESOURCE_EXHAUSTED: causal Voice refinement".into());}used.set(next);Ok(())});
@@ -447,10 +462,13 @@ impl NativeSession{
                 b.limits=limits;
                 match alternative{
                     Ok(candidate)=>{
-                        let selected=comparable_retake(&baseline,&candidate)&&(measured_rows.is_none()||observed_candidate.is_some());
+                        let actor_candidate=observe_actor(&candidate)?;
+                        let (actor_ok,actor_improved)=actor_performance::comparison(actor_baseline.as_ref(),actor_candidate.as_ref());
+                        let selected=actor_ok&&(if actor.is_some(){comparable_actor_retake(&baseline,&candidate,actor_improved)}else{comparable_retake(&baseline,&candidate)})&&(measured_rows.is_none()||observed_candidate.is_some());
                         let mut proof=json!({"policy":PERFORMANCE_POLICY,"baseline":baseline["wavSha256"],"candidate":candidate["wavSha256"],
                             "baselineError":baseline["performanceFit"]["error"],"candidateError":candidate["performanceFit"]["error"],
                             "selected":selected,"claimsIndependentAcceptance":false});
+                        if actor.is_some(){proof["genericActorPerformance"]=json!({"policy":actor_performance::POLICY,"baseline":actor_baseline,"candidate":actor_candidate,"nonregressive":actor_ok,"improved":actor_improved,"claimsIdentity":false});}
                         if baseline.get("articulationFit").is_some(){
                             let (comparable,improved)=articulation::comparison(baseline.get("articulationFit"),candidate.get("articulationFit"));
                             proof["articulation"]=json!({"policy":articulation::POLICY,"baseline":baseline["articulationFit"],
@@ -475,7 +493,7 @@ impl NativeSession{
                                 "sameSeed":true,"usesFutureTarget":false,"claimsCanonicalIdentity":false});
                             if tail_enabled{proof["causalRefinement"]["tailPolicy"]=json!(causal_moments::TAIL_POLICY);}
                         }
-                        if selected{baseline=candidate;}
+                        if selected{baseline=candidate;if actor.is_some(){actor_seed=next["seed"].clone();}}
                         baseline["performanceRetake"]=proof;
                     },
                     Err(error) if error.to_string().contains("E_RESOURCE_EXHAUSTED")||error.to_string().contains("E_BUDGET")=>{
@@ -493,7 +511,15 @@ impl NativeSession{
             if let Some(state)=continuity::State::open(q,self.source.revision(),u32::try_from(baseline["sampleRate"].as_u64().ok_or("E_CLOCK: causal Voice output rate")?)?,tail_enabled)?{
                 let proof=state.condition_receipt()?;
                 if proof.as_ref()!=baseline.get("continuityConditioning"){return Err("E_INTEGRITY: causal Voice selected conditioning changed".into());}
-                baseline["voiceContinuity"]=state.delivered(&baseline,b)?;
+                let mut delivered=state.delivered(&baseline,b)?;
+                if let Some(actor)=&actor{
+                    let profile=actor.retain(baseline["performanceFit"].get("actorObservation"),&delivered["body"]["lastPcmSha256"],&actor_seed)?;
+                    delivered["body"]["actorPerformanceProfile"]=profile;
+                    delivered["digest"]=json!(operative::digest("native-voice-causal-history",&delivered["body"])?);
+                    let score=observe_actor(&baseline)?.unwrap_or(Value::Null);baseline["actorPerformanceScore"]=score;
+                    baseline["actorPerformancePolicy"]=json!(actor_performance::POLICY);
+                }
+                baseline["voiceContinuity"]=delivered;
             }
         }
         if q.get("artistVoiceEnvelopePolicy").is_some(){
@@ -597,6 +623,7 @@ impl NativeSession{
             if config["lexicalContinuationPolicy"]==lexical::POLICY&&manifest.exports.contains_key("plan/voice-contextual"){
                 result["contextualPlanningPolicy"]=json!(lexical::PLANNING_POLICY);
                 result["dialogueContextPolicy"]=json!(lexical::DIALOGUE_POLICY);
+                if config["prosodyPitchProjection"]==prosody::RELATIVE_PITCH_POLICY&&config["performanceReadbackPolicy"]==PERFORMANCE_POLICY&&config["causalContinuityPolicy"]==continuity::POLICY{result["actorPerformancePolicy"]=json!(actor_performance::POLICY);}
             }
             if config["automaticSinging"]["policy"]==singing::POLICY{result["automaticSingingPolicy"]=json!(singing::POLICY);result["originalFormPolicy"]=json!(original_form::CUMULATIVE_POLICY);}
             if config["lexicalContinuationPolicy"]==lexical::POLICY&&(condition.is_none()||knowledge_continuity){
@@ -811,6 +838,10 @@ impl NativeSession{
             let (prior,receipt)=lexical::dialogue(row,text,positive("contextCapacity")?,&q["continuity"])?;
             input["voicePriorText"]=json!(prior);Some((prior,receipt))
         }else{None};
+        if q.get("actorPerformanceContext").is_some()&&(dialogue_context.is_none()||config["prosodyPitchProjection"]!=prosody::RELATIVE_PITCH_POLICY||
+            config["performanceReadbackPolicy"]!=PERFORMANCE_POLICY||condition.is_some()){
+            return Err("E_SCOPE: acquired generic actor periodic performance unavailable".into())
+        }
         let prior_text=if let Some(row)=q.get("lexicalContinuation"){
             if config["lexicalContinuationPolicy"]!=lexical::POLICY||causal.is_none()||q["reviewTransition"]==true{return Err("E_SCOPE: acquired prior-only lexical Voice continuation unavailable".into())}
             let prior=operative::field(row,"previousText")?;
@@ -923,7 +954,7 @@ impl NativeSession{
             let reserve=(end as u64).saturating_mul((if tail_enabled{112}else{80})+channels as u64*8).saturating_add(16384);
             let observed=if pitch_contour&&reserve>=limit.saturating_sub(b.work){Ok(None)}else{
                 if pitch_contour{b.limits.work=limit-reserve;}
-                performance_fit(&payload["performance"],&pcm,channels,segments,saturated,config["prosodyProjection"]=="asterion.voice-prosody-hierarchy/1",pitch_policy,spectral,rate,b)
+                performance_fit(&payload["performance"],&pcm,channels,segments,saturated,config["prosodyProjection"]=="asterion.voice-prosody-hierarchy/1",pitch_policy,spectral,rate,q.get("actorPerformanceContext").is_some(),b)
             };
             b.limits.work=limit;
             match observed{
@@ -1055,8 +1086,8 @@ mod performance_fit_tests{
         for(i,k)in [0,1,3,4,6].into_iter().enumerate(){row[k]=features[i];}
         let performance=json!({"acoustic":{"shape":[1,1,16],"values":row}});
         let segments=vec![json!({"start":0,"end":n,"phone":7})];
-        let good=performance_fit(&performance,&ideal,1,&segments,0,false,"",false,48000,&mut b)?.unwrap();
-        let bad=performance_fit(&performance,&distant,1,&segments,0,false,"",false,48000,&mut b)?.unwrap();
+        let good=performance_fit(&performance,&ideal,1,&segments,0,false,"",false,48000,false,&mut b)?.unwrap();
+        let bad=performance_fit(&performance,&distant,1,&segments,0,false,"",false,48000,false,&mut b)?.unwrap();
         assert_eq!(good["error"],0.);assert!(bad["error"].as_f64().unwrap()>0.);
         let take=|fit:Value,hash:&str|json!({"performanceFit":fit,"wavSha256":hash,"timeline":{"segments":segments},"language":"test","channels":1,"sampleRate":48000,"noteObservations":[]});
         let a=take(bad,"a");let mut z=take(good,"z");

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 pub(crate) const RECEIPT:&str="asterion.verified-spatial-source-enrollment/1";
 const MARKER:&str="asterion.spatial-source-enrollment-successor/1";
 const HIER:&str=crate::owned_geometry_hierarchy::MARKER;
+const ART_REF:&str=crate::owned_geometry_articulated_hierarchy::REFERENCE_MARKER;
 const ART:&str=crate::owned_geometry_articulated_hierarchy::MARKER;
 const BRIEF:&str="actual-authored-and-measured-surface-brief/7";
 fn successor(tier:&str)->Result<String>{
@@ -77,6 +78,31 @@ fn articulated_records(profile:&Value,program:&Value)->Result<(Value,Value,Value
     marker["sourceTier"]["nativeArticulatedHierarchyCurriculum"]=json!(ART);
     d["standaloneGeometrySeed"]=marker.clone();Ok((p,a,marker))
 }
+fn articulated_reference_records(profile:&Value,program:&Value)->Result<(Value,Value,Value)>{
+    let old=&profile["payload"]["data"]["standaloneGeometrySeed"];
+    let tier=operative::field(&old["sourceTier"],"id")?;
+    let(mut p,mut a,mut marker)=if tier.ends_with("-source-brief-v7")||tier.ends_with("-hierarchy-v8"){articulated_records(profile,program)?}
+        else if tier.strip_suffix("-articulated-hierarchy-v9").is_some_and(|base|matches!(base,"professional"|"large"|"studio")){
+            (profile.clone(),program.clone(),old.clone())
+        }else{return Err("E_SCOPE: actual retained V7–V9 geometry source".into())};
+    let previous=operative::field(&marker["sourceTier"],"id")?.to_owned();
+    let base=previous.strip_suffix("-articulated-hierarchy-v9").ok_or("E_SCOPE: actual V9 reference prerequisite")?;
+    let d=&mut p["payload"]["data"];
+    let provider=d["architectureProviderOperations"]["E03"].as_array().filter(|v|v.len()==1)
+        .and_then(|v|v[0].as_str()).ok_or("E_MODEL: actual reference articulation provider")?.to_owned();
+    let source=a["payload"]["body"]["bindings"].as_array_mut().and_then(|rows|rows.iter_mut().find(|r|r["name"]=="source"))
+        .and_then(|r|r.pointer_mut("/value/args/0/value")).ok_or("E_MODEL: actual V9 provider source")?;
+    if source["nativeArticulatedHierarchyTraining"]!=ART||source["nativeReferenceSurfaceTraining"]!="actual-image-conditioned-native-surface/1"||
+        source.get("nativeArticulatedReferenceTraining").is_some(){return Err("E_INTEGRITY: actual native reference prerequisite".into())}
+    source["nativeArticulatedReferenceTraining"]=json!(ART_REF);
+    let study=&mut d["geometryCorpusTrainingProfiles"][&provider]["rolePreparations"]["native-surface"][0]["selection"]["geometryViewStudy"];
+    if study["articulatedHierarchyCurriculum"]!=ART||study.get("articulatedReferenceCurriculum").is_some(){return Err("E_INTEGRITY: actual V9 recipe".into())}
+    study["articulatedReferenceCurriculum"]=json!(ART_REF);
+    marker["sourceTier"]["id"]=json!(format!("{base}-reference-articulation-v10"));
+    marker["sourceTier"]["derivedFromSourceTier"]=json!(previous);
+    marker["sourceTier"]["nativeArticulatedReferenceCurriculum"]=json!(ART_REF);
+    d["standaloneGeometrySeed"]=marker.clone();Ok((p,a,marker))
+}
 fn animation_records(profile:&Value,program:&Value,prep:&Value,target:&str,b:&mut Budget<'_>)->Result<(Value,Value,Value,Value)>{
     let mut p=profile.clone();let mut a=program.clone();let mut prep=prep.clone();
     if p["type"]!="asterion:profile"||a["type"]!="owned:native-program"||prep["type"]!="owned:native-program"{
@@ -113,9 +139,9 @@ struct Change{id:SemanticId,old:Digest,new:Digest,value:Value}
 struct Patch{changes:Vec<Change>,marker:Value,discovery:Value}
 fn patch(old:&Reader,target:Option<&str>,b:&mut Budget<'_>)->Result<Patch>{
     let m=&old.manifest().manifest;
-    let (domain,seed_key,curriculum)=match m.profile{Some(Profile::Executable(3))=>("E03","standaloneGeometrySeed",target.unwrap_or(ART)),
+    let (domain,seed_key,curriculum)=match m.profile{Some(Profile::Executable(3))=>("E03","standaloneGeometrySeed",target.unwrap_or(ART_REF)),
         Some(Profile::Executable(4))=>("E04","standaloneAnimationSeed",target.unwrap_or(crate::owned_spatial_translation::MARKER)),_=>return Err("E_SCOPE: exact spatial source only".into())};
-    if (domain=="E03"&&!matches!(curriculum,HIER|ART))||(domain=="E04"&&!matches!(curriculum,crate::owned_spatial_rotation::MARKER|crate::owned_spatial_translation::MARKER)){return Err("E_SCOPE: exact versioned spatial curriculum".into());}
+    if (domain=="E03"&&!matches!(curriculum,HIER|ART|ART_REF))||(domain=="E04"&&!matches!(curriculum,crate::owned_spatial_rotation::MARKER|crate::owned_spatial_translation::MARKER)){return Err("E_SCOPE: exact versioned spatial curriculum".into());}
     if old.authority()!=AuthorityState::Authorized||
         old.manifest().signatures.len()!=1||!m.validation_receipts.is_empty(){return Err("E_AUTHORITY: exact authorized standalone E03 source required".into());}
     let mut discovery=projection(&m.discovery)?;
@@ -123,7 +149,8 @@ fn patch(old:&Reader,target:Option<&str>,b:&mut Budget<'_>)->Result<Patch>{
         let previous=&discovery["spatialEnrollmentSuccessor"];
         if previous["profile"]!=domain||previous["newTier"]!=discovery[seed_key]["sourceTier"]["id"]||
             previous["newTier"].as_str().is_none_or(|tier|!((domain=="E04"&&curriculum==crate::owned_spatial_translation::MARKER&&tier.ends_with(crate::owned_spatial_rotation::SUFFIX))||
-                (domain=="E03"&&curriculum==ART&&tier.ends_with("-hierarchy-v8")))){
+                (domain=="E03"&&matches!(curriculum,ART|ART_REF)&&tier.ends_with("-hierarchy-v8"))||
+                (domain=="E03"&&curriculum==ART_REF&&tier.ends_with("-articulated-hierarchy-v9")))){
             return Err("E_SCOPE: retained source already evolved".into());
         }
     }
@@ -148,7 +175,7 @@ fn patch(old:&Reader,target:Option<&str>,b:&mut Budget<'_>)->Result<Patch>{
     let program=record(old,program_hash,ChunkKind::OBJECT,b)?;
     if program["id"]!=program_id.to_string(){return Err("E_INTEGRITY: actual E03 provider program identity".into());}
     let mut extra=None;
-    let(p,a,next)=if domain=="E03"{if curriculum==ART{articulated_records(&profile,&program)?}else{records(&profile,&program)?}}else{
+    let(p,a,next)=if domain=="E03"{if curriculum==ART_REF{articulated_reference_records(&profile,&program)?}else if curriculum==ART{articulated_records(&profile,&program)?}else{records(&profile,&program)?}}else{
         let prep_name=operative::field(&data["animationCorpusTrainingProfiles"][provider],"preparation")?;
         let mid=m.exports.get(prep_name).ok_or("E_MODEL: exact signed E04 preparation export")?.object;
         let mh=*mechanisms.get(&mid.key().to_vec()).ok_or("E_MODEL: actual preparation mechanism")?;

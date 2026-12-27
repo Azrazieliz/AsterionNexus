@@ -733,12 +733,13 @@ pub(crate) fn regional_comparison(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         result["affineViewAlternatives"]=json!({"supported":supporting,"identityAssigned":false,"canonicalWrite":false});
         available=available.saturating_sub(256);output=output.saturating_add(256);
     }
-    let alternatives:[(&str,&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Option<Value>>);5]=[
+    let alternatives:[(&str,&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Option<Value>>);6]=[
         ("articulatedAtlas","articulatedEvidence",crate::visual_landmarks::articulated_evidence),
         ("polarAtlas","angularEvidence",crate::visual_landmarks::angular_evidence),
         ("registeredAtlas","registeredLocalEvidence",crate::visual_landmarks::registered_evidence),
         ("registeredAngularAtlas","registeredAngularEvidence",crate::visual_landmarks::registered_angular_evidence),
-        ("chromaticAtlas","chromaticEvidence",crate::visual_landmarks::chromatic_evidence)];
+        ("chromaticAtlas","chromaticEvidence",crate::visual_landmarks::chromatic_evidence),
+        ("curvedAngularAtlas","curvedAngularEvidence",crate::visual_landmarks::curved_evidence)];
     for (atlas,field,query) in alternatives{for (i,row) in rows.iter().enumerate(){
         if ranges[i].is_none()||row["regional"]["chart"].get(atlas).is_none(){continue;}
         b.check()?;

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 const SCHEMA:&str="asterion.character-registered-local-atlas/1";
 const ANGULAR_SCHEMA:&str="asterion.character-registered-angular-atlas/1";
-fn angular_seeds(matrix:&[Vec<Option<u32>>],cols:usize)->Vec<Pair>{
+pub(super) fn angular_seeds(matrix:&[Vec<Option<u32>>],cols:usize)->Vec<Pair>{
     fn nearest(values:impl Iterator<Item=Option<u32>>)->Option<usize>{
         let(mut best,mut runner,mut id)=(65,65,0);
         for(i,value)in values.enumerate(){let Some(d)=value else{continue;};
@@ -19,12 +19,12 @@ fn angular_seeds(matrix:&[Vec<Option<u32>>],cols:usize)->Vec<Pair>{
     let reverse=(0..cols).map(|j|nearest(matrix.iter().map(|row|row[j]))).collect::<Vec<_>>();
     matrix.iter().enumerate().filter_map(|(i,row)|nearest(row.iter().copied()).filter(|&j|reverse[j]==Some(i)).map(|j|(i,j))).collect()
 }
-fn angular_distances(a:&[Point],z:&[Point])->Vec<Vec<Option<u32>>>{
+pub(super) fn angular_distances(a:&[Point],z:&[Point])->Vec<Vec<Option<u32>>>{
     a.iter().map(|x|z.iter().map(|y|x.polar.zip(y.polar).and_then(|(u,v)|super::super::polar::distance(u,v))).collect()).collect()
 }
 
-fn fit_registered(a:&[Point],z:&[Point],members:&[usize],b:&mut Budget<'_>)->Result<Option<Vec<Pair>>>{fit_mode(a,z,members,false,b)}
-fn fit_mode(a:&[Point],z:&[Point],members:&[usize],angular:bool,b:&mut Budget<'_>)->Result<Option<Vec<Pair>>>{
+pub(super) fn fit_registered(a:&[Point],z:&[Point],members:&[usize],b:&mut Budget<'_>)->Result<Option<Vec<Pair>>>{fit_mode(a,z,members,false,b)}
+pub(super) fn fit_mode(a:&[Point],z:&[Point],members:&[usize],angular:bool,b:&mut Budget<'_>)->Result<Option<Vec<Pair>>>{
     if members.len()<5||z.len()<5{return Ok(Some(vec![]));}
     let pairs=(a.len()as u64).saturating_mul(z.len()as u64);
     let workspace=(a.len()as u64).saturating_add(z.len()as u64).saturating_mul(128).saturating_add(1024)

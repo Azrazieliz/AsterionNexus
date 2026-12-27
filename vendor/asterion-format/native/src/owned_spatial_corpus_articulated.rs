@@ -11,7 +11,13 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
     let visit=selection["window"].as_u64().ok_or("E_TYPE: actual articulated visit")?;
     let sha=decoded["sourceSha256"].as_str().filter(|s|s.len()==64).ok_or("E_INTEGRITY: exact articulated original")?;
     let phase=u64::from(u8::from_str_radix(&sha[..2],16)?);
-    let mode=(visit%3+phase%3)%3;if mode==0{return Ok(None);}
+    let reference=selection["articulatedReferenceCurriculum"]==wire::REFERENCE_MARKER;
+    if selection.get("articulatedReferenceCurriculum").is_some()&&!reference{return Err("E_TYPE: exact articulated reference curriculum".into());}
+    // Alternate visual and dropout lessons with source-stable phase. All
+    // historical V9 visits retain their original mode and reference zeros.
+    let cycle=if reference{(visit%5+phase%5)%5}else{(visit%3+phase%3)%3};
+    let mode=if cycle>2{cycle-2}else{cycle};if mode==0{return Ok(None);}
+    let request_visual=reference&&cycle>=3;
     b.with_live_scope(|b|{
         let events=&policy["surface"]["events"];let t=cap(events,"tokenCapacity")?;let brief=cap(events,"briefCapacity")?;
         let patch_policy=crate::owned_spatial_corpus_events::patch_policy(events)?;
@@ -25,7 +31,7 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         let doc=&decoded["document"];let scene=usize::try_from(doc["scene"].as_u64().unwrap_or(0))?;
         let subject=source_name(&doc["scenes"][scene]["extras"]["title"],brief).or_else(||source_name(&doc["scenes"][scene]["name"],brief))
             .or_else(||source_name(&doc["asset"]["extras"]["title"],brief)).unwrap_or_else(||names.join(", "));
-        let selected=usize::try_from((visit/3).wrapping_add(phase)%roster.parts.len()as u64)?;
+        let selected=usize::try_from((visit/if reference{5}else{3}).wrapping_add(phase)%roster.parts.len()as u64)?;
         let mut poses:Vec<Value>=Vec::new();let mut source_palettes:Vec<Vec<usize>>=Vec::new();let mut saved_page=None;
         let mut material_slots=BTreeMap::<Option<u64>,usize>::new();let mut materials=Vec::new();let mut joint_catalog=BTreeMap::<usize,Joint>::new();
         let mut provenance=Vec::new();let mut aggregate=0usize;
@@ -90,6 +96,27 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         // original accessor's metric transform, not merely close themselves.
         for(i,ordinal)in order.iter().enumerate(){let a=rows(&derived_binds[i])?;let z=rows(&joint_catalog[ordinal].bind)?;
             for r in 0..4{for k in 0..4{if (n(&a[r][k])?-n(&z[r][k])?).abs()>1e-5{return Ok(None);}}}}
+        // A current scene pose is not automatically the actual bind
+        // target. Only a measured shared identity mesh chart and every
+        // world joint times original inverse-bind closing to identity
+        // establishes a valid render-to-bind training pair.
+        let mut bind_matches_scene=false;
+        if reference{
+            use super::rig::{identity,mul,Matrix};
+            let unit=identity();
+            let mesh_ok=roster.parts.iter().all(|p|roster.worlds[p.node].is_some_and(|m|
+                (0..4).all(|r|(0..4).all(|k|(m[k][r]-unit[r][k]).abs()<=1e-6))));
+            bind_matches_scene=mesh_ok;
+            for ordinal in &order{
+                b.charge(256,c)?;
+                let Some(world)=roster.worlds[*ordinal]else{bind_matches_scene=false;break;};
+                let world:Matrix=std::array::from_fn(|r|std::array::from_fn(|k|world[k][r]));
+                let bind=&joint_catalog[ordinal].bind;let mut inverse=unit;
+                for r in 0..4{for k in 0..4{inverse[r][k]=n(&bind[r][k])?;}}
+                let residual=mul(world,inverse);
+                if (0..4).any(|r|(0..4).any(|k|(residual[r][k]-unit[r][k]).abs()>1e-5)){bind_matches_scene=false;break;}
+            }
+        }
         for(i,row)in poses.iter_mut().enumerate(){row["jointPalette"]=json!(source_palettes[i].iter().map(|v|slots[v]).collect::<Vec<_>>());}
         let layout=json!({"parts":poses,"materials":materials,"joints":required});let encoded=serde_json::to_string(&layout)?;
         if encoded.len()+1>t{return Ok(None);}
@@ -98,11 +125,17 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         let prompt=match prompt{Ok(v)=>v,Err(_)=>return Ok(None)};
         let text=if mode==1{encoded}else{saved_page.ok_or("E_INTERNAL: actual selected articulated page")?};
         let fields=text_fields(&text,&prompt,t,brief,policy,b)?;
-        Ok(Some(json!({"fields":fields,"source":{"schema":"asterion.e03-original-model-derived-views/1","originalSha256":sha,
+        let mut result=json!({"fields":fields,"source":{"schema":"asterion.e03-original-model-derived-views/1","originalSha256":sha,
             "patch":provenance[selected],"observations":[],"appearanceSurfaceTarget":{"actualOriginalDerived":true,"explicitReferenceDropout":true,
                 "nativeArticulatedHierarchy":{"schema":wire::MARKER,"mode":if mode==1{"layout"}else{"page"},"selectedPart":selected,
                     "layout":layout,"componentPatches":provenance,"aggregatePageBytes":aggregate,"completeOriginalSharedBindGeometry":true,
                     "actualTarget":serde_json::from_str::<Value>(&text)?,"sourcePrompt":prompt}},
-            "correspondenceTarget":null,"solidTarget":null,"sourceUnmodified":true,"physicalCalibrationClaimed":false,"independentEvaluation":false}})))
+            "correspondenceTarget":null,"solidTarget":null,"sourceUnmodified":true,"physicalCalibrationClaimed":false,"independentEvaluation":false}});
+        if reference{
+            result["source"]["appearanceSurfaceTarget"]["nativeArticulatedHierarchy"]["referenceCurriculum"]=json!(wire::REFERENCE_MARKER);
+            result["source"]["appearanceSurfaceTarget"]["nativeArticulatedHierarchy"]["actualSceneBindMatchesTarget"]=json!(bind_matches_scene);
+            result["source"]["appearanceSurfaceTarget"]["nativeArticulatedHierarchy"]["requestedVisualTeacher"]=json!(request_visual&&bind_matches_scene);
+        }
+        Ok(Some(result))
     })
 }

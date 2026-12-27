@@ -48,10 +48,20 @@ pub(crate) fn actual_articulated_teacher(sample:&Value,stage:&str,step:u64,check
         let source=&entry["sourceObservation"];let observation=&source["spatialObservation"];
         let appearance=&observation["appearanceSurfaceTarget"];let lesson=&appearance["nativeArticulatedHierarchy"];
         if lesson["schema"]!=crate::owned_geometry_articulated_hierarchy::MARKER||appearance["actualOriginalDerived"]!=true||
-            appearance["explicitReferenceDropout"]!=true||source["modality"]!="geometry"||source["claimsCanonicalTruth"]!=false||
+            source["modality"]!="geometry"||source["claimsCanonicalTruth"]!=false||
             observation["sourceUnmodified"]!=true||lesson["completeOriginalSharedBindGeometry"]!=true||
             source["sha256"]!=observation["originalSha256"]||!learned(&source["sha256"],&sample["evidence"]){continue;}
-        let mode=lesson["mode"].as_str().unwrap_or("");let target=&lesson["actualTarget"];
+        let mode=lesson["mode"].as_str().unwrap_or("");
+        let visual=appearance["explicitReferenceDropout"]==false&&appearance["exactRenderedSourceFaceUnion"]==true&&
+            lesson["referenceCurriculum"]==crate::owned_geometry_articulated_hierarchy::REFERENCE_MARKER&&
+            lesson["actualSceneBindMatchesTarget"]==true&&lesson["actualReferenceTeacher"]==true&&
+            lesson["sourceRenderedComponentPixels"].as_array().is_some_and(|pixels|{
+                let count=lesson["layout"]["parts"].as_array().map_or(0,Vec::len);
+                count>=2&&pixels.len()==count&&if mode=="layout"{pixels.iter().all(|p|p.as_u64().is_some_and(|n|n>0))}
+                    else{lesson["selectedPart"].as_u64().and_then(|i|usize::try_from(i).ok()).and_then(|i|pixels.get(i)).and_then(Value::as_u64).is_some_and(|n|n>0)}
+            })&&observation["observations"].as_array().is_some_and(|rows|rows.iter().any(|r|r["actualOriginalGlb"]==source["sha256"]&&r["visibleOriginalFacePixels"].as_u64().is_some_and(|n|n>0)));
+        if !visual&&appearance["explicitReferenceDropout"]!=true{continue;}
+        let target=&lesson["actualTarget"];
         let valid=match mode{
             "layout"=>target["parts"].as_array().is_some_and(|r|r.len()>=2&&r.iter().all(|r|r["jointPalette"].as_array().is_some_and(|v|!v.is_empty())))&&
                 target["joints"].as_array().is_some_and(|r|!r.is_empty())&&target["materials"].as_array().is_some_and(|r|!r.is_empty()),
@@ -59,7 +69,10 @@ pub(crate) fn actual_articulated_teacher(sample:&Value,stage:&str,step:u64,check
                 target["component"]["weights"].as_array().is_some_and(|r|!r.is_empty())&&target["component"]["joint_indices"].as_array().is_some_and(|r|!r.is_empty())&&target["requirements"].is_object(),
             _=>false,
         };
-        if valid{return Ok(Some((mode.to_owned(),json!({"schema":crate::owned_geometry_articulated_hierarchy::MARKER,"mode":mode,
+        if valid{
+            let role=if visual{format!("reference-{mode}")}else{mode.to_owned()};
+            let schema=if visual{crate::owned_geometry_articulated_hierarchy::REFERENCE_MARKER}else{crate::owned_geometry_articulated_hierarchy::MARKER};
+            return Ok(Some((role,json!({"schema":schema,"mode":mode,
             "sampleDigest":sample["sampleDigest"],"originalSha256":source["sha256"],"step":step,
             "teacherDigest":operative::digest("e03-consumed-actual-articulated-teacher/1",lesson)?}))));}
     }
@@ -80,13 +93,25 @@ pub(crate) fn inherited(current:&Value,previous:&Value,checkpoint:&Value)->Value
     inherited_for(current,previous,checkpoint,crate::owned_geometry_hierarchy::MARKER)
 }
 pub(crate) fn inherited_articulated(current:&Value,previous:&Value,checkpoint:&Value)->Value{
-    inherited_for(current,previous,checkpoint,crate::owned_geometry_articulated_hierarchy::MARKER)
+    let mut retained=inherited_for(current,previous,checkpoint,crate::owned_geometry_articulated_hierarchy::MARKER);
+    let evidence=&checkpoint["parameters"][PARAMETER]["acquisition"]["evidence"];
+    for mode in ROLES{
+        let name=format!("reference-{mode}");
+        if let Some(teacher)=[&current[&name],&previous[&name]].into_iter().find(|t|
+            t["schema"]==crate::owned_geometry_articulated_hierarchy::REFERENCE_MARKER&&t["mode"]==mode&&learned(&t["sampleDigest"],evidence)){
+            retained[&name]=teacher.clone();
+        }
+    }retained
 }
 pub(crate) fn eligible(current:&Value,previous:&Value,checkpoint:&Value)->bool{
     inherited(current,previous,checkpoint).as_object().is_some_and(|rows|ROLES.iter().all(|key|rows.contains_key(*key)))
 }
 pub(crate) fn eligible_articulated(current:&Value,previous:&Value,checkpoint:&Value)->bool{
     inherited_articulated(current,previous,checkpoint).as_object().is_some_and(|rows|ROLES.iter().all(|key|rows.contains_key(*key)))
+}
+pub(crate) fn eligible_articulated_reference(current:&Value,previous:&Value,checkpoint:&Value)->bool{
+    let retained=inherited_articulated(current,previous,checkpoint);
+    ROLES.iter().all(|role|retained.get(format!("reference-{role}")).is_some())
 }
 #[cfg(test)]mod tests{
  use super::*;
@@ -107,6 +132,22 @@ pub(crate) fn eligible_articulated(current:&Value,previous:&Value,checkpoint:&Va
   observed["preparation"][0]["sourceObservation"]["sha256"]=json!("forged");
   assert!(actual_teacher(&observed,"native-surface",8,&cp)?.is_none());
   Ok(())
+ }
+ #[test]fn actual_reference_teachers_need_visible_source_scope_and_consumed_weights()->Result<()>{
+  let lesson=json!({"schema":crate::owned_geometry_articulated_hierarchy::MARKER,"mode":"layout",
+    "referenceCurriculum":crate::owned_geometry_articulated_hierarchy::REFERENCE_MARKER,"actualSceneBindMatchesTarget":true,"actualReferenceTeacher":true,
+    "completeOriginalSharedBindGeometry":true,"sourceRenderedComponentPixels":[12,7],
+    "layout":{"parts":[{},{}]},"actualTarget":{"parts":[{"jointPalette":[0]},{"jointPalette":[0,1]}],"joints":[{}],"materials":[{}]}});
+  let mut sample=json!({"sampleDigest":"sample-root","evidence":["sample-root","original-root"],
+    "preparation":[{"sourceObservation":{"modality":"geometry","claimsCanonicalTruth":false,"sha256":"original-root",
+      "spatialObservation":{"originalSha256":"original-root","sourceUnmodified":true,"observations":[{"actualOriginalGlb":"original-root","visibleOriginalFacePixels":19}],
+        "appearanceSurfaceTarget":{"actualOriginalDerived":true,"explicitReferenceDropout":false,"exactRenderedSourceFaceUnion":true,"nativeArticulatedHierarchy":lesson}}}}]});
+  let cp=json!({"parameters":{(PARAMETER):{"acquisition":{"evidence":["sample-root"]}}}});
+  let(role,teacher)=actual_articulated_teacher(&sample,"native-surface",9,&cp)?.unwrap();
+  assert_eq!(role,"reference-layout");
+  assert!(!eligible_articulated_reference(&json!({"reference-layout":teacher}),&Value::Null,&cp));
+  sample["preparation"][0]["sourceObservation"]["spatialObservation"]["appearanceSurfaceTarget"]["nativeArticulatedHierarchy"]["sourceRenderedComponentPixels"]=json!([12,0]);
+  assert!(actual_articulated_teacher(&sample,"native-surface",9,&cp)?.is_none());Ok(())
  }
  #[test]fn publication_requires_both_actually_consumed_source_teachers(){
   let marker=crate::owned_geometry_hierarchy::MARKER;

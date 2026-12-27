@@ -204,11 +204,13 @@ internal object NexusCreatorPersonalLesson {
             }
             if(i==0&&fullPair!=null){
                 val pair=Json.parseToJsonElement(fullPair.getString("pair")).let{it as kotlinx.serialization.json.JsonObject}
-                require((pair.getValue("schema") as kotlinx.serialization.json.JsonPrimitive).content=="asterion.creator-construction-pair/1")
+                val schema=(pair.getValue("schema") as kotlinx.serialization.json.JsonPrimitive).content
+                require(schema in setOf("asterion.creator-construction-pair/1",NexusCreatorScopedFeedback.PAIR))
                 // Preserve exact scalar type (including integral-valued f64)
                 // and Unicode. Native code performs its own canonical encode.
-                val lesson=JSONObject().put("schema","asterion.creator-full-construction-lesson/2").put("role",role)
+                val lesson=JSONObject().put("schema",if(schema==NexusCreatorScopedFeedback.PAIR)NexusCreatorScopedFeedback.LESSON else "asterion.creator-full-construction-lesson/2").put("role",role)
                     .put("brief",pair.getValue("context").toString()).put("answer",pair.getValue("tree").toString())
+                if(schema==NexusCreatorScopedFeedback.PAIR)lesson.put("scope",pair.getValue("scope").toString())
                 literals[role]=literal(lesson)
                 continue
             }

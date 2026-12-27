@@ -5,6 +5,7 @@
 use super::super::super::{roots, storage, NoParents, Numeric};
 use super::*;
 
+#[path="bootstrap_creator_scoped.rs"]mod scoped;
 pub(super) struct Original {
     pub role: &'static str,
     pub mime: &'static str,
@@ -210,8 +211,12 @@ pub(super) fn bundle_identities(request:&Value,b:&mut Budget<'_>)->Result<BTreeS
             for key in ["sourceSha256","workSha256"]{ids.insert(nonempty(row,key)?.to_owned());}
             ids.insert(hash(&serde_json::to_vec(&json!([row["brief"],row["answer"]]))?));
         }
-    }else if matches!(lesson["schema"].as_str(),Some("asterion.creator-full-construction-lesson/1"|"asterion.creator-full-construction-lesson/2")){
+    }else if matches!(lesson["schema"].as_str(),Some("asterion.creator-full-construction-lesson/1"|"asterion.creator-full-construction-lesson/2"|"asterion.creator-scoped-construction-lesson/1")){
         ids.insert(hash(&serde_json::to_vec(&json!([lesson["brief"],lesson["answer"]]))?));
+        if lesson["schema"]=="asterion.creator-scoped-construction-lesson/1"{
+            let scope=parse(nonempty(&lesson,"scope")?.as_bytes(),b)?;
+            for key in ["fileSha256","workSha256"]{ids.insert(nonempty(&scope["independentTest"],key)?.to_owned());}
+        }
     }
     Ok(ids)
 }
@@ -230,16 +235,20 @@ pub(super) fn bundle_fields(request:&Value,lesson:&Value,page:&Value,b:&mut Budg
 /// signed source pair is projected here; the host never supplies tokens,
 /// a latent, a shortened context, or a manufactured optimizer target.
 pub(super) fn full_pair_fields(request: &Value, lesson: &Value, b: &mut Budget<'_>) -> Result<Value> {
-    exact(lesson, &["schema","role","brief","answer"])?;
-    let blueprint=lesson["schema"]=="asterion.creator-full-construction-lesson/2";
+    let scoped=lesson["schema"]=="asterion.creator-scoped-construction-lesson/1";
+    if scoped{exact(lesson,&["schema","role","brief","answer","scope"])?;}
+    else{exact(lesson, &["schema","role","brief","answer"])?;}
+    let blueprint=scoped||lesson["schema"]=="asterion.creator-full-construction-lesson/2";
     if (!blueprint&&lesson["schema"]!="asterion.creator-full-construction-lesson/1") || lesson["role"]!="native-construction" {
         return Err("E_EVIDENCE: exact full Creator pair required".into());
     }
     let source=&request["proposal"]["architecture"]["source"];
     let context=parse(nonempty(lesson,"brief")?.as_bytes(),b)?;
     let target=parse(nonempty(lesson,"answer")?.as_bytes(),b)?;
-    exact(&context,&["availableAssets","availableResources","fittedKnowledge","fittedResources","nativeKernels","observedMechanisms",
-        "retainedVocalKnowledge","semanticReferences","task"])?;
+    let mut context_fields=vec!["availableAssets","availableResources","fittedKnowledge","fittedResources","nativeKernels","observedMechanisms",
+        "retainedVocalKnowledge","semanticReferences","task"];
+    if scoped&&context.get("ownerExportPolicy").is_some(){context_fields.push("ownerExportPolicy");}
+    exact(&context,&context_fields)?;
     if context["task"]["objective"]["identity"].is_null() || !context["task"]["evidence"].is_array() ||
         !context["semanticReferences"].is_object() || !context["nativeKernels"].is_array() {
         return Err("E_EVIDENCE: actual complete constructor context".into());
@@ -260,10 +269,13 @@ pub(super) fn full_pair_fields(request: &Value, lesson: &Value, b: &mut Budget<'
     let extent=ctx.len().checked_add(count.checked_mul(2).ok_or("E_LIMIT: pair extent")?)
         .and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: pair extent")?;
     if extent as u64>maximum { return Err("E_RESOURCE: complete Constructor pair exceeds signed numerical sample grant".into()); }
+    let objectives=if scoped{let scope=parse(nonempty(lesson,"scope")?.as_bytes(),b)?;
+        scoped::targets(&context,&target,&scope,&compact,&answer,&labels,&lex,b)?}
+        else{labels[1..].to_vec()};
     Ok(json!({
         "brief_tokens":{"dtype":"int32","shape":[1,ctx.len()],"values":ctx},
         "tokens":{"dtype":"int32","shape":[1,count],"values":&labels[..count]},
-        "targets":{"dtype":"f32le","shape":[1,count],"values":&labels[1..]}
+        "targets":{"dtype":"f32le","shape":[1,count],"values":objectives}
     }))
 }
 
@@ -437,8 +449,9 @@ pub(super) fn page(
     } else {
         exact(page, &["stage", "fields", "evidence"])?;
     }
+    if role=="native-construction"&&lesson["schema"]=="asterion.creator-scoped-construction-lesson/1"{expected.push("scope");}
     exact(&lesson, &expected)?;
-    if matches!(lesson["schema"].as_str(),Some("asterion.creator-full-construction-lesson/1"|"asterion.creator-full-construction-lesson/2")) && role=="native-construction" {
+    if matches!(lesson["schema"].as_str(),Some("asterion.creator-full-construction-lesson/1"|"asterion.creator-full-construction-lesson/2"|"asterion.creator-scoped-construction-lesson/1")) && role=="native-construction" {
         exact(fields,&[])?;
         // Validate the actual raw pair before it can enter any optimizer.
         full_pair_fields(request,&lesson,b)?;

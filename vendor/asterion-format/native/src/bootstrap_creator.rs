@@ -75,7 +75,7 @@ pub(super) fn project_full_pair(request:&Value,role:&str,page:&mut Value,b:&mut 
     let lesson=parse(raw.as_bytes(),b)?;
     if evidence::is_bundle(&lesson){
         page["fields"]=evidence::bundle_fields(request,&lesson,page,b)?;
-    }else if matches!(lesson["schema"].as_str(),Some("asterion.creator-full-construction-lesson/1"|"asterion.creator-full-construction-lesson/2")) {
+    }else if matches!(lesson["schema"].as_str(),Some("asterion.creator-full-construction-lesson/1"|"asterion.creator-full-construction-lesson/2"|"asterion.creator-scoped-construction-lesson/1")) {
         page["fields"]=evidence::full_pair_fields(request,&lesson,b)?;
     }
     Ok(())
@@ -320,7 +320,7 @@ fn semantic_blueprint_training(request:&Value,b:&mut Budget<'_>)->Result<bool>{
     let Some(raw)=request["proposal"]["architecture"]["source"]["ownedAssets"]["initialCreator"]["lessons"]["native-construction"].as_str()
         else{return Ok(false);};
     let lesson=parse(raw.as_bytes(),b)?;
-    Ok(lesson["schema"]=="asterion.creator-full-construction-lesson/2"||evidence::is_bundle(&lesson))
+    Ok(matches!(lesson["schema"].as_str(),Some("asterion.creator-full-construction-lesson/2"|"asterion.creator-scoped-construction-lesson/1"))||evidence::is_bundle(&lesson))
 }
 // A corrective decode receives the actual structural deficiency alongside
 // the complete original evidence, never an evaluator's expected answer.
@@ -418,8 +418,18 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
                 "body":merge(variable("candidate"),record(json!({"composition":recovery})))});
             let fallback_search=merge(get(variable("fallback"),"/bounded_search"),record(json!({"compositionAttempt":unresolved})));
             let correction=creator_diagnostic_context(input.clone(),get(variable("composed"),"/bounded_search/composition"));
-            let fallback=json!({"op":"let","bindings":[{"name":"fallback","value":call("decode-one",vec![correction])}],
+            let whole_fallback=json!({"op":"let","bindings":[{"name":"fallback","value":call("decode-one",vec![correction])}],
                 "body":{"op":"creator.reconcile-proposals","original":variable("composed"),"revised":merge(variable("fallback"),record(json!({"bounded_search":fallback_search,"values":fallback_values})))}});
+            let compact=variable("compact_cross_source");
+            let actual_recovery=json!({"op":"let","bindings":[{"name":"compact_decoded","value":call("decode-one",vec![get(compact.clone(),"/context")])},
+                {"name":"compact_recovered","value":{"op":"creator.reconcile-cross-source-recovery","original":variable("composed"),
+                    "revised":variable("compact_decoded"),"plan":compact.clone()}}],
+                "body":{"op":"if","condition":get(variable("compact_recovered"),"/complete"),
+                    "then":variable("compact_recovered"),"else":whole_fallback.clone()}});
+            let fallback=json!({"op":"let","bindings":[{"name":"compact_cross_source","value":{"op":"creator.plan-cross-source-recovery",
+                "original":variable("composed"),"context":input.clone(),"tokenizer":constant(lex.clone()),"trainedContextSlots":constant(json!(trained))}}],
+                "body":{"op":"if","condition":{"op":"compare","operator":"ne","args":[compact,constant(Value::Null)]},
+                    "then":actual_recovery,"else":whole_fallback}});
             json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
                 "functions":{"decode-one":{"parameters":["context"],"body":one(variable("context"))}},
                 "body":{"op":"let","bindings":[{"name":"partition","value":{"op":"creator.partition-context-v3","context":input,
@@ -527,6 +537,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             // original context; no held-out result or generated answer enters it.
             fields.insert("sourceLocalRepair".into(),json!({"op":"get","value":variable("choice"),"path":"/composition/sourceLocalRepairHistory","default":constant(Value::Null)}));
             fields.insert("sourceRepairTeaching".into(),json!({"op":"get","value":variable("choice"),"path":"/sourceRepairTeaching","default":constant(Value::Null)}));
+            fields.insert("compactCrossSourceTeaching".into(),json!({"op":"get","value":variable("choice"),"path":"/compactCrossSourceTeaching","default":constant(Value::Null)}));
             let pair=fields.get_mut("trainingPair").and_then(|value|value["fields"].as_object_mut())
                 .ok_or("E_MODEL: actual Creator training context receipt")?;
             // The authored heavy-atom hierarchy is a source-bound native
@@ -554,6 +565,13 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             fields.insert("trainingPair".into(),json!({"op":"if","condition":{"op":"compare","operator":"eq","args":[
                 {"op":"get","value":variable("choice"),"path":"/composition/state","default":constant(Value::Null)},constant(json!("source-local-iterative-recovery"))]},
                 "then":scoped,"else":legacy_pair}));
+            let current_pair=fields["trainingPair"].take();
+            let compact_teaching=get(variable("choice"),"/compactCrossSourceTeaching");
+            let compact_pair=record(json!({"schema":constant(json!("asterion.creator-compact-cross-source-evidence/1")),
+                "tree":get(compact_teaching.clone(),"/tree"),"context":get(compact_teaching,"/context")}));
+            fields.insert("trainingPair".into(),json!({"op":"if","condition":{"op":"compare","operator":"eq","args":[
+                {"op":"get","value":variable("choice"),"path":"/composition/state","default":constant(Value::Null)},constant(json!("compact-cross-source-learned-recovery"))]},
+                "then":compact_pair,"else":current_pair}));
         }
         symbolically_bind(&mut program,&json!({"owner":ids["owner"],"direct-construction-decoder":decoder_id}))?;
         routing::bind(&mut program,&routed_heads,Some(&decoder_id),b)?;

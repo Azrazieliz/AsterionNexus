@@ -105,8 +105,9 @@ internal object NexusIndependentGeometrySeed {
             stage.delete()
         val old=Edition(namespace,checked.first,checked.second,file,NexusNativeTaskOptions.refreshAutomaticStorage(c,trust),checked.third,row.optJSONObject("enrollmentSuccessor"))
         val successor=row.optJSONObject("pendingEnrollment")?.optJSONObject("nativeReceipt")?.optJSONObject("enrollment")?.optString("newTier")?.takeIf{it.isNotEmpty()}?:when{
-            tier.endsWith("-source-brief-v7")->tier.replace("-source-brief-v7","-articulated-hierarchy-v9")
-            tier.endsWith("-hierarchy-v8")&&canAdvanceHierarchy(c,row)->tier.replace("-hierarchy-v8","-articulated-hierarchy-v9")
+            tier.endsWith("-source-brief-v7")->tier.replace("-source-brief-v7","-reference-articulation-v10")
+            tier.endsWith("-hierarchy-v8")&&canAdvanceHierarchy(c,row)->tier.replace("-hierarchy-v8","-reference-articulation-v10")
+            tier.endsWith("-articulated-hierarchy-v9")&&canAdvanceHierarchy(c,row)->tier.replace("-articulated-hierarchy-v9","-reference-articulation-v10")
             else->null
         }
         if(successor!=null&&!NexusNativeAcquisitionJobs.records(c).any{
@@ -118,7 +119,7 @@ internal object NexusIndependentGeometrySeed {
     internal fun hierarchyCoursePending(c:Context,parentRevision:String?):Boolean{
         val row=read(record(c))?:return false
         val tier=row.optString("spatialSourceTier")
-        return tier.endsWith("-source-brief-v7")||tier.endsWith("-hierarchy-v8")&&canAdvanceHierarchy(c,row)||
+        return tier.endsWith("-source-brief-v7")||(tier.endsWith("-hierarchy-v8")||tier.endsWith("-articulated-hierarchy-v9"))&&canAdvanceHierarchy(c,row)||
             parentRevision!=null&&row.optJSONObject("enrollmentSuccessor")?.optString("parentRevision")==parentRevision
     }
     private fun canAdvanceHierarchy(c:Context,row:JSONObject):Boolean{
@@ -162,7 +163,11 @@ internal object NexusIndependentGeometrySeed {
         val study=successor.getJSONObject("rolePreparations").getJSONArray("native-surface").getJSONObject(0)
             .getJSONObject("selection").getJSONObject("geometryViewStudy")
         require(study.getString("hierarchicalSurfaceCurriculum")=="actual-original-local-surface-hierarchy/8"&&study.getLong("hierarchyNameCapacity")>0)
-        if(tier.endsWith("-articulated-hierarchy-v9")){
+        if(tier.endsWith("-reference-articulation-v10")){
+            require(study.getString("articulatedReferenceCurriculum")=="actual-reference-conditioned-articulated-hierarchy/10")
+            study.remove("articulatedReferenceCurriculum")
+        }
+        if(!actual.getString("oldTier").endsWith("-articulated-hierarchy-v9")&&(tier.endsWith("-articulated-hierarchy-v9")||tier.endsWith("-reference-articulation-v10"))){
             require(study.getString("articulatedHierarchyCurriculum")=="actual-original-articulated-surface-hierarchy/9")
             study.remove("articulatedHierarchyCurriculum")
         }

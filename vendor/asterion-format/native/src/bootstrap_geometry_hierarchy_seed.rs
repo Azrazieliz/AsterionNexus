@@ -47,3 +47,28 @@ pub(super) fn derive_articulated(definition:&mut Value,tier:&str,b:&mut Budget<'
     definition["sourceTier"]["nativeArticulatedHierarchyCurriculum"]=json!(crate::owned_geometry_articulated_hierarchy::MARKER);
     b.charge(4096,0)?;Ok(())
 }
+
+/// V10 adds actual global rest-bind visual evidence to V9, without
+/// changing a single already learned parameter or source graph tensor.
+pub(super) fn derive_articulated_reference(definition:&mut Value,tier:&str,b:&mut Budget<'_>)->Result<()>{
+    let base=tier.strip_suffix("-reference-articulation-v10").filter(|v|matches!(*v,"professional"|"large"|"studio")).ok_or("E_TYPE: actual V10 reference source")?;
+    let previous=format!("{base}-articulated-hierarchy-v9");
+    if definition["profile"]!="E03"||definition["sourceTier"]["id"]!=previous{return Err("E_INTEGRITY: actual retained V9 source".into());}
+    let provider=definition["architecture"].as_str().ok_or("E_MODEL: actual reference articulation graph")?.to_owned();
+    let source=definition["programs"].as_array_mut().and_then(|rows|rows.iter_mut().find(|r|r["operation"]==provider))
+        .and_then(|r|r["program"]["body"]["bindings"].as_array_mut()).and_then(|rows|rows.iter_mut().find(|r|r["name"]=="source"))
+        .and_then(|r|r.pointer_mut("/value/args/0/value")).ok_or("E_MODEL: actual reference articulation source")?;
+    if source["nativeArticulatedHierarchyTraining"]!=crate::owned_geometry_articulated_hierarchy::MARKER||
+        source["nativeReferenceSurfaceTraining"]!="actual-image-conditioned-native-surface/1"{
+        return Err("E_INTEGRITY: actual V9 and reference source foundation".into())
+    }
+    let marker=crate::owned_geometry_articulated_hierarchy::REFERENCE_MARKER;
+    source["nativeArticulatedReferenceTraining"]=json!(marker);
+    let recipes=definition["geometryRolePreparations"]["native-surface"].as_array_mut().filter(|r|r.len()==1).ok_or("E_MODEL: actual reference articulation recipe")?;
+    let study=&mut recipes[0]["selection"]["geometryViewStudy"];
+    if study["articulatedHierarchyCurriculum"]!=crate::owned_geometry_articulated_hierarchy::MARKER{return Err("E_INTEGRITY: actual V9 source recipe".into());}
+    study["articulatedReferenceCurriculum"]=json!(marker);
+    definition["sourceTier"]["id"]=json!(tier);definition["sourceTier"]["derivedFromSourceTier"]=json!(previous);
+    definition["sourceTier"]["nativeArticulatedReferenceCurriculum"]=json!(marker);
+    b.charge(4096,0)?;Ok(())
+}

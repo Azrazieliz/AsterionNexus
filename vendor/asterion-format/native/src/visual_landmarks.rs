@@ -369,8 +369,8 @@ pub(crate) fn recurring(rows:&[Value],distinct:&[usize],b:&mut Budget<'_>)->Resu
     }
     // Additional assessed view families never replace existing rigid/
     // affine evidence, nor take its already reserved output and memory.
-    let additions:[(&str,fn(&[Value],&[usize],&mut Budget<'_>)->Result<Option<Value>>);5]=[
-        ("articulatedAtlas",affine::learn_articulated),("polarAtlas",affine::learn_polar),("registeredAtlas",affine::learn_registered),("registeredAngularAtlas",affine::learn_registered_angular),("chromaticAtlas",affine::learn_chromatic)];
+    let additions:[(&str,fn(&[Value],&[usize],&mut Budget<'_>)->Result<Option<Value>>);6]=[
+        ("articulatedAtlas",affine::learn_articulated),("polarAtlas",affine::learn_polar),("registeredAtlas",affine::learn_registered),("registeredAngularAtlas",affine::learn_registered_angular),("chromaticAtlas",affine::learn_chromatic),("curvedAngularAtlas",affine::learn_curved)];
     for (field,learn) in additions{
         let used=crate::native_program::value_bytes(&model,b.limits.memory_bytes,0)?;
         let limit=b.limits.work;
@@ -406,9 +406,9 @@ pub(crate) fn correspondence(model:&Value,query:&Value,b:&mut Budget<'_>)->Resul
             result["affineEvidence"]=b.with_memory_cap(free,|b|affine::compare(atlas,query,b))?;
         }else{result["affineEvidence"]=json!({"state":"resource-pending","identityClaim":false});}
     }
-    let additions:[(&str,&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Value>);5]=[
+    let additions:[(&str,&str,fn(&Value,&Value,&mut Budget<'_>)->Result<Value>);6]=[
         ("articulatedAtlas","articulatedEvidence",affine::compare_articulated),("polarAtlas","angularEvidence",affine::compare_polar),
-        ("registeredAtlas","registeredLocalEvidence",affine::compare_registered),("registeredAngularAtlas","registeredAngularEvidence",affine::compare_registered),("chromaticAtlas","chromaticEvidence",affine::compare_chromatic)];
+        ("registeredAtlas","registeredLocalEvidence",affine::compare_registered),("registeredAngularAtlas","registeredAngularEvidence",affine::compare_registered),("chromaticAtlas","chromaticEvidence",affine::compare_chromatic),("curvedAngularAtlas","curvedAngularEvidence",affine::compare_curved)];
     for (key,field,compare) in additions{
         let Some(atlas)=model.get(key)else{continue;};
         let used=crate::native_program::value_bytes(model,b.limits.memory_bytes,0)?
@@ -550,4 +550,8 @@ pub(crate) fn registered_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->
 
 pub(crate) fn registered_angular_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     if let Some(atlas)=model.get("registeredAngularAtlas"){Ok(Some(affine::compare_registered(atlas,query,b)?))}else{Ok(None)}
+}
+
+pub(crate) fn curved_evidence(model:&Value,query:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if let Some(atlas)=model.get("curvedAngularAtlas"){Ok(Some(affine::compare_curved(atlas,query,b)?))}else{Ok(None)}
 }
