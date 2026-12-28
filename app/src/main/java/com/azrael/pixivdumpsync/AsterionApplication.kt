@@ -78,6 +78,8 @@ class AsterionApplication:Application() {
             // together. Recover exact outstanding activations without blocking
             // launch or restoring an owner's paused/completed jobs.
             kotlin.concurrent.thread(name="nexus-native-continuation-recovery",isDaemon=true){
+                runCatching{com.asterion.nexus.NexusEpisodeRetirementScheduler.recover(applicationContext)}
+                    .onFailure{Log.w("NexusEpisode","Certified episode retirement recovery deferred")}
                 runCatching{com.asterion.nexus.NexusVerifiedOriginalCache.clearLegacy(applicationContext)}
                     .onFailure{Log.w("NexusStorage","Disposable original cache cleanup deferred")}
                 runCatching{com.asterion.nexus.NexusArtworkJobs.recover(applicationContext)}

@@ -5,7 +5,7 @@ import java.util.Locale
 /** Filename evidence is advisory. No selection, saved timeline or source
  * identity changes until the owner deliberately chooses a different order. */
 internal object NexusEpisodeOrder {
-    const val mp4Policy="Automatic MP4 uses one main audio track, or mute if the tracks cannot be combined. Subtitles and alternate tracks stay in the originals."
+    const val mp4Policy="Automatic MP4 uses one main audio track. Fused originals are retired after the complete saved assembly is certified; originals with unpreserved unique tracks or scenes remain intact."
     data class Plan(val indices:List<Int>,val title:String?,val recognized:Boolean,
                     val notes:List<String> = emptyList()) {
         val changesOrder get()=recognized && indices.indices.any { indices[it]!=it }

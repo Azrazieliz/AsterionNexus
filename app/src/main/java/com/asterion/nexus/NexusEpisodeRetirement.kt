@@ -1,0 +1,233 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.media.MediaExtractor
+import android.util.AtomicFile
+import com.openlocal.office.core.FgPermanentStorage
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxSearchIndex
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.InterruptedIOException
+import com.asterion.nexus.NexusDownloadV11Contract.Receipt
+
+/** Retirement is an independent, durable consequence of a certified
+ * assembly, never a renderer cleanup or an instruction derived from names. */
+internal object NexusEpisodeRetirement {
+    private val recovery=NexusDownloadV11RetirementRecovery
+    private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Episode retirement paused")}
+    private fun root(c:Context)=File(c.noBackupFilesDir,"episode-source-retirement").canonicalFile.also{require(it.isDirectory||it.mkdirs()||it.isDirectory)}
+    private fun file(c:Context,sha:String,location:Long)=AtomicFile(File(root(c),"$sha-$location.json")).also{require(NexusAssemblyRequest.HEX.matches(sha)&&location>0)}
+    private fun read(c:Context,sha:String,location:Long):JSONObject?{val f=file(c,sha,location);if(!f.baseFile.isFile&&!File(f.baseFile.path+".bak").isFile)return null
+        return JSONObject(f.readFully().toString(Charsets.UTF_8)).also{require(it.getString("outputSha")==sha&&it.getLong("outputLocation")==location)}}
+    private fun save(c:Context,row:JSONObject){val a=file(c,row.getString("outputSha"),row.getLong("outputLocation"));val out=a.startWrite();try{out.write(row.toString().toByteArray(Charsets.UTF_8));a.finishWrite(out)}catch(t:Throwable){a.failWrite(out);throw t}}
+    private fun receipt(r:NexusRegistry.RemoteLocation)=Receipt(r.account,r.path,r.fsId,r.length,r.sha256,r.md5)
+    private fun json(r:Receipt)=JSONObject().put("account",r.account).put("path",r.path).put("id",r.remoteId).put("bytes",r.bytes).put("sha256",r.sha256).put("md5",r.checksum)
+    private fun receipt(r:JSONObject)=Receipt(r.getString("account"),r.getString("path"),r.getLong("id"),r.getLong("bytes"),r.getString("sha256"),r.getString("md5"))
+    private fun same(r:Receipt,actual:NexusRegistry.RemoteLocation)=r.account==actual.account&&r.remoteId==actual.fsId&&r.sha256==actual.sha256&&r.bytes==actual.length&&r.checksum.equals(actual.md5,true)
+    private fun rows(j:JSONObject)=j.getJSONArray("sources").let{a->(0 until a.length()).map(a::getJSONObject)}
+    private fun allTerminal(j:JSONObject)=rows(j).all{recovery.terminal(it.getString("state"))}
+    private fun journal(c:Context,id:String,encoded:Boolean):ByteArray{
+        require(NexusAssemblyRequest.HEX.matches(id));val f=File(File(c.filesDir,if(encoded)"nexus-video-projects" else "nexus-assemblies"),"$id.json")
+        return AtomicFile(f).openRead().use{it.readBytes()}
+    }
+    private fun fullTrackSource(source:NexusVideoExport.Source,encoded:Boolean):Boolean{
+        if(source.otherTracks!=0||source.audioTracks.size>1)return false
+        if(!encoded)return true // exact remux already verifies every admitted packet
+        // The editing clock is whole milliseconds. Reject a unique extra
+        // audio tail, an unknown duration or a packet outside that clock.
+        val end=Math.multiplyExact(source.duration,1000L);val r=MediaExtractor()
+        try{r.setDataSource(source.file.absolutePath)
+            if(r.trackCount!=1+source.audioTracks.size)return false
+            for(i in 0 until r.trackCount){val f=r.getTrackFormat(i);if(!f.containsKey("durationUs")||f.getLong("durationUs")>end+999L)return false;r.selectTrack(i)}
+            while(r.sampleTrackIndex>=0){active{false};if(r.sampleTime>=end)return false;if(!r.advance())break}
+            return true
+        }finally{r.release()}
+    }
+    private data class MemberKey(val season:Int?,val number:Int,val sha:String,val location:Long,val name:String)
+    private fun key(m:NexusEpisodeMembership.Member)=MemberKey(m.season,m.number,m.sha,m.location,m.name)
+    /** Must be called while the exact automatic/reviewed-automatic sources
+     * remain admitted in the existing staging lease. Never enroll generic
+     * timeline exports. Admission does not perform any remote mutation. */
+    fun admit(c:Context,item:NexusRegistry.Item,ids:List<String>,locations:List<Long>,journal:String,encoded:Boolean):Boolean{
+        if(ids.size<2||ids.size!=locations.size||ids.distinct().size!=ids.size||locations.distinct().size!=locations.size)return false
+        val reg=NexusRegistry(c);require(NexusEpisodeOutput.journal(reg,item,journal.takeIf{encoded})==journal)
+        val raw=journal(c,journal,encoded);val digest=NexusAssemblyRequest.digest(raw);val proof=JSONObject(raw.toString(Charsets.UTF_8))
+        require(proof.getString("state")=="INDEXED"&&NexusMediaOutputProof.read(proof).let{it.sha256()==item.sha256&&it.bytes()==item.length})
+        require(if(encoded)proof.getString("validation")=="track, duration and representative decode" else proof.getString("validation")=="exact-packet-equality/1")
+        NexusEpisodeJoinReview.requireLocations(proof,ids,locations,encoded)
+        val intervals=NexusEpisodeJoinReview.intervals(proof,encoded).map{NexusEpisodeRetirementProof.Span(it.sha,it.from,it.until,it.start,it.end,it.track)}
+        require(intervals.map{it.sha}.distinct()==ids)
+        val existing=read(c,item.sha256,item.locationId)
+        if(existing!=null){require(existing.getString("journal")==journal&&existing.getString("journalDigest")==digest);return true}
+        val membership=NexusEpisodeMembership.read(c,item)
+        val pins=proof.getJSONArray("source_locations");val pinBy=(0 until pins.length()).associate{pins.getJSONObject(it).getString("sha256") to pins.getJSONObject(it)}
+        val sources=ids.zip(locations).map{(sha,location)->
+            active{false};val source=NexusVideoExport.sourceAt(c,sha,location);val remote=reg.exactVerifiedCloudLocation(source.item)
+            require(NexusCorpusProtocol.canonical(NexusVideoExport.locationPin(source.item,remote))==NexusCorpusProtocol.canonical(pinBy.getValue(sha)))
+            source to remote
+        }
+        val sourceMembership=sources.map{(s,_)->NexusEpisodeMembership.forSource(c,s.item)}
+        val expected=sources.mapIndexed{i,(s,_)->sourceMembership[i]?.members?.map(::key)?:listOfNotNull(NexusEpisodeOrder.episode(s.item.displayName)?.let{
+            MemberKey(it.season,it.number,s.item.sha256,s.item.locationId,s.item.displayName)})}.flatten()
+        // Numbered membership is optional for an explicitly selected
+        // sequence. Do not invent labels for unnumbered originals; exact
+        // ordered renderer pins and receipt still prove their membership.
+        if(membership!=null&&expected!=membership.members.map(::key))return false
+        if(membership==null&&sourceMembership.any{it!=null})return false
+        val exactRows=if(encoded)null else proof.getJSONArray("sources")
+        val facts=sources.mapIndexed{i,(s,_)->
+            val spans=intervals.filter{it.sha==s.item.sha256};val track=spans.map{it.audioTrack}.distinct().single()
+            val rawDuration=exactRows?.getJSONObject(i)?.optLong("source_duration_us",0L)?:0L
+            if(!encoded&&spans.any{it.from!=0L||it.until!=null}&&rawDuration<=1L)return false
+            val duration=if(!encoded&&rawDuration>1L)rawDuration else Math.multiplyExact(s.duration,1000L)
+            val all=fullTrackSource(s,encoded)&&track==(s.audioTracks.singleOrNull()?.index?:-1)
+            NexusEpisodeRetirementProof.Source(s.item.sha256,duration,track,all)
+        }
+        val covered=if(encoded)NexusEpisodeRetirementProof.encodedComplete(facts,intervals,proof.optJSONArray("review_evidence")?:JSONArray(),proof.getBoolean("mute"))
+            else NexusEpisodeRetirementProof.exactComplete(facts,intervals,NexusEpisodeRetirementProof.repeats(proof.optJSONArray("exact_repeat_proofs")?:JSONArray()))
+        if(!covered)return false
+        val certificate=NexusAssemblyRequest.digest(("episode-retirement/1:"+item.sha256+":"+item.locationId+":"+digest).toByteArray())
+        val entries=JSONArray()
+        for(i in sources.indices){
+            val (source,remote)=sources[i];val fact=facts[i];val spans=intervals.filter{it.sha==source.item.sha256}
+            val entry=JSONObject().put("sha",source.item.sha256).put("location",source.item.locationId).put("name",source.item.displayName)
+                .put("durationUs",fact.durationUs).put("spans",JSONArray(spans.map(NexusEpisodeRetirementProof::json))).put("state","held")
+            val prior=sourceMembership[i];val span=spans.singleOrNull()
+            // A recovered prior assembly is only disposable when its entire
+            // exact timeline survives and its full ordered member map shifts
+            // deterministically into the new member roster.
+            val priorEnd=prior?.members?.flatMap{it.outputRangesUs}?.maxOfOrNull{it.second}
+            val priorFull=prior==null||span!=null&&span.from==0L&&(span.until==null||span.until==fact.durationUs)&&priorEnd!=null&&
+                span.outputUntil-span.outputFrom==priorEnd&&prior.members.all{m->m.outputRangesUs.isNotEmpty()&&membership?.members?.singleOrNull{key(it)==key(m)}?.outputRangesUs==
+                    m.outputRangesUs.map{(a,b)->(a+span.outputFrom) to (b+span.outputFrom)}}
+            when{
+                !fact.allTracks->entry.put("reason","Original has unique or unresolved tracks/ranges")
+                remote==null->entry.put("reason","Not an exact selected TeraBox original")
+                remote.pinned->entry.put("reason","Original has an independent offline pin")
+                !priorFull->entry.put("reason","Previous assembly's full membership mapping is not certified")
+                else->{
+                    val cloud=FgTeraboxClient.forScope(c,remote.account);val pin=NexusViewerOriginalPin().bind(remote.account,remote.path,remote.length,null,cloud.selectedFileMetadata(remote.path))
+                    pin.requireRetained(remote.account,remote.path,remote.fsId,remote.length,remote.md5)
+                    entry.put("state","published").put("old",json(receipt(remote))).put("admittedModified",pin.revision.modified)
+                        .put("outputDurationUs",intervals.last().outputUntil)
+                        .put("priorAssembly",prior!=null)
+                }
+            };entries.put(entry)
+        }
+        val row=JSONObject().put("schema","nexus-episode-retirement/1").put("certificate",certificate).put("journal",journal).put("journalDigest",digest)
+            .put("encoded",encoded).put("outputSha",item.sha256).put("outputLocation",item.locationId).put("outputBytes",item.length).put("outputDurationUs",intervals.last().outputUntil).put("sources",entries)
+        save(c,row);return true
+    }
+    fun pendingOutputs(c:Context):List<Pair<String,Long>> = root(c).listFiles().orEmpty().filter{it.name.endsWith(".json")}.mapNotNull{f->runCatching{
+        val j=JSONObject(AtomicFile(f).readFully().toString(Charsets.UTF_8));val sha=j.getString("outputSha");val loc=j.getLong("outputLocation")
+        require(f==file(c,sha,loc).baseFile&&j.getString("schema")=="nexus-episode-retirement/1");if(allTerminal(j))null else sha to loc
+    }.getOrNull()}
+    fun status(c:Context,item:NexusRegistry.Item):String?=read(c,item.sha256,item.locationId)?.let{j->
+        val r=rows(j);val done=r.count{it.getString("state")=="retired"};val held=r.count{it.getString("state")=="held"};val uncertain=r.count{it.getString("state")=="unavailable-unacknowledged"}
+        val pending=r.size-done-held-uncertain
+        "Sources retired: $done · retained: $held"+(if(uncertain>0)" · previous location unavailable, deletion unconfirmed: $uncertain" else "")+(if(pending>0)" · awaiting verification: $pending" else "")
+    }
+    private fun outputReceipt(c:Context,item:NexusRegistry.Item,reg:NexusRegistry,owner:com.openlocal.office.core.FgPermanentStorage.Owner):Receipt?{
+        val selected=NexusEpisodePublication.read(c,item)
+        val remote=if(selected!=null){
+            if(!NexusEpisodePublication.verified(c,item))return null
+            val row=NexusEpisodePublication.row(c,item)?:return null;val id=row.fsId?:return null
+            reg.remote(owner.browser,id)?.takeIf{it.path==row.path&&it.md5.equals(row.md5,true)&&it.length==row.size}
+        }else{
+            // Generic publication has no episode-specific destination. The
+            // exact registered full-byte original is sufficient only when
+            // unambiguous in the permanent account; reopen it before delete.
+            reg.verifiedCloudLocations(item.sha256).filter{it.account==owner.browser&&it.length==item.length}.singleOrNull()
+        }?:return null
+        return receipt(remote).takeIf{it.sha256==item.sha256&&it.bytes==item.length&&reg.hasVerifiedCloudLocation(remote.account,remote.fsId,remote.path,remote.length,remote.md5,remote.sha256)}
+    }
+    fun process(c:Context,item:NexusRegistry.Item,stop:()->Boolean):Boolean{
+        val j=read(c,item.sha256,item.locationId)?:return true
+        if(allTerminal(j))return true
+        val certificate=j.getString("certificate")
+        require(NexusAssemblyRequest.digest(journal(c,j.getString("journal"),j.getBoolean("encoded")))==j.getString("journalDigest"))
+        val owner=FgPermanentStorage.current(c)?.takeUnless{it.paused||it.expired}?:return false
+        val reg=NexusRegistry(c);val cloud=FgTeraboxClient.forScope(c,owner.browser)
+        val output=if(j.has("outputReceipt"))receipt(j.getJSONObject("outputReceipt"))else outputReceipt(c,item,reg,owner)?:return false
+        require(output.account==owner.browser&&output.sha256==item.sha256&&output.bytes==item.length)
+        // Recover already committed local cleanup even if a subsequent
+        // extension changed the live output, before requiring fresh output.
+        NexusDownloadV11Store(c).use{store->
+            fun local(entry:JSONObject,old:Receipt,result:NexusDownloadV11RetirementRecovery.Resolution){
+                if(!store.finishEpisodeRetirement(old,output,certificate,result))return
+                if(reg.retireEpisodeSourceLocation(old.account,old.remoteId,old.sha256,old.bytes,old.checksum,output.sha256,certificate,result.path,result.observedAt))
+                    FgTeraboxSearchIndex(c,cloud,old.account,null).use{it.noteFileDeparture(old.account,result.path,old.remoteId,old.bytes,old.checksum)}
+                else entry.put("registryLocationRetained",true)
+                entry.put("state",result.cause.terminal);save(c,j)
+            }
+            for(entry in rows(j).filter{!recovery.terminal(it.getString("state"))}){
+                val old=receipt(entry.getJSONObject("old"));val done=store.episodeRetirement(old,output,certificate)?.resolution?:continue
+                recovery.recoverCommitted(entry,old,reg.remote(old.account,old.remoteId)?.path,done,System.currentTimeMillis());save(c,j)
+                NexusPublicationLock.withFolderLock(c.filesDir,old.account,done.path.substringBeforeLast('/').ifEmpty{"/"},stop){local(entry,old,done)}
+            }
+            if(allTerminal(j))return true
+            // One complete verified readback per pass (the publication
+            // helper reuses its exact revision proof on subsequent passes).
+            if(!NexusDownloadV11Publication.verify(c,output,stop))return false
+            val currentOutput=reg.remote(output.account,output.remoteId)?:return false
+            require(same(output,currentOutput));val outPin=NexusViewerOriginalPin().bind(output.account,currentOutput.path,output.bytes,null,cloud.selectedFileMetadata(currentOutput.path));outPin.requireRetained(output.account,currentOutput.path,output.remoteId,output.bytes,output.checksum)
+            if(!j.has("outputReceipt")){j.put("outputReceipt",json(output));save(c,j)}
+            for(entry in rows(j).filter{!recovery.terminal(it.getString("state"))}){
+                active(stop);if(NexusRounderPlaybackActivity.editionPlayerActive())return false
+                val old=receipt(entry.getJSONObject("old"));require(old.account==owner.browser&&old.remoteId!=output.remoteId)
+                val phase=recovery.step(entry.getString("state"));val recorded=recovery.resolution(entry)
+                val current=reg.remote(old.account,old.remoteId)
+                val replacement=NexusEpisodeReplacement.load(c,item)
+                val isPrior=replacement?.prior?.let{it.browser==old.account&&it.id==old.remoteId&&it.sha==old.sha256&&it.bytes==old.bytes&&it.md5.equals(old.checksum,true)}==true
+                val backup=if(isPrior&&replacement?.completed==true&&entry.optBoolean("priorAssembly"))NexusCloudOperations.target(replacement.prior.path.substringBeforeLast('/').ifEmpty{"/"},replacement.backupName)else null
+                val allowedPath=backup?:old.path
+                val path=recorded?.path?:if(phase==NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE)recovery.requestPath(entry,old,current?.path)else allowedPath
+                if(path.isNullOrEmpty())continue
+                NexusPublicationLock.withFolderLocks(c.filesDir,old.account,listOf(path.substringBeforeLast('/').ifEmpty{"/"},currentOutput.path.substringBeforeLast('/').ifEmpty{"/"}),stop){
+                    active(stop);if(NexusRounderPlaybackActivity.editionPlayerActive())return@withFolderLocks
+                    outPin.qualifiedRevision().requireDetails(cloud.selectedFileMetadata(currentOutput.path))
+                    if(!store.reserveEpisodeRetirement(old,output,certificate,entry.getLong("location"),item.locationId,entry.toString())){
+                        if(phase==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD){entry.put("state","held").put("reason","Independent source membership or custody must be retained");save(c,j)}
+                        return@withFolderLocks
+                    }
+                    try{
+                        if(recorded!=null){local(entry,old,recorded);return@withFolderLocks}
+                        if(phase==NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE){
+                            if(cloud.confirmedPathAbsent(old.account,path)){
+                                val result=recovery.observeAbsence(entry,path,System.currentTimeMillis());save(c,j);local(entry,old,result);return@withFolderLocks
+                            }
+                            if(entry.getString("state")=="delete-accepted")return@withFolderLocks
+                        }
+                        val source=reg.findLocation(entry.getLong("location"),old.sha256)?:return@withFolderLocks
+                        val actual=reg.exactVerifiedCloudLocation(source)
+                        if(actual==null||!same(old,actual)||actual.path!=allowedPath||actual.path!=path||actual.pinned||isPrior&&backup==null){
+                            if(phase==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD){entry.put("state","held").put("reason","Exact selected source moved, changed or remains independently retained");save(c,j)}
+                            return@withFolderLocks
+                        }
+                        val pin=NexusViewerOriginalPin().bind(old.account,path,old.bytes,null,cloud.selectedFileMetadata(path));pin.requireRetained(old.account,path,old.remoteId,old.bytes,old.checksum)
+                        val revision=pin.qualifiedRevision()
+                        if(phase==NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE&&!recovery.mayRetryPresent(entry,revision))return@withFolderLocks
+                        if(phase==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD&&backup==null&&revision.modified!=entry.getLong("admittedModified")){
+                            entry.put("state","held").put("reason","Source revision changed since certified assembly");save(c,j);return@withFolderLocks
+                        }
+                        if(!reg.preserveEpisodeRetirement(source,item,actual,currentOutput,revision,certificate,entry.toString())){
+                            if(phase==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD){entry.put("state","held").put("reason","Independent source history or derivative must remain available");save(c,j)}
+                            return@withFolderLocks
+                        }
+                        active(stop);if(NexusRounderPlaybackActivity.editionPlayerActive())return@withFolderLocks
+                        outPin.qualifiedRevision().requireDetails(cloud.selectedFileMetadata(currentOutput.path))
+                        recovery.request(entry,old,revision);save(c,j)
+                        if(!store.markEpisodeRetirementStarted(old,output,certificate))return@withFolderLocks
+                        cloud.deleteSelectedCloud(old.account,revision,old.checksum)
+                        entry.put("state","delete-accepted");save(c,j)
+                        if(!cloud.confirmedPathAbsent(old.account,path))return@withFolderLocks
+                        val result=recovery.observeAbsence(entry,path,System.currentTimeMillis());save(c,j);local(entry,old,result)
+                    }finally{store.releaseEpisodeRetirement(old,output,certificate)}
+                }
+            }
+        }
+        return allTerminal(j)
+    }
+}

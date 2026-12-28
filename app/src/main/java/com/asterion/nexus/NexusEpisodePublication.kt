@@ -64,7 +64,7 @@ internal object NexusEpisodePublication {
         if(replacement!=null){
             val existing=NduCloudQueue(c).use{it.phonePublication(uri,folder.upload,remoteName,folder.id)}
             if(existing!=null&&existing.receiptValid&&existing.sha256==item.sha256&&existing.size==item.length){
-                NexusEpisodeReplacement.schedule(c,item);NduCloudScheduler.requestImmediate(c);return existing
+                NexusEpisodeReplacement.schedule(c,item);NexusEpisodeRetirementScheduler.schedule(c,item);NduCloudScheduler.requestImmediate(c);return existing
             }
         }
         val edition=NexusPhoneUpload.edition(c,NexusLibraryProvider.uriForItem(c,item)).let{
@@ -87,6 +87,7 @@ internal object NexusEpisodePublication {
         val row=NexusPhoneUpload.prepare(c,folder,edition,stop){_,_->}
         NduCloudScheduler.requestImmediate(c)
         if(replacement!=null)NexusEpisodeReplacement.schedule(c,item)
+        NexusEpisodeRetirementScheduler.schedule(c,item)
         return row
     }
     fun row(c:Context,item:NexusRegistry.Item):NduCloudQueue.NexusPublication?{
@@ -102,7 +103,7 @@ internal object NexusEpisodePublication {
     }==true
     fun status(c:Context,item:NexusRegistry.Item):String{
         val row=row(c,item)
-        return when{
+        val publication=when{
             row==null->"Saved MP4 · TeraBox upload pending"
             verified(c,item)->"Saved and verified in TeraBox"
             row.state=="VERIFIED"&&NexusEpisodeReplacement.load(c,item)!=null->
@@ -112,6 +113,8 @@ internal object NexusEpisodePublication {
             row.state=="PAUSED"->"Saved MP4 · upload paused"
             else->"Saved MP4 · upload "+row.state.lowercase()
         }
+        val retirement=NexusEpisodeRetirement.status(c,item)
+        return if(retirement.isNullOrBlank())publication else "$publication · $retirement"
     }
     fun offer(a:Activity,item:NexusRegistry.Item){
         val prior=runCatching{read(a.applicationContext,item)}.getOrNull()

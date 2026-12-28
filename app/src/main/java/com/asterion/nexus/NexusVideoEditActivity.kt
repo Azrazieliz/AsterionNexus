@@ -1056,6 +1056,8 @@ class NexusVideoEditActivity:ComponentActivity(){
         if(!saveDraft(true)){status.text=draftProblem?:"Could not retain the exact export timeline";return}
         val reviewEvidence=reviewLog.toString()
         val selectedLocations=rows.associate{it.source.item.sha256 to it.source.item.locationId}
+        val retirementIds=clips.map{it.sha}.distinct()
+        val retireAssembly=automaticEditor&&retirementIds.size>1
         val retained=if(intent.action==RESUME)(draftSelection?:return) else null
         val reviewedTracks=trackScope(rows)
         running=true;cancel.set(false);renderRows();exportButton.isEnabled=false;highlightButton.isEnabled=false;repeatsButton.isEnabled=false;cancelButton.isEnabled=true
@@ -1063,16 +1065,39 @@ class NexusVideoEditActivity:ComponentActivity(){
         status.text="Preparing export…\n"+summary
         worker.execute{
             val result=runCatching{
+                var journal:String?=null
                 val item=NexusVideoExport.exportTimeline(applicationContext,name,clips,profile,cancel,reviewEvidence,
-                    ownerEdit=true,locations=selectedLocations,reviewedTracks=reviewedTracks,retained=retained){percent->
+                    ownerEdit=true,locations=selectedLocations,onJournal={journal=it},reviewedTracks=reviewedTracks,retained=retained){percent->
                     runOnUiThread{if(!isDestroyed)status.text="Exporting · $percent%"}
                 }
                 // A failed cloud reservation does not undo a finished,
                 // readback-verified local export. Keep the two outcomes
                 // distinct and never query provider state on the UI thread.
+                if(retireAssembly)runCatching{
+                    val proof=NexusEpisodeOutput.journal(NexusRegistry(applicationContext),item,checkNotNull(journal))
+                    val locations=retirementIds.map{selectedLocations.getValue(it)}
+                    if(NexusEpisodeRetirement.admit(applicationContext,item,retirementIds,locations,proof,true))
+                        NexusEpisodeRetirementScheduler.schedule(applicationContext,item)
+                }.onFailure{android.util.Log.w("NexusEpisode","Reviewed source retirement not admitted: "+it.javaClass.simpleName)}
                 val publication=runCatching{
-                    NexusCloudPublication.enqueueIfConnected(applicationContext,item)
-                    NexusCloudPublication.status(applicationContext,item)
+                    val app=applicationContext
+                    // A reviewed automatic assembly uses the same exact
+                    // source-folder publication path as the background
+                    // assembler. A generic video edit remains non-destructive.
+                    val registry=NexusRegistry(app)
+                    val originals=retirementIds.mapNotNull{sha->registry.findLocation(selectedLocations.getValue(sha),sha)}
+                    val cloud=originals.mapNotNull(registry::exactVerifiedCloudLocation)
+                    val parent=cloud.map{it.account to it.path.substringBeforeLast('/',"")}.distinct().singleOrNull()
+                    if(retireAssembly&&cloud.size==retirementIds.size&&parent!=null&&parent.second.isNotBlank()){
+                        NexusEpisodePublication.retain(app,item,parent.first,parent.second)
+                        NexusEpisodePublication.prepare(app,item,false){cancel.get()}
+                        NexusEpisodePublication.status(app,item)
+                    }else{
+                        NexusCloudPublication.enqueueIfConnected(app,item)
+                        val status=NexusCloudPublication.status(app,item)
+                        val retirement=NexusEpisodeRetirement.status(app,item)
+                        if(retirement.isNullOrBlank())status else "$status · $retirement"
+                    }
                 }.getOrDefault("MP4 saved in Library. TeraBox status is unavailable.")
                 Triple(item,publication,NexusMediaEditionUpload.available(applicationContext,item))
             }
@@ -1082,19 +1107,21 @@ class NexusVideoEditActivity:ComponentActivity(){
                 for(control in listOf(titleField,resolution,bitrate,codec,mute,acceptTrackSelection))control.isEnabled=true
                 result.onSuccess{(item,publication,canUpload)->
                     status.text=publication
-                    showOutput(item,summary,publication,canUpload)
+                    showOutput(item,summary,publication,canUpload,retireAssembly)
                 }.onFailure{status.text="Export incomplete: "+it.message}
             }
         }
     }
-    private fun showOutput(item:NexusRegistry.Item,summary:String,publication:String,canUpload:Boolean){
+    private fun showOutput(item:NexusRegistry.Item,summary:String,publication:String,canUpload:Boolean,retireAssembly:Boolean){
         val uri=NexusLibraryProvider.uriForItem(this,item)
         val output=android.app.AlertDialog.Builder(this).setTitle("Video output")
-            .setMessage(item.displayName+"\n"+summary+"\nOriginals retained.\n"+publication)
+            .setMessage(item.displayName+"\n"+summary+"\n"+
+                (if(retireAssembly)"Certified assembly sources retire only after verified cloud saving." else "Originals retained.")+"\n"+publication)
             .setPositiveButton("Open"){_,_->NexusFileOpen.open(this,uri,item.mime,item.displayName)}
             .setNegativeButton("Close",null)
         if(canUpload)output.setNeutralButton("Upload to TeraBox"){_,_->
-            NexusPhoneUploadActions.offerEdition(this,uri)
+            if(retireAssembly)NexusEpisodePublication.offer(this,item)
+            else NexusPhoneUploadActions.offerEdition(this,uri)
         }
         output.show()
     }

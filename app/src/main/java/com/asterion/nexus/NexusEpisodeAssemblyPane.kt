@@ -19,6 +19,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -470,7 +471,7 @@ internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit,
                         style = MaterialTheme.typography.bodySmall)
                 }
             }
-            job.outputData.getString("publication")?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            if(output==null)job.outputData.getString("publication")?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             if(output!=null)key(job.id,job.outputData){
                 val activity=LocalContext.current as Activity
                 var checkAgain by remember{mutableIntStateOf(0)}
@@ -497,6 +498,18 @@ internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit,
                         TextButton(onClick={checkAgain++}){Text("Check saved file again")}
                     }
                     else -> {
+                        val currentPublication by produceState(job.outputData.getString("publication").orEmpty(),item.sha256,item.locationId){
+                            while(true){
+                                value=withContext(Dispatchers.IO){
+                                    runCatching{
+                                        if(NexusEpisodePublication.read(app,item)!=null)NexusEpisodePublication.status(app,item)
+                                        else listOfNotNull(NexusCloudPublication.status(app,item),NexusEpisodeRetirement.status(app,item)).joinToString(" · ")
+                                    }.getOrElse{value}
+                                }
+                                kotlinx.coroutines.delay(3000L)
+                            }
+                        }
+                        if(currentPublication.isNotBlank())Text(currentPublication,style=MaterialTheme.typography.bodySmall)
                         if(selected!=null && journal!=null)
                             NexusEpisodeJoinPanel(journal,job.outputData.getBoolean("transcoded",false),item,selected,
                                 selectedLocations,job.outputData.getString("join_binding"))

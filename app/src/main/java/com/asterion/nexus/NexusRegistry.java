@@ -3280,6 +3280,67 @@ public final class NexusRegistry {
         }finally{db.endTransaction();helper.close();}
         publishHistoryChange(media);return true;
     }
+    /** Preserve each selected original's individual state; the fused
+     * video's score is not an average or a new user observation. The source
+     * SHA and exact original location remain in the episode membership. */
+    boolean preserveEpisodeRetirement(Item source,Item output,RemoteLocation old,RemoteLocation replacement,
+            com.openlocal.office.core.FgCloudRevision.Selection revision,String certificate,String incorporation){
+        requireRatingIdentity(certificate);requireRatingIdentity(source.sha256);requireRatingIdentity(output.sha256);
+        if(old.pinned||!hasVerifiedCloudLocation(old)||!hasVerifiedCloudLocation(replacement)||old.fsId!=revision.objectId||
+            !source.sha256.equals(old.sha256)||!output.sha256.equals(replacement.sha256)||old.fsId==replacement.fsId)return false;
+        RemoteLocation selected=exactVerifiedCloudLocation(source);
+        if(selected==null||selected.fsId!=old.fsId||!selected.account.equals(old.account)||!selected.path.equals(old.path))return false;
+        Database helper=new Database(app);SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
+        try{
+            if(!exists(db,"SELECT 1 FROM content_relations WHERE output_sha=? AND source_sha=? AND kind='assembled_from'",output.sha256,source.sha256))return false;
+            // A distinct derivative that may need the actual original is
+            // not automatically made dependent on a fused episode alias.
+            if(exists(db,"SELECT 1 FROM content_relations WHERE source_sha=? AND output_sha<>? AND kind NOT IN ('assembled_from','episode_source_incorporated')",source.sha256,output.sha256))return false;
+            org.json.JSONObject snapshot=new org.json.JSONObject();
+            try{
+                snapshot.put("sourceSha",source.sha256).put("sourceLocation",source.locationId).put("name",source.displayName).put("mime",source.mime)
+                    .put("account",old.account).put("object",old.fsId).put("path",old.path).put("bytes",old.length).put("md5",old.md5)
+                    .put("selectedModified",revision.modified).put("outputSha",output.sha256).put("outputLocation",output.locationId)
+                    .put("incorporation",new org.json.JSONObject(incorporation));
+                Integer rating=singleInt(db,"SELECT score FROM file_ratings WHERE sha256=?",source.sha256);
+                Integer scoped=singleInt(db,"SELECT score FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?",old.account,Long.toString(old.fsId),Long.toString(old.length),Long.toString(revision.modified),old.md5);
+                if(rating!=null)snapshot.put("contentRating",rating);if(scoped!=null)snapshot.put("selectedCloudRating",scoped);
+                try(Cursor c=db.rawQuery("SELECT position_ms,duration_ms,updated_at,selected_location FROM playback_progress WHERE sha256=?",new String[]{source.sha256})){
+                    if(c.moveToFirst())snapshot.put("contentProgress",new org.json.JSONObject().put("position",c.getLong(0)).put("total",c.getLong(1)).put("updated",c.getLong(2)).put("location",c.isNull(3)?org.json.JSONObject.NULL:c.getLong(3)));
+                }
+                org.json.JSONArray cloud=new org.json.JSONArray();
+                try(Cursor c=db.rawQuery("SELECT identity,position,total,updated_at,uri FROM cloud_progress WHERE scope=? AND kind='watch' AND identity LIKE ?",new String[]{old.account,old.account+":"+old.fsId+":%"})){
+                    while(c.moveToNext())cloud.put(new org.json.JSONObject().put("identity",c.getString(0)).put("position",c.getLong(1)).put("total",c.getLong(2)).put("updated",c.getLong(3)).put("uri",c.getString(4)));
+                }
+                snapshot.put("cloudProgress",cloud);
+                db.execSQL("CREATE TABLE IF NOT EXISTS episode_retirement_history(certificate TEXT NOT NULL,source_location INTEGER NOT NULL,source_sha TEXT NOT NULL,output_sha TEXT NOT NULL,metadata TEXT NOT NULL,PRIMARY KEY(certificate,source_location))");
+                db.execSQL("INSERT OR IGNORE INTO episode_retirement_history(certificate,source_location,source_sha,output_sha,metadata) VALUES(?,?,?,?,?)",new Object[]{certificate,source.locationId,source.sha256,output.sha256,snapshot.toString()});
+                if(!exists(db,"SELECT 1 FROM episode_retirement_history WHERE certificate=? AND source_location=? AND source_sha=? AND output_sha=?",certificate,Long.toString(source.locationId),source.sha256,output.sha256))return false;
+                db.execSQL("INSERT OR IGNORE INTO content_relations(output_sha,source_sha,kind,operation,created_at) VALUES(?,?,?,?,?)",new Object[]{output.sha256,source.sha256,"episode_source_incorporated",certificate,System.currentTimeMillis()});
+            }catch(org.json.JSONException invalid){throw new IllegalStateException("Episode history could not be preserved",invalid);}
+            db.setTransactionSuccessful();return true;
+        }finally{db.endTransaction();helper.close();}
+    }
+    /** Local-only after exact location absence, preserving historical source
+     * ratings/progress and all other independent cloud aliases. */
+    boolean retireEpisodeSourceLocation(String account,long id,String sha,long bytes,String md5,String output,String certificate,String path,long absentAt){
+        requireRatingIdentity(sha);requireRatingIdentity(output);requireRatingIdentity(certificate);
+        Database helper=new Database(app);SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
+        try{
+            if(!exists(db,"SELECT 1 FROM content_relations WHERE output_sha=? AND source_sha=? AND kind='episode_source_incorporated' AND operation=?",output,sha,certificate))throw new IllegalStateException("Missing exact episode incorporation lineage");
+            String[] exact={account,Long.toString(id),sha,Long.toString(bytes),md5};
+            if(exists(db,"SELECT 1 FROM remote_locations WHERE account=? AND fs_id=?",account,Long.toString(id))&&
+                !exists(db,"SELECT 1 FROM remote_locations WHERE account=? AND fs_id=? AND sha256=? AND bytes=? AND remote_md5=? AND pinned=0 AND path=?",account,Long.toString(id),sha,Long.toString(bytes),md5,path))return false;
+            if(exists(db,"SELECT 1 FROM remote_content_proofs WHERE account=? AND fs_id=? AND NOT (sha256=? AND bytes=? AND md5=?)",exact)||
+                exists(db,"SELECT 1 FROM remote_content_proofs WHERE account=? AND fs_id=? AND verified_at>?",account,Long.toString(id),Long.toString(absentAt)))return false;
+            db.execSQL("CREATE TABLE IF NOT EXISTS episode_retired_cloud_progress AS SELECT * FROM cloud_progress WHERE 0");
+            db.execSQL("INSERT INTO episode_retired_cloud_progress SELECT * FROM cloud_progress WHERE scope=? AND kind='watch' AND identity LIKE ?",new Object[]{account,account+":"+id+":%"});
+            db.delete("cloud_progress","scope=? AND kind='watch' AND identity LIKE ?",new String[]{account,account+":"+id+":%"});
+            db.delete("remote_content_proofs","account=? AND fs_id=? AND sha256=? AND bytes=? AND md5=?",exact);
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();helper.close();}
+        publishHistoryChange(true);return true;
+    }
     private static boolean exists(SQLiteDatabase db,String sql,String...args){try(Cursor c=db.rawQuery(sql,args)){return c.moveToFirst();}}
     private static Integer singleInt(SQLiteDatabase db,String sql,String...args){try(Cursor c=db.rawQuery(sql,args)){return c.moveToFirst()?c.getInt(0):null;}}
     private static boolean sameBookBookmark(Bookmark a,Bookmark b){return a.chapter==b.chapter&&a.fraction==b.fraction&&a.mode==b.mode&&a.layout==b.layout&&a.anchor==b.anchor;}

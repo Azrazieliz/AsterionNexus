@@ -113,6 +113,10 @@ internal object NexusEpisodeReplacement {
      * dispatched moves instead of sending them twice after an interruption. */
     fun finalize(c:Context,item:NexusRegistry.Item,stop:()->Boolean):Boolean{
         var state=checkNotNull(load(c,item))
+        // The certified source-retirement transaction may subsequently
+        // remove the previous assembly's exact backup. A settled name
+        // transaction must not attempt to recreate that backup or move again.
+        if(state.completed){NexusEpisodeRetirementScheduler.schedule(c,item);return true}
         val transfer=NexusEpisodePublication.row(c,item)?:return false
         if(transfer.state!="VERIFIED"||!transfer.receiptValid||transfer.sha256!=item.sha256||
             transfer.size!=item.length||transfer.fsId==null||transfer.fsId<=0||
@@ -164,6 +168,7 @@ internal object NexusEpisodeReplacement {
         if(fresh(readPath(canonical))){
             check(old(readPath(backup))){"Previous verified assembly has not been preserved"}
             remember(state.copy(completed=true,problem=null))
+            NexusEpisodeRetirementScheduler.schedule(c,item)
             com.azrael.pixivdumpsync.NduCloudScheduler.requestImmediate(c)
             return true
         }
@@ -185,6 +190,7 @@ internal object NexusEpisodeReplacement {
         val completed=fresh(readPath(canonical))&&old(readPath(backup))
         if(completed){
             remember(state.copy(completed=true,problem=null))
+            NexusEpisodeRetirementScheduler.schedule(c,item)
             com.azrael.pixivdumpsync.NduCloudScheduler.requestImmediate(c)
         }
         return completed

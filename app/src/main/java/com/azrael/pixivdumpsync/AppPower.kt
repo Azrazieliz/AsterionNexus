@@ -64,6 +64,7 @@ object AppPower {
                 android.os.Process.setThreadPriority(
                     android.os.Process.THREAD_PRIORITY_BACKGROUND)
                 step{com.asterion.nexus.NexusDownloadV11Migration.restore(app)}
+                step{com.asterion.nexus.NexusEpisodeRetirementScheduler.recover(app)}
                 step{RounderDispatch.ensure(app)}
                 step{AsterionDownloadWorker.ensure(app)}
                 step{AsterionDownloadWorker.schedule(app)}

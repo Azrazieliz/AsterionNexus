@@ -133,6 +133,15 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                         }
                     }.getOrDefault(emptyMap())else emptyMap()
                     NexusEpisodeMembership.record(app,output,title,sources,ranges)
+                    // Capture exact source identities and retained track/
+                    // interval proof while the original processing lease is
+                    // still live. The independent finalizer waits for cloud
+                    // certification, not just this successful renderer.
+                    runCatching{
+                        val certificate=NexusEpisodeOutput.journal(NexusRegistry(app),output,encodedJournal)
+                        if(NexusEpisodeRetirement.admit(app,output,ids,locations,certificate,encodedJournal!=null))
+                            NexusEpisodeRetirementScheduler.schedule(app,output)
+                    }.onFailure{android.util.Log.w("NexusEpisode","Source retirement not admitted: "+it.javaClass.simpleName)}
                     output
                 } finally {
                     NexusVideoInputs.end(app)

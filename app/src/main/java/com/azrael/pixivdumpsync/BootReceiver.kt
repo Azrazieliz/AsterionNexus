@@ -74,6 +74,7 @@ class RestoreDownloadSchedulesJob:JobService() {
                         }
                     }
                     restore("download-v11"){com.asterion.nexus.NexusDownloadV11Migration.restore(app)}
+                    restore("episode-retirement"){com.asterion.nexus.NexusEpisodeRetirementScheduler.recover(app)}
                     restore("rounder"){RounderDispatch.ensure(app)}
                     restore("peer-intake"){AsterionDownloadWorker.ensure(app)}
                     if(RounderTreeScanner.tree(app)!=null)

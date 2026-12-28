@@ -768,7 +768,7 @@ public final class NexusEpisodeAssembly {
                 JSONArray intervals=new JSONArray();
                 for(NexusRepeatedEdges.Cut range:ranges)intervals.put(new JSONObject()
                     .put("from_us",range.start).put("until_us",range.end==duration?JSONObject.NULL:range.end));
-                sources.getJSONObject(i).put("source_keep_ranges_us",intervals)
+                sources.getJSONObject(i).put("source_keep_ranges_us",intervals).put("source_duration_us",duration)
                     .put("cut_evidence",unchanged(ranges,duration)?"no_proven_repeated_edge":"exact_audio_video_packet_match_with_retained_witness");
             }
             journal(manifest,project);

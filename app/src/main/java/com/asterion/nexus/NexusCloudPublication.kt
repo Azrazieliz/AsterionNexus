@@ -141,7 +141,10 @@ object NexusCloudPublication {
             restoreStep("learning-archives"){NexusLearningCloudArchive.scheduleAll(context)}
             restoreStep("knowledge-archive"){NexusKnowledgeCloudArchive.schedule(context)}
             restoreStep("organization"){NexusOrganizationJob.schedule(context,immediate=true)}
-            restoreStep("publication-wake"){NduCloudScheduler.requestImmediate(context)}
+            restoreStep("publication-wake"){
+                NduCloudScheduler.requestImmediate(context)
+                NexusEpisodeRetirementScheduler.recover(context)
+            }
         }
         if(failures.isNotEmpty())throw java.io.IOException("Retained filesystem recovery will resume",failures.first())
         synchronized(NduSettings){
