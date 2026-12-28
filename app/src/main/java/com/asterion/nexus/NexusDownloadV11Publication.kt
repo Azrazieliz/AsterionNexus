@@ -139,19 +139,23 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
         com.azrael.pixivdumpsync.DownloadStateSignals.changed(c)
     }
 
+    internal fun deliveryKey(work:NexusDownloadV11Contract.Work,output:NexusDownloadV11Contract.Output,sha256:String):String=
+        digest("delivery\n"+work.id+"\n"+output.module+"\n"+output.relativePath+"\n"+output.memberIds.sorted().joinToString("\n")+"\n"+sha256)
+
     override fun publish(context:Context,work:NexusDownloadV11Contract.Work,output:NexusDownloadV11Contract.Output,
                          sha256:String,stop:()->Boolean):NexusDownloadV11Contract.Receipt{
         val c=context.applicationContext
         val owner=account(c);val cloud=FgTeraboxClient.forScope(c,owner.browserScope)
         require(sha256.matches(Regex("[0-9a-f]{64}"))&&output.file.canonicalFile==output.file&&output.file.isFile)
-        val key=digest("delivery\n"+work.id+"\n"+output.module+"\n"+output.relativePath+"\n"+output.memberIds.sorted().joinToString("\n")+"\n"+sha256)
+        val key=deliveryKey(work,output,sha256)
         return NexusPublicationLock.withObjectLock(c.filesDir,"v11-delivery",key,{stop()}){
             val old=read(c,key)
             val state=if(old==null){
                 val destination=destination(c,owner,cloud,work,output)
                 JSONObject().put("account",owner.browserScope).put("base",destination.base).put("baseId",destination.baseId)
                     .put("relative",destination.relative).put("folder",destination.folder).put("sha256",sha256)
-                    .put("bytes",output.file.length()).put("name",output.name).put("mime",output.mime).also{save(c,key,it)}
+                    .put("bytes",output.file.length()).put("name",output.name).put("mime",output.mime)
+                    .put("fileWriteStarted",false).also{save(c,key,it)}
             }else old
             require(state.getString("account")==owner.browserScope&&state.getString("sha256")==sha256&&
                 state.getLong("bytes")==output.file.length()&&state.getString("name")==output.name){"Retained publication obligation changed"}
@@ -176,6 +180,9 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
             }
             // A retry after an uncertain write reuses the same folder and
             // stage, and verifies the exact final before another upload.
+            // Persist the exact write boundary before the first possible
+            // file mutation; absent old markers are not evidence of no write.
+            state.put("fileWriteStarted",true);save(c,key,state)
             val remote=NexusCloudPublication.publishPrivateV11(c,owner,output.file,sha256,output.name,state.getString("folder"),
                 state.getLong("folderId"),stop){done->
                 require(done.fullReadbackVerified&&done.readbackSha256==sha256)
