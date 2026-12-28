@@ -288,7 +288,7 @@ class AppViewModel : ViewModel() {
             lowRatingAppliedThreshold=threshold,lowRatingKept=kept,
             lowRatingSuggestions=if(reset)emptyList() else state.lowRatingSuggestions,
             lowRatingHasMore=!reset,lowRatingNextCursor=cursor,
-            lowRatingStatus=if(reset)"Checking saved ratings…" else "Checking next batch…",
+            lowRatingStatus=if(reset)"Checking saved and suggested ratings…" else "Checking next batch…",
             lowRatingExamples=null)
         runIoAction {
             val response=try {

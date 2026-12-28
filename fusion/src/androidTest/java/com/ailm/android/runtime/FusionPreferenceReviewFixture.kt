@@ -75,6 +75,32 @@ object FusionPreferenceReviewFixture {
                 check(rows(limit=1).single()["effective_score"]==0)
                 check(rows(after=1,limit=1).single()["image_id"]==6)
                 check(rows(true).isEmpty())
+                // Current suggested scores take precedence over older residuals,
+                // but cannot replace an owner's explicit rating. Boundary 25
+                // and missing predictions never become low-rated candidates.
+                var predictionRevision=1L
+                var currentScore=18
+                var newer:CoreOwnerArtworkAnalysis.Selection=CoreOwnerArtworkAnalysis.Selection.Selected(
+                    CoreOwnerArtworkAnalysis.Ref("d".repeat(64),2L))
+                val currentReview=FusionPreferenceReview(fixture,ArtworkPreferenceLearning(prefs),
+                    retainedSuggestion={_,id,_,_->when(id){
+                        5->FusionPreferenceReview.Suggested(25,"Current suggestion: 25/100",50,30,1,0.0,"boundary")
+                        8->FusionPreferenceReview.Suggested(currentScore,"Current suggestion: $currentScore/100",50,30,1,0.0,"current:$predictionRevision")
+                        else->null
+                    }},suggestionRevision={predictionRevision.toString()},selectedEdition={newer})
+                @Suppress("UNCHECKED_CAST")
+                fun currentRows()=currentReview.page(25,0,12,false,null)["suggestions"] as List<Map<String,Any>>
+                check(currentRows().map{it["image_id"]}==listOf(1,6,8))
+                val suggested=currentRows().last()
+                check(suggested["effective_score"]==18 && suggested["rating_source"]=="automatic")
+                check(currentReview.checkedDeletionImageId(suggested)==8)
+                currentScore=70;predictionRevision++
+                newer=CoreOwnerArtworkAnalysis.Selection.Unselected
+                check(currentRows().map{it["image_id"]}==listOf(1,6))
+                check(runCatching{currentReview.checkedDeletionImageId(suggested)}.isFailure)
+                currentScore=0;predictionRevision++
+                check(currentRows().last()["effective_score"]==0)
+
                 val first=rows().first()
                 db.execSQL("UPDATE images SET active=0 WHERE image_id=1")
                 check(runCatching { review.decide(first) }.isFailure)

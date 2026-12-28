@@ -14,9 +14,20 @@ import java.util.UUID
 internal class FusionPreferenceReview(
     private val database: LocalDatabase,
     private val learning: ArtworkPreferenceLearning,
+    private val retainedSuggestion:(SQLiteDatabase,Int,String,CoreOwnerArtworkAnalysis.Selection)->Suggested? = { _,_,_,_ -> null },
+    private val suggestionRevision:()->String = { "" },
     private val selectedEdition:()->CoreOwnerArtworkAnalysis.Selection,
 ) {
     private val resolution=FusionResolutionStore(database)
+    private val originalSha=Regex("[0-9a-f]{64}")
+
+    /** Numeric counterpart of the current original-bound rating shown in Nexus.
+     * Absence does not mean zero; a real high prediction also prevents fallback
+     * to an older, conflicting low prediction. */
+    data class Suggested(val score:Int,val label:String,val base:Int,val examples:Int,
+                         val establishedTags:Int,val visualConfidence:Double,val evidence:String) {
+        init { require(score in 0..100 && base in 0..100) }
+    }
 
     private data class Prior(val source:String, val score:Int, val key:String?) {
         val valid get() = source in setOf("manual","automatic") && score in 0..100
@@ -26,7 +37,7 @@ internal class FusionPreferenceReview(
         val source:String, val score:Int, val undo:Boolean, val evidence:String
     )
     private data class Page(val rows:List<Map<String,Any>>,val cursor:Int,val more:Boolean,
-                            val scanned:Int,val examples:Int,val legacyAutomatic:Boolean)
+                            val scanned:Int,val examples:Int)
 
     private fun digest(raw:String):String = android.util.Base64.encodeToString(
         MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8)),
@@ -77,6 +88,7 @@ internal class FusionPreferenceReview(
         val rows=mutableListOf<Map<String,Any>>()
         val edition=if(kept)null else selectedEdition()
         val legacyAutomatic=edition==CoreOwnerArtworkAnalysis.Selection.Unselected
+        val revision=if(kept)"" else suggestionRevision()
         val samples=learning.examples()
         val predict by lazy { learning.visualPredictor() }
         var cursor=after
@@ -113,6 +125,7 @@ internal class FusionPreferenceReview(
                     "deletion_performed" to false)
                 val source:String
                 val score:Int
+                var suggestionEvidence=""
                 if(kept) {
                     if(prior==null || previous==null)continue
                     source=prior.source
@@ -125,23 +138,41 @@ internal class FusionPreferenceReview(
                         source="manual"
                         if(!ArtworkDeletionSuggestionPolicy.eligible(score,threshold,samples,0,0,true))continue
                     } else {
-                        if(!legacyAutomatic||samples<ArtworkDeletionSuggestionPolicy.MIN_TRAINING_EXAMPLES)continue
-                        val base=ArtworkDeletionSuggestionPolicy.automaticBase(metadata,row.getInt(15)==1) ?: continue
-                        if(base>=threshold+50)continue
-                        val tags=learning.evidence(resolution.preferenceTagIds(cursor))
-                        val pixels=predict(StandaloneRuntime.artworkVisualFeatures(metadata))
-                        score=ArtworkPrecisionRatingPolicy.personalizedScore(base,tags,pixels)
-                        if(!ArtworkDeletionSuggestionPolicy.eligible(score,threshold,samples,tags.establishedTags,
-                            tags.maximumTagVotes,false,pixels.confidence))continue
-                        source="automatic"
-                        item["automatic_score"]=score
-                        item["automatic_base_score"]=base
-                        item["preference_adjustment_points"]=tags.points
-                        item["visual_preference_points"]=pixels.points
-                        item["visual_model_confidence"]=pixels.confidence
-                        item["visual_training_examples"]=pixels.examples
-                        item["matching_features"]=tags.matchingTags
-                        item["established_features"]=tags.establishedTags
+                        val suggestion=if(row.getString(10)?.matches(originalSha)==true)
+                            retainedSuggestion(db,cursor,row.getString(1),checkNotNull(edition)) else null
+                        if(suggestion!=null){
+                            // Current personal or selected native suggestion has
+                            // precedence over superseded legacy residuals. Every
+                            // candidate still requires explicit Review approval.
+                            score=suggestion.score
+                            if(score>=threshold)continue
+                            source="automatic"
+                            suggestionEvidence=suggestion.evidence
+                            item["automatic_score"]=score
+                            item["automatic_base_score"]=suggestion.base
+                            item["visual_model_confidence"]=suggestion.visualConfidence
+                            item["visual_training_examples"]=suggestion.examples
+                            item["established_features"]=suggestion.establishedTags
+                            item["suggestion_label"]=suggestion.label
+                        }else{
+                            if(!legacyAutomatic||samples<ArtworkDeletionSuggestionPolicy.MIN_TRAINING_EXAMPLES)continue
+                            val base=ArtworkDeletionSuggestionPolicy.automaticBase(metadata,row.getInt(15)==1) ?: continue
+                            if(base>=threshold+50)continue
+                            val tags=learning.evidence(resolution.preferenceTagIds(cursor))
+                            val pixels=predict(StandaloneRuntime.artworkVisualFeatures(metadata))
+                            score=ArtworkPrecisionRatingPolicy.personalizedScore(base,tags,pixels)
+                            if(!ArtworkDeletionSuggestionPolicy.eligible(score,threshold,samples,tags.establishedTags,
+                                tags.maximumTagVotes,false,pixels.confidence))continue
+                            source="automatic"
+                            item["automatic_score"]=score
+                            item["automatic_base_score"]=base
+                            item["preference_adjustment_points"]=tags.points
+                            item["visual_preference_points"]=pixels.points
+                            item["visual_model_confidence"]=pixels.confidence
+                            item["visual_training_examples"]=pixels.examples
+                            item["matching_features"]=tags.matchingTags
+                            item["established_features"]=tags.establishedTags
+                        }
                     }
                 }
                 val key=binding(row) ?: continue
@@ -150,8 +181,11 @@ internal class FusionPreferenceReview(
                 // to a scoped receipt or undo it by a bare image identifier.
                 if(!kept && prior!=null && prior.source==source && prior.score==score &&
                     (previous==null || previous==key))continue
-                val evidence=if(kept)"" else digest(row.getString(3).orEmpty())
+                val evidence=if(kept)"" else digest(row.getString(3).orEmpty()+"\u0000"+suggestionEvidence)
                 item["choice"]=Choice(cursor,row.getString(1),key,threshold,prior,source,score,kept,evidence)
+                item["can_delete"]=!kept && !row.getString(11).isNullOrBlank() &&
+                    !row.getString(12).isNullOrBlank() && !row.isNull(13) &&
+                    !row.getString(14).isNullOrBlank() && row.getLong(8)>0L && !row.isNull(9)
                 item["rating_source"]=source
                 item["effective_score"]=score
                 item["supersedes"]=!kept && prior!=null
@@ -159,8 +193,8 @@ internal class FusionPreferenceReview(
             }
         }
         signal?.throwIfCanceled()
-        check(kept||selectedEdition()==edition){"The approved Analysis edition changed. Refresh the list."}
-        return Page(rows,cursor,more,scanned,samples,legacyAutomatic)
+        check(kept||(selectedEdition()==edition&&suggestionRevision()==revision)){"The rating model or Analysis edition changed. Refresh the list."}
+        return Page(rows,cursor,more,scanned,samples)
     }
 
     fun page(threshold:Int,after:Int,limit:Int,kept:Boolean,signal:CancellationSignal?):Map<String,Any> {
@@ -170,9 +204,7 @@ internal class FusionPreferenceReview(
             "scanned" to result.scanned,"next_cursor" to result.cursor,"has_more" to result.more,
             "suggestions" to result.rows,
             "message" to if(kept)"Keeps linked to current originals. Undo only removes the dismissal."
-                else if(!result.legacyAutomatic)
-                    "Reviewing your saved ratings only. The selected Analysis edition does not use older preference scores."
-                else "Review only. No image is deleted, moved or queued for deletion.")
+                else "Reviewing explicit ratings and current suggested ratings. No original is deleted automatically.")
     }
 
     private fun verify(db:SQLiteDatabase,item:Map<String,Any>):Choice {
@@ -180,6 +212,11 @@ internal class FusionPreferenceReview(
         val actual=scan(db,wanted.threshold,0,1,wanted.undo,null,wanted.id).rows.singleOrNull()
         check(actual==item) { "Artwork, rating or access changed. Refresh your rating review." }
         return wanted
+    }
+
+    fun checkedDeletionImageId(item:Map<String,Any>):Int = verify(database.readableDatabase,item).let {
+        check(!it.undo){"Kept artwork is not a deletion candidate."}
+        it.id
     }
 
     fun checkedPreview(repository:LocalRepository,item:Map<String,Any>):String? {

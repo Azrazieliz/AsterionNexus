@@ -7790,13 +7790,13 @@ object StandaloneRuntime {
             }
         }
 
-    private fun retainedOwnerArtworkEvidence(db: SQLiteDatabase, imageId: Int, uri: String): CoreOwnerArtworkEvidence.Saved? {
-        val port = ownerArtworkAnalysis ?: return null
-        val choice = port.selected() as? CoreOwnerArtworkAnalysis.Selection.Selected ?: return null
+    private fun retainedOwnerArtworkEvidence(db: SQLiteDatabase, imageId: Int, uri: String,
+        selection:CoreOwnerArtworkAnalysis.Selection=selectedArtworkRatingEdition(),verifySelection:Boolean=true): CoreOwnerArtworkEvidence.Saved? {
+        val choice=selection as? CoreOwnerArtworkAnalysis.Selection.Selected ?: return null
         val original = readNexusRatingSource(db,imageId)?.takeIf { it.uri == uri && it.sha256 != null } ?: return null
         val revision = ReviewProcessing.revision(imageId,original) ?: return null
         val stored = CoreOwnerArtworkEvidence.read(db,imageId,revision,choice.ref) ?: return null
-        return stored.takeIf { port.selected() == choice && readNexusRatingSource(db,imageId) == original }
+        return stored.takeIf { (!verifySelection||selectedArtworkRatingEdition()==choice) && readNexusRatingSource(db,imageId) == original }
     }
 
     private fun selectedArtworkRatingEdition():CoreOwnerArtworkAnalysis.Selection =
@@ -7812,10 +7812,11 @@ object StandaloneRuntime {
         ArtworkPreferenceLearning(context.applicationContext.getSharedPreferences(
             "asterion_native_art_preference_"+choice.ref.edition,Context.MODE_PRIVATE))
 
-    private fun retainedOwnerArtworkRating(db:SQLiteDatabase,imageId:Int,uri:String):OwnerRatingRead{
-        val choice=selectedArtworkRatingEdition()
-        val observed=if(choice is CoreOwnerArtworkAnalysis.Selection.Selected)retainedOwnerArtworkEvidence(db,imageId,uri)else null
-        check(selectedArtworkRatingEdition()==choice){"The approved Analysis edition changed. Retry from the original."}
+    private fun retainedOwnerArtworkRating(db:SQLiteDatabase,imageId:Int,uri:String,
+        choice:CoreOwnerArtworkAnalysis.Selection=selectedArtworkRatingEdition(),verifySelection:Boolean=true):OwnerRatingRead{
+        val observed=if(choice is CoreOwnerArtworkAnalysis.Selection.Selected)
+            retainedOwnerArtworkEvidence(db,imageId,uri,choice,verifySelection)else null
+        check(!verifySelection||selectedArtworkRatingEdition()==choice){"The approved Analysis edition changed. Retry from the original."}
         return OwnerRatingRead(choice,observed)
     }
 
@@ -7869,25 +7870,13 @@ object StandaloneRuntime {
         val library = libraryDatabase(context)
         val db = library.readableDatabase
         val owner=retainedOwnerArtworkRating(db,imageId,sourceUri)
-        personalEstimate(context,db,imageId,sourceUri)?.let{estimate->
-            return "Learned preference: ${estimate.score}/100 · ${estimate.examples} rated examples"
-        }
         fun checked(label:String):String{
             check(retainedOwnerArtworkRating(db,imageId,sourceUri)==owner){
                 "The approved Analysis evidence changed. Retry from the original."
             }
             return label
         }
-        val selectedOwner=owner.choice as? CoreOwnerArtworkAnalysis.Selection.Selected
-        val ownerBase=owner.project().score
-        if(selectedOwner!=null&&ownerBase!=null){
-            val features=FusionResolutionStore(library).preferenceTagIds(imageId)
-            val (tags,pixels)=nativeRatingLearner(context,selectedOwner).predictionEvidence(features,emptyList())
-            val predicted=ArtworkPrecisionRatingPolicy.personalizedScore(ownerBase,tags,pixels)
-            check(FusionResolutionStore(library).preferenceTagIds(imageId)==features)
-            return checked(if(tags.matchingTags>0)"Learned suggestion: $predicted/100 · confirmed tag preferences"
-                else "Analysis score: $ownerBase/100 · awaiting matching personal ratings")
-        }
+        currentPreferenceSuggestion(context,db,imageId,sourceUri,owner)?.let{return checked(it.label)}
         owner.project().caption()?.let{return checked(it.replace("analyse the exact original","automation pending"))}
         data class Retained(val metadata:String,val source:NexusRatingSource,val reviewedOriginal:Boolean)
         fun retained(): Retained? = db.rawQuery(
@@ -7987,10 +7976,42 @@ object StandaloneRuntime {
         if(readNexusRatingSource(db,imageId)!=source)return null
         return PersonalInput(source,data.manual,tags,data.pixels)
     }
-    private data class PreferenceEstimate(val score:Int,val examples:Int,val visualConfidence:Double,val confirmedTags:Int)
+    /** Shared numeric suggestion for both the ordinary Rate sheet and discard
+     * Review. Never parses captions, treats an abstention as zero, or fetches
+     * pixels. The selected Analysis evidence is pinned to the exact original. */
+    private fun currentPreferenceSuggestion(context:Context,db:SQLiteDatabase,imageId:Int,uri:String,
+                                            owner:OwnerRatingRead,verifySelection:Boolean=true):FusionPreferenceReview.Suggested? {
+        personalEstimate(context,db,imageId,uri)?.let{estimate->
+            return FusionPreferenceReview.Suggested(estimate.score,
+                "Learned preference: ${estimate.score}/100 · ${estimate.examples} rated examples",
+                50,estimate.examples,estimate.confirmedTags,estimate.visualConfidence,
+                "personal:${estimate.revision}")
+        }
+        val selected=owner.choice as? CoreOwnerArtworkAnalysis.Selection.Selected ?: return null
+        val base=owner.project().score ?: return null
+        val features=FusionResolutionStore(libraryDatabase(context)).preferenceTagIds(imageId)
+        val learner=nativeRatingLearner(context,selected)
+        val revision=learner.revision()
+        val (tags,pixels)=learner.predictionEvidence(features,emptyList())
+        val score=ArtworkPrecisionRatingPolicy.personalizedScore(base,tags,pixels)
+        check(FusionResolutionStore(libraryDatabase(context)).preferenceTagIds(imageId)==features&&
+            learner.revision()==revision&&retainedOwnerArtworkRating(db,imageId,uri,owner.choice,verifySelection)==owner){
+            "The approved Analysis evidence changed. Retry from the original."
+        }
+        return FusionPreferenceReview.Suggested(score,
+            if(tags.matchingTags>0)"Learned suggestion: $score/100 · confirmed tag preferences"
+                else "Analysis score: $base/100 · awaiting matching personal ratings",
+            base,learner.examples(),tags.establishedTags,pixels.confidence,
+            "analysis:${selected.ref}:${owner.evidence?.receipt}:$revision")
+    }
+
+    private data class PreferenceEstimate(val score:Int,val examples:Int,val visualConfidence:Double,
+                                          val confirmedTags:Int,val revision:Long)
     private fun personalEstimate(context:Context,db:SQLiteDatabase,imageId:Int,uri:String):PreferenceEstimate?{
-        val input=personalInput(db,imageId,uri)?:return null
         val learner=personalLearner(context)
+        if(learner.examples()==0)return null
+        val revision=learner.revision()
+        val input=personalInput(db,imageId,uri)?:return null
         val (tags,pixels)=learner.predictionEvidence(input.tags,input.pixels,maximumTagAdjustment=50.0)
         val tagReady=tags.establishedTags>0
         val visualReady=pixels.examples>=ArtworkVisualPreferenceModel.MIN_EXAMPLES&&pixels.confidence>0.15
@@ -8002,8 +8023,8 @@ object StandaloneRuntime {
             tagReady->tags.points
             else->pixels.points
         }
-        check(personalInput(db,imageId,uri)==input){"Personal preference evidence changed"}
-        return PreferenceEstimate((50.0+points).toInt().coerceIn(0,100),learner.examples(),pixels.confidence,tags.establishedTags)
+        check(personalInput(db,imageId,uri)==input&&learner.revision()==revision){"Personal preference evidence changed"}
+        return PreferenceEstimate((50.0+points).toInt().coerceIn(0,100),learner.examples(),pixels.confidence,tags.establishedTags,revision)
     }
 
     /** High-precision quality score, never confused with RT classification. */
@@ -8119,8 +8140,33 @@ object StandaloneRuntime {
 
     private fun preferenceReview():FusionPreferenceReview {
         ensureInitialized()
-        return FusionPreferenceReview(database, ArtworkPreferenceLearning(appContext.getSharedPreferences(
-            "asterion_art_preference_precision_v2", Context.MODE_PRIVATE)),::selectedArtworkRatingEdition)
+        val legacy=ArtworkPreferenceLearning(appContext.getSharedPreferences(
+            "asterion_art_preference_precision_v2", Context.MODE_PRIVATE))
+        return FusionPreferenceReview(database,legacy,
+            retainedSuggestion={db,id,uri,edition->currentPreferenceSuggestion(appContext,db,id,uri,
+                retainedOwnerArtworkRating(db,id,uri,edition,verifySelection=false),verifySelection=false)},
+            suggestionRevision={
+                val selected=selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected
+                "${personalLearner(appContext).revision()}:${legacy.revision()}:${selected?.let{nativeRatingLearner(appContext,it).revision()}}"
+            },selectedEdition=::selectedArtworkRatingEdition)
+    }
+
+    /** Reuse the same verified cloud deletion as Junk Review without marking
+     * a low personal rating as Junk, altering identity or training a classifier. */
+    internal fun requestLowRatingDeletion(activity:android.app.Activity,item:Map<String,Any>,changed:()->Unit):Boolean{
+        val review=preferenceReview()
+        val image=runCatching{review.checkedDeletionImageId(item)}.getOrNull()?:return false
+        val source=nexusRatingSource(image)?:return false
+        if(source.account.isNullOrBlank()||source.path.isNullOrBlank()||source.remoteId==null||
+            source.modified==null||source.bytes==null||source.checksum.isNullOrBlank())return false
+        if(runCatching{review.checkedDeletionImageId(item)}.getOrNull()!=image)return false
+        val delete=nativeJunkDelete?:return false
+        delete(activity,source,{
+            synchronized(ratingEditLock){
+                runCatching{review.checkedDeletionImageId(item)==image&&nexusRatingSource(image)==source}.getOrDefault(false)
+            }
+        },{_,_-> /* The existing cloud journal owns receipt reconciliation. */ },changed)
+        return true
     }
 
     internal fun reviewRatingPreview(item:Map<String,Any>):String? =

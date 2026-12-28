@@ -3380,10 +3380,13 @@ private fun ArtworkPreferenceSuggestions(
     var threshold by rememberSaveable { mutableStateOf(lowRatingAppliedThreshold.toFloat()) }
     val scroll=rememberScrollState()
     val scope=rememberCoroutineScope()
+    LaunchedEffect(Unit){
+        if(lowRatingStatus.isBlank()&&!lowRatingLoading)onFindLowRated(lowRatingAppliedThreshold,true,false)
+    }
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
         Text("Preference suggestions",style=MaterialTheme.typography.titleLarge)
-        Text("Review your own ratings and personal predictions separately. Nothing is deleted or moved.",
+        Text("Your rating takes precedence. Unrated artwork uses its current suggested rating. Originals are deleted only after you confirm.",
             style=MaterialTheme.typography.bodyMedium)
         Text("Show ratings below ${threshold.toInt()}/100")
         Slider(value=threshold,onValueChange={threshold=it},valueRange=1f..100f,steps=98,
@@ -3402,14 +3405,15 @@ private fun ArtworkPreferenceSuggestions(
                 style=MaterialTheme.typography.titleMedium)
             Text(lowRatingStatus,style=MaterialTheme.typography.bodySmall)
             lowRatingExamples?.let { (available,minimum) ->
-                if(available<minimum)Text("$available of $minimum examples for predictions. Your own ratings can still appear.",
+                if(available<minimum)Text("$available of $minimum examples for older preference predictions. Current suggestions and your ratings can still appear.",
                     style=MaterialTheme.typography.bodySmall)
             }
         }
         lowRatingSuggestions.forEach { suggestion ->
             androidx.compose.runtime.key(suggestion["choice"]) {
                 PreferenceReviewCard(suggestion,lowRatingKept,lowRatingLoading,
-                    {onOpenSuggestion(suggestion)},{onKeepLowRated(suggestion)})
+                    {onOpenSuggestion(suggestion)},{onKeepLowRated(suggestion)},
+                    {onFindLowRated(lowRatingAppliedThreshold,true,lowRatingKept)})
             }
         }
         if(lowRatingHasMore && (lowRatingKept || lowRatingAppliedThreshold==threshold.toInt())) {
@@ -3424,7 +3428,9 @@ private fun ArtworkPreferenceSuggestions(
 
 @Composable
 private fun PreferenceReviewCard(item:Map<String,Any>,kept:Boolean,busy:Boolean,
-                                 onInspect:()->Unit,onDecide:()->Unit) {
+                                 onInspect:()->Unit,onDecide:()->Unit,onChanged:()->Unit) {
+    val context=LocalContext.current
+    var deleteError by remember(item){mutableStateOf(false)}
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var verified by remember(item) { mutableStateOf<Boolean?>(null) }
     var preview by remember(item) { mutableStateOf<String?>(null) }
@@ -3460,9 +3466,9 @@ private fun PreferenceReviewCard(item:Map<String,Any>,kept:Boolean,busy:Boolean,
             Text(when {
                 kept -> if(manual)"Kept at your rating of $score/100" else "Kept at a prediction of $score/100"
                 manual -> "Your rating · $score/100"
-                else -> "Personal prediction · $score/100"
+                else -> item["suggestion_label"] as? String ?: "Personal prediction · $score/100"
             },style=MaterialTheme.typography.bodyMedium)
-            if(!manual && !kept) {
+            if(!manual && !kept && item["suggestion_label"]==null) {
                 val base=(item["automatic_base_score"] as Number).toInt()
                 val tags=(item["established_features"] as Number).toInt()
                 val visual=(item["visual_model_confidence"] as Number).toDouble()>0
@@ -3477,7 +3483,12 @@ private fun PreferenceReviewCard(item:Map<String,Any>,kept:Boolean,busy:Boolean,
                 TextButton(onClick=onDecide,enabled=!busy){
                     Text(if(kept)"Undo Keep" else if(item["supersedes"]==true)"Replace previous Keep" else "Keep artwork")
                 }
+                if(!kept&&item["can_delete"]==true)TextButton(onClick={
+                    val activity=context as? android.app.Activity
+                    deleteError=activity==null||!StandaloneRuntime.requestLowRatingDeletion(activity,item,onChanged)
+                },enabled=!busy){Text("Delete original…")}
             }
+            if(deleteError)Text("The exact original or rating changed. Refresh Review.",style=MaterialTheme.typography.bodySmall)
         }
     }
 }
