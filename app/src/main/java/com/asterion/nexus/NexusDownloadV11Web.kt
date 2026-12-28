@@ -222,7 +222,8 @@ internal object NexusDownloadV11Web : Adapter {
         return seen.values.toList()
     }
     internal data class Candidate(val locator:String,val key:String,val mime:String,val sourcePage:String,val bytes:Long?,val sha:String?,
-                                 val label:String?,val role:String?,val language:String?,val duration:Double?,val relativePath:String?=null,val volumeOrdinal:Int?=null,val version:String?=null,val resourceIdentity:String?=null,val requiredRelativePath:Boolean=true)
+                                 val label:String?,val role:String?,val language:String?,val duration:Double?,val relativePath:String?=null,val volumeOrdinal:Int?=null,val version:String?=null,val resourceIdentity:String?=null,val requiredRelativePath:Boolean=true,
+                                 val width:Int?=null,val height:Int?=null,val observedTag:String?=null)
     /** HTML source children are alternative encodings of one media
      * element, not additional works. Prefer actual declared dimensions,
      * bitrate and the browser's original order when those are unavailable.
@@ -408,6 +409,9 @@ internal object NexusDownloadV11Web : Adapter {
         c.version?.let{metadata.put("version",it)}
         c.resourceIdentity?.let{metadata.put("resourceIdentity",it)}
         metadata.put("requiredRelativePath",c.requiredRelativePath)
+        c.width?.let{metadata.put("width",it)}
+        c.height?.let{metadata.put("height",it)}
+        c.observedTag?.let{metadata.put("observedTag",it)}
         return Member(identity,if(transient)c.sourcePage else c.locator,name,if(manifest(c.mime))"video/mp4" else c.mime,c.bytes.takeUnless{manifest(c.mime)},c.sha.takeUnless{manifest(c.mime)},
             if(manifest(c.mime))"segment-video" else if(transient)"web-refresh" else "direct",metadata.toString(),relative)
     }
@@ -418,7 +422,7 @@ internal object NexusDownloadV11Web : Adapter {
             (strings(row.opt("tags"))+strings(row.opt("creditedNames"))).joinToString(" "))+work.members.map{it.mime}).joinToString(" ").lowercase(Locale.ROOT)
         return query.lowercase(Locale.ROOT).replace(Regex("\\s+\\+\\s+")," ").split(Regex("\\s+")).filter(String::isNotBlank).all{text.contains(it)}
     }
-    private fun inspect(context:Context,source:Source,card:Card,r:JSONObject,stop:()->Boolean):Work{
+    private fun inspect(context:Context,source:Source,card:Card,r:JSONObject,recipes:NexusDownloadV11RecipeMemory.Session,stop:()->Boolean):Work{
         val firstObserved=page(context,source,card.url,stop){doc->
             members(doc,r,subjects(doc)).isNotEmpty()||subjects(doc).isNotEmpty()||
                 NexusDownloadV11Rendered.positiveEvidence(doc)
@@ -485,19 +489,19 @@ internal object NexusDownloadV11Web : Adapter {
             // Existing learned extraction remains useful for ordinary
             // publishers that expose originals via a recognized custom
             // layout instead of schema.org or explicit download links.
-            val native=try{AdaptiveProviderEngine(transport(context,source,stop),null,{samePublisher(source.url,it)})
-                .album(source.url,card.url,emptyList())}
+            val native=try{AdaptiveProviderEngine(AdaptiveProbePass(transport(context,source,stop),{!stop()}),null,{samePublisher(source.url,it)})
+                .album(source.url,card.url,recipes.candidates())}
             catch(e:Exception){active(stop);null}
             if(native!=null){
                 for(original in native.originals){
                     val candidate=original.candidate
                     val key=candidate.url.takeIf(::safe)?:continue
                     observed[key]=Candidate(candidate.url,key,original.mime,candidate.page,original.expectedBytes,
-                        null,null,null,null,null)
+                        null,null,null,null,null,width=original.width,height=original.height,observedTag=original.observedTag)
                 }
                 visited.addAll(native.pages)
                 adaptiveAuthority=observed.size==native.originals.size&&observed.isNotEmpty()
-                if(adaptiveAuthority)blocked=false
+                if(adaptiveAuthority){active(stop);recipes.album(native.recipe,native.promoteRecipe);blocked=false}
             }
         }
         val candidates=observed.values.toList()
@@ -681,6 +685,7 @@ internal object NexusDownloadV11Web : Adapter {
             ?:if(meta(source).optBoolean("transient"))source.url else null
         if(exactSelection==null)legacyPage(context,source,scope,cursor,query,stop)?.let{return it}
         val r=recipe(source)
+        val recipes=NexusDownloadV11RecipeMemory.Session(context,source,registeredEntry(source))
         val encoded=query?.let{URLEncoder.encode(it,"UTF-8")}
         val objective=exactSelection
         val search=if(scope==Scope.SEARCH&&encoded!=null)opt(r,"searchTemplate")?.takeIf{"{query}" in it}
@@ -743,9 +748,10 @@ internal object NexusDownloadV11Web : Adapter {
                 // Reuse the established adaptive parser/verification
                 // mechanism as an inspection method, not its old DB/queue.
                 val adaptive=try{
-                    AdaptiveProviderEngine(transport(context,source,stop),null,{samePublisher(source.url,it)})
-                        .catalog(address,emptyList(),continuation=address!=root)
+                    AdaptiveProviderEngine(AdaptiveProbePass(transport(context,source,stop),{!stop()}),null,{samePublisher(source.url,it)})
+                        .catalog(address,recipes.candidates(),continuation=address!=root)
                 }catch(e:Exception){active(stop);throw IOException("Publisher catalogue structure could not be established",e)}
+                active(stop);recipes.catalogue(adaptive)
                 found=adaptive.entries.map{Card(it.url,it.title,cover=it.preview?.takeIf(::safe))}
                 learnedNext=AdaptiveProviderEngine.Continuation(adaptive.next,adaptive.continuationBlocked,adaptive.explicitEnd)
             }
@@ -804,7 +810,7 @@ internal object NexusDownloadV11Web : Adapter {
             val batch=assess.map{it.value}+listOfNotNull(older?.value)
             for(card in batch){
                 active(stop)
-                val work=try{inspect(context,source,card,r,stop)}catch(e:Exception){active(stop);incomplete(source,card)}
+                val work=try{inspect(context,source,card,r,recipes,stop)}catch(e:Exception){active(stop);incomplete(source,card)}
                 workRows[work.id]=work
                 if(work.completeInventory){pending.remove(card.url);resolvedCards.add(digest(card.url))}
             }
@@ -814,7 +820,7 @@ internal object NexusDownloadV11Web : Adapter {
             // another work on that registered site.
             pending.values.firstOrNull()?.let{card->
                 active(stop)
-                val work=try{inspect(context,source,card,r,stop)}catch(e:Exception){active(stop);incomplete(source,card)}
+                val work=try{inspect(context,source,card,r,recipes,stop)}catch(e:Exception){active(stop);incomplete(source,card)}
                 workRows[work.id]=work
                 pending.remove(card.url)
                 if(!work.completeInventory)pending[card.url]=card else resolvedCards.add(digest(card.url))
