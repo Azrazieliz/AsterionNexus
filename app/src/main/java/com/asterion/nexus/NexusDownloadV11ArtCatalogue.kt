@@ -164,6 +164,13 @@ internal class NexusDownloadV11ArtCatalogue(context:Context):SQLiteOpenHelper(co
             while(r.moveToNext())add(Artist(r.getString(0),r.getString(1),JSONObject(r.getString(2))))
         }}
     }
+    fun artistByHandle(source:String,account:String,handle:String):Artist?{
+        val revision=head(source,account)?:return null
+        return readableDatabase.rawQuery("SELECT artist,handle,metadata FROM roster WHERE source=? AND account=? AND revision=? AND lower(handle)=lower(?)",
+            arrayOf(source,account,revision,handle)).use{r->
+            if(!r.moveToFirst())null else Artist(r.getString(0),r.getString(1),JSONObject(r.getString(2))).takeUnless{r.moveToNext()}
+        }
+    }
     fun hasArtist(source:String,account:String,artist:String):Boolean{
         val revision=head(source,account)?:return false
         return readableDatabase.rawQuery("SELECT 1 FROM roster WHERE source=? AND account=? AND revision=? AND artist=?",
@@ -179,6 +186,15 @@ internal class NexusDownloadV11ArtCatalogue(context:Context):SQLiteOpenHelper(co
             db.execSQL("DELETE FROM artwork_snapshot WHERE source=? AND account=? AND run=? AND artist=?",arrayOf(source,account,run,artist))
             ids.forEachIndexed{position,id->db.execSQL("INSERT INTO artwork_snapshot VALUES(?,?,?,?,?,?)",arrayOf(source,account,run,artist,position,id))}
             db.execSQL("INSERT OR REPLACE INTO artwork_snapshot_head VALUES(?,?,?,?,?)",arrayOf(source,account,run,artist,ids.size))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    fun releasePosts(source:String,account:String,run:String,artist:String){
+        val db=writableDatabase
+        db.beginTransaction()
+        try{
+            db.execSQL("DELETE FROM artwork_snapshot WHERE source=? AND account=? AND run=? AND artist=?",arrayOf(source,account,run,artist))
+            db.execSQL("DELETE FROM artwork_snapshot_head WHERE source=? AND account=? AND run=? AND artist=?",arrayOf(source,account,run,artist))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }

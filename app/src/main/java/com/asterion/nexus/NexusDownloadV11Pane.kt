@@ -1,5 +1,6 @@
 package com.asterion.nexus
 
+import android.content.Context
 import android.net.Uri
 import android.widget.ImageView
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -159,7 +160,8 @@ internal fun NexusDownloadV11PasteDialog(initialAddress:String="",initialModule:
 
 private data class DownloadWorkCard(val work:NexusDownloadV11Contract.Work,val state:String,val total:Int,val verified:Int,
                                     val error:String?,val stagedBytes:Long,val torrentProgress:List<JSONObject> = emptyList(),
-                                    val selectedTotal:Int=0,val selectedVerified:Int=0,val selectionComplete:Boolean=false)
+                                    val selectedTotal:Int=0,val selectedVerified:Int=0,val selectionComplete:Boolean=false,
+                                    val retryAt:Long=0)
 private fun torrentWork(work:NexusDownloadV11Contract.Work)=work.module=="Torrents"||
     work.kind.contains("torrent",true)||work.members.any{it.method.contains("torrent",true)}
 private fun downloadIssue(error:String):String{
@@ -169,7 +171,26 @@ private fun downloadIssue(error:String):String{
 }
 private data class DownloadCatalogueScope(val module:String?,val view:String,val source:String?,
                                           val query:String?,val observed:Boolean,val feed:String)
-private data class DownloadSourceCoverage(val history:NexusDownloadV11Store.Position,val releases:NexusDownloadV11Store.Position)
+private data class DownloadSourceCoverage(val history:NexusDownloadV11Store.Position,val releases:NexusDownloadV11Store.Position,
+    val historyHealth:NexusDownloadV11SourceHealth.Observation?,val releaseHealth:NexusDownloadV11SourceHealth.Observation?)
+private fun readDownloadSourceCoverage(app:Context,store:NexusDownloadV11Store,source:NexusDownloadV11Contract.Source)=DownloadSourceCoverage(
+    store.position(source.id,source.module,NexusDownloadV11Contract.Scope.HISTORY),
+    store.position(source.id,source.module,NexusDownloadV11Contract.Scope.RELEASES),
+    NexusDownloadV11SourceHealth.observed(app,source,NexusDownloadV11Contract.Scope.HISTORY),
+    NexusDownloadV11SourceHealth.observed(app,source,NexusDownloadV11Contract.Scope.RELEASES))
+private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
+    if(status==null)return null
+    val current=listOfNotNull(
+        status.historyHealth?.let{"History" to it},
+        status.releaseHealth?.let{"New releases" to it})
+    val unavailable=current.filter{it.second.state==NexusDownloadV11SourceHealth.State.UNAVAILABLE}
+    val incomplete=current.filter{it.second.state==NexusDownloadV11SourceHealth.State.INCOMPLETE}
+    return when{
+        unavailable.isNotEmpty()->unavailable.joinToString(" and "){it.first}+" check unavailable · automatic retry"
+        incomplete.isNotEmpty()->incomplete.joinToString(" and "){it.first}+" observation incomplete · will retry"
+        else->null
+    }
+}
 @Composable internal fun NexusDownloadV11Pane(section:String,onRoute:(String)->Unit,onOpen:(Uri,String,String,Int)->Unit){
     val app=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
@@ -250,9 +271,7 @@ private data class DownloadSourceCoverage(val history:NexusDownloadV11Store.Posi
     LaunchedEffect(moduleFilter,refresh){
         val listings=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{store->
             val sources=store.sources(moduleFilter)
-            Triple(store.modules(),sources,sources.associate{source->source.id to DownloadSourceCoverage(
-                store.position(source.id,source.module,NexusDownloadV11Contract.Scope.HISTORY),
-                store.position(source.id,source.module,NexusDownloadV11Contract.Scope.RELEASES))})
+            Triple(store.modules(),sources,sources.associate{source->source.id to readDownloadSourceCoverage(app,store,source)})
         }}
         modules=listings.first;sites=listings.second;sourceCoverage=listings.third
         if(openingSource){
@@ -333,7 +352,7 @@ private data class DownloadSourceCoverage(val history:NexusDownloadV11Store.Posi
         val state=store.status(work.id)
         return DownloadWorkCard(work,state.state,state.total,state.verified,state.error,state.stagedBytes,
             if(torrentWork(work))NexusDownloadV11Torrents.progress(app,work)else emptyList(),
-            state.selectedTotal,state.selectedVerified,state.selectionComplete)
+            state.selectedTotal,state.selectedVerified,state.selectionComplete,state.retryAt)
     }
     // A changed scope starts an exact new catalogue frontier. Appending
     // older windows never rescans every previous row or decodes its members.
@@ -390,12 +409,9 @@ private data class DownloadSourceCoverage(val history:NexusDownloadV11Store.Posi
                 }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
                 catch(_:Exception){/* Retain last observed receipt; retry visible status next tick. */}
             }
-            val focused=sites.firstOrNull{it.id==entry}
+            val focused=sites.firstOrNull{it.id==entry}?:if(fixedModule=="Artworks")sites.firstOrNull{NexusDownloadRoutes.sourceView(it)==view}else null
             if(focused!=null){
-                val coverage=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{store->
-                    DownloadSourceCoverage(store.position(focused.id,focused.module,NexusDownloadV11Contract.Scope.HISTORY),
-                        store.position(focused.id,focused.module,NexusDownloadV11Contract.Scope.RELEASES))
-                }}
+                val coverage=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{store->readDownloadSourceCoverage(app,store,focused)}}
                 sourceCoverage=sourceCoverage+(focused.id to coverage)
             }
             if(fixedModule=="Torrents")torrentHold=withContext(Dispatchers.IO){com.azrael.pixivdumpsync.TorrentSafetyGate.incidentHold(app)}
@@ -732,6 +748,8 @@ private data class DownloadSourceCoverage(val history:NexusDownloadV11Store.Posi
                     accessSource?.let{source->
                         val coverage=sourceCoverage[source.id]
                         Text(downloadCoverage(coverage),style=MaterialTheme.typography.bodySmall)
+                        if(!source.enabled||paused)Text("Automatic acquisition paused",style=MaterialTheme.typography.bodySmall)
+                        sourceHealthLine(coverage)?.let{Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)}
                         Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
                             TextButton(onClick={
                                 accessSourceId=source.id
@@ -882,18 +900,33 @@ private data class DownloadSourceCoverage(val history:NexusDownloadV11Store.Posi
                         }
                     }
                     if(row.stagedBytes>0L)Text(android.text.format.Formatter.formatFileSize(app,row.stagedBytes)+" staged, awaiting delivery",style=MaterialTheme.typography.bodySmall)
-                    row.error?.takeIf{it.isNotBlank()}?.let{Text(downloadIssue(it),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)}
-                    val state=if(row.selectionComplete&&row.state!="complete")"Selected files saved" else when(row.state.lowercase()){
+                    row.error?.takeIf{it.isNotBlank()}?.let{message->
+                        val retirementNotice=row.state=="complete"&&message.startsWith("Earlier edition unavailable at its verified location")
+                        Text(downloadIssue(message),color=if(retirementNotice)MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                    }
+                    val waiting=row.retryAt>System.currentTimeMillis()&&row.error!=null
+                    val sourcePaused=sites.firstOrNull{it.id==work.sourceId}?.enabled==false
+                    val state=if(row.state=="removed")"Removed from Library"
+                    else if(row.selectionComplete&&row.state!="complete")"Selected files saved"
+                    else if(row.state=="complete")"Saved to Library"
+                    else if((paused||sourcePaused)&&row.selectedTotal>0)"Selected · paused"
+                    else if(waiting)"Waiting to recover"
+                    else when(row.state.lowercase()){
                         "complete","saved","owned","verified"->"Saved to Library"
                         "queued","selected"->"Selected"
                         "running","retrieving","downloading","in-progress"->"Acquiring"
                         "publishing"->"Saving to Library"
                         "retry","failed","blocked","retry-wait"->"Waiting to recover"
                         "partial"->"Partially verified"
-                        else->"In catalogue"
+                        "removed"->"Removed from Library"
+                        else->if(row.selectedTotal>0)"Selected · waiting to acquire" else "In catalogue"
+                    }
+                    if(waiting&&!paused&&!sourcePaused){
+                        val whenText=android.text.format.DateFormat.getTimeFormat(app).format(java.util.Date(row.retryAt))
+                        Text("Automatic retry after "+whenText,style=MaterialTheme.typography.bodySmall)
                     }
                     Row(verticalAlignment=Alignment.CenterVertically){Text(state,modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
-                        if(state=="Saved to Library"||row.selectionComplete)TextButton(enabled=!openingBusy,onClick={
+                        if(row.verified>0)TextButton(enabled=!openingBusy,onClick={
                             scope.launch{
                                 try{
                                     val exact=withContext(Dispatchers.IO){NexusDownloadV11Library.outputs(app,NexusDownloadV11Store(app).use{store->checkNotNull(store.work(work.id))})}
@@ -901,8 +934,8 @@ private data class DownloadSourceCoverage(val history:NexusDownloadV11Store.Posi
                                     else error="The verified Library receipt is unavailable."
                                 }catch(_:Exception){error="The saved Library receipt could not be opened."}
                             }
-                        }){Text("Open in Library")}
-                        else TextButton(onClick={openWork(work.id)}){Text(if(work.module=="Games")"View game" else "View work")}}
+                        }){Text(if(row.state=="complete"||row.selectionComplete)"Open in Library" else "Open saved files")}
+                        TextButton(onClick={openWork(work.id)}){Text(if(work.module=="Games")"View game" else "View work")}}
                 }
             }
         }
@@ -1007,6 +1040,7 @@ private fun downloadCoverage(status:DownloadSourceCoverage?):String{
                             Text(source.title,style=MaterialTheme.typography.titleSmall)
                             Text(downloadCoverage(coverage[source.id]),style=MaterialTheme.typography.bodySmall)
                             if(!source.enabled)Text("Automatic acquisition paused",style=MaterialTheme.typography.bodySmall)
+                            else sourceHealthLine(coverage[source.id])?.let{Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)}
                         }
                         RadioButton(selected=selected==source.id,onClick={choose(source)})
                     }

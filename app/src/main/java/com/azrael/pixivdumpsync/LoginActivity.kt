@@ -136,11 +136,30 @@ class LoginActivity : Activity() {
             UiKit.styleDangerButton(this@LoginActivity, this)
             setOnClickListener {
                 SessionStore.clearCookie(this@LoginActivity)
-                CookieManager.getInstance().removeAllCookies {
-                    CookieManager.getInstance().flush()
+                // This action belongs exclusively to Pixiv. Android's
+                // CookieManager is app-wide; removeAllCookies also signs
+                // out X and every other registered acquisition source.
+                val cookies=CookieManager.getInstance()
+                val origins=listOf("https://www.pixiv.net","https://accounts.pixiv.net","https://pixiv.net")
+                val expired="; Path=/; Max-Age=0; Secure"
+                val operations=origins.flatMap{origin->
+                    cookies.getCookie(origin).orEmpty().split(';').map{it.substringBefore('=').trim()}
+                        .filter{it.matches(Regex("[A-Za-z0-9_.-]+"))}.distinct().flatMap{name->
+                            listOf(origin to (name+"="+expired),origin to (name+"="+expired+"; Domain=pixiv.net"))
+                        }
+                }
+                fun finishClear(){
+                    cookies.flush()
                     status.text = "Session cleared. Log in to Pixiv below."
                     status.setTextColor(UiKit.text)
                     webView.loadUrl(LOGIN_URL)
+                }
+                if(operations.isEmpty())finishClear()
+                else {
+                    val remaining=java.util.concurrent.atomic.AtomicInteger(operations.size)
+                    operations.forEach{(origin,value)->cookies.setCookie(origin,value){
+                        if(remaining.decrementAndGet()==0)runOnUiThread{finishClear()}
+                    }}
                 }
             }
         }

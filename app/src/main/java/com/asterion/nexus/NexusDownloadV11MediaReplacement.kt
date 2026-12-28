@@ -85,7 +85,7 @@ internal object NexusDownloadV11MediaReplacement {
         if(module !in videoModules)return
         NexusDownloadV11Store(c).use{store->for(file in root(c,module).listFiles().orEmpty().filter{it.name.endsWith(".json")}.sortedBy{it.lastModified()}.take(16)){
             active(stop);val key=file.name.removeSuffix(".json");val row=read(c,module,key)?:continue
-            if(row.optString("state") in setOf("retired","held")){file.renameTo(File(file.parentFile,key+".settled"));continue}
+            if(NexusDownloadV11RetirementRecovery.terminal(row.optString("state"))){file.renameTo(File(file.parentFile,key+".settled"));continue}
             if(!row.has("new")){
                 val w=store.work(row.getString("work"));val member=row.getString("member")
                 val candidate=if(w==null)null else store.mediaPredecessors(w,member).singleOrNull{it.receipt.sha256==row.getString("newSha")&&it.receipt.bytes==row.getLong("newBytes")&&JSONObject(it.metadata).optString("mediaReplacementJournal")==key}
@@ -97,39 +97,68 @@ internal object NexusDownloadV11MediaReplacement {
         }}
     }
     private fun settle(c:Context,store:NexusDownloadV11Store,key:String,j:JSONObject,stop:()->Boolean){
-        if(j.optString("state") in setOf("held","retired"))return
+        val recovery=NexusDownloadV11RetirementRecovery
+        if(recovery.terminal(j.optString("state")))return
         val old=receipt(j.getJSONObject("old"));val next=receipt(j.getJSONObject("new"));val work=j.getString("work");val member=j.getString("member");val module=j.getString("module")
         val owner=FgPermanentStorage.current(c)?.takeUnless{it.paused||it.expired}?:return
         require(owner.browser==old.account&&next.account==old.account&&old.remoteId!=next.remoteId)
-        if(NexusRounderPlaybackActivity.editionPlayerActive()||!store.canRetireMediaPredecessor(work,member,old,next))return
-        val cloud=FgTeraboxClient.forScope(c,old.account);val reg=NexusRegistry(c);val a=reg.remote(old.account,old.remoteId)?:return;val b=reg.remote(next.account,next.remoteId)?:return
-        require(a.sha256==old.sha256&&a.length==old.bytes&&a.md5.equals(old.checksum,true)&&b.sha256==next.sha256&&b.length==next.bytes&&b.md5.equals(next.checksum,true))
+        val cloud=FgTeraboxClient.forScope(c,old.account);val reg=NexusRegistry(c)
+        fun finishLocal(result:NexusDownloadV11RetirementRecovery.Resolution){
+            // Durable alias/ownership and disposition first. A crash during
+            // local index or Registry cleanup does not re-open deletion.
+            if(!store.retireMediaPredecessor(work,member,old,next,result))return
+            if(result.path.isNotEmpty()){
+                FgTeraboxSearchIndex(c,cloud,old.account,null).use{it.noteFileDeparture(old.account,result.path,old.remoteId,old.bytes,old.checksum)}
+                if(!reg.retireMediaEditionLocation(old.account,old.remoteId,old.sha256,old.bytes,old.checksum,next.sha256,key,result.path))
+                    j.put("registryLocationRetained",true)
+            }else j.put("registryLocationRetained",true)
+            j.put("state",result.cause.terminal);save(c,module,key,j)
+        }
+        val already=store.committedMediaRetirement(work,member,old,next)
+        if(already!=null){
+            val result=recovery.recoverCommitted(j,old,reg.remote(old.account,old.remoteId)?.path,already.resolution,System.currentTimeMillis());save(c,module,key,j)
+            if(result.path.isEmpty())finishLocal(result)else NexusPublicationLock.withFolderLock(c.filesDir,old.account,result.path.substringBeforeLast('/').ifEmpty{"/"},stop){finishLocal(result)}
+            return
+        }
+        val phase=recovery.step(j.getString("state"))
+        val priorRequest=phase==NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE||phase==NexusDownloadV11RetirementRecovery.Step.LOCAL_ONLY
+        if(NexusRounderPlaybackActivity.editionPlayerActive()||!store.canRetireMediaPredecessor(work,member,old,next)&&!(priorRequest&&store.pendingMediaRetirement(work,member,old,next)))return
+        val a=reg.remote(old.account,old.remoteId);val b=reg.remote(next.account,next.remoteId)?:return
+        require(b.sha256==next.sha256&&b.length==next.bytes&&b.md5.equals(next.checksum,true))
         require(NexusDownloadV11Publication.verify(c,next,stop))
-        NexusPublicationLock.withFolderLocks(c.filesDir,old.account,listOf(a.path.substringBeforeLast('/').ifEmpty{"/"},b.path.substringBeforeLast('/').ifEmpty{"/"}),stop){
-            active(stop);if(NexusRounderPlaybackActivity.editionPlayerActive()||!store.reserveMediaRetirement(work,member,old,next))return@withFolderLocks
+        val recorded=recovery.resolution(j);val step=recovery.step(j.getString("state"))
+        val path=recorded?.path?:if(step==NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE)recovery.requestPath(j,old,a?.path)else a?.path
+        if(path.isNullOrEmpty())return
+        NexusPublicationLock.withFolderLocks(c.filesDir,old.account,listOf(path.substringBeforeLast('/').ifEmpty{"/"},b.path.substringBeforeLast('/').ifEmpty{"/"}),stop){
+            active(stop);if(NexusRounderPlaybackActivity.editionPlayerActive()||!store.reserveMediaRetirement(work,member,old,next)&&!(priorRequest&&store.pendingMediaRetirement(work,member,old,next)))return@withFolderLocks
             try{
-                val newRow=cloud.selectedFileMetadata(b.path);val newPin=NexusViewerOriginalPin().bind(next.account,b.path,next.bytes,null,newRow)
-                newPin.requireRetained(next.account,b.path,next.remoteId,next.bytes,next.checksum)
-                val state=j.getString("state")
-                if(state in setOf("delete-requested","delete-accepted")&&cloud.confirmedPathAbsent(old.account,a.path)){
-                    if(state!="delete-accepted")return@withFolderLocks
-                }else{
-                    val oldPin=NexusViewerOriginalPin().bind(old.account,a.path,old.bytes,null,cloud.selectedFileMetadata(a.path));oldPin.requireRetained(old.account,a.path,old.remoteId,old.bytes,old.checksum)
-                    if(NexusRounderPlaybackActivity.editionPlayerActive())return@withFolderLocks
-                    if(!reg.preserveMediaEditionState(old.account,old.remoteId,next.remoteId,old.sha256,next.sha256,oldPin.revision,newPin.revision,j.getLong("durationUs"),key)){
-                        j.put("state","held").put("reason","Ambiguous retained playback/track selection or related original");save(c,module,key,j);return@withFolderLocks
+                val newPin=NexusViewerOriginalPin().bind(next.account,b.path,next.bytes,null,cloud.selectedFileMetadata(b.path));newPin.requireRetained(next.account,b.path,next.remoteId,next.bytes,next.checksum)
+                if(recorded!=null){finishLocal(recorded);return@withFolderLocks}
+                if(step==NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE){
+                    if(cloud.confirmedPathAbsent(old.account,path)){
+                        val result=recovery.observeAbsence(j,path,System.currentTimeMillis());save(c,module,key,j);finishLocal(result);return@withFolderLocks
                     }
-                    active(stop);if(NexusRounderPlaybackActivity.editionPlayerActive()||!store.canRetireMediaPredecessor(work,member,old,next))return@withFolderLocks
-                    j.put("state","delete-requested");save(c,module,key,j)
-                    if(!store.markMediaRetirementStarted(work,member,old,next))return@withFolderLocks
-                    cloud.deleteSelectedCloud(old.account,oldPin.revision,old.checksum)
-                    j.put("state","delete-accepted");save(c,module,key,j)
-                    if(!cloud.confirmedPathAbsent(old.account,a.path))return@withFolderLocks
+                    if(j.getString("state")=="delete-accepted")return@withFolderLocks
                 }
-                FgTeraboxSearchIndex(c,cloud,old.account,null).use{it.noteFileDeparture(old.account,a.path,old.remoteId,old.bytes,old.checksum)}
-                if(!store.retireMediaPredecessor(work,member,old,next))return@withFolderLocks
-                reg.retireMediaEditionLocation(old.account,old.remoteId,old.sha256,old.bytes,old.checksum,next.sha256,key)
-                j.put("state","retired");save(c,module,key,j)
+                val current=reg.remote(old.account,old.remoteId)?:return@withFolderLocks
+                if(current.path!=path||current.sha256!=old.sha256||current.length!=old.bytes||!current.md5.equals(old.checksum,true))return@withFolderLocks
+                val oldPin=NexusViewerOriginalPin().bind(old.account,path,old.bytes,null,cloud.selectedFileMetadata(path));oldPin.requireRetained(old.account,path,old.remoteId,old.bytes,old.checksum)
+                val revision=oldPin.qualifiedRevision()
+                if(step==NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE&&!recovery.mayRetryPresent(j,revision))return@withFolderLocks
+                if(step!=NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD&&step!=NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE)return@withFolderLocks
+                if(!store.canRetireMediaPredecessor(work,member,old,next))return@withFolderLocks
+                if(NexusRounderPlaybackActivity.editionPlayerActive())return@withFolderLocks
+                if(!reg.preserveMediaEditionState(old.account,old.remoteId,next.remoteId,old.sha256,next.sha256,revision,newPin.qualifiedRevision(),j.getLong("durationUs"),key)){
+                    if(step==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD){j.put("state","held").put("reason","Ambiguous retained playback/track selection or related original");save(c,module,key,j)}
+                    return@withFolderLocks
+                }
+                active(stop);if(NexusRounderPlaybackActivity.editionPlayerActive()||!store.canRetireMediaPredecessor(work,member,old,next))return@withFolderLocks
+                recovery.request(j,old,revision);save(c,module,key,j)
+                if(!store.markMediaRetirementStarted(work,member,old,next))return@withFolderLocks
+                cloud.deleteSelectedCloud(old.account,revision,old.checksum)
+                j.put("state","delete-accepted");save(c,module,key,j)
+                if(!cloud.confirmedPathAbsent(old.account,path))return@withFolderLocks
+                val result=recovery.observeAbsence(j,path,System.currentTimeMillis());save(c,module,key,j);finishLocal(result)
             }finally{store.releaseMediaRetirement(work,member,old,next)}
         }
     }

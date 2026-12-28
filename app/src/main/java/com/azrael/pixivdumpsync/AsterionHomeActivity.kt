@@ -251,6 +251,12 @@ class AsterionHomeActivity:Activity(){
             startActivity(com.asterion.nexus.NexusSharedLink.forward(this,intent))
             finish();return
         }
+        // An Android-restored task from the predecessor must not resume
+        // its independent queues, backfill, or polling UI after cutover.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredDirectWorker()){
+            openRetiredDownloadRoute(intent)
+            return
+        }
         CrashDiagnostics.install(this)
         window.statusBarColor=theme.background
         window.navigationBarColor=theme.background
@@ -373,12 +379,31 @@ class AsterionHomeActivity:Activity(){
         render()
         root.postDelayed({ AcquisitionBootstrap.start(applicationContext) }, 1100L)
     }
+    private fun openRetiredDownloadRoute(incoming:Intent?){
+        val module=when(incoming?.getStringExtra("asterion_page")){
+            "Pixiv","X"->"Artworks"
+            "Porn"->"Porn"
+            "Hentai"->"Hentai"
+            "Books","Toonily"->"Books"
+            "Torrents"->"Torrents"
+            "Assets"->"3D Assets"
+            else->null
+        }
+        if(module!=null)com.asterion.nexus.NexusDownloadV11Ingress.openModule(this,module)
+        else startActivity(Intent(this,com.asterion.nexus.NexusPremiumHomeActivity::class.java)
+            .setAction(com.asterion.nexus.NexusDownloadNotice.ACTION_OPEN)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        finish()
+    }
     override fun onNewIntent(next:Intent){
         super.onNewIntent(next)
         setIntent(next)
         if(next.action==Intent.ACTION_SEND){
             startActivity(com.asterion.nexus.NexusSharedLink.forward(this,next))
-            return
+            finish();return
+        }
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredDirectWorker()){
+            openRetiredDownloadRoute(next);return
         }
         val requested=next.getStringExtra("asterion_page")
         if(requested in setOf("Home","Pixiv","Site","Porn","Hentai",

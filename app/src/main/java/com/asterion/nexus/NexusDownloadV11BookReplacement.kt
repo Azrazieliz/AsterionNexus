@@ -65,13 +65,20 @@ internal object NexusDownloadV11BookReplacement {
         val changing=if(old.mode==0&&generated&&firstVolumePrefix.isEmpty())setOf("package.opf","nav.xhtml")else emptySet()
         return old.entries.all{(path,proof)->path in changing||new.entries[firstVolumePrefix+path]==proof}
     }
-    fun prepare(c:Context,store:NexusDownloadV11Store,w:Work,output:Output,files:Map<String,File>,hashes:Map<File,String>,dir:File,stop:()->Boolean):Output{
+    fun prepare(c:Context,store:NexusDownloadV11Store,w:Work,output:Output,files:Map<String,File>,hashes:Map<File,String>,dir:File,stop:()->Boolean,retainedPages:Map<String,NexusDownloadV11Specialist.RetainedBookPage> = emptyMap()):Output{
         val meta=JSONObject(output.metadata)
         if(w.module!="Books"||output.module!="Books"||!w.completeInventory||!meta.optBoolean("completePackage")||output.mime !in setOf("application/zip","application/epub+zip"))return output
         val bytes=output.file.length();require(bytes>0)
         val sha=hashes[output.file.canonicalFile]?:output.file.inputStream().use{hash(it,stop).also{proof->require(proof.second==bytes)}.first}
         require(sha.matches(Regex("[0-9a-f]{64}")))
-        val source=JSONArray(w.members.map{m->val f=files.getValue(m.id);JSONObject().put("id",m.id).put("sha256",checkNotNull(hashes[f.canonicalFile])).put("bytes",f.length())})
+        val source=JSONArray(w.members.map{m->
+            val f=files[m.id];val retained=retainedPages[m.id]
+            require((f==null)!=(retained==null)){"Expected one actual source or verified archive page"}
+            val sourceSha=if(f!=null)checkNotNull(hashes[f.canonicalFile])else checkNotNull(retained).sha256
+            val sourceBytes=f?.length()?:checkNotNull(retained).bytes
+            require(sourceSha.matches(Regex("[0-9a-f]{64}"))&&sourceBytes>0&&m.sha256?.let{it.equals(sourceSha,true)}!=false&&m.bytes?.let{it==sourceBytes}!=false)
+            JSONObject().put("id",m.id).put("sha256",sourceSha).put("bytes",sourceBytes)
+        })
         val generatedJoin=output.mime=="application/epub+zip"&&w.members.size>1&&w.members.all{it.name.endsWith(".epub",true)}
         meta.put("bookGeneratedJoin",generatedJoin)
         meta.put("bookWork",w.id).put("bookIdentity",w.identity).put("bookEdition",w.edition).put("bookSourceRoster",source)
@@ -137,7 +144,7 @@ internal object NexusDownloadV11BookReplacement {
     fun recover(c:Context,stop:()->Boolean){
         NexusDownloadV11Store(c).use{store->for(file in root(c).listFiles().orEmpty().filter{it.name.endsWith(".json")}.sortedBy{it.lastModified()}.take(16)){
             active(stop);val key=file.name.removeSuffix(".json");val row=read(c,key)?:continue
-            if(row.optString("state") in setOf("retired","held")){
+            if(NexusDownloadV11RetirementRecovery.terminal(row.optString("state"))){
                 file.renameTo(File(file.parentFile,key+".settled"));continue
             }
             if(!row.has("new")){
@@ -152,50 +159,79 @@ internal object NexusDownloadV11BookReplacement {
         }}
     }
     private fun settle(c:Context,store:NexusDownloadV11Store,key:String,j:JSONObject,stop:()->Boolean){
-        if(j.optString("state") in setOf("retired","held"))return
+        val recovery=NexusDownloadV11RetirementRecovery
+        if(recovery.terminal(j.optString("state")))return
         val old=receipt(j.getJSONObject("old"));val newer=receipt(j.getJSONObject("new"));val work=j.getString("work")
         val account=FgPermanentStorage.current(c)?.takeUnless{it.paused||it.expired}?:return
         require(account.browser==old.account&&newer.account==old.account&&old.remoteId!=newer.remoteId)
-        if(NexusReaderActivity.bookReaderActive()||!store.canRetireBookPredecessor(work,old,newer))return
         val cloud=FgTeraboxClient.forScope(c,old.account);val reg=NexusRegistry(c)
-        val a=reg.remote(old.account,old.remoteId)?:return;val b=reg.remote(newer.account,newer.remoteId)?:return
-        require(a.sha256==old.sha256&&a.length==old.bytes&&a.md5.equals(old.checksum,true)&&b.sha256==newer.sha256&&b.length==newer.bytes&&b.md5.equals(newer.checksum,true))
+        fun finishLocal(result:NexusDownloadV11RetirementRecovery.Resolution){
+            // Commit the exact superior ownership before local catalogue
+            // cleanup. Recovery recognizes this immutable CAS regardless
+            // of later discovery revisions or successor replacement.
+            if(!store.retireBookPredecessor(work,old,newer,result))return
+            if(result.path.isNotEmpty()){
+                FgTeraboxSearchIndex(c,cloud,old.account,null).use{it.noteFileDeparture(old.account,result.path,old.remoteId,old.bytes,old.checksum)}
+                if(!reg.retireBookAppendLocation(old.account,old.remoteId,old.sha256,old.bytes,old.checksum,newer.sha256,key,result.path))
+                    j.put("registryLocationRetained",true)
+            }else j.put("registryLocationRetained",true)
+            j.put("state",result.cause.terminal);save(c,key,j)
+        }
+        val already=store.committedBookRetirement(work,old,newer)
+        if(already!=null){
+            val result=recovery.recoverCommitted(j,old,reg.remote(old.account,old.remoteId)?.path,already.resolution,System.currentTimeMillis());save(c,key,j)
+            // No rechecking or re-deleting the old remote object after the
+            // store's already committed replacement. Only local cleanup.
+            if(result.path.isEmpty())finishLocal(result)else NexusPublicationLock.withFolderLock(c.filesDir,old.account,result.path.substringBeforeLast('/').ifEmpty{"/"},stop){finishLocal(result)}
+            return
+        }
+        val phase=recovery.step(j.getString("state"))
+        val priorRequest=phase==NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE||phase==NexusDownloadV11RetirementRecovery.Step.LOCAL_ONLY
+        if(NexusReaderActivity.bookReaderActive()||!store.canRetireBookPredecessor(work,old,newer)&&!(priorRequest&&store.pendingBookRetirement(work,old,newer)))return
+        val a=reg.remote(old.account,old.remoteId);val b=reg.remote(newer.account,newer.remoteId)?:return
+        require(b.sha256==newer.sha256&&b.length==newer.bytes&&b.md5.equals(newer.checksum,true))
         require(NexusDownloadV11Publication.verify(c,newer,stop))
-        NexusPublicationLock.withFolderLocks(c.filesDir,old.account,listOf(a.path.substringBeforeLast('/').ifEmpty{"/"},b.path.substringBeforeLast('/').ifEmpty{"/"}),stop){
-            active(stop);if(NexusReaderActivity.bookReaderActive()||!store.canRetireBookPredecessor(work,old,newer))return@withFolderLocks
-            val newRow=cloud.selectedFileMetadata(b.path);val newPin=NexusViewerOriginalPin().bind(newer.account,b.path,newer.bytes,null,newRow)
-            newPin.requireRetained(newer.account,b.path,newer.remoteId,newer.bytes,newer.checksum)
-            val state=j.getString("state")
-            if(!store.reserveBookRetirement(work,old,newer))return@withFolderLocks
+        val recorded=recovery.resolution(j)
+        val step=recovery.step(j.getString("state"))
+        val path=recorded?.path?:if(step==NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE)recovery.requestPath(j,old,a?.path)else a?.path
+        if(path.isNullOrEmpty())return
+        NexusPublicationLock.withFolderLocks(c.filesDir,old.account,listOf(path.substringBeforeLast('/').ifEmpty{"/"},b.path.substringBeforeLast('/').ifEmpty{"/"}),stop){
+            active(stop);if(NexusReaderActivity.bookReaderActive()||!store.reserveBookRetirement(work,old,newer)&&!(priorRequest&&store.pendingBookRetirement(work,old,newer)))return@withFolderLocks
             try{
-            if(state in setOf("delete-requested","delete-accepted")&&cloud.confirmedPathAbsent(old.account,a.path)){
-                // Absence after an unacknowledged request cannot assert a
-                // successful delete. Keep exact journal for reconciliation.
-                if(state!="delete-accepted")return@withFolderLocks
-            }else{
-                val oldRow=cloud.selectedFileMetadata(a.path);val oldPin=NexusViewerOriginalPin().bind(old.account,a.path,old.bytes,null,oldRow)
-                oldPin.requireRetained(old.account,a.path,old.remoteId,old.bytes,old.checksum)
+                val newPin=NexusViewerOriginalPin().bind(newer.account,b.path,newer.bytes,null,cloud.selectedFileMetadata(b.path))
+                newPin.requireRetained(newer.account,b.path,newer.remoteId,newer.bytes,newer.checksum)
+                if(recorded!=null){finishLocal(recorded);return@withFolderLocks}
+                if(step==NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE){
+                    if(cloud.confirmedPathAbsent(old.account,path)){
+                        val result=recovery.observeAbsence(j,path,System.currentTimeMillis());save(c,key,j);finishLocal(result);return@withFolderLocks
+                    }
+                    if(j.getString("state")=="delete-accepted")return@withFolderLocks
+                }
+                // A fresh or retryable request must still positively bind
+                // the same selected revision. A move/replacement cannot be
+                // mistaken for permission to repeat a destructive action.
+                val current=reg.remote(old.account,old.remoteId)?:return@withFolderLocks
+                if(current.path!=path||current.sha256!=old.sha256||current.length!=old.bytes||!current.md5.equals(old.checksum,true))return@withFolderLocks
+                val oldPin=NexusViewerOriginalPin().bind(old.account,path,old.bytes,null,cloud.selectedFileMetadata(path));oldPin.requireRetained(old.account,path,old.remoteId,old.bytes,old.checksum)
+                val revision=oldPin.qualifiedRevision()
+                if(step==NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE&&!recovery.mayRetryPresent(j,revision))return@withFolderLocks
+                if(step!=NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD&&step!=NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE)return@withFolderLocks
+                if(!store.canRetireBookPredecessor(work,old,newer))return@withFolderLocks
                 if(NexusReaderActivity.bookReaderActive())return@withFolderLocks
-                if(!reg.preserveBookAppendState(old.account,old.remoteId,newer.remoteId,old.sha256,newer.sha256,oldPin.revision,newPin.revision,j.getInt("oldCount"),j.getInt("newCount"),j.getInt("mode"),key)){
-                    j.put("state","held").put("reason","Reader state or related original cannot safely be transferred");save(c,key,j);return@withFolderLocks
+                if(!reg.preserveBookAppendState(old.account,old.remoteId,newer.remoteId,old.sha256,newer.sha256,revision,newPin.qualifiedRevision(),j.getInt("oldCount"),j.getInt("newCount"),j.getInt("mode"),key)){
+                    // A request already in flight cannot be called a held
+                    // untouched original; retain its journal for absence.
+                    if(step==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD){j.put("state","held").put("reason","Reader state or related original cannot safely be transferred");save(c,key,j)}
+                    return@withFolderLocks
                 }
                 active(stop);if(NexusReaderActivity.bookReaderActive()||!store.canRetireBookPredecessor(work,old,newer))return@withFolderLocks
-                j.put("state","delete-requested");save(c,key,j)
+                recovery.request(j,old,revision);save(c,key,j)
                 if(!store.markBookRetirementStarted(work,old,newer))return@withFolderLocks
-                cloud.deleteSelectedCloud(old.account,oldPin.revision,old.checksum)
+                cloud.deleteSelectedCloud(old.account,revision,old.checksum)
                 j.put("state","delete-accepted");save(c,key,j)
-                if(!cloud.confirmedPathAbsent(old.account,a.path))return@withFolderLocks
-            }
-            FgTeraboxSearchIndex(c,cloud,old.account,null).use{it.noteFileDeparture(old.account,a.path,old.remoteId,old.bytes,old.checksum)}
-            if(!store.retireBookPredecessor(work,old,newer))return@withFolderLocks
-            reg.retireBookAppendLocation(old.account,old.remoteId,old.sha256,old.bytes,old.checksum,newer.sha256,key)
-            j.put("state","retired");save(c,key,j)
-            }finally{
-                // The store only releases a reservation that never reached
-                // mark-started. After a network uncertainty it remains
-                // fenced until exact remote reconciliation.
-                store.releaseBookRetirement(work,old,newer)
-            }
+                if(!cloud.confirmedPathAbsent(old.account,path))return@withFolderLocks
+                val result=recovery.observeAbsence(j,path,System.currentTimeMillis());save(c,key,j);finishLocal(result)
+            }finally{store.releaseBookRetirement(work,old,newer)}
         }
     }
 }

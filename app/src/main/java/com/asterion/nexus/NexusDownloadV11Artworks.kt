@@ -183,12 +183,20 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
     private fun discoverPixiv(c:Context,source:NexusDownloadV11Contract.Source,scope:NexusDownloadV11Contract.Scope,
                               raw:String?,query:String?,stop:()->Boolean):NexusDownloadV11Contract.Page{
         val account=owner(c);val api=api(c,account);val cur=cursor(raw)
-        if(cur.has("account"))require(cur.getString("account")==account){"Pixiv account changed; renew catalogue scope"}
+        if(cur.has("account")&&cur.getString("account")!=account){
+            // A new verified account starts its own catalogue frontier;
+            // the former account's roster, originals and pending jobs stay.
+            return page(emptyList(),JSONObject().put("account",account))
+        }
         cur.put("account",account)
         NexusDownloadV11ArtCatalogue(c).use{store->
             cur.optJSONObject("ack")?.let{ack->
                 val ids=ack.getJSONArray("ids");store.acknowledge(source.id,account,ack.getString("artist"),
                     (0 until ids.length()).map(ids::getString));cur.remove("ack")
+            }
+            cur.optJSONObject("releaseSnapshot")?.let{ack->
+                store.releasePosts(source.id,account,ack.getString("run"),ack.getString("artist"))
+                cur.remove("releaseSnapshot")
             }
             if(cur.optBoolean("finished"))return NexusDownloadV11Contract.Page(emptyList(),null,!cur.optBoolean("recommendationDeferred"))
             fun acknowledgeLater(artist:String,works:List<NexusDownloadV11Contract.Work>){
@@ -212,7 +220,13 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                             val ids=api.userArtworkIds(artist.id).filterNot{it in known}.sortedBy{it.toLong()}
                             store.savePosts(source.id,account,run,artist.id,ids);ids.size
                         }
-                        if(postPosition>=count){artistPosition++;postPosition=0;continue}
+                        if(postPosition>=count){
+                            // Advance a single provider roster at a time; even
+                            // thousands of fully covered artists cannot hold
+                            // the shared catalogue lane for an entire pass.
+                            cur.put("releaseSnapshot",JSONObject().put("run",run).put("artist",artist.id))
+                            return page(emptyList(),cur.put("artist",artistPosition+1).put("post",0))
+                        }
                         val ids=store.posts(source.id,account,run,artist.id,postPosition,12)
                         val works=ids.map{id->pixivWork(source,api,account,id,true,"history",stop=stop)}
                         acknowledgeLater(artist.id,works)
@@ -240,6 +254,7 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                         val works=ids.map{id->pixivWork(source,api,account,id,false,"recommendation",stop=stop)}
                         acknowledgeLater("recommendations",works)
                         if(offset+ids.size>=count)cur.put("recommendation",true).put("page",1)
+                            .put("releaseSnapshot",JSONObject().put("run",runId).put("artist","recommendations"))
                         else cur.put("recommendedOffset",offset+ids.size)
                         return page(works,cur)
                     }
@@ -356,6 +371,7 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
         fun member(raw:JSONObject,kind:String,index:Int){
             total++
             if(raw.optBoolean("conflicted")){complete=false;return}
+            try{
             val mediaId=raw.optString("id").ifBlank{index.toString()}
             var method="x-original"
             val address=if(kind=="photo"){
@@ -393,6 +409,7 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                     .put("width",raw.opt("width")).put("height",raw.opt("height")).put("durationMs",raw.opt("durationMs"))
                     .put("observedRendition",address).put("observedBitrate",raw.optLong("bitrate",0))
                     .put("referer","$xOrigin/i/web/status/$id").put("refreshLocator",false).toString())
+            }catch(problem:Exception){complete=false}
         }
         val browser=post.optJSONArray("media")
         if(browser!=null){
@@ -596,26 +613,82 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
         val handle=if(scope==NexusDownloadV11Contract.Scope.RELEASES)null else
             Regex("^https://(?:www\\.)?(?:x|twitter)\\.com/([A-Za-z0-9_]{1,15})/?$").matchEntire(term)?.groupValues?.get(1)
         if(handle!=null&&handle.lowercase() !in setOf("home","search","explore","settings","messages","notifications")){
+            val known=NexusDownloadV11ArtCatalogue(c).use{store->
+                store.latestAccount(source.id)?.let{account->store.artistByHandle(source.id,account,handle)?.let{account to it}}
+            }
             val identity=cur.optString("artistId").ifBlank{
-                val profile=xMeta(c,"https://api.fxtwitter.com/2/profile/"+handle,stop).getJSONObject("user")
-                require(profile.getString("screen_name").equals(handle,true))
-                profile.getString("id").also{require(it.matches(Regex("[1-9][0-9]*")));cur.put("artistId",it)}
+                (known?.second?.id?:xMeta(c,"https://api.fxtwitter.com/2/profile/"+handle,stop).getJSONObject("user").let{profile->
+                    require(profile.getString("screen_name").equals(handle,true));profile.getString("id")
+                }).also{require(it.matches(Regex("[1-9][0-9]*")));cur.put("artistId",it)}
             }
             val continuation=cur.optString("continuation").ifBlank{null}
-            val address="https://api.fxtwitter.com/2/profile/id:"+identity+"/statuses?count=100"+
-                (continuation?.let{"&cursor="+URLEncoder.encode(it,"UTF-8")}.orEmpty())
-            val result=xMeta(c,address,stop)
-            val rows=result.getJSONArray("results");val positions=result.getJSONObject("cursor");require(positions.has("bottom"))
-            val next=if(positions.isNull("bottom"))null else positions.getString("bottom").ifBlank{null}
-            require(next==null||next!=continuation)
-            return page((0 until rows.length()).mapNotNull{i->rows.getJSONObject(i).takeIf{it.optJSONObject("author")?.optString("id")==identity}
-                ?.let{post->xWork(source,post,"search",false)}},next?.let{cur.put("continuation",it)})
+            val route=cur.optString("artistRoute").ifBlank{"authenticated"}
+            var authenticated=route=="authenticated"
+            val result=if(authenticated){
+                try{NexusDownloadV11XSession(c,stop).use{it.artistTimeline(handle,identity,continuation,cur.optString("artistAccount").ifBlank{known?.first?.let{"x:$it"}})}}
+                catch(rejected:NexusDownloadV11XSession.ContinuationRejected){return page(emptyList(),cur.apply{remove("continuation");remove("artistSeen")})}
+                catch(changed:NexusDownloadV11XSession.AccountChanged){return page(emptyList(),JSONObject())}
+                catch(problem:IOException){
+                    active(stop)
+                    if(continuation!=null)throw problem
+                    authenticated=false
+                    xMeta(c,"https://api.fxtwitter.com/2/profile/id:$identity/statuses?count=100",stop)
+                }
+            }else xMeta(c,"https://api.fxtwitter.com/2/profile/id:$identity/statuses?count=100"+
+                (continuation?.let{"&cursor="+URLEncoder.encode(it,"UTF-8")}.orEmpty()),stop)
+            cur.put("artistRoute",if(authenticated)"authenticated" else "public")
+            if(authenticated)cur.put("artistAccount",result.getString("account"))
+            val rows=result.getJSONArray(if(authenticated)"posts" else "results")
+            val next=if(authenticated){
+                if(result.getBoolean("terminal"))null else result.optString("next").ifBlank{throw IOException("X artist continuation unavailable")}
+            }else{
+                val positions=result.getJSONObject("cursor");require(positions.has("bottom"))
+                if(positions.isNull("bottom"))null else positions.getString("bottom").ifBlank{null}
+            }
+            val seen=cur.optJSONArray("artistSeen")?:JSONArray()
+            if(continuation!=null)seen.put(continuation)
+            require(next==null||(0 until seen.length()).none{seen.optString(it)==next}){"X artist cursor repeated"}
+            val works=buildList{
+                for(i in 0 until rows.length()){
+                    val post=rows.getJSONObject(i)
+                    if(authenticated||post.optJSONObject("author")?.optString("id")==identity)
+                        xWork(source,post,"search",false,cur.optString("artistAccount").ifBlank{null})?.let(::add)
+                    if(!authenticated)for(key in listOf("quote","quoted_tweet","retweeted_tweet"))post.optJSONObject(key)?.let{other->
+                        xWork(source,other,"search",false)?.let(::add)
+                    }
+                }
+            }.distinctBy{it.id}
+            return page(works,next?.let{cur.put("continuation",it).put("artistSeen",seen)})
         }
         val releases=scope==NexusDownloadV11Contract.Scope.RELEASES
+        if(releases&&cur.optBoolean("finished")){
+            val account=cur.optString("account")
+            cur.optJSONObject("feedAck")?.let{ack->if(account.isNotBlank())NexusDownloadV11ArtCatalogue(c).use{store->
+                store.acknowledgeXPending(source.id,account,ack.getString("feed"),ack.getJSONArray("posts"))
+            }}
+            return page(emptyList(),null)
+        }
+        if(releases){
+            val now=System.currentTimeMillis()
+            for(feed in listOf("forYou","following"))if(cur.optBoolean(feed+"Done")&&now-cur.optLong(feed+"HeadAt",0L)>=15*60_000L)cur.remove(feed+"Done")
+        }
         val following=releases&&(cur.optBoolean("forYouDone")||cur.optString("turn")=="following")&&!cur.optBoolean("followingDone")
         val prefix=if(!releases)"search" else if(following)"following" else "forYou"
-        val token=cur.optString(prefix+"Cursor").ifBlank{if(!releases)cur.optString("continuation").ifBlank{null}else null}
+        val retainedToken=cur.optString(prefix+"Cursor").ifBlank{if(!releases)cur.optString("continuation").ifBlank{null}else null}
+        val now=System.currentTimeMillis()
+        // Native recommendation and following pages can be unbounded.
+        // Reobserve the fresh head without discarding the historical tail.
+        val headProbe=releases&&retainedToken!=null&&now-cur.optLong(prefix+"HeadAt",0L)>=15*60_000L
+        val token=if(headProbe)null else retainedToken
         val pinned=cur.optString("account").ifBlank{null}
+        if(releases&&pinned!=null){
+            cur.optJSONObject("feedAck")?.let{ack->
+                NexusDownloadV11ArtCatalogue(c).use{store->
+                    store.acknowledgeXPending(source.id,pinned,ack.getString("feed"),ack.getJSONArray("posts"))
+                }
+                cur.remove("feedAck")
+            }
+        }
         val response=try{NexusDownloadV11XSession(c,stop).use{it.timeline(if(releases)null else term,token,following,pinned)}}
         catch(changed:NexusDownloadV11XSession.AccountChanged){return page(emptyList(),JSONObject())}
         catch(rejected:NexusDownloadV11XSession.ContinuationRejected){
@@ -629,13 +702,42 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
             return page(emptyList(),cur.put("turn",if(following)"forYou" else "following"))
         }
         val account=response.getString("account");cur.put("account",account)
+        if(token==null)cur.put(prefix+"HeadAt",now)
         val posts=response.getJSONArray("posts")
+        val feedScope=if(!releases)"search" else if(following)"following" else "recommendation"
         val works=NexusDownloadV11ArtCatalogue(c).use{store->
-            (0 until posts.length()).mapNotNull{i->
-                val post=posts.getJSONObject(i)
+            fun work(post:JSONObject):NexusDownloadV11Contract.Work?{
                 val followed=account.startsWith("x:")&&store.hasArtist(source.id,account.removePrefix("x:"),post.optJSONObject("author")?.optString("id").orEmpty())
-                xWork(source,post,if(!releases)"search" else if(following)"following" else "recommendation",followed,account)
+                return xWork(source,post,feedScope,followed,account)
             }
+            val fresh=(0 until posts.length()).mapNotNull{i->work(posts.getJSONObject(i))}
+            if(!releases)fresh else {
+                val group="native-feed:"+prefix
+                val pending=store.xPending(source.id,account,group)
+                val after=cur.optString(prefix+"PendingAfter").toLongOrNull()?:0L
+                val retry=pending.firstOrNull{(it.toLongOrNull()?:0L)>after}
+                val restored=if(retry!=null){
+                    cur.put(prefix+"PendingAfter",retry)
+                    // Exact public post metadata only, no account action;
+                    // retain any still unavailable private record for a
+                    // later authenticated observation.
+                    active(stop)
+                    val result=runCatching{xMeta(c,"https://api.fxtwitter.com/2/status/$retry",stop)}.getOrNull()
+                    active(stop)
+                    (result?.optJSONObject("tweet")?:result?.optJSONObject("status"))
+                        ?.takeIf{it.optString("id")==retry}?.let(::work)
+                }else{cur.remove(prefix+"PendingAfter");null}
+                val combined=(fresh+listOfNotNull(restored)).distinctBy{it.id}
+                cur.put("feedAck",JSONObject().put("feed",group).put("posts",
+                    JSONArray(combined.groupBy{JSONObject(it.metadata).getString("postId")}.map{(id,editions)->
+                        JSONObject().put("id",id).put("complete",editions.any{it.completeInventory})
+                    })))
+                combined
+            }
+        }
+        if(headProbe){
+            cur.put("turn",if(following)"forYou" else "following")
+            return page(works,cur)
         }
         val next=response.optString("next").ifBlank{null}
         val seen=cur.optJSONArray(prefix+"Seen")?:JSONArray()
@@ -648,7 +750,8 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
         }else cur.put(prefix+"Cursor",checkNotNull(next)).put(prefix+"Seen",seen)
         if(!releases)return page(works,cur)
         cur.put("turn",if(following)"forYou" else "following")
-        return page(works,if(cur.optBoolean("followingDone")&&cur.optBoolean("forYouDone"))null else cur)
+        if(cur.optBoolean("followingDone")&&cur.optBoolean("forYouDone"))cur.put("finished",true)
+        return page(works,cur)
     }
     override fun discover(context:Context,source:NexusDownloadV11Contract.Source,scope:NexusDownloadV11Contract.Scope,
                           cursor:String?,query:String?,stop:()->Boolean):NexusDownloadV11Contract.Page {

@@ -61,7 +61,12 @@ internal class NexusBookJoiner(private val output:File,private val title:String,
         safePath(entry.name);safePath(destination)
         check(destination !in proofs && entry.size>=0 && entry.crc>=0){"Invalid or duplicate book member"}
         active();check(capacity()>=entry.size){"Insufficient space for assembled book"}
-        zip.putNextEntry(ZipEntry(destination))
+        // The source central directory gives exact size and CRC. A stored
+        // destination avoids deflating unchanged resources and the streaming
+        // checksum still verifies their original decoded bytes.
+        zip.putNextEntry(ZipEntry(destination).apply{
+            method=ZipEntry.STORED;size=entry.size;compressedSize=size;crc=entry.crc
+        })
         val crc=CRC32();var count=0L
         input.getInputStream(entry).use{source->
             val buffer=ByteArray(256*1024)

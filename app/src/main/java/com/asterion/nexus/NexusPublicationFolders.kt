@@ -225,9 +225,12 @@ internal object NexusPublicationFolders {
         context.getSharedPreferences(PREF,0).getString(key(scope,category),null)
     private fun automatic(context:Context,scope:String,category:String):String?=
         context.getSharedPreferences(PREF,0).getString("automatic:"+key(scope,category),null)
-    private fun store(context:Context,scope:String,category:String,folder:String){
-        check(context.getSharedPreferences(PREF,0).edit().putString(key(scope,category),folder)
-            .remove("automatic:"+key(scope,category)).commit()){"Folder selection not saved"}
+    @Synchronized private fun store(context:Context,scope:String,category:String,folder:String,folderId:Long?=null){
+        val mapping=key(scope,category)
+        val edit=context.getSharedPreferences(PREF,0).edit().putString(mapping,folder).remove("automatic:"+mapping)
+            .remove("v11-bound-mode:"+mapping).remove("v11-bound-path:"+mapping).remove("v11-bound-id:"+mapping)
+        if(folderId!=null&&folderId>0)edit.putString("v11-bound-mode:"+mapping,"manual").putString("v11-bound-path:"+mapping,folder).putLong("v11-bound-id:"+mapping,folderId)
+        check(edit.commit()){"Folder selection not saved"}
     }
     /** Adopt legacy explicit folder settings exactly once for the previously
      * bound account. Never inherit another account's global directory choices. */
@@ -301,6 +304,67 @@ internal object NexusPublicationFolders {
     internal fun existingForV11(context:Context,account:NduSettings.UploadAccount,category:String):String =
         resolve(context,account,category,null,false,existingOnly=true)
 
+
+    /** Resolve a moved folder only when the very same provider ID is
+     * independently observed at exactly one current path. A stale index
+     * entry, inaccessible provider or similarly-named folder is not proof. */
+    internal fun relocatedV11Folder(context:Context,cloud:FgTeraboxClient,scope:String,path:String,folderId:Long):String?{
+        require(folderId>0)
+        val candidates=FgTeraboxSearchIndex(context,cloud,scope,null).use{it.folderPathsForIdentity(scope,folderId)}
+        val verified=candidates.filter{candidate->
+            candidate!=path&&candidate!="/"&&cloud.existingDirectory(candidate)&&cloud.directoryIdentity(scope,candidate)==folderId
+        }.distinct()
+        checkpoint(cloud,scope)
+        return verified.singleOrNull()
+    }
+
+    /** Persist positive provider identity evidence for an ordinary V11 route.
+     * A user-selected folder may follow its own rename/move, never silently
+     * become another folder that happens to occupy the old name. No remote
+     * operation is performed under the short preference compare-and-set. */
+    internal fun verifiedV11Root(context:Context,account:NduSettings.UploadAccount,category:String):Pair<String,Long>{
+        check(NduSettings.stillAuthorized(context,account))
+        val scope=account.browserScope;val mapping=key(scope,category)
+        val cloud=FgTeraboxClient.forScope(context,scope)
+        val manual=configuredForJob(context,account.scope,category)
+        val prefs=context.getSharedPreferences(PREF,0)
+        val current=manual?:automatic(context,scope,category)
+        val mode=if(manual!=null)"manual" else "automatic"
+        val savedPath=prefs.getString("v11-bound-path:"+mapping,null)
+        val savedMode=prefs.getString("v11-bound-mode:"+mapping,null)
+        val savedId=prefs.getLong("v11-bound-id:"+mapping,0L)
+        if(current!=null&&savedPath==current&&savedMode==mode&&savedId>0L){
+            val observed=try{cloud.directoryIdentity(scope,current)}catch(e:Exception){
+                // Absence needs a successful exact-parent observation.
+                // Transport/authentication failure never clears the mapping.
+                if(cloud.existingDirectory(current))throw e
+                -1L
+            }
+            if(observed==savedId)return current to savedId
+            val moved=relocatedV11Folder(context,cloud,scope,current,savedId)
+                ?:throw DestinationMappingPending("Previously verified "+labels.getValue(category)+" folder is not yet located")
+            synchronized(this){
+                check(configured(context,scope,category)==manual&&
+                    (manual!=null||automatic(context,scope,category)==current)){"Destination selection changed"}
+                check(prefs.getString("v11-bound-path:"+mapping,null)==savedPath&&prefs.getLong("v11-bound-id:"+mapping,0L)==savedId)
+                check(NduSettings.stillAuthorized(context,account))
+                val bindingKey=if(manual!=null)mapping else "automatic:"+mapping
+                check(prefs.edit().putString(bindingKey,moved).putString("v11-bound-path:"+mapping,moved).commit())
+            }
+            // Require exact actual identity again before returning a path.
+            return requireIdentity(cloud,scope,moved,savedId)
+        }
+        val path=manual?:existingForV11(context,account,category)
+        val verified=requireIdentity(cloud,scope,path)
+        synchronized(this){
+            check(NduSettings.stillAuthorized(context,account))
+            check(configured(context,scope,category)==manual&&
+                (manual!=null||automatic(context,scope,category)==path)){"Destination selection changed"}
+            check(prefs.edit().putString("v11-bound-mode:"+mapping,mode).putString("v11-bound-path:"+mapping,path)
+                .putLong("v11-bound-id:"+mapping,verified.second).commit())
+        }
+        return verified
+    }
 
     private fun resolve(context:Context,account:NduSettings.UploadAccount,category:String,shared:Snapshot?,refresh:Boolean,existingOnly:Boolean=false):String{
         check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}
@@ -446,8 +510,8 @@ internal object NexusPublicationFolders {
                     val result=runCatching{
                         val context=activity.applicationContext
                         val cloud=FgTeraboxClient.forScope(context,scope)
-                        val selected=requireExisting(cloud,scope,folder)
-                        store(context,scope,category,selected)
+                        val (selected,id)=requireIdentity(cloud,scope,folder)
+                        store(context,scope,category,selected,id)
                         snapshots.remove(scope)
                         NduSettings.uploadAccount(context,scope)?.let{wakeUnrouted(context,it,category)}
                         com.azrael.pixivdumpsync.NduCloudScheduler.requestImmediate(context)

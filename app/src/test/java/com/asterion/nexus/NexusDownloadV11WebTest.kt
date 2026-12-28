@@ -45,6 +45,29 @@ class NexusDownloadV11WebTest {
         val bad=source.copy(metadata=JSONObject(source.metadata).put("entryUrls",org.json.JSONArray(listOf("https://foreign.example.org/written"))).toString())
         assertTrue(runCatching{NexusDownloadV11Web.sectionUrls(bad)}.isFailure)
     }
+    @Test fun structuredNextPageMustBeExactPublisherSiblingAndAgreeWithDom(){
+        val url="https://publisher.example.org/catalogue?tag=landscape&page=1"
+        val next="https://publisher.example.org/catalogue?tag=landscape&page=2"
+        fun fixture(nextPage:String,control:String="")=Jsoup.parse("""<html><body>
+            <script type="application/ld+json">{"@type":"ItemList","url":"$url","nextPage":"$nextPage"}</script>
+            $control</body></html>""",url)
+        assertEquals(next,NexusDownloadV11Web.structuredNext(fixture(next),url)?.address)
+        assertTrue(NexusDownloadV11Web.structuredNext(fixture(next,"<a rel='next' href='/catalogue?tag=landscape&page=3'>Next</a>"),url)?.blocked==true)
+        assertTrue(NexusDownloadV11Web.structuredNext(fixture("https://other.example.org/catalogue?page=2"),url)?.blocked==true)
+        assertTrue(NexusDownloadV11Web.structuredNext(fixture("https://publisher.example.org/catalogue?tag=portrait&page=2"),url)?.blocked==true)
+    }
+    @Test fun renderedReadinessRequiresObservedCatalogueEvidenceNotNavigationShell(){
+        val url="https://publisher.example.org/catalogue"
+        assertFalse(NexusDownloadV11Rendered.positiveEvidence(Jsoup.parse("<header><a href='/login'>Sign in</a></header><main>Loading</main>",url)))
+        assertFalse(NexusDownloadV11Rendered.positiveEvidence(Jsoup.parse("<aside><article><a href='/ad'>Advertisement</a></article></aside>",url)))
+        assertTrue(NexusDownloadV11Rendered.positiveEvidence(Jsoup.parse("<main><article><a href='/work/1'>Original listing</a></article></main>",url)))
+        assertTrue(NexusDownloadV11Rendered.positiveEvidence(Jsoup.parse("""<script type="application/ld+json">{"@type":"ItemList","numberOfItems":0}</script>""",url)))
+        val script=NexusDownloadV11Rendered.projection()
+        assertFalse(script.contains(".click("))
+        assertFalse(script.contains(".submit("))
+        assertTrue(script.contains("data-next-url"))
+        assertTrue(script.contains("data-original-id"))
+    }
     @Test fun finiteStreamNeedsActualEndAndDoesNotInterpretEncryptedOrLiveSources(){
         val url="https://publisher.example.org/video/playlist.m3u8"
         val raw="#EXTM3U\n#EXTINF:3.0,\npart1.ts\n#EXTINF:1.0,\npart2.ts\n#EXT-X-ENDLIST"

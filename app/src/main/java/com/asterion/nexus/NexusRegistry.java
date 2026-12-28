@@ -3167,24 +3167,10 @@ public final class NexusRegistry {
             db.setTransactionSuccessful();return true;
         }finally{db.endTransaction();helper.close();}
     }
-    /** After confirmed provider deletion, keep old SHA/provenance and
-     * archive direct-cloud continuation rows, but withdraw the exact live
-     * remote proof. Ordinary Library/Continue then exposes the new copy. */
-    void retireBookAppendLocation(String account,long oldId,String oldSha,long bytes,String md5,String newSha,String operation){
-        requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
-        Database helper=new Database(app);SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
-        try{
-            String[] exact={account,Long.toString(oldId),oldSha,Long.toString(bytes),md5};
-            if(!exists(db,"SELECT 1 FROM content_relations WHERE output_sha=? AND source_sha=? AND kind='book_append_supersedes' AND operation=?",newSha,oldSha,operation)||
-                !exists(db,"SELECT 1 FROM remote_locations WHERE account=? AND fs_id=? AND sha256=? AND bytes=? AND remote_md5=? AND pinned=0",exact))
-                throw new IllegalStateException("Retired book original no longer matches the verified replacement");
-            db.execSQL("CREATE TABLE IF NOT EXISTS book_retired_cloud_progress AS SELECT * FROM cloud_progress WHERE 0");
-            db.execSQL("INSERT INTO book_retired_cloud_progress SELECT * FROM cloud_progress WHERE scope=? AND kind='read' AND identity LIKE ?",new Object[]{account,account+":"+oldId+":%"});
-            db.delete("cloud_progress","scope=? AND kind='read' AND identity LIKE ?",new String[]{account,account+":"+oldId+":%"});
-            db.delete("remote_content_proofs","account=? AND fs_id=? AND sha256=? AND bytes=? AND md5=?",exact);
-            db.setTransactionSuccessful();
-        }finally{db.endTransaction();helper.close();}
-        publishHistoryChange(false);
+    /** Withdraw only the exact previously reconciled location, not a moved
+     * or replaced object that happens to retain the same provider ID. */
+    boolean retireBookAppendLocation(String account,long oldId,String oldSha,long bytes,String md5,String newSha,String operation,String expectedPath){
+        return retireVerifiedEditionLocation(account,oldId,oldSha,bytes,md5,newSha,operation,expectedPath,false);
     }
     /** Same exact A/V samples and presentation timeline, verified additional
      * track only. Keep the old recording lineage and migrate unambiguous
@@ -3262,21 +3248,33 @@ public final class NexusRegistry {
         if(revision.md5!=null)return hasExplicitMediaTrackChoice(sha,account,new com.openlocal.office.core.FgCloudRevision.Selection(revision.path,revision.objectId,revision.size,revision.modified));
         return false;
     }
-    void retireMediaEditionLocation(String account,long oldId,String oldSha,long bytes,String md5,String newSha,String operation){
+    boolean retireMediaEditionLocation(String account,long oldId,String oldSha,long bytes,String md5,String newSha,String operation,String expectedPath){
+        return retireVerifiedEditionLocation(account,oldId,oldSha,bytes,md5,newSha,operation,expectedPath,true);
+    }
+    private boolean retireVerifiedEditionLocation(String account,long oldId,String oldSha,long bytes,String md5,String newSha,String operation,String expectedPath,boolean media){
         requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
+        if(expectedPath==null||!expectedPath.startsWith("/"))return false;
+        String kind=media?"media_edition_supersedes":"book_append_supersedes";
+        String progress=media?"watch":"read",archive=media?"media_retired_cloud_progress":"book_retired_cloud_progress";
         Database helper=new Database(app);SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
         try{
             String[] exact={account,Long.toString(oldId),oldSha,Long.toString(bytes),md5};
-            if(!exists(db,"SELECT 1 FROM content_relations WHERE output_sha=? AND source_sha=? AND kind='media_edition_supersedes' AND operation=?",newSha,oldSha,operation)||
-                !exists(db,"SELECT 1 FROM remote_locations WHERE account=? AND fs_id=? AND sha256=? AND bytes=? AND remote_md5=? AND pinned=0",exact))
-                throw new IllegalStateException("Retired media does not match its verified edition replacement");
-            db.execSQL("CREATE TABLE IF NOT EXISTS media_retired_cloud_progress AS SELECT * FROM cloud_progress WHERE 0");
-            db.execSQL("INSERT INTO media_retired_cloud_progress SELECT * FROM cloud_progress WHERE scope=? AND kind='watch' AND identity LIKE ?",new Object[]{account,account+":"+oldId+":%"});
-            db.delete("cloud_progress","scope=? AND kind='watch' AND identity LIKE ?",new String[]{account,account+":"+oldId+":%"});
+            if(!exists(db,"SELECT 1 FROM content_relations WHERE output_sha=? AND source_sha=? AND kind=? AND operation=?",newSha,oldSha,kind,operation))
+                throw new IllegalStateException("Retired original no longer matches its verified replacement lineage");
+            // A moved, newly pinned or replaced old ID can still represent
+            // a real original at another path. Do not remove its current
+            // proof or current history merely because the requested path
+            // was observed absent. An absent row/proof is idempotent cleanup.
+            if(exists(db,"SELECT 1 FROM remote_locations WHERE account=? AND fs_id=?",account,Long.toString(oldId))&&
+                !exists(db,"SELECT 1 FROM remote_locations WHERE account=? AND fs_id=? AND sha256=? AND bytes=? AND remote_md5=? AND pinned=0 AND path=?",account,Long.toString(oldId),oldSha,Long.toString(bytes),md5,expectedPath))return false;
+            if(exists(db,"SELECT 1 FROM remote_content_proofs WHERE account=? AND fs_id=? AND NOT (sha256=? AND bytes=? AND md5=?)",exact))return false;
+            db.execSQL("CREATE TABLE IF NOT EXISTS "+archive+" AS SELECT * FROM cloud_progress WHERE 0");
+            db.execSQL("INSERT INTO "+archive+" SELECT * FROM cloud_progress WHERE scope=? AND kind=? AND identity LIKE ?",new Object[]{account,progress,account+":"+oldId+":%"});
+            db.delete("cloud_progress","scope=? AND kind=? AND identity LIKE ?",new String[]{account,progress,account+":"+oldId+":%"});
             db.delete("remote_content_proofs","account=? AND fs_id=? AND sha256=? AND bytes=? AND md5=?",exact);
             db.setTransactionSuccessful();
         }finally{db.endTransaction();helper.close();}
-        publishHistoryChange(true);
+        publishHistoryChange(media);return true;
     }
     private static boolean exists(SQLiteDatabase db,String sql,String...args){try(Cursor c=db.rawQuery(sql,args)){return c.moveToFirst();}}
     private static Integer singleInt(SQLiteDatabase db,String sql,String...args){try(Cursor c=db.rawQuery(sql,args)){return c.moveToFirst()?c.getInt(0):null;}}

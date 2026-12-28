@@ -94,7 +94,8 @@ internal class AdaptiveProviderTransport(
     private val provider: String,
     private val checkpoint: () -> Boolean,
     private val watch:com.asterion.videoflow.DirectRequestWatch?=null,
-    private val admitUrl:(String)->Boolean={true}
+    private val admitUrl:(String)->Boolean={true},
+    private val readOnlyCatalogue:Boolean=false
 ) : AdaptiveEvidence {
     private var requests = 0
     override fun remainingRequests():Int=(MAX_REQUESTS-requests).coerceAtLeast(0)
@@ -130,6 +131,7 @@ internal class AdaptiveProviderTransport(
         }
 
     override fun rendered(address: String): Document? {
+        if(readOnlyCatalogue)return com.asterion.nexus.NexusDownloadV11Rendered.page(context,provider,address,{!checkpoint()})
         if (!AdaptiveProviderUrl.sameProvider(provider, address) || !SiteSession.bound(context, address))
             return null
         val observed = linkedSetOf<String>()

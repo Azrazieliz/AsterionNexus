@@ -88,7 +88,9 @@ internal class NexusDownloadV11XSession(private val app:Context,private val stop
         load("https://x.com/$owner/following")
         val first=waitPacket("window.__nexusFollowingReader?.status('') || ''"){p->
             if(p.optString("problem").isNotBlank())throw IOException(p.getString("problem"))
-            p.optString("profile").trim('/').equals(owner,true)&&p.optJSONObject("page")!=null
+            val actual=p.optString("profile").trim('/')
+            if(expectedOwner!=null&&actual.matches(Regex("[A-Za-z0-9_]{1,15}"))&&!actual.equals(owner,true))throw AccountChanged()
+            actual.equals(owner,true)&&p.optJSONObject("page")!=null
         }.getJSONObject("page")
         val requested=cursor.orEmpty()
         val packet=if(requested.isBlank())first else{

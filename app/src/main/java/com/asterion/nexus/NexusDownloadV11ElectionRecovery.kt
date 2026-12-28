@@ -92,18 +92,31 @@ internal object NexusDownloadV11ElectionRecovery {
                     it.cipherIdentity==owner.generation&&NduSettings.stillAuthorized(c,it)}
                     ?:return@withObjectLock Outcome.Pending("Permanent Library authorization unavailable")
                 val cloud=FgTeraboxClient.forScope(c,election.account)
-                val folder=state.getString("folder");val folderId=state.getLong("folderId")
-                val base=state.getString("base");val baseId=state.getLong("baseId")
+                val recordedFolder=state.getString("folder");val folderId=state.getLong("folderId")
+                val recordedBase=state.getString("base");val baseId=state.getLong("baseId")
                 val name=state.getString("name");val mime=state.getString("mime")
-                // A conflict-safe alternate name must have been persisted
-                // by the original publisher before its write. Never guess a
-                // suffix from a directory listing or unrelated filename.
                 val recordedPath=state.optString("finalPath").ifBlank{state.optString("chosenFinalPath")}
                 val recordedName=state.optString("finalName").ifBlank{state.optString("chosenFinalName")}
                 val finalName=recordedName.ifBlank{recordedPath.substringAfterLast('/').ifBlank{NduTeraboxClient.safeFileName(name)}}
                 require(NduTeraboxClient.safeFileName(finalName)==finalName)
+                val originalFinal=NexusCloudOperations.target(recordedFolder,finalName)
+                require(recordedPath.isBlank()||recordedPath==originalFinal){"Previous exact destination changed"}
+                // A verified folder rename can relocate an already-written
+                // object. The old journal remains immutable; only read-only
+                // evidence for its exact provider IDs and leaf is accepted.
+                fun locate(path:String,id:Long,hint:String?=null):String?{
+                    active(stop);require(NduSettings.stillAuthorized(c,account))
+                    if(cloud.existingDirectory(path)&&cloud.directoryIdentity(election.account,path)==id)return path
+                    if(hint!=null&&hint!=path&&cloud.existingDirectory(hint)&&cloud.directoryIdentity(election.account,hint)==id)return hint
+                    return NexusPublicationFolders.relocatedV11Folder(c,cloud,election.account,path,id)
+                }
+                val base=locate(recordedBase,baseId)?:return@withObjectLock Outcome.Pending("Previous verified category folder not yet located")
+                val relative=state.getString("relative")
+                val derived=if(relative.isBlank())base else base.trimEnd('/')+"/"+relative
+                val folder=if(folderId==baseId)base else locate(recordedFolder,folderId,derived)
+                    ?:return@withObjectLock Outcome.Pending("Previous verified delivery folder not yet located")
+                require(folder==base||folder.startsWith(base.trimEnd('/')+"/")){"Previous folder is outside its verified category"}
                 val finalPath=NexusCloudOperations.target(folder,finalName)
-                require(recordedPath.isBlank()||recordedPath==finalPath){"Previous collision-safe destination changed"}
                 fun current(){
                     active(stop)
                     require(NduSettings.stillAuthorized(c,account))
@@ -122,7 +135,7 @@ internal object NexusDownloadV11ElectionRecovery {
                     val stageName=NexusCloudPublication.pinnedStageName(folderId,election.sha256,finalName)
                     val stagePath=NexusCloudOperations.target(folder,stageName)
                     val recordedStage=state.optString("stagePath")
-                    require(recordedStage.isBlank()||recordedStage==stagePath){"Previous staged destination changed"}
+                    require(recordedStage.isBlank()||recordedStage==NexusCloudOperations.target(recordedFolder,stageName)){"Previous staged destination changed"}
                     if(cloud.confirmedPathAbsent(election.account,stagePath))
                         return@withObjectLock Outcome.Pending("Previous started publication has no verified final or stage yet")
                     val staged=cloud.selectedFileMetadata(stagePath)
@@ -163,7 +176,9 @@ internal object NexusDownloadV11ElectionRecovery {
                     FgTeraboxSearchIndex(c,cloud,r.account,null).use{it.noteVerifiedFile(r.account,r.path,r.bytes,r.remoteId,r.checksum,modified,null)}
                     val proof=json(r,modified,finalName,mime)
                     save(this.journal(c,proofKey(r)),proof)
-                    state.put("receipt",proof);save(journal,state)
+                    state.put("receipt",proof)
+                    if(finalPath!=originalFinal)state.put("verifiedRelocatedFinal",finalPath)
+                    save(journal,state)
                     NexusPreviewPreparation.onCatalogueChanged(c)
                     com.azrael.pixivdumpsync.DownloadStateSignals.changed(c)
                 }

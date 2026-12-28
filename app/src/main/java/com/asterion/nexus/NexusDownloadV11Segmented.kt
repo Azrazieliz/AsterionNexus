@@ -27,7 +27,7 @@ internal object NexusDownloadV11Segmented {
     internal data class ByteRange(val start:Long,val length:Long)
     internal data class Part(val url:String,val range:ByteRange?=null,val initialization:Boolean=false)
     internal data class Track(val role:String,val language:String?,val parts:List<Part>,val duration:Double,
-                              val format:String,val audioExpected:Boolean=false)
+                              val format:String,val audioExpected:Boolean=false,val presentationOffset:Pair<Long,Long> = 0L to 1L)
     internal data class Plan(val video:Track,val audio:Track?,val subtitle:Part?,val identity:String,val duration:Double)
     private data class Text(val text:String,val address:String)
     private val attr=Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]+)""")
@@ -338,6 +338,7 @@ internal object NexusDownloadV11Segmented {
         val inherited=child(rep.set,"SegmentTemplate");val own=child(rep.item,"SegmentTemplate")
         val list=child(rep.item,"SegmentList")?:child(rep.set,"SegmentList")
         val parts=ArrayList<Part>()
+        var presentationOffset=0L to 1L
         if(own!=null||inherited!=null){
             fun attr(key:String)=prop(own,key)?:prop(inherited,key)
             val id=prop(rep.item,"id")?:throw IOException("DASH representation identity is missing")
@@ -345,13 +346,19 @@ internal object NexusDownloadV11Segmented {
             val media=attr("media")?:throw IOException("DASH media template is missing")
             val initialization=attr("initialization")?:throw IOException("DASH initialization template is missing")
             val scale=attr("timescale")?.toLongOrNull()?.takeIf{it>0}?:1L
-            require((attr("presentationTimeOffset")?.toLongOrNull()?:0L)==0L){"Non-zero DASH presentation offset requires a separately verified clock"}
+            val offset=attr("presentationTimeOffset")?.let{it.toLongOrNull()?.takeIf{n->n>=0}
+                ?:throw IOException("Invalid DASH presentation offset")}?:0L
+            presentationOffset=offset to scale
             var number=attr("startNumber")?.toLongOrNull()?.takeIf{it>=0}?:1L
             val timeline=child(own,"SegmentTimeline")?:child(inherited,"SegmentTimeline")
             val ticks=java.math.BigDecimal.valueOf(seconds).multiply(java.math.BigDecimal.valueOf(scale))
             val extent=try{ticks.longValueExact()}catch(e:ArithmeticException){throw IOException("DASH period does not have an exact integral presentation clock",e)}
             require(extent>0)
-            parts+=Part(resolved(rep.address,template(initialization,id,bandwidth,number,0)),initialization=true)
+            val endOfPeriod=Math.addExact(offset,extent)
+            if(offset!=0L)require(timeline!=null&&children(timeline,"S").firstOrNull()?.let{prop(it,"t")?.toLongOrNull()}==offset){
+                "Nonzero DASH presentation offset lacks an exact first segment on the period clock"
+            }
+            parts+=Part(resolved(rep.address,template(initialization,id,bandwidth,number,offset)),initialization=true)
             fun append(time:Long){active(stop)
                 require(parts.size.toLong()*256<Runtime.getRuntime().maxMemory()/8){"DASH segment inventory exceeds available memory"}
                 parts+=Part(resolved(rep.address,template(media,id,bandwidth,number,time)))
@@ -359,26 +366,32 @@ internal object NexusDownloadV11Segmented {
             }
             if(timeline!=null){
                 val spans=children(timeline,"S");require(spans.isNotEmpty())
-                var cursor=0L
+                var cursor=offset
                 for(i in spans.indices){
                     val row=spans[i];val start=prop(row,"t")?.toLongOrNull()?:cursor
                     val step=prop(row,"d")?.toLongOrNull()?.takeIf{it>0}?:throw IOException("Invalid DASH segment span")
                     val repeats=prop(row,"r")?.toLongOrNull()?:0L
                     require(start==cursor&&repeats>=-1){"DASH timeline is discontinuous"}
                     val count=if(repeats>=0)Math.addExact(repeats,1) else{
-                        val end=spans.getOrNull(i+1)?.let{prop(it,"t")?.toLongOrNull()}?:extent
+                        val end=spans.getOrNull(i+1)?.let{prop(it,"t")?.toLongOrNull()}?:endOfPeriod
                         require(end>start&&(end-start)%step==0L){"Unresolved open-ended DASH repetition"};(end-start)/step
                     }
                     var n=0L
                     while(n<count){append(cursor);cursor=Math.addExact(cursor,step);n++}
                 }
-                require(cursor>=extent){"DASH representation timeline is incomplete"}
+                // No trimming or interpolation of a nonzero offset:
+                // the admitted source segments themselves must span the
+                // exact declared period, without preroll or overhang.
+                require(if(offset==0L)cursor>=endOfPeriod else cursor==endOfPeriod){"DASH representation timeline is incomplete or crosses the selected period"}
             }else{
                 val step=attr("duration")?.toLongOrNull()?.takeIf{it>0}?:throw IOException("DASH representation lacks a finite segment clock")
                 var time=0L
                 while(time<extent){append(time);time=Math.addExact(time,step)}
             }
         }else if(list!=null){
+            require(prop(list,"presentationTimeOffset")?.let{it.toLongOrNull()==0L}!=false){
+                "Nonzero DASH segment-list offset needs an exact source timeline"
+            }
             val initialization=child(list,"Initialization")?:throw IOException("DASH segment list lacks initialization")
             parts+=Part(prop(initialization,"sourceURL")?.let{resolved(rep.address,it)}?:rep.address,dashRange(prop(initialization,"range")),true)
             for(segment in children(list,"SegmentURL")){
@@ -394,7 +407,7 @@ internal object NexusDownloadV11Segmented {
             parts+=Part(rep.address)
         }
         require(parts.any{!it.initialization})
-        return Track(rep.type,rep.language,parts,seconds,if(parts.any{it.initialization})"fmp4" else "mp4")
+        return Track(rep.type,rep.language,parts,seconds,if(parts.any{it.initialization})"fmp4" else "mp4",presentationOffset=presentationOffset)
     }
     internal fun dashPlan(raw:String,address:String,wantedLanguage:String?,stop:()->Boolean):Plan{
         val root=document(raw)
@@ -425,7 +438,18 @@ internal object NexusDownloadV11Segmented {
         val audio=chosen?.maxByOrNull{it.bandwidth}?.let{dashTrack(it,seconds,stop)}
         val subtitle=rows.filter{it.type=="text"&&it.language?.lowercase()?.let{lang->lang in setOf("en","eng")||lang.startsWith("en-")}==true}
             .singleOrNull()?.address?.takeIf{java.net.URI(it).path.orEmpty().endsWith(".vtt",true)}?.let{Part(it)}
-        return Plan(dashTrack(video,seconds,stop),audio,subtitle,digest(raw),seconds)
+        val actualVideo=dashTrack(video,seconds,stop)
+        if(audio!=null){
+            // A single shared native mux origin preserves inter-track
+            // timing only when both declared source epochs are identical.
+            // Compare rational values exactly, never approximate seconds.
+            fun integer(value:Long)=java.math.BigInteger.valueOf(value)
+            val (v,vs)=actualVideo.presentationOffset;val (a,ascale)=audio.presentationOffset
+            require(integer(v)*integer(ascale)==integer(a)*integer(vs)){
+                "DASH original audio and video use different presentation epochs"
+            }
+        }
+        return Plan(actualVideo,audio,subtitle,digest(raw),seconds)
     }
 
     private fun bounds(file:File,part:Part):ByteRange=part.range?.also{require(it.start>=0&&it.length>0&&it.start<=file.length()-it.length)}
@@ -545,7 +569,8 @@ internal object NexusDownloadV11Segmented {
         require(size<=memory/2){"Selected source packet exceeds available working memory"}
         return ByteBuffer.allocateDirect(size.toInt())
     }
-    private fun mux(video:File,audio:File?,expectedAudio:Boolean,expectedDuration:Double,fragments:Int,output:File,stop:()->Boolean){
+    private fun mux(video:File,audio:File?,expectedAudio:Boolean,expectedDuration:Double,fragments:Int,output:File,stop:()->Boolean,
+                    expectedEpoch:Pair<Long,Long>){
         val sources=ArrayList<Input>()
         var mux:MediaMuxer?=null;var started=false
         try{
@@ -569,6 +594,16 @@ internal object NexusDownloadV11Segmented {
             // epoch normalization from invalidating the packet witnesses.
             val origin=sources.map{it.extractor.sampleTime}.filter{it>=0}.minOrNull()
                 ?:throw IOException("Selected source has no initial presentation clock")
+            if(expectedEpoch.first!=0L){
+                // Extractors may expose the container's absolute clock or
+                // its already normalized edit-list presentation. Anything
+                // else contradicts this explicitly aligned MPD timeline.
+                val declaredUs=expectedEpoch.first.toDouble()/expectedEpoch.second*1_000_000.0
+                require(declaredUs.isFinite()&&
+                    (origin<=500_000L||kotlin.math.abs(origin-declaredUs)<=500_000.0)){
+                    "Actual compressed source clock contradicts the selected DASH presentation offset"
+                }
+            }
             while(true){
                 active(stop)
                 val input=sources.filter{it.extractor.sampleTrackIndex>=0}.minByOrNull{it.extractor.sampleTime}?:break
@@ -662,7 +697,7 @@ internal object NexusDownloadV11Segmented {
         if(prior!=null&&prior.optString("plan")==plan.identity&&part.isFile&&prior.optLong("bytes")==part.length()&&prior.optString("sha256")==sha(part,stop)){
             move(part,destination);dir.deleteRecursively();return destination
         }
-        mux(video,audio,plan.audio!=null||plan.video.audioExpected,plan.duration,plan.video.parts.size+(plan.audio?.parts?.size?:0),part,stop)
+        mux(video,audio,plan.audio!=null||plan.video.audioExpected,plan.duration,plan.video.parts.size+(plan.audio?.parts?.size?:0),part,stop,plan.video.presentationOffset)
         active(stop);route.checkCurrent()
         val metadata=JSONObject().put("plan",plan.identity).put("bytes",part.length()).put("sha256",sha(part,stop))
         // Preserve a compatible existing English standalone VTT as a

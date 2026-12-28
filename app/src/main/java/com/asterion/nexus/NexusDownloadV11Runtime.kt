@@ -578,9 +578,13 @@ internal object NexusDownloadV11Runtime {
             val wait=if(page.nextCursor==null||page.nextCursor==position.cursor)RELEASE_POLL_MS else 0L
             if(page.complete&&objective!=null)advanceObjectiveTerm(c,objective,key)
             p.edit().putLong(key,now+wait).apply()
+            val health=if(!page.complete&&(page.nextCursor==null||page.nextCursor==position.cursor))
+                NexusDownloadV11SourceHealth.State.INCOMPLETE else NexusDownloadV11SourceHealth.State.CHECKED
+            NexusDownloadV11SourceHealth.record(c,s,scope,health,System.currentTimeMillis(),now+wait)
             page.works.isNotEmpty()||page.nextCursor!=position.cursor
         }catch(e:InterruptedException){throw e}catch(e:Exception){
             p.edit().putLong(key,now+60_000L).apply()
+            NexusDownloadV11SourceHealth.record(c,s,scope,NexusDownloadV11SourceHealth.State.UNAVAILABLE,System.currentTimeMillis(),now+60_000L)
             android.util.Log.w("NexusDownload","Discovery deferred for ${s.id.take(12)}: ${e.javaClass.simpleName}");false
         }
     }
@@ -832,51 +836,108 @@ internal object NexusDownloadV11Runtime {
         }
     }
     private fun stagingSpace(c:Context)=safeRoot(c).let{it.usableSpace>maxOf(16L*1024*1024,it.totalSpace/200L)}
-    private fun restoreBookMember(c:Context,claim:NexusDownloadV11Store.Claim,m:Member,dir:File,
-                                  store:NexusDownloadV11Store,target:File,stop:()->Boolean):Boolean{
-        if(claim.work.module!="Books")return false
-        val prior=store.previousMemberReceipt(claim.work.id,m.id)?:return false
-        val metadata=store.previousMemberReceiptMetadata(claim.work.id,m.id)?.let(::json)?:return false
-        val member=metadata.optJSONObject("archiveMembers")?.optJSONObject(m.id)?:return false
+    private data class BookInput(val receipt:Receipt,val metadata:JSONObject)
+    private data class BookSeal(val bytes:Long,val sha:String,val modified:Long)
+    private fun bookInput(claim:NexusDownloadV11Store.Claim,m:Member,store:NexusDownloadV11Store):BookInput?{
+        if(claim.work.module!="Books")return null
+        val prior=store.previousMemberReceipt(claim.work.id,m.id)?:return null
+        val metadata=store.previousMemberReceiptMetadata(claim.work.id,m.id)?.let(::json)?:return null
+        val member=metadata.optJSONObject("archiveMembers")?.optJSONObject(m.id)?:return null
         val entry=member.optString("path");val expected=member.optString("sha256");val bytes=member.optLong("bytes",-1L)
         if((entry.isBlank()&&member.optString("kind").isBlank())||bytes<=0||!expected.matches(Regex("[0-9a-f]{64}"))||
-            m.bytes?.let{it!=bytes}==true||m.sha256?.let{!it.equals(expected,true)}==true)return false
-        // Only a current member binding proves the old archived page represents
-        // the same source revision. An updated member is fetched from its source.
-        if(store.memberReceipts(claim.work.id,m.id).none{it.remoteId==prior.remoteId&&it.sha256==prior.sha256})return false
-        val archive=File(dir,"prior-"+prior.sha256+".zip")
+            m.bytes?.let{it!=bytes}==true||m.sha256?.let{!it.equals(expected,true)}==true)return null
+        if(store.memberReceipts(claim.work.id,m.id).none{it.account==prior.account&&it.remoteId==prior.remoteId&&it.sha256==prior.sha256})return null
+        return BookInput(prior,member)
+    }
+    /** Restore each exact prior package once per work, and verify a surviving
+     * private temporary archive before reusing it after interruption. */
+    private fun bookArchive(c:Context,input:BookInput,dir:File,seals:ConcurrentHashMap<String,BookSeal>,stop:()->Boolean):File{
+        val prior=input.receipt
+        val archive=File(dir,"prior-"+prior.sha256+".zip").canonicalFile
+        require(under(archive,dir))
         NexusPublicationLock.withObjectLock(c.filesDir,"v11-book-prior",digest(archive.canonicalPath),{stop()}){
-            if(!archive.isFile)publish().restore(c,prior,archive,stop);Unit
+            val key=archive.canonicalPath
+            val expected=BookSeal(prior.bytes,prior.sha256,archive.lastModified())
+            if(!archive.isFile||seals[key]!=expected){
+                if(archive.isFile&&(archive.length()!=prior.bytes||hash(archive,stop)!=prior.sha256))require(archive.delete())
+                if(!archive.isFile)publish().restore(c,prior,archive,stop)
+                require(archive.length()==prior.bytes)
+                seals[key]=BookSeal(prior.bytes,prior.sha256,archive.lastModified())
+            };Unit
         }
+        return archive
+    }
+    private fun restoreBookMember(c:Context,claim:NexusDownloadV11Store.Claim,m:Member,dir:File,
+                                  store:NexusDownloadV11Store,target:File,seals:ConcurrentHashMap<String,BookSeal>,stop:()->Boolean):Boolean{
+        val input=bookInput(claim,m,store)?:return false
+        val member=input.metadata
+        val entry=member.optString("path");val expected=member.getString("sha256");val bytes=member.getLong("bytes")
+        val archive=bookArchive(c,input,dir,seals,stop)
         if(member.optString("kind").isNotBlank()){
             return NexusDownloadV11Specialist.restoreArchiveMember(archive,member,target,stop)&&target.length()==bytes&&hash(target,stop)==expected
         }
         ZipFile(archive).use{zip->val z=zip.getEntry(entry)?:return false
             if(z.isDirectory||z.size!=bytes)return false
-            zip.getInputStream(z).use{input->target.outputStream().buffered().use{output->
-                val buffer=ByteArray(128*1024);while(true){checkActive(stop);val n=input.read(buffer);if(n<0)break;output.write(buffer,0,n)}
+            zip.getInputStream(z).use{stream->target.outputStream().buffered().use{output->
+                val buffer=ByteArray(128*1024);while(true){checkActive(stop);val n=stream.read(buffer);if(n<0)break;output.write(buffer,0,n)}
             }}
         }
         return target.length()==bytes&&hash(target,stop)==expected
     }
-    private fun staged(c:Context,claim:NexusDownloadV11Store.Claim,m:Member,dir:File,store:NexusDownloadV11Store,a:Adapter,stop:()->Boolean):Pair<File,String>{
+    private fun staged(c:Context,claim:NexusDownloadV11Store.Claim,m:Member,dir:File,store:NexusDownloadV11Store,a:Adapter,
+                       seals:ConcurrentHashMap<String,BookSeal>,stop:()->Boolean):Pair<File,String>{
+        val known=store.knownOriginal(claim,m.id)
         val restored=store.staged(claim.work.id,m.id)
-        if(restored!=null){val f=File(restored.path);if(under(f,workspace(c,claim.work))&&f.isFile&&f.length()==restored.bytes&&hash(f,stop)==restored.sha256){
+        if(restored!=null){val f=File(restored.path);if(under(f,workspace(c,claim.work))&&f.isFile&&f.length()==restored.bytes&&hash(f,stop)==restored.sha256&&
+            (known==null||known.first==restored.sha256&&known.second==restored.bytes)){
             check(!store.isRemovedOriginal(restored.sha256,restored.bytes));return f to restored.sha256
         };store.clearStage(claim,m.id)}
-        val extension=m.name.substringAfterLast('.',"").takeIf{it.matches(Regex("[A-Za-z0-9]{1,12}"))}.orEmpty()
+        val extension=m.name.substringAfterLast('.', "").takeIf{it.matches(Regex("[A-Za-z0-9]{1,12}"))}.orEmpty()
         val target=File(dir,digest(m.id)+if(extension.isEmpty())".part" else ".$extension")
         val transferStop={stop()||!stagingSpace(c)}
-        checkActive(transferStop)
-        val recovered=restoreBookMember(c,claim,m,dir,store,target,transferStop)
-        val result=if(recovered)target else a.retrieve(c,claim.source,claim.work,m,target,transferStop);checkActive(stop)
-        val file=if(under(result,dir))result else result.copyTo(target,overwrite=true)
-        val sha=hash(file,stop);require(m.bytes==null||m.bytes==file.length()){"Original extent differs from expected member"}
-        require(m.sha256==null||m.sha256.equals(sha,true)){"Original checksum differs from expected member"}
-        verifyFormat(file,m.mime,stop);checkActive(stop)
-        store.stage(claim,m.id,file.canonicalPath,sha,file.length())
-        check(!store.isRemovedOriginal(sha,file.length())){"This exact original was deliberately removed"}
-        return file to sha
+        val account=com.openlocal.office.core.FgPermanentStorage.current(c)?.takeUnless{it.paused||it.expired}?.browser
+            ?:throw IOException("Verified permanent Library unavailable")
+        var decision=store.electRetrieval(claim,m.id,account)
+        if(decision is NexusDownloadV11Store.RetrievalDecision.VerifiedStage){
+            val sibling=decision.stage;val file=File(sibling.path)
+            if(!under(file,workspace(c,claim.work))||!file.isFile||file.length()!=sibling.bytes||hash(file,stop)!=sibling.sha256)
+                decision=store.electRetrieval(claim,m.id,account,ignoreSibling=true)
+        }
+        if(decision==NexusDownloadV11Store.RetrievalDecision.Pending)throw SharedContentPending()
+        // Only members that still require actual temporary bytes reserve
+        // storage. Verified cloud membership reuse never consumes this budget.
+        val reservationKey=claim.token+":"+m.id
+        check(reserve(c,reservationKey,claim.work,listOf(m.copy(bytes=known?.second?:m.bytes)),store,true)){"Insufficient disposable working space for additional original bytes"}
+        try{
+            checkActive(transferStop)
+            val result=if(decision is NexusDownloadV11Store.RetrievalDecision.VerifiedStage){
+                val sibling=File(decision.stage.path)
+                require(sibling.canonicalFile!=target.canonicalFile)
+                sibling.inputStream().buffered().use{input->target.outputStream().buffered().use{out->
+                    val buffer=ByteArray(128*1024);while(true){checkActive(transferStop);val n=input.read(buffer);if(n<0)break;if(n>0)out.write(buffer,0,n)}
+                }}
+                target
+            }else{
+                val recovered=restoreBookMember(c,claim,m,dir,store,target,seals,transferStop)
+                // A prior physical exact original can satisfy incompatible
+                // placement or assembly without obtaining it from the site
+                // a second time. Publication still checks destination.
+                val same=if(!recovered&&known!=null)store.lookupReceipts(known.first,known.second).firstOrNull{it.account==account}else null
+                if(recovered)target
+                else if(same!=null&&!target.exists())publish().restore(c,same,target,transferStop)
+                else a.retrieve(c,claim.source,claim.work,m,target,transferStop)
+            }
+            checkActive(stop)
+            val file=if(under(result,dir))result else result.copyTo(target,overwrite=true)
+            val sha=hash(file,stop)
+            require(m.bytes==null||m.bytes==file.length()){"Original extent differs from expected member"}
+            require(m.sha256==null||m.sha256.equals(sha,true)){"Original checksum differs from expected member"}
+            require(known==null||known.first==sha&&known.second==file.length()){"Original differs from retained exact source revision"}
+            verifyFormat(file,m.mime,stop);checkActive(stop)
+            store.stage(claim,m.id,file.canonicalPath,sha,file.length())
+            check(!store.isRemovedOriginal(sha,file.length())){"This exact original was deliberately removed"}
+            return file to sha
+        }finally{reservations.remove(reservationKey)}
     }
     private fun directReusable(work:Work,m:Member,a:Adapter):Boolean=a!==NexusDownloadV11Specialist&&!a.requiresCompleteAssembly(work)&&
         (m.method in setOf("direct","pixiv-original","x-original")||a===NexusDownloadV11Torrents)&&
@@ -941,17 +1002,26 @@ internal object NexusDownloadV11Runtime {
         }
     }
     private fun runClaim(c:Context,claim:NexusDownloadV11Store.Claim,agentStop:()->Boolean,permits:Semaphore,first:NexusDownloadV11Concurrency.FirstTurns){
-        // If a catalogue revision supersedes a live claim, its replacement
-        // must not write or clear the same resumable member files concurrently.
-        try{NexusPublicationLock.withObjectLock(c.filesDir,"v11-work",digest(claim.work.id),{agentStop()}){
-            runClaimLeased(c,claim,agentStop,permits,first);Unit
-        }}catch(e:Exception){NexusDownloadV11Store(c).use{it.release(claim,System.currentTimeMillis()+30_000L,e.message?.take(240))}}
-    }
-    private data class MemberIntake(val member:Member,val file:File?,val sha:String?,val reuse:NexusDownloadV11Store.Published?)
-    private fun runClaimLeased(c:Context,claim:NexusDownloadV11Store.Claim,agentStop:()->Boolean,permits:Semaphore,first:NexusDownloadV11Concurrency.FirstTurns){
+        // The lease remains live while waiting for an older process's exact
+        // workspace lock, but an invalidated claim is denied before it can
+        // touch private files. Unrelated work never waits on this lock.
         val store=NexusDownloadV11Store(c);val lost=AtomicBoolean(false)
         val renewal=Executors.newSingleThreadScheduledExecutor()
         val pulse=renewal.scheduleAtFixedRate({try{if(!store.renew(claim,LEASE_MS))lost.set(true)}catch(_:Exception){lost.set(true)}},30,30,TimeUnit.SECONDS)
+        try{
+            NexusPublicationLock.withObjectLock(c.filesDir,"v11-work",digest(claim.work.id),{
+                agentStop()||lost.get()||!runCatching{store.isCurrent(claim)}.getOrDefault(false)
+            }){
+                check(store.isCurrent(claim)&&!lost.get())
+                runClaimLeased(c,claim,agentStop,permits,first,store,lost);Unit
+            }
+        }catch(e:Exception){runCatching{store.release(claim,System.currentTimeMillis()+30_000L,safeReason(e.message))}}
+        finally{pulse.cancel(true);renewal.shutdownNow();store.close()}
+    }
+    private data class MemberIntake(val member:Member,val file:File?,val sha:String?,val reuse:NexusDownloadV11Store.Published?,
+                                    val retained:NexusDownloadV11Specialist.RetainedBookPage?=null)
+    private fun runClaimLeased(c:Context,claim:NexusDownloadV11Store.Claim,agentStop:()->Boolean,permits:Semaphore,first:NexusDownloadV11Concurrency.FirstTurns,
+                               store:NexusDownloadV11Store,lost:AtomicBoolean){
         val w=claim.work
         val delivering=AtomicBoolean(false)
         val nextClaimCheck=AtomicLong(0L)
@@ -981,12 +1051,41 @@ internal object NexusDownloadV11Runtime {
                 a===NexusDownloadV11Specialist&&w.module in setOf("Games","3D Assets")->listOf(missing)
                 else->missing.map(::listOf)
             }.filter{it.isNotEmpty()}
+            val placementChecks=ConcurrentHashMap<String,java.util.concurrent.CompletableFuture<Unit>>()
+            fun preflight(output:Output){
+                val key=NexusDownloadV11Publication.preflightKey(w,output)
+                val ours=java.util.concurrent.CompletableFuture<Unit>()
+                val prior=placementChecks.putIfAbsent(key,ours)
+                if(prior==null){
+                    try{NexusDownloadV11Publication.preflight(c,w,output);ours.complete(Unit)}
+                    catch(t:Throwable){ours.completeExceptionally(t);throw t}
+                    return
+                }
+                // One bounded shared root observation per work/category.
+                // Unrelated receiving routes still have independent lanes.
+                while(true){
+                    checkActive(stop)
+                    try{prior.get(250L,TimeUnit.MILLISECONDS);return}
+                    catch(_:java.util.concurrent.TimeoutException){}
+                    catch(e:java.util.concurrent.ExecutionException){throw (e.cause?:e)}
+                }
+            }
             fun deliver(group:List<Member>,borrow:Boolean){
                 checkActive(stop);check(store.isCurrent(claim))
                 val groupDir=File(dir,digest(group.joinToString("\u0000"){it.id})).canonicalFile.also{check(it.isDirectory||it.mkdirs()||it.isDirectory)}
-                val reservationKey=claim.token+":"+groupDir.name
-                check(reserve(c,reservationKey,w,group,store,completeAssembly)){"Insufficient disposable working space for additional original bytes"}
-                try{
+                val bookSeals=ConcurrentHashMap<String,BookSeal>()
+                val retainedPages=linkedMapOf<String,NexusDownloadV11Specialist.RetainedBookPage>()
+                // Proof of the receiving root is checked before fetching new
+                // originals, not after accumulating undeliverable phone data.
+                val routes=group.groupBy{it.destinationModule?:w.module}
+                for((receiving,members) in routes){
+                    val member=members.first()
+                    val format=json(w.metadata).optString("bookFormat")
+                    val mime=if(receiving=="Books"&&format=="illustrated")"application/zip" else if(receiving=="Books"&&format=="written")"application/epub+zip" else member.mime
+                    val name=if(mime=="application/zip"&&receiving=="Books")"package.zip" else member.name
+                    val placeholder=Output(File(groupDir,"unmaterialized"),name,mime,receiving,members.map{it.id},name)
+                    preflight(placeholder)
+                }
                 val published=mutableListOf<NexusDownloadV11Store.Published>()
                 val files=linkedMapOf<String,File>();val hashes=linkedMapOf<File,String>()
                 val acquired=NexusDownloadV11Concurrency.withSpareLane(group,permits,borrow&&first.secondaryAllowed()&&a!==NexusDownloadV11Torrents,stop){m->
@@ -1002,31 +1101,40 @@ internal object NexusDownloadV11Runtime {
                         return@withSpareLane MemberIntake(m,null,null,NexusDownloadV11SharedResource.attach(w,m,resource))
                     }
                     val candidates=if(directReusable(w,m,a)){
-                        val shared=if(m.sha256!=null&&m.bytes!=null)store.lookupReceipt(m.sha256,m.bytes,output.module)else null
-                        (listOfNotNull(shared)+NexusDownloadV11LegacyOwnership.candidates(c,m)).distinct()
+                        val shared=store.knownOriginal(claim,m.id)?.let{store.lookupReceipts(it.first,it.second)}.orEmpty()
+                        (shared+NexusDownloadV11LegacyOwnership.candidates(c,m)).distinct()
                     }else emptyList()
-                    val candidate=candidates.firstOrNull{r->publish().canReuse(c,w,output,r)&&publish().verify(c,r,stop)}
+                    val currentOwner=com.openlocal.office.core.FgPermanentStorage.current(c)?.browser
+                    val candidate=candidates.firstOrNull{r->r.account==currentOwner&&publish().canReuse(c,w,output,r)&&publish().verify(c,r,stop)}
                     if(candidate!=null){
                         store.observeOriginal(claim,m.id,candidate.sha256,candidate.bytes)
                         MemberIntake(m,null,null,NexusDownloadV11Store.Published(listOf(m.id),candidate))
                     }else{
-                        val previousBytes=store.staged(w.id,m.id)?.bytes?:0L
-                        val (file,sha)=staged(c,claim,m,groupDir,store,a,stop)
-                        val newlyStaged=(file.length()-previousBytes).coerceAtLeast(0L)
-                        reservations.computeIfPresent(reservationKey){_,n->(n-newlyStaged).coerceAtLeast(0L)}
-                        MemberIntake(m,file,sha,null)
+                        val leaf=if(completeAssembly&&w.module=="Books")bookInput(claim,m,store)?.let{input->
+                            if(input.metadata.optString("kind").isNotBlank())null else {
+                                val archive=bookArchive(c,input,groupDir,bookSeals,{stop()||!stagingSpace(c)})
+                                NexusDownloadV11Specialist.retainedPage(w,m,archive,input.metadata)
+                            }
+                        }else null
+                        if(leaf!=null) MemberIntake(m,null,null,null,leaf)
+                        else{
+                            val (file,sha)=staged(c,claim,m,groupDir,store,a,bookSeals,stop)
+                            MemberIntake(m,file,sha,null)
+                        }
                     }
                 }
                 for(member in acquired){
                     member.reuse?.let(published::add)
+                    member.retained?.let{retainedPages[member.member.id]=it}
                     member.file?.let{file->files[member.member.id]=file;hashes[file.canonicalFile]=checkNotNull(member.sha)}
                 }
                 val disposable=mutableListOf<File>()
-                if(files.isNotEmpty()){
+                if(files.isNotEmpty()||retainedPages.isNotEmpty()){
                     val processing=if(completeAssembly||a===NexusDownloadV11Specialist&&w.module in setOf("Games","3D Assets"))w
                         else w.copy(members=group.filter{files.containsKey(it.id)})
-                    val outputs=a.outputs(c,claim.source,processing,files,groupDir,stop)
-                    check(outputs.isNotEmpty()&&outputs.flatMap{it.memberIds}.toSet()==files.keys){"Output roster does not account for every acquired member"}
+                    val outputs=if(retainedPages.isNotEmpty())NexusDownloadV11Specialist.assembleBook(w,files,groupDir,stop,retainedPages)
+                        else a.outputs(c,claim.source,processing,files,groupDir,stop)
+                    check(outputs.isNotEmpty()&&outputs.flatMap{it.memberIds}.toSet()==files.keys+retainedPages.keys){"Output roster does not account for every acquired member"}
                     val deliveries=NexusDownloadV11Concurrency.withSpareLane(outputs,permits,borrow&&first.secondaryAllowed(),stop){raw->
                         val canonical=raw.copy(file=raw.file.canonicalFile)
                         checkActive(stop);check(store.isCurrent(claim));require(under(canonical.file,dir)&&canonical.file.isFile){"Output is outside the private workspace"}
@@ -1041,7 +1149,7 @@ internal object NexusDownloadV11Runtime {
                         }
                         val prepared=canonical.copy(metadata=provenance.toString())
                         val output=if(w.module=="Books")NexusDownloadV11BookReplacement.prepare(c,store,w,prepared,files,
-                            hashes+mapOf(prepared.file.canonicalFile to sha),groupDir,stop)else NexusDownloadV11MediaReplacement.prepare(c,store,w,prepared,sha,groupDir,stop)
+                            hashes+mapOf(prepared.file.canonicalFile to sha),groupDir,stop,retainedPages)else NexusDownloadV11MediaReplacement.prepare(c,store,w,prepared,sha,groupDir,stop)
                         check(!store.isRemovedOriginal(sha,output.file.length())){"This exact output was deliberately removed"}
                         val receipt=try{deliverExact(c,store,claim,w,output,sha,stop)}
                         catch(e:Exception){if(e !is SharedContentPending&&e !is InterruptedException)delivering.set(true);throw e}
@@ -1067,7 +1175,6 @@ internal object NexusDownloadV11Runtime {
                     for(file in (files.values+disposable).distinct())if(under(file,dir))file.delete()
                 }
                 changed(c)
-                }finally{reservations.remove(reservationKey)}
             }
             val outcomes=if(groups.size==1)listOf(runCatching{deliver(groups.single(),true)})
                 else NexusDownloadV11Concurrency.withSpareLane(groups,permits,first.secondaryAllowed(),stop){group->
@@ -1117,7 +1224,7 @@ internal object NexusDownloadV11Runtime {
             runCatching{store.release(claim,System.currentTimeMillis()+delay,reason)}
             android.util.Log.w("NexusDownload","${w.module} work deferred: ${w.id.take(12)}: ${e.javaClass.simpleName}")
             changed(c)
-        }finally{pulse.cancel(true);renewal.shutdownNow();reservations.remove(claim.token);store.close()}
+        }
     }
     private fun changed(c:Context)=runCatching{c.contentResolver.notifyChange(Uri.parse("content://${c.packageName}.download-events/revision11"),null)}
 

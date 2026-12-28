@@ -17,7 +17,6 @@ import java.security.MessageDigest
  * is killed after a remote mutation but before the common engine receives
  * its final receipt. No provider upload is delegated to a serial donor queue. */
 internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication {
-    private val categories=setOf("images","kuroha","kyora","x","comics","books","videos","games","assets","koikatsu","audio","originals")
     private fun digest(text:String)=MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString(""){"%02x".format(it)}
     private fun root(c:Context)=File(c.noBackupFilesDir,"nexus-download-v11-publication").also{
         require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
@@ -39,15 +38,41 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
     }
     private fun category(work:NexusDownloadV11Contract.Work,output:NexusDownloadV11Contract.Output):String?{
         val meta=JSONObject(work.metadata);val members=work.members.filter{it.id in output.memberIds}
-        val declared=JSONObject(output.metadata).optString("destinationCategory").takeIf{it in categories}
-            ?:meta.optString("destinationCategory").takeIf{it in categories}
+        val allowed=when(output.module){
+            "Artworks"->setOf("images","kuroha","x","videos")
+            "Cosplays"->setOf("kyora")
+            "Porn","Hentai"->setOf("videos")
+            "Books"->setOf("books","comics")
+            "Games"->setOf("games")
+            "Audio"->setOf("audio")
+            "3D Assets"->setOf("assets","koikatsu")
+            else->emptySet()
+        }
+        val declared=JSONObject(output.metadata).optString("destinationCategory").takeIf{it in allowed}
+            ?:meta.optString("destinationCategory").takeIf{it in allowed}
         if(output.module==work.module&&declared!=null)return declared
+        fun hosted(address:String,domain:String):Boolean=runCatching{
+            val host=java.net.URI(address).host.orEmpty().lowercase()
+            host==domain||host.endsWith("."+domain)
+        }.getOrDefault(false)
+        val locations=members.map{it.url}+meta.optString("workUrl")
         return when(output.module){
-            "Artworks"->if(members.any{it.url.contains("://x.com/")||it.url.contains("://twitter.com/")||it.url.contains("pbs.twimg.com/")}||
-                work.sourceId.startsWith("x:",true))"x" else "kuroha"
+            "Artworks"->when{
+                meta.optString("site").equals("X",true)||work.sourceId.startsWith("x:",true)||
+                    locations.any{hosted(it,"x.com")||hosted(it,"twitter.com")||hosted(it,"twimg.com")}->"x"
+                meta.optString("site").equals("Pixiv",true)||work.sourceId.startsWith("pixiv:",true)||
+                    locations.any{hosted(it,"pixiv.net")||hosted(it,"pximg.net")}->"kuroha"
+                output.mime.startsWith("video/")->"videos"
+                else->"images"
+            }
             "Cosplays"->"kyora"
             "Porn","Hentai"->"videos"
-            "Books"->if(meta.optString("bookType")=="illustrated"||output.mime in setOf("application/vnd.comicbook+zip","application/x-cbz")||output.name.endsWith(".zip",true))"comics" else "books"
+            "Books"->when{
+                meta.optString("bookFormat")=="written"||output.mime in setOf("application/epub+zip","application/pdf")->"books"
+                meta.optString("bookFormat")=="illustrated"||meta.optString("bookType")=="illustrated"||
+                    output.mime in setOf("application/vnd.comicbook+zip","application/x-cbz")||output.name.endsWith(".zip",true)->"comics"
+                else->"books"
+            }
             "Games"->"games"
             "Audio"->"audio"
             "3D Assets"->if(meta.optBoolean("koikatsu"))"koikatsu" else "assets"
@@ -80,19 +105,30 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
             require(customBinding.account==account.browserScope){"Custom Library destination belongs to another account"}
             require(explicit==null||explicit==customBinding.path){"Source destination conflicts with the selected custom Library folder"}
         }
-        val base=when{
-            customBinding!=null->customBinding.path
-            configured!=null->configured
-            explicit!=null->NexusPublicationFolders.requireExisting(cloud,account.browserScope,explicit)
-            category!=null->NexusPublicationFolders.existingForV11(c,account,category)
+        val resolved=when{
+            customBinding!=null->{
+                val original=customBinding.path
+                val expected=customBinding.remoteId
+                val observed=if(cloud.existingDirectory(original))cloud.directoryIdentity(account.browserScope,original)else -1L
+                if(observed==expected)original to expected else {
+                    val moved=NexusPublicationFolders.relocatedV11Folder(c,cloud,account.browserScope,original,expected)
+                        ?:throw DestinationMappingPending("Selected custom Library folder is not yet located")
+                    check(NduSettings.stillAuthorized(c,account))
+                    require(NexusDownloadV11Store(c).use{it.relocateDestination(output.module,"default",customBinding,moved)}){"Custom destination changed during recovery"}
+                    NexusPublicationFolders.requireIdentity(cloud,account.browserScope,moved,expected)
+                }
+            }
+            category!=null->NexusPublicationFolders.verifiedV11Root(c,account,category)
+            explicit!=null->NexusPublicationFolders.requireIdentity(cloud,account.browserScope,explicit)
             else->throw DestinationMappingRequired("Choose an existing Library folder for "+output.module)
         }
+        if(metadata.has("legacyRequest")||metadata.has("legacyDestination"))require(resolved.first==configured){"Retained destination relocation requires exact legacy reconciliation"}
         val path=output.relativePath
         require(!path.startsWith('/')&&path.split('/').all{it.isNotBlank()&&it!="."&&it!=".."&&it.none{ch->ch.code==92||ch.isISOControl()}}){"Invalid package member path"}
         val relativeDirectory=path.substringBeforeLast('/',"")
         // The category root must already exist and is never invented.
-        val (root,rootId)=NexusPublicationFolders.requireIdentity(cloud,account.browserScope,base)
-        if(customBinding!=null)require(root==customBinding.path&&rootId==customBinding.remoteId){"Selected custom Library folder was replaced or moved"}
+        val (root,rootId)=resolved
+        if(customBinding!=null)require(rootId==customBinding.remoteId){"Selected custom Library folder was replaced"}
         return Destination(root,rootId,relativeDirectory)
     }
     private fun ensureFolder(c:Context,account:NduSettings.UploadAccount,cloud:FgTeraboxClient,destination:Destination,stop:()->Boolean):Pair<String,Long>{
@@ -203,18 +239,32 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
             }else old
             require(state.getString("account")==owner.browserScope&&state.getString("sha256")==sha256&&
                 state.getLong("bytes")==output.file.length()&&state.getString("name")==output.name){"Retained publication obligation changed"}
-            if(output.module !in NexusDownloadV11Contract.modules){
-                // An unresolved retry may not silently follow a changed
-                // custom binding or deliver to a folder on another account.
-                val current=destination(c,owner,cloud,work,output)
-                require(current.base==state.getString("base")&&current.baseId==state.getLong("baseId")&&
-                    current.relative==state.getString("relative")){"Retained custom publication destination changed"}
-            }
             val prior=state.optJSONObject("receipt")
             if(prior!=null){
+                // A committed original follows its own verified identity even
+                // if the owner changes the future default destination.
                 val r=receipt(prior)
                 require(verify(c,r,stop)){"Retained remote object changed; no new upload"}
                 return@withObjectLock receipt(read(c,proofKey(r))?:prior)
+            }
+            if(old!=null&&state.opt("fileWriteStarted")==false){
+                val current=destination(c,owner,cloud,work,output)
+                require(current.baseId==state.getLong("baseId")&&current.relative==state.getString("relative")){
+                    "Retained publication destination identity changed"
+                }
+                if(current.base!=state.getString("base")){
+                    // Exact same folder identity moved before the first
+                    // possible file mutation. If a child was already pinned,
+                    // preserve that child's identity as well.
+                    if(state.has("folderId"))require(cloud.directoryIdentity(owner.browserScope,current.folder)==state.getLong("folderId"))
+                    state.put("base",current.base).put("folder",current.folder);save(c,key,state)
+                }
+            }else if(old!=null&&output.module !in NexusDownloadV11Contract.modules){
+                // Never follow a changed custom destination after a write
+                // may have started; exact old journal recovery comes first.
+                val current=destination(c,owner,cloud,work,output)
+                require(current.base==state.getString("base")&&current.baseId==state.getLong("baseId")&&
+                    current.relative==state.getString("relative")){"Retained custom publication destination changed"}
             }
             if(!state.has("folderId")){
                 val destination=Destination(state.getString("base"),state.getLong("baseId"),state.getString("relative"))
@@ -250,6 +300,18 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
                 r
             }
         }
+    }
+
+    /** Before downloading additional bytes, prove the receiving category
+     * and current account have an existing usable destination. Only the
+     * final publication pins the concrete child path and file identity. */
+    internal fun preflightKey(work:NexusDownloadV11Contract.Work,output:NexusDownloadV11Contract.Output):String =
+        output.module+":"+category(work,output).orEmpty()+":"+JSONObject(output.metadata).optString("destinationFolder")
+    internal fun preflight(context:Context,work:NexusDownloadV11Contract.Work,output:NexusDownloadV11Contract.Output){
+        val c=context.applicationContext
+        val owner=account(c)
+        val cloud=FgTeraboxClient.forScope(c,owner.browserScope)
+        require(destination(c,owner,cloud,work,output).baseId>0)
     }
 
     internal fun canPlace(context:Context,work:NexusDownloadV11Contract.Work,output:NexusDownloadV11Contract.Output):Boolean{

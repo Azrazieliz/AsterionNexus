@@ -2435,6 +2435,29 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         if(paths.size()>50000)paths.remove(paths.size()-1);
         return new DestinationFolders(java.util.Collections.unmodifiableList(paths),complete,baseline,fresh);
     }
+    /** Indexed candidate locations for one exact provider folder identity.
+     * These are hints only; the caller must independently verify the live ID.
+     * The provider identity index makes relocation a targeted lookup rather
+     * than a new recursive Library scan. */
+    public java.util.List<String> folderPathsForIdentity(String expectedScope,long folderId)throws java.io.IOException{
+        if(folderId<=0||expectedScope==null||expectedScope.isEmpty()||!expectedScope.equals(connectedScope()))
+            throw new java.io.IOException("Invalid destination identity scope");
+        cloud.requireScope(expectedScope);
+        SQLiteDatabase db=getReadableDatabase();State snapshot=state(db,expectedScope);
+        java.util.LinkedHashSet<String> paths=new java.util.LinkedHashSet<>();
+        for(int generation:new int[]{snapshot.active,snapshot.building}){
+            if(generation<=0)continue;
+            try(Cursor c=db.rawQuery("SELECT path FROM objects WHERE scope=? AND generation=? AND fs_id=? AND folder=1 ORDER BY path",
+                new String[]{expectedScope,Integer.toString(generation),Long.toString(folderId)})){
+                while(c.moveToNext()){
+                    if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Destination lookup cancelled");
+                    paths.add(c.getString(0));
+                }
+            }
+        }
+        cloud.requireScope(expectedScope);
+        return new java.util.ArrayList<>(paths);
+    }
     /** Metadata snapshot, never opens file contents. */
     public SQLiteDatabase metadata(){return getReadableDatabase();}
     public String currentScope(){return connectedScope();}

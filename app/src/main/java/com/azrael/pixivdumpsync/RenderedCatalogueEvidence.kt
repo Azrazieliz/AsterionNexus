@@ -108,7 +108,10 @@ internal object RenderedCatalogueEvidence {
             // fields. Never project an original list by clipping its tail.
             const keys=['@id','@type','@graph','@list','url','mainEntity',
                 'mainEntityOfPage','image','associatedMedia','contentUrl',
-                'name','width','numberOfItems'];
+                'name','width','height','numberOfItems','itemListElement','item','identifier','version',
+                'hasPart','isPartOf','encodingFormat','contentSize','sha256','additionalType','inLanguage',
+                'duration','thumbnailUrl','creator','author','byArtist','keywords','genre','position',
+                'volumeNumber','bookEdition','gamePlatform','photoCount','videoCount','path','nextPage'];
             // JSON.parse keeps just the last occurrence of a repeated
             // key. Inspect names before the projection can lose that
             // conflict. Values never leave the normal field whitelist.

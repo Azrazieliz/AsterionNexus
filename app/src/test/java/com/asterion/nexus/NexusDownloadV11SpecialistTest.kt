@@ -187,4 +187,41 @@ class NexusDownloadV11SpecialistTest {
         assertFalse(normalize(JSONObject(texture.toString()).put("version","")).completeInventory)
         assertFalse(normalize(JSONObject(texture.toString()).put("sha256","")).completeInventory)
     }
+    @Test fun crossPublisherVolumeNeedsExactEditionAndTranslationWitnesses(){
+        val parent=JSONObject().put("language","en").put("bookEdition","edition-12").put("translationEdition","translation-3")
+        val declared=JSONObject(parent.toString()).put("identifier","volume-4").put("position","4.0")
+        val actual=JSONObject(parent.toString()).put("publisherIdentity","volume-4").put("volumeNumber","4")
+        assertTrue(NexusDownloadV11Specialist.crossSourceVolumeMatches(parent,declared,actual))
+        assertFalse(NexusDownloadV11Specialist.crossSourceVolumeMatches(parent,declared,JSONObject(actual.toString()).put("translationEdition","other")))
+        assertFalse(NexusDownloadV11Specialist.crossSourceVolumeMatches(parent,declared,JSONObject(actual.toString()).put("volumeNumber","5")))
+        assertFalse(NexusDownloadV11Specialist.crossSourceVolumeMatches(parent,declared,JSONObject(actual.toString()).put("publisherIdentity","")))
+        assertFalse(NexusDownloadV11Specialist.crossSourceVolumeMatches(JSONObject(parent.toString()).put("translationEdition",""),declared,actual))
+    }
+    @Test fun incrementalIllustratedBookStreamsVerifiedPriorLeafWithoutExtractingSourceFile(){
+        val png=Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf5sAAAAASUVORK5CYII=")
+        fun member(id:String,chapter:Int)=NexusDownloadV11Contract.Member(id,"https://publisher.invalid/"+id,
+            "$id.png","image/png",bytes=png.size.toLong(),
+            metadata=JSONObject().put("chapterOrdinal",chapter).put("pageOrdinal",1).toString())
+        val first=member("old",1);val second=member("new",2)
+        val work=NexusDownloadV11Contract.Work("w","s","Books","Fixture","identity","edition",listOf(first,second),true,
+            JSONObject().put("bookFormat","illustrated").toString())
+        val dir=folder.newFolder()
+        val oldInput=File(dir,"first.png").apply{writeBytes(png)}
+        val original=NexusDownloadV11Specialist.assembleBook(work.copy(members=listOf(first)),mapOf(first.id to oldInput),dir){false}.single()
+        val prior=File(dir,"prior.zip");assertTrue(original.file.renameTo(prior));assertTrue(oldInput.delete())
+        val meta=JSONObject(original.metadata).getJSONObject("archiveMembers").getJSONObject(first.id)
+        val retained=checkNotNull(NexusDownloadV11Specialist.retainedPage(work,first,prior,meta))
+        val newInput=File(dir,"second.png").apply{writeBytes(png)}
+        val combined=NexusDownloadV11Specialist.assembleBook(work,mapOf(second.id to newInput),dir,{false},mapOf(first.id to retained)).single()
+        assertTrue(!oldInput.exists())
+        ZipFile(combined.file).use{archive->
+            assertEquals(listOf("000001/000001.png","000002/000001.png"),archive.entries().toList().map{it.name})
+            assertArrayEquals(png,archive.getInputStream(archive.getEntry("000001/000001.png")).readBytes())
+            assertEquals(java.util.zip.ZipEntry.STORED,archive.getEntry("000001/000001.png").method)
+        }
+        val invalid=retained.copy(sha256="b".repeat(64))
+        assertThrows(IllegalArgumentException::class.java){
+            NexusDownloadV11Specialist.assembleBook(work,mapOf(second.id to newInput),dir,{false},mapOf(first.id to invalid))
+        }
+    }
 }
