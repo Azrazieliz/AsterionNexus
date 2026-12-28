@@ -57,7 +57,20 @@ internal object NexusDownloadV11Runtime {
         ?.replace(Regex("(?i)(cookie|token|password|authorization|signature)=[^\\s&]+"),"$1=[private]")?.take(240)
     private fun checkActive(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException("Download interrupted; verified progress retained")}
     private fun safeRoot(c:Context)=File(c.noBackupFilesDir,"nexus-download-work").also{check(it.isDirectory||it.mkdirs()||it.isDirectory)}
-    private fun workspace(c:Context,w:Work)=File(safeRoot(c),digest(w.id+"\u0000"+w.edition)).canonicalFile.also{check(it.isDirectory||it.mkdirs()||it.isDirectory)}
+    private fun workspace(c:Context,w:Work)=File(safeRoot(c),digest(w.id+"\u0000"+w.edition)).canonicalFile.also{dir->
+        check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
+        val marker=File(dir,".workspace.json")
+        val facts=JSONObject().put("work",w.id).put("edition",w.edition).put("module",w.module)
+        // The owning work lease creates this marker before starting any
+        // member lanes. A later crash can be reconciled without scanning
+        // the complete catalogue or guessing from arbitrary filenames.
+        if(!marker.isFile){
+            val atomic=android.util.AtomicFile(marker);val file=atomic.startWrite()
+            try{file.write(facts.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(file)}
+            catch(t:Throwable){atomic.failWrite(file);throw t}
+        }
+    }
+
     private fun under(file:File,root:File)=file.canonicalFile.toPath().startsWith(root.canonicalFile.toPath())
     private fun adapter(source:Source):Adapter=listOf(NexusDownloadV11Artworks,NexusDownloadV11Torrents,NexusDownloadV11Specialist,NexusDownloadV11Web)
         .firstOrNull{it.supports(source)}?:error("No usable acquisition method for ${source.title}")
@@ -65,8 +78,8 @@ internal object NexusDownloadV11Runtime {
 
     fun objectiveChanged(c:Context,objective:NexusDownloadV11Store.Objective){
         val probe=transient("https://www.bing.com/",objective.module,"Objective discovery")
-        val edit=prefs(c).edit().remove(pollKey(probe,Scope.OBJECTIVE,objective.id))
-        NexusDownloadV11Store(c).use{store->for(source in store.sources(objective.module))edit.remove(pollKey(source,Scope.OBJECTIVE,objective.id))}
+        val edit=prefs(c).edit().remove(pollKey(probe,Scope.OBJECTIVE,objective.id)).remove("alias:"+pollKey(probe,Scope.OBJECTIVE,objective.id))
+        NexusDownloadV11Store(c).use{store->for(source in store.sources(objective.module)){val key=pollKey(source,Scope.OBJECTIVE,objective.id);edit.remove(key).remove("alias:"+key)}}
         edit.apply();kick(c)
     }
     /** Retry only the selected entry following an explicit refresh or
@@ -114,6 +127,33 @@ internal object NexusDownloadV11Runtime {
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
             .setMinimumLatency(delay.coerceAtLeast(0L)).setBackoffCriteria(30_000L,JobInfo.BACKOFF_POLICY_EXPONENTIAL).build()
         check(scheduler.schedule(info)==JobScheduler.RESULT_SUCCESS){"Download agent wake was not scheduled"}
+    }
+    /** JobScheduler still decides the physical wake. Request the earliest
+     * known eligible durable retry rather than making a five-second recovery
+     * wait for the next fifteen-minute catalogue poll. */
+    internal fun nextWakeDelay(context:Context,progress:Boolean,nudged:Boolean):Long{
+        if(nudged)return 0L
+        val c=context.applicationContext
+        val now=System.currentTimeMillis()
+        var delay=if(progress)30_000L else RELEASE_POLL_MS
+        fun consider(whenMs:Long?){if(whenMs!=null&&whenMs>now)delay=minOf(delay,whenMs-now)}
+        NexusDownloadV11Store(c).use{db->
+            val modules=db.modules().filterNot{paused(c,it)}
+            val owner=com.openlocal.office.core.FgPermanentStorage.current(c)?.browser
+            if(owner!=null)consider(db.nextRetryAt(modules,owner))
+            val p=prefs(c)
+            for(module in modules){
+                val objectives=db.objectives(module).filter{it.enabled}
+                val probe=transient("https://www.bing.com/",module,"Objective discovery")
+                for(o in objectives)consider(p.getLong(pollKey(probe,Scope.OBJECTIVE,o.id),0L))
+                for(source in db.sources(module).filter(Source::enabled)){
+                    for(scope in listOf(Scope.HISTORY,Scope.RELEASES))consider(p.getLong(pollKey(source,scope,null),0L))
+                    for(o in objectives)consider(p.getLong(pollKey(source,Scope.OBJECTIVE,o.id),0L))
+                }
+            }
+        }
+        // Avoid a spin when a deadline lands exactly on job shutdown.
+        return delay.coerceAtLeast(1_000L)
     }
     internal fun beginWake():Boolean=wakeRunning.compareAndSet(false,true)
     internal fun endWake():Boolean{wakeRunning.set(false);return nudge.getAndSet(false)}
@@ -382,12 +422,12 @@ internal object NexusDownloadV11Runtime {
         }
         val data=json(w.metadata)
         val artist=data.optString("artist",data.optString("creator"))
-        val followed=objective!=null&&w.module=="Audio"&&artist.isNotBlank()&&
+        val followed=objective!=null&&objectiveMatches(w,objective)&&w.module=="Audio"&&artist.isNotBlank()&&
             (listOf(objective.subject)+objective.aliases).any{it.equals(artist,true)}
         return tasteWork(w.copy(followed=w.followed||followed),taste(c,w.module))
     }
     private fun objectiveAuthorizes(w:Work,o:NexusDownloadV11Store.Objective):Boolean{
-        if(o.action!="maintain"||w.module in setOf("Games","Torrents")||!matchesScope(w,o))return false
+        if(o.action!="maintain"||w.module in setOf("Games","Torrents")||!matchesScope(w,o)||!objectiveMatches(w,o))return false
         if(w.module=="Audio"){
             // Following an artist is a preference weight, not a request for
             // their entire discography. An exact explicitly named recording
@@ -396,11 +436,22 @@ internal object NexusDownloadV11Runtime {
         }
         return mentions(w,listOf(o.subject)+o.aliases)
     }
+    private fun objectiveMatches(w:Work,o:NexusDownloadV11Store.Objective):Boolean{
+        val excluded=json(o.metadata).optJSONArray("exceptions")?.let{a->List(a.length()){a.optString(it)}}.orEmpty()
+        return mentions(w,objectiveTerms(o))&&!mentions(w,excluded)
+    }
     private fun mentions(work:Work,terms:List<String>):Boolean{
         val meta=json(work.metadata)
-        val tags=meta.optJSONArray("tags")?.let{a->List(a.length()){a.optString(it)}}.orEmpty()
-        val facts=(listOf(work.title,meta.optString("creator"),meta.optString("author"),meta.optString("series"))+tags).joinToString(" ").lowercase()
-        return terms.any{it.isNotBlank()&&Regex("(?<![\\p{L}\\p{N}])"+Regex.escape(it.lowercase())+"(?![\\p{L}\\p{N}])").containsMatchIn(facts)}
+        fun strings(key:String)=meta.optJSONArray(key)?.let{a->List(a.length()){a.optString(it)}}.orEmpty()
+        val facts=(listOf(work.title,meta.optString("creator"),meta.optString("artist"),meta.optString("author"),
+            meta.optString("series"))+strings("tags")+strings("creditedNames")).joinToString(" ").lowercase()
+        fun exact(term:String)=term.isNotBlank()&&Regex("(?<![\\p{L}\\p{N}])"+Regex.escape(term.lowercase())+"(?![\\p{L}\\p{N}])").containsMatchIn(facts)
+        // Owner-authored "tag + tag" means a conjunction; multiword names
+        // stay exact phrases. Aliases are alternative names, not AND terms.
+        return terms.any{term->
+            val parts=term.split(Regex("\\s+\\+\\s+")).map(String::trim).filter(String::isNotEmpty)
+            parts.isNotEmpty()&&parts.all(::exact)
+        }
     }
     /** A future-only watch must not silently turn a historical search into
      * Backfill. Use actual publisher dates; undated observations remain
@@ -459,6 +510,29 @@ internal object NexusDownloadV11Runtime {
             }
         }}
     }
+    private fun reclaimCompletedWorkspaces(c:Context,module:String,stop:()->Boolean){
+        val root=safeRoot(c)
+        NexusDownloadV11Store(c).use{store->
+            for(dir in root.listFiles().orEmpty()){
+                checkActive(stop)
+                if(!dir.isDirectory||dir.canonicalFile!=dir||!dir.name.matches(Regex("[0-9a-f]{64}")))continue
+                val marker=File(dir,".workspace.json")
+                if(!marker.isFile)continue
+                val facts=runCatching{JSONObject(marker.readText())}.getOrNull()?:continue
+                if(facts.optString("module")!=module)continue
+                val id=facts.optString("work");val edition=facts.optString("edition")
+                if(id.isBlank()||edition.isBlank()||digest(id+"\u0000"+edition)!=dir.name)continue
+                val work=store.work(id)?:continue
+                if(work.edition!=edition||store.status(id).state!="complete")continue
+                NexusPublicationLock.withObjectLock(c.filesDir,"v11-work",digest(id),{stop()}){
+                    // Acquired object receipts remain durable independently
+                    // of disposable local data. Recheck after the work lock.
+                    if(store.work(id)?.edition==edition&&store.status(id).state=="complete"&&under(dir,root))dir.deleteRecursively()
+                    Unit
+                }
+            }
+        }
+    }
     private fun recordDiscovery(c:Context,s:Source,scope:Scope,query:String?,page:Page,objective:NexusDownloadV11Store.Objective?=null,generation:Long?=null){
         val scored=page.copy(works=page.works.map{w->scoreForReceivingModule(c,w,objective)})
         val linked=if(objective!=null)scored.works.filter{objectiveAuthorizes(it,objective)}.map(Work::id).toSet()else emptySet()
@@ -466,11 +540,25 @@ internal object NexusDownloadV11Runtime {
         NexusDownloadV11Store(c).use{db->
             if(objective!=null&&!db.objectiveCurrent(objective))return
             db.recordPage(s,scope,query,scored,generation,independent,linked)
-            if(objective!=null)db.observeSiteCoverage(objective,s,scored.works)
+            if(objective!=null)db.observeSiteCoverage(objective,s,scored.works.filter{objectiveMatches(it,objective)})
             if(page.complete&&scope!=Scope.SEARCH)runCatching{updateStorageDecision(c,s,db)}
         }
     }
     private fun pollKey(s:Source,scope:Scope,query:String?)="poll:"+digest(s.id+"\u0000"+scope+"\u0000"+query.orEmpty())
+    private fun objectiveTerms(o:NexusDownloadV11Store.Objective)=
+        (listOf(o.subject)+o.aliases).map(String::trim).filter(String::isNotEmpty).distinctBy{it.lowercase()}
+    private fun objectiveTerm(c:Context,o:NexusDownloadV11Store.Objective,key:String):String{
+        val terms=objectiveTerms(o)
+        require(terms.isNotEmpty())
+        val slot=prefs(c).getLong("alias:"+key,0L).coerceAtLeast(0L)
+        return terms[(slot%terms.size).toInt()]
+    }
+    private fun advanceObjectiveTerm(c:Context,o:NexusDownloadV11Store.Objective,key:String){
+        val size=objectiveTerms(o).size
+        if(size<=1)return
+        val slot=prefs(c).getLong("alias:"+key,0L).coerceAtLeast(0L)
+        prefs(c).edit().putLong("alias:"+key,(slot%size+1L)%size).apply()
+    }
     private fun poll(c:Context,s:Source,scope:Scope,query:String?,stop:()->Boolean,objective:NexusDownloadV11Store.Objective?=null):Boolean{
         checkActive(stop)
         val frontier=objective?.id?:query
@@ -482,11 +570,13 @@ internal object NexusDownloadV11Runtime {
             if(prior.complete)db.resetPosition(s.id,s.module,scope,frontier) else prior
         }
         return try{
-            val page=adapter(s).discover(c,s,scope,position.cursor,query,stop);checkActive(stop)
+            val requested=objective?.let{objectiveTerm(c,it,key)}?:query
+            val page=adapter(s).discover(c,s,scope,position.cursor,requested,stop);checkActive(stop)
             recordDiscovery(c,s,scope,frontier,page,objective,position.generation)
             // A complete release pass is periodically refreshed, never on a
             // bookmark or download completion; history has its own cursor.
             val wait=if(page.nextCursor==null||page.nextCursor==position.cursor)RELEASE_POLL_MS else 0L
+            if(page.complete&&objective!=null)advanceObjectiveTerm(c,objective,key)
             p.edit().putLong(key,now+wait).apply()
             page.works.isNotEmpty()||page.nextCursor!=position.cursor
         }catch(e:InterruptedException){throw e}catch(e:Exception){
@@ -501,10 +591,11 @@ internal object NexusDownloadV11Runtime {
     private fun externalObjective(c:Context,objective:NexusDownloadV11Store.Objective,stop:()->Boolean):Boolean{
         checkActive(stop)
         val module=objective.module
-        val term=objective.subject.trim();if(term.isBlank())return false
+        if(objective.subject.isBlank())return false
         val probe=transient("https://www.bing.com/",module,"Objective discovery")
         val key=pollKey(probe,Scope.OBJECTIVE,objective.id);val p=prefs(c);val now=System.currentTimeMillis()
         if(now<p.getLong(key,0L))return false
+        val term=objectiveTerm(c,objective,key)
         val objectiveMeta=json(objective.metadata)
         if(objective.action=="resume-exact"){
             val url=objectiveMeta.optString("exactWorkUrl")
@@ -528,8 +619,10 @@ internal object NexusDownloadV11Runtime {
             val target=NexusDownloadV11Specialist.relatedTargets(origin).singleOrNull{
                 it.address==objectiveMeta.optString("relatedAddress")&&it.relation==objectiveMeta.optString("relation")&&it.module==module
             }?:return false
-            val marker=NexusDownloadV11Store(c).use{it.position(probe.id,module,Scope.OBJECTIVE,objective.id)}
-            if(marker.complete)return false
+            val marker=NexusDownloadV11Store(c).use{db->
+                val old=db.position(probe.id,module,Scope.OBJECTIVE,objective.id)
+                if(old.complete)db.resetPosition(probe.id,module,Scope.OBJECTIVE,objective.id)else old
+            }
             return try{
                 val discovery=NexusDownloadV11Specialist.resolveRelated(c,origin,target,marker.cursor,stop)
                 checkActive(stop)
@@ -542,8 +635,11 @@ internal object NexusDownloadV11Runtime {
                         objective=objective.takeIf{module=="Books"||module=="Games"},objectiveWorkIds=link)
                     db.recordPage(probe,Scope.OBJECTIVE,objective.id,Page(emptyList(),discovery.page.nextCursor,discovery.page.complete),marker.generation,objective)
                 }
-                discovery.page.works.isNotEmpty()
-            }catch(e:Exception){p.edit().putLong(key,now+60_000L).apply();false}
+                val wait=if(discovery.page.complete||discovery.page.nextCursor==null||discovery.page.nextCursor==marker.cursor)RELEASE_POLL_MS else 0L
+                p.edit().putLong(key,now+wait).apply()
+                discovery.page.works.isNotEmpty()||discovery.page.nextCursor!=marker.cursor
+            }catch(e:InterruptedException){throw e}
+            catch(e:Exception){p.edit().putLong(key,now+60_000L).apply();false}
         }
         val position=NexusDownloadV11Store(c).use{db->
             val old=db.position(probe.id,module,Scope.OBJECTIVE,objective.id)
@@ -558,7 +654,7 @@ internal object NexusDownloadV11Runtime {
                 if(KeywordSources.generalPublisherUrl(hit.url)==null)continue
                 val candidate=transient(hit.url,module,hit.title)
                 val discovered=runCatching{adapter(candidate).discover(c,candidate,Scope.OBJECTIVE,null,hit.url,stop)}.getOrNull()?:continue
-                val relevant=discovered.works.filter{it.completeInventory&&it.members.isNotEmpty()&&mentions(it,listOf(term)+objective.aliases)}
+                val relevant=discovered.works.filter{it.completeInventory&&it.members.isNotEmpty()&&objectiveMatches(it,objective)}
                 if(relevant.isEmpty())continue
                 val source=candidate.copy(enabled=true,metadata=json(candidate.metadata).put("autonomous",true).toString())
                 val scored=relevant.map{w->scoreForReceivingModule(c,w,objective)}
@@ -583,7 +679,7 @@ internal object NexusDownloadV11Runtime {
                         JSONObject().put("websiteIdentity",siteAddress).toString())
                     val coverage=runCatching{adapter(proposal).discover(c,proposal,Scope.OBJECTIVE,null,term,stop)}.getOrNull()
                     if(coverage!=null){
-                        val genuine=coverage.works.filter{it.completeInventory&&it.members.isNotEmpty()&&mentions(it,listOf(term)+objective.aliases)}
+                        val genuine=coverage.works.filter{it.completeInventory&&it.members.isNotEmpty()&&objectiveMatches(it,objective)}
                         val distinct=NexusDownloadV11Store(c).use{db->genuine.any{db.coverageContribution(it,proposal.id)==NexusDownloadV11Store.CoverageContribution.NEW_EXACT_EVIDENCE}}
                         // Unknown cross-publisher identity is not evidence that
                         // a mirror supplies additional material.
@@ -594,6 +690,7 @@ internal object NexusDownloadV11Runtime {
             }
             NexusDownloadV11Store(c).use{it.recordPage(probe,Scope.OBJECTIVE,objective.id,
                 Page(emptyList(),page.nextFirst?.let{"${page.provider}:$it"},!page.incomplete&&page.nextFirst==null),position.generation,objective.takeUnless{it.action=="preference"})}
+            if(!page.incomplete&&page.nextFirst==null)advanceObjectiveTerm(c,objective,key)
             p.edit().putLong(key,now+(if(page.nextFirst==null)RELEASE_POLL_MS else 60_000L)).apply();added
         }catch(e:InterruptedException){throw e}catch(e:Exception){p.edit().putLong(key,now+60_000L).apply();false}
     }
@@ -619,6 +716,7 @@ internal object NexusDownloadV11Runtime {
             run {
                 task("maintenance","local-maintenance"){
                     reclaimVerifiedStages(c,module,stop)
+                    reclaimCompletedWorkspaces(c,module,stop)
                     if(module=="Books")NexusDownloadV11BookReplacement.recover(c,stop)
                     NexusDownloadV11MediaReplacement.recover(c,module,stop)
                     false
@@ -1102,7 +1200,7 @@ class NexusDownloadV11WakeJob:JobService(){
                     jobFinished(params,false)
                     // Do not immediately rescan recommendation feeds after a
                     // transfer; each agent has its own retained poll positions.
-                    runCatching{NexusDownloadV11Runtime.schedule(applicationContext,if(nudged)0L else if(progress)30_000L else 15*60_000L)}
+                    runCatching{NexusDownloadV11Runtime.schedule(applicationContext,NexusDownloadV11Runtime.nextWakeDelay(applicationContext,progress,nudged))}
                 }else runCatching{NexusDownloadV11Runtime.schedule(applicationContext,30_000L)}
             }
         },"nexus-download-v11-wake").apply{isDaemon=true;start()}

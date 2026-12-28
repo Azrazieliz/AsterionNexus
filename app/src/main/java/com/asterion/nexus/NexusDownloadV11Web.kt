@@ -267,10 +267,17 @@ internal object NexusDownloadV11Web : Adapter {
     private fun info(doc:Document,selected:List<JSONObject>):JSONObject{
         val first=selected.firstOrNull()?:JSONObject()
         val creator=tagged(first,"creator")?:tagged(first,"author")?:doc.selectFirst("meta[name=author]")?.attr("content")
+        // Preserve actual participant credits separately from the publishing
+        // account. A title or a creator handle alone does not establish a
+        // named person's presence in a work.
+        val creditedNames=listOf("actor","performer","byArtist").flatMap{field->
+            strings(first.opt(field))+objects(first.opt(field)).mapNotNull{opt(it,"name")}
+        }.distinctBy{it.lowercase(Locale.ROOT)}
         val tags=(strings(first.opt("keywords"))+doc.select("a[rel=tag]").map(Element::text)).distinct()
         val cover=stable(doc.location(),opt(first,"thumbnailUrl")?:doc.selectFirst("meta[property=og:image]")?.attr("content"))
         return JSONObject().put("workUrl",doc.location()).put("tags",JSONArray(tags)).apply{
             creator?.takeIf(String::isNotBlank)?.let{put("creator",it)}
+            if(creditedNames.isNotEmpty())put("creditedNames",JSONArray(creditedNames))
             cover?.let{put("cover",it)}
             duration(first)?.let{put("durationSeconds",it)}
             tagged(first,"partOfSeries")?.let{put("series",it)}
@@ -334,8 +341,8 @@ internal object NexusDownloadV11Web : Adapter {
         if(query.isNullOrBlank())return true
         val row=JSONObject(work.metadata)
         val text=(listOf(work.title,opt(row,"creator").orEmpty(),opt(row,"series").orEmpty(),opt(row,"episode").orEmpty(),
-            strings(row.opt("tags")).joinToString(" "))+work.members.map{it.mime}).joinToString(" ").lowercase(Locale.ROOT)
-        return query.lowercase(Locale.ROOT).split(Regex("\\s+")).filter(String::isNotBlank).all{text.contains(it)}
+            (strings(row.opt("tags"))+strings(row.opt("creditedNames"))).joinToString(" "))+work.members.map{it.mime}).joinToString(" ").lowercase(Locale.ROOT)
+        return query.lowercase(Locale.ROOT).replace(Regex("\\s+\\+\\s+")," ").split(Regex("\\s+")).filter(String::isNotBlank).all{text.contains(it)}
     }
     private fun inspect(context:Context,source:Source,card:Card,r:JSONObject,stop:()->Boolean):Work{
         val first=page(context,source,card.url,stop)
@@ -348,7 +355,14 @@ internal object NexusDownloadV11Web : Adapter {
         // the work key midway through a pending page.
         val declared=card.url
         card.id?.let{data.put("catalogueIdentity",it)}
-        val edition=entities.firstNotNullOfOrNull{opt(it,"version")}?:opt(r,"edition")?:"source-original"
+        val publisherVersion=entities.firstNotNullOfOrNull{opt(it,"version")}
+        val edition=publisherVersion?:opt(r,"edition")?:"source-original"
+        // A selected publisher's explicit stable work identifier and exact
+        // version, not a local recipe's edition string or a title match.
+        val publisherWitness=entities.filter{opt(it,"version")==publisherVersion}.mapNotNull{opt(it,"identifier")}.distinct().singleOrNull()
+        if(publisherVersion!=null&&!publisherWitness.isNullOrBlank()&&source.module in setOf("Artworks","Cosplays","Porn","Hentai"))
+            data.put("publisherMediaEdition",JSONObject().put("schema","nexus.publisher-media-edition/1").put("sourceId",source.id)
+                .put("landingUrl",declared).put("publisherIdentity",publisherWitness).put("version",publisherVersion))
         val id=digest(source.id+"\n"+declared+"\n"+edition)
         val observed=linkedMapOf<String,Candidate>();val visited=hashSetOf<String>();val locators=hashSetOf<String>()
         val pageMembership=hashSetOf<String>()

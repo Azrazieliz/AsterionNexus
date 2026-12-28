@@ -17,7 +17,8 @@ internal object NexusDownloadV11SharedResource {
         if(work.members.any{it.name.substringAfterLast('.').lowercase() in setOf("gltf","glb")})return null
         val dependencies=JSONObject(work.metadata).optJSONArray("resolvedDependencies")
         if(dependencies!=null&&(0 until dependencies.length()).any{
-            dependencies.optJSONObject(it)?.let{d->d.optString("scope")!="base"&&d.optString("memberId")==member.id}==true
+            dependencies.optJSONObject(it)?.let{d->d.optString("scope")!="base"&&d.optString("memberId")==member.id&&
+                (!d.has("requiredRelativePath")||d.optBoolean("requiredRelativePath",true))}==true
         })return null
         val facts=JSONObject(member.metadata)
         if(!facts.has("requiredRelativePath")||facts.optBoolean("requiredRelativePath",true)||

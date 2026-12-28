@@ -69,6 +69,27 @@ class NexusIncomingFileActivity:ComponentActivity(){
             isFillViewport=true
             addView(controls)
         })
+        if(intent.type.equals("application/x-bittorrent",true)){
+            // ACTION_VIEW has an explicit per-document read grant. Import
+            // descriptor metadata only; no payload file is selected here.
+            lifecycleScope.launch{
+                try{
+                    runInterruptible(Dispatchers.IO){
+                        NexusDownloadV11Runtime.importTorrent(this@NexusIncomingFileActivity,uri)
+                    }
+                    if(!cancelled&&!isFinishing){
+                        NexusDownloadV11Ingress.openModule(this@NexusIncomingFileActivity,"Torrents")
+                        finish()
+                    }
+                }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+                catch(_:Exception){if(!cancelled){
+                    Toast.makeText(this@NexusIncomingFileActivity,
+                        "The selected torrent descriptor could not be opened.",Toast.LENGTH_LONG).show()
+                    finish()
+                }}
+            }
+            return
+        }
         openSelected(this,uri,intent.type,{message->
             if(!cancelled)Toast.makeText(this,message,Toast.LENGTH_LONG).show()
         },{finish()},nativeOnly=true,fallbackTitle=intent.getStringExtra("nexus_fallback_title"),signal=signal)

@@ -4,6 +4,7 @@ import android.app.job.JobScheduler
 import android.content.Context
 import com.azrael.pixivdumpsync.*
 import org.json.JSONObject
+import org.json.JSONArray
 import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -13,7 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object NexusDownloadV11Migration {
     private val running=AtomicBoolean(false)
     private const val PREFS="nexus_download_v11_migration"
-    private const val VERSION=1
+    private const val VERSION=2
     private val jobs=setOf(
         "com.azrael.pixivdumpsync.SyncJobService","com.azrael.pixivdumpsync.DirectRetryJob",
         "com.azrael.pixivdumpsync.KoikakuFollowJob","com.azrael.pixivdumpsync.KoikakuFollowingJob",
@@ -54,11 +55,33 @@ internal object NexusDownloadV11Migration {
         "IMAGES"->"Artworks"
         else->null
     }
+    private fun sections(store:NexusDownloadV11Store,prior:NexusDownloadV11Contract.Source,url:String,enabled:Boolean):NexusDownloadV11Contract.Source{
+        val meta=runCatching{JSONObject(prior.metadata)}.getOrDefault(JSONObject())
+        val configured=linkedSetOf<String>()
+        meta.optJSONArray("entryUrls")?.let{a->for(i in 0 until a.length())a.optString(i).takeIf{it.isNotBlank()}?.let(configured::add)}
+        meta.optString("entryUrl").takeIf{it.isNotBlank()}?.let(configured::add)
+        val retained=linkedSetOf<String>()
+        meta.optJSONArray("legacySectionUrls")?.let{a->for(i in 0 until a.length())a.optString(i).takeIf{it.isNotBlank()}?.let(retained::add)}
+        // Disabled historical sections remain evidence, not automatically
+        // reopened acquisition routes. Never copy credential-bearing queries.
+        val section=url.trim().takeIf(::publicExact)
+        if(section!=null){
+            retained.add(section)
+            if(enabled)configured.add(section)
+        }
+        if(configured.isEmpty())configured.add(prior.url)
+        val next=prior.copy(metadata=meta.put("entryUrls",JSONArray(configured.toList()))
+            .put("legacySectionUrls",JSONArray(retained.toList())).toString())
+        if(next!=prior)store.putSource(next)
+        return next
+    }
     private fun source(store:NexusDownloadV11Store,url:String,name:String,module:String,enabled:Boolean,meta:JSONObject):NexusDownloadV11Contract.Source?{
         val address=website(url)?:return null
-        store.sources(module).firstOrNull{website(it.url)==address}?.let{return it}
+        store.sources(module).firstOrNull{website(it.url)==address}?.let{return sections(store,it,url,enabled)}
+        val selected=url.trim().takeIf(::publicExact)?:address
         return NexusDownloadV11Contract.Source(identity(module,address),address,name.ifBlank{URI(address).host},module,
-            sourceMethod(address,module),meta.put("websiteIdentity",address).put("entryUrl",url).toString(),enabled).also(store::putSource)
+            sourceMethod(address,module),meta.put("websiteIdentity",address).put("entryUrl",selected)
+                .put("entryUrls",JSONArray(listOf(selected))).toString(),enabled).also(store::putSource)
     }
     private fun publicExact(url:String):Boolean=runCatching{
         val value=URI(url)
@@ -149,7 +172,22 @@ internal object NexusDownloadV11Migration {
     }
     private fun importLegacy(c:Context){
         val prefs=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
-        if(prefs.getInt("version",0)==VERSION)return
+        val previous=prefs.getInt("version",0)
+        if(previous>=VERSION)return
+        if(previous==1){
+            // Repair older migration's collapsed multi-section website records
+            // without repeating catalogue, pending-work or followings migration.
+            NexusDownloadV11Store(c).use{store->
+                SourceIndex.status(c,"ALL").forEach{old->
+                    val m=module(old.moduleArea)?:return@forEach
+                    val address=website(old.url)?:return@forEach
+                    val prior=store.sources(m).firstOrNull{website(it.url)==address}?:return@forEach
+                    sections(store,prior,old.url,old.enabled)
+                }
+            }
+            check(prefs.edit().putInt("version",VERSION).commit())
+            return
+        }
         SourceIndex.seedCatalogue(c)
         NexusDownloadV11Store(c).use{store->
             // The rolling legacy index remains intact, including old

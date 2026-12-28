@@ -344,36 +344,33 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     // in the system instance state, navigation preferences, or a route name.
     internal fun openIndexedArtworkWebsites(){navigate("Indexed sources:ARTWORK")}
 
-    internal fun openRegisteredWebsite(site:IndexedSource){
-        val route=NexusWebsiteOpen.savedRoute(site)?:return
-        closeLinkDraft()
-        val key=NexusWebsiteOpen.key(site.url)
-        if(route==activeSection && websiteFocus!=key)recordFrame()
-        navigate(route)
-        websiteFocus=key
-        websiteOpenVersion++
-        persistNavigation()
-    }
+    internal fun openRegisteredWebsite(site:IndexedSource)=openWebsiteV11(site,false)
 
-    internal fun openAcceptedWebsite(site:IndexedSource){
-        openRegisteredWebsite(site)
-        if(site.adapter!=AdaptiveProviderActions.PENDING)return
-        // The pending row and its catch-up request are durable before this
-        // eager pass. SourceIndexPanel observes the exact stored progress.
-        // Cancellation cannot authorize another request or a media download.
+    internal fun openAcceptedWebsite(site:IndexedSource)=openWebsiteV11(site,true)
+
+    private fun openWebsiteV11(site:IndexedSource,accepted:Boolean){
+        val module=NexusDownloadRoutes.module(site.moduleArea)?:return
+        if(NexusWebsiteOpen.savedRoute(site)==null)return
+        closeLinkDraft()
         lifecycleScope.launch{
             try{
-                runInterruptible(Dispatchers.IO){
-                    AdaptiveProviderActions.resumeWebsite(applicationContext,site){}
+                val target=runInterruptible(Dispatchers.IO){
+                    NexusDownloadV11Migration.restore(applicationContext)
+                    val exact=java.net.URI(site.url.trim()).let{u->
+                        java.net.URI(u.scheme.lowercase(),null,u.host.lowercase(),u.port,"/",null,null).toASCIIString()
+                    }
+                    val prior=NexusDownloadV11Store(applicationContext).use{store->
+                        store.sources(module).firstOrNull{it.url==exact}
+                    }
+                    prior?:if(accepted)NexusDownloadV11Runtime.register(applicationContext,site.url,module,site.name) else null
                 }
+                navigate(target?.let(NexusDownloadRoutes::sourceRoute)?:("Download:"+module))
+                if(target==null)android.widget.Toast.makeText(this@NexusPremiumHomeActivity,
+                    "Retained website unavailable. Open its module to review the registration.",
+                    android.widget.Toast.LENGTH_LONG).show()
             }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
-            catch(_:Exception){
-                if(websiteFocus==NexusWebsiteOpen.key(site.url)){
-                    android.widget.Toast.makeText(this@NexusPremiumHomeActivity,
-                        "Website retained. Check its adaptation status in this module.",
-                        android.widget.Toast.LENGTH_LONG).show()
-                }
-            }
+            catch(_:Exception){android.widget.Toast.makeText(this@NexusPremiumHomeActivity,
+                "The website could not be opened. Existing registration retained.",android.widget.Toast.LENGTH_LONG).show()}
         }
     }
     private var previewEnabled by mutableStateOf(false)

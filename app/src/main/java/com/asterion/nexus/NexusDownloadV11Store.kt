@@ -364,11 +364,26 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         // maintained objective. A later autonomous pass may update those facts.
         val followed=if(autoAllowed)w.followed else w.followed||old?.followed==true
         val required=if(autoAllowed)w.required else w.required||old?.required==true
-        val effective=w.copy(explicit=false,score=w.score?:old?.score,followed=followed,required=required)
+        // A later search/history visit to the same exact Artwork edition
+        // does not erase the fact that its source observed it in a real
+        // platform recommendation or Following feed. These are provenance
+        // facts only, never preference evidence or external like markers.
+        val effectiveMetadata=if(w.module=="Artworks"){
+            val incoming=json(w.metadata);val priorMetadata=old?.let{json(it.metadata)}?:JSONObject()
+            val provider=incoming.optString("site").ifBlank{priorMetadata.optString("site")}
+            if(provider in setOf("Pixiv","X")){
+                fun recommended(meta:JSONObject)=meta.optBoolean("observedPlatformRecommendation")||
+                    meta.optBoolean("platformRecommendation")||meta.optString("scope")=="recommendation"
+                fun followingFeed(meta:JSONObject)=meta.optBoolean("observedFollowingFeed")||meta.optString("scope")=="following"
+                incoming.put("observedPlatformRecommendation",recommended(incoming)||recommended(priorMetadata))
+                    .put("observedFollowingFeed",followingFeed(incoming)||followingFeed(priorMetadata)).toString()
+            }else w.metadata
+        }else w.metadata
+        val effective=w.copy(explicit=false,score=w.score?:old?.score,followed=followed,required=required,metadata=effectiveMetadata)
         val automatic=autoAllowed||previousAutomatic
         val row=values("auto_allowed" to automatic,"id" to w.id,"source_id" to w.sourceId,"module" to w.module,"title" to w.title,
             "identity" to w.identity,"edition" to w.edition,"inventory" to inventoryComplete,
-            "metadata" to w.metadata,"kind" to w.kind,"score" to (w.score?:old?.score),"explicit" to (w.explicit||old?.explicit==true),
+            "metadata" to effectiveMetadata,"kind" to w.kind,"score" to (w.score?:old?.score),"explicit" to (w.explicit||old?.explicit==true),
             "followed" to followed,"required" to required,"revision" to revision)
         if(old==null){
             row.put("changed",now);db.insertOrThrow("works",null,row)
@@ -1201,15 +1216,57 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         DeliveryHold(it.n("until"),it.s("reason"))
     }.singleOrNull()
     fun clearDeliveryHold(account:String)=tx{db->db.delete("delivery_holds","account=?",arrayOf(account));Unit}
+    /** Earliest retained future retry across ready module scopes, not a
+     * request to spin on already-due or paused work. Android still owns the
+     * actual wake schedule; callers may use this to avoid a fixed 15-minute
+     * sleep after a short isolated backoff. */
+    fun nextRetryAt(activeModules:List<String> = modules(),account:String=currentBrowser()):Long?{
+        val now=System.currentTimeMillis();val db=readableDatabase
+        var next:Long?=null
+        fun include(value:Long?){if(value!=null&&value>now)next=next?.let{minOf(it,value)}?:value}
+        val preferences=app.getSharedPreferences("nexus_download_revision11",Context.MODE_PRIVATE)
+        val active=activeModules.distinct().filterNot{preferences.getBoolean("paused:"+it,false)}
+        if(account.isBlank()||active.isEmpty())return null
+        for(module in active){
+            include(query(db,"""SELECT MIN(w.retry_at) AS due FROM works w JOIN sources s ON s.id=w.source_id AND s.module=w.module
+                WHERE w.module=? AND w.removed=0 AND w.retry_at>?
+                AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0
+                    AND (m.method<>'torrent' OR m.destination IS NOT NULL)
+                    AND (w.explicit=1 OR m.explicit=1 OR (s.enabled=1 AND (
+                        (w.auto_allowed=1 AND (m.eligible_auto=1 OR (COALESCE(m.destination,w.module)=w.module AND EXISTS(
+                            SELECT 1 FROM storage_decisions d WHERE d.source_id=w.source_id AND d.module=w.module
+                            AND d.acceptable=1 AND d.account=?))))
+                        OR (COALESCE(m.destination,w.module)<>'Games' AND EXISTS(
+                            SELECT 1 FROM objective_works a JOIN objectives o ON o.id=a.objective_id
+                            AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND o.action='maintain')))))
+                    AND NOT EXISTS(SELECT 1 FROM removed_originals r WHERE
+                        (r.sha=m.sha AND r.bytes=m.bytes) OR EXISTS(SELECT 1 FROM observed_originals a
+                            WHERE a.work_id=m.work_id AND a.member_id=m.id AND a.version=m.version AND a.sha=r.sha AND a.bytes=r.bytes))
+                    AND (NOT EXISTS(SELECT 1 FROM bindings b WHERE b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version)
+                        OR EXISTS(SELECT 1 FROM bindings b JOIN objects o ON o.id=b.object_id
+                            WHERE b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version AND o.valid=0)))""",
+                listOf(module,now.toString(),account)){it.number("due")}.singleOrNull())
+            include(query(db,"""SELECT MIN(e.recovery_after) AS due FROM content_elections e JOIN works w ON w.id=e.work_id
+                WHERE w.module=? AND e.account=? AND e.started=1 AND e.delivery_key<>'' AND e.recovery_after>?
+                AND NOT EXISTS(SELECT 1 FROM claims c WHERE c.work_id=e.work_id AND c.expires>?)""",
+                listOf(module,account,now.toString(),now.toString())){it.number("due")}.singleOrNull())
+        }
+        include(query(db,"SELECT until FROM delivery_holds WHERE account=? AND until>?",
+            listOf(account,now.toString())){it.n("until")}.singleOrNull())
+        return next
+    }
     private fun storeObject(db:SQLiteDatabase,receipt:Receipt,module:String):Long{
         require(receipt.account.isNotBlank()&&receipt.remoteId>0&&receipt.path.isNotBlank()&&receipt.bytes>0&&
             sha(receipt.sha256)!=null&&receipt.checksum.isNotBlank()&&module.isNotBlank())
         val hash=receipt.sha256.lowercase();val now=System.currentTimeMillis()
         val key=listOf(receipt.account,receipt.remoteId.toString(),hash,receipt.bytes.toString())
         val found=query(db,"SELECT id FROM objects WHERE account=? AND remote_id=? AND sha=? AND bytes=?",key){it.n("id")}.singleOrNull()
-        if(found!=null)require(query(db,"SELECT object_id FROM book_retirement_reservations WHERE object_id=? UNION SELECT object_id FROM media_retirement_reservations WHERE object_id=?",
-            listOf(found.toString(),found.toString())){it.n("object_id")}.isEmpty()){
-            "Exact object is reserved for verified edition replacement; reopen reusable content"
+        if(found!=null)require(query(db,"""SELECT object_id FROM book_retirement_reservations WHERE object_id=?
+            UNION SELECT object_id FROM media_retirement_reservations WHERE object_id=?
+            UNION SELECT object_id FROM book_packages WHERE object_id=? AND retired_by IS NOT NULL
+            UNION SELECT object_id FROM media_packages WHERE object_id=? AND retired_by IS NOT NULL""",
+            List(4){found.toString()}){it.n("object_id")}.isEmpty()){
+            "Exact object is reserved or retired by verified edition replacement; reopen reusable content"
         }
         val v=values("account" to receipt.account,"path" to receipt.path,"remote_id" to receipt.remoteId,"bytes" to receipt.bytes,
             "sha" to hash,"checksum" to receipt.checksum,"module" to module,"verified_at" to now,"valid" to true)
@@ -1480,7 +1537,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     /** An immutable delivered original is retained before a new revision
      * overwrites its active member binding. A different publisher/work/cut
      * cannot join this history by title or media-resolution similarity. */
-    private data class MediaPackage(val id:Long,val member:String,val metadata:String,val receipt:Receipt,val retiredBy:Long?)
+    private data class MediaPackage(val work:String,val id:Long,val member:String,val metadata:String,val receipt:Receipt,val retiredBy:Long?)
     private fun retainMediaPackage(db:SQLiteDatabase,work:String,member:String,id:Long,metadata:String,at:Long){
         db.insertWithOnConflict("media_packages",null,values("work_id" to work,"member_id" to member,"object_id" to id,
             "metadata" to metadata,"recorded" to at),SQLiteDatabase.CONFLICT_IGNORE)
@@ -1498,22 +1555,51 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     private fun mediaPackages(db:SQLiteDatabase,work:String):List<MediaPackage> = query(db,
         """SELECT p.member_id,p.object_id,p.metadata,p.retired_by,o.* FROM media_packages p JOIN objects o ON o.id=p.object_id
             WHERE p.work_id=? ORDER BY p.recorded DESC,p.object_id""",listOf(work)){
-        MediaPackage(it.n("object_id"),it.s("member_id"),it.s("metadata"),receipt(it),it.number("retired_by"))
+        MediaPackage(work,it.n("object_id"),it.s("member_id"),it.s("metadata"),receipt(it),it.number("retired_by"))
+    }
+    /** The publisher itself declared a stable work identifier and exact
+     * version on this same selected landing URL. Both independent catalogue
+     * rows must carry that witness before different edition IDs can join. */
+    private fun mediaPublisherWitness(w:Work):JSONObject?{
+        val p=json(w.metadata).optJSONObject("publisherMediaEdition")?:return null
+        if(p.optString("schema")!="nexus.publisher-media-edition/1"||p.optString("sourceId")!=w.sourceId||
+            p.optString("version")!=w.edition||p.optString("publisherIdentity").isBlank()||p.optString("landingUrl").isBlank()||
+            w.identity!=w.sourceId+":"+p.optString("landingUrl"))return null
+        return p
+    }
+    fun comparablePublisherMedia(a:Work,b:Work):Boolean{
+        if(a.sourceId!=b.sourceId||a.identity!=b.identity||a.module!=b.module||a.edition==b.edition||a.id==b.id||
+            !completeWork(a)||!completeWork(b)||a.members.size!=1||b.members.size!=1||a.members.any{!it.mime.startsWith("video/")}||b.members.any{!it.mime.startsWith("video/")})return false
+        val x=mediaPublisherWitness(a)?:return false;val y=mediaPublisherWitness(b)?:return false
+        return x.optString("publisherIdentity")==y.optString("publisherIdentity")&&x.optString("landingUrl")==y.optString("landingUrl")
     }
     fun mediaPredecessors(w:Work,memberId:String):List<Published> = tx{db->
         if(!w.completeInventory||w.members.size!=1||w.members.single().id!=memberId)return@tx emptyList()
         retainMediaBindings(db,w)
-        mediaPackages(db,w.id).filter{p->p.retiredBy==null&&(p.member==memberId||json(p.metadata).optBoolean("mediaSingleWork"))&&
-            query(db,"SELECT id FROM objects WHERE id=? AND valid=1",listOf(p.id.toString())){it.n("id")}.isNotEmpty()}
-            .distinctBy{it.id}.map{Published(listOf(it.member),it.receipt,it.metadata)}
+        val history=mediaPackages(db,w.id).filter{it.member==memberId||json(it.metadata).optBoolean("mediaSingleWork")}.toMutableList()
+        if(mediaPublisherWitness(w)!=null){
+            val related=query(db,"SELECT * FROM works WHERE source_id=? AND identity=? AND module=? AND id<>? AND inventory=1 AND removed=0",
+                listOf(w.sourceId,w.identity,w.module,w.id)){work(db,it)}
+            for(prior in related.filter{comparablePublisherMedia(it,w)}){
+                retainMediaBindings(db,prior);val member=prior.members.single().id
+                history+=mediaPackages(db,prior.id).filter{it.member==member}
+            }
+        }
+        history.filter{p->p.retiredBy==null&&query(db,"SELECT id FROM objects WHERE id=? AND valid=1",listOf(p.id.toString())){it.n("id")}.isNotEmpty()}
+            .distinctBy{it.id}.map{Published(listOf(it.member),it.receipt,json(it.metadata).put("mediaPredecessorWork",it.work).toString())}
     }
     private fun mediaRetirement(db:SQLiteDatabase,workId:String,memberId:String,old:Receipt,new:Receipt):Pair<MediaPackage,MediaPackage>?{
         if(old.account!=new.account||old.remoteId==new.remoteId)return null
-        val history=mediaPackages(db,workId)
-        val prior=history.filter{sameReceipt(it.receipt,old)&&(it.member==memberId||json(it.metadata).optBoolean("mediaSingleWork"))}.distinctBy{it.id}.singleOrNull()?:return null
-        val replacement=history.singleOrNull{it.member==memberId&&sameReceipt(it.receipt,new)}?:return null
-        val proof=json(replacement.metadata)
+        val replacement=mediaPackages(db,workId).singleOrNull{it.member==memberId&&sameReceipt(it.receipt,new)}?:return null
+        val proof=json(replacement.metadata);val oldWork=proof.optString("mediaEarlierWork",workId);val oldMember=proof.optString("mediaEarlierMember",memberId)
+        val prior=mediaPackages(db,oldWork).filter{sameReceipt(it.receipt,old)&&it.member==oldMember}.distinctBy{it.id}.singleOrNull()?:return null
         if(!proof.optBoolean("mediaEditionCandidate")||proof.optString("mediaEarlierSha")!=old.sha256||proof.optString("mediaReplacementJournal").isBlank())return null
+        val cross=oldWork!=workId
+        if(cross){
+            val a=query(db,"SELECT * FROM works WHERE id=? AND removed=0",listOf(oldWork)){work(db,it)}.singleOrNull()?:return null
+            val b=query(db,"SELECT * FROM works WHERE id=? AND removed=0",listOf(workId)){work(db,it)}.singleOrNull()?:return null
+            if(!comparablePublisherMedia(a,b)||a.members.single().id!=oldMember||b.members.single().id!=memberId)return null
+        }
         if(prior.retiredBy!=null&&prior.retiredBy!=replacement.id||replacement.retiredBy!=null)return null
         val matching=query(db,"SELECT work_id,member_id,replacement_id FROM media_retirement_reservations WHERE object_id=?",listOf(prior.id.toString())){
             Triple(it.s("work_id"),it.s("member_id"),it.n("replacement_id"))}.singleOrNull()
@@ -1522,14 +1608,17 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             listOf(replacement.id.toString(),prior.id.toString(),replacement.id.toString())){it.n("object_id")}.isNotEmpty())return null
         if(query(db,"SELECT id FROM objects WHERE id=? AND valid=1",listOf(replacement.id.toString())){it.n("id")}.isEmpty())return null
         if(query(db,"SELECT inventory FROM works WHERE id=? AND removed=0",listOf(workId)){it.b("inventory")}.singleOrNull()!=true)return null
-        val current=states(db,workId)
-        if(current.size!=1||current[memberId]?.let{it.verified&&!it.removed}!=true)return null
-        val bindings=query(db,"""SELECT b.object_id FROM bindings b JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
-            WHERE m.work_id=? AND m.id=? AND m.active=1""",listOf(workId,memberId)){it.n("object_id")}
-        if(bindings!=listOf(replacement.id))return null
-        if(query(db,"""SELECT b.work_id FROM bindings b JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
-            WHERE b.object_id=? AND m.active=1 LIMIT 1""",listOf(prior.id.toString())){it.s("work_id")}.isNotEmpty())return null
-        return prior to replacement
+        fun exactActiveBinding(work:String,member:String,id:Long):Boolean{
+            val current=states(db,work);if(current.size!=1||current[member]?.let{it.verified&&!it.removed}!=true)return false
+            return query(db,"""SELECT b.object_id FROM bindings b JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
+                WHERE m.work_id=? AND m.id=? AND m.active=1""",listOf(work,member)){it.n("object_id")}==listOf(id)
+        }
+        if(!exactActiveBinding(workId,memberId,replacement.id))return null
+        if(cross&&!exactActiveBinding(oldWork,oldMember,if(prior.retiredBy==replacement.id)replacement.id else prior.id))return null
+        val active=query(db,"""SELECT b.work_id,b.member_id FROM bindings b JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
+            WHERE b.object_id=? AND m.active=1""",listOf(prior.id.toString())){it.s("work_id") to it.s("member_id")}
+        val allowed=if(cross&&prior.retiredBy==null)setOf(oldWork to oldMember)else emptySet()
+        return if(active.toSet()!=allowed)null else prior to replacement
     }
     fun canRetireMediaPredecessor(workId:String,memberId:String,old:Receipt,new:Receipt)=mediaRetirement(readableDatabase,workId,memberId,old,new)!=null
     fun reserveMediaRetirement(workId:String,memberId:String,old:Receipt,new:Receipt):Boolean=tx{db->
@@ -1547,19 +1636,33 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             arrayOf(prior.id.toString(),workId,memberId,replacement.id.toString()))==1
     }
     fun releaseMediaRetirement(workId:String,memberId:String,old:Receipt,new:Receipt):Boolean=tx{db->
-        val history=mediaPackages(db,workId)
-        val prior=history.filter{sameReceipt(it.receipt,old)}.distinctBy{it.id}.singleOrNull()?:return@tx false
-        val replacement=history.singleOrNull{it.member==memberId&&sameReceipt(it.receipt,new)}?:return@tx false
+        val prior=query(db,"SELECT id FROM objects WHERE account=? AND remote_id=? AND sha=? AND bytes=? AND checksum=?",
+            listOf(old.account,old.remoteId.toString(),old.sha256,old.bytes.toString(),old.checksum)){it.n("id")}.singleOrNull()?:return@tx false
+        val replacement=mediaPackages(db,workId).singleOrNull{it.member==memberId&&sameReceipt(it.receipt,new)}?:return@tx false
         db.delete("media_retirement_reservations","object_id=? AND work_id=? AND member_id=? AND replacement_id=? AND started=0",
-            arrayOf(prior.id.toString(),workId,memberId,replacement.id.toString()))==1
+            arrayOf(prior.toString(),workId,memberId,replacement.id.toString()))==1
     }
     fun retireMediaPredecessor(workId:String,memberId:String,old:Receipt,new:Receipt):Boolean=tx{db->
         val (prior,replacement)=mediaRetirement(db,workId,memberId,old,new)?:return@tx false
         if(prior.retiredBy==replacement.id)return@tx true
         if(query(db,"SELECT started FROM media_retirement_reservations WHERE object_id=? AND work_id=? AND member_id=? AND replacement_id=?",
             listOf(prior.id.toString(),workId,memberId,replacement.id.toString())){it.b("started")}.singleOrNull()!=true)return@tx false
+        // Preserve the old publisher's original SHA/extent and exact source
+        // membership in immutable package/observed-original evidence. The
+        // live binding explicitly names a superior equivalent, never claims
+        // that the new file is the old source's identical bytes.
+        if(prior.work!=workId){
+            val version=query(db,"SELECT version FROM members WHERE work_id=? AND id=? AND active=1",listOf(prior.work,prior.member)){it.s("version")}.single()
+            val oldMetadata=query(db,"SELECT metadata FROM bindings WHERE work_id=? AND member_id=? AND version=? AND object_id=?",
+                listOf(prior.work,prior.member,version,prior.id.toString())){it.s("metadata")}.single()
+            val alias=json(oldMetadata).put("equivalentEditionSupersession",JSONObject().put("oldObject",prior.id).put("oldOriginalSha",old.sha256)
+                .put("oldOriginalBytes",old.bytes).put("newWork",workId).put("newMember",memberId).put("newObject",replacement.id)
+                .put("newSha",new.sha256).put("newBytes",new.bytes).put("journal",json(replacement.metadata).getString("mediaReplacementJournal")))
+            require(db.update("bindings",values("object_id" to replacement.id,"metadata" to alias.toString()),"work_id=? AND member_id=? AND version=? AND object_id=?",
+                arrayOf(prior.work,prior.member,version,prior.id.toString()))==1)
+        }
         db.update("objects",values("valid" to false),"id=?",arrayOf(prior.id.toString()))
-        db.update("media_packages",values("retired_by" to replacement.id),"work_id=? AND object_id=?",arrayOf(workId,prior.id.toString()))
+        db.update("media_packages",values("retired_by" to replacement.id),"work_id=? AND object_id=?",arrayOf(prior.work,prior.id.toString()))
         db.delete("media_retirement_reservations","object_id=? AND work_id=? AND member_id=? AND replacement_id=?",
             arrayOf(prior.id.toString(),workId,memberId,replacement.id.toString()))
         true

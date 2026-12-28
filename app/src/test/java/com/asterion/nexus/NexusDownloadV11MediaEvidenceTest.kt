@@ -8,6 +8,36 @@ class NexusDownloadV11MediaEvidenceTest {
     private val audio=NexusDownloadV11MediaEvidence.Track(2,"soun","audio/mp4a-latm","jpn",10_000_000,"audio-table","aac","all-audio-packets",469,0,9_984_000,false)
     private val subtitle=NexusDownloadV11MediaEvidence.Track(3,"sbtl","text/3gpp","eng",9_500_000,"timed-text-table","tx3g","all-cues",12,100_000,9_000_000,true)
     private fun proof(vararg t:NexusDownloadV11MediaEvidence.Track)=NexusDownloadV11MediaEvidence.Proof("source-metadata",t.toList())
+    private fun ints(vararg n:Int)=java.nio.ByteBuffer.allocate(n.size*4).apply{n.forEach{putInt(it)}}.array()
+    private fun box(type:String,vararg payload:ByteArray):ByteArray{
+        val data=payload.fold(ByteArray(0)){a,b->a+b}
+        return ints(data.size+8)+type.toByteArray(Charsets.US_ASCII)+data
+    }
+    private fun fakeContainer(extraNonzero:Boolean,sampleCount:Int=1):ByteArray{
+        val ftyp=box("ftyp","isom".toByteArray(),ints(0),"isom".toByteArray())
+        val media=if(extraNonzero)byteArrayOf(1,2,3,4,9)else byteArrayOf(1,2,3,4)
+        val mdat=box("mdat",media);val start=ftyp.size+8
+        val tkhd=ByteArray(84).apply{java.nio.ByteBuffer.wrap(this).putInt(12,1)}
+        val hdlr=ByteArray(12).apply{"vide".toByteArray().copyInto(this,8)}
+        val stbl=box("stbl",box("stsd",ints(0,1),box("avc1")),box("stsc",ints(0,1,1,1,1)),
+            box("stsz",ints(0,4,sampleCount)),box("stco",ints(0,1,start)))
+        val moov=box("moov",box("mvhd",ByteArray(100)),box("trak",box("tkhd",tkhd),box("mdia",box("mdhd",ByteArray(24)),box("hdlr",hdlr),box("minf",stbl))))
+        return ftyp+mdat+moov
+    }
+    @Test fun actualMp4ChunkCoverageRejectsHiddenDataAndIncompleteSampleRoster(){
+        val f=java.io.File.createTempFile("native-media-structure-", ".mp4")
+        val parse=NexusDownloadV11MediaEvidence::class.java.getDeclaredMethod("structure",java.io.File::class.java,kotlin.jvm.functions.Function0::class.java).apply{isAccessible=true}
+        try{
+            f.writeBytes(fakeContainer(false));val accepted=parse.invoke(NexusDownloadV11MediaEvidence,f,{false});assertNotNull(accepted)
+            val changed=fakeContainer(false).apply{this[28]=7};f.writeBytes(changed)
+            assertNotEquals(accepted,parse.invoke(NexusDownloadV11MediaEvidence,f,{false}))
+            for(bad in listOf(fakeContainer(true),fakeContainer(false,2))){
+                f.writeBytes(bad)
+                try{parse.invoke(NexusDownloadV11MediaEvidence,f,{false});fail("Malformed or unaccounted source media admitted")}
+                catch(e:java.lang.reflect.InvocationTargetException){assertTrue(e.cause is IllegalArgumentException)}
+            }
+        }finally{f.delete()}
+    }
     @Test fun exactOriginalWithRealAdditionalTextIsImprovement(){assertTrue(NexusDownloadV11MediaEvidence.improves(proof(video,audio),proof(video,audio,subtitle)))}
     @Test fun samplesClocksMetadataAndOldTrackRosterCannotChange(){
         val old=proof(video,audio)

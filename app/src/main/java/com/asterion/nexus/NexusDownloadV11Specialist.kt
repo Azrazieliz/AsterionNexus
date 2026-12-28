@@ -4,6 +4,13 @@ import android.content.Context
 import com.azrael.pixivdumpsync.ChapterScraper
 import com.azrael.pixivdumpsync.BookEntryPolicy
 import com.azrael.galleryflow.AdaptiveProviderUrl
+import com.azrael.galleryflow.AdaptiveProviderTransport
+import com.azrael.galleryflow.GalleryListing
+import com.azrael.galleryflow.MediaRef
+import com.azrael.galleryflow.MediaKind
+import com.azrael.galleryflow.SourceId
+import com.azrael.galleryflow.SiteSession
+import com.azrael.galleryflow.AdaptiveFileFormat
 import com.azrael.pixivdumpsync.NovelChapter
 import com.azrael.pixivdumpsync.NovelChapterTransport
 import com.azrael.pixivdumpsync.NovelEpubParser
@@ -446,6 +453,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
     }
 
     override fun retrieve(context:Context,source:Source,work:Work,member:Member,destination:File,stop:()->Boolean):File{
+        if(member.method=="exact-package-dependency")return retrieveDependency(context,source,work,member,destination,stop)
         if(member.method !in setOf("novel-text","novel-chapter"))return NexusDownloadV11Web.retrieve(context,source,work,member,destination,stop)
         require(source.module=="Books")
         val m=metadata(member.metadata);val address=m.getString("seriesUrl")
@@ -508,6 +516,79 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         }
     }
 
+    /** An explicit external dependency is an original member of the
+     * selected package, not a second acquisition objective or subscription.
+     * Its exact publisher page, stable original URL, version, path and SHA
+     * are required. No same-name resource inference or executable loading. */
+    private fun externalDependency(source:Source,work:Work,dep:JSONObject,sha:String):Member?{
+        if(source.module !in setOf("Games","3D Assets"))return null
+        val referer=metadata(work.metadata).optString("workUrl")
+        if(!GalleryListing.retainable(referer)||!AdaptiveProviderUrl.sameProvider(source.url,referer))return null
+        val locator=AdaptiveProviderUrl.resolve(referer,dep.optString("url",dep.optString("contentUrl")))
+            ?.takeIf(GalleryListing::retainable)?:return null
+        val identity=dep.optString("resourceIdentity",dep.optString("identifier",dep.optString("memberId"))).takeIf{it.isNotBlank()}?:return null
+        val version=dep.optString("version").takeIf{it.isNotBlank()}?:return null
+        val relative=runCatching{path(dep.optString("relativePath",dep.optString("path")))}.getOrNull()?:return null
+        val bytes=dep.optLong("bytes",dep.optLong("contentSize",-1L)).takeIf{it>0}
+        val declared=dep.optString("mime",dep.optString("encodingFormat")).substringBefore(';').trim().lowercase(Locale.ROOT)
+        val format=AdaptiveFileFormat.fromName(relative)
+        val mime=declared.ifBlank{format?.mime?:when(ext(relative)){
+            "png"->"image/png";"jpg","jpeg"->"image/jpeg";"webp"->"image/webp";"zip"->"application/zip"
+            else->"application/octet-stream"
+        }}
+        if(!mime.matches(Regex("[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*"))||
+            mime=="text/html"||format!=null&&declared.isNotBlank()&&declared!="application/octet-stream"&&AdaptiveFileFormat.fromMime(declared)!=format)return null
+        val data=JSONObject().put("memberKey",dep.optString("memberId",dep.optString("identifier",identity)))
+            .put("resourceIdentity",identity).put("version",version).put("requiredRelativePath",dep.optBoolean("requiredRelativePath",true))
+            .put("publisherRelativePath",relative).put("externalDependency",true).put("referer",referer)
+            .put("sourcePage",referer).put("sourceDependency",JSONObject(dep.toString()))
+        dep.optJSONObject("compatibility")?.let{data.put("compatibility",it)}
+        return Member(key(work.id+"\u0000dependency\u0000"+identity+"\u0000"+version+"\u0000"+relative+"\u0000"+sha),
+            locator,relative.substringAfterLast('/'),mime,bytes,sha,"exact-package-dependency",data.toString(),relative)
+    }
+
+    private fun retrieveDependency(context:Context,source:Source,work:Work,member:Member,destination:File,stop:()->Boolean):File{
+        active(stop)
+        // Recreate precisely from the retained publisher declaration before
+        // access. Existing session/network/public-HTTPS redirect checks are
+        // shared with ordinary Web transfers, including legitimate CDN hosts.
+        val info=metadata(member.metadata);val sha=checkNotNull(member.sha256)
+        require(work.completeInventory&&member in work.members&&externalDependency(source,work,info.getJSONObject("sourceDependency"),sha)==member)
+        require(destination.canonicalFile==destination.absoluteFile&&destination.parentFile?.isDirectory==true)
+        if(SiteSession.explicitlyDisconnected(context,source.url))throw InterruptedIOException("Website session disconnected")
+        val media=MediaRef(SourceId.ADAPTIVE,member.id,work.id,0,member.url,member.url,info.getString("referer"),
+            member.mime,MediaKind.FILE,expectedOriginalBytes=member.bytes)
+        val transport=AdaptiveProviderTransport(context,source.url,{!stop()&&!Thread.currentThread().isInterrupted})
+        val part=File(destination.parentFile,destination.name+".dependency-part")
+        try{
+            val digest=MessageDigest.getInstance("SHA-256")
+            var count=0L
+            transport.open(media).use{response->
+                require(response.statusCode==200)
+                require(!response.contentType.orEmpty().startsWith("text/html",true))
+                part.outputStream().use{output->
+                    val buffer=ByteArray(128*1024)
+                    while(true){
+                        active(stop);val n=response.input.read(buffer);if(n<0)break;if(n==0)continue
+                        count=Math.addExact(count,n.toLong())
+                        member.bytes?.let{require(count<=it){"Dependency exceeded its declared original extent"}}
+                        digest.update(buffer,0,n);output.write(buffer,0,n)
+                    }
+                    output.fd.sync()
+                }
+                require(response.contentLength<0||response.contentLength==count)
+            }
+            require(count>0&&(member.bytes==null||member.bytes==count)&&digest.digest().joinToString(""){"%02x".format(it)}==sha){
+                "Dependency original SHA-256 or extent changed"
+            }
+            val format=AdaptiveFileFormat.fromName(member.relativePath)
+            // Actual multi-file geometry is checked by the specialist on the
+            // complete member roster, not the standalone GLTF validator.
+            if(format!=null&&format !in setOf(AdaptiveFileFormat.GLTF,AdaptiveFileFormat.GLB))format.verifyFile(part)
+            active(stop);require(!destination.exists()&&part.renameTo(destination));return destination
+        }finally{part.delete()}
+    }
+
     private val updateRoles=setOf("update","patch","dlc","expansion","translation-patch")
     internal fun gameUpdate(work:Work):Boolean=metadata(work.metadata).optString("releaseRole").lowercase(Locale.ROOT) in updateRoles
 
@@ -525,6 +606,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         val dependencies=m.optJSONArray("dependencies")?:JSONArray()
         val resolved=JSONArray()
         var valid=true
+        val members=work.members.toMutableList()
         for(i in 0 until dependencies.length()){
             val dep=dependencies.optJSONObject(i)
             val sha=dep?.optString("sha256")?.lowercase(Locale.ROOT)
@@ -535,14 +617,22 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                 resolved.put(JSONObject(dep.toString()).put("sha256",sha).put("scope","base"))
                 continue
             }
-            val candidates=work.members.filter{member->
+            val candidates=members.filter{member->
                 localKey.isNotBlank()&&(member.id==localKey||metadata(member.metadata).optString("memberKey")==localKey)&&
                     member.sha256?.equals(sha,true)==true&&
                     (!dep.has("version")||metadata(member.metadata).optString("version")==dep.optString("version"))
             }
-            val selected=candidates.singleOrNull()
+            val external=if(candidates.isEmpty())externalDependency(source,work,dep,sha)else null
+            val selected=candidates.singleOrNull()?:external
             if(selected==null){valid=false;continue}
-            resolved.put(JSONObject(dep.toString()).put("memberId",selected.id).put("sha256",sha).put("scope","package"))
+            if(external!=null){
+                // Duplicate slots with divergent original bytes cannot
+                // become a package whose required paths silently conflict.
+                if(members.any{it.relativePath.equals(external.relativePath,true)||it.id==external.id}){valid=false;continue}
+                members.add(external)
+            }
+            resolved.put(JSONObject(dep.toString()).put("memberId",selected.id).put("sha256",sha).put("scope","package")
+                .put("requiredRelativePath",metadata(selected.metadata).optBoolean("requiredRelativePath",true)))
         }
         m.put("resolvedDependencies",resolved).put("dependencyDeclarationsResolved",valid)
         if(source.module=="Games"){
@@ -560,12 +650,12 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         }
         // Keep the release's own identity. A distinct update must never
         // impersonate its base or a standalone game with a similar name.
-        val invalidLayout=work.members.any{member->
+        val invalidLayout=members.any{member->
             val info=metadata(member.metadata)
             info.optBoolean("publisherRelativePathInvalid")||
                 runCatching{path(member.relativePath)}.isFailure
-        }||work.members.map{it.relativePath.lowercase(Locale.ROOT)}.distinct().size!=work.members.size
-        return work.copy(metadata=m.toString(),completeInventory=work.completeInventory&&!invalidLayout&&valid&&(!gameUpdate(work)||m.optBoolean("compatibleUpdate")))
+        }||members.map{it.relativePath.lowercase(Locale.ROOT)}.distinct().size!=members.size
+        return work.copy(members=members,metadata=m.toString(),completeInventory=work.completeInventory&&!invalidLayout&&valid&&(!gameUpdate(work)||m.optBoolean("compatibleUpdate")))
     }
 
     /** A selected game is maintained only from its exact owned base edition

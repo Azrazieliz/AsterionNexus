@@ -158,4 +158,33 @@ class NexusDownloadV11SpecialistTest {
         assertFalse(NexusDownloadV11Specialist.matchesOwnedBase(update,base.copy(sourceId="other"),mapOf("base-slot" to digest)))
         assertFalse(NexusDownloadV11Specialist.matchesOwnedBase(update,base,emptyMap()))
     }
+    @Test fun exactExternalDependencyIsAnOrdinaryRequiredPackageMember(){
+        val source=NexusDownloadV11Contract.Source("publisher","https://publisher.invalid","Publisher","3D Assets")
+        val hash="a".repeat(64)
+        val texture=JSONObject().put("identifier","cloth").put("resourceIdentity","publisher:cloth")
+            .put("url","https://cdn.invalid/cloth.png").put("version","2").put("sha256",hash)
+            .put("relativePath","textures/cloth.png").put("bytes",2048).put("requiredRelativePath",false)
+        val member=NexusDownloadV11Contract.Member("model","https://publisher.invalid/model.zip","model.zip")
+        val data=JSONObject().put("workUrl","https://publisher.invalid/model").put("dependencies",org.json.JSONArray(listOf(texture)))
+        val base=NexusDownloadV11Contract.Work("work","publisher","3D Assets","Model","model","edition",listOf(member),true,data.toString())
+        fun normalize(dep:JSONObject)=NexusDownloadV11Specialist.packageInventory(source,
+            base.copy(metadata=JSONObject(data.toString()).put("dependencies",org.json.JSONArray(listOf(dep))).toString()))
+        val actual=normalize(texture)
+        assertTrue(actual.completeInventory)
+        val dependency=actual.members.last()
+        assertEquals("exact-package-dependency",dependency.method)
+        assertEquals("textures/cloth.png",dependency.relativePath)
+        assertEquals("https://cdn.invalid/cloth.png",dependency.url)
+        assertEquals(hash,dependency.sha256)
+        assertEquals(2048L,dependency.bytes)
+        assertEquals(dependency.id,normalize(texture).members.last().id)
+        assertNotNull(NexusDownloadV11SharedResource.proof(actual,dependency))
+        val required=normalize(JSONObject(texture.toString()).put("requiredRelativePath",true))
+        assertNull(NexusDownloadV11SharedResource.proof(required,required.members.last()))
+        assertFalse(normalize(JSONObject(texture.toString()).put("url","http://cdn.invalid/cloth.png")).completeInventory)
+        assertFalse(normalize(JSONObject(texture.toString()).put("relativePath","../cloth.png")).completeInventory)
+        assertFalse(normalize(JSONObject(texture.toString()).put("url","https://cdn.invalid/cloth.png?token=secret")).completeInventory)
+        assertFalse(normalize(JSONObject(texture.toString()).put("version","")).completeInventory)
+        assertFalse(normalize(JSONObject(texture.toString()).put("sha256","")).completeInventory)
+    }
 }

@@ -80,7 +80,7 @@ internal object NexusDownloadV11MediaEvidence {
      * unobserved sample description. Verify all declared chunk/sample
      * extents from the actual MP4 and require every mdat byte to be either
      * referenced once or demonstrable zero padding. */
-    private fun sampleExtents(f:RandomAccessFile,table:List<Box>,stop:()->Boolean):Pair<Long,List<Extent>>{
+    private fun sampleExtents(f:RandomAccessFile,table:List<Box>,packetDigest:MessageDigest,stop:()->Boolean):Pair<Long,List<Extent>>{
         fun uint()=f.readInt().toLong() and 0xffffffffL
         fun entryCount(b:Box,width:Int,header:Int):Long{require(b.size>=header);f.seek(b.data+header-4);val n=uint()
             require(Math.addExact(header.toLong(),Math.multiplyExact(n,width.toLong()))==b.size);return n}
@@ -95,13 +95,23 @@ internal object NexusDownloadV11MediaEvidence {
             active(stop);val first=uint();val samples=uint();require(samples>0&&uint()==1L&&(rules.lastOrNull()?.first?:0L)<first);rules+=Rule(first,samples)
         };require(rules.first().first==1L)
         val offsets=table.single{it.type=="stco"||it.type=="co64"};val width=if(offsets.type=="stco")4 else 8;val chunks=entryCount(offsets,width,8);require(chunks>0&&rules.last().first<=chunks)
-        val extents=ArrayList<Extent>();var cursor=0L;var rule=0;var chunk=1L
+        val extents=ArrayList<Extent>();var cursor=0L;var rule=0;var chunk=1L;val buffer=ByteArray(128*1024)
+        field(packetDigest,"exact-original-sample-payloads/1");number(packetDigest,sampleCount)
         while(chunk<=chunks){active(stop);while(rule+1<rules.size&&rules[rule+1].first<=chunk)rule++
             val n=rules[rule].samples;require(n<=sampleCount-cursor);f.seek(offsets.data+8+(chunk-1)*width)
             val start=if(width==4)uint()else f.readLong();require(start>=0&&start<=f.length())
-            val bytes=if(fixed!=0L)Math.multiplyExact(n,fixed)else{f.seek(sizes.data+12+cursor*4L);var total=0L;var k=0L
-                while(k<n){val extent=uint();require(extent>0);total=Math.addExact(total,extent);k++};total}
-            require(bytes>0&&bytes<=f.length()-start);extents+=Extent(start,start+bytes);cursor+=n;chunk++
+            var at=start;var k=0L
+            while(k<n){
+                active(stop)
+                val extent=if(fixed!=0L)fixed else{f.seek(sizes.data+12+(cursor+k)*4L);uint()}
+                require(extent>0&&extent<=f.length()-at);number(packetDigest,extent);f.seek(at)
+                // Compare exact raw compressed packet bytes as authored in
+                // the container, not solely a platform extractor's possibly
+                // normalized NAL/codec representation.
+                var left=extent;while(left>0){active(stop);val used=minOf(left,buffer.size.toLong()).toInt();f.readFully(buffer,0,used);packetDigest.update(buffer,0,used);left-=used}
+                at+=extent;k++
+            }
+            extents+=Extent(start,at);cursor+=n;chunk++
         };require(cursor==sampleCount);return sampleCount to extents
     }
     private fun verifyCoverage(f:RandomAccessFile,media:List<Box>,extents:List<Extent>,stop:()->Boolean){
@@ -132,7 +142,7 @@ internal object NexusDownloadV11MediaEvidence {
             // File offsets/chunk layout may change. The actual complete
             // sample stream proves sizes, timing and extents independently.
             samples.filter{it.type !in setOf("stco","co64","stsc","stsz","stz2","free","skip")}.forEach{raw(f,it,d,stop)}
-            val (count,extents)=sampleExtents(f,samples,stop)
+            val (count,extents)=sampleExtents(f,samples,d,stop)
             StructuralTrack(id,type,hex(d),count,extents)
         };require(tracks.isNotEmpty()&&tracks.map{it.id}.distinct().size==tracks.size)
         verifyCoverage(f,top.filter{it.type=="mdat"},tracks.flatMap{it.extents},stop)
