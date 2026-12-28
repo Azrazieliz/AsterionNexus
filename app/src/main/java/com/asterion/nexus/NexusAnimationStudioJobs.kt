@@ -141,7 +141,11 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 require(NexusControlAssetWork.general(c,"E04")==pin){"The approved Animation edition changed; the original take has been preserved"}
                 val sources=q.getJSONArray("knowledge");return (0 until sources.length()).map{i->
                     val entry=sources.getJSONObject(i);val source=NexusPrivateReviewSource.parse(c,Uri.parse(entry.getString("uri")))
-                    val metadata=NexusKnowledgeFiles.metadata(c,source);require(metadata.getString("manifestChunk")==entry.getString("manifest"));NexusKnowledgeFiles.requireStudySelection(c,metadata);metadata
+                    val metadata=NexusKnowledgeFiles.metadata(c,source);require(metadata.getString("manifestChunk")==entry.getString("manifest"));NexusKnowledgeFiles.requireStudySelection(c,metadata)
+                    if(source.profile=="K06"&&!metadata.optBoolean("motionCapabilitiesInspected")){
+                        val observed=NexusMotionAvailability.inspect(c,metadata,signal)
+                        NexusKnowledgeFiles.recordMotionInspection(c,source,metadata.getString("manifestChunk"),observed)
+                    }else metadata
                 }
             }
             val key=NexusAnimationStudioJobs.takeKey(row)?:run{

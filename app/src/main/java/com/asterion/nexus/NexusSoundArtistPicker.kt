@@ -34,7 +34,7 @@ import org.json.JSONObject
             try{
                 rows=withContext(Dispatchers.IO){
                     NexusKnowledgeFiles.entries(activity.applicationContext,signal).filter{row->
-                        row.optString("profile")=="K05"&&!row.optBoolean("visual")&&!row.optBoolean("incomplete")&&
+                        row.optString("profile")=="K05"&&NexusKnowledgeWorkspace.available(row)&&
                             row.optString("project").let{it.isBlank()||it==project}
                     }
                 }
@@ -50,7 +50,7 @@ import org.json.JSONObject
                 Text("Choose an independent Artist file. A Sound edition is selected only when its signed native producer accepts the Artist's actual musical score.")
                 if(running!=null)LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(problem.isNotBlank())Text(problem,color=MaterialTheme.colorScheme.error)
-                if(rows.isEmpty()&&running==null&&problem.isBlank())Text("No independently retained musical Artist Knowledge is saved yet.")
+                if(rows.isEmpty()&&running==null&&problem.isBlank())Text("No retained Artist with the native musical studio operations is saved yet.")
                 val chosen=selectedArtist
                 if(chosen==null)for(row in rows)OutlinedButton(enabled=running==null,onClick={
                     val signal=CancellationSignal();running=signal;problem=""

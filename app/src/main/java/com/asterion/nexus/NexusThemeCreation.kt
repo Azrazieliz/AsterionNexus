@@ -14,6 +14,20 @@ import java.io.File
  * publisher owns materialization only after the owner chooses a draft. */
 internal object NexusThemeCreation {
     private val p=NexusCorpusProtocol
+    // Current owner-approved Theme controls (not an artistic quality grade).
+    // X is deliberately absent from the binding score map, while 0 is an
+    // explicit neutral instruction; never rescale historical retained plans.
+    internal const val SCORE_POLICY="theme-signed-expression/1"
+    internal fun scoreValid(value:String):Boolean {
+        val text=value.trim()
+        return text.isEmpty()||text.equals("X",true)||text.toDoubleOrNull()?.let{it.isFinite()&&it in -100.0..100.0}==true
+    }
+    internal fun scoreValues(fields:Map<String,String>):JSONObject=JSONObject().apply{
+        require(fields.keys.all{it in setOf("B","E","D")}&&fields.values.all(::scoreValid))
+        fields.forEach{(id,value)->
+            if(value.isNotBlank()&&!value.trim().equals("X",true))put(id,value.trim().toDouble())
+        }
+    }
     private fun directory(c:Context,project:String)=File(c.noBackupFilesDir.canonicalFile,
         "nexus-theme-creation/"+p.digest(project)).also{require(it.canonicalFile==it.absoluteFile&&(it.isDirectory||it.mkdirs()))}
     private fun stateFile(c:Context,project:String,id:String):AtomicFile{
@@ -79,14 +93,14 @@ internal object NexusThemeCreation {
         val native=NexusVisualKnowledge.read(c,method,signal){reader->
             val result=JSONObject(reader.request(JSONObject().put("method","themeCreationPlan").put("expected",method.revision)
                 .put("seed",seed).put("atomCount",atoms).put("count",count).put("interpretationCount",interpretations).put("scores",scores)
-                .put("keywords",JSONArray(keywords)).put("constraints",constraints)
+                .put("keywords",JSONArray(keywords)).put("constraints",constraints).put("scorePolicy",SCORE_POLICY)
                 .put("interpretationSearchPolicy","operative-diverse-frontier/3").toString()))
             require(result.getString("schema")=="asterion.theme-creation-plan/1"&&
                 result.getJSONObject("methodology").getString("namespace")==method.namespace&&
                 result.getJSONObject("methodology").getString("revision")==method.revision&&
                 result.getLong("seed")==seed&&result.getInt("atomCount")==atoms&&result.optInt("atomicPopulation",result.getInt("population"))==count&&
                 result.optInt("interpretationsPerSelection",1)==interpretations&&
-                !result.getBoolean("keywordsInfluencedRoulette")&&p.same(result.getJSONObject("scores"),scores)&&
+                !result.getBoolean("keywordsInfluencedRoulette")&&result.getString("scorePolicy")==SCORE_POLICY&&p.same(result.getJSONObject("scores"),scores)&&
                 p.same(result.getJSONObject("constraints"),constraints)&&
                 result.getJSONArray("candidates").length()==result.getInt("population")&&
                 result.getInt("population").toLong()<=count.toLong()*interpretations)
@@ -114,6 +128,7 @@ internal object NexusThemeCreation {
         if(saved!=null){
             require(saved.getString("planSha256")==state.getString("id")&&saved.getString("selectionDigest")==selected.getString("selectionDigest")&&
                 p.same(saved.getJSONObject("selection"),selected.getJSONObject("selection"))&&
+                saved.optString("scorePolicy")==plan.optString("scorePolicy")&&
                 p.same(saved.getJSONObject("scores"),plan.getJSONObject("scores"))&&
                 p.same(saved.getJSONObject("constraints"),plan.getJSONObject("constraints"))&&
                 p.same(saved.getJSONObject("interpretation"),selected.getJSONObject("interpretation")))
@@ -124,6 +139,7 @@ internal object NexusThemeCreation {
             .put("selectionDigest",selected.getString("selectionDigest")).put("methodologySha256",plan.getString("methodologySha256"))
             .put("scores",plan.getJSONObject("scores")).put("keywords",plan.getJSONArray("keywords"))
             .put("constraints",plan.getJSONObject("constraints"))
+        plan.optString("scorePolicy").takeIf{it.isNotBlank()}?.let{exact.put("scorePolicy",it)}
         selected.optJSONObject("interpretation")?.let{exact.put("interpretation",it)}
         if(plan.optInt("interpretationsPerSelection",1)>1){
             val prior=JSONArray()

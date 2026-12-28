@@ -13,10 +13,14 @@ class NexusVoiceWorkflowTest {
     }
     @Test fun artistVoiceMustBeActualRetainedVocalKnowledge(){
         val row=JSONObject().put("profile","K05").put("project","project").put("artistVoiceAvailable",true)
+            .put("manifestChunk","a".repeat(64)).put("artistCapabilitiesManifest","a".repeat(64))
+            .put("artistVocalAvailability",JSONObject().put("identityRealizationAvailable",true))
         assertTrue(NexusVoiceArtists.accepts(row,"project"))
         assertFalse(NexusVoiceArtists.accepts(row,"other"))
         assertFalse(NexusVoiceArtists.accepts(row.put("artistVoiceAvailable",false),"project"))
-        assertFalse(NexusVoiceArtists.accepts(row.put("artistVoiceAvailable",true).put("visual",true),"project"))
+        assertTrue(NexusVoiceArtists.accepts(row.put("artistVoiceAvailable",true).put("visual",true),"project"))
+        assertTrue(NexusVoiceArtists.accepts(row.put("incomplete",true),"project"))
+        assertFalse(NexusVoiceArtists.accepts(row.put("manifestChunk","b".repeat(64)),"project"))
     }
     @Test fun trainDispatchesOnlyUniqueAlreadyPreparedNativeAcquisition(){
         val train=NexusVoiceTraining

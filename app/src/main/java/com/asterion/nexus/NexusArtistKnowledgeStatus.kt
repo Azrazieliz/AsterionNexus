@@ -6,6 +6,25 @@ import org.json.JSONObject
  * are different facts. A partial Artist is still readable and its supported
  * musical or scoped vocal operations remain selectable. */
 internal object NexusArtistKnowledgeStatus {
+    internal fun capabilities(structure:JSONObject,revision:String,manifest:String):JSONObject{
+        require(structure.getString("profile")=="K05"&&structure.getString("revision")==revision&&
+            structure.getString("state")=="structurally-admissible"&&NexusCorpusProtocol.sha.matches(manifest))
+        val voice=structure.getJSONObject("vocalAvailability")
+        return JSONObject().put("artistCapabilitiesManifest",manifest)
+            .put("artistVocalAvailability",voice).put("artistVoiceAvailable",voice.getBoolean("identityRealizationAvailable"))
+            .put("artistIncompleteCapabilities",structure.getJSONArray("incompleteCapabilities"))
+    }
+    internal fun merge(row:JSONObject,capability:JSONObject){
+        require(row.getString("profile")=="K05"&&row.getString("manifestChunk")==capability.getString("artistCapabilitiesManifest"))
+        for(field in listOf("artistCapabilitiesManifest","artistVocalAvailability","artistVoiceAvailable","artistIncompleteCapabilities"))
+            row.put(field,capability.get(field))
+    }
+    fun hasOperator(row:JSONObject)=row.optString("profile")=="K05"&&
+        row.optString("artistCapabilitiesManifest").let{it.isNotBlank()&&it==row.optString("manifestChunk")}&&
+        row.optBoolean("artistVoiceAvailable")&&row.optJSONObject("artistVocalAvailability")?.optBoolean("identityRealizationAvailable")==true
+    fun hasEnvelope(row:JSONObject)=hasOperator(row)&&row.optJSONObject("artistVocalAvailability")?.let{
+        it.optBoolean("playbackAvailable")&&it.optInt("attributedSampleCount")>=2
+    }==true
     fun label(row:JSONObject):String {
         require(row.optString("profile") == "K05")
         val voice=row.optJSONObject("artistVocalAvailability")

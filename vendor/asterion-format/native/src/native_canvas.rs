@@ -402,6 +402,13 @@ impl NativeSession{
             !matches!(manifest.profile,Some(Profile::Executable(1|2))){
             return Err("E_PERMISSION: current self-contained signed image intelligence required".into())
         }
+        if q["mode"]=="methodologyProcedureObserve"{
+            let source=q["source"].as_str().ok_or("E_TYPE: exact Methodology source")?;
+            // This is a task-state computation, not a new Knowledge
+            // authority. The host reopened the exact selected K02.
+            let result=crate::native_program::methodology_procedure::plan(source,&q["intent"],&q["facts"],&q["completed"],b)?;
+            b.output(&result)?;return Ok(result)
+        }
         let studio=q["artworkStudio"]==true;
         if studio&&!matches!(manifest.profile,Some(Profile::Executable(1|2))){return Err("E_SCOPE: Artwork studio requires a signed image executable".into())}
         let mut choices=manifest.exports.keys().filter_map(|s|s.strip_prefix("owned/")?.strip_suffix("/flow-source"));

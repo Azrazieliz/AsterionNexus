@@ -11,9 +11,23 @@ import org.json.JSONObject
 internal object NexusArtworkKnowledge {
     private val p=NexusCorpusProtocol
     data class Source(val row:JSONObject,val data:JSONObject,val exports:Set<String>,val pin:JSONObject)
-    data class Prepared(val rules:JSONArray,val construction:JSONObject,val evidence:JSONArray,val visualReferences:JSONArray=JSONArray(),val physicalReference:JSONObject?=null)
+    data class Prepared(val rules:JSONArray,val construction:JSONObject,val evidence:JSONArray,val visualReferences:JSONArray=JSONArray(),val physicalReference:JSONObject?=null,val methodologySource:JSONObject?=null)
+    /** A construction export is distinct from an independently learned
+     * raster operator. This factual index gates selection only; production
+     * still reopens and invokes the exact signed native source. */
+    fun typedConstruction(row:JSONObject):Boolean{
+        if(!NexusKnowledgeCapabilities.current(row)||row.optBoolean("incomplete")||row.optBoolean("workingK07"))return false
+        val exports=row.getJSONObject("signedCapabilities").getJSONArray("exports")
+        val names=(0 until exports.length()).map(exports::getString).toSet()
+        return when(row.optString("profile")){
+            "K03"->"theme.construct" in names&&row.optInt("themeVersionCount")>0
+            "K04"->"style.apply" in names&&row.optInt("styleGrammarCount")>0
+            else->false
+        }
+    }
     fun compatible(row:JSONObject)=when(row.optString("profile")){
-        "K01","K03","K04"->true
+        "K01"->true
+        "K03","K04"->row.optBoolean("visual")||typedConstruction(row)||!NexusKnowledgeCapabilities.current(row)
         "K02"->row.optBoolean("visual")
         else->false
     }&&!row.optBoolean("workingK07")
@@ -262,6 +276,11 @@ internal object NexusArtworkKnowledge {
                 val version=plan.themeVersion?.also{require(versions.has(it))}?:domain.optString("defaultVersion").takeIf{versions.has(it)}?:versions.keys().asSequence().first()
                 val selectedVersion=versions.getJSONObject(version)
                 val construction=selectedVersion.getJSONObject("construction")
+                val frozenScores=selectedVersion.optJSONObject("composition")?.optJSONObject("scores")
+                // These are binding creation-time owner values. Adjustable
+                // runtime task-context controls remain independent; do not
+                // redraw the Theme or pass guessed values for omitted X.
+                frozenScores?.let{context.put("themeCreationScores",p.copy(it))}
                 val requestContext=scoreContext(selectedVersion,plan.themeScores).put("characterKnowledge",characters)
                 val search=construction.optJSONObject("search")?:JSONObject()
                 val realizeTheme=profile in setOf("E01","E02")&&selectedVersion.optJSONObject("composition")?.let{it.optJSONObject("sceneRealization")!=null||it.optJSONObject("learnedSceneRealization")!=null}==true
@@ -309,6 +328,7 @@ internal object NexusArtworkKnowledge {
                 evidence.put(JSONObject().put("source",theme.pin).put("version",version)
                     .put("constructionDigest",constructionDigest).put("receipt",reply.optJSONObject("receipt"))
                     .put("verification",solution.getJSONObject("verification")).apply{
+                        frozenScores?.let{put("themeCreationScores",p.copy(it))}
                         selectedRealization?.let{put("authoredSceneRealization",it)}
                     })
                 context.put("themeVersion",version)
@@ -405,6 +425,7 @@ internal object NexusArtworkKnowledge {
             }
             context.put("scene",scene)
         }
+        var methodologySource:JSONObject?=null
         sources.singleOrNull{it.pin.getString("profile")=="K02"}?.let{method->
             if(profile in setOf("E03","E04")){
                 // Retain earlier editions' authored typed Methodology.
@@ -422,6 +443,14 @@ internal object NexusArtworkKnowledge {
                     // Actual signed native plan enters the learned typed
                     // construction encoder; unresolved branches stay open.
                     context.put("methodologyProcedure",planned)
+                    // Reopen the exact signed procedure data for task-local
+                    // reevaluation in the already resident producer.
+                    method.data.optJSONObject("authoredProcedureIntent")?.takeIf{
+                        it.optString("sourceRoot")==p.digest(source)&&
+                        it.optString("schema")=="asterion.creator-authored-procedure-synthesis/3"
+                    }?.let{intent->methodologySource=JSONObject().put("source",source).put("intent",intent)
+                        .put("authority",method.pin).put("input",input)}
+
                 }
             }
         }
@@ -464,6 +493,6 @@ internal object NexusArtworkKnowledge {
                 reference?.let{visualReferences.put(it)}
             }
         }
-        return Prepared(rules,context,evidence,visualReferences,physicalReference)
+        return Prepared(rules,context,evidence,visualReferences,physicalReference,methodologySource)
     }
 }

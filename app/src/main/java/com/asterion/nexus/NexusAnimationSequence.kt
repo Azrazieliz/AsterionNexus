@@ -251,7 +251,7 @@ internal object NexusAnimationSequence {
         // A plain cut has no dependency on the optional Knowledge shelf.
         // An explicitly selected revision is still mandatory, never skipped.
         val selected=approvedTask?.knowledge(c)?:kotlin.run{
-            val available=if(take.knowledge.isEmpty())emptyList()else NexusVisualKnowledge.list(c,"E04",signal,responsiveRig=authoredMotion||take.shots.all{it.surface?.let{surface->surface.skin!=null||surface.generalRigClip!=null}==true})
+            val available=if(take.knowledge.isEmpty())emptyList()else NexusVisualKnowledge.list(c,"E04",signal,responsiveRig=authoredMotion||take.shots.all{it.surface?.let{surface->surface.skin!=null||surface.generalRigClip!=null}==true},typedConstruction=take.studioBrief!=null)
             take.knowledge.map{sha->available.singleOrNull{it.getString("sha256")==sha}
                 ?:error("A selected Knowledge revision is no longer available")}
         }
@@ -279,6 +279,14 @@ internal object NexusAnimationSequence {
             if((0 until closure.length()).none{closure.getJSONObject(it).getString("sha256")==sha}){
                 closure.put(JSONObject().apply{for(key in listOf("profile","namespace","revision","sha256","manifestChunk"))put(key,source.get(key))})
             }
+        }
+        for(row in selected.filter{NexusArtworkKnowledge.typedConstruction(it)&&!it.optBoolean("visual")}){
+            require(take.studioBrief!=null&&!authoredMotion&&route==null){
+                "Use the ordinary Animation construction studio for this typed Theme or Art Style."
+            }
+            NexusKnowledgeFiles.requireStudySelection(c,row)
+            if((0 until closure.length()).none{closure.getJSONObject(it).getString("sha256")==row.getString("sha256")})
+                closure.put(JSONObject().apply{for(key in listOf("profile","namespace","revision","sha256","manifestChunk"))put(key,row.get(key))})
         }
         E04PhaseRigBinding.verify(take,phaseSources)
         NexusControlAnimation.validateClosure(c,take,pin,closure,signal)

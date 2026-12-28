@@ -75,6 +75,75 @@ internal object NexusKnowledgeFiles {
             }
         }
     }
+    /** Recover capability metadata from the immutable, verified Artist file,
+     * not the Creator request or an inherited sidecar. No acceptance, signing,
+     * head change or reconstruction occurs here. */
+    internal fun inspectArtistCapabilities(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject{
+        if(row.optString("profile")!="K05"||row.optString("artistCapabilitiesManifest")==row.optString("manifestChunk")&&
+            row.has("artistVocalAvailability"))return row
+        val pin=binding(row)
+        val inspected=NexusVisualKnowledge.read(c,pin,signal){native->
+            val closure=JSONObject(native.request("""{"method":"verifyClosure","semanticTables":true}"""))
+            val report=closure.getJSONObject("report")
+            require(closure.getBoolean("complete")&&report.getString("namespace")==pin.namespace&&
+                report.getString("revision")==pin.revision&&report.getString("profile")==pin.profile&&
+                report.getString("signedManifestChunk")==row.getString("manifestChunk")&&
+                report.getLong("committedBytes")==pin.bytes&&report.getLong("physicalBytes")==pin.bytes&&report.getLong("ignoredTailBytes")==0L)
+            val structure=JSONObject(native.request("""{"method":"derivativeValidate"}"""))
+            NexusArtistKnowledgeStatus.capabilities(structure,pin.revision,row.getString("manifestChunk"))
+        }
+        signal.throwIfCanceled()
+        val directory=folder(c,pin.namespace)
+        RandomAccessFile(File(directory,"write.lock"),"rw").use{handle->
+            (handle.channel.tryLock()?:error("Knowledge is already being revised")).use{
+                val actual=metadata(c,pin)
+                require(actual.getString("manifestChunk")==row.getString("manifestChunk"))
+                NexusArtistKnowledgeStatus.merge(actual,inspected)
+                save(c,File(directory,pin.sha+".json"),actual)
+                return actual
+            }
+        }
+    }
+    /** Update only disposable availability derived from the exact signed revision. */
+    internal fun recordMotionInspection(c:Context,pin:NexusPrivateReviewSource.Binding,manifest:String,observed:JSONObject):JSONObject{
+        require(pin.profile=="K06")
+        val directory=folder(c,pin.namespace)
+        RandomAccessFile(File(directory,"write.lock"),"rw").use{handle->
+            (handle.channel.tryLock()?:error("Knowledge is already being revised")).use{
+                val row=metadata(c,pin);require(row.getString("manifestChunk")==manifest)
+                NexusMotionAvailability.apply(row,observed)
+                save(c,File(directory,pin.sha+".json"),row)
+                return row
+            }
+        }
+    }
+    /** Recover derived metadata from exact retained bytes, never reconstruct
+     * the Knowledge or advance its selected head. The native reader may
+     * restore those exact bytes from the existing cloud archive. */
+    internal fun recoverSignedCapabilities(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject{
+        if(NexusKnowledgeCapabilities.current(row))return row
+        val pin=binding(row)
+        val summary=NexusVisualKnowledge.read(c,pin,signal){native->
+            NexusKnowledgeCapabilities.inspect(native,pin,row.getString("manifestChunk"),signal)
+        }
+        val directory=folder(c,pin.namespace)
+        RandomAccessFile(File(directory,"write.lock"),"rw").use{handle->
+            (handle.channel.tryLock()?:error("Knowledge is already being revised")).use{
+                val current=metadata(c,pin)
+                if(NexusKnowledgeCapabilities.current(current))return current
+                signal.throwIfCanceled()
+                NexusKnowledgeCapabilities.apply(current,summary)
+                save(c,File(directory,pin.sha+".json"),current)
+                return current
+            }
+        }
+    }
+
+    /** Worker-side explicit use of a retained revision. Unlike plain
+     * metadata this may open native bytes and restore a missing exact file. */
+    internal fun operationalMetadata(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject=
+        recoverSignedCapabilities(c,metadata(c,pin),signal)
+
     fun binding(row:JSONObject)=NexusPrivateReviewSource.Binding("knowledge",row.getString("sha256"),
         row.getString("namespace"),row.getString("profile"),row.getString("revision"),row.getString("sha256"),row.getLong("bytes"))
     private fun extent(c:Context,pin:NexusPrivateReviewSource.Binding):File =
@@ -122,15 +191,19 @@ internal object NexusKnowledgeFiles {
         require(row.getString("namespace")==namespace&&row.getString("profile")==profile&&
             row.getString("producerSha256")==producer.sha&&row.getString("producerRevision")==producer.revision&&
             row.optString("project")==project&&row.getString("creationResultSha256")==digest)
-        val pin=binding(row);file(c,pin)
+        val pin=binding(row);file(c,pin,signal)
         NexusVisualKnowledge.read(c,pin,signal){native->
             val closure=JSONObject(native.request("{\"method\":\"verifyClosure\",\"semanticTables\":true}"))
             val report=closure.getJSONObject("report")
             require(closure.getBoolean("complete")&&report.getString("namespace")==namespace&&
                 report.getString("revision")==pin.revision&&report.getString("profile")==profile)
         }
-        if(head!=null&&binding(head)==pin)NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
-        return row
+        val recovered=operationalMetadata(c,pin,signal)
+        if(head!=null&&binding(head)==pin){
+            NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(recovered))}
+            if(profile=="K01")runCatching{NexusK07IntakeQueue.wake(c)}
+        }
+        return recovered
     }
 
     /** A later explicit Create may recreate an intentionally removed result;
@@ -187,7 +260,20 @@ internal object NexusKnowledgeFiles {
     fun entries(c:Context,signal:CancellationSignal=CancellationSignal(),unavailable:()->Unit={}):List<JSONObject> =
         root(c).listFiles().orEmpty().filter{it.isDirectory&&it.canonicalFile==it&&p.sha.matches(it.name)}.mapNotNull{dir->
             signal.throwIfCanceled()
-            try { selected(c,dir)?.also { extent(c,binding(it)) } }
+            try { selected(c,dir)?.let { row->
+                val retained=if(NexusKnowledgeCapabilities.current(row)||
+                    !File(dir,binding(row).sha+".asterion").isFile)row
+                else try{recoverSignedCapabilities(c,row,signal)}
+                catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(stop:java.io.InterruptedIOException){throw stop}
+                catch(_:Exception){signal.throwIfCanceled();unavailable();row}
+                if(retained.optString("profile")!="K05"||!File(dir,binding(retained).sha+".asterion").isFile)retained
+                else try{inspectArtistCapabilities(c,retained,signal)}
+                catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(stop:java.io.InterruptedIOException){throw stop}
+                catch(_:Exception){signal.throwIfCanceled();unavailable();p.copy(retained).apply{
+                    remove("artistVocalAvailability");put("artistVoiceAvailable",false)}}
+            } }
             catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(stop:java.io.InterruptedIOException){throw stop}
             catch(_:Exception){unavailable();null}
@@ -199,13 +285,29 @@ internal object NexusKnowledgeFiles {
     fun pendingIdentification(c:Context,signal:CancellationSignal):List<JSONObject> =
         entries(c,signal).mapNotNull{row->
             signal.throwIfCanceled()
-            val registration=row.optJSONObject("identificationRegistration")?:return@mapNotNull null
-            if(row.optString("profile")!="K01"||!row.optBoolean("independentCreatorAdmitted")||
-                registration.optString("state")!="pending-k07-association"||row.has("canonicalAssociation"))return@mapNotNull null
+            if(row.optString("profile")!="K01")return@mapNotNull null
             val pin=binding(row)
-            require(registration.getString("namespace")==pin.namespace&&registration.getString("revision")==pin.revision&&
-                registration.getString("sha256")==pin.sha&&registration.getString("manifestChunk")==row.getString("manifestChunk")&&
-                registration.getString("localIdentity")==NexusCharacterReceipt.identity(row))
+            val stored=row.optJSONObject("identificationRegistration")
+            val registration=if(stored!=null&&stored.optString("state")=="pending-k07-association"&&
+                stored.optString("namespace")==pin.namespace&&stored.optString("revision")==pin.revision&&
+                stored.optString("sha256")==pin.sha&&stored.optString("manifestChunk")==row.getString("manifestChunk")&&
+                stored.optString("localIdentity")==NexusCharacterReceipt.identity(row))stored
+            else try{
+                val actual=NexusK01IdentificationIntake.inspect(c,row,signal).getJSONObject("source")
+                // Metadata is a recoverable projection of the exact signed
+                // source. It is not a new review or a canonical association.
+                RandomAccessFile(File(folder(c,pin.namespace),"write.lock"),"rw").use{handle->
+                    handle.channel.tryLock()?.use{
+                        val retained=metadata(c,pin)
+                        if(!retained.has("canonicalIdentity"))retained.put("canonicalIdentity",actual.getString("localIdentity"))
+                        retained.put("identificationRegistration",actual)
+                        save(c,File(folder(c,pin.namespace),pin.sha+".json"),retained)
+                    }
+                }
+                actual
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(stop:java.io.InterruptedIOException){throw stop}
+            catch(_:Exception){signal.throwIfCanceled();return@mapNotNull null}
             p.copy(registration).put("title",NexusCharacterReceipt.name(row))
         }.sortedBy{it.getString("localIdentity")}
 
@@ -291,6 +393,11 @@ internal object NexusKnowledgeFiles {
                         report.getLong("physicalBytes")==pin.bytes&&report.getLong("committedBytes")==pin.bytes)
                     require(JSONObject(native.request("""{"method":"derivativeValidate"}""")).getString("state")=="structurally-admissible")
                     if(row.optBoolean("visual"))NexusVisualKnowledge.checkOperation(native,pin.profile)
+                    if(!NexusKnowledgeCapabilities.current(row)){
+                        val summary=NexusKnowledgeCapabilities.fromVerified(native,pin,row.getString("manifestChunk"),signal)
+                        NexusKnowledgeCapabilities.apply(row,summary)
+                        save(c,File(dir,pin.sha+".json"),row)
+                    }
                 }
                 signal.throwIfCanceled()
                 save(c,head,row)
@@ -444,6 +551,8 @@ internal object NexusKnowledgeFiles {
                                     .getJSONArray("records").getJSONObject(0).getJSONObject("value")
                                 verified.put("profileObject",objectId).put("localIdentity",identity.getString("canonicalForm"))
                             }
+                            val exactPin=NexusPrivateReviewSource.Binding("knowledge",sha,pin.namespace,pin.profile,revision,sha,bytes)
+                            verified.put("signedCapabilities",NexusKnowledgeCapabilities.fromVerified(native,exactPin,manifest,signal))
                             verified
                         }finally{signal.setOnCancelListener(null)}
                     }
@@ -462,23 +571,23 @@ internal object NexusKnowledgeFiles {
                     // independent production-quality witness.
                     row.remove("creatorReviewDigest")
                     if(pin.profile=="K05"){
-                        val availability=verified.getJSONObject("structure").optJSONObject("vocalAvailability")
-                        if(availability!=null)row.put("artistVocalAvailability",availability)
-                            .put("artistVoiceAvailable",availability.optBoolean("identityRealizationAvailable"))
-                            .put("artistIncompleteCapabilities",verified.getJSONObject("structure").getJSONArray("incompleteCapabilities"))
+                        NexusArtistKnowledgeStatus.merge(row,NexusArtistKnowledgeStatus.capabilities(
+                            verified.getJSONObject("structure"),revision,verified.getString("manifest")))
                     }
                     if(pin.profile=="K01"){
                         row.remove("canonicalAssociation")
+                        row.remove("knowledgeStatus");row.remove("missingObligations");row.remove("incomplete")
                         val identity=verified.getString("localIdentity")
                         // Initial admission remains a fact about the lineage,
                         // but a K07 comparison must attach the new exact head.
                         if(actual.optBoolean("independentCreatorAdmitted")||actual.optBoolean("collectionIndependentlyAdmitted")){
-                            row.put("independentCreatorAdmitted",true).put("collectionIndependentlyAdmitted",false)
+                            row.put("independentCreatorAdmitted",false).put("collectionIndependentlyAdmitted",false)
                             row.put("identificationRegistration",JSONObject().put("state","pending-k07-association")
                                 .put("namespace",pin.namespace).put("revision",revision).put("object",verified.getString("profileObject"))
                                 .put("manifestChunk",verified.getString("manifest")).put("sha256",sha).put("localIdentity",identity))
                         }
                     }
+                    NexusKnowledgeCapabilities.apply(row,verified.getJSONObject("signedCapabilities"))
                     val target=File(dir,sha+".asterion");require(target.canonicalFile==target)
                     if(!target.exists())require(stage.renameTo(target))
                     else require(target.length()==bytes)
@@ -497,7 +606,8 @@ internal object NexusKnowledgeFiles {
         val pin=binding(row)
         val exact=metadata(c,pin)
         require(exact.opt("project")==row.opt("project")&&exact.opt("manifestChunk")==row.opt("manifestChunk"))
-        extent(c,pin)
+        // The worker opening validates (or restores) exact bytes. Do not
+        // reject an archived revision merely because it is not resident.
         if(pin.profile=="K07")return NexusKnowledgeQuestionsActivity.intent(c,pin)
         return Intent(c,NexusNativeAsterionActivity::class.java).setData(NexusPrivateReviewSource.uri(c,pin))
             .putExtra("title",NexusInitialBaselines.profiles.getValue(pin.profile)+" Knowledge")
@@ -617,7 +727,9 @@ internal object NexusKnowledgeFiles {
                     is String->purpose.ifBlank{"Methodology"}
                     else->"Methodology"
                 }
-                JSONObject().put("title",title).put("dependencies",metadata.getJSONArray("dependencies")).apply{
+                val exactPin=NexusPrivateReviewSource.Binding("knowledge",sha,namespace,"K02",revision,sha,bytes)
+                JSONObject().put("title",title).put("dependencies",metadata.getJSONArray("dependencies"))
+                    .put("signedCapabilities",NexusKnowledgeCapabilities.fromVerified(native,exactPin,manifest,signal)).apply{
                     // A separately imported signed written K02 is useful
                     // directly to E07, without E09 or a visual-study proxy.
                     if(exports.has("methodology.evaluate-written")){
@@ -671,6 +783,7 @@ internal object NexusKnowledgeFiles {
                             row.put("writtenSourceSha256",it).put("writtenRuleCount",observed.getInt("writtenRuleCount"))
                         }
                         row.put("writtenPolicyInspected",true)
+                        NexusKnowledgeCapabilities.apply(row,observed.getJSONObject("signedCapabilities"))
                         signal.throwIfCanceled()
                         save(c,rowFile,row)
                         if(previous==null)save(c,File(directory,"head.json"),row)
@@ -809,14 +922,9 @@ internal object NexusKnowledgeFiles {
                                 require(listOf("motion.evaluate","motion.sample-fields","motion.sample-timeline",
                                     "motion.sample-observed-interval","motion.respond","motion.sample-authored-timeline").any{exports.has(it)})
                                 val identity=member("/payload/data/motion/identity") as JSONObject
-                                val drivers=member("/payload/data/motion/drivers") as JSONObject
-                                val attached=if(exports.has("motion.sample-authored-timeline"))
-                                    member("/payload/data/motion/authoredFiniteConstruction/drivers") as JSONObject else null
                                 observed.put("title",identity.optString("title").ifBlank{
                                     identity.optString("name").ifBlank{grant.request.getString("identity")}})
-                                    .put("motionDriverCount",drivers.length()+(attached?.length()?:0)).put("responsiveMotion",exports.has("motion.respond"))
-                                    .put("temporalMotion",exports.has("motion.sample-timeline")&&NexusResponsiveMotion.hasTemporal(drivers)||
-                                        attached?.let(NexusResponsiveMotion::hasTemporal)==true)
+                                    .put("motionAvailability",NexusMotionAvailability.fromNative(native,namespace,revision,manifest))
                             }else{
                                 val exports=metadata.getJSONObject("exports")
                                 // A Methodology must own the real constructor,
@@ -842,6 +950,8 @@ internal object NexusKnowledgeFiles {
                                         .put("writtenRuleCount",policy.getJSONArray("rules").length())
                                 }
                             }
+                            val pin=NexusPrivateReviewSource.Binding("knowledge",sha,namespace,derivative,revision,sha,bytes)
+                            observed.put("signedCapabilities",NexusKnowledgeCapabilities.fromVerified(native,pin,manifest,signal))
                             observed
                         }finally{signal.setOnCancelListener(null)}
                     }
@@ -879,14 +989,14 @@ internal object NexusKnowledgeFiles {
                             .put("artistVoiceAvailable",observed.getBoolean("artistVoiceAvailable"))
                             .put("artistVocalAvailability",observed.getJSONObject("artistVocalAvailability"))
                             .put("artistIncompleteCapabilities",observed.getJSONArray("artistIncompleteCapabilities"))
+                            .put("artistCapabilitiesManifest",observed.getString("manifestChunk"))
                     }else if(derivative=="K06"){
-                        row.put("motionDriverCount",observed.getInt("motionDriverCount"))
-                            .put("responsiveMotion",observed.getBoolean("responsiveMotion"))
-                            .put("temporalMotion",observed.optBoolean("temporalMotion"))
+                        NexusMotionAvailability.apply(row,observed.getJSONObject("motionAvailability"))
                     }else if(observed.has("writtenSourceSha256")){
                         row.put("writtenSourceSha256",observed.getString("writtenSourceSha256"))
                             .put("writtenRuleCount",observed.getInt("writtenRuleCount"))
                     }
+                    NexusKnowledgeCapabilities.apply(row,observed.getJSONObject("signedCapabilities"))
                     if(exact==stage&&!target.exists())java.nio.file.Files.createLink(target.toPath(),stage.toPath())
                     save(c,rowFile,row)
                     if(previous==null)save(c,File(directory,"head.json"),row)
@@ -988,6 +1098,7 @@ internal object NexusKnowledgeFiles {
                     if(exact!==retained)save(c,rowFile,exact)
                     if(old==null)save(c,File(directory,"head.json"),exact)
                     NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(exact))}
+                    if(old==null)runCatching{NexusK07IntakeQueue.wake(c)}
                     return exact
                 }
                 val missing=receipt.optJSONArray("missingObligations")
@@ -1008,6 +1119,7 @@ internal object NexusKnowledgeFiles {
                 // independently admitted Character files have an exact head.
                 if(old==null)save(c,File(directory,"head.json"),row)
                 NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
+                if(old==null)runCatching{NexusK07IntakeQueue.wake(c)}
                 return row
             }finally{stage.delete()}
         }}
@@ -1199,9 +1311,12 @@ internal object NexusKnowledgeFiles {
                     NexusNativeTaskOptions.applyOpeningGrant(options,admission)
                     NexusResidentBudget.requireOpening(c,options)
                     signal.throwIfCanceled()
+                    var motionAvailability:JSONObject?=null
+                    var signedCapabilities:JSONObject?=null
                     var motionPhaseIntent=false
                     var artistReferenceDynamics=false
                     var artistAcquiredDescriptions=false
+                    var artistCapabilities:JSONObject?=null
                     val manifest=NativePackage.openEmbedded(checked,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{reopened->
                         signal.setOnCancelListener(reopened::cancel)
                         try{
@@ -1210,11 +1325,8 @@ internal object NexusKnowledgeFiles {
                             require(caps.getString("preservedBaselineSha256")==sha)
                             val structure=JSONObject(reopened.request("""{"method":"derivativeValidate"}"""))
                             require(structure.getString("state")=="structurally-admissible")
-                            if(referenceSources!=null&&profile=="K05"){
-                                val voice=structure.getJSONObject("vocalAvailability")
-                                require(voice.getBoolean("identityRealizationAvailable")&&voice.getBoolean("constructionComplete")){
-                                    "Artist construction lacks its complete native vocal identity package"
-                                }
+                            if(profile=="K05"){
+                                artistCapabilities=NexusArtistKnowledgeStatus.capabilities(structure,result.getString("revision"),result.getString("manifestChunk"))
                             }
                             val closure=JSONObject(reopened.request("""{"method":"verifyClosure","semanticTables":true}"""))
                             require(closure.getBoolean("complete"))
@@ -1259,7 +1371,13 @@ internal object NexusKnowledgeFiles {
                             require(report.getString("namespace")==namespace&&report.getString("profile")==profile&&
                                 report.getString("revision")==result.getString("revision")&&report.getLong("ignoredTailBytes")==0L&&
                                 report.getLong("physicalBytes")==bytes&&report.getLong("committedBytes")==bytes)
-                            report.getString("signedManifestChunk").also{require(p.sha.matches(it)&&it==result.getString("manifestChunk"))}
+                            report.getString("signedManifestChunk").also{manifest->
+                                require(p.sha.matches(manifest)&&manifest==result.getString("manifestChunk"))
+                                if(profile=="K06")motionAvailability=NexusMotionAvailability.fromNative(reopened,namespace,result.getString("revision"),manifest)
+                                val pin=NexusPrivateReviewSource.Binding("knowledge",sha,namespace,profile,
+                                    result.getString("revision"),sha,bytes)
+                                signedCapabilities=NexusKnowledgeCapabilities.fromVerified(reopened,pin,manifest,signal)
+                            }
                         }finally{signal.setOnCancelListener(null)}
                     }
                     val row=(if(independent)p.copy(checkNotNull(old))else JSONObject())
@@ -1271,6 +1389,7 @@ internal object NexusKnowledgeFiles {
                         .put("qualityAccepted",false).put("previousRevision",expected?:JSONObject.NULL)
                     row.put("manifestChunk",manifest).put("producerSha256",producer.sha)
                         .put("evolutionOpening",fullEvolutionOpening(creator).put("trustedKeys",trust.getJSONObject("trustedKeys")))
+                    artistCapabilities?.let{NexusArtistKnowledgeStatus.merge(row,it)}
                     if(independent){
                         val sourceRow=checkNotNull(old)
                         sourceRow.optString("producer").takeIf{it.isNotBlank()}?.let{row.put("producer",it)}
@@ -1281,11 +1400,13 @@ internal object NexusKnowledgeFiles {
                             .put("intakeBatch",candidate.getJSONObject("comparison").getJSONObject("independentEvolution").opt("intakeBatch")))
                         row.remove("creatorReviewDigest");row.remove("canonicalAssociation")
                         if(profile=="K01"){
+                            row.remove("knowledgeStatus");row.remove("missingObligations");row.remove("incomplete")
+                            row.put("independentCreatorAdmitted",false).put("collectionIndependentlyAdmitted",false)
                             val registration=sourceRow.optJSONObject("identificationRegistration")?.let{p.copy(it)}
                             if(registration!=null){
                                 registration.put("state","pending-k07-association").put("revision",result.getString("revision"))
                                     .put("manifestChunk",manifest).put("sha256",sha)
-                                row.put("identificationRegistration",registration).put("collectionIndependentlyAdmitted",false)
+                                row.put("identificationRegistration",registration).put("collectionIndependentlyAdmitted",false).put("independentCreatorAdmitted",false)
                             }
                         }
                     }
@@ -1320,7 +1441,13 @@ internal object NexusKnowledgeFiles {
                         val name=payload.optJSONObject("data")?.optJSONObject("character")?.optJSONObject("identity")?.optString("canonicalForm")
                         if(!name.isNullOrBlank())row.put("title",referenceSources?.title?:name).put("vocalEvidence",
                             (payload.optJSONObject("content")?.optJSONArray("character.voice.samples")?.length()?:0)>=2&&deps.length()==0)
-                        if(referenceSources!=null)row.put("canonicalIdentity",name)
+                        if(!name.isNullOrBlank()){
+                            row.put("canonicalIdentity",name)
+                            val objectId=candidate.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+                            row.put("identificationRegistration",JSONObject().put("state","pending-k07-association")
+                                .put("namespace",namespace).put("revision",result.getString("revision")).put("object",objectId)
+                                .put("manifestChunk",manifest).put("sha256",sha).put("localIdentity",name))
+                        }
                     }
                     if(parents!=null&&!extension){
                         val study=actual.getJSONObject("payload").getJSONObject("data").getJSONObject("visualStudy")
@@ -1350,6 +1477,7 @@ internal object NexusKnowledgeFiles {
                                 .put("meshSelector",shape.getInt("selectorOrdinal"))
                         }
                     }
+                    motionAvailability?.let{NexusMotionAvailability.apply(row,it)}
                     signal.throwIfCanceled()
                     row.put("created",System.currentTimeMillis()).put("previousSha",old?.getString("sha256")?:"")
                     row.put("pins",JSONArray().apply{
@@ -1359,6 +1487,7 @@ internal object NexusKnowledgeFiles {
                                 .put("profile",dep.getJSONObject("policy").getString("profile")).put("sha256",dep.getJSONObject("policy").getString("sha256")))
                         }
                     })
+                    NexusKnowledgeCapabilities.apply(row,checkNotNull(signedCapabilities))
                     signal.throwIfCanceled()
                     require(NexusPhoneBudget.spendable(directory)>=(4L shl 20)){"Free space for the retained Knowledge receipts"}
                     if(route!=null)route.check(c)
@@ -1383,7 +1512,7 @@ internal object NexusKnowledgeFiles {
                         runCatching{NexusCreatorLabFeedback.enqueue(c,binding(row))}
                     }
                     row.put("selected",old==null||advanceIndependent)
-                    if(advanceIndependent&&profile=="K01")runCatching{NexusK07IntakeQueue.wake(c)}
+                    if(profile=="K01"&&(old==null||advanceIndependent))runCatching{NexusK07IntakeQueue.wake(c)}
                     if(comparison!=null)row.put("comparison",comparison)
                     row
                 }

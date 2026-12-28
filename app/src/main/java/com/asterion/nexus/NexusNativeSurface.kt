@@ -84,8 +84,10 @@ internal class NexusNativeSurface(
     private val packedExecutable get()=privateReview?.kind=="pack"
     private val integratedExecutable get()=privateReview?.kind=="integrated"
     private val ownedKnowledge get()=privateReview?.kind=="knowledge"
-    private val savedMethodology get()=ownedKnowledge&&privateReview?.profile=="K02"
-    private val savedTheme get()=ownedKnowledge&&privateReview?.profile=="K03"
+    private var completeMethodology=false
+    private val savedMethodology get()=ownedKnowledge&&privateReview?.profile=="K02"&&completeMethodology
+    private var completeTheme=false
+    private val savedTheme get()=ownedKnowledge&&privateReview?.profile=="K03"&&completeTheme
     private var completeStyle=false
     private val savedStyle get()=ownedKnowledge&&privateReview?.profile=="K04"&&completeStyle
     private var completeArtist=false
@@ -142,17 +144,9 @@ internal class NexusNativeSurface(
                 privateReview=NexusPrivateReviewSource.parse(this,selected).also{binding->
                     retainedState?.getString("nexus.inspectedRevision")?.let{expected->require(binding.revision==expected)}
                 }
-                if(ownedKnowledge&&privateReview?.profile=="K04"){
+                if(ownedKnowledge){
                     val row=NexusKnowledgeFiles.metadata(applicationContext,checkNotNull(privateReview))
-                    completeStyle=!row.optBoolean("visual")&&!row.optBoolean("incomplete")
-                }
-                if(ownedKnowledge&&privateReview?.profile=="K05"){
-                    val row=NexusKnowledgeFiles.metadata(applicationContext,checkNotNull(privateReview))
-                    completeArtist=!row.optBoolean("visual")&&!row.optBoolean("incomplete")
-                }
-                if(ownedKnowledge&&privateReview?.profile=="K06"){
-                    val row=NexusKnowledgeFiles.metadata(applicationContext,checkNotNull(privateReview))
-                    completeMotion=!row.optBoolean("visual")&&!row.optBoolean("incomplete")
+                    updateKnowledgeWorkspace(row)
                 }
                 if(!integratedExecutable&&!ownedKnowledge)
                     privateTrust=NexusNativeDocumentSession.validatedTrust(intent.getStringExtra("reviewPublicTrust")
@@ -162,7 +156,8 @@ internal class NexusNativeSurface(
                 return
             }
         }
-        if(savedCreativeKnowledge)pendingMethodologyProducer=intent.getStringExtra(when{savedTheme->"themeProducer";savedStyle->"styleProducer";savedArtist->"artistProducer";savedMotion->"motionProducer";else->"methodologyProducer"})?.let(Uri::parse)
+        if(ownedKnowledge)pendingMethodologyProducer=intent.getStringExtra(when(privateReview?.profile){
+            "K03"->"themeProducer";"K04"->"styleProducer";"K05"->"artistProducer";"K06"->"motionProducer";else->"methodologyProducer"})?.let(Uri::parse)
         if(integratedExecutable&&privateReview?.profile=="E06"){
             pendingArtistVoice=intent.getStringExtra(NexusVoiceArtists.EXTRA)?.let(Uri::parse)
         }
@@ -362,6 +357,17 @@ internal class NexusNativeSurface(
         return drained
     }
 
+    private fun updateKnowledgeWorkspace(row:JSONObject){
+        val available=NexusKnowledgeWorkspace.available(row)
+        when(row.getString("profile")){
+            "K02"->completeMethodology=available
+            "K03"->completeTheme=available
+            "K04"->completeStyle=available
+            "K05"->completeArtist=available
+            "K06"->completeMotion=available
+        }
+    }
+
     private fun open(grant:NexusNativeTaskOptions.Admission?,expected:String?,durable:Boolean=false,
                      publicTrust:NexusNativeOpeningSettings.Saved?=null){
         if(busy||disposed.get()||pickerPending()||recognitionReview!=null)return
@@ -387,7 +393,13 @@ internal class NexusNativeSurface(
                 previous?.close()
                 cancellation.throwIfCanceled()
                 measured=emptyList()
-                if(ownedKnowledge)NexusKnowledgeFiles.metadata(applicationContext,checkNotNull(privateReview))
+                if(ownedKnowledge){
+                    val pin=checkNotNull(privateReview)
+                    NexusKnowledgeFiles.file(applicationContext,pin,cancellation)
+                    val exact=NexusKnowledgeFiles.operationalMetadata(applicationContext,pin,cancellation)
+                    updateKnowledgeWorkspace(exact)
+                    require(!durable||savedCreativeKnowledge){"This exact signed Knowledge does not expose the requested production workspace."}
+                }
                 if(savedCreativeKnowledge&&durable)
                     NexusNativeOpeningSettings.rememberDependencies(applicationContext,source,checkNotNull(expected),productionProject,dependencies)
                 if(integratedExecutable)
@@ -992,12 +1004,12 @@ internal class NexusNativeSurface(
         val cancellation=CancellationSignal().also{selectionSignal=it}
         io.execute{
             val rows=runCatching{NexusKnowledgeFiles.entries(applicationContext,cancellation).filter{row->
-                row.optString("profile")==profile&&!row.optBoolean("visual")&&!row.optBoolean("incomplete")
+                row.optString("profile")==profile&&NexusKnowledgeWorkspace.available(row)
             }}
             runOnUiThread{
                 if(disposed.get()||view!==surface||cancellation.isCanceled)return@runOnUiThread
                 rows.fold(onSuccess={choices->
-                    val builder=AlertDialog.Builder(activity).setTitle(when(profile){"K03"->"Complete Theme · native workspace";"K04"->"Complete Art Style · native studio";"K05"->"Complete Artist · native studio";"K06"->"Complete Motion · native studio";else->"Complete Methodology · native Laboratory"})
+                    val builder=AlertDialog.Builder(activity).setTitle(when(profile){"K03"->"Theme · native workspace";"K04"->"Art Style · native studio";"K05"->"Artist · native studio";"K06"->"Motion · native studio";else->"Methodology · native Laboratory"})
                         .setNegativeButton("Cancel",null)
                     if(choices.isEmpty())builder.setMessage(when(profile){"K03"->"No complete Theme is retained. Create a K03 first.";"K04"->"No complete Art Style is retained. Create a K04 first.";"K05"->"No complete Artist is retained. Create a K05 first.";"K06"->"No complete Motion is retained. Create a K06 first.";else->"No complete Methodology is retained. Create or import a K02 first."})
                     else builder.setItems(choices.map(NexusVisualKnowledge::label).toTypedArray()){_,index->

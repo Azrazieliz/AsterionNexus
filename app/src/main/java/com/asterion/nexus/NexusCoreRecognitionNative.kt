@@ -93,18 +93,74 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         return p.hex(digest.digest())
     }
 
+    private data class NewCharacterRoster(val scope:String,val admitted:Set<String>)
+    private val newCharacterRoster=java.util.concurrent.atomic.AtomicReference<NewCharacterRoster?>(null)
     private fun recognitionRows(roots:JSONObject,signal:CancellationSignal):List<NexusPrivateReviewSource.Binding>{
-        val installed=knowledge.entries(c,signal).map(knowledge::binding)
-            .filter{it.profile in setOf("K01","K07")&&roots.has(it.namespace)}
+        val installed=knowledge.entries(c,signal).filter{it.optString("profile") in setOf("K01","K07")}
         // The transferred canonical K07 and the first signed taxonomy are
         // stored separately from ordinary generated Character Knowledge.
-        val catalogs=NexusK07Transfer.catalogs(c,signal)
-            .filter{roots.has(it.getString("namespace"))}
-        val indexed=catalogs.map(NexusFirstFiles::binding)
-        val rows=(installed.filter{candidate->indexed.none{it.namespace==candidate.namespace}}+indexed)
-            .sortedWith(compareBy({it.namespace},{it.revision}))
-        require(rows.count{it.profile=="K07"}==1){"One authorized Identification Taxonomy is required."}
-        return rows
+        val indexed=NexusK07Transfer.catalogs(c,signal)
+            .filter{roots.has(it.getString("namespace"))}.map(NexusFirstFiles::binding)
+        val trusted=installed.map(knowledge::binding).filter{roots.has(it.namespace)}
+        val rows=(trusted.filter{candidate->indexed.none{it.namespace==candidate.namespace}}+indexed).toMutableList()
+        val catalog=rows.singleOrNull{it.profile=="K07"}?:error("One authorized Identification Taxonomy is required.")
+        val novel=installed.filter{it.optString("profile")=="K01"&&!roots.has(it.getString("namespace"))}
+        if(novel.isNotEmpty()){
+            val scope=p.digest(JSONArray().put(catalog.namespace).put(catalog.revision).put(catalog.sha)
+                .put(JSONArray(novel.map{listOf(it.getString("namespace"),it.getString("revision"),it.getString("sha256"),
+                    it.getString("manifestChunk"),NexusCharacterReceipt.identity(it).orEmpty())}.sortedBy{it.first()})).toString())
+            val cached=newCharacterRoster.get()?.takeIf{it.scope==scope}
+            if(cached!=null){
+                rows.addAll(novel.map(knowledge::binding).filter{it.sha in cached.admitted})
+                return rows.sortedWith(compareBy({it.namespace},{it.revision}))
+            }
+            val admitted=linkedSetOf<String>()
+            // A signed exact association in the already-authorized K07 is
+            // the owner's ordinary onboarding route for new K01 namespaces.
+            // Do not give arbitrary Library files access to the E08 session.
+            openCatalog(catalog,signal).use{reader->
+                signal.setOnCancelListener(reader::cancel)
+                try{
+                    for(row in novel){
+                        signal.throwIfCanceled()
+                        val pin=knowledge.binding(row)
+                        val reply=JSONObject(reader.request(JSONObject().put("method","nativeQuery")
+                            .put("operation","canonicalCatalog").put("mode","character-source").put("canonicalNamespace","CH")
+                            .put("characterNamespace",pin.namespace).put("namespace",catalog.namespace)
+                            .put("revision",catalog.revision).toString()))
+                        require(reply.getBoolean("complete")&&reply.getString("revision")==catalog.revision&&
+                            reply.getString("namespace")==catalog.namespace&&reply.getString("canonicalAuthority")=="pinned-signed-K07"&&
+                            reply.get("ownerWrite")==false)
+                        val entries=reply.getJSONArray("entries")
+                        val entry=entries.optJSONObject(0)
+                        val target=entry?.optJSONObject("character")
+                        if(entries.length()==1&&entry?.optString("lifecycle")=="active"&&entry.optString("associationStatus")=="associated"&&
+                            target!=null&&target.optString("namespace")==pin.namespace&&target.optString("revision")==pin.revision&&
+                            target.optString("manifestChunk")==row.getString("manifestChunk")&&target.optString("object").isNotBlank()&&
+                            target.optString("localIdentity").isNotBlank()&&
+                            (NexusCharacterReceipt.identity(row)?.let{it==target.optString("localIdentity")}?:true)){rows.add(pin);admitted.add(pin.sha)}
+                    }
+                }finally{signal.setOnCancelListener(null)}
+            }
+            newCharacterRoster.set(NewCharacterRoster(scope,admitted.toSet()))
+        }
+        return rows.sortedWith(compareBy({it.namespace},{it.revision}))
+    }
+
+    /** Merge only the selected, independently signed file's existing owner
+     * opening after K07 has explicitly associated that exact revision. */
+    private fun attachCharacterTrust(options:JSONObject,rows:List<NexusPrivateReviewSource.Binding>){
+        val roots=options.getJSONObject("trustedKeys")
+        fun strings(a:JSONArray?)=(0 until (a?.length()?:0)).map{a!!.getString(it).lowercase()}
+        val revoked=strings(options.optJSONArray("revokedKeys")).toMutableSet()
+        val epochs=options.optJSONObject("minimumEpochs")?:JSONObject()
+        for(pin in rows.filter{it.profile=="K01"&&!roots.has(it.namespace)}){
+            val trust=knowledge.admission(c,pin).trust
+            roots.put(pin.namespace,JSONArray(strings(trust.getJSONObject("trustedKeys").getJSONArray(pin.namespace)).distinct()))
+            revoked.addAll(strings(trust.optJSONArray("revokedKeys")))
+            epochs.put(pin.namespace,maxOf(epochs.optLong(pin.namespace),trust.optJSONObject("minimumEpochs")?.optLong(pin.namespace)?:0L))
+        }
+        options.put("revokedKeys",JSONArray(revoked.sorted())).put("minimumEpochs",epochs)
     }
     private fun rosterDigest(rows:List<NexusPrivateReviewSource.Binding>)=
         p.digest(JSONArray(rows.map{listOf(it.profile,it.namespace,it.revision,it.sha)}).toString())
@@ -202,6 +258,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         // The native runtime verifies each actual owner-signed context policy.
         val roots=admission.trust.getJSONObject("trustedKeys")
         val rows=recognitionRows(roots,signal)
+        attachCharacterTrust(options,rows)
         val deps=JSONArray()
         for(row in rows){
             checkLive()

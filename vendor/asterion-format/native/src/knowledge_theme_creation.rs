@@ -38,6 +38,13 @@ pub(crate) fn plan(snapshot:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
     if total as u64>b.limits.work.saturating_sub(b.work){return Err("E_RESOURCE_EXHAUSTED: Theme population work".into());}
     let scores=q.get("scores").cloned().unwrap_or_else(||json!({}));
     check_scores(&scores,b)?;
+    // New authoring requests explicitly use the signed expression contract.
+    // Previously retained score maps have their own semantics and must not
+    // be silently migrated, clamped or reinterpreted.
+    if let Some(policy)=q.get("scorePolicy"){
+        if policy!="theme-signed-expression/1"{return Err("E_TYPE: Theme score policy".into());}
+        check_signed_scores(&scores,b)?;
+    }
     let keywords=q.get("keywords").cloned().unwrap_or_else(||json!([]));
     if keywords.as_array().is_none_or(|v|v.iter().any(|k|k.as_str().is_none_or(str::is_empty))){
         return Err("E_TYPE: Theme binding keywords".into());
@@ -133,6 +140,7 @@ pub(crate) fn plan(snapshot:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         "interpretationDiagnostics":diagnostics,"eligibleAtomCount":pool.len(),"scores":scores,
         "keywords":keywords,"constraints":constraints,"candidates":candidates,"keywordsInfluencedRoulette":false,
         "state":"frozen-atoms-awaiting-owned-molecular-construction","artisticQualityVerified":false});
+    if q["scorePolicy"]=="theme-signed-expression/1"{result["scorePolicy"]=q["scorePolicy"].clone();}
     if q["interpretationSearchPolicy"]=="operative-diverse-frontier/3"{result["interpretationSearchPolicy"]=q["interpretationSearchPolicy"].clone();}
     Ok(result)
 }
@@ -150,6 +158,16 @@ fn check_scores(scores:&Value,b:&mut Budget<'_>)->Result<()>{
         b.charge(1,0)?;
         if id.is_empty()||value.as_f64().is_none_or(|n|!n.is_finite()){return Err("E_TYPE: finite authored Theme score".into());}
     }Ok(())
+}
+
+fn check_signed_scores(scores:&Value,b:&mut Budget<'_>)->Result<()>{
+    for(id,value)in scores.as_object().ok_or("E_TYPE: Theme score metadata")?{
+        b.charge(1,0)?;
+        if !matches!(id.as_str(),"B"|"E"|"D")||value.as_f64().is_none_or(|n|!n.is_finite()||!(-100.0..=100.0).contains(&n)){
+            return Err("E_INPUT: current Theme expression score must be B, E or D and within -100..+100; omit autonomous X".into());
+        }
+    }
+    Ok(())
 }
 
 /// Validate an explicit compositional version without manufacturing missing
@@ -383,6 +401,27 @@ mod tests{
             }
         }
         assert_eq!(out["scores"],q["scores"]);
+    }
+    #[test]fn current_expression_scores_freeze_signed_values_and_distinguish_auto_from_zero(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);
+        let snapshot=json!({"namespace":"method","revision":"r1","data":{"methodology":{"taxonomy":{
+            "roots":["pool"],"nodes":{"pool":{"children":[],"leaves":["a","z"]}},"entries":{
+                "a":{"name":"lantern"},"z":{"name":"water"}}}}}});
+        let mut q=json!({"expected":"r1","count":1,"atomCount":2,"seed":5,"scores":{"B":-100,"D":100},
+            "scorePolicy":"theme-signed-expression/1"});
+        let auto=plan(&snapshot,&q,&mut b).unwrap();
+        assert_eq!(auto["scorePolicy"],q["scorePolicy"]);
+        assert!(auto["scores"].get("E").is_none());
+        q["scores"]["E"]=json!(0);
+        let neutral=plan(&snapshot,&q,&mut b).unwrap();
+        assert_eq!(neutral["scores"],q["scores"]);
+        assert_eq!(auto["candidates"][0]["selectionDigest"],neutral["candidates"][0]["selectionDigest"]);
+        q["scores"]["B"]=json!(-101);
+        assert!(plan(&snapshot,&q,&mut b).is_err());
+        q.as_object_mut().unwrap().remove("scorePolicy");
+        let historical=plan(&snapshot,&q,&mut b).unwrap();
+        assert_eq!(historical["scores"],q["scores"]);
+        assert!(historical.get("scorePolicy").is_none());
     }
     #[test]fn inherited_affordances_enact_new_lexical_atoms_without_rewriting_their_identity()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&c);

@@ -17,8 +17,7 @@ import org.json.JSONObject
  * studio remains authoritative for admissibility and source-owner grants. */
 internal object NexusVoiceArtists {
     const val EXTRA="nexus.selected-artist-voice"
-    fun accepts(row:JSONObject,project:String)=row.optString("profile")=="K05"&&
-        !row.optBoolean("visual")&&!row.optBoolean("incomplete")&&row.optBoolean("artistVoiceAvailable")&&
+    fun accepts(row:JSONObject,project:String)=NexusArtistKnowledgeStatus.hasOperator(row)&&
         row.optString("project").let{it.isBlank()||it==project}
     const val OWNED_POLICY="asterion.voice-owned-artist-articulation/1"
     /** Open the exact retained K05 dependency and restore only its existing

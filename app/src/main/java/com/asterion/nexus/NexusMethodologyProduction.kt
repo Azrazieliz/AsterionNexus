@@ -40,6 +40,7 @@ internal object NexusMethodologyProduction {
                 "unresolvedConditions","cycleOrDependentSteps","conditionalScheduleComplete","executionEstablished")){
                 projected.put(key,row.get(key))
             }
+            row.optJSONArray("reportedCompletionConflicts")?.let{projected.put("reportedCompletionConflicts",it)}
             procedures.put(projected)
         }
         return JSONObject().put("schema","nexus.production-methodology-procedure/1")
@@ -47,5 +48,44 @@ internal object NexusMethodologyProduction {
             .put("observedTaskFacts",input.getJSONObject("facts"))
             .put("nativePlanDigest",p.digest(native)).put("procedures",procedures)
             .put("executionEstablished",false).put("canonicalTruth",false)
+    }
+
+    /** Bind only completed native stage identifiers. A ready arbitrary
+     * semantic task remains pending rather than being marked complete by
+     * similarity to a rendering phase. Conditional branches are recomputed
+     * over the actual stage measurements before the next learned pass. */
+    class VisualExecution(private val source:JSONObject,private val initial:JSONObject){
+        private val facts=p.copy(source.getJSONObject("input").getJSONObject("facts"))
+        private val completed=JSONArray()
+        private val rows=JSONArray()
+        private var plan=p.copy(initial)
+        fun advance(stage:String,raster:String,width:Int,height:Int,native:(JSONObject)->JSONObject):JSONObject{
+            require(p.sha.matches(raster)&&width>0&&height>0)
+            val before=plan.getJSONArray("procedures")
+            val observed=JSONArray()
+            for(i in 0 until before.length()){
+                val row=before.getJSONObject(i)
+                val ready=row.getJSONArray("readyUnderKnownFacts")
+                if((0 until ready.length()).any{ready.getString(it)==stage}&&row.getJSONArray("cycleOrDependentSteps").length()==0&&
+                    (row.optJSONArray("reportedCompletionConflicts")?.length()?:0)==0){
+                    val match=JSONObject().put("procedureSourceSpan",row.getJSONArray("procedureSourceSpan")).put("step",stage)
+                    completed.put(match);observed.put(match)
+                }
+            }
+            facts.put("completedPhase",stage).put("width",width).put("height",height).put("pixels",width.toLong()*height)
+            val input=JSONObject().put("facts",p.copy(facts)).put("completed",JSONArray(completed.toString()))
+            val actual=native(p.copy(source).apply{remove("authority");remove("input");put("facts",input.getJSONObject("facts"));put("completed",input.getJSONArray("completed"))})
+            plan=context(actual,source.getJSONObject("authority"),input,p.digest(source.getString("source")))
+            rows.put(JSONObject().put("phase",stage).put("winnerRasterSha256",raster).put("observedCompletions",observed)
+                .put("reevaluatedPlan",p.copy(plan)).put("reportedCompletionConflicts",JSONArray().apply{
+                    val procedures=actual.getJSONArray("procedures");for(i in 0 until procedures.length()){
+                        val row=procedures.getJSONObject(i);if(row.getJSONArray("reportedCompletionConflicts").length()>0)
+                            put(JSONObject().put("procedureSourceSpan",row.getJSONArray("procedureSourceSpan")).put("conflicts",row.getJSONArray("reportedCompletionConflicts")))
+                    }
+                }))
+            return p.copy(plan)
+        }
+        fun receipt()=JSONObject().put("schema","nexus.visual-methodology-execution/1").put("authority",source.getJSONObject("authority"))
+            .put("stages",rows).put("executionEstablished",false).put("independentlyAccepted",false)
     }
 }

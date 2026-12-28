@@ -5,6 +5,7 @@ use super::*;
 use sha2::{Digest as _,Sha256};
 use unicode_normalization::{char::is_combining_mark,UnicodeNormalization};
 #[path="native_writing_methodology.rs"]mod methodology;
+#[path="native_writing_procedure_execution.rs"]mod procedure_execution;
 #[path="native_writing_methodology_semantic.rs"]mod methodology_semantic;
 #[path="native_writing_revision.rs"]mod revision;
 #[path="native_writing_agenda.rs"]mod agenda;
@@ -897,6 +898,22 @@ Complete draft:
                     },Err(e)=>return Err(e)
                 }
             }
+            let procedure_receipt=if q["sourceProcedureExecution"]=="observed-native/1"{
+                let old=b.limits.work;
+                b.limits.work=b.work.saturating_add(old.saturating_sub(b.work)/3);
+                let execution=b.with_memory_cap(b.limits.memory_bytes/3,|b|procedure_execution::execute(self,q,&request,&observed,b,&cancel));
+                b.limits.work=old;
+                let receipt=match execution{
+                    Ok((next,receipt))=>{if let Some((value,capture))=next{observed=value;request["inputs"]["captured_context"]=json!(capture);}receipt},
+                    Err(error)if ["E_RESOURCE","E_BUDGET","E_LIMIT","E_CAPACITY"].iter().any(|p|error.to_string().starts_with(p))=>{
+                        b.check()?;json!({"schema":"asterion.writing-source-procedure-execution/1","state":"resource-pending","qualityAccepted":false,"canonicalWrite":false})
+                    },Err(error)=>return Err(error)
+                };
+                if q.get("sourceProcedureReplay").is_some_and(|prior|prior!=&receipt){
+                    return Err("E_INTEGRITY: exact retained procedure execution changed".into())
+                }
+                receipt
+            }else{Value::Null};
             let base_capture=request["inputs"]["captured_context"].as_str().ok_or("E_INTEGRITY: actual Writing capture")?;
             let (observed,input_digest,retake_evidence,retake_receipt)=self.methodology_retake(q,&request,base_capture,observed,&methodology_guidance,b,&cancel)?;
             let (observed,input_digest,retake_evidence,causal_receipt)=self.causal_retake(q,&request,base_capture,observed,input_digest,&methodology_guidance,
@@ -919,6 +936,7 @@ Complete draft:
             if !agenda_receipt.is_null(){answer["narrativeAgenda"]=agenda_receipt;}
             if !future_receipt.is_null(){answer["futureOutlineConditioning"]=future_receipt;}
             if !temporal_receipt.is_null(){answer["temporalFrontierSelection"]=temporal_receipt;}
+            if !procedure_receipt.is_null(){answer["sourceProcedureExecution"]=procedure_receipt;}
             if let Some(receipt)=retake_receipt{answer["methodologyAdaptiveEvidence"]=receipt;}
             if let Some(receipt)=causal_receipt{answer["causalRetakeEvidence"]=receipt;}
             if !methodology_guidance.is_null(){

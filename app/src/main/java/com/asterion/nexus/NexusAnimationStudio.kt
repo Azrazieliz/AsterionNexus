@@ -33,7 +33,7 @@ import org.json.JSONObject
     var state by remember(project){mutableStateOf("")};var refresh by remember{mutableIntStateOf(0)};var output by remember(project){mutableStateOf<NexusDirectorResultOpen.Target?>(null)}
     val running=state in setOf("queued","running");val idle=hostIdle&&!running&&busy==null
     val read=remember(project){CancellationSignal()};DisposableEffect(read){onDispose{read.cancel();busy?.cancel()}}
-    LaunchedEffect(read){all=withContext(Dispatchers.IO){runCatching{NexusVisualKnowledge.list(app,"E04",read,responsiveRig=true).filter{it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}}}.getOrDefault(emptyList())}}
+    LaunchedEffect(read){all=withContext(Dispatchers.IO){runCatching{NexusVisualKnowledge.list(app,"E04",read,responsiveRig=true,typedConstruction=true).filter{it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}}}.getOrDefault(emptyList())}}
     LaunchedEffect(project,job,refresh){
         if(job==null)job=withContext(Dispatchers.IO){NexusAnimationStudioJobs.latest(app,project)?.getString("id")}
         val id=job?:return@LaunchedEffect

@@ -17,34 +17,53 @@ internal object NexusK01IdentificationIntake {
         return selected.filterNot{source->signal.throwIfCanceled();source.getString("sha256") in associated}
     }
 
+    /** Recover the exact signed identity descriptor, not empirical review.
+     * Ordinary owner-created K01 files can be indexed without pretending
+     * independent quality acceptance was obtained. */
+    fun inspect(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject{
+        val pin=NexusKnowledgeFiles.binding(row)
+        require(pin.profile=="K01")
+        return NexusVisualKnowledge.read(c,pin,signal){native->
+            val caps=JSONObject(native.request("""{"method":"capabilities"}"""))
+            require(caps.getString("authority")=="Authorized"&&caps.getString("namespace")==pin.namespace&&
+                caps.getString("revision")==pin.revision&&caps.getString("profile")=="K01"&&
+                caps.getString("preservedBaselineSha256")==pin.sha)
+            val structure=JSONObject(native.request("""{"method":"derivativeValidate"}"""))
+            require(structure.getString("state")=="structurally-admissible")
+            fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
+                .put("namespace",pin.namespace).put("revision",pin.revision)
+            val manifest=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",row.getString("manifestChunk")).toString()))
+            require(manifest.getBoolean("complete")&&manifest.getString("profile")=="K01"&&
+                manifest.getString("namespace")==pin.namespace&&manifest.getString("revision")==pin.revision&&
+                manifest.getString("manifestChunk")==row.getString("manifestChunk"))
+            val objectId=manifest.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+            val result=JSONObject(native.request(query("get").put("kind","objects").put("id",objectId)
+                .put("pointer","/payload/data/character/identity").put("limit",1).toString()))
+            signal.throwIfCanceled()
+            val rows=result.getJSONArray("records")
+            require(result.getBoolean("complete")&&rows.length()==1&&rows.getJSONObject(0).getString("id")==objectId&&
+                rows.getJSONObject(0).getBoolean("present"))
+            val identity=rows.getJSONObject(0).getJSONObject("value")
+            val local=identity.getString("canonicalForm")
+            require(local.isNotBlank()&&(NexusCharacterReceipt.identity(row)?.let{it==local}?:true))
+            val registration=JSONObject().put("state","pending-k07-association").put("namespace",pin.namespace)
+                .put("revision",pin.revision).put("object",objectId).put("manifestChunk",manifest.getString("manifestChunk"))
+                .put("sha256",pin.sha).put("localIdentity",local)
+            JSONObject().put("schema","asterion.nexus.k01-identification-intake/1")
+                .put("source",registration).put("identity",identity)
+                .put("state","source-verified-registration-pending").put("canonicalMutation",false)
+        }
+    }
+
     fun read(c:Context,reference:JSONObject,signal:CancellationSignal):JSONObject{
         require(reference.getString("state")=="pending-k07-association")
         val row=NexusKnowledgeFiles.resolve(c,reference.getString("namespace"),reference.getString("sha256"))
         val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
-        val actual=row.getJSONObject("identificationRegistration")
-        require(pin.profile=="K01"&&pin.revision==reference.getString("revision")&&
-            row.optBoolean("independentCreatorAdmitted")&&actual.getString("state")=="pending-k07-association")
+        require(pin.profile=="K01"&&pin.revision==reference.getString("revision"))
+        val verified=inspect(c,row,signal)
+        val actual=verified.getJSONObject("source")
         for(key in listOf("namespace","revision","object","manifestChunk","sha256","localIdentity"))
             require(actual.getString(key)==reference.getString(key))
-        return NexusVisualKnowledge.read(c,pin,signal){native->
-            fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
-                .put("namespace",pin.namespace).put("revision",pin.revision)
-            val manifest=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",actual.getString("manifestChunk")).toString()))
-            require(manifest.getBoolean("complete")&&manifest.getString("profile")=="K01"&&
-                manifest.getString("namespace")==pin.namespace&&manifest.getString("revision")==pin.revision&&
-                manifest.getString("manifestChunk")==actual.getString("manifestChunk")&&
-                manifest.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")==actual.getString("object"))
-            val result=JSONObject(native.request(query("get").put("kind","objects").put("id",actual.getString("object"))
-                .put("pointer","/payload/data/character/identity").put("limit",1).toString()))
-            signal.throwIfCanceled()
-            val rows=result.getJSONArray("records")
-            require(result.getBoolean("complete")&&rows.length()==1&&rows.getJSONObject(0).getString("id")==actual.getString("object")&&
-                rows.getJSONObject(0).getBoolean("present"))
-            val identity=rows.getJSONObject(0).getJSONObject("value")
-            require(identity.getString("canonicalForm")==actual.getString("localIdentity"))
-            JSONObject().put("schema","asterion.nexus.k01-identification-intake/1")
-                .put("source",NexusCorpusProtocol.copy(actual)).put("identity",identity)
-                .put("state","source-verified-registration-pending").put("canonicalMutation",false)
-        }
+        return verified
     }
 }

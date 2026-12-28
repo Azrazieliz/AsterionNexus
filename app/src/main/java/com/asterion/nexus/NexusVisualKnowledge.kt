@@ -53,13 +53,12 @@ internal object NexusVisualKnowledge {
         else if(consumer=="E08")row.optString("profile")=="K07"||row.optString("profile")=="K01"&&row.optBoolean("visual")
         else if(consumer=="E06")when(row.optString("profile")){
             "K01"->row.optBoolean("vocalEvidence")
-            "K05"->row.optBoolean("artistVoiceAvailable")&&(row.optJSONObject("artistVocalAvailability")?.let{
-                it.optBoolean("playbackAvailable")&&it.optInt("attributedSampleCount")>=2
-            }?:true)
+            "K05"->NexusArtistKnowledgeStatus.hasEnvelope(row)
             else->false
         }
         else if(consumer=="E05"&&NexusArtistReferenceDynamics.accepts(row))true
         else if(consumer=="E07"&&NexusWritingMethodologyCooperation.accepts(row))true
+        else if(consumer=="E04"&&NexusArtworkKnowledge.typedConstruction(row))true
         else if(consumer=="E04"&&NexusMotionPhaseCooperation.accepts(row))true
         else if(consumer=="E04"&&NexusResponsiveMotion.accepts(row))true
         else row.optBoolean("visual")&&when(consumer){
@@ -72,10 +71,15 @@ internal object NexusVisualKnowledge {
             else->false
         }
     }
-    fun list(c:Context,consumer:String="E09",signal:CancellationSignal=CancellationSignal(),responsiveRig:Boolean=false,unavailable:()->Unit={}):List<JSONObject>{
+    fun list(c:Context,consumer:String="E09",signal:CancellationSignal=CancellationSignal(),responsiveRig:Boolean=false,typedConstruction:Boolean=false,unavailable:()->Unit={}):List<JSONObject>{
         val entries=files.entries(c,signal,unavailable)
         val available=entries.map{row->
-            if(consumer!="E07"||row.optString("profile")!="K02"||row.optBoolean("writtenPolicyInspected")||
+            if(consumer=="E04"&&row.optString("profile")=="K06"&&!row.optBoolean("motionCapabilitiesInspected"))try{
+                val observed=NexusMotionAvailability.inspect(c,row,signal)
+                files.recordMotionInspection(c,files.binding(row),row.getString("manifestChunk"),observed)
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();unavailable();p.copy(row).put("responsiveMotion",false).put("temporalMotion",false)}
+            else if(consumer!="E07"||row.optString("profile")!="K02"||row.optBoolean("writtenPolicyInspected")||
                 NexusWritingMethodologyCooperation.accepts(row))row
             else try{
                 signal.throwIfCanceled()
@@ -84,7 +88,8 @@ internal object NexusVisualKnowledge {
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(_:Exception){signal.throwIfCanceled();unavailable();row}
         }.filter{row->row.optString("profile")!="K07"&&accepts(row,consumer)&&
-            (!NexusResponsiveMotion.accepts(row)||consumer!="E04"||responsiveRig)}
+            (!NexusResponsiveMotion.accepts(row)||consumer!="E04"||responsiveRig)&&
+            (consumer!="E04"||typedConstruction||row.optBoolean("visual")||!NexusArtworkKnowledge.typedConstruction(row))}
         return if(consumer=="E08")available+NexusK07Transfer.catalogs(c,signal) else available
     }
     fun label(row:JSONObject)=row.getString("profile")+" · "+row.optString("title",row.getString("namespace")).take(80)+" · "+row.getString("revision").take(10)
@@ -756,7 +761,8 @@ internal object NexusVisualKnowledge {
             return JSONArray(rules.values.toList())
         }
         if(consumer=="E05")return resolve(c,selected.filterNot{NexusArtistReferenceDynamics.accepts(it)&&!it.optBoolean("visual")},signal)
-        if(consumer!="E06")return resolve(c,if(consumer=="E04")selected.filterNot{NexusResponsiveMotion.accepts(it)||NexusMotionPhaseCooperation.accepts(it)&&!it.optBoolean("visual")}else selected,signal,motionStack=consumer=="E04",characterStack=consumer=="E04")
+        if(consumer!="E06")return resolve(c,if(consumer=="E04")selected.filterNot{NexusResponsiveMotion.accepts(it)||NexusMotionPhaseCooperation.accepts(it)&&!it.optBoolean("visual")||
+            NexusArtworkKnowledge.typedConstruction(it)&&!it.optBoolean("visual")}else selected,signal,motionStack=consumer=="E04",characterStack=consumer=="E04")
         val row=selected.singleOrNull()?:error("Choose one Character or Artist voice")
         val pin=files.binding(row)
         require(pin.profile in setOf("K01","K05")&&accepts(row,"E06"))

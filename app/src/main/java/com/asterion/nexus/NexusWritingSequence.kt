@@ -378,6 +378,15 @@ internal object NexusWritingSequence {
             }
             else if(!olderPlan){current();NexusPhoneReview.save(file,expected("7"));"native-verified/7"}else null
         }else null
+        val sourceProcedureExecution=if(adaptiveMethodology!=null&&
+            (0 until knowledge.length()).any{knowledge.getJSONObject(it).optJSONObject("authoredProcedureIntent")?.optString("schema")=="asterion.creator-authored-procedure-synthesis/3"}){
+            val file=AtomicFile(File(base,"$id.source-procedure-policy"))
+            val expected=JSONObject().put("schema","nexus.writing-source-procedure/1").put("plan",id)
+                .put("executable",pin.sha).put("revision",pin.revision)
+            val retained=NexusPhoneReview.load(file)
+            if(retained!=null){require(p.same(retained,expected));true}
+            else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
+        }else false
         val adaptiveReceiptSchema=adaptiveMethodology?.substringAfterLast('/')?.let{version->
             "asterion.writing-methodology-revision/"+if(version in setOf("3","4","5"))"3" else version
         }
@@ -628,6 +637,7 @@ internal object NexusWritingSequence {
                 }
                 specialistRoute?.let{request.put("textSpecialistRoute",it)}
                 if(adaptiveMethodology!=null)request.put("methodologyAdaptiveRevision",adaptiveMethodology)
+                if(sourceProcedureExecution)request.put("sourceProcedureExecution","observed-native/1")
                 if(narrativeTrajectories)request.put("manuscriptTrajectoryPolicy","source-state-trajectories/1")
                 if(narrativeAgenda!=null)request.put("manuscriptAgendaPolicy",narrativeAgenda)
                 if(temporalFrontier&&mode=="continue")request.put("temporalFrontierPolicy","scoped-transitive-repair/1")
@@ -670,6 +680,7 @@ internal object NexusWritingSequence {
                         replay.getString("selectedCaptureSha256")==(existing.optJSONObject("causalRetakeEvidence")?.getString("baseCaptureSha256")?:existing.getString("capturedSha256")))
                     request.put("methodologyAdaptiveReplay",replay)
                 }
+                if(sourceProcedureExecution&&existing!=null)request.put("sourceProcedureReplay",checkNotNull(existing.optJSONObject("sourceProcedureExecution")))
                 if(request.has("temporalFrontierPolicy")&&existing!=null){
                     request.put("temporalFrontierReplay",checkNotNull(existing.optJSONObject("temporalFrontierSelection")))
                 }
@@ -695,6 +706,12 @@ internal object NexusWritingSequence {
                     existing?.optJSONObject("methodologyAdaptiveEvidence")?.let{prior->require(p.same(prior,revision)){
                         "The native Methodology attempt sequence did not reproduce."
                     }}
+                }
+                if(sourceProcedureExecution){
+                    val receipt=observed.getJSONObject("sourceProcedureExecution")
+                    require(receipt.getString("schema")=="asterion.writing-source-procedure-execution/1"&&
+                        !receipt.getBoolean("qualityAccepted")&&!receipt.getBoolean("canonicalWrite"))
+                    existing?.optJSONObject("sourceProcedureExecution")?.let{require(p.same(it,receipt))}
                 }
                 if(request.has("temporalFrontierPolicy")){
                     val receipt=observed.getJSONObject("temporalFrontierSelection")

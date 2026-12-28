@@ -26,10 +26,21 @@ internal object NexusK07IntakeQueue {
             NexusCorpusProtocol.same(actual.header,g.header)&&NexusCorpusProtocol.same(actual.trust.trust,g.trust.trust))
         require(NexusNativeMigration.status(c,file,g,key,signal).getJSONObject("nativeMigration").getString("mode") == "local-k07")
         NexusRetainedRead.retain(c,grantUri);NexusRetainedRead.retain(c,key)
+        bind(c,file,grantUri,key,g,grantHash,true)
+    }
+    /** The ordinary retained living writer already carries owner authority.
+     * Enroll its matching intake queue automatically unless deliberately
+     * paused. A different writer never inherits the old writer's grant. */
+    fun retainedWriter(c:Context,file:File,grantUri:Uri,key:Uri,g:NexusNativeMigration.Grant,grantHash:String){
+        val old=current(c)
+        val same=old?.optString("namespace")==g.namespace&&old?.optString("baseline")==g.baseline
+        bind(c,file,grantUri,key,g,grantHash,!same||old?.optBoolean("enabled")!=false)
+    }
+    private fun bind(c:Context,file:File,grantUri:Uri,key:Uri,g:NexusNativeMigration.Grant,grantHash:String,enabled:Boolean){
         val row = JSONObject().put("grant",grantUri.toString()).put("key",key.toString()).put("grantHash",grantHash)
-            .put("namespace",g.namespace).put("baseline",g.baseline).put("file",file.name).put("enabled",true)
+            .put("namespace",g.namespace).put("baseline",g.baseline).put("file",file.name).put("enabled",enabled)
         check(prefs(c).edit().putString("opening",row.toString()).commit())
-        wake(c)
+        if(enabled)wake(c)
     }
     fun disable(c: Context) {
         val row=current(c) ?: return

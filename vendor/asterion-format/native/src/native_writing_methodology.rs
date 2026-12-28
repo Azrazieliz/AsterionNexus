@@ -29,7 +29,7 @@ fn policies<'a>(q:&'a Value,b:&mut Budget<'_>)->Result<Vec<Policy<'a>>>{
         result.push(Policy{row,policy,source});
     }Ok(result)
 }
-fn case(q:&Value)->Result<Value>{
+pub(super) fn case(q:&Value)->Result<Value>{
     let mut actual=json!({"mode":q["mode"]});
     if let Some(context)=q.get("writingContext"){
         if !context.is_object(){return Err("E_TYPE: actual Writing context".into());}
@@ -52,7 +52,7 @@ fn case(q:&Value)->Result<Value>{
     }
     Ok(json!({"writing":actual}))
 }
-fn metrics(text:&str,b:&mut Budget<'_>)->Result<Value>{
+pub(super) fn metrics(text:&str,b:&mut Budget<'_>)->Result<Value>{
     b.charge((text.len()as u64).checked_mul(12).ok_or("E_LIMIT: actual Writing observation work")?,0)?;
     let mut lines=0usize;let mut nonempty=0usize;let mut paragraphs=0usize;let mut inside=false;
     for line in text.lines(){

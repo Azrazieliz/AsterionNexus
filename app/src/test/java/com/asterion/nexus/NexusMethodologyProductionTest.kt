@@ -30,4 +30,40 @@ class NexusMethodologyProductionTest {
             fail("Wrong source must not be treated as an actual signed procedure result")
         }catch(_:IllegalArgumentException){}
     }
+
+    @Test fun stageEvidenceAdvancesOnlyExactReadyOperationAndReevaluatesFacts(){
+        val source="An actual source"
+        val sha=NexusCorpusProtocol.digest(source)
+        val span=JSONArray(listOf(0,2))
+        val authority=JSONObject().put("profile","K02")
+        val input=NexusMethodologyProduction.input("E01",listOf(authority),JSONObject())
+        fun report(ready:String)=JSONObject().put("schema","asterion.methodology-procedure-plan/1")
+            .put("scope","task-state").put("sourceSha256",sha).put("receiverModified",false)
+            .put("canonicalTruth",false).put("independentlyAccepted",false)
+            .put("procedures",JSONArray().put(JSONObject().put("procedure","actual")
+                .put("procedureSourceSpan",span).put("strictEdges",JSONArray())
+                .put("scheduleFrontiers",JSONArray()).put("readyUnderKnownFacts",JSONArray().put(ready))
+                .put("blockedByUnconfirmedPredecessors",JSONObject()).put("conditionStates",JSONArray())
+                .put("unresolvedConditions",false).put("cycleOrDependentSteps",JSONArray())
+                .put("reportedCompletionConflicts",JSONArray()).put("conditionalScheduleComplete",true)
+                .put("executionEstablished",false)))
+        val exact=JSONObject().put("source",source).put("intent",JSONObject()).put("authority",authority).put("input",input)
+        val tracker=NexusMethodologyProduction.VisualExecution(exact,NexusMethodologyProduction.context(report("foundation"),authority,input,sha))
+        tracker.advance("identity-geometry",sha,100,50){actual->
+            assertEquals(0,actual.getJSONArray("completed").length())
+            assertEquals(5000L,actual.getJSONObject("facts").getLong("pixels"))
+            report("foundation")
+        }
+        tracker.advance("foundation",sha,200,100){actual->
+            assertEquals("foundation",actual.getJSONArray("completed").getJSONObject(0).getString("step"))
+            report("material-light")
+        }
+        tracker.advance("material-light",sha,200,100){actual->
+            assertEquals(2,actual.getJSONArray("completed").length())
+            assertEquals("material-light",actual.getJSONObject("facts").getString("completedPhase"))
+            report("fine-construction")
+        }
+        assertFalse(tracker.receipt().getBoolean("independentlyAccepted"))
+        assertEquals(3,tracker.receipt().getJSONArray("stages").length())
+    }
 }

@@ -25,6 +25,7 @@ internal object NexusK07LivingIndex {
         val row=JSONObject().put("grant",grantUri.toString()).put("key",key.toString()).put("grantHash",p.digest(raw))
             .put("namespace",actual.namespace).put("baseline",actual.baseline).put("file",file.name)
         check(prefs(c).edit().putString("writer",row.toString()).commit())
+        NexusK07IntakeQueue.retainedWriter(c,file,grantUri,key,actual,row.getString("grantHash"))
     }
     fun opening(c:Context,s:CancellationSignal):Opening{
         val row=checkNotNull(retained(c)){"Connect the active K07 writer once in Identification"}

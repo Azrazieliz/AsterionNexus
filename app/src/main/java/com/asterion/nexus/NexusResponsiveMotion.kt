@@ -16,7 +16,7 @@ internal object NexusResponsiveMotion {
     private val region=Regex("screen/([0-3])/([0-3])")
     fun accepts(row:JSONObject)=row.optString("profile")=="K06"&&
         !row.optBoolean("visual")&&!row.optBoolean("incomplete")&&
-        (row.optBoolean("responsiveMotion")||row.optBoolean("temporalMotion")||(!row.has("temporalMotion")&&row.optInt("motionDriverCount")>0))
+        (row.optBoolean("responsiveMotion")||row.optBoolean("temporalMotion"))
     fun pin(row:JSONObject)=JSONObject().apply{
         for(k in listOf("profile","namespace","revision","sha256","manifestChunk"))put(k,row.getString(k))
     }
@@ -67,7 +67,7 @@ internal object NexusResponsiveMotion {
         return result
     }
     fun hasTemporal(drivers:JSONObject)=temporalChannels(drivers).isNotEmpty()
-    private fun hasResponsive(drivers:JSONObject)=drivers.keys().asSequence().any{id->
+    internal fun hasResponsive(drivers:JSONObject)=drivers.keys().asSequence().any{id->
         val d=drivers.getJSONObject(id);d.optString("basis")=="responsive-state"&&d.optString("effect")=="displacement"&&
             d.optString("frame")=="normalised-screen-xy-down"&&d.optString("units")=="frame-fraction"&&region.matches(d.optString("target"))
     }

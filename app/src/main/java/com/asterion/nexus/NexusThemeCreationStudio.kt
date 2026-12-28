@@ -127,10 +127,11 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
                 Text("Choose the authored atom pool, then develop independent textual themes.")
                 OutlinedButton(enabled=running==null,onClick={choosing=true}){Text(method?.optString("title")?.ifBlank{"Methodology"}?:"Choose Methodology")}
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                    OutlinedTextField(scoreB,{scoreB=it},label={Text("Badassness")},modifier=Modifier.weight(1f),singleLine=true,enabled=running==null)
-                    OutlinedTextField(scoreE,{scoreE=it},label={Text("Eroticism")},modifier=Modifier.weight(1f),singleLine=true,enabled=running==null)
-                    OutlinedTextField(scoreD,{scoreD=it},label={Text("Dynamism")},modifier=Modifier.weight(1f),singleLine=true,enabled=running==null)
+                    OutlinedTextField(scoreB,{scoreB=it},label={Text("Badassness")},placeholder={Text("X")},modifier=Modifier.weight(1f),singleLine=true,enabled=running==null)
+                    OutlinedTextField(scoreE,{scoreE=it},label={Text("Eroticism")},placeholder={Text("X")},modifier=Modifier.weight(1f),singleLine=true,enabled=running==null)
+                    OutlinedTextField(scoreD,{scoreD=it},label={Text("Dynamism")},placeholder={Text("X")},modifier=Modifier.weight(1f),singleLine=true,enabled=running==null)
                 }
+                Text("X = autonomous · −100 to +100 = signed expression · 0 = neutral",style=MaterialTheme.typography.bodySmall)
                 OutlinedTextField(keywords,{keywords=it},label={Text("Binding keywords (optional)")},modifier=Modifier.fillMaxWidth(),enabled=running==null)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     OutlinedTextField(atomCount,{atomCount=it},label={Text("Atoms per Theme")},modifier=Modifier.weight(1f),singleLine=true,enabled=running==null)
@@ -156,11 +157,10 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
                     }
                 }
                 val numeric=mapOf("B" to scoreB,"E" to scoreE,"D" to scoreD)
-                val valid=numeric.values.all{it.isBlank()||it.toDoubleOrNull()?.isFinite()==true}&&
+                val valid=numeric.values.all(NexusThemeCreation::scoreValid)&&
                     atomCount.toIntOrNull()?.let{it>0}==true&&population.toIntOrNull()?.let{it>0}==true&&interpretations.toIntOrNull()?.let{it>0}==true
                 Button(enabled=method!=null&&valid&&running==null&&!circumstanceLoading,onClick={
-                    val selected=checkNotNull(method);val scores=JSONObject()
-                    numeric.filterValues{it.isNotBlank()}.forEach{(id,value)->scores.put(id,value.toDouble())}
+                    val selected=checkNotNull(method);val scores=NexusThemeCreation.scoreValues(numeric)
                     val constraints=JSONObject()
                     circumstances.forEach{field->circumstanceSelection[field.id]?.let{index->constraints.put(field.id,field.options[index].value)}}
                     val seed=java.security.SecureRandom().nextLong().ushr(12)
@@ -182,6 +182,9 @@ internal fun NexusThemeCreationStudio(activity:NexusKnowledgeCreationActivity,pr
             }else{
                 val plan=actual.getJSONObject("plan")
                 val candidates=plan.getJSONArray("candidates")
+                val retainedScores=plan.getJSONObject("scores")
+                val scoreKeys=if(plan.optString("scorePolicy")==NexusThemeCreation.SCORE_POLICY)listOf("B","E","D") else retainedScores.keys().asSequence().toList()
+                if(scoreKeys.isNotEmpty())Text(scoreKeys.joinToString(" · "){key->key+": "+(if(retainedScores.has(key))retainedScores.get(key).toString() else "X")})
                 Text("Frozen atom sets · "+plan.optInt("atomicPopulation",candidates.length())+" · interpretations "+candidates.length())
                 plan.optJSONArray("interpretationDiagnostics")?.let{diagnostics->
                     if(diagnostics.length()>0)Text("Some atom sets have fewer authored relation constructions than requested. Additional learned interpretations may elaborate a feasible required graph without changing it.")

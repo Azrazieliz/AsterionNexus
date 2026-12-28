@@ -528,6 +528,8 @@ internal object NexusProgressiveCanvas {
             record.put("artworkHead",checkNotNull(approved?.grid?.artworkHead){"Choose the exact acquired Artwork head before starting"})
             val nativePlan=checkNotNull(nativeArtwork)
             record.put("artworkConstruction",nativePlan.construction).put("artworkKnowledgeEvidence",nativePlan.evidence)
+            nativePlan.methodologySource?.let{record.put("methodologyExecutionProtocol","observed-native/1").put("methodologySourceDigest",p.digest(it))}
+
             if(artwork.sceneRegistration&&artwork.globalContextFusion&&artwork.candidates>2&&artwork.renderingProtocol=="coverage-native/2"&&nativePlan.construction.optJSONObject("themeRasterSource")!=null)
                 record.put("artworkSceneRegistrationProtocol",if(artwork.sceneAxisLayout)NexusArtworkGlobalField.AXIS_LAYOUT else NexusArtworkGlobalField.REGISTRATION)
             if(artwork.themeRelativeLight&&artwork.globalContextFusion&&artwork.candidates>2&&artwork.renderingProtocol=="coverage-native/2"&&
@@ -684,6 +686,22 @@ internal object NexusProgressiveCanvas {
                         }
                     }
                     val spec=JSONObject(native.request(request("inspect").toString()))
+                    val procedure=nativeArtwork?.methodologySource?.let{source->
+                        NexusMethodologyProduction.VisualExecution(source,checkNotNull(nativeArtwork.construction.optJSONObject("methodologyProcedure")))
+                    }
+                    fun procedurePhase(stage:String,layer:Layer,digest:String){
+                        procedure?.let{state->
+                            val next=state.advance(stage,digest,layer.w,layer.h){args->
+                                val q=request("methodologyProcedureObserve")
+                                args.keys().forEach{key->q.put(key,args.get(key))}
+                                JSONObject(native.request(q.toString()))
+                            }
+                            // The next actual native window receives the
+                            // newly observed task context, not the initial plan.
+                            checkNotNull(nativeArtwork).construction.put("methodologyProcedure",next)
+                        }
+                    }
+
                     val independentDetailField=spec.optJSONObject("artworkIndependentDetailFlow")?.takeIf{it.optString("schema")==INDEPENDENT_DETAIL_FLOW}
                     val pinnedFlowCatalog=NexusArtworkSpecialistCandidates.Catalog.retained(spec.optJSONObject("artworkSpecialistCatalog"),
                         publishedFlowCatalog?:privateFlowCatalog)
@@ -2119,6 +2137,7 @@ internal object NexusProgressiveCanvas {
                         val artworkPhases=JSONArray()
                         if(artwork!=null)artworkPhases.put(JSONObject().put("phase","foundation")
                             .put("candidates",solutions).put("winnerSeed",layoutSeed).put("winnerRasterSha256",rasterDigest(layer,signal)))
+                        if(artwork!=null)procedurePhase("foundation",layer,artworkPhases.getJSONObject(0).getString("winnerRasterSha256"))
                         if(route==null)anchor=JSONObject().put("parts",observation.getJSONArray("parts"))
                             .put("links",scene.getJSONArray("links")).put("scales",observation.getJSONArray("scales"))
                         val levels=JSONArray()
@@ -2336,6 +2355,7 @@ internal object NexusProgressiveCanvas {
                                     .put("candidates",candidates).put("selection",if(use)"candidate" else "retained-parent")
                                     .put("winnerSeed",if(use)bestSeed else JSONObject.NULL).put("winnerRasterSha256",rasterDigest(layer,signal))
                                     .also{row->row.put("retainedObservedAppearanceRegression",referenceTieRegression).put("retainedPhysicalAppearanceRegression",physicalRegression);retainedPhysicalFeedback?.let{row.put("winnerPhysicalObservedAppearance",it)};retainedIdentityFeedback?.let{row.put("winnerK01ObservedAppearance",it)};retainedSpecialistWinner?.takeIf{it.rasterSha256==row.getString("winnerRasterSha256")}?.let{row.put("specialistWinner",it.receipt())}})
+                                procedurePhase(phase.wire,layer,artworkPhases.getJSONObject(artworkPhases.length()-1).getString("winnerRasterSha256"))
                             }
                             // Keep the genuine five-phase raw result independently reopenable.
                             val rawAudit=auditArtwork(layer,false,captureStyle=globalStyleRule!=null)
@@ -2509,6 +2529,7 @@ internal object NexusProgressiveCanvas {
                             retainedIdentityFeedback?.takeIf{rows->(0 until rows.length()).all{rows.getJSONObject(it).getString("rasterSha256")==selectedAudit.getString("rgbaSha256")}}
                                 ?.let{record.put("artworkFinalK01ObservedAppearance",it)}
                             record.put("artworkPhases",artworkPhases).put("artisticAcceptance","unreviewed")
+                            procedure?.let{record.put("methodologyExecution",it.receipt())}
                             val defects=artwork.defects(observation)
                             require(defects.isEmpty()){defects.joinToString("; ")}
                         }
