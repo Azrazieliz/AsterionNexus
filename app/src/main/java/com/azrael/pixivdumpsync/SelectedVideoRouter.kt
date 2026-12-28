@@ -26,55 +26,10 @@ internal object SelectedVideoRouter {
      */
     fun request(a:Activity,url:String,title:String,area:String):Boolean {
         if(!isSelectedVideo(area,url,"video"))return false
-        val lane=when(area.uppercase()){
-            "ADULT","PORN"->"ADULT"
-            "HENTAI"->"HENTAI"
-            else->"VIDEOS"
-        }
-        if(HentaiHavenEpisodeSource.isSeries(url)){
-            val accepted=ModuleOriginalAgents.submitUser(a.applicationContext,lane,url){
-                val result=runCatching {
-                    check(AppPower.enabled(a)){"Resume downloads first"}
-                    val doc=WebDiscovery.selectedDocument(url,a.applicationContext)
-                    HentaiHavenEpisodeSource.episodes(doc,url)
-                }
-                a.runOnUiThread{
-                    if(!PublisherAccessReview.foreground(a))return@runOnUiThread
-                    result.onSuccess{episodes->
-                        if(episodes.isEmpty()){
-                            AlertDialog.Builder(a)
-                                .setTitle("No accessible episodes")
-                                .setMessage("The selected HentaiHaven series did "+
-                                    "not publish an attributable episode list. "+
-                                    "No unrelated video has been queued.")
-                                .setPositiveButton("Close",null).show()
-                        }else{
-                            val labels=episodes.mapIndexed{index,episode->
-                                "Episode "+(index+1)+" · "+
-                                    episode.substringAfterLast('/').take(48)
-                            }.toTypedArray()
-                            AlertDialog.Builder(a)
-                                .setTitle(title.take(90)+" · Select episode")
-                                .setItems(labels){_,index->
-                                    queueVideo(a,lane,episodes[index],title+" · "+
-                                        labels[index].substringBefore(" · "))
-                                }
-                                .setNegativeButton("Cancel",null).show()
-                        }
-                    }.onFailure{
-                        AlertDialog.Builder(a)
-                            .setTitle("Episode list unavailable")
-                            .setMessage("Check the publisher connection and retry the selected series.")
-                            .setPositiveButton("Close",null).show()
-                    }
-                }
-            }
-            if(!accepted)busy(a)
-            return true
-        }
-        queueVideo(a,lane,url,title)
+        com.asterion.nexus.NexusDownloadV11Ingress.review(a,url,com.asterion.nexus.NexusDownloadV11Ingress.module(area))
         return true
     }
+
     private fun busy(a:Activity)=Toast.makeText(a,
         if(AppPower.enabled(a))"Request already in progress" else "Resume downloads first",Toast.LENGTH_SHORT).show()
     private fun queueVideo(a:Activity,lane:String,url:String,title:String){
@@ -96,32 +51,13 @@ internal object SelectedVideoRouter {
 
     fun enqueueOriginal(context:Context,url:String,title:String):String{
         require(SourceIndexParser.safe(url)){"Invalid video source"}
-        val (accepted,state)=VideoDb(context).use{db->
-            val old=db.completedForUrl(url)
-            if(old!=null){
-                // A history flag is not Library custody. Reuse an actual
-                // saved original; a genuinely missing original can be
-                // selected again, but an unavailable connection cannot
-                // authorize a duplicate acquisition.
-                when(db.savedEvidence(old)){
-                    com.asterion.videoflow.SavedVideoEvidence.ON_DEVICE,
-                    com.asterion.videoflow.SavedVideoEvidence.CLOUD_RECEIPT->return "The exact original is already in Library"
-                    com.asterion.videoflow.SavedVideoEvidence.MISSING->db.retryMissingSaved(old) to db.stateForUrl(url)
-                    else->return "The saved original is still awaiting Library access verification"
-                }
-            }else db.addVideo(url,title,origin="user") to db.stateForUrl(url)
-        }
-        if(accepted){
-            val started=VideoEngine.launch(context,false)
-            return if(started)"Resolving the selected original" else "Selected video queued · waiting for the download worker"
-        }
-        return when(state){
-            "publication_pending"->"Original verified · awaiting TeraBox publication"
-            "cloud_pending"->"TeraBox acquisition awaiting verification"
-            "done"->"Already acquired"
-            null->error("Selected video is unavailable")
-            else->"Selected video is already in activity"
-        }
+        // Explicit legacy caller is already reviewing this exact original.
+        // Resolve through V11; an ambiguous source is not an admitted work.
+        val module=if(HentaiHavenEpisodeSource.isSeries(url)||url.contains("hentai",true))"Hentai" else "Porn"
+        val found=com.asterion.nexus.NexusDownloadV11Runtime.acquire(context,url,module,title){Thread.currentThread().isInterrupted}
+        return if(found.size==1&&found.single().completeInventory)
+            "Selected work admitted; verification and delivery pending"
+        else "Choose the exact work in Download"
     }
 
     fun isSelectedVideo(area:String,url:String,kind:String?=null):Boolean {

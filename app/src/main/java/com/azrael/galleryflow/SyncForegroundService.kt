@@ -68,6 +68,10 @@ class SyncForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredDirectWorker()){
+            stopSelf(startId);return START_NOT_STICKY
+        }
+
         latestStartId=startId
         // A service command is never a start request. Validate the displayed
         // transition before foreground promotion or any queue mutation.

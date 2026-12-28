@@ -145,32 +145,37 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                 required=scope in setOf("history","following","recommendation"))
         }
     }
-    private fun pixivRoster(c:Context,source:NexusDownloadV11Contract.Source,api:PixivApi,account:String,
-                            store:NexusDownloadV11ArtCatalogue,stop:()->Boolean):String{
-        val observed=linkedMapOf<String,NexusDownloadV11ArtCatalogue.Artist>()
-        for(section in listOf("show","hide")){
-            var offset=0;var declared:Int?=null;val distinct=hashSetOf<String>()
-            while(true){
-                active(stop)
-                val page=api.followingPage(account,section,offset)
-                require(page.total>=0){"Pixiv Following count unavailable; previous roster retained"}
-                if(declared==null)declared=page.total else require(declared==page.total){"Pixiv Following changed during enumeration"}
-                for(profile in page.profiles){
-                    require(distinct.add(profile.userId)){"Pixiv Following pagination repeated an artist"}
-                    val artist=NexusDownloadV11ArtCatalogue.Artist(profile.userId,profile.name,
-                        JSONObject().put("image",profile.imageUrl).put("url","$pixivOrigin/users/"+profile.userId)
-                            .put("previews",JSONArray(profile.previews.map{JSONObject().put("id",it.id).put("url",it.thumbnailUrl).put("title",it.title)})))
-                    observed[profile.userId]=artist
-                }
-                offset=Math.addExact(offset,page.profiles.size)
-                if(offset==declared)break
-                require(page.profiles.isNotEmpty()&&offset<checkNotNull(declared)){"Pixiv Following page incomplete; previous roster retained"}
-            }
+    private fun pixivRosterPage(source:NexusDownloadV11Contract.Source,api:PixivApi,account:String,
+                                store:NexusDownloadV11ArtCatalogue,cur:JSONObject,stop:()->Boolean):NexusDownloadV11Contract.Page{
+        val run=cur.optString("followRun").ifBlank{UUID.randomUUID().toString().also{cur.put("followRun",it)}}
+        val section=cur.optString("followSection","show")
+        val offset=cur.optInt("followOffset",0)
+        active(stop)
+        val response=api.followingPage(account,section,offset)
+        require(response.total>=0)
+        val oldTotal=cur.optInt("followTotal",-1)
+        if(oldTotal>=0&&oldTotal!=response.total){
+            // Exact source total changed. Restart this uncommitted candidate,
+            // leaving the prior complete roster intact.
+            store.releaseCandidate(source.id,account,run)
+            return page(emptyList(),JSONObject().put("account",account))
         }
+        val next=offset+response.profiles.size
+        require(next<=response.total&&(next==response.total||response.profiles.isNotEmpty()))
+        val artists=response.profiles.map{profile->NexusDownloadV11ArtCatalogue.Artist(profile.userId,profile.name,
+            JSONObject().put("image",profile.imageUrl).put("url","$pixivOrigin/users/"+profile.userId)
+                .put("previews",JSONArray(profile.previews.map{JSONObject().put("id",it.id).put("url",it.thumbnailUrl).put("title",it.title)})))}
+        try{store.stageRoster(source.id,account,run,"$section:$offset",artists)}
+        catch(changed:IllegalArgumentException){
+            store.releaseCandidate(source.id,account,run);return page(emptyList(),JSONObject().put("account",account))
+        }
+        if(next<response.total)return page(emptyList(),cur.put("followOffset",next).put("followTotal",response.total))
+        if(section=="show")return page(emptyList(),cur.put("followSection","hide").put("followOffset",0)
+            .put("showTotal",response.total).put("followTotal",-1))
         require(api.currentUserId()==account)
-        val revision=digest(observed.values.sortedBy{it.id}.joinToString("\n"){it.id+":"+it.handle})
-        store.saveRoster(source.id,account,revision,observed.values.toList())
-        return revision
+        val revision=try{store.completeRoster(source.id,account,run,cur.getInt("showTotal")+response.total)}
+        catch(changed:IllegalArgumentException){store.releaseCandidate(source.id,account,run);return page(emptyList(),JSONObject().put("account",account))}
+        return page(emptyList(),JSONObject().put("account",account).put("roster",revision).put("releaseFollowRun",run))
     }
     private fun cursor(raw:String?)=raw?.let{JSONObject(it)}?:JSONObject()
     private fun page(works:List<NexusDownloadV11Contract.Work>,next:JSONObject?)=
@@ -185,7 +190,7 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                 val ids=ack.getJSONArray("ids");store.acknowledge(source.id,account,ack.getString("artist"),
                     (0 until ids.length()).map(ids::getString));cur.remove("ack")
             }
-            if(cur.optBoolean("finished"))return page(emptyList(),null)
+            if(cur.optBoolean("finished"))return NexusDownloadV11Contract.Page(emptyList(),null,!cur.optBoolean("recommendationDeferred"))
             fun acknowledgeLater(artist:String,works:List<NexusDownloadV11Contract.Work>){
                 cur.put("ack",JSONObject().put("artist",artist).put("ids",JSONArray(works.filter{it.completeInventory}.map{
                     JSONObject(it.metadata).getString("postId")
@@ -193,7 +198,9 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
             }
             when(scope){
                 NexusDownloadV11Contract.Scope.HISTORY->{
-                    val revision=cur.optString("roster").ifBlank{pixivRoster(c,source,api,account,store,stop).also{cur.put("roster",it)}}
+                    if(!cur.has("roster"))return pixivRosterPage(source,api,account,store,cur,stop)
+                    val revision=cur.getString("roster")
+                    cur.optString("releaseFollowRun").takeIf{it.isNotBlank()}?.let{store.releaseCandidate(source.id,account,it);cur.remove("releaseFollowRun")}
                     val run=cur.optString("run").ifBlank{UUID.randomUUID().toString().also{cur.put("run",it)}}
                     var artistPosition=cur.optInt("artist",0);var postPosition=cur.optInt("post",0)
                     while(true){
@@ -219,9 +226,15 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                     // service again, separately from followed releases.
                     if(!cur.optBoolean("recommendation")){
                         val runId=cur.optString("recommendedRun").ifBlank{UUID.randomUUID().toString().also{cur.put("recommendedRun",it)}}
-                        val count=store.postCount(source.id,account,runId,"recommendations")?:api.recommendationArtworks().map{it.id}
-                            .filterNot{it in store.seen(source.id,account,"recommendations")}.let{ids->
-                            store.savePosts(source.id,account,runId,"recommendations",ids);ids.size}
+                        val count=store.postCount(source.id,account,runId,"recommendations")?:try{
+                            val known=store.seen(source.id,account,"recommendations")
+                            val ids=api.recommendationArtworks().map{it.id}.filterNot{it in known}
+                            store.savePosts(source.id,account,runId,"recommendations",ids);ids.size
+                        }catch(problem:Exception){
+                            active(stop)
+                            if(com.azrael.pixivdumpsync.PixivAccountPolicy.cancelled(problem))throw problem
+                            return page(emptyList(),cur.put("recommendation",true).put("recommendationDeferred",true).put("page",1))
+                        }
                         val offset=cur.optInt("recommendedOffset",0)
                         val ids=store.posts(source.id,account,runId,"recommendations",offset,12)
                         val works=ids.map{id->pixivWork(source,api,account,id,false,"recommendation",stop=stop)}
@@ -252,8 +265,11 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                         return page(ids.map{pixivWork(source,api,account,it,false,"search",stop=stop)},if(offset+ids.size>=count)null else cur.put("offset",offset+ids.size))
                     }
                     val n=cur.optInt("page",1);val result=api.searchArtworks(term,n)
+                    val fingerprint=digest(result.items.joinToString(":"){it.id})
+                    if(!result.isLastPage&&cur.optString("pageDigest")==fingerprint)
+                        return NexusDownloadV11Contract.Page(emptyList(),null,false)
                     return page(result.items.map{pixivWork(source,api,account,it.id,false,"search",it,stop)},
-                        if(result.isLastPage)null else cur.put("page",n+1))
+                        if(result.isLastPage)null else cur.put("page",n+1).put("pageDigest",fingerprint))
                 }
             }
         }
@@ -412,12 +428,26 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
         if(scope==NexusDownloadV11Contract.Scope.HISTORY){
             NexusDownloadV11ArtCatalogue(c).use{store->
                 if(!cur.has("roster")){
-                    val (account,list)=NexusDownloadV11XSession(c,stop).use{it.following()}
-                    val revision=digest(list.sortedBy{it.id}.joinToString("\n"){it.id+":"+it.handle})
-                    store.saveRoster(source.id,account,revision,list)
-                    cur.put("account",account).put("roster",revision).put("artist",0)
+                    val run=cur.optString("followRun").ifBlank{UUID.randomUUID().toString().also{cur.put("followRun",it)}}
+                    val token=cur.optString("followCursor").ifBlank{null}
+                    val observed=NexusDownloadV11XSession(c,stop).use{it.followingPage(token)}
+                    val account=observed.account
+                    if(cur.has("account")&&(cur.getString("account")!=account||cur.getInt("followTotal")!=observed.total)){
+                        cur.optString("account").takeIf{it.isNotBlank()}?.let{store.releaseCandidate(source.id,it,run)}
+                        return page(emptyList(),JSONObject())
+                    }
+                    try{store.stageRoster(source.id,account,run,observed.cursor,observed.artists)}
+                    catch(changed:IllegalArgumentException){
+                        store.releaseCandidate(source.id,account,run);return page(emptyList(),JSONObject())
+                    }
+                    if(!observed.terminal)return page(emptyList(),cur.put("account",account).put("followTotal",observed.total)
+                        .put("followCursor",checkNotNull(observed.next)))
+                    val revision=try{store.completeRoster(source.id,account,run,observed.total)}
+                    catch(changed:IllegalArgumentException){store.releaseCandidate(source.id,account,run);return page(emptyList(),JSONObject())}
+                    return page(emptyList(),JSONObject().put("account",account).put("roster",revision).put("releaseFollowRun",run).put("artist",0))
                 }
                 val account=cur.getString("account");val revision=cur.getString("roster")
+                cur.optString("releaseFollowRun").takeIf{it.isNotBlank()}?.let{store.releaseCandidate(source.id,account,it);cur.remove("releaseFollowRun")}
                 cur.optJSONObject("coverageAck")?.let{ack->
                     store.acknowledgeXCoverage(source.id,account,ack.getString("artist"),ack.getLong("head"))
                     cur.remove("coverageAck")

@@ -55,7 +55,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
         key("torrent-source\n"+url+"\n"+intended.orEmpty()),url,title,"Torrents",METHOD,
         JSONObject().put("transient",true).put("intendedModule",intended?:JSONObject.NULL).toString(),enabled=false)
     private fun work(c:Context,source:NexusDownloadV11Contract.Source,sha:String,manifest:BencodedTorrentManifest.Manifest,
-                     intended:String?,title:String=manifest.name):NexusDownloadV11Contract.Work{
+                     intended:String?,title:String=manifest.name,descriptorOrigin:String=source.url):NexusDownloadV11Contract.Work{
         val identity="torrent-v1:"+manifest.infoHashHex+":"+manifest.infoSha256
         val members=manifest.files.mapIndexedNotNull{index,item->
             if(item.size<=0)return@mapIndexedNotNull null
@@ -63,14 +63,20 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
             val name=item.path.substringAfterLast('/')
             val relative=if(module in setOf("Games","3D Assets"))item.path else name
             val metadata=JSONObject().put("descriptorSha256",sha).put("infohash",manifest.infoHashHex).put("infoDigest",manifest.infoSha256)
-                .put("index",index).put("path",item.path).put("bytes",item.size).put("receiverResolved",module!=null)
+                .put("index",index).put("path",item.path).put("bytes",item.size).put("receiverResolved",module!=null).put("descriptorOrigin",descriptorOrigin)
                 .put("pieceVerificationRequired",true).put("malwareClearanceClaimed",false)
             NexusDownloadV11Contract.Member(key(identity+"\n"+index),"torrent://"+manifest.infoHashHex+"/"+index,name,mime(name),
                 item.size,TorrentV11Transport.publishedDigest(c,manifest.infoSha256,index,item.path,item.size),METHOD,metadata.toString(),relative,module)
         }
         val metadata=JSONObject().put("descriptorSha256",sha).put("infohash",manifest.infoHashHex).put("infoDigest",manifest.infoSha256)
-            .put("intendedModule",intended?:JSONObject.NULL).put("workUrl",source.url).put("descriptorOnly",true)
+            .put("intendedModule",intended?:JSONObject.NULL).put("workUrl",descriptorOrigin).put("descriptorOnly",true)
+            .put("receiverModules",org.json.JSONArray(members.mapNotNull{it.destinationModule}.distinct()))
+            .put("unresolvedReceivers",members.count{it.destinationModule==null})
             .put("transient",json(source.metadata).optBoolean("transient")).put("declaredMemberCount",members.size)
+        val inherited=json(source.metadata)
+        for(field in listOf("destinationFolder","destinationFolders","destinationCategory","bookType","legacyRequest","legacyDestination","legacyDestinationVerified","legacyCategory","legacyAccountVerified","uploadScope")){
+            if(inherited.has(field))metadata.put(field,inherited.get(field))
+        }
         return NexusDownloadV11Contract.Work(key(source.id+"\n"+identity),source.id,source.module,title,identity,manifest.infoSha256,
             members,true,metadata.toString(),"torrent",explicit=false)
     }
@@ -116,7 +122,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
     private fun resolved(c:Context,source:NexusDownloadV11Contract.Source,link:String,title:String,intended:String?,stop:()->Boolean):NexusDownloadV11Contract.Work{
         active(stop)
         val exact=if(link.startsWith("magnet:",true))TorrentV11Transport.resolveMagnet(c,link,stop)else getDescriptor(c,link,stop)
-        return work(c,source,exact.first,exact.second,intended,title.ifBlank{exact.second.name})
+        return work(c,source,exact.first,exact.second,intended,title.ifBlank{exact.second.name},link)
     }
     override fun discover(context:Context,source:NexusDownloadV11Contract.Source,scope:NexusDownloadV11Contract.Scope,cursor:String?,query:String?,stop:()->Boolean):NexusDownloadV11Contract.Page{
         val metadata=json(source.metadata);val intended=explicitModule(metadata.optString("intendedModule"))?:explicitModule(source.module)
@@ -126,7 +132,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
             require(TorrentRelease.digest(bytes)==sha)
             return NexusDownloadV11Contract.Page(listOf(work(context,source,sha,BencodedTorrentManifest.parse(bytes),intended)),null,true)
         }
-        if(source.url.startsWith("magnet:",true)||URI(source.url).path.orEmpty().endsWith(".torrent",true)){
+        if(source.url.startsWith("magnet:",true)||URI(source.url).path.orEmpty().endsWith(".torrent",true)||TorrentFeedParser.validTransfer(source.url)!=null){
             val found=resolved(context,source,source.url,source.title,intended,stop)
             return NexusDownloadV11Contract.Page(listOf(found),null,true)
         }
@@ -161,7 +167,11 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
             val link=advertised?:if(known!=null)TorrentFeedParser.detail(TorrentSourceBackfill.document(context,detail),known)else null
             if(link==null){i++;continue}
             val magnet=link.startsWith("magnet:",true)
-            val auto=source.enabled&&!metadata.optBoolean("transient")&&intended!=null&&intended!="Games"
+            // Descriptor acquisition is distinct from downloading selected
+            // originals. Resolve registered mixed feeds without a declared
+            // destination so the receiving modules can apply their rules to
+            // the actual member roster (Games remains explicit in the store).
+            val auto=source.enabled&&!metadata.optBoolean("transient")
             if(magnet&&auto&&attemptedMagnet)break
             if(magnet&&!auto)result.add(pending(source,title,link,intended))
             else{
@@ -178,7 +188,16 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
     override fun retrieve(context:Context,source:NexusDownloadV11Contract.Source,work:NexusDownloadV11Contract.Work,
                           member:NexusDownloadV11Contract.Member,destination:File,stop:()->Boolean):File{
         active(stop);require(member.method==METHOD&&member.destinationModule!=null&&member.destinationModule!="Torrents"){"Choose this member's Library destination"}
-        val metadata=json(member.metadata);val sha=metadata.getString("descriptorSha256");val info=metadata.getString("infohash")
+        val metadata=json(member.metadata);var sha=metadata.getString("descriptorSha256");val info=metadata.getString("infohash")
+        if(!TorrentV11Transport.descriptor(context,sha).isFile){
+            val origin=metadata.getString("descriptorOrigin")
+            val resolved=if(origin.startsWith("magnet:",true))TorrentV11Transport.resolveMagnet(context,origin,stop)
+                else if(origin.startsWith("https://"))getDescriptor(context,origin,stop)else throw IOException("Reopen the original imported torrent descriptor")
+            require(resolved.second.infoHashHex==info&&resolved.second.infoSha256==metadata.getString("infoDigest"))
+            val exact=resolved.second.files[metadata.getInt("index")]
+            require(exact.path==metadata.getString("path")&&exact.size==metadata.getLong("bytes"))
+            sha=resolved.first
+        }
         val data=TorrentV11Transport.retrieve(context,sha,info,metadata.getInt("index"),stop)
         require(data.length()==member.bytes&&data.canonicalFile==data)
         val proof=TorrentV11Transport.read(TorrentV11Transport.proof(context,metadata.getString("infoDigest"),metadata.getInt("index")))?:error("Native selected member proof unavailable")
@@ -249,7 +268,11 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
         ?.let{TorrentV11Transport.progress(c,it)}.orEmpty()
     fun cleanupPayload(c:Context,work:NexusDownloadV11Contract.Work){
         val m=json(work.metadata);val sha=m.optString("descriptorSha256");val digest=m.optString("infoDigest")
-        if(sha.isNotBlank()&&digest.isNotBlank())TorrentV11Transport.cleanup(c,sha,digest,work.members.map{json(it.metadata).getInt("index")}.toSet(),false)
+        val replayable=work.members.isNotEmpty()&&work.members.all{member->
+            val origin=json(member.metadata).optString("descriptorOrigin")
+            origin.startsWith("magnet:",true)||origin.startsWith("https://")
+        }
+        if(sha.isNotBlank()&&digest.isNotBlank())TorrentV11Transport.cleanup(c,sha,digest,work.members.map{json(it.metadata).getInt("index")}.toSet(),replayable)
     }
     fun cleanup(c:Context,work:NexusDownloadV11Contract.Work){
         val m=json(work.metadata);val sha=m.optString("descriptorSha256");val digest=m.optString("infoDigest")

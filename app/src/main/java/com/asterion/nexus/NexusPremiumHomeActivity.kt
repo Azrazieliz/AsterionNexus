@@ -132,11 +132,28 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         return super.onKeyDown(keyCode,event)
     }
     private var directDialog by mutableStateOf(false)
+    private var directModuleHint by mutableStateOf<String?>(null)
     private val linkDraft by lazy{androidx.lifecycle.ViewModelProvider(this)[NexusLinkDraft::class.java]}
     internal val searchLinkDraft by lazy{
         androidx.lifecycle.ViewModelProvider(this)["search-link",NexusLinkDraft::class.java]
     }
-    private fun closeLinkDraft(){linkDraft.discard();directDialog=false}
+    private fun closeLinkDraft(){linkDraft.discard();directDialog=false;directModuleHint=null}
+    internal fun openDownloadV11(module:String){navigate("Download:"+module)}
+    internal fun reviewDownloadV11(address:String,module:String?){
+        if(directDialog){
+            startActivity(Intent(this,NexusPremiumHomeActivity::class.java).setAction(NexusDownloadV11Ingress.ACTION)
+                .putExtra(NexusDownloadV11Ingress.URL,address).putExtra(NexusDownloadV11Ingress.MODULE,module))
+            return
+        }
+        directModuleHint=module
+        reviewLink(address)
+    }
+    private fun receiveDownloadV11(source:Intent){
+        val module=source.getStringExtra(NexusDownloadV11Ingress.MODULE)
+        val address=source.getStringExtra(NexusDownloadV11Ingress.URL)
+        if(!address.isNullOrBlank())reviewDownloadV11(address,module)
+        else if(module!=null)openDownloadV11(module)
+    }
     // Explicit navigation only. No setup, approval or automatic retry.
     internal fun manageUploadSources(){navigate("Cloud")}
     internal fun inspectNativeAdmission(marker:String){
@@ -424,6 +441,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         showSearch=savedInstanceState?.getBoolean("nexus_search") ?: navigation.getBoolean("search",query.isNotBlank())
         if(retiredCollection){query="";showSearch=false}
         directDialog=savedInstanceState?.getBoolean("nexus_direct_dialog",false)?:false
+        directModuleHint=savedInstanceState?.getString("nexus_v11_module_hint")
         // Capture the old destination before a notification changes it.
         if(NexusNavigationFrame.websiteSection(activeSection)){
             websiteFocus=(if(savedInstanceState!=null)savedInstanceState.getString("nexus_website_focus")
@@ -447,6 +465,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent),NexusDownloadNotice.selectedSource(intent))
         }
         if(savedInstanceState==null&&intent?.action==Intent.ACTION_SEND)reviewSharedLink(intent)
+        if(savedInstanceState==null&&intent?.action==NexusDownloadV11Ingress.ACTION)receiveDownloadV11(intent)
         if(savedInstanceState==null&&intent?.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)navigate("Activity")
         if(savedInstanceState==null&&intent?.action==NexusResearchReviewNotice.ACTION_OPEN_REVIEW){
             navigate("Review")
@@ -572,7 +591,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 if(coldLaunch&&activeSection=="Home"&&!directDialog)NexusColdOpen{coldLaunch=false}
                 if(directDialog)NexusDownloadV11PasteDialog(
                     initialAddress=linkDraft.address,
-                    initialModule=NexusDownloadRoutes.active(activeSection).takeIf{it.startsWith("Download:")}?.substringAfter(':'),
+                    initialModule=directModuleHint?:NexusDownloadRoutes.active(activeSection).takeIf{it.startsWith("Download:")}?.substringAfter(':'),
                     close=::closeLinkDraft,
                     done={module->closeLinkDraft();navigate(module?.let{"Download:"+it}?:"Modules")}
                 )
@@ -628,6 +647,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             return
         }
         setIntent(intent)
+        if(intent.action==NexusDownloadV11Ingress.ACTION){receiveDownloadV11(intent);return}
         if(intent.action==NexusDownloadNotice.ACTION_OPEN){
             navigate("Transfers")
             selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent),NexusDownloadNotice.selectedSource(intent))
@@ -642,7 +662,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         // Scheduling is independent of browsing and never waits on the catalogue.
         NexusLibraryInventoryJob.ensureMaintenance(applicationContext)
         previewEnabled=true
-        if(!directDialog)com.azrael.pixivdumpsync.AuthenticatedItemDownloader.resumeIfConnected(this)
+        // The common module agents receive the verified publisher session
+        // changes. Never resume the independently queued donor downloader.
+        if(!directDialog)kotlin.concurrent.thread(name="download-v11-resume",isDaemon=true){
+            runCatching{NexusDownloadV11Runtime.kick(applicationContext)}
+        }
         if(activeSection=="Library:DeviceFolders"&&records.isNotEmpty())loadPage(reset=true,preserveWindow=true)
     }
 
@@ -672,6 +696,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         // Never put a document grant, private URI or copy approval in saved state.
         outState.putBoolean("nexus_local_copy",localFile.state.value!=null)
         outState.putBoolean("nexus_direct_dialog",directDialog)
+        outState.putString("nexus_v11_module_hint",directModuleHint)
         outState.putString("nexus_download_focus",downloadFocus.takeIf{activeSection=="Transfers"})
         outState.putString("nexus_website_focus",websiteFocus)
         outState.putLong("nexus_download_open",downloadOpenVersion)

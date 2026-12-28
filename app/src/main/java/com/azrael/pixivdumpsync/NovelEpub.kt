@@ -104,7 +104,7 @@ object NovelEpubParser {
             // FreeWebNovel uses chapter-1596 for a displayed Chapter 1314.
             val label=parseChapterNumber(a.text())
             val n=label?:parseChapterNumber(url.path)?:continue
-            if(n<0.0 || n>100000.0 || !n.isFinite())continue
+            if(n<0.0 || !n.isFinite())continue
             val title=a.text().trim().ifBlank{"Chapter "+n}
             val id=checkNotNull(pageIdentity(url.toString()))
             val previous=found[id]
@@ -113,7 +113,8 @@ object NovelEpubParser {
             }
             if(previous==null||!previous.second&&label!=null)
                 found[id]=NovelChapter(n,title.take(180),url.toString()) to (label!=null)
-            check(found.size<=10000){"The index exceeds the EPUB writer’s chapter capacity"}
+            val heap=Runtime.getRuntime().let{it.maxMemory()-it.totalMemory()+it.freeMemory()}
+            check(Math.multiplyExact(found.size.toLong(),512L)<=heap/4){"Insufficient current memory to retain the complete novel index"}
         }
         return found.values.map{it.first}.sortedWith(compareBy<NovelChapter>{it.number}.thenBy{it.url})
     }

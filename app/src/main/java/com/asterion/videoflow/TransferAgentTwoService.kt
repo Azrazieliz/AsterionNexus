@@ -14,6 +14,10 @@ class TransferAgentTwoService:Service(){
     override fun onBind(intent:Intent?):IBinder?=null
 
     @Synchronized override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredDirectWorker()){
+            stopSelf(startId);return START_NOT_STICKY
+        }
+
         if(timedOut){stopSelf();return START_NOT_STICKY}
         try{
             VideoEngine.makeChannel(this)

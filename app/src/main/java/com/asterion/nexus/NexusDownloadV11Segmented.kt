@@ -1,0 +1,623 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import com.asterion.videoflow.NetworkRoute
+import com.azrael.galleryflow.*
+import org.json.JSONObject
+import org.w3c.dom.Element
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.time.Duration
+import javax.xml.parsers.DocumentBuilderFactory
+
+/** Selected, clear, finite publisher manifests. Only exact declared
+ * resources are fetched through the same bounded authenticated HTTPS
+ * transport. Assemble locally and remux compressed packets without
+ * invoking a legacy scheduler or a process-wide working directory. */
+internal object NexusDownloadV11Segmented {
+    internal data class ByteRange(val start:Long,val length:Long)
+    internal data class Part(val url:String,val range:ByteRange?=null,val initialization:Boolean=false)
+    internal data class Track(val role:String,val language:String?,val parts:List<Part>,val duration:Double,
+                              val format:String,val audioExpected:Boolean=false)
+    internal data class Plan(val video:Track,val audio:Track?,val subtitle:Part?,val identity:String,val duration:Double)
+    private data class Text(val text:String,val address:String)
+    private val attr=Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]+)""")
+    private fun attributes(line:String)=attr.findAll(line.substringAfter(':')).associate{it.groupValues[1] to it.groupValues[2].trim('"')}
+    private fun digest(raw:String)=NexusOriginalStore.sourceKey(raw)
+    private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Selected media paused")}
+    private fun resolved(base:String,raw:String)=AdaptiveProviderUrl.resolve(base,raw)
+        ?:throw IOException("Manifest contains an invalid HTTPS resource")
+    private fun sha(file:File,stop:()->Boolean):String{
+        val state=MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use{input->
+            val buffer=ByteArray(256*1024)
+            while(true){active(stop);val n=input.read(buffer);if(n<0)break;if(n>0)state.update(buffer,0,n)}
+        }
+        return state.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+    }
+    private fun receipt(file:File,row:JSONObject){
+        val atomic=android.util.AtomicFile(file);val out=atomic.startWrite()
+        try{out.write(row.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(out)}
+        catch(e:Throwable){atomic.failWrite(out);throw e}
+    }
+    private fun readReceipt(file:File)=runCatching{JSONObject(android.util.AtomicFile(file).readFully().toString(Charsets.UTF_8))}.getOrNull()
+    private fun move(from:File,to:File){
+        require(from.parentFile==to.parentFile&&from.isFile&&!to.exists())
+        if(!from.renameTo(to))throw IOException("Cannot commit completed private stream")
+    }
+    private class Reader(val context:Context,val publisher:String,val referer:String,
+                         val route:NetworkRoute.AcquisitionBinding,val stop:()->Boolean){
+        fun get(url:String):GalleryMediaResponse{
+            active(stop);route.checkCurrent();route.requireSameRoute(url)
+            val item=MediaRef(SourceId.ADAPTIVE,digest(url),"selected-stream",0,url,url,referer,
+                "application/octet-stream",MediaKind.FILE)
+            return AdaptiveProviderTransport(context,publisher,{!stop()&&!Thread.currentThread().isInterrupted}).open(item)
+        }
+        fun text(url:String):Text=get(url).use{response->
+            require(response.statusCode==200&&response.contentRange==null){"Incomplete selected manifest"}
+            val max=(Runtime.getRuntime().maxMemory()/48).coerceAtLeast(64*1024L)
+            val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(32*1024);var bytes=0L
+            while(true){active(stop);val n=response.input.read(buffer);if(n<0)break;if(n==0)continue;bytes+=n
+                require(bytes<=max){"Selected manifest exceeds available inspection memory"};out.write(buffer,0,n)}
+            require(bytes>0&&(response.contentLength<0||response.contentLength==bytes)){"Selected manifest is truncated"}
+            Text(out.toString("UTF-8").trimStart('\uFEFF'),response.finalUrl)
+        }
+        fun resource(url:String,directory:File,identity:String):File{
+            val key=digest(identity+"\n"+url)
+            val final=File(directory,key);val seal=File(directory,key+".json")
+            val known=readReceipt(seal)
+            if(final.isFile&&known!=null&&known.optLong("bytes")==final.length()&&known.optString("sha256")==sha(final,stop))return final
+            val partial=File(directory,key+".part")
+            if(!final.exists()&&partial.isFile&&known!=null&&known.optLong("bytes")==partial.length()&&known.optString("sha256")==sha(partial,stop)){
+                move(partial,final);return final
+            }
+            get(url).use{response->
+                require(response.statusCode==200&&response.contentRange==null)
+                if(response.contentLength>0)GalleryRangePolicy.requireSpace(directory.usableSpace,response.contentLength,partial.length())
+                FileOutputStream(partial).use{out->
+                    val buffer=ByteArray(256*1024);var bytes=0L
+                    while(true){
+                        active(stop);val n=response.input.read(buffer);if(n<0)break;if(n==0)continue
+                        if(response.contentLength<0)GalleryRangePolicy.requireSpace(directory.usableSpace,n.toLong())
+                        bytes=Math.addExact(bytes,n.toLong())
+                        if(response.contentLength>=0&&bytes>response.contentLength)throw IOException("Selected fragment exceeds source extent")
+                        out.write(buffer,0,n)
+                    }
+                    require(bytes>0&&(response.contentLength<0||bytes==response.contentLength)){"Selected fragment ended early"}
+                    out.fd.sync()
+                }
+            }
+            if(final.exists())require(final.delete())
+            val hash=sha(partial,stop)
+            receipt(seal,JSONObject().put("bytes",partial.length()).put("sha256",hash))
+            move(partial,final);return final
+        }
+    }
+
+    private fun range(raw:String,previous:Long?=null):ByteRange{
+        val fields=raw.split('@',limit=2)
+        val length=fields[0].toLongOrNull()?.takeIf{it>0}?:throw IOException("Invalid media byte range")
+        val offset=if(fields.size==2)fields[1].toLongOrNull()?.takeIf{it>=0} else previous
+        require(offset!=null){"Implicit media byte range lacks its preceding exact resource"}
+        Math.addExact(offset,length)
+        return ByteRange(offset,length)
+    }
+    internal fun hlsTrack(raw:String,address:String,role:String,language:String?=null,expectedAudio:Boolean=false):Track{
+        val lines=raw.lineSequence().map(String::trim).filter(String::isNotBlank).toList()
+        require(lines.firstOrNull()=="#EXTM3U"&&lines.any{it=="#EXT-X-ENDLIST"}){"Only a finite complete media playlist is admitted"}
+        require(lines.none{it.startsWith("#EXT-X-STREAM-INF")||it.startsWith("#EXT-X-DISCONTINUITY")||
+            it.startsWith("#EXT-X-KEY:")&&attributes(it)["METHOD"]!="NONE"}){"Protected or discontinuous media requires a separately verified transport"}
+        val parts=ArrayList<Part>()
+        var init:Part?=null;var duration:Double?=null;var total=0.0;var nextRange:String?=null
+        var priorUrl:String?=null;var priorEnd:Long?=null
+        for(line in lines){
+            when{
+                line.startsWith("#EXT-X-MAP:")->{
+                    val data=attributes(line);val url=resolved(address,data["URI"]?:throw IOException("Missing media initialization URL"))
+                    val value=Part(url,data["BYTERANGE"]?.let{range(it)},true)
+                    require(init==null||init==value){"Stream changes its initialization without a verified timeline"}
+                    if(init==null){require(parts.isEmpty());init=value;parts+=value}
+                }
+                line.startsWith("#EXTINF:")->{
+                    require(duration==null)
+                    duration=line.substringAfter(':').substringBefore(',').toDoubleOrNull()?.takeIf{it>0&&it.isFinite()}
+                        ?:throw IOException("Invalid source fragment duration")
+                }
+                line.startsWith("#EXT-X-BYTERANGE:")->{require(nextRange==null);nextRange=line.substringAfter(':')}
+                !line.startsWith('#')->{
+                    val seconds=duration?:throw IOException("Selected fragment lacks its source clock")
+                    val url=resolved(address,line)
+                    val selected=nextRange?.let{range(it,priorEnd.takeIf{priorUrl==url})}
+                    parts+=Part(url,selected)
+                    priorUrl=url;priorEnd=selected?.let{Math.addExact(it.start,it.length)}
+                    total+=seconds;require(total.isFinite())
+                    duration=null;nextRange=null
+                }
+            }
+        }
+        require(duration==null&&nextRange==null&&parts.any{!it.initialization})
+        return Track(role,language,parts,total,if(init==null)"ts" else "fmp4",expectedAudio)
+    }
+    private fun originalAudio(rows:List<Map<String,String>>,language:String?):Map<String,String>?{
+        if(rows.isEmpty())return null
+        val matching=language?.let{want->rows.filter{it["LANGUAGE"].equals(want,true)}}.orEmpty()
+        if(matching.size==1)return matching.single()
+        val primary=rows.filter{it["DEFAULT"]=="YES"}
+        return when{primary.size==1->primary.single();rows.size==1->rows.single()
+            else->throw IOException("Publisher has multiple audio renditions without a unique original/default selection")}
+    }
+    private fun english(rows:List<Map<String,String>>):Map<String,String>?{
+        val candidates=rows.filter{it["LANGUAGE"]?.lowercase()?.let{v->v in setOf("en","eng")||v.startsWith("en-")}==true}
+        return candidates.singleOrNull()?:candidates.singleOrNull{it["DEFAULT"]=="YES"}
+    }
+    private fun hlsPlan(reader:Reader,root:Text,wantedLanguage:String?):Plan{
+        if(!root.text.contains("#EXT-X-STREAM-INF:")){
+            val video=hlsTrack(root.text,root.address,"video")
+            return Plan(video,null,null,digest(root.text),video.duration)
+        }
+        val lines=root.text.lineSequence().map(String::trim).filter(String::isNotBlank).toList()
+        require(lines.firstOrNull()=="#EXTM3U")
+        val groups=lines.filter{it.startsWith("#EXT-X-MEDIA:")}.map(::attributes)
+        data class Variant(val address:String,val info:Map<String,String>,val resolution:Long,val bitrate:Long)
+        val variants=lines.indices.mapNotNull{i->
+            val line=lines[i];if(!line.startsWith("#EXT-X-STREAM-INF:"))return@mapNotNull null
+            val data=attributes(line)
+            val next=lines.getOrNull(i+1)?.takeUnless{it.startsWith('#')}?:return@mapNotNull null
+            val dimensions=data["RESOLUTION"]?.split('x')
+            val width=dimensions?.getOrNull(0)?.toLongOrNull()?.takeIf{it in 1L..Int.MAX_VALUE.toLong()}?:0L
+            val height=dimensions?.getOrNull(1)?.toLongOrNull()?.takeIf{it in 1L..Int.MAX_VALUE.toLong()}?:0L
+            val bitrate=(data["AVERAGE-BANDWIDTH"]?:data["BANDWIDTH"])?.toLongOrNull()?.takeIf{it>0}?:return@mapNotNull null
+            Variant(resolved(root.address,next),data,width*height,bitrate)
+        }.sortedWith(compareByDescending<Variant>{it.resolution}.thenByDescending{it.bitrate})
+        require(variants.isNotEmpty())
+        var unsupported:Exception?=null
+        for(variant in variants){
+            active(reader.stop)
+            val media=reader.text(variant.address)
+            try{
+                val audioGroup=variant.info["AUDIO"]
+                val audio=audioGroup?.let{group->
+                    val declared=groups.filter{it["TYPE"]=="AUDIO"&&it["GROUP-ID"]==group}
+                    require(declared.isNotEmpty()){"Selected audio group is missing"}
+                    originalAudio(declared,wantedLanguage)
+                }
+                val video=hlsTrack(media.text,media.address,"video",expectedAudio=audio!=null&&audio["URI"].isNullOrBlank()||
+                    variant.info["CODECS"]?.split(',')?.any{it.trim().startsWith("mp4a")||it.trim().startsWith("ac-3")||it.trim().startsWith("ec-3")}==true&&audioGroup==null)
+                val separate=audio?.get("URI")?.takeIf{it.isNotBlank()}?.let{url->
+                    val original=reader.text(resolved(root.address,url))
+                    original to hlsTrack(original.text,original.address,"audio",audio?.get("LANGUAGE"))
+                }
+                val subtitle=variant.info["SUBTITLES"]?.let{group->english(groups.filter{it["TYPE"]=="SUBTITLES"&&it["GROUP-ID"]==group})}
+                    ?.get("URI")?.takeIf{it.isNotBlank()}?.let{url->
+                        // A single existing WebVTT is a faithful optional
+                        // sidecar. Fragmented timestamp maps need their own
+                        // verified reconstruction; do not generate subtitles.
+                        Part(resolved(root.address,url))
+                    }
+                val expected=video.duration
+                if(separate!=null)require(kotlin.math.abs(separate.second.duration-expected)<=0.5+0.001*(video.parts.size+separate.second.parts.size)){"Publisher video/audio durations disagree"}
+                val identity=digest(root.text+"\n"+media.text+"\n"+separate?.first?.text.orEmpty()+"\n"+subtitle?.url.orEmpty())
+                return Plan(video,separate?.second,subtitle,identity,expected)
+            }catch(e:IllegalArgumentException){unsupported=e}
+        }
+        throw IOException("No complete supported rendition with its selected source audio",unsupported)
+    }
+
+    private fun children(root:Element,name:String)=buildList<Element>{
+        for(i in 0 until root.childNodes.length){
+            val node=root.childNodes.item(i)
+            if(node is Element&&(node.localName?:node.tagName.substringAfter(':'))==name)add(node)
+        }
+    }
+    private fun child(root:Element?,name:String)=root?.let{children(it,name).singleOrNull()}
+    private fun prop(root:Element?,key:String)=root?.getAttribute(key)?.takeIf(String::isNotBlank)
+    private fun duration(raw:String?)=raw?.let{runCatching{Duration.parse(it).toNanos()/1_000_000_000.0}.getOrNull()?.takeIf{n->n>0&&n.isFinite()}}
+    private fun dashRange(value:String?):ByteRange?=value?.let{
+        val row=it.split('-');require(row.size==2)
+        val start=row[0].toLong();val end=row[1].toLong()
+        require(start>=0&&end>=start);ByteRange(start,Math.addExact(Math.subtractExact(end,start),1L))
+    }
+    private fun base(address:String,root:Element):String{
+        val rows=children(root,"BaseURL")
+        require(rows.size<=1){"DASH representation has multiple unresolved base routes"}
+        return rows.singleOrNull()?.textContent?.trim()?.takeIf(String::isNotBlank)?.let{resolved(address,it)}?:address
+    }
+    private fun document(raw:String):Element{
+        val f=DocumentBuilderFactory.newInstance()
+        f.isNamespaceAware=true
+        require(!raw.contains("<!DOCTYPE",true)&&!raw.contains("<!ENTITY",true)){"External XML declarations are not allowed in DASH"}
+        runCatching{f.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true)}
+        runCatching{f.setFeature("http://xml.org/sax/features/external-general-entities",false)}
+        runCatching{f.setFeature("http://xml.org/sax/features/external-parameter-entities",false)}
+        f.isExpandEntityReferences=false
+        return f.newDocumentBuilder().parse(raw.byteInputStream()).documentElement
+    }
+    private fun template(raw:String,id:String,bandwidth:String,number:Long,time:Long):String{
+        val marker='\u0001'
+        val pattern=Regex("""\$(RepresentationID|Bandwidth|Number|Time)(?:%0([1-9][0-9]?)d)?\$""")
+        val substitute=pattern.replace(raw.replace("$$",marker.toString())){match->
+            val tag=match.groupValues[1]
+            val value=when(tag){"RepresentationID"->id;"Bandwidth"->bandwidth;"Number"->number.toString();else->time.toString()}
+            val pad=match.groupValues[2].toIntOrNull()
+            if(pad==null)value else value.padStart(pad,'0')
+        }
+        require('$' !in substitute){"Unsupported DASH template variable"}
+        return substitute.replace(marker,'$')
+    }
+    private data class Representation(val set:Element,val item:Element,val address:String,val type:String,val language:String?,
+                                      val width:Long,val height:Long,val bandwidth:Long,val primary:Boolean)
+    private fun representations(period:Element,address:String):List<Representation>{
+        val rows=ArrayList<Representation>()
+        for(set in children(period,"AdaptationSet")){
+            val setBase=base(address,set)
+            for(rep in children(set,"Representation")){
+                val mime=prop(rep,"mimeType")?:prop(set,"mimeType")?:continue
+                val role=prop(set,"contentType")?:mime.substringBefore('/')
+                // Local Android MP4 remux must actually support these
+                // compressed packet formats. Do not silently drop others.
+                if(role !in setOf("video","audio","text"))continue
+                if(role in setOf("video","audio")&&!mime.endsWith("/mp4"))continue
+                val primary=children(set,"Role").any{prop(it,"value") in setOf("main","original")}
+                rows+=Representation(set,rep,base(setBase,rep),role,prop(rep,"lang")?:prop(set,"lang"),
+                    prop(rep,"width")?.toLongOrNull()?.takeIf{it in 1L..Int.MAX_VALUE.toLong()}?:0L,
+                    prop(rep,"height")?.toLongOrNull()?.takeIf{it in 1L..Int.MAX_VALUE.toLong()}?:0L,
+                    prop(rep,"bandwidth")?.toLongOrNull()?.takeIf{it>0}?:0,primary)
+            }
+        }
+        return rows
+    }
+    private fun dashTrack(rep:Representation,seconds:Double,stop:()->Boolean):Track{
+        val inherited=child(rep.set,"SegmentTemplate");val own=child(rep.item,"SegmentTemplate")
+        val list=child(rep.item,"SegmentList")?:child(rep.set,"SegmentList")
+        val parts=ArrayList<Part>()
+        if(own!=null||inherited!=null){
+            fun attr(key:String)=prop(own,key)?:prop(inherited,key)
+            val id=prop(rep.item,"id")?:throw IOException("DASH representation identity is missing")
+            val bandwidth=rep.bandwidth.toString()
+            val media=attr("media")?:throw IOException("DASH media template is missing")
+            val initialization=attr("initialization")?:throw IOException("DASH initialization template is missing")
+            val scale=attr("timescale")?.toLongOrNull()?.takeIf{it>0}?:1L
+            require((attr("presentationTimeOffset")?.toLongOrNull()?:0L)==0L){"Non-zero DASH presentation offset requires a separately verified clock"}
+            var number=attr("startNumber")?.toLongOrNull()?.takeIf{it>=0}?:1L
+            val timeline=child(own,"SegmentTimeline")?:child(inherited,"SegmentTimeline")
+            val ticks=java.math.BigDecimal.valueOf(seconds).multiply(java.math.BigDecimal.valueOf(scale))
+            val extent=try{ticks.longValueExact()}catch(e:ArithmeticException){throw IOException("DASH period does not have an exact integral presentation clock",e)}
+            require(extent>0)
+            parts+=Part(resolved(rep.address,template(initialization,id,bandwidth,number,0)),initialization=true)
+            fun append(time:Long){active(stop)
+                require(parts.size.toLong()*256<Runtime.getRuntime().maxMemory()/8){"DASH segment inventory exceeds available memory"}
+                parts+=Part(resolved(rep.address,template(media,id,bandwidth,number,time)))
+                number=Math.addExact(number,1)
+            }
+            if(timeline!=null){
+                val spans=children(timeline,"S");require(spans.isNotEmpty())
+                var cursor=0L
+                for(i in spans.indices){
+                    val row=spans[i];val start=prop(row,"t")?.toLongOrNull()?:cursor
+                    val step=prop(row,"d")?.toLongOrNull()?.takeIf{it>0}?:throw IOException("Invalid DASH segment span")
+                    val repeats=prop(row,"r")?.toLongOrNull()?:0L
+                    require(start==cursor&&repeats>=-1){"DASH timeline is discontinuous"}
+                    val count=if(repeats>=0)Math.addExact(repeats,1) else{
+                        val end=spans.getOrNull(i+1)?.let{prop(it,"t")?.toLongOrNull()}?:extent
+                        require(end>start&&(end-start)%step==0L){"Unresolved open-ended DASH repetition"};(end-start)/step
+                    }
+                    var n=0L
+                    while(n<count){append(cursor);cursor=Math.addExact(cursor,step);n++}
+                }
+                require(cursor>=extent){"DASH representation timeline is incomplete"}
+            }else{
+                val step=attr("duration")?.toLongOrNull()?.takeIf{it>0}?:throw IOException("DASH representation lacks a finite segment clock")
+                var time=0L
+                while(time<extent){append(time);time=Math.addExact(time,step)}
+            }
+        }else if(list!=null){
+            val initialization=child(list,"Initialization")?:throw IOException("DASH segment list lacks initialization")
+            parts+=Part(prop(initialization,"sourceURL")?.let{resolved(rep.address,it)}?:rep.address,dashRange(prop(initialization,"range")),true)
+            for(segment in children(list,"SegmentURL")){
+                active(stop)
+                parts+=Part(prop(segment,"media")?.let{resolved(rep.address,it)}?:rep.address,dashRange(prop(segment,"mediaRange")))
+            }
+        }else{
+            // A static representation may be a complete ISO-BMFF resource
+            // with its own segment index. Fetch all exact bytes rather than
+            // extrapolating from an index-only SegmentBase.
+            val path=java.net.URI(rep.address).path.orEmpty().lowercase(java.util.Locale.ROOT)
+            require(path.endsWith(".mp4")||path.endsWith(".m4a")){"Unsupported DASH representation without a finite explicit roster"}
+            parts+=Part(rep.address)
+        }
+        require(parts.any{!it.initialization})
+        return Track(rep.type,rep.language,parts,seconds,if(parts.any{it.initialization})"fmp4" else "mp4")
+    }
+    internal fun dashPlan(raw:String,address:String,wantedLanguage:String?,stop:()->Boolean):Plan{
+        val root=document(raw)
+        require(root.localName=="MPD"||root.tagName=="MPD")
+        require(prop(root,"type") in listOf(null,"static")){"Live DASH is not a finite complete work"}
+        require(root.getElementsByTagNameNS("*","ContentProtection").length==0&&root.getElementsByTagName("ContentProtection").length==0){"Protected DASH is not an ordinary clear stream"}
+        val period=children(root,"Period").singleOrNull()?:throw IOException("Only a complete single DASH period is currently supported")
+        require(prop(period,"start") in listOf(null,"PT0S","PT0.0S")){"DASH period has a nonzero offset"}
+        val seconds=duration(prop(period,"duration"))?:duration(prop(root,"mediaPresentationDuration"))
+            ?:throw IOException("No finite DASH duration is declared")
+        val rows=representations(period,base(base(address,root),period))
+        val videoSets=rows.filter{it.type=="video"}.groupBy{it.set}.values
+        val mainVideo=videoSets.filter{set->set.any{it.primary}}
+        val selectedVideo=when{mainVideo.size==1->mainVideo.single();videoSets.size==1->videoSets.single()
+            else->throw IOException("No unique supported original DASH video adaptation set")}
+        val video=selectedVideo.maxWithOrNull(compareBy<Representation>{it.width*it.height}.thenBy{it.bandwidth})
+            ?:throw IOException("No supported clear DASH video representation")
+        val audioSets=rows.filter{it.type=="audio"}.groupBy{it.set}.values
+        val preferred=wantedLanguage?.let{lang->audioSets.filter{set->set.any{it.language.equals(lang,true)}}}.orEmpty()
+        val primary=audioSets.filter{set->set.any{it.primary}}
+        val chosen=when{preferred.size==1->preferred.single();primary.size==1->primary.single();audioSets.size==1->audioSets.single()
+            audioSets.isEmpty()->null;else->throw IOException("DASH has multiple unresolved original audio adaption sets")}
+        val declaresAudio=children(period,"AdaptationSet").any{set->
+            prop(set,"contentType")=="audio"||prop(set,"mimeType")?.startsWith("audio/")==true||
+                children(set,"Representation").any{prop(it,"mimeType")?.startsWith("audio/")==true}
+        }
+        require(!declaresAudio||chosen!=null){"The complete selected DASH audio format is unsupported"}
+        val audio=chosen?.maxByOrNull{it.bandwidth}?.let{dashTrack(it,seconds,stop)}
+        val subtitle=rows.filter{it.type=="text"&&it.language?.lowercase()?.let{lang->lang in setOf("en","eng")||lang.startsWith("en-")}==true}
+            .singleOrNull()?.address?.takeIf{java.net.URI(it).path.orEmpty().endsWith(".vtt",true)}?.let{Part(it)}
+        return Plan(dashTrack(video,seconds,stop),audio,subtitle,digest(raw),seconds)
+    }
+
+    private fun bounds(file:File,part:Part):ByteRange=part.range?.also{require(it.start>=0&&it.length>0&&it.start<=file.length()-it.length)}
+        ?:ByteRange(0,file.length())
+    private fun validateIso(file:File,extent:ByteRange,initialization:Boolean,fragmented:Boolean){
+        RandomAccessFile(file,"r").use{input->
+            val end=Math.addExact(extent.start,extent.length)
+            var cursor=extent.start;var moov=false;var moof=false;var mdat=false
+            while(cursor<end){
+                require(end-cursor>=8){"Incomplete ISO media box"}
+                input.seek(cursor)
+                var size=Integer.toUnsignedLong(input.readInt())
+                val name=ByteArray(4);input.readFully(name);val type=name.toString(Charsets.US_ASCII)
+                val header=if(size==1L){size=input.readLong();16L}else 8L
+                if(size==0L)size=end-cursor
+                require(size>=header&&size<=end-cursor){"ISO media box exceeds selected fragment"}
+                when(type){"moov"->moov=true;"moof"->moof=true;"mdat"->mdat=true;"pssh","senc"->error("Protected ISO media is unsupported")}
+                cursor+=size
+            }
+            require(cursor==end)
+            require(if(initialization)moov else if(fragmented)moof&&mdat else moov&&mdat){"Selected ISO resource lacks its complete required boxes"}
+        }
+    }
+    private fun validateTs(file:File,extent:ByteRange,stop:()->Boolean){
+        require(extent.length>0&&extent.length%188L==0L){"Transport stream does not contain complete packets"}
+        RandomAccessFile(file,"r").use{input->
+            var at=extent.start;val end=at+extent.length
+            val packets=ByteArray(188*1024)
+            while(at<end){
+                active(stop)
+                input.seek(at);val count=minOf(end-at,packets.size.toLong()).toInt();input.readFully(packets,0,count)
+                for(i in 0 until count step 188)require(packets[i]==0x47.toByte()){"Transport stream packet synchronization is invalid"}
+                at+=count
+            }
+        }
+    }
+    private fun assemble(reader:Reader,track:Track,directory:File,id:String):File{
+        val key=digest(id+"\n"+track.role+"\n"+track.parts.joinToString("\n"){it.url+"|"+it.range})
+        val file=File(directory,key+".track");val seal=File(directory,key+".track.json")
+        val prior=readReceipt(seal)
+        if(file.isFile&&prior!=null&&prior.optLong("bytes")==file.length()&&prior.optString("sha256")==sha(file,reader.stop))return file
+        val resources=linkedMapOf<String,File>()
+        var total=0L
+        val pieces=track.parts.map{part->
+            active(reader.stop)
+            val actual=resources.getOrPut(part.url){reader.resource(part.url,directory,id)}
+            val extent=bounds(actual,part)
+            if(track.format=="ts")validateTs(actual,extent,reader.stop)
+            else validateIso(actual,extent,part.initialization,track.format=="fmp4")
+            total=Math.addExact(total,extent.length)
+            actual to extent
+        }
+        val partial=File(directory,key+".track.part")
+        GalleryRangePolicy.requireSpace(directory.usableSpace,total,partial.length())
+        FileOutputStream(partial).use{out->
+            val buffer=ByteArray(256*1024);var bytes=0L
+            for((source,extent)in pieces){
+                RandomAccessFile(source,"r").use{input->
+                    input.seek(extent.start);var remaining=extent.length
+                    while(remaining>0){
+                        active(reader.stop);val n=input.read(buffer,0,minOf(remaining,buffer.size.toLong()).toInt())
+                        require(n>0){"Source fragment changed during assembly"}
+                        out.write(buffer,0,n);bytes+=n;remaining-=n
+                    }
+                }
+            }
+            require(bytes==total);out.fd.sync()
+        }
+        if(file.exists())require(file.delete())
+        receipt(seal,JSONObject().put("bytes",partial.length()).put("sha256",sha(partial,reader.stop)))
+        move(partial,file);return file
+    }
+    private data class Input(val extractor:MediaExtractor,val format:MediaFormat,val role:Int)
+    private fun selected(file:File,role:Int):Input?{
+        val extractor=MediaExtractor()
+        try{
+            extractor.setDataSource(file.path)
+            val prefix=if(role==0)"video/" else "audio/"
+            val indices=(0 until extractor.trackCount).filter{extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith(prefix)==true}
+            if(indices.isEmpty()){extractor.release();return null}
+            require(indices.size==1){"Selected compressed source has multiple unresolved tracks of one role"}
+            val index=indices.single()
+            val format=extractor.getTrackFormat(index)
+            extractor.selectTrack(index)
+            require(extractor.sampleTrackIndex==index){"Selected compressed track has no packets"}
+            return Input(extractor,format,role)
+        }catch(e:Throwable){extractor.release();throw e}
+    }
+    /** Packet SHA covers exact compressed payload, extent and sync flag.
+     * Timestamp anchors separately verify the actual muxed clock. */
+    private class Witness(private val expected:Witness?=null){
+        val counts=LongArray(2)
+        private val hashes=Array(2){MessageDigest.getInstance("SHA-256")}
+        private val clock:NexusEpisodePacketClock=if(expected==null)NexusEpisodePacketClock() else NexusEpisodePacketClock(expected.clock.also{it.endSpan()})
+        private val header=ByteArray(5)
+        fun observe(role:Int,time:Long,flags:Int,data:ByteBuffer){
+            val n=counts[role];val sync=flags and MediaExtractor.SAMPLE_FLAG_SYNC!=0
+            clock.observe(role,n,time,sync,n%java.lang.Long.highestOneBit(n).ushr(9).coerceAtLeast(256L)==0L)
+            counts[role]=Math.addExact(n,1)
+            val size=data.remaining()
+            header[0]=(size ushr 24).toByte();header[1]=(size ushr 16).toByte();header[2]=(size ushr 8).toByte();header[3]=size.toByte()
+            header[4]=(if(role==0&&sync)1 else 0).toByte()
+            val digest=hashes[role];digest.update(header);val pos=data.position()
+            try{digest.update(data)}finally{data.position(pos)}
+        }
+        fun verify(){
+            val prior=checkNotNull(expected)
+            clock.requireComplete()
+            require(counts.contentEquals(prior.counts)&&counts[0]>0){"Output track packet count differs"}
+            for(i in 0..1)require(MessageDigest.isEqual(hashes[i].digest(),prior.hashes[i].digest())){"Output compressed packet readback differs"}
+        }
+    }
+    private fun ensureBuffer(data:ByteBuffer,size:Long):ByteBuffer{
+        require(size>0L&&size<=Int.MAX_VALUE)
+        if(size<=data.capacity())return data
+        val memory=(Runtime.getRuntime().maxMemory()-Runtime.getRuntime().totalMemory()+Runtime.getRuntime().freeMemory()).coerceAtLeast(0L)
+        require(size<=memory/2){"Selected source packet exceeds available working memory"}
+        return ByteBuffer.allocateDirect(size.toInt())
+    }
+    private fun mux(video:File,audio:File?,expectedAudio:Boolean,expectedDuration:Double,fragments:Int,output:File,stop:()->Boolean){
+        val sources=ArrayList<Input>()
+        var mux:MediaMuxer?=null;var started=false
+        try{
+            sources+=selected(video,0)?:throw IOException("Selected source has no playable video track")
+            if(audio!=null)sources+=selected(audio,1)?:throw IOException("Selected audio rendition has no playable audio track")
+            else selected(video,1)?.let{sources+=it}
+            require(!expectedAudio||sources.size==2){"Selected source audio is missing"}
+            val measured=if(audio!=null)Math.addExact(video.length(),audio.length())else video.length()
+            GalleryRangePolicy.requireSpace(output.parentFile!!.usableSpace,measured,output.length())
+            if(output.exists())require(output.delete())
+            val m=MediaMuxer(output.path,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            mux=m
+            if(sources.first().format.containsKey("rotation-degrees"))m.setOrientationHint(sources.first().format.getInteger("rotation-degrees"))
+            val outputTracks=sources.associate{it.role to m.addTrack(it.format)}
+            m.start();started=true
+            val info=MediaCodec.BufferInfo();var data=ByteBuffer.allocateDirect(1024*1024)
+            val witness=Witness();val last=LongArray(2){-1L};val first=LongArray(2){-1L}
+            while(true){
+                active(stop)
+                val input=sources.filter{it.extractor.sampleTrackIndex>=0}.minByOrNull{it.extractor.sampleTime}?:break
+                val ex=input.extractor;val size=ex.sampleSize;val time=ex.sampleTime;val flags=ex.sampleFlags
+                require(time>=0&&flags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME)==0){"Encrypted or partial source packet"}
+                data=ensureBuffer(data,size);data.clear();require(ex.readSampleData(data,0)==size.toInt())
+                data.position(0);data.limit(size.toInt())
+                if(first[input.role]<0)first[input.role]=time
+                last[input.role]=maxOf(last[input.role],time)
+                witness.observe(input.role,time,flags,data)
+                info.set(0,size.toInt(),time,if(flags and MediaExtractor.SAMPLE_FLAG_SYNC!=0)MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                m.writeSampleData(outputTracks.getValue(input.role),data,info);ex.advance()
+            }
+            require(witness.counts[0]>0&&(!expectedAudio||witness.counts[1]>0))
+            val tolerance=0.5+0.001*fragments
+            for(source in sources){
+                require(last[source.role]>=first[source.role]&&
+                    kotlin.math.abs((last[source.role]-first[source.role])/1_000_000.0-expectedDuration)<=tolerance){
+                    "Compressed source duration does not match complete declared presentation"
+                }
+            }
+            m.stop();started=false;m.release();mux=null
+            active(stop)
+            val actual=Witness(witness)
+            val read=MediaExtractor()
+            try{
+                read.setDataSource(output.path)
+                require(read.trackCount==sources.size)
+                val roles=(0 until read.trackCount).associateWith{i->
+                    val type=read.getTrackFormat(i).getString(MediaFormat.KEY_MIME)
+                    sources.single{it.format.getString(MediaFormat.KEY_MIME)==type}.role
+                }
+                for(i in roles.keys)read.selectTrack(i)
+                while(read.sampleTrackIndex>=0){
+                    active(stop)
+                    val role=roles.getValue(read.sampleTrackIndex)
+                    val size=read.sampleSize;val flags=read.sampleFlags
+                    require(flags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME)==0)
+                    data=ensureBuffer(data,size);data.clear();require(read.readSampleData(data,0)==size.toInt())
+                    data.position(0);data.limit(size.toInt())
+                    actual.observe(role,read.sampleTime,flags,data);read.advance()
+                }
+                actual.verify()
+            }finally{read.release()}
+            java.io.RandomAccessFile(output,"rw").use{it.fd.sync()}
+        }finally{
+            sources.forEach{it.extractor.release()}
+            mux?.let{if(started)runCatching{it.stop()};runCatching{it.release()}}
+        }
+    }
+    private fun compatibleVtt(text:String,duration:Double):Boolean{
+        if(!text.startsWith("WEBVTT")||text.contains('\u0000'))return false
+        if(text.lineSequence().any{line->line.startsWith("X-TIMESTAMP-MAP")&&!line.replace(" ","").contains("LOCAL:00:00:00.000,MPEGTS:0")})return false
+        val cue=Regex("""(?m)^(\d{2}:)?(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(\d{2}:)?(\d{2}):(\d{2})\.(\d{3})""")
+        fun seconds(match:MatchResult,index:Int):Double?{
+            val hour=match.groupValues[index].removeSuffix(":").toIntOrNull()?:0
+            val minute=match.groupValues[index+1].toIntOrNull()?.takeIf{it<60}?:return null
+            val second=match.groupValues[index+2].toIntOrNull()?.takeIf{it<60}?:return null
+            return hour*3600.0+minute*60.0+second+match.groupValues[index+3].toInt()/1000.0
+        }
+        var seen=false
+        for(match in cue.findAll(text)){
+            val start=seconds(match,1)?:return false;val end=seconds(match,5)?:return false
+            if(start<0||end<=start||end>duration+0.5)return false
+            seen=true
+        }
+        return seen
+    }
+    fun retrieve(context:Context,publisher:String,locator:String,referer:String,originalLanguage:String?,destination:File,stop:()->Boolean):File{
+        active(stop)
+        val route=NetworkRoute.bindSystemAcquisition(context,publisher,locator)
+        val reader=Reader(context,publisher,referer,route,stop)
+        val root=reader.text(locator)
+        val plan=if(root.text.startsWith("#EXTM3U"))hlsPlan(reader,root,originalLanguage) else dashPlan(root.text,root.address,originalLanguage,stop)
+        route.checkCurrent()
+        val seal=File(destination.parentFile,destination.name+".segmented.json")
+        val prior=readReceipt(seal)
+        if(destination.isFile){
+            require(prior!=null&&prior.optString("plan")==plan.identity&&prior.optLong("bytes")==destination.length()&&
+                prior.optString("sha256")==sha(destination,stop)){"Prior segmented output does not match the selected manifest"}
+            return destination
+        }
+        val dir=File(destination.parentFile,destination.name+".fragment-store")
+        require(dir.canonicalFile==dir.absoluteFile&&(dir.isDirectory||dir.mkdirs()))
+        val video=assemble(reader,plan.video,dir,plan.identity)
+        val audio=plan.audio?.let{assemble(reader,it,dir,plan.identity)}
+        val part=File(destination.parentFile,destination.name+".segmented.part")
+        if(prior!=null&&prior.optString("plan")==plan.identity&&part.isFile&&prior.optLong("bytes")==part.length()&&prior.optString("sha256")==sha(part,stop)){
+            move(part,destination);dir.deleteRecursively();return destination
+        }
+        mux(video,audio,plan.audio!=null||plan.video.audioExpected,plan.duration,plan.video.parts.size+(plan.audio?.parts?.size?:0),part,stop)
+        active(stop);route.checkCurrent()
+        val metadata=JSONObject().put("plan",plan.identity).put("bytes",part.length()).put("sha256",sha(part,stop))
+        // Preserve a compatible existing English standalone VTT as a
+        // separately verified companion output. Optional unsupported or
+        // absent subtitle tracks never invent new content or block a valid
+        // audio/video work.
+        if(plan.subtitle!=null)try{
+            val text=reader.text(plan.subtitle.url).text
+            if(compatibleVtt(text,plan.duration)){
+                val subtitle=File(destination.parentFile,destination.name+".english.vtt")
+                subtitle.writeText(text,Charsets.UTF_8)
+                metadata.put("subtitleSha256",sha(subtitle,stop)).put("subtitleBytes",subtitle.length())
+            }
+        }catch(e:Exception){active(stop)}
+        receipt(seal,metadata)
+        move(part,destination);dir.deleteRecursively()
+        return destination
+    }
+    fun subtitle(video:File,stop:()->Boolean):File?{
+        val seal=readReceipt(File(video.parentFile,video.name+".segmented.json"))?:return null
+        if(!seal.has("subtitleSha256"))return null
+        val file=File(video.parentFile,video.name+".english.vtt")
+        if(!file.isFile||file.length()!=seal.getLong("subtitleBytes")||sha(file,stop)!=seal.getString("subtitleSha256"))return null
+        return file
+    }
+}

@@ -38,12 +38,19 @@ internal object NexusDownloadV11Web : Adapter {
     private val extentPattern=Regex("^[a-fA-F0-9]{64}$")
     private val subtitleTypes=setOf("text/vtt","application/x-subrip")
     private val manifestMime="application/vnd.apple.mpegurl"
+    private val dashMime="application/dash+xml"
+    private fun manifest(mime:String)=mime==manifestMime||mime==dashMime
 
     override fun supports(source:Source)=source.module!="Torrents"&&
         source.method in methods&&AdaptiveProviderUrl.parse(source.url)!=null
 
     private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Acquisition paused")}
     private fun meta(source:Source)=JSONObject(source.metadata)
+    private fun registeredEntry(source:Source):String {
+        val entry=opt(meta(source),"entryUrl") ?: return source.url
+        return stable(source.url,entry)?.takeIf{samePublisher(source.url,it)}
+            ?:throw IOException("Registered catalogue entry is outside the verified publisher")
+    }
     private fun recipe(source:Source)=meta(source).optJSONObject("catalogue")?:JSONObject()
     private fun digest(raw:String)=NexusOriginalStore.sourceKey(raw)
     private fun opt(row:JSONObject,key:String)=row.opt(key)?.takeIf{it!=JSONObject.NULL&&it !is JSONObject&&it !is JSONArray}
@@ -82,13 +89,13 @@ internal object NexusDownloadV11Web : Adapter {
         val byUrl=when(ext){
             "jpg","jpeg"->"image/jpeg";"png"->"image/png";"gif"->"image/gif";"webp"->"image/webp";"avif"->"image/avif"
             "mp4","m4v"->"video/mp4";"mov"->"video/quicktime";"webm"->"video/webm";"mkv"->"video/x-matroska"
-            "flv"->"video/x-flv";"ts"->"video/mp2t";"m3u8"->manifestMime
+            "flv"->"video/x-flv";"ts"->"video/mp2t";"m3u8"->manifestMime;"mpd"->dashMime
             "zip"->"application/zip";"rar"->"application/x-rar-compressed";"7z"->"application/x-7z-compressed"
             "vtt"->"text/vtt";"srt"->"application/x-subrip"
             else->AdaptiveFileFormat.entries.firstOrNull{it.extension==ext}?.mime
         }
-        val declared=hint?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)?.takeIf{
-            it.startsWith("image/")||it.startsWith("video/")||it in subtitleTypes||it==manifestMime||
+        val declared=hint?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)?.let{if(it in setOf("application/x-mpegurl","audio/mpegurl","audio/x-mpegurl"))manifestMime else it}?.takeIf{
+            it.startsWith("image/")||it.startsWith("video/")||it in subtitleTypes||manifest(it)||
                 AdaptiveFileFormat.fromMime(it)!=null||it in setOf("application/zip","application/x-rar-compressed","application/x-7z-compressed")
         }
         if(declared!=null&&byUrl!=null&&declared.substringBefore('/')!=byUrl.substringBefore('/'))return null
@@ -96,7 +103,7 @@ internal object NexusDownloadV11Web : Adapter {
     }
     private fun extension(mime:String,address:String)=when(mime){
         "image/jpeg"->"jpg";"video/mp4"->"mp4";"video/quicktime"->"mov";"video/x-matroska"->"mkv"
-        "video/x-flv"->"flv";"video/mp2t",manifestMime->"ts";"application/zip"->"zip"
+        "video/x-flv"->"flv";"video/mp2t"->"ts";manifestMime,dashMime->"mp4";"application/zip"->"zip"
         "application/x-rar-compressed"->"rar";"application/x-7z-compressed"->"7z";"text/vtt"->"vtt";"application/x-subrip"->"srt"
         else->AdaptiveFileFormat.fromMime(mime)?.extension?:pathLeaf(address).substringAfterLast('.',"").lowercase(Locale.ROOT).takeIf{it.matches(Regex("[a-z0-9]{1,12}"))}
             ?:mime.substringAfter('/').takeIf{it.matches(Regex("[a-z0-9]{1,12}"))}?:"bin"
@@ -230,10 +237,13 @@ internal object NexusDownloadV11Web : Adapter {
             tagged(first,"partOfSeries")?.let{put("series",it)}
             opt(first,"episodeNumber")?.let{put("episode",it)}
             opt(first,"inLanguage")?.let{put("language",it)}
+            opt(first,"originalAudioLanguage")?.let{put("originalAudioLanguage",it)}
             opt(first,"datePublished")?.let{put("publishedAt",it)}
             opt(first,"dateModified")?.let{put("modifiedAt",it)}
             opt(first,"identifier")?.let{put("publisherIdentity",it)}
-            for(key in listOf("position","volumeNumber","bookEdition","gamePlatform"))opt(first,key)?.let{put(key,it)}
+            for(key in listOf("position","volumeNumber","bookEdition","gamePlatform","releaseRole"))opt(first,key)?.let{put(key,it)}
+            first.optJSONObject("compatibleBase")?.let{put("compatibleBase",it)}
+            first.optJSONArray("dependencies")?.let{put("dependencies",it)}
             val related=listOf("sequel","prequel","spinOff","adaptation","adaptationOf","isBasedOn","isPartOf","hasPart","citation","relatedLink").flatMap{key->
                 objects(first.opt(key)).mapNotNull{row->
                     val declaredTypes=types(row)
@@ -270,8 +280,8 @@ internal object NexusDownloadV11Web : Adapter {
             it.isNotBlank()&&it !in setOf(".","..")&&!it.contains(clean)&&!it.endsWith('.')
         }}?:name
         c.relativePath?.let{metadata.put("publisherRelativePath",relative.takeIf{path->path==it})}
-        return Member(identity,if(transient)c.sourcePage else c.locator,name,if(c.mime==manifestMime)"video/mp2t" else c.mime,c.bytes.takeUnless{c.mime==manifestMime},c.sha.takeUnless{c.mime==manifestMime},
-            if(c.mime==manifestMime)"hls-finite" else if(transient)"web-refresh" else "direct",metadata.toString(),relative)
+        return Member(identity,if(transient)c.sourcePage else c.locator,name,if(manifest(c.mime))"video/mp4" else c.mime,c.bytes.takeUnless{manifest(c.mime)},c.sha.takeUnless{manifest(c.mime)},
+            if(manifest(c.mime))"segment-video" else if(transient)"web-refresh" else "direct",metadata.toString(),relative)
     }
     private fun matchQuery(work:Work,query:String?):Boolean{
         if(query.isNullOrBlank())return true
@@ -350,11 +360,11 @@ internal object NexusDownloadV11Web : Adapter {
         }
         val candidates=observed.values.toList()
         val photos=candidates.count{it.mime.startsWith("image/")}
-        val videos=candidates.count{it.mime.startsWith("video/")||it.mime==manifestMime}
+        val videos=candidates.count{it.mime.startsWith("video/")||manifest(it.mime)}
         val expectedPhotos=expectedCount(first,entities,"photoCount")
         val expectedVideos=expectedCount(first,entities,"videoCount")
         val expectedTotal=expectedCount(first,entities,"numberOfItems")
-        val archiveOnly=source.module=="Cosplays"&&candidates.size==1&&candidates.single().mime=="application/zip"
+        val archiveOnly=source.module=="Cosplays"&&candidates.size==1&&kind(candidates.single().mime)==MediaKind.ARCHIVE
         data.put("photoCount",expectedPhotos?:photos).put("videoCount",expectedVideos?:videos)
             .put("expectedPhotoCount",expectedPhotos).put("expectedVideoCount",expectedVideos).put("expectedTotal",expectedTotal)
             .put("publisherPages",JSONArray(visited.toList()))
@@ -405,7 +415,10 @@ internal object NexusDownloadV11Web : Adapter {
             if(!safe(file.url))return@mapNotNull null
             val candidate=Candidate(file.url,file.stableId,m,file.referer,file.expectedOriginalBytes,null,null,null,null,null)
             val actual=workMember(source,id,meta.title,candidate,file.index)
-            actual.copy(metadata=JSONObject(actual.metadata).apply{
+            actual.copy(method=if(file.kind==MediaKind.ARCHIVE&&file.provider!=null)"publisher-archive" else actual.method,metadata=JSONObject(actual.metadata).apply{
+                file.provider?.let{put("publisherArchiveProvider",it)}
+                file.archivePassword?.takeIf{file.provider!=null}?.let{put("publisherArchivePassword",it)}
+                if(file.archiveVideosOnly)put("archiveVideosOnly",true)
                 file.expectedArchivePhotos?.let{put("expectedArchivePhotos",it)}
                 file.expectedOriginalWidth?.let{put("width",it)}
                 file.expectedOriginalHeight?.let{put("height",it)}
@@ -425,11 +438,12 @@ internal object NexusDownloadV11Web : Adapter {
     private fun legacyPage(context:Context,source:Source,scope:Scope,cursor:String?,query:String?,stop:()->Boolean):Page?{
         if(source.module!="Cosplays"||source.method !in setOf("adaptive","web","gallery","legacy-gallery")||
             opt(recipe(source),"entrySelector")!=null||opt(recipe(source),"memberSelector")!=null)return null
-        val adapter=AdapterRegistry.forUrl(source.url,context)
+        val entry=registeredEntry(source)
+        val adapter=AdapterRegistry.forUrl(entry,context)
         if(adapter.source==SourceId.GENERIC||adapter !is PagedGallerySource)return null
         // Existing first-party parser methods are called directly. Never
         // start their service, ledger, scheduler, or publication path.
-        val entity=adapter.resolveEntity(source.url)
+        val entity=adapter.resolveEntity(entry)
         val root=adapter.listingRoots(entity).singleOrNull()?:return null
         val binding=digest(source.id+"\nlegacy\n"+scope+"\n"+root+"\n"+query.orEmpty())
         val state=cursor?.let{JSONObject(it)}?:JSONObject().put("binding",binding).put("next",root)
@@ -479,7 +493,7 @@ internal object NexusDownloadV11Web : Adapter {
         val objective=exactSelection
         val search=if(scope==Scope.SEARCH&&encoded!=null)opt(r,"searchTemplate")?.takeIf{"{query}" in it}
             ?.replace("{query}",encoded)?.let{stable(source.url,it)} else null
-        val root=objective?:search?:stable(source.url,if(scope==Scope.RELEASES)opt(r,"releaseUrl") else opt(r,"historyUrl"))?:source.url
+        val root=objective?:search?:stable(source.url,if(scope==Scope.RELEASES)opt(r,"releaseUrl") else opt(r,"historyUrl"))?:registeredEntry(source)
         require(samePublisher(source.url,root)){"Search or release discovery left the registered website"}
         val binding=digest(source.id+"\n"+scope+"\n"+root+"\n"+query.orEmpty())
         val retained=cursor?.let{JSONObject(it)}
@@ -658,24 +672,44 @@ internal object NexusDownloadV11Web : Adapter {
         active(stop)
         require(member.id in work.members.map(Member::id)&&destination.canonicalFile==destination.absoluteFile&&destination.parentFile?.isDirectory==true)
         if(SiteSession.explicitlyDisconnected(context,source.url))throw IOException("Website session has been disconnected")
-        val locator=currentLocator(context,source,member,stop)
+        val landing=currentLocator(context,source,member,stop)
         val details=JSONObject(member.metadata)
-        val referer=opt(details,"referer")?:opt(JSONObject(work.metadata),"workUrl")?:source.url
-        require(safe(referer)&&AdaptiveProviderUrl.sameProvider(source.url,referer))
+        val publisherReferer=opt(details,"referer")?:opt(JSONObject(work.metadata),"workUrl")?:source.url
+        require(safe(publisherReferer)&&AdaptiveProviderUrl.sameProvider(source.url,publisherReferer))
         val mediaType=member.mime
-        if(member.method=="hls-finite")return finiteStream(context,source,locator,referer,destination,stop)
         val mediaKind=kind(mediaType)
-        val worker=transport(context,source,stop)
+        val resolution=if(member.method=="publisher-archive"){
+            require(mediaKind==MediaKind.ARCHIVE)
+            val provider=opt(details,"publisherArchiveProvider")?:throw IOException("Selected archive bridge lost its publisher identity")
+            // Reuse the existing selected-link resolver directly. This
+            // operation only resolves a file the publisher already links;
+            // it does not start gallery synchronization or publication.
+            active(stop)
+            HttpClient(context).resolveOriginalTarget(landing,publisherReferer,provider).also{
+                active(stop)
+                require(AdaptiveProviderUrl.parse(it.url)!=null){"Archive publisher did not expose a public HTTPS original"}
+            }
+        }else null
+        val locator=resolution?.url?:landing
+        val referer=resolution?.publisherReferer?.takeIf{AdaptiveProviderUrl.parse(it)!=null}?:publisherReferer
+        if(member.method=="hls-finite")return finiteStream(context,source,locator,referer,destination,stop)
+        if(member.method=="segment-video")return NexusDownloadV11Segmented.retrieve(context,source.url,locator,referer,
+            opt(JSONObject(work.metadata),"originalAudioLanguage")?:opt(meta(source),"originalAudioLanguage"),destination,stop)
+        val worker=if(resolution!=null)AdaptiveProviderTransport(context,referer,{!stop()&&!Thread.currentThread().isInterrupted})
+            else transport(context,source,stop)
         val subtitle=mediaType in subtitleTypes
         val probed=if(subtitle)null else (worker.verify(AdaptiveCandidate(locator,referer,mediaKind,fileFormat=AdaptiveFileFormat.fromMime(mediaType)))
             ?:throw IOException("Publisher does not expose a verified original of the selected type"))
         if(probed!=null){
-            require(probed.mime==mediaType){
+            require(probed.mime==mediaType||resolution!=null&&mediaKind==MediaKind.ARCHIVE&&kind(probed.mime)==MediaKind.ARCHIVE){
                 "Publisher original format differs from the selected member"
             }
             if(member.bytes!=null&&probed.expectedBytes!=null)require(member.bytes==probed.expectedBytes){"Original extent differs from recorded membership"}
         }
-        val expected=member.bytes?:probed?.expectedBytes
+        resolution?.expectedBytes?.let{size->
+            require((member.bytes==null||member.bytes==size)&&(probed?.expectedBytes==null||probed.expectedBytes==size)){"Archive share extent changed after selection"}
+        }
+        val expected=resolution?.expectedBytes?:member.bytes?:probed?.expectedBytes
         val media=MediaRef(SourceId.ADAPTIVE,member.id,work.id,details.optInt("index"),locator,locator,referer,
             probed?.mime?:mediaType,mediaKind,expectedOriginalWidth=probed?.width,expectedOriginalHeight=probed?.height,
             expectedOriginalBytes=expected,observedTag=probed?.observedTag)
@@ -686,6 +720,7 @@ internal object NexusDownloadV11Web : Adapter {
             val known=readReceipt(seal)
             if(known!=null&&known.optString("member")==member.id&&known.optLong("bytes")==destination.length()&&
                 known.optString("sha256")==hash(destination,stop)&&
+                (resolution?.expectedMd5==null||known.optString("publisherMd5").equals(resolution.expectedMd5,true))&&
                 (probed?.observedTag==null||known.optString("observedTag")==probed.observedTag)&&
                 (member.sha256==null||known.optString("sha256").equals(member.sha256,true))&&
                 (expected==null||expected==destination.length())){
@@ -698,6 +733,7 @@ internal object NexusDownloadV11Web : Adapter {
         val ready=readReceipt(File(destination.parentFile,destination.name+".verified"))
         if(part.isFile&&ready!=null&&ready.optString("member")==member.id&&ready.optLong("bytes")==part.length()&&
             ready.optString("sha256")==hash(part,stop)&&(expected==null||expected==part.length())&&
+            (resolution?.expectedMd5==null||ready.optString("publisherMd5").equals(resolution.expectedMd5,true))&&
             (probed?.observedTag==null||ready.optString("observedTag")==probed.observedTag)&&
             (member.sha256==null||ready.optString("sha256").equals(member.sha256,true))){
             verifyPayload(part,if(subtitle)null else media,mediaType,stop);atomically(part,destination);journal.delete();return destination
@@ -769,7 +805,15 @@ internal object NexusDownloadV11Web : Adapter {
             verifyPayload(part,if(subtitle)null else media,mediaType,stop)
             val sha=hash(part,stop)
             require(member.sha256==null||member.sha256.equals(sha,true)){"Publisher source digest mismatch"}
-            writeReceipt(File(destination.parentFile,destination.name+".verified"),JSONObject().put("member",member.id).put("bytes",part.length()).put("sha256",sha).put("observedTag",probed?.observedTag))
+            val publisherMd5=resolution?.expectedMd5?.let{expectedMd5->
+                val observed=MessageDigest.getInstance("MD5")
+                part.inputStream().buffered().use{input->
+                    val buffer=ByteArray(256*1024)
+                    while(true){active(stop);val n=input.read(buffer);if(n<0)break;if(n>0)observed.update(buffer,0,n)}
+                }
+                hex(observed.digest()).also{require(it.equals(expectedMd5,true)){"Selected share original digest mismatch"}}
+            }
+            writeReceipt(File(destination.parentFile,destination.name+".verified"),JSONObject().put("member",member.id).put("bytes",part.length()).put("sha256",sha).put("observedTag",probed?.observedTag).put("publisherMd5",publisherMd5))
             atomically(part,destination)
             journal.delete()
             return destination
@@ -935,7 +979,14 @@ internal object NexusDownloadV11Web : Adapter {
     }
 
     override fun outputs(context:Context,source:Source,work:Work,files:Map<String,File>,directory:File,stop:()->Boolean):List<Output>{
-        if(work.module!="Cosplays")return super<Adapter>.outputs(context,source,work,files,directory,stop)
+        fun companionOutput(member:Member,file:File):Output?=if(member.method=="segment-video"){
+            NexusDownloadV11Segmented.subtitle(file,stop)?.let{subtitle->
+                val name=member.name.substringBeforeLast('.')+".en.vtt"
+                Output(subtitle,name,"text/vtt",member.destinationModule?:work.module,listOf(member.id),name)
+            }
+        }else null
+        if(work.module!="Cosplays")return super<Adapter>.outputs(context,source,work,files,directory,stop)+
+            work.members.mapNotNull{member->companionOutput(member,checkNotNull(files[member.id]))}
         val result=ArrayList<Output>()
         val hashes=hashMapOf<String,Int>()
         val expected=JSONObject(work.metadata)
@@ -950,60 +1001,47 @@ internal object NexusDownloadV11Web : Adapter {
                     val at=hashes.getValue(sha)
                     require(at>=0);val old=result[at];result[at]=old.copy(memberIds=old.memberIds+member.id)
                 }
+                companionOutput(member,file)?.let{result+=it}
                 continue
             }
-            require(member.mime=="application/zip"){"Flat Cosplay delivery requires verified original photos/videos or an intact ZIP of those originals"}
+            require(kind(member.mime)==MediaKind.ARCHIVE){"Flat Cosplay delivery requires verified original photos/videos or an intact supported archive of those originals"}
             val folder=File(directory,"expanded-"+member.id)
             require(folder.canonicalFile==folder.absoluteFile&&(folder.isDirectory||folder.mkdirs()))
             var count=0;var photos=0;var videos=0
-            ZipFile(file).use{archive->
-                val names=hashSetOf<String>()
-                for(entry in archive.entries().asSequence()){
-                    active(stop)
-                    if(entry.isDirectory)continue
-                    // Archive member names are identity inputs only. Never
-                    // resolve them as local paths or create archive subfolders.
-                    val name=entry.name
-                    require(!name.startsWith("/")&&!name.startsWith("\\")&&name.split('/','\\').none{it==".."||it=="."}&&
-                        !name.contains('\u0000')&&names.add(name)){"Unsafe or ambiguous source archive member"}
-                    val m=mime("https://archive.invalid/"+URI(null,null,"/"+name.substringAfterLast('/'),null).rawPath.trimStart('/'))?:continue
-                    if(!m.startsWith("image/")&&!m.startsWith("video/"))continue
-                    require(entry.size>0&&entry.crc>=0){"Source archive contains an unverified media member extent"}
-                    val id=digest(member.id+"\n"+name)
-                    val outputName=filename(name.substringAfterLast('/').substringBeforeLast('.'),id,extension(m,"https://archive.invalid/"+URI(null,null,"/"+name.substringAfterLast('/'),null).rawPath.trimStart('/')))
-                    val target=File(folder,outputName);val part=File(folder,outputName+".part")
-                    val crc=CRC32()
-                    GalleryRangePolicy.requireSpace(folder.usableSpace,entry.size,part.length())
-                    archive.getInputStream(entry).buffered().use{input->java.io.FileOutputStream(part).use{out->
-                        val buffer=ByteArray(256*1024);var nBytes=0L
-                        while(true){active(stop);val n=input.read(buffer);if(n<0)break;if(n==0)continue
-                            nBytes+=n;require(nBytes<=entry.size);crc.update(buffer,0,n);out.write(buffer,0,n)}
-                        require(nBytes==entry.size&&crc.value==entry.crc){"Source archive media failed extent or CRC verification"}
-                        out.fd.sync()
-                    }}
-                    val prefix=part.inputStream().use{it.readNBytes(AdaptiveProviderTransport.PROBE_BYTES)}
-                    OriginalPayloadVerifier.verifyArchiveMember(kind(m),part.length(),entry.size,prefix,prefix.size)
-                    if(m.startsWith("image/")){
-                        val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                        android.graphics.BitmapFactory.decodeFile(part.path,bounds)
-                        require(bounds.outWidth>0&&bounds.outHeight>0)
-                        android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(part)){decoder,_,_->
-                            decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
-                            decoder.setOnPartialImageListener{false}
-                            decoder.setTargetSampleSize(Integer.highestOneBit((maxOf(bounds.outWidth,bounds.outHeight)/512).coerceAtLeast(1)))
-                        }.recycle();photos++
-                    }else{verifyVideo(part,null);videos++}
-                    count++
-                    val sha=hash(part,stop)
-                    if(!hashes.containsKey(sha)){
-                        hashes[sha]=result.size
-                        if(target.exists())require(target.delete())
-                        atomically(part,target)
-                        result+=Output(target,outputName,m,"Cosplays",listOf(member.id),outputName)
-                    }else{
-                        val at=hashes.getValue(sha);require(at>=0)
-                        val old=result[at];result[at]=old.copy(memberIds=(old.memberIds+member.id).distinct());part.delete()
-                    }
+            val archiveMetadata=JSONObject(member.metadata)
+            val password=opt(archiveMetadata,"publisherArchivePassword")?:opt(meta(source),"archivePassword")
+            fun archiveMime(name:String)=mime("https://archive.invalid/"+URI(null,null,"/"+name.substringAfterLast('/'),null).rawPath.trimStart('/'))
+            NexusDownloadV11ArchiveTransport.extract(file,folder,password,stop,{name->
+                val observed=archiveMime(name)
+                observed!=null&&(observed.startsWith("video/")||observed.startsWith("image/")&&!archiveMetadata.optBoolean("archiveVideosOnly"))
+            }){entry->
+                val name=entry.originalPath.replace('\\','/')
+                val m=checkNotNull(archiveMime(name))
+                val id=digest(member.id+"\n"+name)
+                val outputName=filename(name.substringAfterLast('/').substringBeforeLast('.'),id,extension(m,"https://archive.invalid/"+URI(null,null,"/"+name.substringAfterLast('/'),null).rawPath.trimStart('/')))
+                val target=File(folder,outputName);val part=entry.file
+                val prefix=part.inputStream().use{it.readNBytes(AdaptiveProviderTransport.PROBE_BYTES)}
+                OriginalPayloadVerifier.verifyArchiveMember(kind(m),part.length(),entry.bytes,prefix,prefix.size)
+                if(m.startsWith("image/")){
+                    val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                    android.graphics.BitmapFactory.decodeFile(part.path,bounds)
+                    require(bounds.outWidth>0&&bounds.outHeight>0)
+                    android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(part)){decoder,_,_->
+                        decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                        decoder.setOnPartialImageListener{false}
+                        decoder.setTargetSampleSize(Integer.highestOneBit((maxOf(bounds.outWidth,bounds.outHeight)/512).coerceAtLeast(1)))
+                    }.recycle();photos++
+                }else{verifyVideo(part,null);videos++}
+                count++
+                val sha=entry.sha256
+                if(!hashes.containsKey(sha)){
+                    hashes[sha]=result.size
+                    if(target.exists())require(target.delete())
+                    atomically(part,target)
+                    result+=Output(target,outputName,m,"Cosplays",listOf(member.id),outputName)
+                }else{
+                    val at=hashes.getValue(sha)
+                    val old=result[at];result[at]=old.copy(memberIds=(old.memberIds+member.id).distinct())
                 }
             }
             val metadata=JSONObject(member.metadata)

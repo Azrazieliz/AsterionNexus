@@ -50,6 +50,10 @@ internal object TorrentV11Transport {
             }
             require(TorrentRelease.digest(file.readBytes())==sha)
         }
+        val index=File(root(c),"metadata-"+parsed.infoHashHex+".json")
+        com.asterion.nexus.NexusPublicationLock.withObjectLock(c.filesDir,"torrent-metadata",parsed.infoHashHex,{Thread.currentThread().isInterrupted}){
+            write(index,JSONObject().put("descriptor",sha).put("infoDigest",parsed.infoSha256))
+        }
         return sha to parsed
     }
     private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Torrent request paused")}
@@ -98,11 +102,15 @@ internal object TorrentV11Transport {
     }
     fun resolveMagnet(c:Context,magnet:String,stop:()->Boolean):Pair<String,BencodedTorrentManifest.Manifest>{
         val info=TorrentMetadataBridge.normalizedHexInfoHash(magnet)?:error("Unsupported magnet identity")
-        // Reuse already collected exact descriptor metadata without peer IO.
-        root(c).listFiles().orEmpty().filter{it.name.endsWith(".torrent")}.forEach{file->
-            active(stop);runCatching{file.readBytes()}.getOrNull()?.let{bytes->
-                val parsed=runCatching{BencodedTorrentManifest.parse(bytes)}.getOrNull()
-                if(parsed?.infoHashHex==info&&file.name==TorrentRelease.digest(bytes)+".torrent")return TorrentRelease.digest(bytes) to parsed
+        // A digest-bound locator avoids rescanning every flat descriptor.
+        val known=read(File(root(c),"metadata-"+info+".json"))
+        if(known!=null){
+            active(stop)
+            val sha=known.getString("descriptor");val file=descriptor(c,sha)
+            if(file.isFile){
+                val bytes=file.readBytes();val parsed=BencodedTorrentManifest.parse(bytes)
+                require(TorrentRelease.digest(bytes)==sha&&parsed.infoHashHex==info&&parsed.infoSha256==known.getString("infoDigest"))
+                return sha to parsed
             }
         }
         val row=request(c,JSONObject().put("operation","metadata").put("magnet",magnet).put("infohash",info),stop)
@@ -180,6 +188,16 @@ internal object TorrentV11Transport {
         val gate=TorrentSafetyGate.begin(c)
         require(gate.allowed){gate.reason}
         var handle:org.libtorrent4j.TorrentHandle?=null
+        var shutdownAttempted=false
+        fun shutdown(){
+            // Retain the per-info lease through actual JNI shutdown. A
+            // paused handle alone is not proof native piece writes ended.
+            if(shutdownAttempted)return
+            shutdownAttempted=true
+            runCatching{handle?.pause()}
+            TorrentTransfers.stopSessionWhenIdle()
+            TorrentSafetyGate.finished(c)
+        }
         try{
             val session=TorrentTransfers.session(c)
             return if(body.getString("operation")=="metadata"){
@@ -203,6 +221,7 @@ internal object TorrentV11Transport {
                     var lock=tryLease(lease)
                     while(lock==null){active(::stop);beat("waiting-shared-pieces",wanted=member.size);Thread.sleep(500);lock=tryLease(lease)}
                     checkNotNull(lock).use{
+                        try{
                         // Another lane may have verified this exact member
                         // while waiting. Reuse it rather than starting JNI
                         // traffic again.
@@ -250,15 +269,11 @@ internal object TorrentV11Transport {
                             .put("path",member.path).put("bytes",member.size).put("sha256",digest).put("pieceVerified",true).put("seedingStopped",true)
                             .put("review",review).put("malwareCleared",false))
                         JSONObject()
+                        }finally{shutdown()}
                     }
                 }
             }
-        }finally{
-            runCatching{handle?.pause()}
-            // Complete the crash marker only after actual JNI shutdown.
-            TorrentTransfers.stopSessionWhenIdle()
-            TorrentSafetyGate.finished(c)
-        }
+        }finally{shutdown()}
     }
 
     fun terminal(c:Context,token:String,result:JSONObject?,error:Throwable?){
@@ -266,6 +281,12 @@ internal object TorrentV11Transport {
         val row=result?:JSONObject().put("error",error?.message?:error?.javaClass?.simpleName?:"Native transfer interrupted")
         row.put("token",token).put("infohash",body.getString("infohash")).put("state",if(error==null)"complete"else "failed").put("updated",System.currentTimeMillis())
         write(control(c,token,".state"),row)
+        // The requesting lane already departed on cancellation. Its
+        // ephemeral control messages are no longer useful.
+        val cancelled=control(c,token,".cancelled")
+        if(cancelled.isFile){
+            control(c,token,".json").delete();control(c,token,".state").delete();cancelled.delete()
+        }
     }
 }
 
@@ -277,7 +298,7 @@ abstract class TorrentV11Service:Service(){
     override fun onBind(intent:Intent?):IBinder?=null
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         latest=startId;val token=intent?.getStringExtra("token")?:return START_NOT_STICKY
-        val manager=getSystemService(NotificationManager::class.java)
+        val manager=checkNotNull(getSystemService(NotificationManager::class.java))
         manager.createNotificationChannel(NotificationChannel("nexus_torrent_v11","Nexus torrent acquisition",NotificationManager.IMPORTANCE_LOW))
         val notice=Notification.Builder(this,"nexus_torrent_v11").setContentTitle("Nexus · Torrents")
             .setContentText("Verifying and acquiring selected originals").setSmallIcon(android.R.drawable.stat_sys_download)

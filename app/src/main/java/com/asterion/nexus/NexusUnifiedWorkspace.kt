@@ -209,7 +209,7 @@ fun NexusWorkspace(
 ){
     when(section){
         "EpisodeAssembly"->NexusEpisodeAssemblyPane(onLibraryRefresh)
-        "Modules","Suggestions","Search","Indexed sources","Creators","Transfers"->key("download-v11",section){NexusDownloadV11Pane(section,onCoreRoute)}
+        "Modules","Suggestions","Search","Indexed sources","Creators","Transfers"->key("download-v11",section){NexusDownloadV11Pane(section,onCoreRoute,onOpen)}
         // Different saved-state keys and different entry points. A private
         // query cannot become an external draft when switching destinations.
         "Library:Search"->key("library-only"){NexusPrivateSearch(onOpen,onSearchFolder,onCoreRoute)}
@@ -229,7 +229,7 @@ fun NexusWorkspace(
             com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
         else -> {
             if(section.startsWith("Download:")||section.startsWith("Acquire:")||section.startsWith("Indexed sources:"))
-                key("download-v11",section){NexusDownloadV11Pane(section,onCoreRoute)}
+                key("download-v11",section){NexusDownloadV11Pane(section,onCoreRoute,onOpen)}
             else if (section.startsWith("Core:")&&com.ailm.android.ui.navigation.AppDestination.entries.any{it.name==section.substringAfter(":")}) com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
             else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){TextButton(onClick={onCoreRoute("Modules")}){Text("Destination unavailable · Return to modules")}}
         }
@@ -1475,119 +1475,18 @@ internal fun IndexedItem.nexusEntry()=NexusUnifiedEntry(title,
 /** Every candidate either reaches an existing original resolver/queue or reports
  * why it cannot be submitted. No browser launch is used as a download result. */
 internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry):String{
-    check(!item.reviewCurrentPost){SourceIndexParser.TEMPORARY_ORIGINAL}
     val url=requireNotNull(item.web){"No original source selected"}
     require(!RegistrationMedia.removedGallerySource(url,item.origin,item.indexedPublisher)){
         RegistrationMedia.GALLERY_SOURCE_REMOVED
     }
-    require(url.startsWith("https://")||url.startsWith("magnet:?",true)){"Only HTTPS or supported torrent originals"}
-    NexusDownloadRecovery.power(activity)
-    val requestedArea=item.area.uppercase(java.util.Locale.ROOT)
-    val area=com.azrael.pixivdumpsync.SelectedOriginalDestination.areaForUrl(url,requestedArea)
-        ?:requestedArea
+    val area=item.area.uppercase(java.util.Locale.ROOT)
     val source=item.origin.takeIf{SourceIndexParser.safe(it)}?:url
-    item.publisherBook?.let{offer->
-        if(item.queued)return "Already submitted. Check Downloads for publication status."
-        check(area==requestedArea&&source==item.origin&&item.filename==offer.name){
-            "Publisher selection changed. Refresh the catalogue and choose the file again."
-        }
-        val ownership=runInterruptible(Dispatchers.IO){NexusLibraryOwnership.state(activity.applicationContext,
-            NexusLibraryOwnership.Request(area,url,offer.name,item.title))}
-        if(ownership==NexusLibraryOwnership.State.OWNED)return "This edition is already in Library"
-        val queued=withContext(Dispatchers.IO){
-            SourceIndex.submitPublisherBook(activity.applicationContext,IndexedItem(url,item.title,item.preview,source,
-                area,item.kind,offer.discoveredAt,false,filename=offer.name,publisherBook=offer))
-        }
-        return if(queued)"Edition queued for TeraBox · file verification pending" else "This edition is already tracked"
-    }
-    if (AdaptiveProviderActions.isItem(item.kind))
-        return AdaptiveProviderActions.acquire(activity, source, url, item.title)
-    if (AdultGalleryActions.isAlbum(source, url))
-        return AdultGalleryActions.selectedGallery(activity, source, url, item.title)
     val plan=NexusProviderDispatch.route(url,area,item.kind,item.filename,item.queued,
         recordedOrigin=source,indexedPublisher=item.indexedPublisher)
-    if(plan in setOf(NexusProviderDispatch.Route.PUBLIC_FILE,NexusProviderDispatch.Route.MODEL_ORIGINAL)||
-        plan==NexusProviderDispatch.Route.WEB_VIDEO&&TeraBoxRemoteOriginals.verifiedPublicFileLink(url)){
-        val ownership=runInterruptible(Dispatchers.IO){NexusLibraryOwnership.state(activity.applicationContext,
-            NexusLibraryOwnership.Request(area,url,item.filename.orEmpty(),item.title))}
-        if(ownership==NexusLibraryOwnership.State.OWNED)return "Already in Library"
-    }
-    // A public image/video may already be imported in the selected TeraBox
-    // account. Never start the parallel Android/provider path on reselection.
-    val genericMedia=when{
-        area=="ARTWORK"&&plan==NexusProviderDispatch.Route.PUBLIC_FILE->"images"
-        area=="VIDEOS"&&plan==NexusProviderDispatch.Route.WEB_VIDEO->"videos"
-        else->null
-    }
-    if(genericMedia!=null&&AsterionSearchHub.stablePublicLink(url)){
-        val account=NexusCloudPublication.directDestination(activity)
-        if(account!=null){
-            val existing=runInterruptible(Dispatchers.IO){
-                com.azrael.pixivdumpsync.TeraBoxRemoteQueue(activity.applicationContext).use{cloudQueue->
-                    cloudQueue.reopenTrackedSelection(activity.applicationContext,url,genericMedia,account)
-                }
-            }
-            if(existing!=null)return existing.detail
-        }
-    }
-    when(plan){
-        NexusProviderDispatch.Route.ALREADY_TRACKED->return "Already submitted. Check Acquisition activity for publication status."
-        NexusProviderDispatch.Route.TORRENT->{
-            val folder=when(area){"VIDEOS"->"Videos";"BOOKS"->"Books";"ASSETS","KOIKATSU"->"Assets";else->"Games"}
-            withContext(Dispatchers.Main){ResourceDownloads.route(activity,url,folder)}
-            return "Torrent file selection requested; transfer and security verification pending"
-        }
-        NexusProviderDispatch.Route.GALLERY->{
-            val owner=source.takeIf{ApprovedCosplayActions.isGalleryPage(url)}
-                ?:error("Choose the exact publisher gallery, not a preview")
-            check(ApprovedCosplayActions.enqueueExactOriginal(activity,owner,url,item.title)){"Gallery original request not accepted"}
-            return "Selected gallery queued · original count and verification pending"
-        }
-        NexusProviderDispatch.Route.BOOK_SERIES->{
-            val created=NovelEpubService.enqueue(activity,url,item.title)
-            return if(created)"Book archive requested; verification pending" else "Book already tracked"
-        }
-        NexusProviderDispatch.Route.COMIC_SERIES->{
-            require(!ChapterScraper.isSingleChapter(url)){"Select the complete comic series, not one chapter"}
-            ChapterQueue(activity).use{it.enqueue(url,item.title)}
-            ChapterArchives.start(activity)
-            return "Complete comic requested; verification pending"
-        }
-        NexusProviderDispatch.Route.NATIVE_VIDEO->{
-            if(com.asterion.videoflow.HentaiHavenEpisodeSource.isSeries(url)){
-                check(withContext(Dispatchers.Main){SelectedVideoRouter.request(activity,url,item.title,area)}){"Selected series is unavailable"}
-                return "Choose an episode from this series"
-            }
-            return runInterruptible(Dispatchers.IO){SelectedVideoRouter.enqueueOriginal(activity.applicationContext,url,item.title)}
-        }
-        NexusProviderDispatch.Route.WEB_VIDEO->{
-            if(area=="VIDEOS"&&item.indexedPublisher==null){
-                val shared=com.asterion.videoflow.NexusDirectAcquisitionWorker.submitSharedPublicResult(
-                    activity.applicationContext,url,item.title,item.origin,item.filename)
-                if(shared!=null)return "Selected video is tracked in Downloads"
-            }
-            return runInterruptible(Dispatchers.IO){SelectedVideoRouter.enqueueOriginal(activity.applicationContext,url,item.title)}
-        }
-        NexusProviderDispatch.Route.PUBLIC_FILE,NexusProviderDispatch.Route.MODEL_ORIGINAL->{
-            val suggested=com.azrael.pixivdumpsync.SelectedOriginalDestination.filenameForSelection(
-                url,item.filename,Uri.parse(url).lastPathSegment?:item.title)
-            val name=if(plan==NexusProviderDispatch.Route.MODEL_ORIGINAL)
-                com.azrael.pixivdumpsync.ModelOriginalPayloadFormat.filename(activity.applicationContext,url,item.title,suggested)
-                else suggested
-            val destination=com.azrael.pixivdumpsync.SelectedOriginalDestination.areaForName(name,area)
-                ?:area
-            val accepted=com.azrael.pixivdumpsync.NexusDownloadStaging.enqueue(
-                activity.applicationContext,url,
-                com.azrael.pixivdumpsync.ModuleOriginalAgents.folder(destination),
-                name,source.takeIf{it.isNotBlank()})
-            return if(accepted!=null) "Acquisition queued for TeraBox" else "This original is already tracked"
-        }
-        NexusProviderDispatch.Route.AUTHORIZED_ITEM->{
-            val indexed=IndexedItem(url,item.title,item.preview,source,area,item.kind,System.currentTimeMillis(),false)
-            withContext(Dispatchers.Main){AuthenticatedItemDownloader.download(activity,indexed)}
-            return "Native original resolution requested; access and verification pending"
-        }
-    }
+    val target=if(plan==NexusProviderDispatch.Route.TORRENT||url.startsWith("magnet:",true))"Torrents"
+        else NexusDownloadV11Ingress.module(com.azrael.pixivdumpsync.SelectedOriginalDestination.areaForUrl(url,area)?:area)
+    withContext(Dispatchers.Main){NexusDownloadV11Ingress.review(activity,url,target)}
+    return "Review the selected work in Download"
 }
 
 @Composable

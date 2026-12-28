@@ -273,13 +273,7 @@ internal object NexusPublicationFolders {
     private fun wakeUnrouted(context:Context,account:NduSettings.UploadAccount,category:String){
         NduCloudQueue(context).use{it.retryUnroutedCategory(account.scope,category)}
         TeraBoxRemoteQueue(context).use{it.retryUnroutedCategory(account.scope,category)}
-        runCatching{DirectDownloadRetry.destinationAvailable(context,account,category)}
-        if(category=="books"&&com.azrael.pixivdumpsync.NovelEpubQueue(context).use{it.restoreStorage(account.scope);it.next()!=null}){
-            com.azrael.pixivdumpsync.NovelEpubService.ensure(context)
-            com.azrael.pixivdumpsync.NovelEpubService.schedule(context)
-        }
-        if(category=="comics"&&com.azrael.pixivdumpsync.ChapterQueue(context).use{it.restoreStorage(account.scope);it.next()!=null})
-            com.azrael.pixivdumpsync.ChapterArchives.schedule(context)
+        NexusDownloadV11Runtime.kick(context)
     }
     /** Core's media-category correction resolves existing folders only.
      * Never create a path as a side effect of identifying a Character.

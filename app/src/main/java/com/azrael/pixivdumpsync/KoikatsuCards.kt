@@ -13,7 +13,7 @@ import java.io.*
 import kotlin.concurrent.thread
 
 data class KoikatsuCard(val name:String,val author:String,val download:String,
-                         val source:String,val page:String,val preview:String?=null)
+                         val source:String,val page:String,val preview:String?=null,val originalBytes:Long?=null)
 object KoikatsuCards {
     private fun encode(s:String)=URLEncoder.encode(s,"UTF-8")
     internal fun parseBepis(json:String):List<KoikatsuCard>{
@@ -33,8 +33,15 @@ object KoikatsuCards {
             // Verified BepisDB frontend thumbnail endpoint. Loading a full
             // 22+ MiB card for each search tile previously stalled Android.
             val thumbnail="https://db.bepis.moe/card/thumb/"+key+"_thumb.webp"
+            // Only a publisher field explicitly scoped to the original and
+            // expressed in bytes is admissible. A thumbnail extent, display
+            // size, legacy unitless size or guessed card average is not.
+            val declared=listOf("originalBytes","originalSizeBytes","originalFileSizeBytes","fileSizeBytes")
+                .mapNotNull{field->(card.opt(field) as? Number)?.let{n->
+                    runCatching{java.math.BigDecimal(n.toString()).longValueExact()}.getOrNull()?.takeIf{it>0}
+                }}.distinct().singleOrNull()
             KoikatsuCard(name,author,png,"BepisDB",
-                "https://db.bepis.moe/koikatsu/view/"+id,thumbnail)
+                "https://db.bepis.moe/koikatsu/view/"+id,thumbnail,declared)
         }
     }
     private fun safe(url:String):Boolean=runCatching{

@@ -79,38 +79,39 @@ internal class NexusDownloadV11XSession(private val app:Context,private val stop
             Thread.sleep(300)
         }
     }
-    fun following():Pair<String,List<NexusDownloadV11ArtCatalogue.Artist>>{
+    data class FollowingPage(val account:String,val owner:String,val artists:List<NexusDownloadV11ArtCatalogue.Artist>,
+                             val cursor:String,val next:String?,val total:Int,val terminal:Boolean)
+    fun followingPage(cursor:String?):FollowingPage{
         load("https://x.com/home")
         val owner=waitPacket("window.__nexusFollowingReader?.status('') || ''"){it.optString("profile").matches(Regex("/[A-Za-z0-9_]{1,15}"))}
             .getString("profile").trim('/')
         load("https://x.com/$owner/following")
-        var cursor="";var requested=false;var account:String?=null;var total:Int?=null
-        val seen=linkedMapOf<String,NexusDownloadV11ArtCatalogue.Artist>();val cursors=hashSetOf<String>()
-        while(true){
-            val q=JSONObject.quote(cursor)
-            val packet=waitPacket("window.__nexusFollowingReader?.status($q) || ''"){p->
+        val first=waitPacket("window.__nexusFollowingReader?.status('') || ''"){p->
+            if(p.optString("problem").isNotBlank())throw IOException(p.getString("problem"))
+            p.optString("profile").trim('/').equals(owner,true)&&p.optJSONObject("page")!=null
+        }.getJSONObject("page")
+        val requested=cursor.orEmpty()
+        val packet=if(requested.isBlank())first else{
+            val q=JSONObject.quote(requested)
+            evaluate("window.__nexusFollowingReader?.next($q); ''")
+            waitPacket("window.__nexusFollowingReader?.status($q) || ''"){p->
                 if(p.optString("problem").isNotBlank())throw IOException(p.getString("problem"))
-                if(p.optString("profile").trim('/').equals(owner,true)&&p.optJSONObject("page")!=null)true
-                else{if(cursor.isNotEmpty()&&!requested&&!p.optBoolean("pending")){evaluate("window.__nexusFollowingReader?.next($q); ''");requested=true};false}
+                p.optString("profile").trim('/').equals(owner,true)&&p.optJSONObject("page")!=null
             }.getJSONObject("page")
-            val actual=packet.getString("account")
-            require(actual.matches(Regex("[1-9][0-9]*"))&&packet.getString("owner").equals(owner,true)&&packet.getString("cursor")==cursor)
-            if(account==null)account=actual else require(account==actual)
-            if(!packet.isNull("total")){val declared=packet.getInt("total");if(total!=null)require(total==declared);total=declared}
-            val users=packet.getJSONArray("users")
-            for(i in 0 until users.length()){
-                active();val u=users.getJSONObject(i);val id=u.getString("id");val handle=u.getString("handle")
-                require(id.matches(Regex("[1-9][0-9]*"))&&handle.matches(Regex("[A-Za-z0-9_]{1,15}")))
-                val item=NexusDownloadV11ArtCatalogue.Artist(id,handle,JSONObject().put("profile","https://x.com/$handle"))
-                seen[id]?.let{require(it.handle.equals(handle,true))};seen[id]=item
-            }
-            if(packet.getBoolean("terminal")){
-                require(total!=null&&total==seen.size){"X Following terminal count not independently reconciled; previous list unchanged"}
-                return checkNotNull(account) to seen.values.toList()
-            }
-            cursor=packet.getString("next");require(cursor.isNotBlank()&&cursors.add(cursor)){"X Following cursor repeated"}
-            requested=false
         }
+        val account=packet.getString("account")
+        require(account==first.getString("account")&&account.matches(Regex("[1-9][0-9]*"))&&
+            packet.getString("owner").equals(owner,true)&&packet.getString("cursor")==requested)
+        require(!packet.isNull("total")&&!first.isNull("total")&&packet.getInt("total")==first.getInt("total")){"X Following total not independently established"}
+        val users=packet.getJSONArray("users")
+        val rows=(0 until users.length()).map{i->
+            active();val u=users.getJSONObject(i);val id=u.getString("id");val handle=u.getString("handle")
+            require(id.matches(Regex("[1-9][0-9]*"))&&handle.matches(Regex("[A-Za-z0-9_]{1,15}")))
+            NexusDownloadV11ArtCatalogue.Artist(id,handle,JSONObject().put("profile","https://x.com/$handle"))
+        }
+        val terminal=packet.getBoolean("terminal");val next=packet.optString("next").ifBlank{null}
+        require(terminal||next!=null&&next!=requested){"X Following continuation unavailable"}
+        return FollowingPage(account,owner,rows,requested,next,packet.getInt("total"),terminal)
     }
     fun timeline(search:String?,cursor:String?):JSONObject{
         val kind=if(search==null)"HomeTimeline" else "SearchTimeline"

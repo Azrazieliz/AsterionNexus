@@ -78,6 +78,9 @@ object NovelEpubService {
         return fresh
     }
     fun ensure(context:Context){
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredDirectWorker()){
+            com.asterion.nexus.NexusDownloadV11Runtime.kick(context);return
+        }
         if(!AppPower.enabled(context))return
         val jobs=context.getSystemService(JobScheduler::class.java)
         if(jobs.allPendingJobs.none{it.id==PERIODIC}){
@@ -89,6 +92,9 @@ object NovelEpubService {
     }
     internal fun scheduleTicket()=scheduleEpoch.get()
     @Synchronized fun schedule(context:Context,delayMs:Long=1000L,ticket:Long?=null){
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredDirectWorker()){
+            com.asterion.nexus.NexusDownloadV11Runtime.kick(context);return
+        }
         // Replacing the running JobScheduler id cancels its worker. It
         // checks for more due work again after dropping ownership. Don't
         // let a delayed tail wake replace an intervening immediate enqueue.

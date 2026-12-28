@@ -9,7 +9,7 @@ import org.json.JSONArray
 /** Reopenable source metadata (not a downloader or independent queue).
  * Complete roster snapshots are immutable while the common engine has a
  * pagination cursor. An incomplete external enumeration never unfollows. */
-internal class NexusDownloadV11ArtCatalogue(context:Context):SQLiteOpenHelper(context.applicationContext,"nexus-art-source-v11.db",null,4) {
+internal class NexusDownloadV11ArtCatalogue(context:Context):SQLiteOpenHelper(context.applicationContext,"nexus-art-source-v11.db",null,5) {
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE roster(source TEXT NOT NULL,account TEXT NOT NULL,revision TEXT NOT NULL,artist TEXT NOT NULL,handle TEXT NOT NULL,metadata TEXT NOT NULL, PRIMARY KEY(source,account,revision,artist))")
         db.execSQL("CREATE TABLE roster_head(source TEXT NOT NULL,account TEXT NOT NULL,revision TEXT NOT NULL,observed INTEGER NOT NULL, PRIMARY KEY(source,account))")
@@ -22,8 +22,9 @@ internal class NexusDownloadV11ArtCatalogue(context:Context):SQLiteOpenHelper(co
         db.execSQL("CREATE TABLE IF NOT EXISTS x_coverage(source TEXT NOT NULL,account TEXT NOT NULL,artist TEXT NOT NULL,head INTEGER NOT NULL, PRIMARY KEY(source,account,artist))")
         db.execSQL("CREATE TABLE IF NOT EXISTS x_pending(source TEXT NOT NULL,account TEXT NOT NULL,artist TEXT NOT NULL,post TEXT NOT NULL, PRIMARY KEY(source,account,artist,post))")
         db.execSQL("CREATE TABLE IF NOT EXISTS profile_relation(pixiv_id TEXT NOT NULL,x_id TEXT NOT NULL,x_handle TEXT NOT NULL,pixiv_url TEXT NOT NULL,x_url TEXT NOT NULL,observed INTEGER NOT NULL, PRIMARY KEY(pixiv_id,x_id))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS roster_candidate_page(source TEXT NOT NULL,account TEXT NOT NULL,run TEXT NOT NULL,page_key TEXT NOT NULL,digest TEXT NOT NULL, PRIMARY KEY(source,account,run,page_key))")
     }
-    override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){if(oldVersion<4)coverageTables(db)}
+    override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){if(oldVersion<5)coverageTables(db)}
     fun latestAccount(source:String):String?=readableDatabase.rawQuery("SELECT account FROM roster_head WHERE source=? ORDER BY observed DESC LIMIT 1",arrayOf(source)).use{r->if(r.moveToFirst())r.getString(0)else null}
     fun seen(source:String,account:String,artist:String):Set<String> =readableDatabase.rawQuery("SELECT post FROM observed_post WHERE source=? AND account=? AND artist=?",
         arrayOf(source,account,artist)).use{r->buildSet{while(r.moveToNext())add(r.getString(0))}}
@@ -89,6 +90,45 @@ internal class NexusDownloadV11ArtCatalogue(context:Context):SQLiteOpenHelper(co
         current.put("identityChecked",System.currentTimeMillis())
         db.execSQL("UPDATE roster SET metadata=? WHERE source=? AND account=? AND revision=? AND artist=?",
             arrayOf(current.toString(),source,account,revision,artist))
+    }
+    /** Unpublished candidate pages are not the current Following roster.
+     * The common engine persists the actual continuation, so a restart
+     * resumes the exact incomplete authenticated enumeration. */
+    fun stageRoster(source:String,account:String,run:String,key:String,artists:List<Artist>){
+        val db=writableDatabase
+        val digest=NexusCorpusProtocol.digest(JSONArray(artists.map{JSONObject().put("id",it.id).put("handle",it.handle)}).toString())
+        db.beginTransaction()
+        try{
+            val prior=db.rawQuery("SELECT digest FROM roster_candidate_page WHERE source=? AND account=? AND run=? AND page_key=?",
+                arrayOf(source,account,run,key)).use{r->if(r.moveToFirst())r.getString(0)else null}
+            if(prior!=null){require(prior==digest){"Following page changed before durable cursor acknowledgement"};db.setTransactionSuccessful();return}
+            require(artists.map{it.id}.distinct().size==artists.size)
+            artists.forEach{artist->
+                // Any unexplained overlap across complete provider pages
+                // invalidates this candidate, never the existing roster.
+                require(!db.rawQuery("SELECT 1 FROM roster WHERE source=? AND account=? AND revision=? AND artist=?",
+                    arrayOf(source,account,run,artist.id)).use{it.moveToFirst()}){"Following page repeated an artist"}
+                db.execSQL("INSERT INTO roster VALUES(?,?,?,?,?,?)",arrayOf(source,account,run,artist.id,artist.handle,artist.metadata.toString()))
+            }
+            db.execSQL("INSERT INTO roster_candidate_page VALUES(?,?,?,?,?)",arrayOf(source,account,run,key,digest))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    fun completeRoster(source:String,account:String,run:String,expected:Int):String{
+        val rows=readableDatabase.rawQuery("SELECT artist,handle,metadata FROM roster WHERE source=? AND account=? AND revision=? ORDER BY length(artist),artist",
+            arrayOf(source,account,run)).use{r->buildList{while(r.moveToNext())add(Artist(r.getString(0),r.getString(1),JSONObject(r.getString(2))))}}
+        require(expected>=0&&rows.size==expected){"Following terminal count did not reconcile; previous roster unchanged"}
+        val revision=NexusCorpusProtocol.digest(rows.joinToString("\n"){it.id+":"+it.handle})
+        saveRoster(source,account,revision,rows)
+        return revision
+    }
+    fun releaseCandidate(source:String,account:String,run:String){
+        val db=writableDatabase;db.beginTransaction()
+        try{
+            db.execSQL("DELETE FROM roster WHERE source=? AND account=? AND revision=?",arrayOf(source,account,run))
+            db.execSQL("DELETE FROM roster_candidate_page WHERE source=? AND account=? AND run=?",arrayOf(source,account,run))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
     }
     data class Artist(val id:String,val handle:String,val metadata:JSONObject)
     fun head(source:String,account:String):String?=readableDatabase.rawQuery("SELECT revision FROM roster_head WHERE source=? AND account=?",arrayOf(source,account)).use{r->if(r.moveToFirst())r.getString(0)else null}

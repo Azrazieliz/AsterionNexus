@@ -152,41 +152,7 @@ object ResourceDownloads {
      * The selected files still go through the existing protected transfer.
      */
     fun onTorrentPicked(a:Activity,uri:Uri,folder:String){
-        thread(name="asterion-local-torrent-metadata"){
-            val parsed=runCatching{
-                require(folder in setOf("Games","Books","Videos","Assets")){
-                    "Invalid torrent destination"
-                }
-                val bytes=a.contentResolver.openInputStream(uri)?.use{input->
-                    val output=java.io.ByteArrayOutputStream()
-                    val block=ByteArray(16_384)
-                    while(true){
-                        val n=input.read(block)
-                        if(n<0)break
-                        require(output.size().toLong()+n<=8_388_608L){
-                            "Torrent descriptor exceeds 8 MiB"
-                        }
-                        output.write(block,0,n)
-                    }
-                    output.toByteArray()
-                }?:error("Android could not read the selected torrent file")
-                // Validate the full bounded file tree before touching any
-                // native worker, metadata store or device-wide torrent session.
-                BencodedTorrentManifest.parse(bytes)
-                bytes
-            }
-            a.runOnUiThread{
-                if(a.isFinishing||a.isDestroyed)return@runOnUiThread
-                parsed.onSuccess{
-                    TorrentTransfers.prepareDescriptor(a,it,folder)
-                }.onFailure{
-                    AlertDialog.Builder(a)
-                        .setTitle("Torrent preview unavailable")
-                        .setMessage((it.message?:it.javaClass.simpleName).take(300))
-                        .setPositiveButton("Close",null).show()
-                }
-            }
-        }
+        com.asterion.nexus.NexusDownloadV11Ingress.descriptor(a,uri,com.asterion.nexus.NexusDownloadV11Ingress.module(folder))
     }
 
     fun onFilePicked(a:Activity,request:Int,uri:Uri?){
@@ -230,74 +196,21 @@ object ResourceDownloads {
     }
 
     fun route(a:Activity,raw:String,folder:String){
-        if(raw.startsWith("magnet:?",true)){openMagnet(a,raw,folder);return}
-        if(!SearchRanking.validUrl(raw)){
-            note(a,"Enter a valid HTTPS URL or magnet link")
-            return
-        }
-        if(folder=="Comics" && NhentaiChapters.isGallery(raw)){
-            ChapterQueue(a).use{it.enqueue(raw,"NHentai gallery "+
-                NhentaiChapters.galleryId(raw).orEmpty())}
-            ChapterArchives.start(a)
-            note(a,"Complete image gallery queued as ZIP; no CBZ/PDF conversion")
-            return
-        }
-        // Recognize entire novel series regardless of which entry point routed
-        // the URL. The universal direct-file action must never download HTML
-        // as if it were an EPUB, or silently skip the complete-book exporter.
-        if(NovelEpubParser.supportedSeries(raw)){
-            val title=URI(raw).path.trimEnd('/').substringAfterLast('/')
-                .replace('-',' ').ifBlank{"Novel"}
-            val fresh=NovelEpubService.enqueue(a,raw,title)
-            note(a,if(fresh) "Complete novel queued as one EPUB"
-                else "Novel already queued or saved; existing progress retained")
-            return
-        }
         val path=runCatching{URI(raw).path.orEmpty().lowercase()}.getOrDefault("")
-        when{
-            path.endsWith(".torrent") || XXXClubTorrentSource.isDescriptor(raw)->
-                fetchTorrent(a,raw,folder)
+        val torrent=raw.startsWith("magnet:",true)||path.endsWith(".torrent")||XXXClubTorrentSource.isDescriptor(raw)||
             raw.contains("nyaa.si/view/")||raw.contains("sukebei.nyaa.si/view/")||
-                raw.contains("thepiratebay.")||raw.contains("1337x.")||
-                (URI(raw).host.orEmpty().removePrefix("www.")=="ggbases.com" &&
-                    path=="/view.so")||
-                (URI(raw).host.orEmpty().removePrefix("www.")=="onejav.com" &&
-                    path.startsWith("/torrent/")) ||
-                XXXClubTorrentSource.isDetail(raw)->
-                openTorrentSource(a,raw,folder)
-            else->http(a,raw,folder)
-        }
+            raw.contains("thepiratebay.")||raw.contains("1337x.")||XXXClubTorrentSource.isDetail(raw)
+        com.asterion.nexus.NexusDownloadV11Ingress.review(a,raw,
+            if(torrent)"Torrents" else com.asterion.nexus.NexusDownloadV11Ingress.module(folder))
     }
-    fun downloadFile(a:Activity,url:String,folder:String,filename:String,
-                     referer:String?=null){
-        // This adapter is SHARED by multiple download entry points, not
-        // just the 'Images' tab. Legacy Cosplay, Cards and other gallery
-        // UIs used different folder labels, so the previous Images-only
-        // condition continued sending originals through Android
-        // DownloadManager (HTTP 403 and failed .jpg notifications).
-        // Reuse the complete Kyora album transaction for any exact
-        // first-party gallery selection, independent of folder name.
-        val candidate=referer?.takeIf{SourceIndexParser.safe(it)}
-        val source=candidate?.let{origin->
-            AlohaSources.by(AlohaArea.COSPLAY).firstOrNull{
-                SiteControls.key(it.url)==SiteControls.key(origin)
-            }
-        }
-        if(source!=null && candidate!=null &&
-            SiteBackfillProfiles.recognizesGalleryPage(source.url,candidate)){
-            thread(name="asterion-kyora-selected-gallery"){
-                val result=runCatching{
-                    ApprovedCosplayActions.selectedGallery(a,source.url,
-                        KurohaMediaPreview.Tile(candidate,filename,
-                            url,source.name,candidate))
-                }.getOrElse{it.message?:"Selected original gallery failed"}
-                a.runOnUiThread{
-                    if(!a.isFinishing && !a.isDestroyed)note(a,result)
-                }
-            }
-            return
-        }
-        http(a,url,folder,filename,referer)
+    fun downloadFile(a:Activity,url:String,folder:String,filename:String,referer:String?=null){
+        // A selected gallery must stay a complete gallery rather than
+        // silently degrading to the one preview tile that opened it.
+        val album=referer?.takeIf{origin->AlohaSources.by(AlohaArea.COSPLAY).any{site->
+            SiteControls.key(site.url)==SiteControls.key(origin)&&SiteBackfillProfiles.recognizesGalleryPage(site.url,origin)
+        }}
+        com.asterion.nexus.NexusDownloadV11Ingress.review(a,album?:url,
+            if(album!=null)"Cosplays" else com.asterion.nexus.NexusDownloadV11Ingress.module(folder))
     }
     private fun http(a:Activity,url:String,folder:String,filename:String?=null,
                      referer:String?=null){
@@ -323,45 +236,11 @@ object ResourceDownloads {
     /** File inspection only: never route a release listing as an ordinary
      * media download or open an external browser on resolution failure. */
     internal fun inspectTorrent(a:Activity,raw:String,folder:String,onState:(String)->Unit){
-        when{
-            raw.startsWith("magnet:?",true)->TorrentMetadataBridge.prepareMagnet(a,raw,folder,onState=onState)
-            !SearchRanking.validUrl(raw)->onState("Invalid torrent link")
-            URI(raw).path.orEmpty().endsWith(".torrent",true)||XXXClubTorrentSource.isDescriptor(raw)->
-                fetchTorrent(a,raw,folder,onState)
-            else->openTorrentSource(a,raw,folder,onState)
-        }
+        openTorrentSource(a,raw,folder,onState)
     }
-
     fun openTorrentSource(a:Activity,url:String,folder:String="Games",onState:(String)->Unit={}){
-        if(!SearchRanking.validUrl(url)){onState("Invalid torrent page URL");note(a,"Invalid torrent page URL");return}
-        onState("Resolving selected release")
-        thread(name="asterion-torrent-resolver"){
-            val failure=runCatching{
-                val page=Jsoup.connect(url).userAgent("Mozilla/5.0 (Linux; Android 17) Chrome/131.0")
-                    .timeout(25000).maxBodySize(2000000).followRedirects(true).get()
-                val exact=if(XXXClubTorrentSource.isDetail(url))
-                    XXXClubTorrentSource.original(page.outerHtml(),url) else null
-                val magnets=page.select("a[href^=magnet:]").map{it.attr("href")}
-                val files=page.select("a[href$=.torrent],a[href*='.torrent?']")
-                    .map{it.absUrl("href")}.filter{SearchRanking.validUrl(it)}
-                val chosen=exact?:magnets.firstOrNull()?:files.firstOrNull()
-                if(chosen?.startsWith("magnet:?",true)==true)
-                    a.runOnUiThread{if(!a.isDestroyed&&!a.isFinishing)
-                        TorrentMetadataBridge.prepareMagnet(a,chosen,folder,onState=onState)}
-                else if(!chosen.isNullOrBlank())
-                    a.runOnUiThread{if(!a.isDestroyed&&!a.isFinishing)fetchTorrent(a,chosen,folder,onState)}
-                else a.runOnUiThread {
-                    if(a.isDestroyed||a.isFinishing)return@runOnUiThread
-                    onState("No accessible file descriptor found in this release")
-                    note(a,"No accessible file descriptor found in this release")
-                }
-            }.exceptionOrNull()
-            if(failure!=null)a.runOnUiThread {
-                if(a.isDestroyed||a.isFinishing)return@runOnUiThread
-                val message="Torrent page unavailable: "+failure.message
-                onState(message);note(a,message)
-            }
-        }
+        onState("Open in Torrents to resolve and select its files")
+        com.asterion.nexus.NexusDownloadV11Ingress.review(a,url,"Torrents")
     }
 
     private fun openMagnet(a:Activity,url:String,folder:String){

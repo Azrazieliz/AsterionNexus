@@ -42,4 +42,95 @@ class NexusDownloadV11SpecialistTest {
         for(path in listOf("../a","/a","game/../a","game//a","C:/secret","game\\a"))
             assertThrows(IllegalArgumentException::class.java){NexusDownloadV11Specialist.path(path)}
     }
+    @Test fun chapterBodyKeepsTextAndExplicitImageReferencesInOrder(){
+        val source="https://publisher.invalid/title/chapter-1"
+        val html="""<html lang="en"><nav>Navigation</nav><div id="article"><p>First line.</p>
+            <figure><img data-original="/images/one.webp" src="/thumbnail.webp"/><figcaption>Caption</figcaption></figure>
+            <p>Second line.</p><img src="two.png"/><p>Last line.</p><aside>Advertisement</aside></div></html>"""
+        val body=NexusDownloadV11WrittenChapter.body(org.jsoup.Jsoup.parse(html,source))
+        assertEquals(listOf("First line.","Second line.","Last line."),body.select("p").map{it.text()})
+        assertEquals(listOf("https://publisher.invalid/images/one.webp","https://publisher.invalid/title/two.png"),
+            body.select("img").map{NexusDownloadV11WrittenChapter.imageAddress(it,source)})
+        assertTrue(body.text().contains("Caption"))
+        assertFalse(body.text().contains("Advertisement"))
+        val unsafe=org.jsoup.Jsoup.parse("<img src='javascript:alert(1)'>",source).selectFirst("img")!!
+        assertThrows(IllegalArgumentException::class.java){NexusDownloadV11WrittenChapter.imageAddress(unsafe,source)}
+    }
+    @Test fun relatedAcquisitionRequiresAnExplicitBoundTypedRelationship(){
+        val parent="https://publisher.invalid/book"
+        fun link(relation:String,type:String,url:String,from:String=parent)=JSONObject()
+            .put("relation",relation).put("types",org.json.JSONArray(listOf(type))).put("url",url)
+            .put("sourceWorkUrl",from).put("title",relation)
+        val rows=org.json.JSONArray(listOf(
+            link("sequel","Book","https://publisher.invalid/next"),
+            link("adaptation","VideoGame","https://game.invalid/title"),
+            link("citation","Book","https://publisher.invalid/unrelated"),
+            link("relatedLink","Book","https://publisher.invalid/other"),
+            link("adaptation","MusicRecording","https://publisher.invalid/soundtrack"),
+            link("prequel","Book","https://publisher.invalid/unbound","https://other.invalid/source")))
+        val work=NexusDownloadV11Contract.Work("work","source","Books","Original fixture","book-id","edition",
+            emptyList(),true,metadata=JSONObject().put("workUrl",parent).put("related",rows).toString())
+        val actual=NexusDownloadV11Specialist.relatedTargets(work)
+        assertEquals(listOf("https://publisher.invalid/next","https://game.invalid/title"),actual.map{it.address})
+        assertEquals(listOf("Books","Games"),actual.map{it.module})
+    }
+    @Test fun deterministicChapterBytesRecoverFromVerifiedCombinedBookMembers(){
+        val root=folder.newFolder()
+        val chapter=File(root,"chapter.epub")
+        val prefix="volumes/00001/"
+        val names=listOf("mimetype","OEBPS/chapter.xhtml","OEBPS/assets/000001.png")
+        val data=listOf("application/epub+zip".toByteArray(),
+            "<p>Original fixture.</p>".toByteArray(),byteArrayOf(1,2,3,4,5))
+        java.util.zip.ZipOutputStream(chapter.outputStream().buffered()).use{zip->
+            for(i in names.indices){
+                zip.putNextEntry(java.util.zip.ZipEntry(names[i]).apply{
+                    time=0L
+                    if(i==0){method=java.util.zip.ZipEntry.STORED;size=data[i].size.toLong();compressedSize=size
+                        crc=java.util.zip.CRC32().apply{update(data[i])}.value}
+                });zip.write(data[i]);zip.closeEntry()
+            }
+        }
+        val roster=ZipFile(chapter).use{zip->org.json.JSONArray(zip.entries().toList().map{entry->
+            JSONObject().put("name",entry.name).put("method",entry.method).put("bytes",entry.size).put("crc",entry.crc)
+        })}
+        val combined=File(root,"combined.epub")
+        java.util.zip.ZipOutputStream(combined.outputStream().buffered()).use{zip->
+            zip.setLevel(0)
+            for(i in names.indices){zip.putNextEntry(java.util.zip.ZipEntry(prefix+names[i]));zip.write(data[i]);zip.closeEntry()}
+        }
+        val expected=JSONObject().put("kind","chapter-epub-v1").put("prefix",prefix).put("entries",roster).put("bytes",chapter.length())
+        val restored=File(root,"recovered.epub")
+        assertTrue(NexusDownloadV11Specialist.restoreArchiveMember(combined,expected,restored){false})
+        assertArrayEquals(chapter.readBytes(),restored.readBytes())
+    }
+    @Test fun stableBookEditionIgnoresGrowingRosterAndSeparatesDeclaredVariants(){
+        val source=NexusDownloadV11Contract.Source("publisher","https://publisher.invalid","Publisher","Books")
+        val facts=JSONObject().put("bookKind","light novel").put("language","en").put("translationEdition","official English")
+        val old=NexusDownloadV11Contract.Work("old-roster","publisher","Books","Original fixture","raw-title","version-1",
+            emptyList(),true,metadata=facts.toString())
+        val newer=old.copy(id="new-roster",edition="version-2",members=listOf(NexusDownloadV11Contract.Member(
+            "new","https://publisher.invalid/book/chapter-2","chapter-2.epub")))
+        val address="https://publisher.invalid/book/title"
+        val a=NexusDownloadV11Specialist.stableBookTitle(old,source,address,"written")
+        val b=NexusDownloadV11Specialist.stableBookTitle(newer,source,address+"/","written")
+        assertEquals(a.id,b.id);assertEquals(a.identity,b.identity);assertEquals(a.edition,b.edition)
+        fun variant(key:String,value:String)=NexusDownloadV11Specialist.stableBookTitle(old.copy(
+            metadata=JSONObject(facts.toString()).put(key,value).toString()),source,address,"written")
+        assertNotEquals(a.id,variant("translationEdition","different translator").id)
+        assertNotEquals(a.id,variant("language","ja").id)
+        assertNotEquals(a.identity,variant("bookKind","web novel").identity)
+    }
+    @Test fun bepisOriginalExtentUsesExplicitByteEvidenceNotThumbnailOrGuess(){
+        val fixture="""{"data":{"cards":[
+            {"id":1,"cardType":"KK","originalBytes":12000000,"thumbnailSizeBytes":40},
+            {"id":2,"cardType":"KK","size":20,"thumbnailSizeBytes":1},
+            {"id":3,"cardType":"KK","originalBytes":10,"fileSizeBytes":11},
+            {"id":4,"cardType":"KK","fileSizeBytes":8192}
+        ]}}"""
+        val cards=com.azrael.pixivdumpsync.KoikatsuCards.parseBepis(fixture)
+        assertEquals(12000000L,cards[0].originalBytes)
+        assertNull(cards[1].originalBytes)
+        assertNull(cards[2].originalBytes)
+        assertEquals(8192L,cards[3].originalBytes)
+    }
 }

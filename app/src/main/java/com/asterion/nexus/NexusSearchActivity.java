@@ -391,40 +391,7 @@ public final class NexusSearchActivity extends Activity {
         }catch(Exception e){status.setText("Cannot open selected source: "+e.getMessage());}
     }
     private void openOnline(Result r){
-        if(r.id.startsWith("magnet:")){
-            status.setText("Magnet metadata selected; use the torrent transfer engine in Downloads");
-            return;
-        }
-        if(!r.id.startsWith("https://")&&!r.id.startsWith("http://")){
-            status.setText("Source URL rejected");return;
-        }
-        new AlertDialog.Builder(this).setTitle(r.title)
-            .setItems(new String[]{"Acquire verified selected original","Open provider page"},
-                (dialog,which)->{
-                    if(which==1){
-                        try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(r.id)));}
-                        catch(Exception e){status.setText("No browser available");}
-                    } else {
-                        status.setText("Resolving selected media original");
-                        worker.submit(()->{
-                            try{
-                                NexusRegistry.Item item=NexusWebAcquisition.acquireSelected(this,r.id);
-                                runOnUiThread(()->{
-                                    status.setText("Verified original indexed: "+item.displayName);
-                                    new AlertDialog.Builder(this)
-                                        .setTitle("Original indexed")
-                                        .setItems(new String[]{"Open in library","Stay in search"},
-                                            (d,w)->{
-                                                if(w==0)NexusFileOpen.open(this,
-                                                    NexusLibraryProvider.uriFor(this,item.sha256),
-                                                    item.mime,item.displayName);
-                                            }).show();
-                                });
-                            }catch(Exception e){runOnUiThread(()->status.setText(
-                                "Original not acquired: "+e.getMessage()));}
-                        });
-                    }
-                }).show();
+        NexusDownloadV11Ingress.review(this,r.id,r.id.startsWith("magnet:")?"Torrents":null);
     }
     @Override protected void onPause(){
         if(opening!=null)opening.cancel();

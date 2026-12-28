@@ -2,6 +2,8 @@ package com.asterion.nexus
 
 import android.content.Context
 import com.azrael.pixivdumpsync.ChapterScraper
+import com.azrael.pixivdumpsync.BookEntryPolicy
+import com.azrael.galleryflow.AdaptiveProviderUrl
 import com.azrael.pixivdumpsync.NovelChapter
 import com.azrael.pixivdumpsync.NovelChapterTransport
 import com.azrael.pixivdumpsync.NovelEpubParser
@@ -14,6 +16,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
+import java.net.URI
 import java.io.InterruptedIOException
 import java.security.MessageDigest
 import java.util.Locale
@@ -69,7 +72,83 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                 else->listOf(work)
             }
         }
-        return Page(works,page.nextCursor,page.complete)
+        val completed=works.filter{it.completeInventory}.flatMap{
+            val m=metadata(it.metadata)
+            listOf(m.optString("workUrl"),m.optString("volumeSourceSelection")).filter(String::isNotBlank)
+        }.toSet()
+        return NexusDownloadV11Web.acceptSpecialistCompletion(page.copy(works=works.distinctBy{it.id}),completed)
+    }
+
+    /** Exact source-declared related works only. A citation or generic
+     * recommendation is not a sequel or an adaptation, and album/game
+     * soundtrack links never authorize acquiring external music. */
+    data class RelatedTarget(val relation:String,val address:String,val module:String,
+                             val title:String,val evidence:JSONObject)
+    data class RelatedDiscovery(val source:Source,val page:Page)
+    fun relatedTargets(work:Work):List<RelatedTarget>{
+        if(work.module!="Books")return emptyList()
+        val rows=metadata(work.metadata).optJSONArray("related")?:JSONArray()
+        val parent=metadata(work.metadata).optString("workUrl")
+        if(parent.isBlank())return emptyList()
+        val acceptable=setOf("sequel","prequel","spinOff","adaptation","adaptationOf","isBasedOn")
+        return (0 until rows.length()).mapNotNull{i->
+            val row=rows.optJSONObject(i)?:return@mapNotNull null
+            val relation=row.optString("relation")
+            if(relation !in acceptable||row.optString("sourceWorkUrl")!=parent)return@mapNotNull null
+            val url=row.optString("url")
+            val target=runCatching{URI(url)}.getOrNull()?.takeIf{
+                it.scheme in setOf("https","http")&&!it.host.isNullOrBlank()&&it.userInfo==null&&it.fragment==null
+            }?:return@mapNotNull null
+            if(target.toASCIIString()==parent)return@mapNotNull null
+            val types=row.optJSONArray("types")?.let{a->(0 until a.length()).map{a.optString(it)}.toSet()}.orEmpty()
+            val modules=buildList{
+                if(types.any{it in setOf("VideoGame","Game")})add("Games")
+                if(types.any{it in setOf("Book","ComicStory","ComicIssue","GraphicNovel","Manuscript","Novel","PublicationVolume")})add("Books")
+                if(types.any{it in setOf("ThreeDModel","3DModel")})add("3D Assets")
+            }
+            // Arbitrary/ambiguous video and recording relations remain linked
+            // metadata only; they do not prove a receiving module.
+            val module=modules.singleOrNull()?:return@mapNotNull null
+            RelatedTarget(relation,target.toASCIIString(),module,row.optString("title").ifBlank{target.host},
+                JSONObject(row.toString()).put("sourceWorkIdentity",work.identity).put("sourceEdition",work.edition))
+        }.distinctBy{it.module+"\n"+it.address}
+    }
+    fun resolveRelated(context:Context,origin:Work,target:RelatedTarget,stop:()->Boolean):RelatedDiscovery=
+        resolveRelated(context,origin,target,null,stop)
+    fun resolveRelated(context:Context,origin:Work,target:RelatedTarget,cursor:String?,stop:()->Boolean):RelatedDiscovery{
+        val actual=relatedTargets(origin).singleOrNull{
+            it.address==target.address&&it.module==target.module&&it.relation==target.relation
+        }?:error("The exact source relationship is no longer available")
+        active(stop)
+        val evidence=p.copy(actual.evidence)
+        val source=Source(key("work-source\u0000${actual.module}\u0000${actual.address}"),actual.address,actual.title,actual.module,
+            method="adaptive",metadata=JSONObject().put("transient",true).put("oneOff",true).put("autonomous",true)
+                .put("relatedSource",evidence).put("exactWorkUrl",actual.address).put("workUrl",actual.address).apply{
+                    if(actual.module=="Books"){
+                        evidence.optString("language").takeIf{it.isNotBlank()}?.let{put("language",it)}
+                        val types=evidence.optJSONArray("types")?.let{a->(0 until a.length()).map(a::optString)}.orEmpty()
+                        when{
+                            types.any{it in setOf("ComicStory","ComicIssue","GraphicNovel")}->put("bookFormat","illustrated")
+                            NovelEpubParser.supportedSeries(actual.address)->put("bookFormat","written")
+                        }
+                    }
+                }.toString())
+        val raw=NexusDownloadV11Web.discover(context,source,Scope.OBJECTIVE,cursor,actual.address,stop)
+        val exact=raw.works.filter{candidate->
+            AdaptiveProviderUrl.sameSelection(target.address,metadata(candidate.metadata).optString("workUrl"))
+        }.map{candidate->
+            val bound=when(target.module){
+                "Books"->bookInventory(context,source,candidate,stop)
+                else->packageInventory(source,candidate)
+            }
+            val facts=metadata(bound.metadata).put("verifiedRelatedSource",evidence)
+                .put("relatedFromWorkId",origin.id).put("relatedFromEdition",origin.edition)
+            bound.copy(explicit=false,required=target.module=="Books",metadata=facts.toString())
+        }
+        // A declared target relation authorizes exact discovery only. No
+        // new Game enters acquisition by virtue of the related Book.
+        return RelatedDiscovery(source,NexusDownloadV11Web.acceptSpecialistCompletion(raw.copy(works=exact),
+            exact.filter{it.completeInventory}.map{target.address}.toSet()))
     }
 
     private fun cards(source:Source,cursor:String?,query:String?,stop:()->Boolean):Page{
@@ -79,22 +158,78 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         active(stop)
         val works=rows.distinctBy{it.page}.map{card->
             val identity="bepis:"+card.page.substringAfterLast('/')
-            val member=Member(key(identity),card.download,clean(card.name)+".png","image/png",
-                metadata=JSONObject().put("assetKind","koikatsu-card").put("sourcePage",card.page).toString())
+            val member=Member(key(identity),card.download,clean(card.name)+".png","image/png",bytes=card.originalBytes,
+                metadata=JSONObject().put("assetKind","koikatsu-card").put("sourcePage",card.page)
+                    .apply{card.originalBytes?.let{put("sourceExtentBytes",it);put("sourceExtentEvidence","publisher-byte-field")}}.toString())
             Work(key(source.id+"|"+identity),source.id,"3D Assets",card.name,identity,"original-card",listOf(member),true,
                 JSONObject().put("destinationCategory","assets").put("assetKind","character").put("format","koikatsu-card")
                     .put("author",card.author).put("workUrl",card.page).put("preview",card.preview?:"")
-                    .put("renderingVerified",false).toString(),kind="character")
+                    .put("renderingVerified",false).put("storageCostKnown",card.originalBytes!=null)
+                    .apply{card.originalBytes?.let{put("declaredOriginalBytes",it)}}.toString(),kind="character")
         }
         // The current page is only the observed catalogue window; the next
         // engine slice discovers further history rather than a fixed three pages.
         return Page(works,if(rows.isEmpty())null else Math.addExact(page,1).toString(),rows.isEmpty())
     }
 
+    /** Exact title address is stable across catalogue/reader roster changes.
+     * Source authority still scopes the database work ID. No title-only,
+     * author-only or fuzzy cross-site equivalence is introduced. */
+    private fun canonicalTitleAddress(address:String):String{
+        val uri=URI(address)
+        require(uri.scheme.equals("https",true)&&uri.userInfo==null&&uri.fragment==null&&!uri.host.isNullOrBlank()&&uri.port in setOf(-1,443))
+        return "https://"+uri.host.lowercase(Locale.ROOT).removePrefix("www.")+
+            uri.rawPath.orEmpty().trimEnd('/').ifBlank{"/"}+(uri.rawQuery?.let{"?"+it}?:"")
+    }
+    internal fun stableBookTitle(work:Work,source:Source,address:String,mode:String):Work{
+        require(work.module=="Books"&&mode in setOf("written","illustrated"))
+        val m=metadata(work.metadata);val site=metadata(source.metadata)
+        fun declared(key:String)=m.optString(key,site.optString(key)).trim()
+        val kind=declared("bookKind").lowercase(Locale.ROOT).replace(Regex("[^a-z]"),"")
+        val publicationKind=when(kind){"ln","lightnovel"->"light-novel";"wn","webnovel"->"web-novel";else->kind.ifBlank{mode}}
+        val language=declared("language").lowercase(Locale.ROOT).let{
+            if(it=="english")"en" else it.ifBlank{"und"}
+        }
+        val translation=declared("translationEdition")
+        val edition=declared("bookEdition")
+        val translator=declared("translator")
+        val exact=canonicalTitleAddress(address)
+        val titleIdentity=key("book-title/1\n"+exact+"\n"+publicationKind)
+        val stableEdition=key(JSONObject().put("title",titleIdentity).put("language",language)
+            .put("translationEdition",translation).put("bookEdition",edition).put("translator",translator).toString())
+        m.put("stableEdition",stableEdition).put("stableEditionEvidence",JSONObject()
+            .put("schema","nexus.source-book-edition/1").put("sourceTitleUrl",exact)
+            .put("publicationKind",publicationKind).put("language",language)
+            .put("translationEdition",translation).put("bookEdition",edition).put("translator",translator))
+            .put("publisherWorkIdentity",m.optString("publisherWorkIdentity",work.identity))
+        return work.copy(id=key(source.id+"\n"+titleIdentity+"\n"+stableEdition),identity=titleIdentity,
+            edition=stableEdition,metadata=m.toString())
+    }
+
+    private fun completeBookRoster(work:Work):Work{
+        require(work.completeInventory&&work.members.isNotEmpty())
+        val data=metadata(work.metadata)
+        if(!data.has("stableEdition"))return work
+        val roster=JSONArray(work.members.map{member->
+            val source=metadata(member.metadata)
+            JSONObject().put("memberId",member.id).put("sourceUrl",member.url)
+                .put("sourceRevision",source.optString("sourceRevision")).put("version",source.optString("version"))
+                .put("method",member.method).put("sourceSha256",member.sha256?:JSONObject.NULL)
+                .put("sourceBytes",member.bytes?:JSONObject.NULL)
+        })
+        return work.copy(metadata=data.put("orderedMemberRoster",roster).put("completeRoster",true).toString())
+    }
+
     private fun bookInventory(c:Context,source:Source,work:Work,stop:()->Boolean):Work{
         val m=metadata(work.metadata);val site=metadata(source.metadata)
-        val mode=m.optString("bookFormat",site.optString("bookFormat")).lowercase(Locale.ROOT)
         val address=m.optString("workUrl")
+        val mode=m.optString("bookFormat",site.optString("bookFormat")).lowercase(Locale.ROOT).ifBlank{
+            when{
+                NovelEpubParser.supportedSeries(address)->"written"
+                BookEntryPolicy.series(address)->"illustrated"
+                else->""
+            }
+        }
         val publicationKind=m.optString("bookKind",site.optString("bookKind"))
         if(mode in setOf("written","illustrated"))m.put("bookFormat",mode)
         val inferred=if(mode=="written"||work.members.any{ext(it.name)=="epub"})"books"
@@ -103,17 +238,102 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         // Distinct WN and LN titles of the same name must not alias each other.
         val normalized=work.copy(identity=if(publicationKind.isBlank())work.identity else work.identity+"|book-kind:"+publicationKind,
             metadata=m.toString())
+        // An explicitly described volume may be selected directly, but
+        // belongs to its verified parent title inventory. Resolve only the
+        // publisher's typed parent and require the complete part roster.
+        val related=m.optJSONArray("related")?:JSONArray()
+        val rows=(0 until related.length()).mapNotNull(related::optJSONObject)
+        val volume=m.optString("volumeNumber")
+        if(volume.isNotBlank()){
+            val parent=rows.singleOrNull{r->
+                r.optString("relation")=="isPartOf"&&r.optString("sourceWorkUrl")==address&&
+                    r.optJSONArray("types")?.let{a->(0 until a.length()).any{a.optString(it)=="Book"}}==true
+            }?.optString("url")
+            if(!parent.isNullOrBlank()&&AdaptiveProviderUrl.samePublisher(source.url,parent)){
+                return try{
+                    val exact=NexusDownloadV11Web.discover(c,source,Scope.OBJECTIVE,null,parent,stop).works.singleOrNull{
+                        AdaptiveProviderUrl.sameSelection(metadata(it.metadata).optString("workUrl"),parent)
+                    }?:error("Parent book title inventory unavailable")
+                    val assembled=volumeInventory(c,source,exact,address,stop)?:error("Parent book has no verified complete volume roster")
+                    assembled.copy(metadata=metadata(assembled.metadata).put("volumeSourceSelection",address).toString())
+                }catch(e:InterruptedIOException){throw e}
+                catch(e:java.util.concurrent.CancellationException){throw e}
+                catch(e:Exception){active(stop);normalized.copy(completeInventory=false,
+                    metadata=m.put("inventoryPending",e.message.orEmpty().take(240)).toString())}
+            }
+        }
+        try{volumeInventory(c,source,normalized,null,stop)?.let{return it}}
+        catch(e:InterruptedIOException){throw e}
+        catch(e:java.util.concurrent.CancellationException){throw e}
+        catch(e:Exception){active(stop);return normalized.copy(completeInventory=false,
+            metadata=m.put("inventoryPending",e.message.orEmpty().take(240)).toString())}
         if(mode.isBlank()||address.isBlank()||work.members.any{ext(it.name) in setOf("epub","zip","cbz","pdf")})return normalized
         if(mode !in setOf("written","illustrated"))return normalized.copy(completeInventory=false)
+        val stable=stableBookTitle(normalized,source,address,mode)
         return try{
-            val entries=if(mode=="illustrated")comic(c,normalized,address,stop) else novel(c,normalized,address,m.optString("language",site.optString("language")),stop)
-            m.put("bookFormat",mode).put("bookKind",publicationKind).put("seriesUrl",address)
+            val entries=if(mode=="illustrated")comic(c,stable,address,stop) else novel(c,stable,address,m.optString("language",site.optString("language")),stop)
+            val facts=metadata(stable.metadata).put("bookFormat",mode).put("bookKind",publicationKind).put("seriesUrl",address)
                 .put("inventorySource","exact-publisher-title")
-            normalized.copy(members=entries,completeInventory=true,metadata=m.toString(),kind=mode)
+            completeBookRoster(stable.copy(members=entries,completeInventory=true,metadata=facts.toString(),kind=mode))
         }catch(e:InterruptedIOException){throw e}
         catch(e:java.util.concurrent.CancellationException){throw e}
-        catch(e:Exception){active(stop);normalized.copy(completeInventory=false,
-            metadata=m.put("inventoryPending",e.message.orEmpty().take(240)).toString())}
+        catch(e:Exception){active(stop);stable.copy(completeInventory=false,
+            metadata=metadata(stable.metadata).put("inventoryPending",e.message.orEmpty().take(240)).toString())}
+    }
+
+    /** A complete typed publisher hasPart roster is one book edition,
+     * not a collection of independently completed volumes. All exact
+     * related volume originals must resolve under the same publisher,
+     * language and edition. A title/number guess proves no membership. */
+    private fun volumeInventory(c:Context,source:Source,work:Work,selectedVolume:String?,stop:()->Boolean):Work?{
+        val m=metadata(work.metadata);val parent=m.optString("workUrl")
+        val related=m.optJSONArray("related")?:return null
+        val volumes=(0 until related.length()).mapNotNull(related::optJSONObject).filter{r->
+            r.optString("relation")=="hasPart"&&r.optString("sourceWorkUrl")==parent&&
+                r.optJSONArray("types")?.let{a->(0 until a.length()).any{a.optString(it) in setOf("Book","PublicationVolume")}}==true&&
+                r.optString("position",r.optString("volumeNumber")).toBigDecimalOrNull()!=null
+        }
+        if(volumes.isEmpty())return null
+        val count=m.optInt("expectedTotal",-1)
+        require(count==volumes.size||m.optBoolean("declaredRosterComplete")){"Publisher has not established the complete volume roster"}
+        require(volumes.map{it.optString("url")}.distinct().size==volumes.size)
+        val order=volumes.sortedBy{it.optString("position",it.optString("volumeNumber")).toBigDecimal()}
+        require(order.map{it.optString("position",it.optString("volumeNumber")).toBigDecimal().stripTrailingZeros()}.distinct().size==order.size)
+        if(selectedVolume!=null)require(order.any{AdaptiveProviderUrl.sameSelection(it.optString("url"),selectedVolume)}){"Selected volume is not in this parent edition"}
+        val language=m.optString("language")
+        val edition=m.optString("bookEdition")
+        val members=order.mapIndexed{i,declared->
+            active(stop)
+            val url=declared.getString("url")
+            require(AdaptiveProviderUrl.samePublisher(source.url,url)){"Cross-publisher volume compatibility remains unresolved"}
+            val exact=NexusDownloadV11Web.discover(c,source,Scope.OBJECTIVE,null,url,stop).works.singleOrNull{
+                AdaptiveProviderUrl.sameSelection(metadata(it.metadata).optString("workUrl"),url)&&it.completeInventory
+            }?:error("Required volume inventory remains incomplete")
+            val facts=metadata(exact.metadata)
+            val foundLanguage=facts.optString("language",declared.optString("language"))
+            val foundEdition=facts.optString("bookEdition",declared.optString("bookEdition"))
+            require(language.isBlank()||foundLanguage.equals(language,true)){"Volume translation does not match the title edition"}
+            require(edition.isBlank()||foundEdition==edition){"Volume belongs to another edition"}
+            val member=exact.members.singleOrNull{ext(it.name) in setOf("epub","zip","cbz")}
+                ?:error("Required volume is not a single complete supported book original")
+            member.copy(metadata=metadata(member.metadata)
+                .put("volumeOrdinal",i+1).put("originalVolumeLabel",declared.optString("volumeNumber",declared.optString("position")))
+                .put("volumeSource",url).put("volumeIdentity",exact.identity).put("volumeEdition",exact.edition).toString())
+        }
+        val written=members.all{ext(it.name)=="epub"}
+        require(written||members.all{ext(it.name) in setOf("zip","cbz")}){"Mixed written/illustrated editions cannot be spliced"}
+        val mode=if(written)"written" else "illustrated"
+        val stable=stableBookTitle(work,source,parent,mode)
+        val roster=members.map{member->
+            val details=metadata(member.metadata)
+            val stableMember=id(stable,canonicalTitleAddress(details.getString("volumeSource")))
+            val name="volume-"+stableMember.take(24)+"."+ext(member.name)
+            member.copy(id=stableMember,name=name,relativePath=name)
+        }
+        return completeBookRoster(stable.copy(completeInventory=true,members=roster,kind=mode,
+            metadata=metadata(stable.metadata).put("bookFormat",mode)
+                .put("destinationCategory",if(written)"books" else "comics")
+                .put("inventorySource","typed-complete-publisher-volume-roster").toString()))
     }
 
     private fun comic(c:Context,work:Work,address:String,stop:()->Boolean):List<Member>{
@@ -135,10 +355,13 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             active(stop)
             val pages=ChapterScraper.pageImages(chapter.url,c,stop)
             require(pages.isNotEmpty()&&(chapter.declaredPages==null||chapter.declaredPages==pages.size))
+            val occurrences=mutableMapOf<String,Int>()
             for((pageOrdinal,url) in pages.withIndex()){
+                val occurrence=(occurrences[url]?:0)+1;occurrences[url]=occurrence
+                val stablePage=id(work,canonicalTitleAddress(chapter.url)+"\n"+url+"\n"+occurrence)
                 val suffix=ext(url).takeIf{it in imageExtensions}
-                val memberName="page-"+(pageOrdinal+1)+(suffix?.let{".$it"}?:"")
-                result+=Member(id(work,chapter.url+"\n"+pageOrdinal),url,memberName,
+                val memberName="page-"+stablePage.take(24)+(suffix?.let{".$it"}?:"")
+                result+=Member(stablePage,url,memberName,
                     mime=suffix?.let{"image/"+if(it=="jpg")"jpeg" else it}?:"application/octet-stream",method="direct",
                     metadata=JSONObject().put("role","book-page").put("chapterOrdinal",chapterOrdinal)
                         .put("volumeOrdinal",volume).put("chapterTitle",chapter.title).put("pageOrdinal",pageOrdinal+1)
@@ -153,8 +376,12 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
      * independent worker. A partial/free-running index is never called complete. */
     private fun novel(c:Context,work:Work,address:String,language:String,stop:()->Boolean):List<Member>{
         require(NovelEpubParser.supportedSeries(address)){"No qualified written-series parser for this entry"}
-        require(language.lowercase(Locale.ROOT).let{it=="en"||it=="english"||it.startsWith("en-")}){"An English text edition must be verified before text-only assembly"}
+        // English source editions remain preferred, but a valid original
+        // is not mislabeled or rejected solely because language is unknown.
+        val languageTag=language.trim().takeIf{it.matches(Regex("[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*"))}
+            ?:if(language.equals("English",true))"en" else "und"
         val seen=hashSetOf<String>();val chapters=linkedMapOf<String,NovelChapter>()
+        val revisions=mutableMapOf<String,String>()
         var current:String?=address;var minimum=0
         while(current!=null){
             active(stop);val selected=current
@@ -169,19 +396,37 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                 require(previous==null||previous.number==chapter.number)
             }
             require(chapters.size>old){"No additional chapters on continuation"}
+            // Source-declared exact chapter revisions let the shared
+            // acquisition index update just changed originals. No inferred
+            // modification from the collection's newest chapter number.
+            for(anchor in document.select("a[href]")){
+                val href=NovelEpubParser.pageIdentity(anchor.absUrl("href"))?:continue
+                if(href !in chapters)continue
+                val revision=listOf("data-revision","data-updated","data-last-modified").firstNotNullOfOrNull{a->
+                    anchor.attr(a).takeIf{it.isNotBlank()}
+                }?:anchor.selectFirst("time[datetime]")?.attr("datetime")?.takeIf{it.isNotBlank()}
+                if(revision!=null){
+                    val previous=revisions.putIfAbsent(href,revision)
+                    require(previous==null||previous==revision){"Conflicting exact chapter revision"}
+                }
+            }
             current=NovelEpubParser.nextIndex(document,address,seen)
         }
         require(chapters.isNotEmpty()&&chapters.size>=minimum){"The complete novel index remains unavailable"}
         val ordered=chapters.values.sortedWith(compareBy<NovelChapter>{it.number}.thenBy{it.url})
         require(ordered.map{it.number}.distinct().size==ordered.size){"Conflicting chapter numbers require an exact volume/edition mapping"}
-        return ordered.mapIndexed{i,ch->Member(id(work,ch.url),ch.url,"chapter-"+(i+1)+".json",
-            mime="application/json",method="novel-text",
-            metadata=JSONObject().put("seriesUrl",address).put("chapterOrdinal",i+1)
-                .put("number",ch.number).put("chapterTitle",ch.title).put("role","written-chapter").toString())}
+        return ordered.mapIndexed{i,ch->
+            val stableChapter=id(work,checkNotNull(NovelEpubParser.pageIdentity(ch.url)))
+            Member(stableChapter,ch.url,"chapter-"+stableChapter.take(24)+".epub",
+            mime="application/epub+zip",method="novel-chapter",
+            metadata=JSONObject().put("seriesUrl",address).put("chapterOrdinal",i+1).put("language",languageTag)
+                .put("number",ch.number).put("chapterTitle",ch.title).put("role","written-chapter").apply{
+                    NovelEpubParser.pageIdentity(ch.url)?.let{revisions[it]}?.let{put("sourceRevision",it)}
+                }.toString())}
     }
 
     override fun retrieve(context:Context,source:Source,work:Work,member:Member,destination:File,stop:()->Boolean):File{
-        if(member.method!="novel-text")return NexusDownloadV11Web.retrieve(context,source,work,member,destination,stop)
+        if(member.method !in setOf("novel-text","novel-chapter"))return NexusDownloadV11Web.retrieve(context,source,work,member,destination,stop)
         require(source.module=="Books")
         val m=metadata(member.metadata);val address=m.getString("seriesUrl")
         require(NovelEpubParser.chapterAddress(address,member.url))
@@ -190,6 +435,8 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         val page=reader.load(member.url)
         val actual=NovelEpubParser.readerChapter(page,member.url,listed)
         require(actual.number==listed.number)
+        if(member.method=="novel-chapter")return NexusDownloadV11WrittenChapter.materialize(context,source,work,member,page,
+            listed.title,m.getString("language"),destination,stop)
         // The text projection of the legacy writer cannot faithfully retain
         // image/figure assets; keep such a work pending, not a false complete EPUB.
         require(page.select("#article img,#chapter-content img,.chapter-content img,#chapterContent img,.reading-content img,.novel-content img,#chapter-body img,.txtnav img").isEmpty()){
@@ -213,9 +460,11 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         if(album.optString("audioKind",metadata(source.metadata).optString("audioKind"))=="audiobook")return emptyList()
         return tracks.map{track->
             val info=metadata(track.metadata)
+            val memberKey=info.optString("memberKey").takeIf{it.isNotBlank()}?:track.url
             val recording=info.optString("recordingId").takeIf{it.isNotBlank()}?:track.sha256?.let{"sha256:"+it}
-                ?:work.identity+"|"+track.id
-            val edition=info.optString("edition",work.edition)
+                ?:work.identity+"|"+memberKey
+            val edition=info.optString("edition").takeIf{it.isNotBlank()}
+                ?:key(track.sha256?:info.optString("sourceRevision").takeIf{it.isNotBlank()}?:track.url)
             val m=JSONObject(album.toString()).put("destinationCategory","audio").put("recordingId",recording)
                 .put("releaseId",album.optString("releaseId",work.identity))
                 .put("albumTitle",album.optString("albumTitle",work.title))
@@ -225,8 +474,15 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             for(field in listOf("artist","artists","credits","trackNumber","releaseDate","associatedWork","recordingVariant","audioKind","coverUrl"))
                 if(info.has(field))m.put(field,info.get(field))
             if(!m.has("artist"))album.optString("creator").takeIf{it.isNotBlank()}?.let{m.put("artist",it)}
-            work.copy(id=id(work,track.id),title=info.optString("title",if(tracks.size==1)work.title else track.name.substringBeforeLast('.')),
-                identity=recording,edition=edition,members=listOf(track),completeInventory=work.completeInventory,
+            val kind=m.optString("audioKind",work.kind)
+            if(kind.lowercase() in setOf("music","song","soundtrack","recording"))m.put("audioFormat","music")
+            else if(kind.lowercase() in setOf("sound","voice","asmr","audio-drama","speech","sound-effect"))m.put("audioFormat","sound")
+            val title=info.optString("title",if(tracks.size==1)work.title else track.name.substringBeforeLast('.'))
+            val recordingMember=key(source.id+"\u0000"+recording+"\u0000"+edition+"\u0000recording")
+            val recordingName=clean(title)+"-"+recordingMember.take(10)+"."+ext(track.name)
+            val exactTrack=track.copy(id=recordingMember,name=recordingName,relativePath=recordingName)
+            work.copy(id=key(source.id+"\u0000"+recording+"\u0000"+edition),title=title,
+                identity=recording,edition=edition,members=listOf(exactTrack),completeInventory=work.completeInventory,
                 kind=m.optString("audioKind",work.kind),metadata=m.toString(),
                 explicit=work.explicit&&(tracks.size==1||album.optString("selectedMemberId")==track.id))
         }
@@ -239,8 +495,24 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         if(compat!=null)m.put("compatibility",compat)
         if(source.module=="Games"){
             m.put("destinationCategory","games").put("requiresExplicitSelection",true).put("installationVerified",false)
+            if(!m.has("platform"))m.optString("gamePlatform").takeIf{it.isNotBlank()}?.let{m.put("platform",it)}
+            // Never infer an update from a similar title. Only exact
+            // publisher-declared base game identity + compatible platform
+            // and edition and dependency witness can scope maintenance.
+            val base=m.optJSONObject("compatibleBase")
+            val witnesses=m.optJSONArray("dependencies")
+            val compatible=base!=null&&base.optString("identity").isNotBlank()&&base.optString("edition").isNotBlank()&&
+                base.optString("platform").isNotBlank()&&base.optString("platform")==m.optString("platform")&&
+                (witnesses?.length()?:0)>0
+            m.put("compatibleUpdate",compatible)
+            if(compatible){
+                val actual=checkNotNull(base)
+                m.put("baseEdition",actual.getString("edition")).put("baseIdentity",actual.getString("identity"))
+                actual.optString("title").takeIf{it.isNotBlank()}?.let{m.put("gameTitle",it)}
+            }
         }else m.put("destinationCategory","assets").put("renderingVerified",false)
-        return work.copy(metadata=m.toString())
+        val identity=if(source.module=="Games"&&m.optBoolean("compatibleUpdate"))m.getString("baseIdentity") else work.identity
+        return work.copy(identity=identity,metadata=m.toString())
     }
 
     override fun outputs(context:Context,source:Source,work:Work,files:Map<String,File>,directory:File,stop:()->Boolean):List<Output>{
@@ -280,6 +552,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         if(extensions==setOf("pdf")){
             require(members.size==1);val member=members.single();val file=files.getValue(member.id)
             require(file.inputStream().use{String(it.readNBytes(5),Charsets.US_ASCII)}=="%PDF-")
+            facts.put("archiveMembers",JSONObject().put(member.id,JSONObject().put("kind","whole-archive-v1")))
             return listOf(Output(file,clean(work.title)+".pdf","application/pdf","Books",listOf(member.id),metadata=facts.put("destinationCategory","books").toString()))
         }
         require(directory.isDirectory||directory.mkdirs())
@@ -288,15 +561,35 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         require(temp.canonicalFile.parentFile==directory.canonicalFile&&target.canonicalFile.parentFile==directory.canonicalFile)
         try{
             if(written&&extensions==setOf("epub")){
-                val volumes=ordered(members,"volumeOrdinal")
+                val chapterMembers=members.all{it.method=="novel-chapter"}
+                val volumes=ordered(members,if(chapterMembers)"chapterOrdinal" else "volumeOrdinal")
                 if(volumes.size==1){
                     val original=files.getValue(volumes.single().id)
                     verifyArchive(original,stop,true)
+                    facts.put("archiveMembers",JSONObject().put(volumes.single().id,JSONObject().put("kind","whole-archive-v1")))
                     return listOf(Output(original,filename,"application/epub+zip","Books",members.map{it.id},metadata=facts.toString()))
                 }
                 NexusBookJoiner(temp,work.title,true,stop,{NexusPhoneBudget.spendable(directory)}).use{join->
-                    for(volume in volumes){active(stop);join.add(files.getValue(volume.id),volume.name)}
+                    for(volume in volumes){active(stop);join.add(files.getValue(volume.id),
+                        if(chapterMembers)metadata(volume.metadata).getString("chapterTitle") else volume.name)}
                     join.finish()
+                }
+                if(chapterMembers){
+                    val retained=JSONObject()
+                    for((index,volume) in volumes.withIndex()){
+                        ZipFile(files.getValue(volume.id)).use{zip->
+                            val entries=zip.entries().toList()
+                            require(entries.isNotEmpty()&&entries.none{it.isDirectory}&&zip.comment==null)
+                            val roster=JSONArray(entries.map{entry->
+                                require(entry.size>=0&&entry.crc>=0&&entry.method in setOf(ZipEntry.STORED,ZipEntry.DEFLATED))
+                                JSONObject().put("name",path(entry.name)).put("method",entry.method)
+                                    .put("bytes",entry.size).put("crc",entry.crc)
+                            })
+                            retained.put(volume.id,JSONObject().put("kind","chapter-epub-v1")
+                                .put("prefix","volumes/"+(index+1).toString().padStart(5,'0')+"/").put("entries",roster))
+                        }
+                    }
+                    facts.put("archiveMembers",retained)
                 }
             }else if(written&&members.all{it.method=="novel-text"}){
                 val chapters=ordered(members,"chapterOrdinal")
@@ -313,6 +606,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                     val original=files.getValue(members.single().id)
                     if(exactIllustratedLayout(original,stop)){
                         verifyArchive(original,stop,false)
+                        facts.put("archiveMembers",JSONObject().put(members.single().id,JSONObject().put("kind","whole-archive-v1")))
                         return listOf(Output(original,filename,"application/zip","Books",members.map{it.id},metadata=facts.toString()))
                     }
                 }
@@ -325,6 +619,65 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             require(temp.renameTo(target))
             return listOf(Output(target,filename,if(written)"application/epub+zip" else "application/zip","Books",members.map{it.id},metadata=facts.toString()))
         }finally{temp.delete()}
+    }
+
+    /** Rehydrate an actual retained chapter package from its ordered,
+     * complete local resources, only for the deterministic writer we own.
+     * Exact final source SHA/byte verification remains the shared engine's
+     * responsibility. A historical arbitrary EPUB compression layout is
+     * never claimed identical merely because its content looks equivalent. */
+    fun restoreArchiveMember(archive:File,member:JSONObject,target:File,stop:()->Boolean):Boolean{
+        val kind=member.optString("kind")
+        if(kind !in setOf("whole-archive-v1","chapter-epub-v1"))return false
+        active(stop)
+        val stage=File(target.parentFile,target.name+".book-restore.part")
+        require(stage.canonicalFile.parentFile==target.parentFile?.canonicalFile)
+        try{
+            if(kind=="whole-archive-v1"){
+                archive.inputStream().buffered().use{input->stage.outputStream().buffered().use{out->
+                    val bytes=ByteArray(128*1024)
+                    while(true){active(stop);val n=input.read(bytes);if(n<0)break;if(n>0)out.write(bytes,0,n)}
+                }}
+            }else{
+                val prefix=member.getString("prefix")
+                require(prefix.matches(Regex("volumes/[0-9]+/")))
+                val rows=member.getJSONArray("entries")
+                require(rows.length()>0)
+                ZipFile(archive).use{zip->
+                    val seen=hashSetOf<String>()
+                    ZipOutputStream(stage.outputStream().buffered()).use{out->
+                        for(i in 0 until rows.length()){
+                            active(stop)
+                            val row=rows.getJSONObject(i);val name=path(row.getString("name"))
+                            val entry=zip.getEntry(prefix+name)?:return false
+                            require(seen.add(name)&&!entry.isDirectory&&entry.size==row.getLong("bytes")&&entry.crc==row.getLong("crc"))
+                            val compression=row.getInt("method")
+                            require(compression in setOf(ZipEntry.STORED,ZipEntry.DEFLATED))
+                            out.putNextEntry(ZipEntry(name).apply{
+                                time=0L
+                                if(compression==ZipEntry.STORED){this.method=ZipEntry.STORED;size=entry.size;compressedSize=size;crc=entry.crc}
+                            })
+                            val crc=CRC32();var count=0L;val buffer=ByteArray(128*1024)
+                            zip.getInputStream(entry).use{input->
+                                while(true){active(stop);val n=input.read(buffer);if(n<0)break;if(n==0)continue;out.write(buffer,0,n);crc.update(buffer,0,n);count+=n}
+                            }
+                            require(count==entry.size&&crc.value==entry.crc)
+                            out.closeEntry()
+                        }
+                    }
+                    // No extra resource from another version may silently
+                    // remain outside the original chapter roster.
+                    require(zip.entries().toList().filter{!it.isDirectory&&it.name.startsWith(prefix)}
+                        .map{it.name.removePrefix(prefix)}.toSet()==seen)
+                }
+            }
+            active(stop)
+            val bytes=member.optLong("bytes",-1L)
+            if(bytes>0&&stage.length()!=bytes)return false
+            if(target.exists())require(target.delete())
+            require(stage.renameTo(target))
+            return true
+        }finally{stage.delete()}
     }
 
     /** Reuse already complete ordinary ZIP titles with the owner's
@@ -477,7 +830,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         }
         val spine=doc.getElementsByTagNameNS("*","itemref")
         require(spine.length>0)
-        for(i in 0 until spine.length()){
+        for(i in 0 until spine.length){
             val ref=spine.item(i) as org.w3c.dom.Element
             require(ids.containsKey(ref.getAttribute("idref")))
         }
@@ -514,8 +867,9 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
 
     private fun packageOutputs(work:Work,files:Map<String,File>,stop:()->Boolean):List<Output>{
         val meta=metadata(work.metadata)
-        val series=meta.optString("seriesTitle").takeIf{it.isNotBlank()}
-        val group=if(series==null)clean(work.title) else clean(series)+"/"+clean(work.title)
+        val series=meta.optString("seriesTitle").takeIf{it.isNotBlank()}?:meta.optString("series").takeIf{it.isNotBlank()}
+        val game=meta.optString("gameTitle").takeIf{it.isNotBlank()}?:work.title
+        val group=if(series==null||series==game)clean(game) else clean(series)+"/"+clean(game)
         val resources=work.members.associateBy{it.id}
         val dependencies=meta.optJSONArray("dependencies")?:JSONArray()
         if(meta.optBoolean("requiresDependencies"))require(dependencies.length()>0){"Source has unresolved required dependencies"}
@@ -535,8 +889,20 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         return work.members.filter{it.id in files}.map{member->
             active(stop);val exact=files.getValue(member.id)
             val relative=path(member.relativePath)
-            val facts=JSONObject(meta.toString()).put("member",metadata(member.metadata)).put("relativePath",relative)
+            val authored=metadata(member.metadata)
+            val facts=JSONObject(meta.toString()).put("member",authored).put("relativePath",relative)
                 .put("installationVerified",false).put("renderingVerified",false)
+            // The common engine already hashed this exact staged original.
+            // Retain typed identity/layout here and bind its actual SHA/extent
+            // from the verified publication receipt in the common ledger.
+            facts.put("verifiedResource",JSONObject().put("bytes",exact.length())
+                .put("memberId",member.id).put("relativePath",relative).apply{
+                    member.sha256?.let{put("declaredSha256",it)}
+                    authored.optString("resourceIdentity").takeIf{it.isNotBlank()}?.let{put("identity",it)}
+                    authored.optString("version").takeIf{it.isNotBlank()}?.let{put("version",it)}
+                    authored.optJSONObject("compatibility")?.let{put("compatibility",it)}
+                    put("requiredRelativePath",authored.optBoolean("requiredRelativePath",true))
+                })
             if(ext(relative) in setOf("zip","apk","jar","xapk","apks"))verifyPackageZip(exact,stop)
             if(work.module=="3D Assets"&&ext(relative) in setOf("gltf","glb")){
                 facts.put("geometryPackageReadback",verifyGeometry(exact,relative,work.members,stop))

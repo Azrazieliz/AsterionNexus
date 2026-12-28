@@ -26,6 +26,8 @@ import java.security.*;
  * Content remains in its source; only chapter/page bytes are requested.
  */
 public final class NexusReaderActivity extends androidx.activity.ComponentActivity {
+    private static final java.util.concurrent.atomic.AtomicInteger BOOK_READER_ACTIVE=new java.util.concurrent.atomic.AtomicInteger();
+    static boolean bookReaderActive(){return BOOK_READER_ACTIVE.get()!=0;}
     private static final int PANEL=NexusViewRoles.PANEL,ACCENT=NexusViewRoles.ACCENT,FG=NexusViewRoles.TEXT;
     private static final String ASSET_HOST="fg-assets.invalid";
     private final ExecutorService work=Executors.newSingleThreadExecutor();
@@ -189,6 +191,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
+        BOOK_READER_ACTIVE.incrementAndGet();
         NexusPhoneUploadActions.attach(this,false);
         restoredSession=saved!=null;
         if(saved!=null){
@@ -2037,5 +2040,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(book!=null)try{book.close();}catch(Exception ignored){}
         if(rar!=null)try{rar.close();}catch(Exception ignored){}
         super.onDestroy();
+        // Outstanding progress writes must settle before automatic append
+        // retirement is allowed to migrate this reader's state.
+        new Thread(()->{try{while(!progressWriter.awaitTermination(1,TimeUnit.SECONDS)){} }
+            catch(InterruptedException ignored){Thread.currentThread().interrupt();return;}
+            BOOK_READER_ACTIVE.decrementAndGet();},"nexus-reader-state-release").start();
     }
 }

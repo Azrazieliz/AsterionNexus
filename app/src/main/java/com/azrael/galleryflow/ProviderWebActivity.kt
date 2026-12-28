@@ -242,35 +242,11 @@ class ProviderWebActivity : Activity() {
         }
     }
 
-    private fun providerDownloadListener() = DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+    private fun providerDownloadListener() = DownloadListener { url, _, _, _, _ ->
         val folder=intent.getStringExtra(EXTRA_FOLDER).orEmpty()
-        if(url.startsWith("magnet:?xt=urn:btih:",true) ||
-            (url.startsWith("https://",true) && runCatching{
-                URI(url).path.endsWith(".torrent",true)
-            }.getOrDefault(false))){
-            ResourceDownloads.route(this,url,folder.ifBlank{"Files"})
-            return@DownloadListener
-        }
-        runCatching {
-            val uri = URI(url)
-            require(uri.scheme == "https" && !uri.host.isNullOrBlank()) {
-                "An accessible HTTPS original file URL is required"
-            }
-            val filename = URLUtil.guessFileName(url, contentDisposition, mimeType)
-            val route = intent.getStringExtra(EXTRA_FOLDER)
-                ?.takeIf { it in setOf("Artwork","Cosplay","Videos","Comics",
-                    "Books","Games","Assets","References",
-                    "Files","Audio","Adult","Creators") }
-            com.azrael.pixivdumpsync.NexusDownloadStaging.enqueue(this,url,route?:"Files",
-                safeFileName(filename),webView.url,
-                CookieManager.getInstance().getCookie(url)?.takeIf{it.isNotBlank()},
-                userAgent ?: HttpClient.USER_AGENT)
-        }.onSuccess { id ->
-            Toast.makeText(this,if(id!=null)"Original queued for TeraBox" else "This original is already tracked",
-                Toast.LENGTH_LONG).show()
-        }.onFailure {
-            Toast.makeText(this, it.message ?: "Could not queue provider download", Toast.LENGTH_LONG).show()
-        }
+        val module=com.asterion.nexus.NexusDownloadV11Ingress.module(folder)
+        val torrent=url.startsWith("magnet:",true)||runCatching{URI(url).path.endsWith(".torrent",true)}.getOrDefault(false)
+        com.asterion.nexus.NexusDownloadV11Ingress.review(this,url,if(torrent)"Torrents" else module)
     }
 
     private fun safeFileName(value: String): String = value

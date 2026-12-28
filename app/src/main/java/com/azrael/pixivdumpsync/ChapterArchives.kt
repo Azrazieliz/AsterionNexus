@@ -31,6 +31,9 @@ object ChapterArchives {
     }
     private const val CHANNEL="asterion_chapter_transfers"
     fun start(context:Context){
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredDirectWorker()){
+            com.asterion.nexus.NexusDownloadV11Runtime.kick(context);return
+        }
         if(!AppPower.enabled(context))return
         val intent=Intent(context,ChapterArchiveService::class.java)
         try{
@@ -44,6 +47,9 @@ object ChapterArchives {
      * Keep the already-persisted chapter queue alive through JobScheduler.
      */
     fun schedule(context:Context):Boolean{
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredDirectWorker()){
+            com.asterion.nexus.NexusDownloadV11Runtime.kick(context);return false
+        }
         if(!AppPower.enabled(context))return false
         val scheduler=context.getSystemService(android.app.job.JobScheduler::class.java)
         val job=android.app.job.JobInfo.Builder(26482,
@@ -419,6 +425,10 @@ object ChapterArchives {
 class ChapterArchiveService:Service(){
     override fun onBind(intent:Intent?):IBinder?=null
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredDirectWorker()){
+            stopSelf(startId);return START_NOT_STICKY
+        }
+
         try {
             startForeground(25481,ChapterArchives.notification(this,"Preparing archive"))
         }catch(t:RuntimeException){

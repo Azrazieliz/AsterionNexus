@@ -345,10 +345,11 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
         val total=results.getInt("total")
         require(total>=0)
         val artworks=observedArtworks(rows)
-        // The native service exposes a fixed 60-result page and total.
-        // Never stop simply because a preview or filtered row was absent.
-        if(rows.length()==0&&page.toLong()*60L<total)throw IOException("Pixiv search history ended before reported count")
-        return FollowingFeedPage(artworks,page.toLong()*60L>=total||rows.length()==0)
+        // Explicit provider terminal page when supplied; otherwise an
+        // actual empty source page is the boundary. Never guess a fixed
+        // native page width or stop on a filtered preview count.
+        val last=results.optInt("lastPage",-1)
+        return FollowingFeedPage(artworks,rows.length()==0||last>=0&&page>=last)
     }
     fun bookmark(id: String) {
         val token = csrfToken ?: fetchCsrfToken().also { csrfToken = it }

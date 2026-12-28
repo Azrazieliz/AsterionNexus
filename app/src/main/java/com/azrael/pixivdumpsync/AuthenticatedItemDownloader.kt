@@ -17,79 +17,18 @@ object AuthenticatedItemDownloader {
         SelectedVideoRouter.isSelectedVideo(item.area,item.url,item.kind)
 
     fun download(a:Activity,item:IndexedItem){
-        if(!AppPower.enabled(a)){
-            Toast.makeText(a,"Resume Nexus before adding a download",Toast.LENGTH_SHORT).show()
-            return
-        }
-        if(XXXClubTorrentSource.isDetail(item.url)){
-            ResourceDownloads.openTorrentSource(a,item.url,"Videos")
-            return
-        }
-        // All Cosplay entry points must use the proven Kyora gallery
-        // transaction. The generic original resolver extracted an isolated
-        // JPEG and handed it to Android DownloadManager (provider-wide 403).
-        if(item.area=="COSPLAY"){
-            val owner=AlohaSources.by(AlohaArea.COSPLAY).firstOrNull{
-                SiteControls.key(it.url)==SiteControls.key(item.source)
-            }
-            val album=owner?.let{site->
-                when{
-                    SiteBackfillProfiles.recognizesGalleryPage(site.url,item.url)->
-                        item.url
-                    SiteBackfillProfiles.recognizesGalleryPage(site.url,item.source)->
-                        item.source
-                    else->null
-                }
-            }
-            if(owner==null || album==null){
-                Toast.makeText(a,
-                    "Choose a publisher gallery, not an isolated preview image",
-                    Toast.LENGTH_LONG).show()
-            }else thread(name="asterion-cosplay-native-original"){
-                val ok=runCatching{
-                    ApprovedCosplayActions.enqueueExactOriginal(
-                        a,owner.url,album,item.title)
-                }.getOrDefault(false)
-                a.runOnUiThread{
-                    if(!a.isDestroyed && !a.isFinishing)
-                        Toast.makeText(a,
-                            if(ok)"Kyora album queued; originals tracked in Downloads"
-                            else "Selected album could not be queued",
-                            Toast.LENGTH_LONG).show()
-                }
-            }
-            return
-        }
-        if(usesVideoEngine(item)){
-            SelectedVideoRouter.request(a,item.url,item.title,item.area)
-            return
-        }
-        if(item.area=="COMICS" && (NhentaiChapters.isGallery(item.url) ||
-                BookEntryPolicy.series(item.url))){
-            val app=a.applicationContext
-            val selected=NexusCloudPublication.acquisitionDestination(app,"comics")
-            val accepted=ModuleOriginalAgents.submitUser(app,item.area,item.url){
-                val result=runCatching{
-                    check(AppPower.enabled(app)&&NexusCloudPublication.acquisitionDestination(app,"comics")==selected)
-                    require(com.azrael.galleryflow.GalleryListing.retainable(item.url.trim()))
-                    val added=ChapterQueue(app).use{it.enqueue(item.url,item.title)}
-                    if(added)ChapterArchives.start(app)
-                    if(added)"Complete edition queued in reading order" else "Already in Links & queue · progress retained"
-                }
-                a.runOnUiThread{
-                    if(!a.isDestroyed&&!a.isFinishing)Toast.makeText(a,
-                        result.getOrDefault("Could not confirm the edition. Check Downloads and the selected destination."),
-                        Toast.LENGTH_LONG).show()
-                }
-            }
-            if(!accepted)Toast.makeText(a,"Edition request busy or downloads paused",Toast.LENGTH_SHORT).show()
-            return
-        }
-        resolve(a,item,null,null)
+        val module=com.asterion.nexus.NexusDownloadV11Ingress.module(item.area)
+        val target=if(XXXClubTorrentSource.isDetail(item.url))"Torrents" else module
+        // Exact publisher work or gallery, never a preview URL guessed by
+        // a competing transport. New Download owns discovery and delivery.
+        com.asterion.nexus.NexusDownloadV11Ingress.review(a,item.url,target)
     }
 
     internal fun retry(a:Activity,request:PublisherAccessReview.Request,ticket:PublisherAccessReview.Ticket){
-        resolve(a,request.item,request.scope,ticket)
+        // Retry remains an explicit review of the same selected work; this
+        // does not silently reuse a different Library account or destination.
+        com.asterion.nexus.NexusDownloadV11Ingress.review(a,request.item.url,
+            com.asterion.nexus.NexusDownloadV11Ingress.module(request.item.area))
     }
 
     private fun resolve(a:Activity,item:IndexedItem,expectedScope:String?,retry:PublisherAccessReview.Ticket?){

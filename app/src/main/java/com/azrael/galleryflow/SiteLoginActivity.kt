@@ -247,25 +247,9 @@ class SiteLoginActivity:Activity() {
                     // connection, not a false login to the publisher.
                     SiteSession.save(this,if(verifiedSelectedHoster)
                         visibleUrl else address)
-                    if(mp4HentaiVerification && verifiedSelectedHoster){
-                        val retry=com.asterion.videoflow.VideoDb(this).use{db->
-                            val candidates=db.listVideosForTab("Failed",300)+
-                                db.listVideosForTab("Held",300)
-                            if(candidates.any{it.id==mp4VerificationId &&
-                                    it.url==address})db.retry(mp4VerificationId)
-                            else false
-                        }
-                        if(retry)com.asterion.videoflow.VideoEngine.launch(
-                            applicationContext,false)
+                    kotlin.concurrent.thread(name="download-v11-website-access",isDaemon=true){
+                        runCatching{com.asterion.nexus.NexusDownloadV11Runtime.kick(applicationContext)}
                     }
-                    // Resume only books paused because THIS website previously
-                    // required login/interactive verification. Cached chapters
-                    // survive and are never discarded by account switching.
-                    val resumed=com.azrael.pixivdumpsync.NovelEpubQueue(this).use{
-                        it.resumeForSite(address)
-                    }
-                    if(resumed>0)
-                        com.azrael.pixivdumpsync.NovelEpubService.schedule(this)
                 }
                 Toast.makeText(this,if(authenticated)
                     "Browser session saved. Access to restricted media still depends on account entitlement."

@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,2) {
+    context.applicationContext,"nexus-download-revision11.db",null,7) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -31,6 +31,20 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     data class Stage(val path:String,val bytes:Long,val sha256:String)
     data class Published(val memberIds:List<String>,val receipt:Receipt,val metadata:String="{}")
     data class EntryModule(val name:String,val description:String,val policy:String)
+    /** Coverage counts independently evidenced identities and complete byte
+     * rosters separately; unknown/partial listings are never proof of distinct works. */
+    data class SiteCoverage(val siteUrl:String,val sourceIds:List<String>,val canonicalWorks:Int,
+                            val hashRosters:Int,val knownComplete:Int,val unknown:Int,val available:Int,val verifiedHashRosters:Int,
+                            val verifiedAvailable:Int,val qualityPixels:Long?,val qualityBitrate:Long?,
+                            val qualitySamples:Int,val observedAt:Long,val completeUnresolved:Int=0)
+    enum class CoverageContribution { EQUIVALENT, NEW_EXACT_EVIDENCE, UNRESOLVED }
+    data class ReclaimableStage(val workId:String,val memberId:String,val version:String,val path:String,val bytes:Long,val sha256:String)
+    data class StorageDecision(val acceptable:Boolean,val evidence:String,val generation:Long,val updated:Long,val account:String="")
+    data class WorkContext(val module:String,val title:String,val metadata:String)
+    private val app=context.applicationContext
+    data class StorageEstimate(val totalKnownBytes:Long,val unknownMembers:Int,val unknownIdentityMembers:Int,
+                               val ownedKnownBytes:Long,val marginalKnownBytes:Long,val moduleOwnedBytes:Long,
+                               val uniqueMembers:Int,val completeInventory:Boolean)
 
     init { setWriteAheadLoggingEnabled(true) }
     override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
@@ -88,6 +102,11 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE destination_bindings(module TEXT NOT NULL,scope TEXT NOT NULL,account TEXT NOT NULL,path TEXT NOT NULL,
             remote_id INTEGER NOT NULL,PRIMARY KEY(module,scope))""")
         upgradeV2(db)
+        upgradeV3(db)
+        upgradeV4(db)
+        upgradeV5(db)
+        upgradeV6(db)
+        upgradeV7(db)
     }
     private fun upgradeV2(db:SQLiteDatabase){
         db.execSQL("ALTER TABLE positions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
@@ -109,9 +128,58 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TRIGGER works_search_delete AFTER DELETE ON works BEGIN
             DELETE FROM works_search WHERE docid=old.rowid; END""")
     }
+    private fun upgradeV3(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE objective_works(objective_id TEXT NOT NULL,objective_revision TEXT NOT NULL,work_id TEXT NOT NULL,
+            PRIMARY KEY(objective_id,work_id),FOREIGN KEY(work_id) REFERENCES works(id))""")
+        db.execSQL("""CREATE INDEX objective_works_by_work ON objective_works(work_id,objective_id)""")
+        db.execSQL("""ALTER TABLE objectives ADD COLUMN revision TEXT NOT NULL DEFAULT ''""")
+        // Older transient objective work did not retain an authority link.
+        // Leave its catalogue and verified outputs intact; let current
+        // objective/preference discovery establish the missing authority.
+        db.execSQL("""UPDATE works SET auto_allowed=0,required=0 WHERE EXISTS(
+            SELECT 1 FROM sources s WHERE s.id=works.source_id AND s.module=works.module
+                AND s.metadata LIKE '%"transient":true%' AND s.metadata LIKE '%"autonomous":true%')""")
+        db.execSQL("""DELETE FROM claims WHERE work_id IN (SELECT w.id FROM works w
+            WHERE w.auto_allowed=0 AND w.explicit=0 AND NOT EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.explicit=1))""")
+    }
+    private fun upgradeV4(db:SQLiteDatabase){
+        db.execSQL("""CREATE INDEX observed_original_digest ON observed_originals(sha,bytes,work_id)""")
+        db.execSQL("""CREATE TABLE objective_site_observations(objective_id TEXT NOT NULL,objective_revision TEXT NOT NULL,
+            site_url TEXT NOT NULL,source_id TEXT NOT NULL,work_id TEXT NOT NULL,source_identity TEXT NOT NULL,canonical_key TEXT,canonical_edition TEXT,
+            hash_roster TEXT,hash_verified INTEGER NOT NULL,complete INTEGER NOT NULL,available INTEGER NOT NULL,
+            verified_available INTEGER NOT NULL,pixels INTEGER,bitrate INTEGER,observed_at INTEGER NOT NULL,
+            PRIMARY KEY(objective_id,objective_revision,site_url,source_id,work_id))""")
+        db.execSQL("""CREATE INDEX objective_site_scope ON objective_site_observations(objective_id,objective_revision,site_url)""")
+    }
+    private fun upgradeV5(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE content_elections(account TEXT NOT NULL,sha TEXT NOT NULL,bytes INTEGER NOT NULL,
+            work_id TEXT NOT NULL,token TEXT NOT NULL,started INTEGER NOT NULL DEFAULT 0,verified_object_id INTEGER,
+            updated INTEGER NOT NULL,PRIMARY KEY(account,sha,bytes),FOREIGN KEY(verified_object_id) REFERENCES objects(id))""")
+        db.execSQL("""CREATE INDEX content_election_owner ON content_elections(work_id,token)""")
+        db.execSQL("""CREATE TABLE book_packages(work_id TEXT NOT NULL,object_id INTEGER NOT NULL,metadata TEXT NOT NULL,
+            member_ids TEXT NOT NULL,recorded INTEGER NOT NULL,retired_by INTEGER,
+            PRIMARY KEY(work_id,object_id),FOREIGN KEY(object_id) REFERENCES objects(id),FOREIGN KEY(retired_by) REFERENCES objects(id))""")
+    }
+    private fun upgradeV6(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE storage_epochs(source_id TEXT NOT NULL,module TEXT NOT NULL,generation INTEGER NOT NULL,
+            PRIMARY KEY(source_id,module))""")
+        db.execSQL("""CREATE TABLE storage_decisions(source_id TEXT NOT NULL,module TEXT NOT NULL,acceptable INTEGER NOT NULL,
+            evidence TEXT NOT NULL,generation INTEGER NOT NULL,updated INTEGER NOT NULL,account TEXT NOT NULL,PRIMARY KEY(source_id,module))""")
+        db.execSQL("""CREATE INDEX bindings_object ON bindings(object_id,work_id)""")
+    }
+    private fun upgradeV7(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE book_retirement_reservations(object_id INTEGER PRIMARY KEY,work_id TEXT NOT NULL,
+            replacement_id INTEGER NOT NULL,started INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,
+            FOREIGN KEY(object_id) REFERENCES objects(id),FOREIGN KEY(replacement_id) REFERENCES objects(id))""")
+    }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion==1&&newVersion==2){"Unsupported download store schema migration $oldVersion to $newVersion"}
-        upgradeV2(db)
+        require(oldVersion in 1..6&&newVersion==7){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        if(oldVersion==1)upgradeV2(db)
+        if(oldVersion<=2)upgradeV3(db)
+        if(oldVersion<=3)upgradeV4(db)
+        if(oldVersion<=4)upgradeV5(db)
+        if(oldVersion<=5)upgradeV6(db)
+        upgradeV7(db)
     }
     private inline fun <T> tx(block:(SQLiteDatabase)->T):T {
         val db=writableDatabase
@@ -158,7 +226,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     fun modules():List<String> = NexusDownloadV11Contract.modules+
         query(readableDatabase,"SELECT name FROM modules ORDER BY name"){it.s("name")}.filterNot{it in NexusDownloadV11Contract.modules}
     fun putModule(name:String,description:String,policy:String="selection"){
-        require(name.isNotBlank()&&name !in NexusDownloadV11Contract.modules)
+        require(name.isNotBlank()&&name!="Unassigned"&&name !in NexusDownloadV11Contract.modules)
         require(policy in setOf("selection","exhaustive","preference","storage-aware"))
         writableDatabase.insertWithOnConflict("modules",null,values("name" to name,"description" to description,"policy" to policy),
             SQLiteDatabase.CONFLICT_REPLACE)
@@ -186,6 +254,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
      * membership, other scopes and all acquisition progress. */
     fun resetPosition(sourceId:String,module:String,scope:Scope,query:String?=null):Position=tx{db->
         val old=position(db,sourceId,module,scope,query)
+        if(scope==Scope.HISTORY)invalidateStorageDecision(db,sourceId,module)
         val next=Position(null,false,System.currentTimeMillis(),Math.addExact(old.generation,1))
         db.insertWithOnConflict("positions",null,values("source_id" to sourceId,"module" to module,"scope" to scope.name,
             "query" to query.orEmpty(),"cursor" to next.cursor,"complete" to next.complete,"updated" to next.updated,
@@ -196,12 +265,17 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
      * independently, and advance the cursor only once the final batch is
      * durable. A stopped/restarted page is idempotent and never skips data.
      * Each accepted page advances generation, not merely explicit reset. */
-    fun recordPage(source:Source,scope:Scope,query:String?,page:Page,expectedGeneration:Long?=null){
+    fun recordPage(source:Source,scope:Scope,query:String?,page:Page,expectedGeneration:Long?=null,
+                   objective:Objective?=null,objectiveWorkIds:Set<String> = emptySet()){
+        require(objectiveWorkIds.isEmpty()||objective!=null&&objective.action=="maintain")
+        require(objective==null||scope==Scope.OBJECTIVE&&objective.module==source.module)
+        require(objectiveWorkIds.all{id->page.works.any{it.id==id}})
         val generation=expectedGeneration?:position(source.id,source.module,scope,query).generation
         fun current(db:SQLiteDatabase){
             require(position(db,source.id,source.module,scope,query).generation==generation){
                 "Discovery frontier changed; reopen the source position"
             }
+            if(objective!=null)requireCurrentObjective(db,objective)
         }
         tx{db->
             current(db)
@@ -211,10 +285,13 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 putSource(db,source)
         }
         val flags=json(source.metadata)
-        val automatic=scope!=Scope.SEARCH&&(!flags.optBoolean("transient")||scope==Scope.OBJECTIVE&&flags.optBoolean("autonomous"))
+        val automatic=objective==null&&scope!=Scope.SEARCH&&(!flags.optBoolean("transient")||scope==Scope.OBJECTIVE&&flags.optBoolean("autonomous"))
         for(batch in page.works.chunked(32))tx{db->
             current(db)
-            batch.forEach{require(it.sourceId==source.id);putWork(db,it,automatic)}
+            batch.forEach{
+                require(it.sourceId==source.id);putWork(db,if(objective!=null)it.copy(required=false) else it,automatic)
+                if(objective!=null&&it.id in objectiveWorkIds)linkObjective(db,it.id,objective)
+            }
         }
         tx{db->
             current(db)
@@ -279,8 +356,9 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         }
         // A claim's revision is immutable while retrieving; changed discovery
         // cannot commit over a new source revision. Same-version writes remain.
-        if(previousRevision!=null&&previousRevision!=revision){
-            db.delete("claims","work_id=?",arrayOf(w.id));refreshStaging(db,w.id)
+        if(previousRevision!=revision){
+            invalidateStorageDecision(db,w.sourceId,w.module)
+            if(previousRevision!=null){db.delete("claims","work_id=?",arrayOf(w.id));refreshStaging(db,w.id)}
         }
     }
     fun works(module:String?=null,sourceId:String?=null,query:String?=null,limit:Int=100,offset:Int=0):List<Work> {
@@ -308,6 +386,316 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val db=readableDatabase
         return query(db,"SELECT * FROM works WHERE identity=? AND edition=? AND module=? ORDER BY changed DESC,id",
             listOf(identity,edition,module)){work(db,it)}
+    }
+    /** Metadata-only pending magnet/descriptor rows, never a byte claim. */
+    fun pendingDescriptors(limit:Int):List<Work>{
+        require(limit>0);val db=readableDatabase
+        return query(db,"SELECT * FROM works WHERE module='Torrents' AND kind='torrent' AND inventory=0 AND removed=0 AND retry_at<=? AND instr(metadata,'\"resolvedTo\"')=0 ORDER BY retry_at,changed,id LIMIT ?",
+            listOf(System.currentTimeMillis().toString(),limit.toString())){work(db,it)}.filter{json(it.metadata).optString("resolvedTo").isBlank()}
+    }
+    private data class OriginalExtent(val sha:String?,val bytes:Long?,val verified:Boolean)
+    private fun originalExtents(db:SQLiteDatabase,w:Work):Map<String,OriginalExtent>{
+        val actual=query(db,"""SELECT a.member_id,a.version,a.sha,a.bytes FROM observed_originals a JOIN members m
+            ON m.work_id=a.work_id AND m.id=a.member_id AND m.version=a.version WHERE a.work_id=? AND m.active=1""",listOf(w.id)){
+            it.s("member_id") to Triple(it.s("version"),it.s("sha"),it.n("bytes"))
+        }.toMap()
+        return w.members.associate{m->
+            val known=actual[m.id]?.takeIf{it.first==memberVersion(m)}
+            val declared=sha(m.sha256)
+            val compatible=known==null||(declared==null||declared==known.second)&&(m.bytes==null||m.bytes==known.third)
+            m.id to if(!compatible)OriginalExtent(null,null,false)else
+                OriginalExtent(known?.second?:declared,known?.third?:m.bytes?.takeIf{it>0},known!=null)
+        }
+    }
+    private fun completeWork(w:Work):Boolean=w.completeInventory&&w.members.isNotEmpty()&&
+        w.kind.lowercase() !in setOf("preview","trailer","sample","thumbnail","excerpt","unknown","descriptor-pending")
+    /** Only adapter-established global identities, not arbitrary title or
+     * source-local identifiers, support cross-website equivalence. */
+    private fun canonicalWork(w:Work):String?{
+        val id=w.identity
+        return when{
+            id.matches(Regex("pixiv:artwork:[1-9][0-9]*"))&&json(w.metadata).optString("site").equals("Pixiv",true)->id
+            id.matches(Regex("x:post:[1-9][0-9]*"))&&w.members.all{it.id.startsWith("x:")}->id
+            id.matches(Regex("torrent-v1:[0-9a-f]{40}:[0-9a-f]{64}"))&&json(w.metadata).optString("infoDigest")==id.substringAfterLast(':')->id
+            id.matches(Regex("bepis:[A-Za-z0-9_-]+"))&&json(w.metadata).optString("format")=="koikatsu-card"->id
+            id.startsWith("sha256:")&&sha(id.substringAfter(':'))!=null&&w.members.size==1&&
+                sha(w.members.single().sha256)==id.substringAfter(':')->id
+            else->null
+        }
+    }
+    private data class WorkProof(val canonical:String?,val canonicalEdition:String?,val roster:String?,
+                                 val hashes:List<String>,val verifiedHashes:Boolean)
+    private fun proof(db:SQLiteDatabase,w:Work):WorkProof{
+        if(!completeWork(w))return WorkProof(null,null,null,emptyList(),false)
+        val canonical=canonicalWork(w)
+        val originals=originalExtents(db,w)
+        val members=w.members.map{m->originals.getValue(m.id)}
+        val hashes=members.mapNotNull{it.sha}
+        // Never hash a partial roster. For independent flat works ordering
+        // does not change content membership; for books/packages/artwork
+        // preserve sequence and relative layout where it is meaningful.
+        val entries=if(hashes.size==w.members.size){
+            when(w.module){
+                "Cosplays","Porn","Hentai","Audio"->hashes.distinct().sorted()
+                "Books","Games","3D Assets"->w.members.map{m->m.relativePath+"\u0000"+originals.getValue(m.id).sha}
+                else->hashes
+            }
+        }else emptyList()
+        val roster=if(entries.isNotEmpty())digest(w.module,JSONArray(entries))else null
+        return WorkProof(canonical,canonical?.let{digest(it,w.edition)},roster,hashes,
+            roster!=null&&members.all{it.verified})
+    }
+    /** Exact canonical edition or full original digest roster. A source
+     * identity collision under different websites, title similarity and
+     * matching preview do not suppress a new site's actual coverage. */
+    fun hasVerifiedEquivalent(work:Work,excludeSourceId:String?=null):Boolean{
+        if(!completeWork(work))return false
+        val db=readableDatabase
+        val wanted=proof(db,work)
+        val same=query(db,"SELECT * FROM works WHERE identity=? AND edition=? AND module=? AND inventory=1",
+            listOf(work.identity,work.edition,work.module)){this.work(db,it)}
+        if(same.any{candidate->candidate.sourceId!=excludeSourceId&&completeWork(candidate)&&
+                (candidate.sourceId==work.sourceId||wanted.canonicalEdition!=null&&proof(db,candidate).canonicalEdition==wanted.canonicalEdition)})return true
+        val roster=wanted.roster?:return false
+        val first=wanted.hashes.first()
+        // Indexed first exact member narrows candidates; the complete
+        // ordered/hash roster is still compared, never merely one member.
+        val args=listOf(first,work.module,first,work.module)
+        val candidates=query(db,"""SELECT DISTINCT w.id FROM members m JOIN works w ON w.id=m.work_id
+            WHERE m.sha=? AND m.active=1 AND w.module=? AND w.inventory=1
+            UNION SELECT DISTINCT w.id FROM observed_originals a JOIN members m
+                ON m.work_id=a.work_id AND m.id=a.member_id AND m.version=a.version JOIN works w ON w.id=m.work_id
+                WHERE a.sha=? AND m.active=1 AND w.module=? AND w.inventory=1""",args){it.s("id")}
+        return candidates.any{id->this.work(id)?.let{candidate->
+            candidate.sourceId!=excludeSourceId&&proof(db,candidate).roster==roster&&
+            compatibleExtents(db,work,candidate)
+        }==true}
+    }
+    /** A missing equivalence proof is not proof of novelty. A new complete
+     * canonical identity/hash roster may justify further source qualification;
+     * a title-only or incomplete listing remains unresolved. */
+    fun coverageContribution(work:Work,excludeSourceId:String?=null):CoverageContribution{
+        if(hasVerifiedEquivalent(work,excludeSourceId))return CoverageContribution.EQUIVALENT
+        val p=proof(readableDatabase,work)
+        return if(p.canonicalEdition!=null||p.roster!=null)CoverageContribution.NEW_EXACT_EVIDENCE
+        else CoverageContribution.UNRESOLVED
+    }
+    fun hasExactWorkEvidence(work:Work):Boolean{
+        val p=proof(readableDatabase,work)
+        return p.canonicalEdition!=null||p.roster!=null
+    }
+    private fun compatibleExtents(db:SQLiteDatabase,a:Work,b:Work):Boolean{
+        val left=originalExtents(db,a).values.groupBy{it.sha}
+        val right=originalExtents(db,b).values.groupBy{it.sha}
+        return left.keys.intersect(right.keys).all{hash->
+            val known=(left.getValue(hash)+right.getValue(hash)).mapNotNull{it.bytes}.distinct()
+            known.size<=1
+        }
+    }
+    private fun positiveLong(meta:JSONObject,key:String)=meta.optLong(key).takeIf{it>0}
+    private fun declaredPixels(meta:JSONObject):Long?{
+        val width=positiveLong(meta,"width")?:return null;val height=positiveLong(meta,"height")?:return null
+        return runCatching{Math.multiplyExact(width,height)}.getOrNull()
+    }
+    private fun siteUrl(source:Source):String{
+        val uri=java.net.URI(source.url)
+        require(uri.scheme.lowercase() in setOf("https","http")&&uri.userInfo==null&&!uri.host.isNullOrBlank())
+        val host=uri.host.lowercase().removePrefix("www.")
+        return java.net.URI(uri.scheme.lowercase(),null,host,uri.port,"/",null,null).toASCIIString()
+    }
+    /** Capture observed coverage for this exact objective revision. Source
+     * rows stay independent; no objective metadata is altered by observations. */
+    fun observeSiteCoverage(objectiveId:String,source:Source,works:List<Work>){
+        val o=objective(readableDatabase,objectiveId)?:return
+        if(o.enabled)observeSiteCoverage(o,source,works)
+    }
+    fun observeSiteCoverage(objective:Objective,source:Source,works:List<Work>){
+        require(objective.module==source.module)
+        val site=siteUrl(source)
+        val revision=objectiveRevision(objective)
+        val now=System.currentTimeMillis()
+        for(batch in works.chunked(32)){
+            val db=readableDatabase
+            val rows=batch.map{w->
+                require(w.sourceId==source.id&&w.module==objective.module)
+                val p=proof(db,w)
+                val complete=completeWork(w)
+                val metadata=listOf(json(w.metadata))+w.members.map{json(it.metadata)}
+                val pixels=metadata.mapNotNull(::declaredPixels).maxOrNull()
+                val bitrate=metadata.mapNotNull{positiveLong(it,"bitrate")}.maxOrNull()
+                // Presence of a complete source roster is advertised
+                // availability, not proof that its originals were retrieved.
+                val available=complete&&w.members.all{it.url.isNotBlank()}
+                val stored=if(complete)work(w.id)else null
+                val held=stored!=null&&stored.sourceId==w.sourceId&&stored.identity==w.identity&&stored.edition==w.edition&&
+                    stored.members.map(::memberVersion)==w.members.map(::memberVersion)&&status(w.id).state=="complete"
+                values("objective_id" to objective.id,"objective_revision" to revision,"site_url" to site,
+                    "source_id" to source.id,"work_id" to w.id,"source_identity" to w.identity,"canonical_key" to p.canonical,
+                    "canonical_edition" to p.canonicalEdition,"hash_roster" to p.roster,"hash_verified" to p.verifiedHashes,
+                    "complete" to complete,"available" to available,"verified_available" to held,"pixels" to pixels,
+                    "bitrate" to bitrate,"observed_at" to now)
+            }
+            tx{writer->
+                requireCurrentObjective(writer,objective)
+                rows.forEach{writer.insertWithOnConflict("objective_site_observations",null,it,SQLiteDatabase.CONFLICT_REPLACE)}
+            }
+        }
+    }
+    private data class SiteObservation(val site:String,val source:String,val sourceIdentity:String,val canonical:String?,val roster:String?,
+                                       val hashVerified:Boolean,val complete:Boolean,val available:Boolean,val held:Boolean,val pixels:Long?,
+                                       val bitrate:Long?,val observed:Long)
+    /** Compare only the observed evidence. Distinct content digests may
+     * describe alternate encodes; canonical work IDs are a separate count. */
+    fun siteCoverage(objectiveId:String):List<SiteCoverage>{
+        val db=readableDatabase
+        val o=objective(db,objectiveId)?.takeIf{it.enabled}?:return emptyList()
+        val rows=query(db,"SELECT * FROM objective_site_observations WHERE objective_id=? AND objective_revision=?",
+            listOf(objectiveId,objectiveRevision(o))){
+            SiteObservation(it.s("site_url"),it.s("source_id"),it.s("source_identity"),it.optional("canonical_key"),it.optional("hash_roster"),
+                it.b("hash_verified"),it.b("complete"),it.b("available"),it.b("verified_available"),it.number("pixels"),it.number("bitrate"),it.n("observed_at"))
+        }
+        return rows.groupBy{it.site}.map{(site,observations)->
+            val known=observations.filter{it.complete&&(it.canonical!=null||it.roster!=null)}
+            val parent=hashMapOf<String,String>()
+            fun find(value:String):String{
+                var root=value
+                while(parent[root]!=null&&parent[root]!=root)root=parent.getValue(root)
+                var cursor=value
+                while(parent[cursor]!=null&&parent[cursor]!=root){val next=parent.getValue(cursor);parent[cursor]=root;cursor=next}
+                parent[value]=root;return root
+            }
+            fun keys(r:SiteObservation)=listOfNotNull(r.canonical?.let{"canonical:"+it},r.roster?.let{"roster:"+it},
+                // Link revisions of one exact source-local work without
+                // treating that local ID as cross-website evidence.
+                "source:"+digest(r.source,r.sourceIdentity))
+            for(row in known){val ids=keys(row);val first=find(ids.first());ids.drop(1).forEach{v->parent[find(v)]=first}}
+            val groups=known.groupBy{find(keys(it).first())}
+            fun median(values:List<Long>)=values.sorted().let{it.getOrNull(it.size/2)}
+            val pixels=groups.values.mapNotNull{group->group.mapNotNull{it.pixels}.maxOrNull()}
+            val bitrate=groups.values.mapNotNull{group->group.mapNotNull{it.bitrate}.maxOrNull()}
+            SiteCoverage(site,observations.map{it.source}.distinct().sorted(),known.mapNotNull{it.canonical}.distinct().size,
+                known.mapNotNull{it.roster}.distinct().size,groups.size,observations.size-known.size,
+                groups.values.count{g->g.any{it.available}},known.filter{it.hashVerified}.mapNotNull{it.roster}.distinct().size,groups.values.count{g->g.any{it.held}},
+                median(pixels),median(bitrate),groups.values.count{g->g.any{it.pixels!=null||it.bitrate!=null}},
+                observations.maxOf{it.observed},observations.count{it.complete&&it.canonical==null&&it.roster==null})
+        }.sortedWith(compareByDescending<SiteCoverage>{it.canonicalWorks}.thenByDescending{it.knownComplete}
+            .thenByDescending{it.verifiedAvailable}.thenByDescending{it.available}.thenByDescending{it.qualityPixels?:0L}
+            .thenByDescending{it.qualityBitrate?:0L}.thenBy{it.siteUrl})
+    }
+    fun referenceSite(objectiveId:String):SiteCoverage?=siteCoverage(objectiveId).firstOrNull{it.knownComplete>0}
+    /** Estimate actual declared/observed unique original bytes. Unknown
+     * extents remain unknown; exact verified equal resources can be reused
+     * under their module's path/package compatibility checks. No quota is
+     * inferred here, and incomplete history cannot become a complete budget. */
+    fun storageEstimate(sourceId:String,module:String="3D Assets"):StorageEstimate{
+        val account=currentBrowser()
+        val db=readableDatabase
+        val current=position(sourceId,module,Scope.HISTORY)
+        val unresolved=query(db,"SELECT id FROM works WHERE source_id=? AND module=? AND removed=0 AND auto_allowed=1 AND inventory=0 LIMIT 1",
+            listOf(sourceId,module)){it.s("id")}.isNotEmpty()
+        val sql="""WITH input AS (
+            SELECT m.work_id,m.id,COALESCE(a.sha,m.sha) AS sha,COALESCE(a.bytes,m.bytes) AS bytes,
+                CASE WHEN EXISTS(SELECT 1 FROM bindings b JOIN objects o ON o.id=b.object_id
+                    WHERE b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version AND o.account=?)
+                AND NOT EXISTS(SELECT 1 FROM bindings b JOIN objects o ON o.id=b.object_id
+                    WHERE b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version AND (o.valid=0 OR o.account<>?))
+                    THEN 1 ELSE 0 END AS held
+            FROM members m JOIN works w ON w.id=m.work_id LEFT JOIN observed_originals a
+                ON a.work_id=m.work_id AND a.member_id=m.id AND a.version=m.version
+            WHERE w.source_id=? AND w.module=? AND w.removed=0 AND w.auto_allowed=1 AND m.active=1 AND m.removed=0
+                AND NOT EXISTS(SELECT 1 FROM removed_originals r WHERE r.sha=COALESCE(a.sha,m.sha) AND r.bytes=COALESCE(a.bytes,m.bytes)))
+            SELECT CASE WHEN sha IS NOT NULL AND bytes>0 THEN 'sha:'||sha||':'||bytes ELSE 'member:'||LENGTH(work_id)||':'||work_id||':'||id END AS group_key,
+                bytes,MAX(CASE WHEN held=1 OR EXISTS(SELECT 1 FROM objects o JOIN object_modules om ON om.object_id=o.id
+                    WHERE o.sha=input.sha AND o.bytes=input.bytes AND o.valid=1 AND o.account=? AND om.module=?
+                    AND NOT EXISTS(SELECT 1 FROM book_retirement_reservations r WHERE r.object_id=o.id)) THEN 1 ELSE 0 END) AS reusable,
+                MAX(CASE WHEN sha IS NULL THEN 1 ELSE 0 END) AS unknown_identity
+            FROM input GROUP BY group_key,bytes"""
+        var known=0L;var owned=0L;var unknown=0;var identity=0;var members=0
+        db.rawQuery(sql,arrayOf(account,account,sourceId,module,account,module)).use{r->while(r.moveToNext()){
+            members=Math.addExact(members,1)
+            val bytes=r.number("bytes")
+            if(r.b("unknown_identity"))identity=Math.addExact(identity,1)
+            if(bytes==null||bytes<=0)unknown=Math.addExact(unknown,1)
+            else{
+                known=Math.addExact(known,bytes)
+                if(r.b("reusable"))owned=Math.addExact(owned,bytes)
+            }
+        }}
+        var moduleOwned=0L
+        db.rawQuery("""SELECT o.bytes FROM objects o JOIN object_modules om ON om.object_id=o.id
+            WHERE om.module=? AND o.valid=1 AND o.account=?""",arrayOf(module,account)).use{r->
+            while(r.moveToNext())moduleOwned=Math.addExact(moduleOwned,r.n("bytes"))
+        }
+        return StorageEstimate(known,unknown,identity,owned,known-owned,moduleOwned,members,current.complete&&!unresolved)
+    }
+    fun deferPendingDescriptor(workId:String,retryAt:Long)=tx{db->
+        db.update("works",values("retry_at" to retryAt),"id=? AND kind='torrent' AND inventory=0",arrayOf(workId));Unit
+    }
+    private fun currentBrowser():String{
+        val upload=com.azrael.pixivdumpsync.NduSettings.currentAccountScope(app)
+        return com.azrael.pixivdumpsync.NduSettings.browserForReceipt(app,upload).orEmpty()
+    }
+    private fun storagePolicy(db:SQLiteDatabase,module:String):Boolean=module=="3D Assets"||
+        query(db,"SELECT policy FROM modules WHERE name=?",listOf(module)){it.s("policy")}.singleOrNull()=="storage-aware"
+    private fun storageEpoch(db:SQLiteDatabase,sourceId:String,module:String):Long=query(db,
+        "SELECT generation FROM storage_epochs WHERE source_id=? AND module=?",listOf(sourceId,module)){it.n("generation")}.singleOrNull()?:0L
+    private fun invalidateStorageDecision(db:SQLiteDatabase,sourceId:String,module:String){
+        if(!storagePolicy(db,module))return
+        db.insertWithOnConflict("storage_epochs",null,values("source_id" to sourceId,"module" to module,"generation" to 0L),SQLiteDatabase.CONFLICT_IGNORE)
+        db.execSQL("UPDATE storage_epochs SET generation=generation+1 WHERE source_id=? AND module=?",arrayOf(sourceId,module))
+        db.delete("storage_decisions","source_id=? AND module=?",arrayOf(sourceId,module))
+    }
+    private fun storageDecision(db:SQLiteDatabase,sourceId:String,module:String):StorageDecision?=query(db,
+        """SELECT d.acceptable,d.evidence,d.generation,d.updated,d.account FROM storage_decisions d JOIN storage_epochs e
+            ON e.source_id=d.source_id AND e.module=d.module AND e.generation=d.generation
+            WHERE d.source_id=? AND d.module=? AND d.account=?""",listOf(sourceId,module,currentBrowser())){
+        StorageDecision(it.b("acceptable"),it.s("evidence"),it.n("generation"),it.n("updated"),it.s("account"))
+    }.singleOrNull()
+    fun storageDecision(sourceId:String,module:String="3D Assets"):StorageDecision?=storageDecision(readableDatabase,sourceId,module)
+    /** Source-level effective eligible_auto projection, not a rewrite of
+     * per-work author metadata. A changed membership invalidates the grant. */
+    fun setStorageDecision(sourceId:String,module:String,acceptable:Boolean,evidence:String):Boolean{
+        require(evidence.isNotBlank())
+        val db=readableDatabase
+        if(!storagePolicy(db,module))return false
+        val epoch=storageEpoch(db,sourceId,module);val before=position(sourceId,module,Scope.HISTORY)
+        val account=currentBrowser()
+        if(acceptable){
+            if(account.isBlank())return false
+            val estimate=storageEstimate(sourceId,module)
+            if(!estimate.completeInventory||estimate.unknownMembers>0||estimate.uniqueMembers==0)return false
+        }
+        return tx{writer->
+            if(currentBrowser()!=account||storageEpoch(writer,sourceId,module)!=epoch||position(writer,sourceId,module,Scope.HISTORY,null).generation!=before.generation)
+                return@tx false
+            writer.insertWithOnConflict("storage_epochs",null,values("source_id" to sourceId,"module" to module,"generation" to epoch),SQLiteDatabase.CONFLICT_IGNORE)
+            writer.insertWithOnConflict("storage_decisions",null,values("source_id" to sourceId,"module" to module,
+                "generation" to epoch,"acceptable" to acceptable,"evidence" to evidence,"updated" to System.currentTimeMillis(),"account" to account),
+                SQLiteDatabase.CONFLICT_REPLACE)
+            true
+        }
+    }
+    /** Context for an explicit rating on a verified physical original;
+     * callers must not use the ownership count or automatic downloads as
+     * preference labels. A multi-member package yields one distinct context. */
+    fun workContextsForDigest(sha:String):List<WorkContext>{
+        val hash=this.sha(sha)?:return emptyList()
+        // Ratings are of exact original bytes. Preserve their historical
+        // source context even after a deliberate removal or proven book
+        // replacement. An unpublished/staged/unverified claim is not a label.
+        val db=readableDatabase
+        val rows=query(db,"""SELECT DISTINCT COALESCE(m.destination,w.module) AS module,w.title,w.metadata,b.metadata AS retained
+            FROM objects o JOIN bindings b ON b.object_id=o.id JOIN works w ON w.id=b.work_id JOIN members m
+                ON m.work_id=b.work_id AND m.id=b.member_id
+            WHERE o.sha=? AND o.verified_at>0 AND b.verified_at>0
+            UNION SELECT 'Books',w.title,w.metadata,p.metadata FROM book_packages p JOIN objects o ON o.id=p.object_id
+                JOIN works w ON w.id=p.work_id WHERE o.sha=? AND o.verified_at>0 AND p.recorded>0""",listOf(hash,hash)){
+            val historical=json(it.s("retained")).optJSONObject("preferenceContext")
+            WorkContext(historical?.optString("module")?.takeIf(String::isNotBlank)?:it.s("module"),
+                historical?.optString("title")?.takeIf(String::isNotBlank)?:it.s("title"),
+                historical?.optJSONObject("metadata")?.toString()?:it.s("metadata"))
+        }
+        return rows.distinct()
     }
     fun work(workId:String):Work? = query(readableDatabase,"SELECT * FROM works WHERE id=?",listOf(workId)){work(readableDatabase,it)}.singleOrNull()
     fun select(workId:String,memberIds:List<String>?=null)=tx{db->
@@ -339,26 +727,58 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         return query(db,"SELECT id FROM works WHERE identity=? AND module=? AND explicit=1 AND removed=0 LIMIT 1",
             listOf(w.identity,w.module)){it.s("id")}.isNotEmpty()
     }
-    private fun preference(w:Work)= json(w.metadata).let{m->
+    private fun preference(w:Work,member:Member?=null)= json(if(w.kind=="torrent"&&member!=null)member.metadata else w.metadata).let{m->
         // The adapter may provide a decision from actual preference evidence.
         // No automatic acquisition or external likes manufacture this evidence.
         if(m.has("preferenceEligible"))m.optBoolean("preferenceEligible")
-        else w.score?.let{it>=70}==true
+        else if(w.kind=="torrent")false else w.score?.let{it>=70}==true
     }
+    private fun objectiveRevision(o:Objective)=digest(o.id,o.module,o.subject,JSONArray(o.aliases),o.scope,o.action,o.metadata,o.enabled)
+    private fun objective(c:Cursor):Objective{
+        val a=JSONArray(c.s("aliases"))
+        return Objective(c.s("id"),c.s("module"),c.s("subject"),(0 until a.length()).map(a::getString),
+            c.s("scope"),c.s("action"),c.s("metadata"),c.b("enabled"))
+    }
+    private fun objective(db:SQLiteDatabase,id:String):Objective?=
+        query(db,"SELECT * FROM objectives WHERE id=?",listOf(id),::objective).singleOrNull()
+    private fun requireCurrentObjective(db:SQLiteDatabase,o:Objective){
+        require(o.enabled&&objective(db,o.id)==o){"Acquisition objective was stopped or edited"}
+    }
+    private fun linkObjective(db:SQLiteDatabase,workId:String,o:Objective){
+        requireCurrentObjective(db,o)
+        require(o.action=="maintain"&&o.module!="Games")
+        require(query(db,"SELECT module FROM works WHERE id=?",listOf(workId)){it.s("module")}.single()==o.module)
+        val revision=objectiveRevision(o)
+        // v2 rows acquire their first exact revision upon a live association.
+        db.update("objectives",values("revision" to revision),"id=? AND revision=''",arrayOf(o.id))
+        db.insertWithOnConflict("objective_works",null,values("objective_id" to o.id,
+            "objective_revision" to revision,"work_id" to workId),SQLiteDatabase.CONFLICT_REPLACE)
+    }
+    fun attachObjective(workId:String,objective:Objective)=tx{db->linkObjective(db,workId,objective)}
+    fun attachObjective(workId:String,objectiveId:String)=tx{db->linkObjective(db,workId,checkNotNull(objective(db,objectiveId)))}
+    private fun hasActiveObjective(db:SQLiteDatabase,workId:String)=query(db,
+        """SELECT a.work_id FROM objective_works a JOIN objectives o ON o.id=a.objective_id
+            AND o.revision=a.objective_revision WHERE a.work_id=? AND o.enabled=1 AND o.action='maintain' LIMIT 1""",
+        listOf(workId)){it.s("work_id")}.isNotEmpty()
+    fun activeObjectives(workId:String):List<String> = query(readableDatabase,
+        """SELECT a.objective_id FROM objective_works a JOIN objectives o ON o.id=a.objective_id
+            AND o.revision=a.objective_revision WHERE a.work_id=? AND o.enabled=1 ORDER BY a.objective_id""",
+        listOf(workId)){it.s("objective_id")}
     private fun eligible(db:SQLiteDatabase,w:Work,m:Member,explicit:Boolean):Boolean{
+        if(m.method=="torrent"&&m.destinationModule==null)return false
         val module=m.destinationModule?:w.module
         if(explicit||w.explicit)return true
         if(module=="Games")return w.module=="Games"&&maintained(db,w)
         return when(module){
             "Artworks"-> w.followed||w.required||json(w.metadata).optBoolean("platformRecommendation")
             "Cosplays"->true
-            "Porn","Hentai"->w.required||preference(w)
-            "Books"->w.required||maintained(db,w)||preference(w)
-            "Audio"->!w.kind.equals("audiobook",true)&&preference(w)
-            "3D Assets"->json(w.metadata).optBoolean("marginalStorageAcceptable")||preference(w)
+            "Porn","Hentai"->w.required||preference(w,m)
+            "Books"->w.required||maintained(db,w)||preference(w,m)
+            "Audio"->!w.kind.equals("audiobook",true)&&preference(w,m)
+            "3D Assets"->json(w.metadata).optBoolean("marginalStorageAcceptable")||preference(w,m)
             "Torrents"->false
             else->when(query(db,"SELECT policy FROM modules WHERE name=?",listOf(module)){it.s("policy")}.singleOrNull()){
-                "exhaustive"->true;"preference"->preference(w);"storage-aware"->json(w.metadata).optBoolean("marginalStorageAcceptable")||preference(w)
+                "exhaustive"->true;"preference"->preference(w,m);"storage-aware"->json(w.metadata).optBoolean("marginalStorageAcceptable")||preference(w,m)
                 else->false
             }
         }
@@ -408,7 +828,12 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             LEFT JOIN claims c ON c.work_id=w.id WHERE w.module=? AND w.removed=0 AND w.retry_at<=? AND c.token IS NULL
             AND NOT EXISTS(SELECT 1 FROM claims cc WHERE cc.identity=w.identity AND cc.edition=w.edition)
             AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0
-                AND (w.explicit=1 OR m.explicit=1 OR (s.enabled=1 AND w.auto_allowed=1 AND m.eligible_auto=1))
+                AND (w.explicit=1 OR m.explicit=1 OR (s.enabled=1 AND (
+                    (w.auto_allowed=1 AND (m.eligible_auto=1 OR (COALESCE(m.destination,w.module)=w.module AND EXISTS(
+                        SELECT 1 FROM storage_decisions d WHERE d.source_id=w.source_id AND d.module=w.module AND d.acceptable=1 AND d.account=?))))
+                    OR (COALESCE(m.destination,w.module)<>'Games' AND EXISTS(
+                        SELECT 1 FROM objective_works a JOIN objectives o ON o.id=a.objective_id
+                        AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND o.action='maintain')))))
                 AND NOT EXISTS(SELECT 1 FROM removed_originals r WHERE
                     (r.sha=m.sha AND r.bytes=m.bytes) OR EXISTS(SELECT 1 FROM observed_originals a
                       WHERE a.work_id=m.work_id AND a.member_id=m.id AND a.version=m.version AND a.sha=r.sha AND a.bytes=r.bytes))
@@ -420,7 +845,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 THEN 1 ELSE 0 END DESC,w.staged_bytes DESC,w.required DESC,w.changed,w.id LIMIT ? OFFSET ?"""
         var offset=0
         while(true){
-            val candidates=query(readableDatabase,sql,listOf(module,now.toString(),"32",offset.toString())){it.s("id")}
+            val candidates=query(readableDatabase,sql,listOf(module,now.toString(),currentBrowser(),"32",offset.toString())){it.s("id")}
             if(candidates.isEmpty())return null
             for(id in candidates){
                 val claim=tryClaim(module,worker,leaseMs,id)
@@ -441,7 +866,13 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val flags=json(src.metadata)
             val auto=src.enabled&&(!flags.optBoolean("transient")||flags.optBoolean("autonomous"))&&
                 query(db,"SELECT auto_allowed FROM works WHERE id=?",listOf(w.id)){it.b("auto_allowed")}.single()
-            val allowed=w.members.filter{m->current[m.id]?.let{!it.removed&&(it.explicit||w.explicit||auto&&eligible(db,w,m,false))}==true}
+            val objectiveActive=src.enabled&&hasActiveObjective(db,w.id)
+            val storageAllowed=auto&&storageDecision(db,w.sourceId,w.module)?.acceptable==true
+            val allowed=w.members.filter{m->current[m.id]?.let{
+                (m.method!="torrent"||m.destinationModule!=null)&&!it.removed&&(it.explicit||w.explicit||
+                    auto&&(eligible(db,w,m,false)||storageAllowed&&(m.destinationModule?:w.module)==w.module)||
+                    objectiveActive&&(m.destinationModule?:w.module)!="Games")
+            }==true}
             val missing=allowed.filter{current.getValue(it.id).verified.not()}
             if(missing.isEmpty())return@tx null
             val joined=query(db,"SELECT token FROM claims WHERE identity=? AND edition=?",listOf(w.identity,w.edition)){it.s("token")}
@@ -486,21 +917,110 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             ORDER BY o.id""",listOf(workId,memberId),::receipt)
     }
     fun memberReceiptMetadata(workId:String,memberId:String):String?=query(readableDatabase,
-        """SELECT b.metadata FROM members m JOIN bindings b ON b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version
-            JOIN objects o ON o.id=b.object_id WHERE m.work_id=? AND m.id=? AND m.active=1 AND m.removed=0 AND o.valid=1""",
+        """SELECT COALESCE(p.metadata,b.metadata) AS metadata FROM members m JOIN bindings b ON b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version
+            JOIN objects o ON o.id=b.object_id LEFT JOIN book_packages p ON p.work_id=b.work_id AND p.object_id=b.object_id WHERE m.work_id=? AND m.id=? AND m.active=1 AND m.removed=0 AND o.valid=1""",
         listOf(workId,memberId)){it.s("metadata")}.singleOrNull()
     fun previousMemberReceipt(workId:String,memberId:String):Receipt?=query(readableDatabase,
         """SELECT o.* FROM bindings b JOIN objects o ON o.id=b.object_id
             WHERE b.work_id=? AND b.member_id=? AND o.valid=1 ORDER BY b.verified_at DESC LIMIT 1""",
         listOf(workId,memberId),::receipt).singleOrNull()
     fun previousMemberReceiptMetadata(workId:String,memberId:String):String?=query(readableDatabase,
-        """SELECT b.metadata FROM bindings b JOIN objects o ON o.id=b.object_id
+        """SELECT COALESCE(p.metadata,b.metadata) AS metadata FROM bindings b JOIN objects o ON o.id=b.object_id
+            LEFT JOIN book_packages p ON p.work_id=b.work_id AND p.object_id=b.object_id
             WHERE b.work_id=? AND b.member_id=? AND o.valid=1 ORDER BY b.verified_at DESC LIMIT 1""",
         listOf(workId,memberId)){it.s("metadata")}.singleOrNull()
+    /** Exact verified physical originals may serve multiple logical modules.
+     * Caller still checks current account and destination compatibility. */
+    fun lookupReceipts(sha256:String,bytes:Long):List<Receipt>{
+        val hash=sha(sha256)?:return emptyList()
+        if(isRemovedOriginal(hash,bytes))return emptyList()
+        return query(readableDatabase,"SELECT o.* FROM objects o WHERE o.sha=? AND o.bytes=? AND o.valid=1 AND NOT EXISTS(SELECT 1 FROM book_retirement_reservations r WHERE r.object_id=o.id) ORDER BY o.verified_at DESC",
+            listOf(hash,bytes.toString()),::receipt)
+    }
+    private fun contentKey(account:String,sha256:String,bytes:Long):Array<String>{
+        require(account.isNotBlank()&&bytes>0)
+        return arrayOf(account,checkNotNull(sha(sha256)),bytes.toString())
+    }
+    private data class Election(val workId:String,val token:String,val started:Boolean,val verified:Long?)
+    private fun election(db:SQLiteDatabase,key:Array<String>):Election?=query(db,
+        "SELECT work_id,token,started,verified_object_id FROM content_elections WHERE account=? AND sha=? AND bytes=?",
+        key.toList()){Election(it.s("work_id"),it.s("token"),it.b("started"),it.number("verified_object_id"))}.singleOrNull()
+    private fun electionProof(db:SQLiteDatabase,id:Long?,key:Array<String>):Boolean=id!=null&&query(db,
+        "SELECT id FROM objects WHERE id=? AND account=? AND sha=? AND bytes=? AND valid=1",
+        listOf(id.toString())+key.toList()){it.n("id")}.isNotEmpty()
+    /** Durable late election after two previously unknown original hashes
+     * converge. Only the exact bytes/account are serialized. Interrupted
+     * started publications stay with their owning work until reconciliation.
+     * A stale unstarted reservation or already verified publication can be
+     * safely handed off without touching unrelated claims. */
+    fun claimContent(account:String,sha256:String,bytes:Long,claim:Claim):Boolean=tx{db->
+        if(!isCurrent(db,claim))return@tx false
+        val key=contentKey(account,sha256,bytes)
+        val old=election(db,key)
+        val now=System.currentTimeMillis()
+        if(old!=null){
+            if(old.workId==claim.work.id){
+                // Resume the owning work after process death or lease expiry,
+                // retaining whether a remote write actually started.
+                db.update("content_elections",values("token" to claim.token,"updated" to now),
+                    "account=? AND sha=? AND bytes=?",key)
+                return@tx true
+            }
+            val ownerLive=query(db,"SELECT token FROM claims WHERE work_id=? AND token=? AND expires>?",
+                listOf(old.workId,old.token,now.toString())){it.s("token")}.isNotEmpty()
+            if(ownerLive||old.started&&!electionProof(db,old.verified,key))return@tx false
+            db.delete("content_elections","account=? AND sha=? AND bytes=?",key)
+        }
+        db.insertOrThrow("content_elections",null,values("account" to key[0],"sha" to key[1],"bytes" to bytes,
+            "work_id" to claim.work.id,"token" to claim.token,"updated" to now))
+        true
+    }
+    /** Must be recorded before the network publisher can start a write. */
+    fun markContentPublicationStarted(account:String,sha256:String,bytes:Long,claim:Claim):Boolean=tx{db->
+        if(!isCurrent(db,claim))return@tx false
+        val key=contentKey(account,sha256,bytes)
+        db.update("content_elections",values("started" to true,"verified_object_id" to null,"updated" to System.currentTimeMillis()),
+            "account=? AND sha=? AND bytes=? AND work_id=? AND token=?",key+arrayOf(claim.work.id,claim.token))==1
+    }
+    fun releaseContent(account:String,sha256:String,bytes:Long,claim:Claim):Boolean=tx{db->
+        if(!isCurrent(db,claim))return@tx false
+        val key=contentKey(account,sha256,bytes)
+        val old=election(db,key)?:return@tx false
+        if(old.workId!=claim.work.id||old.token!=claim.token||old.started&&!electionProof(db,old.verified,key))return@tx false
+        db.delete("content_elections","account=? AND sha=? AND bytes=? AND work_id=? AND token=?",
+            key+arrayOf(claim.work.id,claim.token))==1
+    }
+    private fun storeObject(db:SQLiteDatabase,receipt:Receipt,module:String):Long{
+        require(receipt.account.isNotBlank()&&receipt.remoteId>0&&receipt.path.isNotBlank()&&receipt.bytes>0&&
+            sha(receipt.sha256)!=null&&receipt.checksum.isNotBlank()&&module.isNotBlank())
+        val hash=receipt.sha256.lowercase();val now=System.currentTimeMillis()
+        val key=listOf(receipt.account,receipt.remoteId.toString(),hash,receipt.bytes.toString())
+        val found=query(db,"SELECT id FROM objects WHERE account=? AND remote_id=? AND sha=? AND bytes=?",key){it.n("id")}.singleOrNull()
+        if(found!=null)require(query(db,"SELECT object_id FROM book_retirement_reservations WHERE object_id=?",
+            listOf(found.toString())){it.n("object_id")}.isEmpty()){
+            "Exact object is reserved for verified book replacement; reopen reusable content"
+        }
+        val v=values("account" to receipt.account,"path" to receipt.path,"remote_id" to receipt.remoteId,"bytes" to receipt.bytes,
+            "sha" to hash,"checksum" to receipt.checksum,"module" to module,"verified_at" to now,"valid" to true)
+        val objectId=if(found==null)db.insertOrThrow("objects",null,v)else{db.update("objects",v,"id=?",arrayOf(found.toString()));found}
+        db.insertWithOnConflict("object_modules",null,values("object_id" to objectId,"module" to module),SQLiteDatabase.CONFLICT_IGNORE)
+        return objectId
+    }
+    /** Admit the actual verified physical object before logical completion.
+     * A multi-output work can fail on a later publication without making
+     * already verified byte custody invisible to other module lanes. */
+    fun observePublishedObject(claim:Claim,receipt:Receipt,module:String)=tx{db->
+        require(isCurrent(db,claim))
+        val id=storeObject(db,receipt,module)
+        val key=contentKey(receipt.account,receipt.sha256,receipt.bytes)
+        db.update("content_elections",values("verified_object_id" to id,"updated" to System.currentTimeMillis()),
+            "account=? AND sha=? AND bytes=? AND work_id=? AND token=?",key+arrayOf(claim.work.id,claim.token))
+        Unit
+    }
     fun lookupReceipt(sha256:String,bytes:Long,module:String):Receipt? {
         val hash=sha(sha256)?:return null
         if(isRemovedOriginal(hash,bytes))return null
-        return query(readableDatabase,"SELECT o.* FROM objects o JOIN object_modules om ON om.object_id=o.id WHERE o.sha=? AND o.bytes=? AND om.module=? AND o.valid=1 ORDER BY o.verified_at DESC LIMIT 1",
+        return query(readableDatabase,"SELECT o.* FROM objects o JOIN object_modules om ON om.object_id=o.id WHERE o.sha=? AND o.bytes=? AND om.module=? AND o.valid=1 AND NOT EXISTS(SELECT 1 FROM book_retirement_reservations r WHERE r.object_id=o.id) ORDER BY o.verified_at DESC LIMIT 1",
             listOf(hash,bytes.toString(),module),::receipt).singleOrNull()
     }
     fun stage(claim:Claim,memberId:String,path:String,sha:String,bytes:Long)=stage(claim,memberId,Stage(path,bytes,sha))
@@ -510,20 +1030,34 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         require(member.bytes==null||member.bytes==stage.bytes)
         require(member.sha256==null||member.sha256.equals(stage.sha256,true))
         val version=query(db,"SELECT version FROM claim_members WHERE token=? AND member_id=?",listOf(claim.token,memberId)){it.s("version")}.single()
-        val observed=values("work_id" to claim.work.id,"member_id" to memberId,"version" to version,
-            "sha" to stage.sha256.lowercase(),"bytes" to stage.bytes)
-        val old=query(db,"SELECT sha,bytes FROM observed_originals WHERE work_id=? AND member_id=? AND version=?",
-            listOf(claim.work.id,memberId,version)){it.s("sha") to it.n("bytes")}.singleOrNull()
-        require(old==null||old==(stage.sha256.lowercase() to stage.bytes)){
-            "Original bytes changed without a new source revision; reconcile the source inventory first"
-        }
-        db.insertWithOnConflict("observed_originals",null,observed,SQLiteDatabase.CONFLICT_IGNORE)
-        db.update("claim_members",values("sha" to stage.sha256.lowercase(),"bytes" to stage.bytes),
-            "token=? AND member_id=?",arrayOf(claim.token,memberId))
+        observeOriginal(db,claim,memberId,stage.sha256,stage.bytes,version)
         db.insertWithOnConflict("stages",null,values("work_id" to claim.work.id,"member_id" to memberId,"version" to version,
             "path" to stage.path,"bytes" to stage.bytes,"sha" to stage.sha256.lowercase()),SQLiteDatabase.CONFLICT_REPLACE)
         refreshStaging(db,claim.work.id)
         Unit
+    }
+    /** Record actual verified input identity when an existing direct
+     * original is adopted without a fresh temporary copy. Call only after
+     * the exact legacy/source receipt has been revalidated. */
+    fun observeOriginal(claim:Claim,memberId:String,sha256:String,bytes:Long)=tx{db->
+        require(isCurrent(db,claim)&&bytes>0&&sha(sha256)!=null)
+        val m=claim.work.members.single{it.id==memberId}
+        require(m.bytes==null||m.bytes==bytes)
+        require(m.sha256==null||m.sha256.equals(sha256,true))
+        val version=query(db,"SELECT version FROM claim_members WHERE token=? AND member_id=?",listOf(claim.token,memberId)){it.s("version")}.single()
+        observeOriginal(db,claim,memberId,sha256,bytes,version)
+    }
+    private fun observeOriginal(db:SQLiteDatabase,claim:Claim,memberId:String,sha256:String,bytes:Long,version:String){
+        val observed=values("work_id" to claim.work.id,"member_id" to memberId,"version" to version,
+            "sha" to sha256.lowercase(),"bytes" to bytes)
+        val old=query(db,"SELECT sha,bytes FROM observed_originals WHERE work_id=? AND member_id=? AND version=?",
+            listOf(claim.work.id,memberId,version)){it.s("sha") to it.n("bytes")}.singleOrNull()
+        require(old==null||old==(sha256.lowercase() to bytes)){
+            "Original bytes changed without a new source revision; reconcile the source inventory first"
+        }
+        db.insertWithOnConflict("observed_originals",null,observed,SQLiteDatabase.CONFLICT_IGNORE)
+        db.update("claim_members",values("sha" to sha256.lowercase(),"bytes" to bytes),
+            "token=? AND member_id=?",arrayOf(claim.token,memberId))
     }
     fun staged(workId:String,memberId:String):Stage? = query(readableDatabase,
         """SELECT s.* FROM stages s JOIN members m ON m.work_id=s.work_id AND m.id=s.member_id AND m.version=s.version
@@ -533,6 +1067,45 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.delete("stages","work_id=? AND member_id=?",arrayOf(claim.work.id,memberId))
         refreshStaging(db,claim.work.id)
         Unit
+    }
+    /** Fully delivered works qualify for crash-after-publication cleanup.
+     * A selectively delivered torrent member may also qualify on its own
+     * verified binding; unrelated incomplete members are never erased. */
+    fun reclaimableStages(module:String,limit:Int):List<ReclaimableStage>{
+        require(limit>0)
+        return query(readableDatabase,"""SELECT s.work_id,s.member_id,s.version,s.path,s.bytes,s.sha FROM stages s
+            JOIN members m ON m.work_id=s.work_id AND m.id=s.member_id AND m.version=s.version JOIN works w ON w.id=s.work_id
+            WHERE w.module=? AND (w.inventory=1 OR w.module='Torrents') AND w.removed=0 AND m.active=1 AND m.removed=0
+            AND NOT EXISTS(SELECT 1 FROM claims c WHERE c.work_id=w.id AND c.expires>?)
+            AND EXISTS(SELECT 1 FROM bindings b WHERE b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version)
+            AND NOT EXISTS(SELECT 1 FROM bindings b JOIN objects o ON o.id=b.object_id
+                    WHERE b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version AND o.valid=0)
+            AND (w.module='Torrents' OR NOT EXISTS(SELECT 1 FROM members x WHERE x.work_id=w.id AND x.active=1 AND
+                (x.removed=1 OR NOT EXISTS(SELECT 1 FROM bindings b WHERE b.work_id=x.work_id AND b.member_id=x.id AND b.version=x.version)
+                 OR EXISTS(SELECT 1 FROM bindings b JOIN objects o ON o.id=b.object_id
+                    WHERE b.work_id=x.work_id AND b.member_id=x.id AND b.version=x.version AND o.valid=0))))
+            ORDER BY w.changed,s.work_id,s.member_id LIMIT ?""",
+            listOf(module,System.currentTimeMillis().toString(),limit.toString())){
+            ReclaimableStage(it.s("work_id"),it.s("member_id"),it.s("version"),it.s("path"),it.n("bytes"),it.s("sha"))
+        }
+    }
+    /** The callback may perform only bounded local path-checked disposal.
+     * It runs under this short write transaction so a fresh lane cannot
+     * claim/recreate the exact staged path between verification and delete. */
+    fun clearVerifiedStage(workId:String,memberId:String,path:String,version:String?=null,remove:()->Boolean):Boolean=tx{db->
+        val staged=query(db,"""SELECT s.version,w.module FROM stages s JOIN members m ON m.work_id=s.work_id AND m.id=s.member_id AND m.version=s.version
+            JOIN works w ON w.id=s.work_id WHERE s.work_id=? AND s.member_id=? AND s.path=? AND m.active=1 AND m.removed=0
+            AND (w.inventory=1 OR w.module='Torrents') AND w.removed=0 AND NOT EXISTS(SELECT 1 FROM claims c WHERE c.work_id=w.id AND c.expires>?)""",
+            listOf(workId,memberId,path,System.currentTimeMillis().toString())){it.s("version") to it.s("module")}.singleOrNull()?:return@tx false
+        if(version!=null&&version!=staged.first)return@tx false
+        val current=states(db,workId)
+        if(staged.second=="Torrents"){
+            if(current[memberId]?.let{it.verified&&!it.removed}!=true)return@tx false
+        }else if(current.isEmpty()||current.values.any{!it.verified||it.removed})return@tx false
+        if(!remove())return@tx false
+        val deleted=db.delete("stages","work_id=? AND member_id=? AND version=? AND path=?",arrayOf(workId,memberId,staged.first,path))==1
+        if(deleted)refreshStaging(db,workId)
+        deleted
     }
     /** Caller must verify the exact remote object and Library admission before
      * invoking. Multiple members may belong to one verified complete package. */
@@ -550,6 +1123,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             require(current[id]?.let{!it.removed&&it.version==version}==true)
             version
         }
+        if(outputs.any{json(it.metadata).optBoolean("completePackage")})retainBookPackageBindings(db,claim.work.id)
         // Replace the previous mapping only after every output has actually
         // been verified by the publication caller. SQL rollback preserves it
         // if any validation or insert fails.
@@ -561,19 +1135,133 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 sha(receipt.sha256)!=null&&receipt.checksum.isNotBlank())
             val selected=memberIds.map{id->claim.work.members.single{it.id==id}}
             val module=selected.map{it.destinationModule?:claim.work.module}.distinct().single()
-            val hash=receipt.sha256.lowercase();val now=System.currentTimeMillis()
-            val key=listOf(receipt.account,receipt.remoteId.toString(),hash,receipt.bytes.toString())
-            val found=query(db,"SELECT id FROM objects WHERE account=? AND remote_id=? AND sha=? AND bytes=?",key){it.n("id")}.singleOrNull()
-            val v=values("account" to receipt.account,"path" to receipt.path,"remote_id" to receipt.remoteId,"bytes" to receipt.bytes,
-                "sha" to hash,"checksum" to receipt.checksum,"module" to module,"verified_at" to now,"valid" to true)
-            val objectId=if(found==null)db.insertOrThrow("objects",null,v)else{db.update("objects",v,"id=?",arrayOf(found.toString()));found}
-            db.insertWithOnConflict("object_modules",null,values("object_id" to objectId,"module" to module),SQLiteDatabase.CONFLICT_IGNORE)
+            val now=System.currentTimeMillis()
+            val objectId=storeObject(db,receipt,module)
+            val key=contentKey(receipt.account,receipt.sha256,receipt.bytes)
+            db.update("content_elections",values("verified_object_id" to objectId,"updated" to now),
+                "account=? AND sha=? AND bytes=? AND work_id=? AND token=?",key+arrayOf(claim.work.id,claim.token))
+            val context=JSONObject().put("module",module).put("title",claim.work.title).put("metadata",json(claim.work.metadata))
+            val retainedMetadata=json(output.metadata).put("preferenceContext",context).toString()
+            if(module=="Books"&&json(output.metadata).optBoolean("completePackage"))
+                retainBookPackage(db,claim.work.id,objectId,memberIds,retainedMetadata,now)
             for(m in selected){
                 db.insertWithOnConflict("bindings",null,values("work_id" to claim.work.id,"member_id" to m.id,"version" to versions.getValue(m.id),
-                    "object_id" to objectId,"verified_at" to now,"metadata" to output.metadata),SQLiteDatabase.CONFLICT_IGNORE)
+                    "object_id" to objectId,"verified_at" to now,"metadata" to (if(module=="Books"&&json(output.metadata).optBoolean("completePackage"))"{}" else retainedMetadata)),SQLiteDatabase.CONFLICT_IGNORE)
             }
         }
         Unit
+    }
+    private data class BookPackage(val id:Long,val members:List<String>,val metadata:String,val receipt:Receipt,val retiredBy:Long?)
+    private fun retainBookPackage(db:SQLiteDatabase,workId:String,objectId:Long,memberIds:List<String>,metadata:String,at:Long){
+        require(memberIds.isNotEmpty()&&json(metadata).optBoolean("completePackage"))
+        val old=query(db,"SELECT member_ids,metadata FROM book_packages WHERE work_id=? AND object_id=?",listOf(workId,objectId.toString())){
+            it.s("member_ids") to it.s("metadata")
+        }.singleOrNull()
+        // The same exact physical package may be re-observed, but cannot
+        // silently gain unrelated chapter membership. Preserve its original
+        // immutable roster; the current bindings are checked independently.
+        if(old!=null)return
+        db.insertOrThrow("book_packages",null,values("work_id" to workId,"object_id" to objectId,"metadata" to metadata,
+            "member_ids" to JSONArray(memberIds.distinct().sorted()).toString(),"recorded" to at))
+    }
+    /** Lazy recovery for v4 bindings only. Exact work/object rows and
+     * complete-package metadata are retained, never title equivalence. */
+    private fun retainBookPackageBindings(db:SQLiteDatabase,workId:String){
+        data class Row(val objectId:Long,val memberId:String,val metadata:String,val at:Long)
+        val rows=query(db,"""SELECT b.object_id,b.member_id,b.metadata,b.verified_at FROM bindings b
+            JOIN objects o ON o.id=b.object_id JOIN object_modules om ON om.object_id=o.id
+            WHERE b.work_id=? AND o.valid=1 AND om.module='Books'
+                AND NOT EXISTS(SELECT 1 FROM book_packages p WHERE p.work_id=b.work_id AND p.object_id=b.object_id)""",
+            listOf(workId)){Row(it.n("object_id"),it.s("member_id"),it.s("metadata"),it.n("verified_at"))}
+        for((id,group) in rows.groupBy{it.objectId}){
+            val metadata=group.map{it.metadata}.distinct().singleOrNull()?.takeIf{json(it).optBoolean("completePackage")}?:continue
+            retainBookPackage(db,workId,id,group.map{it.memberId},metadata,group.maxOf{it.at})
+        }
+    }
+    private fun packages(db:SQLiteDatabase,workId:String):List<BookPackage> = query(db,
+        """SELECT p.object_id,p.member_ids,p.metadata,p.retired_by,o.* FROM book_packages p
+            JOIN objects o ON o.id=p.object_id WHERE p.work_id=? ORDER BY p.recorded DESC,p.object_id""",listOf(workId)){
+        val a=JSONArray(it.s("member_ids"))
+        BookPackage(it.n("object_id"),(0 until a.length()).map(a::getString),it.s("metadata"),receipt(it),it.number("retired_by"))
+    }
+    fun bookPredecessors(workId:String):List<Published> = tx{db->
+        retainBookPackageBindings(db,workId)
+        packages(db,workId).filter{p->p.retiredBy==null&&query(db,"SELECT id FROM objects WHERE id=? AND valid=1",
+            listOf(p.id.toString())){it.n("id")}.isNotEmpty()}.map{Published(it.members,it.receipt,it.metadata)}
+    }
+    private fun sameReceipt(a:Receipt,b:Receipt)=a.account==b.account&&a.remoteId==b.remoteId&&a.bytes==b.bytes&&
+        a.sha256.equals(b.sha256,true)&&a.checksum.equals(b.checksum,true)
+    private fun retirement(db:SQLiteDatabase,workId:String,old:Receipt,new:Receipt):Pair<BookPackage,BookPackage>?{
+        if(old.account!=new.account||old.remoteId==new.remoteId)return null
+        val history=packages(db,workId)
+        val prior=history.singleOrNull{sameReceipt(it.receipt,old)}?:return null
+        val replacement=history.singleOrNull{sameReceipt(it.receipt,new)}?:return null
+        if(prior.retiredBy!=null&&prior.retiredBy!=replacement.id)return null
+        val reservation=query(db,"SELECT work_id,replacement_id FROM book_retirement_reservations WHERE object_id=?",
+            listOf(prior.id.toString())){it.s("work_id") to it.n("replacement_id")}.singleOrNull()
+        if(reservation!=null&&reservation!=(workId to replacement.id))return null
+        if(query(db,"SELECT object_id FROM book_retirement_reservations WHERE object_id=?",listOf(replacement.id.toString())){it.n("object_id")}.isNotEmpty())return null
+        if(replacement.retiredBy!=null||query(db,"SELECT id FROM objects WHERE id=? AND valid=1",
+                listOf(replacement.id.toString())){it.n("id")}.isEmpty())return null
+        val complete=query(db,"SELECT inventory FROM works WHERE id=? AND removed=0",listOf(workId)){it.b("inventory")}.singleOrNull()==true
+        if(!complete)return null
+        val current=states(db,workId)
+        // Do not lose earlier chapters merely because a new source roster
+        // dropped them. Every earlier retained member must be represented.
+        if(current.isEmpty()||current.values.any{!it.verified||it.removed}||current.keys!=replacement.members.toSet()||
+            !replacement.members.containsAll(prior.members))return null
+        val notNew=query(db,"""SELECT m.id FROM members m WHERE m.work_id=? AND m.active=1 AND
+            (NOT EXISTS(SELECT 1 FROM bindings b WHERE b.work_id=m.work_id AND b.member_id=m.id
+                AND b.version=m.version AND b.object_id=?) OR EXISTS(SELECT 1 FROM bindings b
+                WHERE b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version AND b.object_id<>?)) LIMIT 1""",
+            listOf(workId,replacement.id.toString(),replacement.id.toString())){it.s("id")}.isNotEmpty()
+        if(notNew)return null
+        val used=query(db,"""SELECT b.work_id FROM bindings b JOIN members m ON m.work_id=b.work_id
+            AND m.id=b.member_id AND m.version=b.version WHERE b.object_id=? AND m.active=1 LIMIT 1""",
+            listOf(prior.id.toString())){it.s("work_id")}.isNotEmpty()
+        return if(used)null else prior to replacement
+    }
+    fun canRetireBookPredecessor(workId:String,old:Receipt,new:Receipt):Boolean =
+        retirement(readableDatabase,workId,old,new)!=null
+    /** Fence the exact old package against new physical-object reuse.
+     * A stale reader cannot attach it after this transaction commits. */
+    fun reserveBookRetirement(workId:String,old:Receipt,new:Receipt):Boolean=tx{db->
+        val (prior,replacement)=retirement(db,workId,old,new)?:return@tx false
+        if(prior.retiredBy==replacement.id)return@tx true
+        db.insertWithOnConflict("book_retirement_reservations",null,values("object_id" to prior.id,
+            "work_id" to workId,"replacement_id" to replacement.id,"created" to System.currentTimeMillis()),
+            SQLiteDatabase.CONFLICT_IGNORE)
+        query(db,"SELECT object_id FROM book_retirement_reservations WHERE object_id=? AND work_id=? AND replacement_id=?",
+            listOf(prior.id.toString(),workId,replacement.id.toString())){it.n("object_id")}.isNotEmpty()
+    }
+    fun markBookRetirementStarted(workId:String,old:Receipt,new:Receipt):Boolean=tx{db->
+        val (prior,replacement)=retirement(db,workId,old,new)?:return@tx false
+        if(prior.retiredBy==replacement.id)return@tx true
+        db.update("book_retirement_reservations",values("started" to true),"object_id=? AND work_id=? AND replacement_id=?",
+            arrayOf(prior.id.toString(),workId,replacement.id.toString()))==1
+    }
+    /** An unstarted deletion can release the reservation. A started or
+     * uncertain request requires actual journal reconciliation instead. */
+    fun releaseBookRetirement(workId:String,old:Receipt,new:Receipt):Boolean=tx{db->
+        val history=packages(db,workId)
+        val prior=history.singleOrNull{sameReceipt(it.receipt,old)}?:return@tx false
+        val replacement=history.singleOrNull{sameReceipt(it.receipt,new)}?:return@tx false
+        db.delete("book_retirement_reservations","object_id=? AND work_id=? AND replacement_id=? AND started=0",
+            arrayOf(prior.id.toString(),workId,replacement.id.toString()))==1
+    }
+    /** Call only after independently reconciled actual remote deletion.
+     * Retirement is not user-deletion training or an original removal. */
+    fun retireBookPredecessor(workId:String,old:Receipt,new:Receipt):Boolean=tx{db->
+        val (prior,replacement)=retirement(db,workId,old,new)?:return@tx false
+        if(prior.retiredBy==replacement.id)return@tx true
+        val reservation=query(db,"SELECT started FROM book_retirement_reservations WHERE object_id=? AND work_id=? AND replacement_id=?",
+            listOf(prior.id.toString(),workId,replacement.id.toString())){it.b("started")}.singleOrNull()
+        if(reservation!=true)return@tx false
+        db.update("objects",values("valid" to false),"id=?",arrayOf(prior.id.toString()))
+        db.update("book_packages",values("retired_by" to replacement.id),"work_id=? AND object_id=?",arrayOf(workId,prior.id.toString()))
+        db.delete("book_retirement_reservations","object_id=? AND work_id=? AND replacement_id=?",
+            arrayOf(prior.id.toString(),workId,replacement.id.toString()))
+        true
     }
     fun finish(claim:Claim):Boolean=tx{db->
         if(!isCurrent(db,claim))return@tx false
@@ -588,8 +1276,12 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     fun forgetReceipt(receipt:Receipt)=tx{db->
         // Failed re-verification marks evidence uncertain/missing, not a
         // deliberate owner removal. Never create a reacquisition prohibition.
-        db.update("objects",values("valid" to false),"account=? AND remote_id=? AND sha=? AND bytes=?",
+        val invalidated=db.update("objects",values("valid" to false),"account=? AND remote_id=? AND sha=? AND bytes=? AND valid=1",
             arrayOf(receipt.account,receipt.remoteId.toString(),receipt.sha256.lowercase(),receipt.bytes.toString()))
+        if(invalidated>0){
+            val affected=query(db,"SELECT source_id,module FROM storage_epochs"){it.s("source_id") to it.s("module")}
+            affected.forEach{(source,module)->invalidateStorageDecision(db,source,module)}
+        }
         Unit
     }
     fun isRemovedOriginal(sha256:String,bytes:Long):Boolean{
@@ -630,6 +1322,10 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val filter="account=? AND remote_id=? AND valid=1"+(if(sha256!=null)" AND sha=?" else "")+
             (if(bytes!=null)" AND bytes=?" else "")
         val args=listOfNotNull(account,remoteId.toString(),sha(sha256),bytes?.toString())
+        // A pre-V11 original may be deliberately removed before its migrated
+        // source membership is encountered. Retain the exact proved byte ID.
+        if(sha256!=null&&bytes!=null&&bytes>0L)db.insertWithOnConflict("removed_originals",null,
+            values("sha" to sha256.lowercase(),"bytes" to bytes,"created" to System.currentTimeMillis()),SQLiteDatabase.CONFLICT_IGNORE)
         val ids=query(db,"SELECT id FROM objects WHERE $filter",args){it.n("id")}
         for(objectId in ids){
             val affected=query(db,"""SELECT DISTINCT m.work_id,m.id,COALESCE(m.sha,a.sha) AS sha,COALESCE(m.bytes,a.bytes) AS bytes FROM bindings b JOIN members m
@@ -657,18 +1353,55 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             arrayOf(account,remoteId.toString(),sha256.lowercase(),bytes.toString()))
         Unit
     }
-    fun putObjective(objective:Objective){
+    private fun fenceObjectiveClaims(db:SQLiteDatabase,workId:String){
+        val token=query(db,"SELECT token FROM claims WHERE work_id=?",listOf(workId)){it.s("token")}.singleOrNull()?:return
+        // Check the persisted member eligibility projection directly. Do
+        // not load a potentially enormous complete book/member roster while
+        // the owner is trying to stop an objective.
+        val unauthorized=query(db,"""SELECT 1 FROM claim_members cm JOIN claims c ON c.token=cm.token
+            JOIN works w ON w.id=c.work_id LEFT JOIN sources s ON s.id=w.source_id AND s.module=w.module
+            LEFT JOIN members m ON m.work_id=w.id AND m.id=cm.member_id AND m.version=cm.version
+            WHERE cm.token=? AND (m.id IS NULL OR m.active=0 OR m.removed=1 OR NOT(
+                w.explicit=1 OR m.explicit=1 OR (COALESCE(s.enabled,0)=1 AND (
+                    (w.auto_allowed=1 AND (m.eligible_auto=1 OR (COALESCE(m.destination,w.module)=w.module AND EXISTS(
+                        SELECT 1 FROM storage_decisions d WHERE d.source_id=w.source_id AND d.module=w.module AND d.acceptable=1 AND d.account=?))))
+                    OR (COALESCE(m.destination,w.module)<>'Games' AND EXISTS(
+                        SELECT 1 FROM objective_works a JOIN objectives o ON o.id=a.objective_id
+                        AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND o.action='maintain'))))))
+            LIMIT 1""",listOf(token,currentBrowser())){it.getInt(0)}.isNotEmpty()
+        if(unauthorized)db.delete("claims","token=?",arrayOf(token))
+    }
+    fun objectiveCurrent(expected:Objective):Boolean = expected.enabled&&objective(readableDatabase,expected.id)==expected
+    /** Internal one-shot recovery may stop its own objective only if the
+     * user has not edited/stopped it since the work was started. */
+    fun completeObjective(expected:Objective):Boolean=tx{db->
+        if(!expected.enabled||objective(db,expected.id)!=expected)false else{
+            putObjective(db,expected.copy(enabled=false));true
+        }
+    }
+    fun putObjective(objective:Objective)=tx{db->putObjective(db,objective)}
+    private fun putObjective(db:SQLiteDatabase,objective:Objective){
         require(objective.id.isNotBlank()&&objective.subject.isNotBlank()&&objective.module.isNotBlank())
-        writableDatabase.insertWithOnConflict("objectives",null,values("id" to objective.id,"module" to objective.module,
+        val old=this.objective(db,objective.id)
+        val edited=old!=null&&old!=objective
+        val affected=if(edited)query(db,"SELECT a.work_id FROM objective_works a JOIN claims c ON c.work_id=a.work_id WHERE a.objective_id=?",listOf(objective.id)){it.s("work_id")}
+            else emptyList()
+        db.insertWithOnConflict("objectives",null,values("id" to objective.id,"module" to objective.module,
             "subject" to objective.subject,"aliases" to JSONArray(objective.aliases).toString(),"scope" to objective.scope,
-            "action" to objective.action,"metadata" to objective.metadata,"enabled" to objective.enabled,"updated" to System.currentTimeMillis()),
-            SQLiteDatabase.CONFLICT_REPLACE)
+            "action" to objective.action,"metadata" to objective.metadata,"enabled" to objective.enabled,
+            "revision" to objectiveRevision(objective),"updated" to System.currentTimeMillis()),SQLiteDatabase.CONFLICT_REPLACE)
+        if(edited){
+            db.delete("objective_works","objective_id=?",arrayOf(objective.id))
+            // The edit also invalidates its old discovery frontier, not the
+            // other source schedules or catalogue evidence.
+            db.execSQL("""UPDATE positions SET cursor=NULL,complete=0,generation=generation+1,updated=?
+                WHERE scope='OBJECTIVE' AND module=? AND (query=? OR query=?)""",
+                arrayOf(System.currentTimeMillis(),old!!.module,old.id,old.subject))
+            affected.forEach{fenceObjectiveClaims(db,it)}
+        }
     }
     fun objectives(module:String?=null):List<Objective> = query(readableDatabase,"SELECT * FROM objectives"+
-        (if(module==null)""else " WHERE module=?")+" ORDER BY updated DESC",listOfNotNull(module)){
-        val a=JSONArray(it.s("aliases"))
-        Objective(it.s("id"),it.s("module"),it.s("subject"),(0 until a.length()).map(a::getString),it.s("scope"),it.s("action"),it.s("metadata"),it.b("enabled"))
-    }
+        (if(module==null)""else " WHERE module=?")+" ORDER BY updated DESC",listOfNotNull(module),::objective)
     fun recordMarker(sourceId:String,workId:String,observed:String?,attempted:String?)=tx{db->
         if(db.update("source_markers",values("observed" to observed,"attempted" to attempted,"updated" to System.currentTimeMillis()),
                 "source_id=? AND work_id=?",arrayOf(sourceId,workId))==0)

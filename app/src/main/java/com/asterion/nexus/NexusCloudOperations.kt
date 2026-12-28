@@ -227,6 +227,9 @@ object NexusCloudOperations {
                 to.substringAfterLast('/'), if (undo) a.sourceRelative else a.destinationRelative, proof)
         } ?: true
         NexusRegistry(context).noteRemoteMove(remote.account,remote.fsId,from,to,remote.bytes,remote.md5)
+        NexusRegistry(context).remote(remote.account,remote.fsId)?.takeIf{it.length==remote.bytes&&it.md5.equals(remote.md5,true)}?.sha256?.let{sha->
+            NexusDownloadV11Store(context).use{it.moved(remote.account,remote.fsId,sha,remote.bytes,to)}
+        }
         NduSettings.uploadAccount(context,remote.account)?.let{account->
             NduCloudQueue(context).use{it.relocateVerified(account.scope,remote.fsId,from,to,remote.bytes)}
         }
@@ -411,6 +414,12 @@ object NexusCloudOperations {
             }
             client.requireScope(selected.account)
             if(!entry.deleteAccepted)return state(context,entry,"ABSENT_UNCONFIRMED","Original absent; provider deletion was not acknowledged")
+            // Deliberate, provider-acknowledged removal is acquisition memory,
+            // not a missing file to refill from another matching source.
+            val original=NexusRegistry(context).remote(selected.account,selected.fsId)?.takeIf{
+                it.length==selected.bytes&&it.md5.equals(selected.md5,true)&&it.sha256.matches(Regex("[0-9a-f]{64}"))
+            }
+            NexusDownloadV11Store(context).use{it.markRemovedRemote(selected.account,selected.fsId,original?.sha256,selected.bytes)}
             FgTeraboxSearchIndex(context,client,selected.account,null).use{
                 it.noteFileDeparture(selected.account,selected.path,selected.fsId,selected.bytes,selected.md5)
             }

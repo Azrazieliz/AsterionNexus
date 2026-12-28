@@ -171,6 +171,10 @@ object VideoEngine {
     }
     fun launch(context: Context, scan: Boolean = false,
                targetHost:String?=null,allowJobFallback:Boolean=true): Boolean {
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredDirectWorker()){
+            com.asterion.nexus.NexusDownloadV11Runtime.kick(context)
+            return false // no donor queue accepted a transfer
+        }
         if(!com.azrael.pixivdumpsync.AppPower.enabled(context))return false
         val intent=Intent(context,TransferService::class.java).putExtra("scan",scan)
             .putExtra("target_site_host",targetHost)
@@ -1713,6 +1717,10 @@ class TransferService: Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     @Synchronized override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredDirectWorker()){
+            stopSelf(startId);return START_NOT_STICKY
+        }
+
         if(timedOut){stopSelf();return START_NOT_STICKY}
         try {
             VideoEngine.makeChannel(this)

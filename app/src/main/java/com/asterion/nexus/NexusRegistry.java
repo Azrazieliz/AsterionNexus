@@ -3081,6 +3081,128 @@ public final class NexusRegistry {
             return c.moveToFirst()?c.getInt(0):-1;
         }finally{helper.close();}
     }
+    /** Both selected originals have already been independently verified and
+     * the actual Reader's old sequence/resources are an exact prefix. Never
+     * overwrite divergent user history or remap an unrelated legacy link. */
+    boolean preserveBookAppendState(String account,long oldId,long newId,String oldSha,String newSha,
+            com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,
+            int oldCount,int newCount,int mode,String operation){
+        requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
+        if(oldSha.equals(newSha)||oldId==newId||oldCount<=0||newCount<=oldCount||(mode!=0&&mode!=2))return false;
+        RemoteLocation oldRemote=remote(account,oldId),newRemote=remote(account,newId);
+        if(oldRemote==null||newRemote==null||oldRemote.pinned||!hasVerifiedCloudLocation(oldRemote)||!hasVerifiedCloudLocation(newRemote)||
+                !oldSha.equals(oldRemote.sha256)||!newSha.equals(newRemote.sha256)||oldRev.objectId!=oldId||newRev.objectId!=newId)return false;
+        Item before=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+oldId);
+        Item after=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+newId);
+        if(before==null||after==null)return false;
+        String oldSelection=NexusOriginalStore.sourceKey("reader-revision:"+before.registeredSelectionKey());
+        String newSelection=NexusOriginalStore.sourceKey("reader-revision:"+after.registeredSelectionKey());
+        String oldCloud=NexusPlaybackHistory.cloudIdentity(account,Long.toString(oldId),oldRev.size,oldRev.modified/1000L);
+        String newCloud=NexusPlaybackHistory.cloudIdentity(account,Long.toString(newId),newRev.size,newRev.modified/1000L);
+        if(oldCloud==null||newCloud==null)return false;
+        String oldCloudKey=NexusOriginalStore.sourceKey("reader-revision:"+oldCloud),newCloudKey=NexusOriginalStore.sourceKey("reader-revision:"+newCloud);
+        String oldUri=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccountSelection(account,oldRev).toString();
+        String newUri=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccountSelection(account,newRev).toString();
+        Database helper=new Database(app);SQLiteDatabase db=helper.getWritableDatabase();
+        db.beginTransaction();
+        try{
+            // Legacy Rounder links, manual membership or other source-bound
+            // owners are not silently redirected by an append operation.
+            if(exists(db,"SELECT 1 FROM reader_bookmarks WHERE sha256=? AND (legacy_export IS NOT NULL OR legacy_key IS NOT NULL)",oldSha)||
+                exists(db,"SELECT 1 FROM collection_members WHERE sha256=?",oldSha)||
+                exists(db,"SELECT 1 FROM locations WHERE sha256=? AND NOT (id=?)",oldSha,Long.toString(before.locationId))||
+                exists(db,"SELECT 1 FROM content_relations WHERE source_sha=? AND kind<>'book_append_supersedes'",oldSha))return false;
+            // Preserve a rating's unambiguous exact cloud observation and
+            // existing SHA rating; conflicting user values require review.
+            String[] rated={account,Long.toString(oldId),Long.toString(oldRev.size),Long.toString(oldRev.modified),oldRemote.md5};
+            String[] newRated={account,Long.toString(newId),Long.toString(newRev.size),Long.toString(newRev.modified),newRemote.md5};
+            Integer score=singleInt(db,"SELECT score FROM file_ratings WHERE sha256=?",oldSha);
+            Integer pending=singleInt(db,"SELECT score FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?",rated);
+            if(pending!=null){if(score!=null&&!score.equals(pending))return false;score=pending;}
+            Integer current=singleInt(db,"SELECT score FROM file_ratings WHERE sha256=?",newSha);
+            Integer currentPending=singleInt(db,"SELECT score FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?",newRated);
+            if(score!=null&&((current!=null&&!score.equals(current))||(currentPending!=null&&!score.equals(currentPending))))return false;
+            if(score!=null&&score>=0)db.execSQL("INSERT OR IGNORE INTO file_ratings(sha256,score,updated_at) VALUES(?,?,?)",new Object[]{newSha,score,System.currentTimeMillis()});
+            Long oldPos=null;
+            try(Cursor c=db.rawQuery("SELECT position,total,selected_location,local_pin,local_receipt FROM reading_progress WHERE sha256=?",new String[]{oldSha})){
+                if(c.moveToFirst()){
+                    if(c.getInt(1)!=oldCount||c.getInt(0)>=oldCount||c.getInt(3)!=0||c.getInt(4)!=0||(!c.isNull(2)&&c.getLong(2)!=before.locationId))return false;
+                    oldPos=c.getLong(0);
+                }
+            }
+            if(oldPos!=null){
+                if(exists(db,"SELECT 1 FROM reading_progress WHERE sha256=? AND (position<>? OR total<>? OR (selected_location IS NOT NULL AND selected_location<>?))",newSha,Long.toString(oldPos),Integer.toString(newCount),Long.toString(after.locationId)))return false;
+                db.execSQL("INSERT OR IGNORE INTO reading_progress(sha256,position,total,updated_at,selected_location,local_pin,local_receipt,remaining_scroll) SELECT ?,position,?,updated_at,?,0,0,0 FROM reading_progress WHERE sha256=?",new Object[]{newSha,newCount,after.locationId,oldSha});
+            }
+            try(Cursor c=db.rawQuery("SELECT identity,position,total FROM cloud_progress WHERE scope=? AND kind='read' AND identity LIKE ?",new String[]{account,account+":"+oldId+":%"})){
+                while(c.moveToNext()){
+                    if(!NexusPlaybackHistory.sameCloudRevision(c.getString(0),oldCloud)||c.getLong(2)!=oldCount||c.getLong(1)>=oldCount)return false;
+                    if(exists(db,"SELECT 1 FROM cloud_progress WHERE scope=? AND kind='read' AND identity=? AND (position<>? OR total<>?)",account,newCloud,Long.toString(c.getLong(1)),Integer.toString(newCount)))return false;
+                    db.execSQL("INSERT OR IGNORE INTO cloud_progress(scope,kind,identity,uri,mime,name,position,total,updated_at,source_bytes,source_modified,remaining_scroll) SELECT scope,kind,?,?,mime,?,position,?,updated_at,?,?,0 FROM cloud_progress WHERE scope=? AND kind='read' AND identity=?",new Object[]{newCloud,newUri,after.displayName,newCount,newRev.size,newRev.modified,account,c.getString(0)});
+                }
+            }
+            Bookmark bookmark=readBookmark(db,oldSha,null),other=readBookmark(db,newSha,null);
+            if(bookmark!=null){
+                if(!bookmark.available(mode,oldCount)||(other!=null&&!sameBookBookmark(bookmark,other)))return false;
+                db.execSQL("INSERT OR IGNORE INTO reader_bookmarks(sha256,chapter,fraction,updated_at) SELECT ?,chapter,fraction,updated_at FROM reader_bookmarks WHERE sha256=?",new Object[]{newSha,oldSha});
+            }
+            boolean viewports=exists(db,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='reader_bookmark_viewports'");
+            if(viewports){
+                for(String[] pair:new String[][]{{"book:"+oldSha,"book:"+newSha},{"revision:"+oldSelection,"revision:"+newSelection},{"revision:"+oldCloudKey,"revision:"+newCloudKey}}){
+                    try(Cursor c=db.rawQuery("SELECT chapter,fraction,mode,layout,anchor FROM reader_bookmark_viewports WHERE view_key=?",new String[]{pair[0]})){
+                        if(!c.moveToFirst())continue;
+                        Bookmark mark=new Bookmark(c.getInt(0),c.getDouble(1),c.getInt(2),c.getInt(3),c.getInt(4));
+                        if(!mark.available(mode,oldCount))return false;
+                        try(Cursor target=db.rawQuery("SELECT chapter,fraction,mode,layout,anchor FROM reader_bookmark_viewports WHERE view_key=?",new String[]{pair[1]})){
+                            if(target.moveToFirst()&&!sameBookBookmark(mark,new Bookmark(target.getInt(0),target.getDouble(1),target.getInt(2),target.getInt(3),target.getInt(4))))return false;
+                        }
+                        db.execSQL("INSERT OR IGNORE INTO reader_bookmark_viewports(view_key,sha256,chapter,fraction,updated_at,mode,layout,anchor) SELECT ?,?,chapter,fraction,updated_at,mode,layout,anchor FROM reader_bookmark_viewports WHERE view_key=?",new Object[]{pair[1],pair[1].startsWith("book:")?newSha:null,pair[0]});
+                    }
+                }
+            }
+            // Retain original attribution and all old history. The new
+            // package's lineage points to the exact predecessor SHA.
+            db.execSQL("INSERT OR IGNORE INTO content_relations(output_sha,source_sha,kind,operation,created_at) VALUES(?,?,?,?,?)",new Object[]{newSha,oldSha,"book_append_supersedes",operation,System.currentTimeMillis()});
+            if(!copyBookPreferences(oldSelection,newSelection,oldCount,mode)||!copyBookPreferences(oldCloudKey,newCloudKey,oldCount,mode))return false;
+            db.setTransactionSuccessful();return true;
+        }finally{db.endTransaction();helper.close();}
+    }
+    /** After confirmed provider deletion, keep old SHA/provenance and
+     * archive direct-cloud continuation rows, but withdraw the exact live
+     * remote proof. Ordinary Library/Continue then exposes the new copy. */
+    void retireBookAppendLocation(String account,long oldId,String oldSha,long bytes,String md5,String newSha,String operation){
+        requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
+        Database helper=new Database(app);SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
+        try{
+            String[] exact={account,Long.toString(oldId),oldSha,Long.toString(bytes),md5};
+            if(!exists(db,"SELECT 1 FROM content_relations WHERE output_sha=? AND source_sha=? AND kind='book_append_supersedes' AND operation=?",newSha,oldSha,operation)||
+                !exists(db,"SELECT 1 FROM remote_locations WHERE account=? AND fs_id=? AND sha256=? AND bytes=? AND remote_md5=? AND pinned=0",exact))
+                throw new IllegalStateException("Retired book original no longer matches the verified replacement");
+            db.execSQL("CREATE TABLE IF NOT EXISTS book_retired_cloud_progress AS SELECT * FROM cloud_progress WHERE 0");
+            db.execSQL("INSERT INTO book_retired_cloud_progress SELECT * FROM cloud_progress WHERE scope=? AND kind='read' AND identity LIKE ?",new Object[]{account,account+":"+oldId+":%"});
+            db.delete("cloud_progress","scope=? AND kind='read' AND identity LIKE ?",new String[]{account,account+":"+oldId+":%"});
+            db.delete("remote_content_proofs","account=? AND fs_id=? AND sha256=? AND bytes=? AND md5=?",exact);
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();helper.close();}
+        publishHistoryChange(false);
+    }
+    private static boolean exists(SQLiteDatabase db,String sql,String...args){try(Cursor c=db.rawQuery(sql,args)){return c.moveToFirst();}}
+    private static Integer singleInt(SQLiteDatabase db,String sql,String...args){try(Cursor c=db.rawQuery(sql,args)){return c.moveToFirst()?c.getInt(0):null;}}
+    private static boolean sameBookBookmark(Bookmark a,Bookmark b){return a.chapter==b.chapter&&a.fraction==b.fraction&&a.mode==b.mode&&a.layout==b.layout&&a.anchor==b.anchor;}
+    private boolean copyBookPreferences(String from,String to,int oldCount,int mode){
+        String className=NexusReaderActivity.class.getName();String pkg=app.getPackageName();
+        String name=className.startsWith(pkg+".")?className.substring(pkg.length()+1):className;
+        android.content.SharedPreferences prefs=app.getSharedPreferences(name,Context.MODE_PRIVATE);
+        java.util.Map<String,?> all=prefs.getAll();android.content.SharedPreferences.Editor editor=prefs.edit();
+        for(String suffix:new String[]{"",":layout",":text-scale",":scroll-page",":scroll-layout",":scroll-mode",":scroll-fraction",":raster-fraction",":scroll-offset",":scroll-anchor"}){
+            Object a=all.get(from+suffix),b=all.get(to+suffix);if(a==null)continue;if(b!=null&&!a.equals(b))return false;
+            if((suffix.isEmpty()||suffix.equals(":scroll-page")||suffix.equals(":scroll-anchor"))&&(!(a instanceof Integer)||(Integer)a<0||(Integer)a>=oldCount))return false;
+            if(suffix.equals(":scroll-mode")&&(!(a instanceof Integer)||(Integer)a!=mode))return false;
+            if(a instanceof Integer)editor.putInt(to+suffix,(Integer)a);else if(a instanceof Float)editor.putFloat(to+suffix,(Float)a);else return false;
+        }
+        return editor.commit();
+    }
+
     /** Membership is computed on demand over canonical SHA identities.
      * Each result is one content item irrespective of multiple proven locations. */
     public List<Item> collectionPage(String kind,String value,long after,int limit){

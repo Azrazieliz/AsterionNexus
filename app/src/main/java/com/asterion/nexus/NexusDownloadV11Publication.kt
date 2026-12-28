@@ -60,7 +60,8 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
     private fun destination(c:Context,account:NduSettings.UploadAccount,cloud:FgTeraboxClient,
                             work:NexusDownloadV11Contract.Work,output:NexusDownloadV11Contract.Output):Destination{
         val metadata=JSONObject(work.metadata);val outputMetadata=JSONObject(output.metadata)
-        val category=category(work,output)
+        val custom=output.module !in NexusDownloadV11Contract.modules
+        val category=if(custom)null else category(work,output)
         val explicit=outputMetadata.optString("destinationFolder").takeIf{it.isNotBlank()}
             ?:metadata.optJSONObject("destinationFolders")?.optString(output.module)?.takeIf{it.isNotBlank()}
             ?:metadata.optString("destinationFolder").takeIf{it.isNotBlank()&&output.module==work.module}
@@ -71,7 +72,16 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
                 metadata.optString("uploadScope")==account.scope&&metadata.optString("legacyCategory")==category&&
                 configured!=null&&metadata.optString("legacyDestination")==configured){"Retained acquisition requires exact original account and destination mapping"}
         }
+        // A custom module's owner-selected, account-scoped binding is the
+        // only authority. Source recipes cannot redirect its destination.
+        val customBinding=if(custom)NexusDownloadV11Store(c).use{it.destination(output.module,"default")}
+            ?:throw DestinationMappingRequired("Choose an existing Library folder for "+output.module) else null
+        if(customBinding!=null){
+            require(customBinding.account==account.browserScope){"Custom Library destination belongs to another account"}
+            require(explicit==null||explicit==customBinding.path){"Source destination conflicts with the selected custom Library folder"}
+        }
         val base=when{
+            customBinding!=null->customBinding.path
             configured!=null->configured
             explicit!=null->NexusPublicationFolders.requireExisting(cloud,account.browserScope,explicit)
             category!=null->NexusPublicationFolders.existingForV11(c,account,category)
@@ -82,6 +92,7 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
         val relativeDirectory=path.substringBeforeLast('/',"")
         // The category root must already exist and is never invented.
         val (root,rootId)=NexusPublicationFolders.requireIdentity(cloud,account.browserScope,base)
+        if(customBinding!=null)require(root==customBinding.path&&rootId==customBinding.remoteId){"Selected custom Library folder was replaced or moved"}
         return Destination(root,rootId,relativeDirectory)
     }
     private fun ensureFolder(c:Context,account:NduSettings.UploadAccount,cloud:FgTeraboxClient,destination:Destination,stop:()->Boolean):Pair<String,Long>{
@@ -144,6 +155,13 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
             }else old
             require(state.getString("account")==owner.browserScope&&state.getString("sha256")==sha256&&
                 state.getLong("bytes")==output.file.length()&&state.getString("name")==output.name){"Retained publication obligation changed"}
+            if(output.module !in NexusDownloadV11Contract.modules){
+                // An unresolved retry may not silently follow a changed
+                // custom binding or deliver to a folder on another account.
+                val current=destination(c,owner,cloud,work,output)
+                require(current.base==state.getString("base")&&current.baseId==state.getLong("baseId")&&
+                    current.relative==state.getString("relative")){"Retained custom publication destination changed"}
+            }
             val prior=state.optJSONObject("receipt")
             if(prior!=null){
                 val r=receipt(prior)
