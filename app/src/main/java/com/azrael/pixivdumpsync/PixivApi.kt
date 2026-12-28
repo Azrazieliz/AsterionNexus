@@ -8,7 +8,7 @@ import java.io.IOException
 import java.net.URI
 import java.nio.charset.StandardCharsets
 
-class PixivApi @JvmOverloads constructor(private val context: Context,expectedAccount:String?=null) {
+class PixivApi @JvmOverloads constructor(private val context: Context,expectedAccount:String?=null,private val legacyControl:Boolean=true) {
     companion object {
         const val USER_AGENT = "Kuroha/0.5.2 (Android; personal-use client)"
         internal const val BASE = "https://www.pixiv.net"
@@ -19,7 +19,8 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
         val userId: String,
         val name: String,
         val imageUrl: String?,
-        val previews:List<ArtworkPreview> = emptyList()
+        val previews:List<ArtworkPreview> = emptyList(),
+        val socialUrls:List<String> = emptyList()
     )
 
     data class ArtworkPreview(
@@ -76,7 +77,18 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
                 body.optString("imageBig", ""),
                 body.optString("image", ""),
                 body.optString("profileImageUrl", "")
-            )
+            ),
+            socialUrls=buildList{
+                // Only creator-declared profile fields are identity
+                // evidence. A link mentioned in illustration comments
+                // or an unrelated recommendation is not a profile link.
+                body.optString("webpage").takeIf{it.startsWith("https://")}?.let(::add)
+                body.optJSONObject("social")?.let{links->links.keys().forEach{key->
+                    val value=links.opt(key)
+                    val url=when(value){is JSONObject->value.optString("url");is String->value;else->""}
+                    if(url.startsWith("https://"))add(url)
+                }}
+            }.distinct()
         )
     }
 
@@ -249,6 +261,7 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
         val root = getJson("$BASE/ajax/illust/$id?lang=en")
         val body = root.getJSONObject("body")
         val urls = body.optJSONObject("urls")
+        if(!legacyControl)require(body.has("pageCount")&&body.getInt("pageCount")>0&&body.has("illustType")&&body.getInt("illustType") in 0..2){"Exact Pixiv original roster metadata unavailable"}
         return ArtworkDetail(
             id = body.getString("id"),
             userId = body.getString("userId"),
@@ -289,6 +302,54 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
         }
     }
 
+    /** Catalogue-only methods for the shared acquisition agent. No legacy
+     * scheduling, exclusion settings, bookmarks or publication are involved. */
+    data class UgoiraFrame(val file:String,val delay:Int)
+    data class Ugoira(val originalZip:String,val mime:String,val frames:List<UgoiraFrame>)
+    fun ugoira(id:String):Ugoira{
+        require(id.matches(Regex("[1-9][0-9]*")))
+        val body=getJson("$BASE/ajax/illust/$id/ugoira_meta?lang=en").getJSONObject("body")
+        val original=body.getString("originalSrc")
+        val mime=body.optString("mime_type","application/zip")
+        val frames=body.getJSONArray("frames")
+        val result=(0 until frames.length()).map{i->frames.getJSONObject(i).let{
+            UgoiraFrame(it.getString("file"),it.getInt("delay"))
+        }}
+        require(result.isNotEmpty()&&result.map{it.file}.distinct().size==result.size&&result.all{
+            it.file.matches(Regex("[A-Za-z0-9_.-]+"))&&it.file !in setOf(".","..")&&it.delay>0
+        }){"Invalid Pixiv animation frame roster"}
+        requireCurrentRequest()
+        return Ugoira(original,mime,result)
+    }
+    private fun observedArtworks(rows:JSONArray):List<ArtworkPreview> = (0 until rows.length()).mapNotNull{i->
+        val row=rows.getJSONObject(i)
+        if(row.optBoolean("isAd")||row.has("adContainerId")&&!row.isNull("adContainerId")&&row.optString("adContainerId").isNotBlank())return@mapNotNull null
+        val id=row.optString("id");val owner=row.optString("userId")
+        require(id.matches(Regex("[1-9][0-9]*"))&&owner.matches(Regex("[1-9][0-9]*"))){"Pixiv artwork identity unavailable"}
+        artworkPreview(id,row,owner)
+    }.distinctBy{it.id}
+    fun recommendationArtworks():List<ArtworkPreview>{
+        val body=getJson("$BASE/ajax/discovery/artworks?mode=all&limit=100&lang=en").getJSONObject("body")
+        // The site's observed recommendation roster, not a local model or
+        // a fabricated feed; this endpoint provides a fresh bounded batch.
+        val rows=body.optJSONObject("thumbnails")?.optJSONArray("illust")
+            ?:throw IOException("Pixiv native discovery roster unavailable")
+        return observedArtworks(rows).also{requireCurrentRequest()}
+    }
+    fun searchArtworks(term:String,page:Int):FollowingFeedPage{
+        require(term.isNotBlank()&&page>0)
+        val encoded=java.net.URLEncoder.encode(term,"UTF-8").replace("+","%20")
+        val body=getJson("$BASE/ajax/search/artworks/$encoded?word=$encoded&p=$page&s_mode=s_tag_full&lang=en").getJSONObject("body")
+        val results=body.getJSONObject("illustManga")
+        val rows=results.getJSONArray("data")
+        val total=results.getInt("total")
+        require(total>=0)
+        val artworks=observedArtworks(rows)
+        // The native service exposes a fixed 60-result page and total.
+        // Never stop simply because a preview or filtered row was absent.
+        if(rows.length()==0&&page.toLong()*60L<total)throw IOException("Pixiv search history ended before reported count")
+        return FollowingFeedPage(artworks,page.toLong()*60L>=total||rows.length()==0)
+    }
     fun bookmark(id: String) {
         val token = csrfToken ?: fetchCsrfToken().also { csrfToken = it }
         val payload = JSONObject()
@@ -409,7 +470,7 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
     internal fun requireCurrentRequest(){
         requireCurrentSession()
         if(metadata.isInitialized())metadata.value.checkCurrent()
-        if(SyncControl.isStopping()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
+        if(legacyControl&&SyncControl.isStopping()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
     }
 
     private fun requireCurrentSession(){
@@ -425,13 +486,13 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
             requireCurrentRequest()
             if(!visited.add(address))throw PixivAccountRequestException(PixivAccountIssue.RESPONSE)
             val conn=route.open(address)
-            NetworkRequestRegistry.register(conn)
+            if(legacyControl)NetworkRequestRegistry.register(conn)
             try{
                 conn.requestMethod=method
                 conn.instanceFollowRedirects=false
                 conn.connectTimeout=12_000
                 conn.readTimeout=30_000
-                conn.setRequestProperty("User-Agent",USER_AGENT)
+                conn.setRequestProperty("User-Agent",if(legacyControl)USER_AGENT else "Asterion Nexus (Android; personal-use client)")
                 conn.setRequestProperty("Accept","application/json,text/html;q=0.9,*/*;q=0.8")
                 conn.setRequestProperty("Accept-Language","en-US,en;q=0.8")
                 conn.setRequestProperty("Referer","$BASE/")
@@ -460,10 +521,10 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
                     return conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use{it.readText()}
                 }
             }catch(problem:Exception){
-                if(SyncControl.isStopping()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
+                if(legacyControl&&SyncControl.isStopping()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
                 throw problem
             }finally{
-                NetworkRequestRegistry.unregister(conn)
+                if(legacyControl)NetworkRequestRegistry.unregister(conn)
                 runCatching{conn.disconnect()}
             }
         }

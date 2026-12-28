@@ -18,7 +18,7 @@ object KoikatsuCards {
     private fun encode(s:String)=URLEncoder.encode(s,"UTF-8")
     internal fun parseBepis(json:String):List<KoikatsuCard>{
         val array=JSONObject(json).optJSONObject("data")?.optJSONArray("cards")?:return emptyList()
-        return (0 until minOf(array.length(),100)).mapNotNull{i->
+        return (0 until array.length()).mapNotNull{i->
             val card=array.optJSONObject(i)?:return@mapNotNull null
             if(card.optString("cardType")!="KK")return@mapNotNull null
             val id=card.optInt("id")
@@ -64,6 +64,17 @@ object KoikatsuCards {
             KoikatsuCard(link.text().trim().take(160).ifBlank{"Character card"},"",
                 page,"KoikatsuCards",page,thumbnail)
         }.distinctBy{it.page}
+    }
+    /** One actual catalogue page for the shared acquisition agent.
+     * No provider-specific task, scheduler or publication side effects. */
+    internal fun bepisCatalogue(page:Int,query:String?):List<KoikatsuCard>{
+        require(page>0)
+        val json=response("https://db.bepis.moe/api/frontend/search?cardType=KK"+
+            (query?.let{"&name="+encode(it)}?:"")+"&page="+page)
+        val raw=JSONObject(json).getJSONObject("data").getJSONArray("cards")
+        val parsed=parseBepis(json)
+        require(raw.length()==parsed.size){"Card catalogue page contains unsupported or incomplete source records"}
+        return parsed
     }
     fun search(name:String):Pair<List<KoikatsuCard>,List<String>>{
         require(name.trim().length in 2..120){"Enter a character name"}

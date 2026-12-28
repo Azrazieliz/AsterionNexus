@@ -302,7 +302,13 @@ internal object NexusPublicationFolders {
     internal fun resolveForAccount(context:Context,account:NduSettings.UploadAccount,category:String):String =
         resolve(context,account,category,null,false)
 
-    private fun resolve(context:Context,account:NduSettings.UploadAccount,category:String,shared:Snapshot?,refresh:Boolean):String{
+    /** Revision 11 obtains an existing destination only. No routine
+     * media acquisition is allowed to create a guessed Library folder. */
+    internal fun existingForV11(context:Context,account:NduSettings.UploadAccount,category:String):String =
+        resolve(context,account,category,null,false,existingOnly=true)
+
+
+    private fun resolve(context:Context,account:NduSettings.UploadAccount,category:String,shared:Snapshot?,refresh:Boolean,existingOnly:Boolean=false):String{
         check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
         val scope=account.browserScope
@@ -344,7 +350,7 @@ internal object NexusPublicationFolders {
                 matchingCandidates(category,retained.paths + snapshots[scope]?.paths.orEmpty())
             },::exists,::discover)
         }else discover())
-            ?:if(refresh)throw DestinationMappingRequired("No existing folder for "+labels.getValue(category))
+            ?:if(refresh||existingOnly)throw DestinationMappingRequired("No existing folder for "+labels.getValue(category))
             else createMissingDestination(context,account,category,cloud)
         check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}
         checkpoint(cloud,scope)

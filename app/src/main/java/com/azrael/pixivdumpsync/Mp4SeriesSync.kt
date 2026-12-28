@@ -219,6 +219,9 @@ object Mp4SeriesSync {
 class Mp4SeriesJob:JobService(){
     private val active=java.util.concurrent.ConcurrentHashMap<Int,AtomicBoolean>()
     override fun onStartJob(params:JobParameters):Boolean{
+        // The new engine owns this provider's recurring work.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredJob(javaClass.name))return false
+
         val stopped=AtomicBoolean(false)
         active.put(params.jobId,stopped)?.set(true)
         thread(name="asterion-mp4-series"){

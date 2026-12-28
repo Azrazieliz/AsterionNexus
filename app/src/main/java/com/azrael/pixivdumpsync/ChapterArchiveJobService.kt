@@ -8,6 +8,9 @@ import android.app.job.JobParameters
  */
 class ChapterArchiveJobService:JobService(){
     override fun onStartJob(params:JobParameters?):Boolean{
+        // The new engine owns this provider's recurring work.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredJob(javaClass.name))return false
+
         if(!AppPower.enabled(this))return false
         val app=applicationContext
         val future=ChapterArchives.run(app){}

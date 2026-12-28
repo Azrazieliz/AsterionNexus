@@ -73,29 +73,15 @@ class RestoreDownloadSchedulesJob:JobService() {
                                 "Background scheduler restore failed: "+name,error)
                         }
                     }
-                    if(SessionStore.autoSync(app)){
-                        restore("pixiv"){Scheduler.ensure(app)}
-                        restore("pixiv-resume"){Scheduler.runSoon(app)}
-                    }
-                    restore("source-index"){SourceIndex.ensure(app)}
-                    restore("creators"){CreatorArchiveScheduler.ensure(app)}
-                    restore("koikatsu"){KoikatsuFollowing.ensure(app)}
+                    restore("download-v11"){com.asterion.nexus.NexusDownloadV11Migration.restore(app)}
                     restore("rounder"){RounderDispatch.ensure(app)}
-                    restore("direct-retry"){DirectDownloadRetry.ensure(app)}
-                    restore("direct-completion"){DirectDownloadRetry.wakeRetained(app)}
-                    restore("selected-originals"){AsterionDownloadWorker.ensure(app)}
-                    restore("epub"){NovelEpubService.ensure(app)}
-                    restore("mp4-series"){Mp4SeriesSync.ensure(app)}
+                    restore("peer-intake"){AsterionDownloadWorker.ensure(app)}
                     if(RounderTreeScanner.tree(app)!=null)
                         restore("rounder-tree"){RounderTreeScanner.scanAsync(app)}
-                    restore("comics"){ChapterRecovery.ensure(app)}
-                    restore("x"){XPhotoScheduler.ensure(app)}
                     restore("terabox"){
                         NduCloudScheduler.restoreAfterPowerOn(app)
                     }
                     restore("library-metadata"){com.asterion.nexus.NexusFilesystemCatalogueJob.configure(app)}
-                    restore("cosplay"){com.azrael.galleryflow.Scheduler.ensure(app)}
-                    restore("video"){com.asterion.videoflow.Scheduling.ensure(app)}
                 }
                 completed=coreRestored
             } catch(t:Exception) {

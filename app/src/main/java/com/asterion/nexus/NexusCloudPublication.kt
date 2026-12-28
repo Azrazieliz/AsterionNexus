@@ -133,17 +133,9 @@ object NexusCloudPublication {
         }
         restoreStep("previews"){NexusPreviewPreparation.onCatalogueChanged(context)}
         if(!owner.paused){
-            restoreStep("download-destinations"){DirectDownloadRetry.destinationAvailable(context,lease)}
-            restoreStep("gallery-recovery"){com.azrael.galleryflow.GalleryRequestLedger.restoreStorage(context,lease)}
-            restoreStep("video-recovery"){com.asterion.videoflow.VideoDb(context).use{it.restoreStorage(lease)}}
-            restoreStep("book-recovery"){
+            restoreStep("download-v11"){
+                NexusDownloadV11Runtime.kick(context)
                 NexusBookIndex(context).retryUnavailableCloudSources()
-                if(com.azrael.pixivdumpsync.NovelEpubQueue(context).use{it.restoreStorage(lease.scope);it.next()!=null}){
-                    com.azrael.pixivdumpsync.NovelEpubService.ensure(context)
-                    com.azrael.pixivdumpsync.NovelEpubService.schedule(context)
-                }
-                if(com.azrael.pixivdumpsync.ChapterQueue(context).use{it.restoreStorage(lease.scope);it.next()!=null})
-                    com.azrael.pixivdumpsync.ChapterArchives.schedule(context)
             }
             restoreStep("translation-recovery"){NexusTranslationQueue(context).retryUnavailableCloudSources()}
             restoreStep("learning-archives"){NexusLearningCloudArchive.scheduleAll(context)}
@@ -1258,6 +1250,96 @@ object NexusCloudPublication {
         check(final.size==size&&final.hashVerified){"Remote donor original hash unverified"}
         return final.withReadback(sha,requireReadable(final))
     }
+    /** Revision 11's ordinary bytes route. The long source scan, multipart
+     * transmission and complete remote readback occupy only the exact
+     * destination object lock. Folder coordination protects the brief final
+     * move and metadata/admission transaction, not unrelated uploads. */
+    internal fun publishPrivateV11(context:Context,account:NduSettings.UploadAccount,file:java.io.File,
+            sha:String,name:String,folder:String,folderId:Long,cancelled:()->Boolean,
+            record:(NduRemoteReceipt)->Unit):NduRemoteReceipt{
+        val cloud=FgTeraboxClient.forScope(context,account.browserScope)
+        val client=NduTeraboxClient.forAccount(context,account)
+        fun stop()=cancelled()||!NduSettings.allowsPass(context,0L)||!NduSettings.stillAuthorized(context,account)
+        fun active(){
+            if(stop()||Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Publication stopped")
+            cloud.requireScope(account.browserScope)
+            check(cloud.directoryIdentity(account.browserScope,folder)==folderId){"Reserved TeraBox folder was replaced or moved"}
+        }
+        require(file.isFile&&file.canonicalFile==file&&folderId>0&&sha.matches(Regex("[0-9a-f]{64}")))
+        val bytes=file.length();require(bytes in 1..NduBoundUpload.MAX_SOURCE_BYTES)
+        val safeName=NduTeraboxClient.safeFileName(name)
+        val plan=file.inputStream().buffered().use{NduBoundUpload.scan(it,bytes,NduTeraboxClient.chunkSizeFor(bytes),::stop,sha)}
+        val target=NexusCloudOperations.target(folder,safeName)
+        return NexusPublicationLock.withObjectLock(context.filesDir,account.browserScope,target,{stop()}){
+            active();client.connect()
+            // Exact final/path and content, never a filename-only hit.
+            val existing=client.verifyPinned(plan,safeName,folder,::stop)
+            val final=if(existing!=null)existing else{
+                val stageName=pinnedStageName(folderId,sha,safeName)
+                val staged=client.verifyPinned(plan,stageName,folder,::stop)
+                    ?:client.uploadPinned(context,Uri.fromFile(file),stageName,folder,account.scope,plan,::stop,{_,_->},folderId,safeName,
+                        ::active,{active();require(file.isFile&&file.canonicalFile==file&&file.length()==bytes);file.inputStream()})
+                check(staged.size==bytes&&staged.fsId>0&&staged.hashVerified&&staged.remoteMd5.equals(plan.md5,true))
+                // Stage must be proved before move, while other files in
+                // the same folder can independently upload.
+                verifyRemoteBytes(cloud,account.browserScope,staged,plan,::stop)
+                NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){
+                    active();finishMove(client,cloud,staged,plan,folder,safeName,account.browserScope,::stop,::active)
+                }
+            }
+            val selectedRow=cloud.selectedFileMetadata(final.path)
+            val selected=NexusViewerOriginalPin().bind(account.browserScope,final.path,final.size,null,selectedRow)
+            selected.requireRetained(account.browserScope,final.path,final.fsId,final.size,plan.md5)
+            val exactFinal=final.copy(remoteModifiedSeconds=selectedRow.getLong("server_mtime"))
+            require(exactFinal.remoteModifiedSeconds>0L)
+            val at=verifyRemoteBytes(cloud,account.browserScope,exactFinal,plan,::stop)
+            NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){
+                active()
+                // Recheck the exact final revision after the byte readback
+                // but before making it visible to the shared Library.
+                val row=cloud.selectedFileMetadata(final.path)
+                val bound=NexusViewerOriginalPin().bind(account.browserScope,final.path,final.size,null,row)
+                bound.requireRetained(account.browserScope,final.path,final.fsId,final.size,plan.md5)
+                check(bound.revision.modified==
+                    com.openlocal.office.core.FgCloudRevision.fromProviderSeconds(exactFinal.remoteModifiedSeconds))
+                check(!stop())
+                final.copy(remoteModifiedSeconds=row.getLong("server_mtime")).withReadback(sha,at).also(record)
+            }
+        }
+    }
+
+    /** Reverify exact current remote bytes when a stored Revision 11
+     * receipt's revision evidence is unavailable or changed. */
+    internal fun provePrivateV11(context:Context,scope:String,receipt:NduRemoteReceipt,sha:String,stop:()->Boolean):Long{
+        val cloud=FgTeraboxClient.forScope(context,scope)
+        return readPublication(cloud,scope,receipt,stop){input->
+            val actual=NexusCloudReadback.read(input,receipt.size,checkNotNull(receipt.remoteMd5),null,stop){}
+            if(actual!=sha)throw NexusCloudReadback.ChecksumMismatch("Retained original differs from verified publication")
+        }
+    }
+
+    /** Only the exact retained remote original may be restored into a new
+     * temporary working file. Failed transport attempts truncate their
+     * private stage, never append uncertain bytes to an assembled book. */
+    internal fun restorePrivateV11(context:Context,scope:String,receipt:NduRemoteReceipt,sha:String,destination:java.io.File,
+                                   stop:()->Boolean):java.io.File{
+        val cloud=FgTeraboxClient.forScope(context,scope)
+        require(destination.canonicalFile==destination&&!destination.exists())
+        val stage=java.io.File(destination.parentFile,destination.name+".restore-"+java.util.UUID.randomUUID())
+        require(stage.canonicalFile==stage&&stage.createNewFile())
+        try{
+            readPublication(cloud,scope,receipt,stop){input->
+                stage.outputStream().use{output->
+                    val actual=NexusCloudReadback.read(input,receipt.size,checkNotNull(receipt.remoteMd5),output,stop){}
+                    if(actual!=sha)throw NexusCloudReadback.ChecksumMismatch("Retained original differs from verified publication")
+                    output.fd.sync()
+                }
+            }
+            require(stage.length()==receipt.size&&!destination.exists()&&stage.renameTo(destination))
+            return destination
+        }finally{if(stage.exists())stage.delete()}
+    }
+
     private fun recordLocation(context:Context,item:NexusRegistry.Item,scope:String,receipt:NduRemoteReceipt,verifiedAt:Long){
         val md5=receipt.remoteMd5.orEmpty().lowercase(java.util.Locale.ROOT)
             .takeIf{it.matches(Regex("[0-9a-f]{32}"))}.orEmpty()

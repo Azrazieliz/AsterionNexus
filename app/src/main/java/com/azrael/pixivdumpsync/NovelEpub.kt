@@ -300,7 +300,14 @@ object NovelEpubParser {
     fun writeEpubStreaming(output:OutputStream,bookTitle:String,source:String,
                            chapterTitles:List<String>,
                            readChapter:(Int)->NovelText){
-        require(chapterTitles.isNotEmpty() && chapterTitles.size<=10000)
+        require(chapterTitles.isNotEmpty())
+        // Manifest/navigation state is proportional to the real chapter
+        // inventory. Admit against available heap instead of a fixed title cap.
+        val inventoryBytes=chapterTitles.fold(0L){total,title->
+            Math.addExact(total,Math.addExact(1024L,Math.multiplyExact(title.length.toLong(),12L)))
+        }
+        val heap=Runtime.getRuntime().let{it.maxMemory()-it.totalMemory()+it.freeMemory()}
+        require(inventoryBytes<=heap/4){"Insufficient current memory for the complete EPUB navigation"}
         val title=quote(bookTitle)
         val identifier=UUID.nameUUIDFromBytes(source.toByteArray(StandardCharsets.UTF_8))
         ZipOutputStream(output.buffered()).use{zip->

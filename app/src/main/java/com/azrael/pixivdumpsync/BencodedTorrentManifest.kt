@@ -11,7 +11,7 @@ import java.nio.charset.StandardCharsets
  */
 internal object BencodedTorrentManifest {
     data class Entry(val path:String,val size:Long)
-    data class Manifest(val name:String,val files:List<Entry>,val infoHashHex:String)
+    data class Manifest(val name:String,val files:List<Entry>,val infoHashHex:String,val infoSha256:String)
 
     fun parse(bytes:ByteArray):Manifest {
         require(bytes.size in 33..8_388_608){"Torrent descriptor exceeds safe limits"}
@@ -56,7 +56,7 @@ internal object BencodedTorrentManifest {
             total+=file.size
         }
         require(entries.isNotEmpty()){"No selectable torrent files"}
-        return Manifest(name,entries,decoder.infoHashHex())
+        return Manifest(name,entries,decoder.infoHashHex(),decoder.infoSha256())
     }
 
     private fun part(value:Any?):String {
@@ -84,6 +84,8 @@ internal object BencodedTorrentManifest {
             return java.security.MessageDigest.getInstance("SHA-1")
                 .digest(bytes).joinToString(""){"%02x".format(it)}
         }
+        fun infoSha256():String=java.security.MessageDigest.getInstance("SHA-256")
+            .digest(rawInfo?:error("No captured info dictionary")).joinToString(""){"%02x".format(it)}
         fun complete()=index==data.size
         fun value(depth:Int):Any {
             require(depth<=48 && ++nodes<=150_000){"Torrent metadata too complex"}

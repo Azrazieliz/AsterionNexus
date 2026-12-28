@@ -421,6 +421,9 @@ object CreatorArchiveScheduler {
 class CreatorArchiveJob:JobService(){
     private val leases=ConcurrentHashMap<Int,AtomicBoolean>()
     override fun onStartJob(params:JobParameters):Boolean{
+        // The new engine owns this provider's recurring work.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredJob(javaClass.name))return false
+
         val stopped=AtomicBoolean(false)
         leases.put(params.jobId,stopped)?.set(true)
         thread(name="asterion-archive-periodic"){

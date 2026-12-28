@@ -12,36 +12,19 @@ internal object AcquisitionBootstrap {
 
     fun start(context: Context) {
         val applicationContext = context.applicationContext
-        if (!AppPower.enabled(applicationContext) || !started.compareAndSet(false, true)) return
+        if (!started.compareAndSet(false,true)) return
         thread(name = "asterion-background-bootstrap") {
-            if (!AppPower.enabled(applicationContext)) {
-                started.set(false)
-                return@thread
-            }
             android.os.Process.setThreadPriority(
                 android.os.Process.THREAD_PRIORITY_BACKGROUND)
-            runCatching{
-                GalleryDb(applicationContext).use{it.seedCatalogOnce(applicationContext)}
-            }
-            runCatching{GalleryRequestLedger.recoverOnAppOpen(applicationContext)}
-            runCatching{AlohaDefaults.ensure(applicationContext)}
-            runCatching{SourceIndex.ensure(applicationContext)}
-            runCatching{KoikatsuFollowing.ensure(applicationContext)}
-            runCatching{RounderDispatch.ensure(applicationContext)}
-            runCatching{Mp4SeriesSync.ensure(applicationContext)}
-            runCatching{TorrentSourceBackfill.ensure(applicationContext)}
-            runCatching{DirectDownloadRetry.ensure(applicationContext)}
-            runCatching{DirectDownloadRetry.wakeRetained(applicationContext)}
-            runCatching{AsterionDownloadWorker.ensure(applicationContext)}
+            runCatching{com.asterion.nexus.NexusDownloadV11Migration.restore(applicationContext)}
+                .onFailure{started.set(false)}
             if(AppPower.enabled(applicationContext)){
+                runCatching{RounderDispatch.ensure(applicationContext)}
+                runCatching{AsterionDownloadWorker.ensure(applicationContext)}
                 runCatching{RounderDispatch.scanAsync(applicationContext)}
                 if(RounderTreeScanner.tree(applicationContext)!=null)
                     runCatching{RounderTreeScanner.scanAsync(applicationContext)}
             }
-            runCatching{CreatorNames.seed(applicationContext)}
-            runCatching{ChapterRecovery.ensure(applicationContext)}
-            runCatching{CreatorArchiveScheduler.ensure(applicationContext)}
-            runCatching{XPhotoScheduler.ensure(applicationContext)}
         }
     }
 }

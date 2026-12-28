@@ -274,6 +274,9 @@ internal object Mp4VolumeDispatcher {
 
 class Mp4VolumeJob:JobService(){
     override fun onStartJob(params:JobParameters):Boolean{
+        // The new engine owns this provider's recurring work.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredJob(javaClass.name))return false
+
         thread(name="asterion-ordered-volume-check"){
             try{Mp4VolumeDispatcher.advance(applicationContext)}
             finally{

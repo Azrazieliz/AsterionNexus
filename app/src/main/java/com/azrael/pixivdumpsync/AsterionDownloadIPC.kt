@@ -50,7 +50,7 @@ object AsterionDownloadIPC {
 data class InterAppRequest(val id:String,val url:String,val category:String,
     val name:String,val sender:String,val attempts:Int)
 class InterAppDownloadDb(context:Context):
-    SQLiteOpenHelper(context,"asterion_interapp_downloads.sqlite",null,7){
+    SQLiteOpenHelper(context,"asterion_interapp_downloads.sqlite",null,8){
     private val bookQueue="state='QUEUED' AND managed_plan IS NOT NULL"
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE requests(
@@ -63,7 +63,42 @@ class InterAppDownloadDb(context:Context):
             managed_selection TEXT,managed_plan TEXT)""")
         createManagedSelectionIndex(db)
         createManagedBookCursor(db)
+        createV11Binding(db)
     }
+    private fun createV11Binding(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS v11_requests(
+            request_id TEXT NOT NULL, work_id TEXT NOT NULL,
+            PRIMARY KEY(request_id,work_id))""")
+    }
+    internal fun bindV11(item:InterAppRequest,workIds:List<String>):Boolean{
+        require(workIds.isNotEmpty())
+        val db=writableDatabase
+        db.beginTransaction()
+        try{
+            val changed=db.update("requests",ContentValues().apply{
+                put("state","QUEUED");put("message","Accepted by Download");put("last_update",System.currentTimeMillis())
+            },"id=? AND sender=? AND state IN ('PENDING','RETRY')",arrayOf(item.id,item.sender))==1
+            if(changed)workIds.distinct().forEach{workId->
+                db.insertWithOnConflict("v11_requests",null,ContentValues().apply{
+                    put("request_id",item.id);put("work_id",workId)
+                },SQLiteDatabase.CONFLICT_IGNORE)
+            }
+            db.setTransactionSuccessful()
+            return changed
+        }finally{db.endTransaction()}
+    }
+    internal data class V11Request(val id:String,val sender:String,val works:List<String>)
+    internal fun v11Queued():List<V11Request> =
+        readableDatabase.rawQuery("""SELECT r.id,r.sender,v.work_id FROM requests r
+            JOIN v11_requests v ON v.request_id=r.id WHERE r.state='QUEUED' ORDER BY r.id""",null).use{cursor->
+            val result=linkedMapOf<Pair<String,String>,MutableList<String>>()
+            while(cursor.moveToNext())result.getOrPut(cursor.getString(0) to cursor.getString(1)){mutableListOf()}.add(cursor.getString(2))
+            result.map{(key,ids)->V11Request(key.first,key.second,ids)}
+        }
+    internal fun completeV11(request:V11Request):Boolean =
+        writableDatabase.update("requests",ContentValues().apply{
+            put("state","COMPLETED");put("message","Verified originals saved to Library");put("last_update",System.currentTimeMillis())
+        },"id=? AND sender=? AND state='QUEUED'",arrayOf(request.id,request.sender))==1
     private fun createManagedBookCursor(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE managed_book_probe(
             slot INTEGER PRIMARY KEY CHECK(slot=1),after_id TEXT NOT NULL,
@@ -90,6 +125,7 @@ class InterAppDownloadDb(context:Context):
             createManagedSelectionIndex(db)
         }
         if(a<7)createManagedBookCursor(db)
+        if(a<8)createV11Binding(db)
     }
     fun attachTransfer(id:String,downloadId:Long){
         val cv=ContentValues().apply{put("download_id",downloadId)}
@@ -652,66 +688,54 @@ object AsterionDownloadWorker {
 
     private fun runPending(context:Context){
         if(!AppPower.enabled(context))return
+        // New requests enter the same module work catalogue as owner
+        // selections. The IPC ledger retains only its authenticated sender
+        // and exact work bindings, not a second transfer queue.
         InterAppDownloadDb(context).use{db->
+            val power=AppPower.ticket(context)
             for(item in db.pending()){
+                if(!AppPower.current(context,power))break
+                if(item.sender !in AsterionPeerTrust.approved(context)){
+                    db.freeze(item.sender);continue
+                }
                 try{
-                    if(item.category in setOf("BOOKS","COMICS")){
-                        enqueueManagedBook(context,db,item)
-                        continue
+                    val module=when(item.category){
+                        "ARTWORK","IMAGES"->"Artworks"
+                        "COSPLAY","COSPLAYS"->"Cosplays"
+                        "ADULT","PORN","VIDEOS"->"Porn"
+                        "HENTAI"->"Hentai"
+                        "BOOKS","COMICS"->"Books"
+                        "GAMES"->"Games"
+                        "AUDIO"->"Audio"
+                        "ASSETS","KOIKATSU"->"3D Assets"
+                        else->error("Unsupported requested media category")
                     }
-                    val hint=when(item.category){
-                        "ASSETS"->"ASSETS"
-                        "KOIKATSU"->"ARTWORK"
-                        "ARTWORK"->"ARTWORK"
-                        "VIDEOS"->"VIDEOS"
-                        else->"GAMES"
+                    val found=com.asterion.nexus.NexusDownloadV11Runtime.acquire(context,item.url,module,item.name.ifBlank{null}){
+                        !AppPower.current(context,power)||item.sender !in AsterionPeerTrust.approved(context)||Thread.currentThread().isInterrupted
                     }
-                    val original=AuthorizedOriginalResolver.resolve(item.url,hint)
-                    if(item.category=="KOIKATSU" &&
-                        !original.filename.endsWith(".png",true))
-                        error("A Koikatsu character card must be an original PNG")
-                    if(item.category=="VIDEOS"){
-                        val queued=VideoDb(context).use{
-                            it.addVideo(original.url,item.name.ifBlank{original.filename})
-                        }
-                        if(queued)runCatching{VideoEngine.launch(context,false)}
-                        val accepted=queued || VideoDb(context).use{
-                            it.hasVideo(original.url)
-                        }
-                        require(accepted){"VideoFlow did not accept the download request"}
-                        db.attachVideo(item.id,original.url)
-                    }else{
-                        val accepted=CloudOriginalRouting.enqueue(context,original.url,item.category,original.filename){originalId,account->
-                            db.pinCloud(item.id,originalId,account)
-                        }
-                        if(!accepted){
-                            if(db.rejectUnaccepted(item))report(context,item,"ERROR")
-                            continue
-                        }
+                    val selected=com.asterion.nexus.NexusDownloadV11Store(context).use{store->
+                        found.filter{work->store.work(work.id)?.let{it.explicit&&it.completeInventory&&it.members.isNotEmpty()}==true}
                     }
-                    db.status(item.id,"QUEUED","Accepted by native download engine")
-                    report(context,item,"QUEUED")
-                }catch(t:Exception){
-                    val managedBook=item.category in setOf("BOOKS","COMICS")
-                    if(managedBook&&NexusDownloadRecovery.requirement(t)==NexusDownloadRequirement.ANDROID){
-                        // Confirmation belongs to the sealed Android offer,
-                        // not to a newly discovered locator or retry budget.
-                        db.finishBookAttempt(item,"RETRY",NexusDownloadRequirement.ANDROID.guidance,item.attempts)
-                        continue
-                    }
-                    val auth=(t as? OriginalAccessException)?.reason in
-                        setOf(OriginalAccessCause.ENTITLEMENT,OriginalAccessCause.SIGN_IN)
-                    val state=if(auth)"NEEDS_AUTH"
-                        else if(item.attempts>=5)"ERROR" else "RETRY"
-                    val committed=if(managedBook)db.finishBookAttempt(item,state,t.message?.take(150),item.attempts+1)
-                        else {db.status(item.id,state,t.message?.take(150),item.attempts+1);true}
-                    // The sender must not remain forever at SUBMITTED when authentication
-                    // is required or the retry budget has been exhausted.
-                    if(committed&&(state=="NEEDS_AUTH"||state=="ERROR"))report(context,item,state)
+                    if(selected.isEmpty())throw IllegalStateException("The selected source did not establish an exact original inventory")
+                    if(db.bindV11(item,selected.map{it.id}))report(context,item,"QUEUED")
+                }catch(interrupted:InterruptedException){Thread.currentThread().interrupt();break}
+                catch(_:Exception){
+                    if(!AppPower.current(context,power))break
+                    val state=if(item.attempts>=5)"ERROR" else "RETRY"
+                    db.status(item.id,state,"The exact work has not been admitted",item.attempts+1)
+                    if(state=="ERROR")report(context,item,state)
+                }
+            }
+            // Only completed exact member receipts establish IPC completion.
+            com.asterion.nexus.NexusDownloadV11Store(context).use{store->
+                db.v11Queued().forEach{request->
+                    if(request.works.isNotEmpty()&&request.works.all{store.status(it).state=="complete"}&&db.completeV11(request))
+                        report(context,request.id,request.sender,"COMPLETED")
                 }
             }
         }
-        // Periodic and immediate jobs both inspect local completion states.
+        // Historical in-flight publisher receipts still finish under their
+        // original authority; this pass does not enqueue a donor transfer.
         reconcile(context)
     }
 }

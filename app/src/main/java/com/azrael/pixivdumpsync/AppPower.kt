@@ -63,62 +63,14 @@ object AppPower {
                 }
                 android.os.Process.setThreadPriority(
                     android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                // The donor's foreground Resume rearmed selected Gallery
-                // work even with periodic Gallery sync off. Both new UI
-                // surfaces use this power transition instead of its header.
-                if(resume?.wasPaused==true)step{
-                    com.azrael.galleryflow.GalleryRequestLedger.recoverAfterExplicitResume(app,permit)
-                }
-                // On paused startup these operations are skipped. Resume
-                // initializes them here so no source is silently lost.
-                runCatching{
-                    com.azrael.galleryflow.GalleryDb(app).use{
-                        it.seedCatalogOnce(app)
-                    }
-                }
-                step{AlohaDefaults.ensure(app)}
-                step{CreatorNames.seed(app)}
-                step{Scheduler.ensure(app)}
-                step{XPhotoScheduler.ensure(app)}
-                step{com.azrael.galleryflow.Scheduler.ensure(app)}
-                step{com.asterion.videoflow.Scheduling.ensure(app)}
-                step{SourceIndex.ensure(app)}
-                step{SiteRunControl.scheduleIfPending(app)}
-                step{CreatorArchiveScheduler.ensure(app)}
-                step{KoikatsuFollowing.ensure(app)}
+                step{com.asterion.nexus.NexusDownloadV11Migration.restore(app)}
                 step{RounderDispatch.ensure(app)}
-                step{com.asterion.nexus.NexusOrganizationJob.schedule(app,immediate=true)}
-                step{Mp4SeriesSync.ensure(app)}
-                step{TorrentSourceBackfill.ensure(app)}
-                step{DirectDownloadRetry.ensure(app)}
-                step{DirectDownloadRetry.wakeRetained(app)}
                 step{AsterionDownloadWorker.ensure(app)}
-                if(!current(app,permit))return@resume
-                runCatching{NovelEpubService.ensure(app)}
-                runCatching{ChapterRecovery.ensure(app)}
+                step{AsterionDownloadWorker.schedule(app)}
+                step{RounderDispatch.scanAsync(app)}
+                step{com.asterion.nexus.NexusOrganizationJob.schedule(app,immediate=true)}
                 step{com.asterion.nexus.NexusCloudPublication.restoreAsync(app)}
                 step{NduCloudScheduler.restoreAfterPowerOn(app)}
-                step{RounderDispatch.scanAsync(app)}
-                // Reinstalling periodic jobs alone can leave a retained
-                // owner selection idle for the first 15-minute interval.
-                // Wake the existing queues under their current policy.
-                // Resume itself creates no request or retry grant.
-                step{
-                    if(app.getDatabasePath("videoflow.sqlite").isFile&&
-                        com.asterion.videoflow.VideoDb(app).use{it.next()!=null}&&current(app,permit))
-                        com.asterion.videoflow.Scheduling.requestImmediate(app,scan=false)
-                }
-                step{
-                    if(app.getDatabasePath("asterion_chapter_queue.sqlite").isFile&&
-                        ChapterQueue(app).use{it.next()!=null}&&current(app,permit))
-                        ChapterArchives.schedule(app)
-                }
-                step{
-                    if(app.getDatabasePath("asterion_novel_epub.sqlite").isFile&&
-                        NovelEpubQueue(app).use{it.next()!=null}&&current(app,permit))
-                        NovelEpubService.schedule(app)
-                }
-                step{com.asterion.videoflow.NexusDirectAcquisitionWorker.restoreQueuedAfterPowerOn(app)}
             }
         }else{
             // The marker is durable. Capture the old body now, under the

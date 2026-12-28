@@ -55,6 +55,7 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
         private class Bootstrap(val generation:String,val js:String,val bds:String,val until:Long)
         private val bootstrapLock=Any()
         @Volatile private var shared:Bootstrap?=null
+        private val inflightBootstrap=hashMapOf<Pair<String,Boolean>,java.util.concurrent.CompletableFuture<Bootstrap>>()
         /** TeraBox increases part size above 4 GiB to keep block counts bounded.
          * Matching the provider's transfer strategy avoids oversize block lists for games.
          */
@@ -250,19 +251,36 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
         throw java.io.IOException("TeraBox web bootstrap redirected repeatedly")
     }
 
-    fun connect()=synchronized(bootstrapLock){
+    fun connect(){
         requireCurrent()
-        val cached=shared
-        if(cached!=null&&cached.generation==account.cipherIdentity&&
-            android.os.SystemClock.elapsedRealtime()<cached.until&&
-            (!remoteImport||cached.js.isNotEmpty()&&cached.bds.isNotEmpty())){
-            jsToken=cached.js
-            bdstoken=cached.bds
+        // Single flight only for the genuine shared session-bootstrap
+        // prerequisite. No cache monitor is held across network requests.
+        val key=account.cipherIdentity to remoteImport
+        var leader=false
+        val future=synchronized(bootstrapLock){
+            val cached=shared
+            if(cached!=null&&cached.generation==account.cipherIdentity&&
+                android.os.SystemClock.elapsedRealtime()<cached.until&&
+                (!remoteImport||cached.js.isNotEmpty()&&cached.bds.isNotEmpty())){
+                jsToken=cached.js
+                bdstoken=cached.bds
+                return
+            }
+            inflightBootstrap.getOrPut(key){leader=true;java.util.concurrent.CompletableFuture()}
+        }
+        if(leader){
+            try{
+                bootstrap();requireCurrent()
+                val observed=Bootstrap(account.cipherIdentity,jsToken,bdstoken,
+                    android.os.SystemClock.elapsedRealtime()+if(jsToken.isEmpty())30_000L else 180_000L)
+                synchronized(bootstrapLock){shared=observed}
+                future.complete(observed)
+            }catch(failure:Throwable){future.completeExceptionally(failure);throw failure}
+            finally{synchronized(bootstrapLock){inflightBootstrap.remove(key,future)}}
         }else{
-            bootstrap()
+            val observed=try{future.get()}catch(e:java.util.concurrent.ExecutionException){throw (e.cause?:e)}
             requireCurrent()
-            shared=Bootstrap(account.cipherIdentity,jsToken,bdstoken,
-                android.os.SystemClock.elapsedRealtime()+if(jsToken.isEmpty())30_000L else 180_000L)
+            jsToken=observed.js;bdstoken=observed.bds
         }
     }
     private fun bootstrap(){
@@ -585,7 +603,8 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
                     NduBoundUpload.verifyStream(it,plan,cancelled)
                 }?:throw java.io.IOException("Cannot reopen original for upload recovery")
                 active()
-                synchronized(bootstrapLock){shared=null;connect()}
+                synchronized(bootstrapLock){if(shared?.generation==account.cipherIdentity)shared=null}
+                connect()
                 active()
                 verifyPinned(plan,name,folder,cancelled)?.let{checkFolder();session.clear();progress(size,size);return it}
                 val pre=negotiate()

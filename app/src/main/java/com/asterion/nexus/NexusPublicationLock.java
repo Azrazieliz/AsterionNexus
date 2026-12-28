@@ -87,6 +87,32 @@ public final class NexusPublicationLock {
             throw new InterruptedIOException("Publication cancelled");
         }
     }
+    /** Exact final object coordination, independent of other files in the
+     * same folder. No global publication lock across multipart transfers. */
+    public static <T> T withObjectLock(File appFiles,String account,String object,
+            BooleanSupplier stop,Action<T> action)throws IOException{
+        if(account==null||account.isBlank()||object==null||object.isBlank())
+            throw new IllegalArgumentException("Invalid publication object");
+        final byte[] digest;
+        try{digest=java.security.MessageDigest.getInstance("SHA-256")
+                .digest((account+"\n"+object).getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+        catch(java.security.NoSuchAlgorithmException impossible){throw new AssertionError(impossible);}
+        StringBuilder key=new StringBuilder();for(byte b:digest)key.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
+        File directory=new File(appFiles,"nexus-publication-objects/"+key.substring(0,2));
+        if(!directory.isDirectory()&&!directory.mkdirs()&&!directory.isDirectory())throw new IOException("Publication object locks unavailable");
+        try(RandomAccessFile file=new RandomAccessFile(new File(directory,key+".lock"),"rw")){
+            FileLock lease=null;
+            while(lease==null){
+                active(stop);
+                try{lease=file.getChannel().tryLock();}
+                catch(OverlappingFileLockException ignored){}
+                if(lease==null)try{Thread.sleep(100);}
+                catch(InterruptedException e){Thread.currentThread().interrupt();throw new InterruptedIOException("Publication cancelled");}
+            }
+            try(FileLock acquired=lease){active(stop);return action.run();}
+        }
+    }
+
     private static void active(BooleanSupplier stop)throws IOException{
         if(stop.getAsBoolean()||Thread.currentThread().isInterrupted())
             throw new InterruptedIOException("Publication cancelled");

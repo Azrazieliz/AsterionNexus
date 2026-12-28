@@ -1,0 +1,768 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.media.MediaExtractor
+import com.azrael.galleryflow.OriginalPayloadVerifier
+import com.azrael.pixivdumpsync.PixivApi
+import com.azrael.pixivdumpsync.SessionStore
+import com.azrael.pixivdumpsync.XOriginalPhotoSelection
+import com.asterion.videoflow.NetworkRoute
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.URI
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+/** Native provider methods only; no donor jobs, account activation switches,
+ * transfer scheduler, likes, publication or download-completion store. */
+internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
+    private val pixivHosts=setOf("pixiv.net","www.pixiv.net")
+    private val xHosts=setOf("x.com","www.x.com","twitter.com","www.twitter.com")
+    private val pixivOrigin="https://www.pixiv.net"
+    private val xOrigin="https://x.com"
+    private val p=NexusCorpusProtocol
+    private fun host(url:String)=runCatching{URI(url).host?.lowercase()}.getOrNull()
+    private fun pixiv(source:NexusDownloadV11Contract.Source)=host(source.url) in pixivHosts
+    override fun supports(source:NexusDownloadV11Contract.Source)=source.module=="Artworks"&&host(source.url) in (pixivHosts+xHosts)
+    private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Artwork acquisition paused")}
+    private fun owner(c:Context)=SessionStore.verifiedAccount(c)?:throw IOException("Connect your Pixiv account once to use its catalogue.")
+    private fun api(c:Context,account:String)=PixivApi(c,account,false)
+    private fun digest(value:String)=p.digest(value)
+    /** Entire verified roster, paged for display only. An unavailable
+     * account never masquerades as a verified empty Following snapshot. */
+    fun artists(context:Context,source:NexusDownloadV11Contract.Source,offset:Int,count:Int):List<NexusDownloadV11ArtCatalogue.Artist>{
+        require(offset>=0&&count>0)
+        return NexusDownloadV11ArtCatalogue(context).use{store->
+            val account=if(pixiv(source))SessionStore.verifiedAccount(context) else store.latestAccount(source.id)
+            if(account==null)emptyList() else store.rosterPage(source.id,account,offset,count).map{artist->
+                val profile=if(pixiv(source))"https://pixiv.net/users/"+artist.id else "https://x.com/"+artist.handle.lowercase()
+                val metadata=p.copy(artist.metadata)
+                // Reuse only independently observed reciprocal profile
+                // links; never merge namesakes or follow another account.
+                val links=runCatching{com.azrael.pixivdumpsync.CrossPlatformCreatorDb(context).use{db->
+                    db.readableDatabase.rawQuery(
+                        "SELECT source,profile,evidence,seen FROM profile_links WHERE (source=? OR profile=?) AND evidence LIKE 'Reciprocal%'",
+                        arrayOf(profile,profile)).use{rows->buildList{while(rows.moveToNext()){
+                        val other=if(rows.getString(0)==profile)rows.getString(1) else rows.getString(0)
+                        if(host(other) in (pixivHosts+xHosts))add(JSONObject().put("url",other).put("observedAt",rows.getLong(3)).put("evidence",rows.getString(2)))
+                    }}}
+                }}.getOrDefault(emptyList())
+                val retained=(store.reciprocalLinks(pixiv(source),artist.id)+links).distinctBy{it.getString("url")}
+                if(retained.isNotEmpty())metadata.put("verifiedProfileLinks",JSONArray(retained))
+                artist.copy(metadata=metadata)
+            }
+        }
+    }
+
+    private fun fileDigest(file:File,stop:()->Boolean):String{
+        val md=MessageDigest.getInstance("SHA-256")
+        file.inputStream().use{input->val bytes=ByteArray(131072);while(true){active(stop);val n=input.read(bytes);if(n<0)break;if(n>0)md.update(bytes,0,n)}}
+        return p.hex(md.digest())
+    }
+    private fun prefix(file:File):ByteArray=file.inputStream().use{input->
+        val bytes=ByteArray(512);var used=0
+        while(used<bytes.size){val n=input.read(bytes,used,bytes.size-used);if(n<0)break;if(n>0)used+=n}
+        bytes.copyOf(used)
+    }
+    private fun urlAddress(raw:String,allowed:(String)->Boolean):URI{
+        val u=URI(raw)
+        require(u.scheme=="https"&&u.userInfo==null&&u.port in setOf(-1,443)&&u.fragment==null&&allowed(u.host.orEmpty().lowercase())){"Original media origin not verified"}
+        return u
+    }
+    private fun pixivCdn(host:String)=host=="i.pximg.net"||host.endsWith(".pximg.net")
+    private fun xCdn(host:String)=host in setOf("pbs.twimg.com","video.twimg.com")
+    private fun mimeFromPath(address:String):Pair<String,String>{
+        val ext=URI(address).path.substringAfterLast('.',"").lowercase()
+        val mime=when(ext){"jpg","jpeg"->"image/jpeg";"png"->"image/png";"gif"->"image/gif";"webp"->"image/webp";"avif"->"image/avif";"mp4"->"video/mp4";"webm"->"video/webm";"zip"->"application/zip";else->throw IOException("Unknown original format")}
+        return mime to ext
+    }
+
+    private fun pixivCompleteWork(source:NexusDownloadV11Contract.Source,api:PixivApi,account:String,id:String,
+                          followed:Boolean,scope:String,preview:PixivApi.ArtworkPreview?=null,stop:()->Boolean):NexusDownloadV11Contract.Work{
+        active(stop)
+        val d=api.artworkDetail(id)
+        require(d.id==id&&d.userId.matches(Regex("[1-9][0-9]*"))&&d.pageCount>0)
+        if(preview!=null)require(preview.userId==d.userId){"Pixiv post artist changed"}
+        val manga=d.illustType==1
+        val members=if(d.illustType==2){
+            val ugoira=api.ugoira(id);urlAddress(ugoira.originalZip,::pixivCdn)
+            val frames=JSONArray(ugoira.frames.map{JSONObject().put("file",it.file).put("delay",it.delay)})
+            listOf(NexusDownloadV11Contract.Member("pixiv:$id:ugoira",ugoira.originalZip,"Pixiv-$id.ugoira.zip","application/zip",
+                method="pixiv-ugoira",metadata=JSONObject().put("frames",frames).put("sourceMime",ugoira.mime).toString()))
+        }else{
+            // The original endpoint's roster is authoritative for every
+            // page count, independent of gallery preview and tag metadata.
+            val urls=if(d.pageCount==1&&d.originalUrl!=null)listOf(d.originalUrl) else api.pageOriginalUrls(id)
+            require(urls.size==d.pageCount&&urls.distinct().size==urls.size){"Pixiv original page roster incomplete"}
+            urls.mapIndexed{i,url->
+                urlAddress(url,::pixivCdn)
+                val (mime,ext)=mimeFromPath(url);require(mime.startsWith("image/"))
+                NexusDownloadV11Contract.Member("pixiv:$id:p$i",url,"Pixiv-$id-p"+i.toString().padStart(6,'0')+"."+ext,mime,
+                    method="pixiv-original",destinationModule=if(manga)"Books" else null)
+            }
+        }
+        active(stop)
+        val edition=digest(JSONArray(members.map{JSONObject().put("url",it.url).put("metadata",it.metadata)}).toString())
+        val metadata=JSONObject().put("site","Pixiv").put("postId",id).put("artistId",d.userId)
+            .put("artist",preview?.userId?:d.userId).put("scope",scope).put("account",account)
+            .put("url","$pixivOrigin/artworks/$id").put("workUrl","$pixivOrigin/artworks/$id").put("preview",d.thumbnailUrl).put("tags",JSONArray(d.tags))
+            .put("followedArtist",followed).put("platformRecommendation",scope=="recommendation").put("originalPages",d.pageCount).put("illustrationType",d.illustType)
+            .put("destinationCategory",if(manga)"comics" else "kuroha")
+            // External bookmarks are completion markers only; never taste
+            // evidence or authority to skip original acquisition.
+        return NexusDownloadV11Contract.Work(digest(source.id+"\u0000pixiv:$id:$edition"),source.id,"Artworks",
+            d.title.ifBlank{"Pixiv $id"},"pixiv:artwork:$id",edition,members,true,metadata.toString(),
+            if(manga)"pixiv-manga-post" else if(d.illustType==2)"animation" else "original",followed=followed,
+            required=scope in setOf("history","following","recommendation"))
+    }
+
+    private fun pixivWork(source:NexusDownloadV11Contract.Source,api:PixivApi,account:String,id:String,
+                          followed:Boolean,scope:String,preview:PixivApi.ArtworkPreview?=null,stop:()->Boolean):NexusDownloadV11Contract.Work{
+        return try{pixivCompleteWork(source,api,account,id,followed,scope,preview,stop)}
+        catch(problem:Exception){
+            active(stop)
+            val issue=com.azrael.pixivdumpsync.PixivAccountPolicy.issue(problem)
+            if(com.azrael.pixivdumpsync.PixivAccountPolicy.cancelled(problem)||issue!=com.azrael.pixivdumpsync.PixivAccountIssue.RESPONSE)throw problem
+            // A missing/unavailable individual post does not stop every
+            // other followed artist. Retain its identity without inventing
+            // an original roster; it is not acknowledged as covered.
+            val metadata=JSONObject().put("site","Pixiv").put("postId",id).put("account",account)
+                .put("artistId",preview?.userId).put("preview",preview?.thumbnailUrl).put("scope",scope)
+                .put("url","$pixivOrigin/artworks/$id").put("workUrl","$pixivOrigin/artworks/$id")
+                .put("inventoryState","original-metadata-pending").put("destinationCategory","kuroha")
+            NexusDownloadV11Contract.Work(digest(source.id+"\u0000pixiv:$id:pending"),source.id,"Artworks",
+                preview?.title?.ifBlank{"Pixiv $id"}?:"Pixiv $id","pixiv:artwork:$id","pending-original",emptyList(),false,metadata.toString(),followed=followed,
+                required=scope in setOf("history","following","recommendation"))
+        }
+    }
+    private fun pixivRoster(c:Context,source:NexusDownloadV11Contract.Source,api:PixivApi,account:String,
+                            store:NexusDownloadV11ArtCatalogue,stop:()->Boolean):String{
+        val observed=linkedMapOf<String,NexusDownloadV11ArtCatalogue.Artist>()
+        for(section in listOf("show","hide")){
+            var offset=0;var declared:Int?=null;val distinct=hashSetOf<String>()
+            while(true){
+                active(stop)
+                val page=api.followingPage(account,section,offset)
+                require(page.total>=0){"Pixiv Following count unavailable; previous roster retained"}
+                if(declared==null)declared=page.total else require(declared==page.total){"Pixiv Following changed during enumeration"}
+                for(profile in page.profiles){
+                    require(distinct.add(profile.userId)){"Pixiv Following pagination repeated an artist"}
+                    val artist=NexusDownloadV11ArtCatalogue.Artist(profile.userId,profile.name,
+                        JSONObject().put("image",profile.imageUrl).put("url","$pixivOrigin/users/"+profile.userId)
+                            .put("previews",JSONArray(profile.previews.map{JSONObject().put("id",it.id).put("url",it.thumbnailUrl).put("title",it.title)})))
+                    observed[profile.userId]=artist
+                }
+                offset=Math.addExact(offset,page.profiles.size)
+                if(offset==declared)break
+                require(page.profiles.isNotEmpty()&&offset<checkNotNull(declared)){"Pixiv Following page incomplete; previous roster retained"}
+            }
+        }
+        require(api.currentUserId()==account)
+        val revision=digest(observed.values.sortedBy{it.id}.joinToString("\n"){it.id+":"+it.handle})
+        store.saveRoster(source.id,account,revision,observed.values.toList())
+        return revision
+    }
+    private fun cursor(raw:String?)=raw?.let{JSONObject(it)}?:JSONObject()
+    private fun page(works:List<NexusDownloadV11Contract.Work>,next:JSONObject?)=
+        NexusDownloadV11Contract.Page(works,next?.toString(),next==null)
+    private fun discoverPixiv(c:Context,source:NexusDownloadV11Contract.Source,scope:NexusDownloadV11Contract.Scope,
+                              raw:String?,query:String?,stop:()->Boolean):NexusDownloadV11Contract.Page{
+        val account=owner(c);val api=api(c,account);val cur=cursor(raw)
+        if(cur.has("account"))require(cur.getString("account")==account){"Pixiv account changed; renew catalogue scope"}
+        cur.put("account",account)
+        NexusDownloadV11ArtCatalogue(c).use{store->
+            cur.optJSONObject("ack")?.let{ack->
+                val ids=ack.getJSONArray("ids");store.acknowledge(source.id,account,ack.getString("artist"),
+                    (0 until ids.length()).map(ids::getString));cur.remove("ack")
+            }
+            if(cur.optBoolean("finished"))return page(emptyList(),null)
+            fun acknowledgeLater(artist:String,works:List<NexusDownloadV11Contract.Work>){
+                cur.put("ack",JSONObject().put("artist",artist).put("ids",JSONArray(works.filter{it.completeInventory}.map{
+                    JSONObject(it.metadata).getString("postId")
+                })))
+            }
+            when(scope){
+                NexusDownloadV11Contract.Scope.HISTORY->{
+                    val revision=cur.optString("roster").ifBlank{pixivRoster(c,source,api,account,store,stop).also{cur.put("roster",it)}}
+                    val run=cur.optString("run").ifBlank{UUID.randomUUID().toString().also{cur.put("run",it)}}
+                    var artistPosition=cur.optInt("artist",0);var postPosition=cur.optInt("post",0)
+                    while(true){
+                        active(stop)
+                        val artist=store.artist(source.id,account,revision,artistPosition)?:return page(emptyList(),null)
+                        if(postPosition==0)verifyPixivIdentity(c,source,account,revision,artist,store,api,stop)
+                        val count=store.postCount(source.id,account,run,artist.id)?:kotlin.run{
+                            val known=store.seen(source.id,account,artist.id)
+                            val ids=api.userArtworkIds(artist.id).filterNot{it in known}.sortedBy{it.toLong()}
+                            store.savePosts(source.id,account,run,artist.id,ids);ids.size
+                        }
+                        if(postPosition>=count){artistPosition++;postPosition=0;continue}
+                        val ids=store.posts(source.id,account,run,artist.id,postPosition,12)
+                        val works=ids.map{id->pixivWork(source,api,account,id,true,"history",stop=stop)}
+                        acknowledgeLater(artist.id,works)
+                        return page(works,cur.put("artist",artistPosition).put("post",postPosition+ids.size))
+                    }
+                }
+                NexusDownloadV11Contract.Scope.RELEASES->{
+                    // Recommendation batch first; failure must not
+                    // masquerade as an empty successful feed. Each new
+                    // discovery scope observes the native recommendation
+                    // service again, separately from followed releases.
+                    if(!cur.optBoolean("recommendation")){
+                        val runId=cur.optString("recommendedRun").ifBlank{UUID.randomUUID().toString().also{cur.put("recommendedRun",it)}}
+                        val count=store.postCount(source.id,account,runId,"recommendations")?:api.recommendationArtworks().map{it.id}
+                            .filterNot{it in store.seen(source.id,account,"recommendations")}.let{ids->
+                            store.savePosts(source.id,account,runId,"recommendations",ids);ids.size}
+                        val offset=cur.optInt("recommendedOffset",0)
+                        val ids=store.posts(source.id,account,runId,"recommendations",offset,12)
+                        val works=ids.map{id->pixivWork(source,api,account,id,false,"recommendation",stop=stop)}
+                        acknowledgeLater("recommendations",works)
+                        if(offset+ids.size>=count)cur.put("recommendation",true).put("page",1)
+                        else cur.put("recommendedOffset",offset+ids.size)
+                        return page(works,cur)
+                    }
+                    val n=cur.optInt("page",1)
+                    val response=api.followingFeedPage(n)
+                    val known=store.seen(source.id,account,"following-feed")
+                    val works=response.items.filterNot{it.id in known}.map{preview->pixivWork(source,api,account,preview.id,true,"following",preview,stop)}
+                    acknowledgeLater("following-feed",works)
+                    if(response.isLastPage||response.items.isNotEmpty()&&response.items.all{it.id in known})cur.put("finished",true)
+                    else cur.put("page",n+1)
+                    return page(works,cur)
+                }
+                else->{
+                    val term=query.orEmpty().trim()
+                    val exact=Regex("^https://(?:www\\.)?pixiv\\.net/artworks/([1-9][0-9]*)(?:[?#].*)?$").matchEntire(term)
+                    if(exact!=null)return page(listOf(pixivWork(source,api,account,exact.groupValues[1],false,"selected",stop=stop)),null)
+                    val artist=Regex("^https://(?:www\\.)?pixiv\\.net/users/([1-9][0-9]*)(?:[/?#].*)?$").matchEntire(term)
+                    if(artist!=null){
+                        val id=artist.groupValues[1];val run=cur.optString("run").ifBlank{UUID.randomUUID().toString().also{cur.put("run",it)}}
+                        val count=store.postCount(source.id,account,run,id)?:api.userArtworkIds(id).sortedBy{it.toLong()}.let{ids->store.savePosts(source.id,account,run,id,ids);ids.size}
+                        val offset=cur.optInt("offset",0)
+                        val ids=store.posts(source.id,account,run,id,offset,12)
+                        return page(ids.map{pixivWork(source,api,account,it,false,"search",stop=stop)},if(offset+ids.size>=count)null else cur.put("offset",offset+ids.size))
+                    }
+                    val n=cur.optInt("page",1);val result=api.searchArtworks(term,n)
+                    return page(result.items.map{pixivWork(source,api,account,it.id,false,"search",it,stop)},
+                        if(result.isLastPage)null else cur.put("page",n+1))
+                }
+            }
+        }
+    }
+
+    private fun normalizedProfile(url:String):Pair<String,String>?=com.azrael.pixivdumpsync.CrossPlatformProfileParser.normalized(url)
+    private fun xExplicitProfileLinks(profile:JSONObject):List<String>{
+        val out=linkedSetOf<String>()
+        // Provider-declared expanded profile URL fields only, never
+        // social posts, mentions, biographies containing arbitrary text or
+        // a guessed equivalence from similar names.
+        for(key in listOf("website","url")){
+            when(val value=profile.opt(key)){
+                is JSONObject->for(field in listOf("expanded_url","url"))value.optString(field).takeIf{it.startsWith("https://")}?.let(out::add)
+                is String->if(value.startsWith("https://"))out.add(value)
+            }
+        }
+        profile.optJSONObject("entities")?.optJSONObject("url")?.optJSONArray("urls")?.let{rows->
+            for(i in 0 until rows.length())rows.getJSONObject(i).optString("expanded_url").takeIf{it.startsWith("https://")}?.let(out::add)
+        }
+        return out.toList()
+    }
+    private fun verifyPixivIdentity(c:Context,source:NexusDownloadV11Contract.Source,account:String,revision:String,
+                                     artist:NexusDownloadV11ArtCatalogue.Artist,store:NexusDownloadV11ArtCatalogue,api:PixivApi,stop:()->Boolean){
+        if(System.currentTimeMillis()-artist.metadata.optLong("identityChecked")<86_400_000L)return
+        try{
+            active(stop)
+            val actual=api.userProfile(artist.id);require(actual.userId==artist.id)
+            val pixivUrl="https://pixiv.net/users/"+artist.id
+            for(link in actual.socialUrls.mapNotNull(::normalizedProfile).filter{it.second=="X"}){
+                active(stop)
+                val handle=URI(link.first).path.trim('/')
+                val profile=xMeta(c,"https://api.fxtwitter.com/2/profile/"+handle,stop).getJSONObject("user")
+                val xId=profile.getString("id");val actualHandle=profile.getString("screen_name")
+                require(actualHandle.equals(handle,true)&&xId.matches(Regex("[1-9][0-9]*")))
+                if(xExplicitProfileLinks(profile).mapNotNull(::normalizedProfile).any{it.first==pixivUrl})
+                    store.reciprocal(artist.id,xId,actualHandle,pixivUrl,link.first)
+            }
+            store.markIdentityChecked(source.id,account,revision,artist.id,JSONObject().put("displayName",actual.name).put("image",actual.imageUrl))
+        }catch(problem:Exception){active(stop);if(com.azrael.pixivdumpsync.PixivAccountPolicy.cancelled(problem))throw problem}
+    }
+    private fun verifyXIdentity(c:Context,source:NexusDownloadV11Contract.Source,account:String,revision:String,
+                                artist:NexusDownloadV11ArtCatalogue.Artist,store:NexusDownloadV11ArtCatalogue,stop:()->Boolean){
+        if(System.currentTimeMillis()-artist.metadata.optLong("identityChecked")<86_400_000L)return
+        val pixivAccount=SessionStore.verifiedAccount(c)?:return
+        try{
+            active(stop)
+            val profile=xMeta(c,"https://api.fxtwitter.com/2/profile/"+artist.handle,stop).getJSONObject("user")
+            require(profile.getString("id")==artist.id)
+            val actualHandle=profile.getString("screen_name")
+            require(actualHandle.equals(artist.handle,true))
+            val xUrl="https://x.com/"+actualHandle.lowercase()
+            val pixivApi=api(c,pixivAccount)
+            for(link in xExplicitProfileLinks(profile).mapNotNull(::normalizedProfile).filter{it.second=="PIXIV"}){
+                val id=URI(link.first).path.substringAfterLast('/')
+                val actual=pixivApi.userProfile(id)
+                if(actual.userId==id&&actual.socialUrls.mapNotNull(::normalizedProfile).any{it.first.equals(xUrl,true)})
+                    store.reciprocal(id,artist.id,actualHandle,link.first,xUrl)
+            }
+            store.markIdentityChecked(source.id,account,revision,artist.id,JSONObject().put("displayName",profile.optString("name")).put("image",profile.optString("avatar_url")))
+        }catch(problem:Exception){active(stop);if(com.azrael.pixivdumpsync.PixivAccountPolicy.cancelled(problem))throw problem}
+    }
+    /** Existing public numeric metadata method is retained without sending
+     * account cookies or falling back to a replaced screen name. */
+    private fun xMeta(c:Context,address:String,stop:()->Boolean):JSONObject{
+        val route=NetworkRoute.bindAcquisition(c,xOrigin,address)
+        val u=urlAddress(address){it=="api.fxtwitter.com"}
+        active(stop)
+        val conn=route.open(u.toString())
+        try{
+            conn.instanceFollowRedirects=false;conn.connectTimeout=15000;conn.readTimeout=30000
+            conn.setRequestProperty("Accept","application/json");conn.setRequestProperty("User-Agent","Asterion Nexus")
+            val status=conn.responseCode
+            if(status !in 200..299)throw IOException("X public metadata HTTP $status")
+            val root=JSONObject(conn.inputStream.bufferedReader().use{it.readText()})
+            active(stop);route.checkCurrent();return root
+        }finally{conn.disconnect()}
+    }
+    private fun xWork(source:NexusDownloadV11Contract.Source,post:JSONObject,scope:String,followed:Boolean,account:String?=null):NexusDownloadV11Contract.Work?{
+        val id=post.optString("id");val artist=post.optJSONObject("author")?:return null
+        val artistId=artist.optString("id");require(id.matches(Regex("[1-9][0-9]*"))&&artistId.matches(Regex("[1-9][0-9]*")))
+        val members=mutableListOf<NexusDownloadV11Contract.Member>()
+        var total=0;var complete=true
+        fun member(raw:JSONObject,kind:String,index:Int){
+            total++
+            val mediaId=raw.optString("id").ifBlank{index.toString()}
+            var method="x-original"
+            val address=if(kind=="photo"){
+                val url=raw.optString("url")
+                if(url.isBlank()){complete=false;return}
+                XOriginalPhotoSelection.original(url)
+            }else{
+                // Prefer the highest actually offered original MP4 variant.
+                val variants=raw.optJSONArray("variants")
+                val mp4=(0 until (variants?.length()?:0)).map{variants!!.getJSONObject(it)}
+                    .filter{it.optString("content_type")=="video/mp4"&&it.optString("url").isNotBlank()}
+                    .maxByOrNull{it.optLong("bitrate",0)}
+                val direct=mp4?.optString("url")?:raw.optString("url")
+                if(direct.isNotBlank()&&URI(direct).path.endsWith(".mp4",true))direct
+                else{
+                    val hls=(0 until (variants?.length()?:0)).map{variants!!.getJSONObject(it)}
+                        .firstOrNull{it.optString("content_type") in setOf("application/x-mpegURL","application/vnd.apple.mpegurl")&&
+                            it.optString("url").isNotBlank()}?.optString("url")
+                        ?:direct.takeIf{it.isNotBlank()&&URI(it).path.endsWith(".m3u8",true)}
+                    if(hls.isNullOrBlank()){complete=false;return}
+                    urlAddress(hls){it=="video.twimg.com"};method="x-hls";hls
+                }
+            }
+            urlAddress(address,::xCdn)
+            val (mime,ext)=if(kind=="photo"){
+                val fmt=XOriginalPhotoSelection.format(address)
+                val actual=XOriginalPhotoSelection.mime(fmt)?:throw IOException("Unknown X original image format")
+                actual to XOriginalPhotoSelection.extension(actual)
+            }else if(method=="x-hls")"video/mp2t" to "ts" else "video/mp4" to "mp4"
+            members+=NexusDownloadV11Contract.Member("x:$id:$mediaId:$index",address,"X-$id-$index.$ext",mime,
+                method=method,metadata=JSONObject().put("mediaType",kind).put("mediaId",mediaId)
+                    .put("referer","$xOrigin/i/web/status/$id").put("refreshLocator",false).toString())
+        }
+        val browser=post.optJSONArray("media")
+        if(browser!=null){
+            for(i in 0 until browser.length()){
+                val raw=browser.getJSONObject(i);val kind=raw.getString("type")
+                if(kind in setOf("photo","video","animated_gif"))member(raw,kind,i) else{complete=false;total++}
+            }
+        }else{
+            val media=post.optJSONObject("media")?:return null
+            val rows=media.optJSONArray("all")
+            if(rows!=null){
+                for(i in 0 until rows.length()){
+                    val raw=rows.getJSONObject(i);val kind=raw.optString("type").let{if(it=="image")"photo" else it}
+                    if(kind in setOf("photo","video","gif","animated_gif"))member(raw,kind,i) else{complete=false;total++}
+                }
+            }else{
+                val photos=media.optJSONArray("photos");val videos=media.optJSONArray("videos")
+                for(i in 0 until (photos?.length()?:0))member(photos!!.getJSONObject(i),"photo",total)
+                for(i in 0 until (videos?.length()?:0))member(videos!!.getJSONObject(i),"video",total)
+            }
+        }
+        if(total==0)return null
+        // A missing video is not a successful photo-only edition; this
+        // catalogue row remains incomplete and the original can be retried.
+        val edition=digest(JSONArray(members.map{it.url}).toString()+"|"+total)
+        val metadata=JSONObject().put("site","X").put("postId",id).put("artistId",artistId)
+            .put("artist",artist.optString("screen_name")).put("scope",scope).put("url","$xOrigin/i/web/status/$id").put("workUrl","$xOrigin/i/web/status/$id")
+            .put("account",account).put("tags",post.optJSONArray("tags")?:JSONArray()).put("via",post.opt("via")).put("platformRecommendation",scope=="recommendation")
+            .put("preview",members.firstOrNull{it.mime.startsWith("image/")}?.url)
+            .put("observedAttachmentCount",total).put("completeAttachmentCount",members.size).put("destinationCategory","x")
+        return NexusDownloadV11Contract.Work(digest(source.id+"\u0000x:$id:$edition"),source.id,"Artworks",
+            post.optString("text").take(150).ifBlank{"X $id"},"x:post:$id",edition,members,complete&&members.size==total,
+            metadata.toString(),followed=followed,required=scope in setOf("history","recommendation"))
+    }
+
+    private fun discoverX(c:Context,source:NexusDownloadV11Contract.Source,scope:NexusDownloadV11Contract.Scope,raw:String?,
+                          query:String?,stop:()->Boolean):NexusDownloadV11Contract.Page{
+        val cur=cursor(raw)
+        if(scope==NexusDownloadV11Contract.Scope.HISTORY){
+            NexusDownloadV11ArtCatalogue(c).use{store->
+                if(!cur.has("roster")){
+                    val (account,list)=NexusDownloadV11XSession(c,stop).use{it.following()}
+                    val revision=digest(list.sortedBy{it.id}.joinToString("\n"){it.id+":"+it.handle})
+                    store.saveRoster(source.id,account,revision,list)
+                    cur.put("account",account).put("roster",revision).put("artist",0)
+                }
+                val account=cur.getString("account");val revision=cur.getString("roster")
+                cur.optJSONObject("coverageAck")?.let{ack->
+                    store.acknowledgeXCoverage(source.id,account,ack.getString("artist"),ack.getLong("head"))
+                    cur.remove("coverageAck")
+                }
+                cur.optJSONObject("pendingAck")?.let{ack->
+                    store.acknowledgeXPending(source.id,account,ack.getString("artist"),ack.getJSONArray("observed"))
+                    store.artistPreviews(source.id,account,revision,ack.getString("artist"),ack.getJSONArray("previews"))
+                    cur.remove("pendingAck")
+                }
+                var index=cur.optInt("artist",0)
+                val artist=store.artist(source.id,account,revision,index)?:return page(emptyList(),null)
+                if(!cur.has("continuation")&&!cur.has("pendingAfter"))verifyXIdentity(c,source,account,revision,artist,store,stop)
+                fun ack(works:List<NexusDownloadV11Contract.Work>){
+                    cur.put("pendingAck",JSONObject().put("artist",artist.id)
+                        .put("observed",JSONArray(works.map{w->JSONObject().put("id",JSONObject(w.metadata).getString("postId")).put("complete",w.completeInventory)}))
+                        .put("previews",JSONArray(works.mapNotNull{w->JSONObject(w.metadata).optString("preview").takeIf{it.isNotBlank()}?.let{url->
+                            JSONObject().put("id",JSONObject(w.metadata).getString("postId")).put("url",url).put("title",w.title)
+                        }})))
+                }
+                // Retry previously observed incomplete roster through the
+                // exact public post endpoint, without restarting old
+                // timeline history or dropping unrelated artist work.
+                if(!cur.optBoolean("pendingChecked")){
+                    val pending=store.xPending(source.id,account,artist.id)
+                    val after=cur.optString("pendingAfter").toLongOrNull()?:0L
+                    val ids=pending.filter{it.toLong()>after}.take(12)
+                    if(ids.isNotEmpty()){
+                        val works=ids.mapNotNull{id->
+                            active(stop)
+                            val result=runCatching{xMeta(c,"https://api.fxtwitter.com/2/status/$id",stop)}.getOrNull()
+                            active(stop)
+                            val post=result?.optJSONObject("tweet")?:result?.optJSONObject("status")
+                            if(post!=null&&post.optString("id")==id)xWork(source,post,"history",true,account)else null
+                        }
+                        ack(works);cur.put("pendingAfter",ids.last())
+                        return page(works,cur)
+                    }
+                    cur.put("pendingChecked",true)
+                }
+                val continuation=cur.optString("continuation").ifBlank{null}
+                val address="https://api.fxtwitter.com/2/profile/id:"+artist.id+"/statuses?count=100"+
+                    (continuation?.let{"&cursor="+URLEncoder.encode(it,"UTF-8")}.orEmpty())
+                val root=xMeta(c,address,stop)
+                val rows=root.getJSONArray("results");val cursors=root.getJSONObject("cursor")
+                require(cursors.has("bottom")){"X numeric history continuation unavailable"}
+                val next=if(cursors.isNull("bottom"))null else cursors.getString("bottom").ifBlank{null}
+                require(next==null||next!=continuation){"X history cursor repeated"}
+                val works=buildList{
+                    for(i in 0 until rows.length()){
+                        active(stop);val post=rows.getJSONObject(i)
+                        if(post.optJSONObject("author")?.optString("id")==artist.id)xWork(source,post,"history",true,account)?.let(::add)
+                        // Quotes and reposts must preserve actual media
+                        // attribution without making those users followed.
+                        for(key in listOf("quote","quoted_tweet","retweeted_tweet"))post.optJSONObject(key)?.let{other->
+                            xWork(source,other,"history",false,account)?.let(::add)
+                        }
+                    }
+                }.distinctBy{it.id}
+                ack(works)
+                val identities=(0 until rows.length()).mapNotNull{j->rows.getJSONObject(j).let{post->
+                    post.optString("id").toLongOrNull()?.takeIf{post.optJSONObject("author")?.optString("id")==artist.id}
+                }}
+                val previous=store.xCoverage(source.id,account,artist.id)
+                val head=maxOf(previous?:0L,cur.optLong("head",0L),identities.maxOrNull()?:0L)
+                cur.put("head",head)
+                // Existing complete history can stop only after a genuinely
+                // chronological provider page reaches the previously
+                // verified numeric frontier; pins or reordered metadata
+                // never establish the stopping boundary.
+                val boundary=previous!=null&&identities.isNotEmpty()&&identities.zipWithNext().all{(a,z)->a>=z}&&identities.last()<=previous
+                if(next==null||boundary){
+                    cur.put("coverageAck",JSONObject().put("artist",artist.id).put("head",head))
+                    index++;cur.put("artist",index);cur.remove("continuation");cur.remove("head");cur.remove("pendingChecked");cur.remove("pendingAfter")
+                }else cur.put("continuation",next)
+                return page(works,cur)
+            }
+        }
+        val term=query.orEmpty().trim()
+        val exact=Regex("^https://(?:www\\.)?(?:x|twitter)\\.com/(?:[A-Za-z0-9_]+|i/web)/status/([1-9][0-9]*)(?:[/?#].*)?$").matchEntire(term)
+        if(exact!=null&&scope!=NexusDownloadV11Contract.Scope.RELEASES){
+            val id=exact.groupValues[1];val root=xMeta(c,"https://api.fxtwitter.com/2/status/$id",stop)
+            val post=root.optJSONObject("tweet")?:root.getJSONObject("status")
+            require(post.optString("id")==id)
+            return page(listOfNotNull(xWork(source,post,"selected",false)),null)
+        }
+        val handle=if(scope==NexusDownloadV11Contract.Scope.RELEASES)null else
+            Regex("^https://(?:www\\.)?(?:x|twitter)\\.com/([A-Za-z0-9_]{1,15})/?$").matchEntire(term)?.groupValues?.get(1)
+        if(handle!=null&&handle.lowercase() !in setOf("home","search","explore","settings","messages","notifications")){
+            val identity=cur.optString("artistId").ifBlank{
+                val profile=xMeta(c,"https://api.fxtwitter.com/2/profile/"+handle,stop).getJSONObject("user")
+                require(profile.getString("screen_name").equals(handle,true))
+                profile.getString("id").also{require(it.matches(Regex("[1-9][0-9]*")));cur.put("artistId",it)}
+            }
+            val continuation=cur.optString("continuation").ifBlank{null}
+            val address="https://api.fxtwitter.com/2/profile/id:"+identity+"/statuses?count=100"+
+                (continuation?.let{"&cursor="+URLEncoder.encode(it,"UTF-8")}.orEmpty())
+            val result=xMeta(c,address,stop)
+            val rows=result.getJSONArray("results");val positions=result.getJSONObject("cursor");require(positions.has("bottom"))
+            val next=if(positions.isNull("bottom"))null else positions.getString("bottom").ifBlank{null}
+            require(next==null||next!=continuation)
+            return page((0 until rows.length()).mapNotNull{i->rows.getJSONObject(i).takeIf{it.optJSONObject("author")?.optString("id")==identity}
+                ?.let{post->xWork(source,post,"search",false)}},next?.let{cur.put("continuation",it)})
+        }
+        val search=if(scope==NexusDownloadV11Contract.Scope.RELEASES)null else term
+        val token=cur.optString("continuation").ifBlank{null}
+        val response=NexusDownloadV11XSession(c,stop).use{it.timeline(search,token)}
+        val owner=response.getString("owner")
+        if(cur.has("owner"))require(cur.getString("owner").equals(owner,true)){"X authenticated account changed during pagination"}
+        cur.put("owner",owner)
+        val posts=response.getJSONArray("posts")
+        val works=(0 until posts.length()).mapNotNull{i->xWork(source,posts.getJSONObject(i),
+            if(search==null)"recommendation" else "search",false,owner)}
+        val next=response.optString("next").ifBlank{null}
+        require(next==null||next!=token){"X timeline cursor repeated"}
+        return page(works,if(response.getBoolean("terminal"))null else cur.put("continuation",checkNotNull(next)))
+    }
+    override fun discover(context:Context,source:NexusDownloadV11Contract.Source,scope:NexusDownloadV11Contract.Scope,
+                          cursor:String?,query:String?,stop:()->Boolean):NexusDownloadV11Contract.Page {
+        require(supports(source));active(stop)
+        return if(pixiv(source))discoverPixiv(context,source,scope,cursor,query,stop)
+        else discoverX(context,source,scope,cursor,query,stop)
+    }
+
+    private fun validate(file:File,mime:String,stop:()->Boolean){
+        active(stop)
+        val detected=OriginalPayloadVerifier.detectedMime(prefix(file),file.length())
+        require(detected==mime){"Artwork response is not the selected original format"}
+        if(mime.startsWith("image/")){
+            val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+            BitmapFactory.decodeFile(file.path,opts)
+            require(opts.outWidth>0&&opts.outHeight>0){"Original image cannot be opened"}
+        }else if(mime.startsWith("video/")){
+            val reader=MediaExtractor()
+            try{reader.setDataSource(file.path);require((0 until reader.trackCount).any{reader.getTrackFormat(it).getString("mime")?.startsWith("video/")==true}){"Original video has no playable video track"}}
+            finally{reader.release()}
+        }
+        active(stop)
+    }
+    private fun validateAnimation(file:File,frames:JSONArray,stop:()->Boolean){
+        val names=(0 until frames.length()).map{frames.getJSONObject(it).getString("file")}
+        require(names.isNotEmpty()&&names.toSet().size==names.size)
+        ZipFile(file).use{archive->
+            val actual=archive.entries().toList()
+            require(actual.size==names.size&&actual.map{it.name}.toSet()==names.toSet()&&actual.none{it.isDirectory}){"Ugoira ZIP frame membership differs"}
+            names.forEach{name->
+                active(stop);val entry=archive.getEntry(name);val crc=CRC32();var count=0L
+                val prefix=ByteArray(512);var used=0
+                archive.getInputStream(entry).use{input->val buffer=ByteArray(65536);while(true){
+                    active(stop);val n=input.read(buffer);if(n<0)break;if(n==0)continue
+                    crc.update(buffer,0,n);count=Math.addExact(count,n.toLong())
+                    if(used<prefix.size){val m=minOf(n,prefix.size-used);buffer.copyInto(prefix,used,0,m);used+=m}
+                }}
+                require(count==entry.size&&crc.value==entry.crc&&OriginalPayloadVerifier.detectedMime(prefix.copyOf(used),count)?.startsWith("image/")==true){"Ugoira frame is incomplete or invalid"}
+            }
+        }
+    }
+    /** Select only the actual complete muxed representation. A master
+     * playlist with a separate audio group must not become a silent clip.
+     * The common finite HLS transport performs all segment retrieval and
+     * validation; this source method only resolves the observed X locator. */
+    private fun xHls(context:Context,source:NexusDownloadV11Contract.Source,work:NexusDownloadV11Contract.Work,
+                     member:NexusDownloadV11Contract.Member,destination:File,stop:()->Boolean):File{
+        val referer=JSONObject(work.metadata).getString("workUrl")
+        fun manifest(address:String):List<String>{
+            active(stop)
+            val actual=urlAddress(address){it=="video.twimg.com"}
+            val route=NetworkRoute.bindAcquisition(context,xOrigin,address)
+            val conn=route.open(actual.toString())
+            try{
+                conn.instanceFollowRedirects=false;conn.connectTimeout=15000;conn.readTimeout=30000
+                conn.setRequestProperty("Referer",referer);conn.setRequestProperty("Accept-Encoding","identity")
+                if(conn.responseCode!=200)throw IOException("X selected HLS manifest unavailable")
+                val rows=conn.inputStream.bufferedReader().use{it.readLines()}
+                active(stop);route.checkCurrent();require(rows.firstOrNull()?.trim()=="#EXTM3U"){"X media locator is not an HLS playlist"}
+                return rows.map(String::trim)
+            }finally{conn.disconnect()}
+        }
+        var selected=member.url
+        val master=manifest(selected)
+        val variants=master.mapIndexedNotNull{index,line->
+            if(!line.startsWith("#EXT-X-STREAM-INF:"))null else{
+                val bandwidth=Regex("(?:^|,)BANDWIDTH=([0-9]+)(?:,|$)").find(line.substringAfter(':'))?.groupValues?.get(1)?.toLongOrNull()
+                    ?:throw IOException("X master variant has no declared bandwidth")
+                val target=master.drop(index+1).firstOrNull{it.isNotBlank()}?.takeIf{!it.startsWith("#")}
+                    ?:throw IOException("X master variant has no exact locator")
+                Triple(bandwidth,line,URI(selected).resolve(target).toString())
+            }
+        }
+        if(variants.isNotEmpty()){
+            val best=variants.maxByOrNull{it.first}!!
+            require(!Regex("(?:^|,)AUDIO=").containsMatchIn(best.second.substringAfter(':'))&&
+                !Regex("(?:^|,)VIDEO=").containsMatchIn(best.second.substringAfter(':'))&&
+                !Regex("(?:^|,)SUBTITLES=").containsMatchIn(best.second.substringAfter(':'))){"X selected HLS uses a separately muxed rendition; original remains unresolved"}
+            selected=urlAddress(best.third){it=="video.twimg.com"}.toString()
+        }
+        val media=if(variants.isEmpty())master else manifest(selected)
+        require(media.any{it=="#EXT-X-ENDLIST"}&&media.any{it.startsWith("#EXTINF:")}&&
+            media.none{it.startsWith("#EXT-X-STREAM-INF:")||it.startsWith("#EXT-X-MAP:")||it.startsWith("#EXT-X-BYTERANGE:")||
+                it.startsWith("#EXT-X-DISCONTINUITY")||it.startsWith("#EXT-X-KEY:")&&!it.contains("METHOD=NONE")}){"X selected HLS transport is not a complete unencrypted TS rendition"}
+        // Preflight every exact segment origin; the shared finite HLS
+        // method then executes on this same manifest, independently
+        // checking terminal status, TS packet structure and each extent.
+        media.filter{it.isNotBlank()&&!it.startsWith('#')}.forEach{urlAddress(URI(selected).resolve(it).toString()){h->h=="video.twimg.com"}}
+        val delegated=member.copy(url=selected,method="hls-finite",metadata=JSONObject(member.metadata)
+            .put("referer",referer).put("refreshLocator",false).toString())
+        val prepared=work.copy(members=work.members.map{if(it.id==member.id)delegated else it})
+        val result=NexusDownloadV11Web.retrieve(context,source,prepared,delegated,destination,stop)
+        active(stop)
+        val reader=MediaExtractor()
+        try{
+            reader.setDataSource(result.path)
+            require((0 until reader.trackCount).any{reader.getTrackFormat(it).getString("mime")?.startsWith("video/")==true}){"X selected stream has no playable video track"}
+        }finally{reader.release()}
+        return result
+    }
+    override fun retrieve(context:Context,source:NexusDownloadV11Contract.Source,work:NexusDownloadV11Contract.Work,
+                          member:NexusDownloadV11Contract.Member,destination:File,stop:()->Boolean):File{
+        require(work.completeInventory&&member in work.members);active(stop)
+        if(member.method=="x-hls")return xHls(context,source,work,member,destination,stop)
+        val providerPixiv=pixiv(source)
+        if(providerPixiv)require(owner(context)==JSONObject(work.metadata).getString("account")){"Pixiv account changed; previous acquisition retained pending"}
+        val allowed=if(providerPixiv) ::pixivCdn else ::xCdn
+        var address=urlAddress(member.url,allowed).toString()
+        val origin=if(providerPixiv)pixivOrigin else xOrigin
+        val route=NetworkRoute.bindAcquisition(context,origin,address)
+        val part=File(destination.parentFile,destination.name+".part")
+        val sidecar=File(destination.parentFile,destination.name+".http-resume")
+        destination.parentFile?.mkdirs()
+        require(part.canonicalFile==part.absoluteFile&&sidecar.canonicalFile==sidecar.absoluteFile)
+        val saved=runCatching{JSONObject(sidecar.readText())}.getOrNull()
+        val etag=saved?.optString("etag")?.takeIf{it.isNotBlank()&&!it.startsWith("W/")&&saved.optString("url")==member.url&&part.isFile}
+        var offset=if(etag==null)0L else part.length()
+        val knownTotal=saved?.optLong("total",-1L)?:-1L
+        if(knownTotal>0&&part.length()==knownTotal&&offset==knownTotal){
+            validate(part,member.mime,stop)
+            member.sha256?.let{require(fileDigest(part,stop)==it)}
+            if(member.method=="pixiv-ugoira")validateAnimation(part,JSONObject(member.metadata).getJSONArray("frames"),stop)
+            java.nio.file.Files.move(part.toPath(),destination.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            sidecar.delete();return destination
+        }
+        var tries=0
+        while(true){
+            active(stop);route.requireSameRoute(address)
+            if(providerPixiv)require(owner(context)==JSONObject(work.metadata).getString("account"))
+            val connection=route.open(address)
+            try{
+                connection.instanceFollowRedirects=false;connection.connectTimeout=15000;connection.readTimeout=30000
+                connection.setRequestProperty("Referer",JSONObject(work.metadata).getString("url"))
+                connection.setRequestProperty("User-Agent","Asterion Nexus")
+                connection.setRequestProperty("Accept-Encoding","identity")
+                if(offset>0){connection.setRequestProperty("Range","bytes=$offset-");connection.setRequestProperty("If-Range",etag)}
+                val status=connection.responseCode;active(stop)
+                if(status in 300..399){
+                    require(++tries<=8){"Original media redirect loop"}
+                    address=urlAddress(URI(address).resolve(connection.getHeaderField("Location")?:throw IOException("Missing media redirect")).toString(),allowed).toString()
+                    continue
+                }
+                if(status==416&&offset>0){
+                    offset=0;sidecar.delete();continue
+                }
+                if(status!=200&&status!=206)throw IOException("Artwork original HTTP $status")
+                var responseTotal:Long?=null
+                if(status==206){
+                    val match=Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)").matchEntire(connection.getHeaderField("Content-Range").orEmpty())
+                        ?:throw IOException("Original partial extent unavailable")
+                    val start=match.groupValues[1].toLong();val end=match.groupValues[2].toLong();val total=match.groupValues[3].toLong()
+                    if(start!=offset||end!=total-1||connection.getHeaderField("ETag")!=etag){
+                        offset=0;sidecar.delete();continue
+                    }
+                    responseTotal=total;member.bytes?.let{require(it==total)}
+                }else{offset=0}
+                val expected=connection.getHeaderFieldLong("Content-Length",-1L)
+                val actualEtag=connection.getHeaderField("ETag")
+                if(!actualEtag.isNullOrBlank()&&!actualEtag.startsWith("W/")){
+                    sidecar.writeText(JSONObject().put("url",member.url).put("etag",actualEtag)
+                        .put("total",responseTotal?:expected).toString())
+                }else sidecar.delete()
+                var written=0L
+                connection.inputStream.use{input->FileOutputStream(part,offset>0).use{output->
+                    val buffer=ByteArray(131072)
+                    while(true){active(stop);route.checkCurrent()
+                        if(providerPixiv)require(owner(context)==JSONObject(work.metadata).getString("account"))
+                        val n=input.read(buffer);if(n<0)break;if(n==0)continue
+                        if(NexusPhoneBudget.spendable(part.parentFile?:error("Missing temporary folder"))<n)throw IOException("Insufficient private staging space")
+                        output.write(buffer,0,n);written=Math.addExact(written,n.toLong())
+                        if(expected>=0&&written>expected)throw IOException("Original exceeded declared extent")
+                    };output.fd.sync()
+                }}
+                require(expected<0||written==expected){"Original download is incomplete"}
+                member.bytes?.let{require(part.length()==it)}
+                member.sha256?.let{require(fileDigest(part,stop)==it)}
+                validate(part,member.mime,stop)
+                if(member.method=="pixiv-ugoira")validateAnimation(part,JSONObject(member.metadata).getJSONArray("frames"),stop)
+                java.nio.file.Files.move(part.toPath(),destination.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                sidecar.delete();return destination
+            }finally{connection.disconnect()}
+        }
+    }
+
+    override fun requiresCompleteAssembly(work:NexusDownloadV11Contract.Work)=
+        work.kind=="pixiv-manga-post"||work.members.any{it.method=="pixiv-ugoira"}
+
+    override fun outputs(context:Context,source:NexusDownloadV11Contract.Source,work:NexusDownloadV11Contract.Work,files:Map<String,File>,
+                         directory:File,stop:()->Boolean):List<NexusDownloadV11Contract.Output>{
+        require(work.completeInventory&&work.members.all{files[it.id]?.isFile==true})
+        if(work.kind=="pixiv-manga-post"){
+            val name="Pixiv-"+JSONObject(work.metadata).getString("postId")+".zip";val packaged=File(directory,name)
+            ZipOutputStream(FileOutputStream(packaged)).use{zip->
+                for(member in work.members){active(stop);zip.putNextEntry(ZipEntry(member.name));files.getValue(member.id).inputStream().use{input->val buffer=ByteArray(131072);while(true){active(stop);val n=input.read(buffer);if(n<0)break;zip.write(buffer,0,n)}};zip.closeEntry()}
+            }
+            return listOf(NexusDownloadV11Contract.Output(packaged,name,"application/zip","Books",work.members.map{it.id}))
+        }
+        val animation=work.members.singleOrNull()?.takeIf{it.method=="pixiv-ugoira"}
+        if(animation!=null){
+            val original=files.getValue(animation.id);val manifest=JSONObject(animation.metadata)
+            validateAnimation(original,manifest.getJSONArray("frames"),stop)
+            val packaged=File(directory,animation.name)
+            ZipOutputStream(FileOutputStream(packaged)).use{zip->
+                // Retain original archive bytes exactly, alongside the
+                // actual ordered timing manifest; neither a preview nor
+                // a recompressed animation is presented as the original.
+                zip.putNextEntry(ZipEntry("original.zip"));original.inputStream().use{input->val bytes=ByteArray(131072);while(true){active(stop);val n=input.read(bytes);if(n<0)break;zip.write(bytes,0,n)}};zip.closeEntry()
+                zip.putNextEntry(ZipEntry("timing.json"));zip.write(manifest.put("schema","nexus.pixiv-ugoira/1")
+                    .put("originalSha256",fileDigest(original,stop)).put("originalBytes",original.length()).toString().toByteArray(Charsets.UTF_8));zip.closeEntry()
+            }
+            return listOf(NexusDownloadV11Contract.Output(packaged,animation.name,"application/zip","Artworks",listOf(animation.id)))
+        }
+        return super.outputs(context,source,work,files,directory,stop)
+    }
+
+    /** Called only by the common engine after durable verified ownership of
+     * the COMPLETE work. Idempotent marker reconciliation, separate from
+     * ownership and retry state. Never writes likes or X bookmarks. */
+    fun afterOwned(context:Context,source:NexusDownloadV11Contract.Source,work:NexusDownloadV11Contract.Work,stop:()->Boolean):Boolean{
+        if(!pixiv(source))return true
+        val metadata=JSONObject(work.metadata)
+        val account=metadata.getString("account")
+        if(owner(context)!=account||stop())return false
+        val api=api(context,account);val id=metadata.getString("postId")
+        val detail=api.artworkDetail(id)
+        require(detail.id==id)
+        if(detail.isBookmarked)return true
+        active(stop);api.bookmark(id)
+        // Do not infer completion from a successful POST; reconcile the
+        // actual external marker separately and never download again.
+        return api.artworkDetail(id).isBookmarked
+    }
+}

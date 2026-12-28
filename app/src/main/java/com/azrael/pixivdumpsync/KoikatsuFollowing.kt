@@ -222,6 +222,9 @@ object KoikatsuFollowing {
 }
 class KoikatsuFollowJob:JobService(){
     override fun onStartJob(params:JobParameters):Boolean{
+        // The new engine owns this provider's recurring work.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredJob(javaClass.name))return false
+
         if(!AppPower.enabled(this))return false
         KoikatsuFollowing.scan(applicationContext){jobFinished(params,false)}
         return true

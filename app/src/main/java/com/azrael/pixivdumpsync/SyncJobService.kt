@@ -12,6 +12,9 @@ class SyncJobService : JobService() {
     private data class Run(val stopped:AtomicBoolean,val engine:SyncEngine)
     private val runs=java.util.concurrent.ConcurrentHashMap<Int,Run>()
     override fun onStartJob(params:JobParameters?):Boolean{
+        // The new engine owns this provider's recurring work.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredJob(javaClass.name))return false
+
         val job=params?:return false
         if(!AppPower.enabled(this))return false
         val owner=SessionStore.verifiedAccount(this)?:return false

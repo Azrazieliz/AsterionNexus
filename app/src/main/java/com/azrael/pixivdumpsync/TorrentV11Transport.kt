@@ -1,0 +1,309 @@
+package com.azrael.pixivdumpsync
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.os.IBinder
+import android.util.AtomicFile
+import org.json.JSONObject
+import org.libtorrent4j.Priority
+import org.libtorrent4j.TorrentInfo
+import org.libtorrent4j.swig.torrent_flags_t
+import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.io.RandomAccessFile
+import java.nio.channels.OverlappingFileLockException
+import java.util.UUID
+import kotlin.concurrent.thread
+
+/** Private native torrent transport. Two separate Android processes each
+ * own one native session and network binding. No JNI call is made from the
+ * agent/UI process. Data/selection leases are exact infohash scoped. */
+internal object TorrentV11Transport {
+    private val hash=Regex("[0-9a-f]{40,64}")
+    private val tokenPattern=Regex("[0-9a-f-]{36}")
+    fun root(c:Context)=File(c.noBackupFilesDir,"nexus-download-v11-torrents").also{
+        require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
+    }
+    fun descriptor(c:Context,sha:String)=File(root(c),sha+".torrent").also{require(sha.length==64&&hash.matches(sha)&&it.canonicalFile==it)}
+    fun data(c:Context,info:String)=File(root(c),"data/"+info).also{require(info.length==64&&hash.matches(info)&&it.canonicalFile==it)}
+    fun proof(c:Context,info:String,index:Int)=File(root(c),"proofs/"+info+"-"+index+".json").also{require(info.length==64&&hash.matches(info)&&index>=0&&it.canonicalFile==it)}
+    private fun control(c:Context,token:String,suffix:String)=File(root(c),"requests/"+token+suffix).also{require(tokenPattern.matches(token)&&it.canonicalFile==it)}
+    fun read(file:File):JSONObject?=if(file.isFile)JSONObject(file.readText())else null
+    fun write(file:File,value:JSONObject){
+        require(file.canonicalFile==file);val parent=checkNotNull(file.parentFile)
+        require(parent.isDirectory||parent.mkdirs()||parent.isDirectory)
+        val atomic=AtomicFile(file);val out=atomic.startWrite()
+        try{out.write(value.toString().toByteArray());atomic.finishWrite(out)}catch(t:Throwable){atomic.failWrite(out);throw t}
+    }
+    fun retainDescriptor(c:Context,bytes:ByteArray):Pair<String,BencodedTorrentManifest.Manifest>{
+        val parsed=BencodedTorrentManifest.parse(bytes);val sha=TorrentRelease.digest(bytes)
+        val file=descriptor(c,sha)
+        com.asterion.nexus.NexusPublicationLock.withObjectLock(c.filesDir,"torrent-descriptor",sha,{Thread.currentThread().isInterrupted}){
+            if(!file.isFile){
+                val atomic=AtomicFile(file);val out=atomic.startWrite()
+                try{out.write(bytes);atomic.finishWrite(out)}catch(t:Throwable){atomic.failWrite(out);throw t}
+            }
+            require(TorrentRelease.digest(file.readBytes())==sha)
+        }
+        return sha to parsed
+    }
+    private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Torrent request paused")}
+    private fun tryLease(file:RandomAccessFile)=try{file.channel.tryLock()}catch(_:OverlappingFileLockException){null}
+    private fun <T> withLane(c:Context,stop:()->Boolean,task:(Int)->T):T{
+        while(true){
+            active(stop)
+            for(slot in 0..1)RandomAccessFile(File(root(c),"lane-$slot.lock"),"rw").use{file->
+                val lock=tryLease(file)
+                if(lock!=null)lock.use{return task(slot)}
+            }
+            Thread.sleep(200)
+        }
+    }
+    private fun request(c:Context,body:JSONObject,stop:()->Boolean):JSONObject = withLane(c,stop){slot->
+        val token=UUID.randomUUID().toString()
+        val request=control(c,token,".json");val state=control(c,token,".state");val cancelled=control(c,token,".cancelled")
+        write(request,body.put("token",token))
+        val service=if(slot==0)TorrentV11PrimaryService::class.java else TorrentV11SecondaryService::class.java
+        try{
+            checkNotNull(c.startForegroundService(Intent(c,service).putExtra("token",token))){"Android did not admit native torrent transfer"}
+            val started=android.os.SystemClock.elapsedRealtime()
+            while(true){
+                active(stop)
+                val row=read(state)
+                if(row!=null){
+                    require(row.getString("token")==token)
+                    when(row.getString("state")){
+                        "complete"->return@withLane row
+                        "failed"->throw IOException(row.optString("error","Native torrent request failed"))
+                    }
+                    val age=System.currentTimeMillis()-row.getLong("updated")
+                    val tolerance=if(body.optString("operation")=="metadata")150_000L else 60_000L
+                    if(age>tolerance)throw IOException("Isolated torrent worker interrupted; original pieces retained")
+                }else if(android.os.SystemClock.elapsedRealtime()-started>30_000L)throw IOException("Native torrent worker unavailable")
+                Thread.sleep(500)
+            }
+            @Suppress("UNREACHABLE_CODE") error("unreachable")
+        }finally{
+            // A cancellation names only this request. A future selection
+            // has a different token and can safely reuse its pieces.
+            val done=read(state)?.optString("state") in setOf("complete","failed")
+            if(!done)write(cancelled,JSONObject().put("token",token))
+            if(done){request.delete();state.delete();cancelled.delete()}
+        }
+    }
+    fun resolveMagnet(c:Context,magnet:String,stop:()->Boolean):Pair<String,BencodedTorrentManifest.Manifest>{
+        val info=TorrentMetadataBridge.normalizedHexInfoHash(magnet)?:error("Unsupported magnet identity")
+        // Reuse already collected exact descriptor metadata without peer IO.
+        root(c).listFiles().orEmpty().filter{it.name.endsWith(".torrent")}.forEach{file->
+            active(stop);runCatching{file.readBytes()}.getOrNull()?.let{bytes->
+                val parsed=runCatching{BencodedTorrentManifest.parse(bytes)}.getOrNull()
+                if(parsed?.infoHashHex==info&&file.name==TorrentRelease.digest(bytes)+".torrent")return TorrentRelease.digest(bytes) to parsed
+            }
+        }
+        val row=request(c,JSONObject().put("operation","metadata").put("magnet",magnet).put("infohash",info),stop)
+        val sha=row.getString("descriptor")
+        val bytes=descriptor(c,sha).readBytes();val parsed=BencodedTorrentManifest.parse(bytes)
+        require(TorrentRelease.digest(bytes)==sha&&parsed.infoHashHex==info)
+        return sha to parsed
+    }
+
+    private fun verified(c:Context,info:String,digest:String,index:Int,member:BencodedTorrentManifest.Entry,stop:()->Boolean):File?{
+        val row=read(proof(c,digest,index))?:return null
+        if(row.optString("infohash")!=info||row.optString("infoDigest")!=digest||row.optInt("index")!=index||row.optString("path")!=member.path||row.optLong("bytes")!=member.size||
+            !row.optBoolean("pieceVerified")||!row.optBoolean("seedingStopped"))return null
+        val directory=data(c,digest);val file=File(directory,member.path).canonicalFile
+        if(!file.path.startsWith(directory.path+File.separator)||!file.isFile||file.length()!=member.size)return null
+        return file.takeIf{TorrentRelease.digest(it){active(stop)}==row.getString("sha256")}
+    }
+    fun retrieve(c:Context,sha:String,info:String,index:Int,stop:()->Boolean):File{
+        val descriptor=descriptor(c,sha);val bytes=descriptor.readBytes()
+        require(TorrentRelease.digest(bytes)==sha);val manifest=BencodedTorrentManifest.parse(bytes)
+        require(manifest.infoHashHex==info&&index in manifest.files.indices&&manifest.files[index].size>0L)
+        val member=manifest.files[index]
+        verified(c,info,manifest.infoSha256,index,member,stop)?.let{return it}
+        // No unrelated selected or already owned member is downloaded.
+        request(c,JSONObject().put("operation","transfer").put("descriptor",sha).put("infohash",info).put("infoDigest",manifest.infoSha256).put("index",index),stop)
+        return verified(c,info,manifest.infoSha256,index,member,stop)?:throw IOException("Native selected member proof unavailable")
+    }
+
+    fun progress(c:Context,info:String):List<JSONObject>{
+        if(!hash.matches(info)||info.length!=40)return emptyList()
+        return File(root(c),"requests").listFiles().orEmpty().filter{it.name.endsWith(".state")}.mapNotNull{runCatching{read(it)}.getOrNull()}
+            .filter{it.optString("infohash")==info}
+    }
+
+    /** Caller owns a durable all-output completion decision. The data
+     * lease excludes any concurrent reader or native transfer while
+     * deleting this descriptor's temporary originals. */
+    fun publishedDigest(c:Context,digest:String,index:Int,path:String,bytes:Long):String?{
+        val proof=read(proof(c,digest,index))?:return null
+        return proof.optString("sha256").takeIf{it.matches(Regex("[0-9a-f]{64}"))&&proof.optBoolean("published")&&
+            proof.optBoolean("pieceVerified")&&proof.optBoolean("seedingStopped")&&proof.optString("infoDigest")==digest&&
+            proof.optInt("index")==index&&proof.optString("path")==path&&proof.optLong("bytes")==bytes}
+    }
+    fun cleanup(c:Context,sha:String,digest:String,publishedIndices:Set<Int>,removeDescriptor:Boolean){
+        require(sha.length==64&&digest.length==64&&hash.matches(sha)&&hash.matches(digest))
+        RandomAccessFile(File(root(c),digest+".worker"),"rw").use{file->
+            val lock=tryLease(file)?:throw IOException("Torrent remains active")
+            lock.use{
+                val directory=data(c,digest);if(directory.exists())require(directory.deleteRecursively())
+                for(index in publishedIndices){
+                    val file=proof(c,digest,index);val row=read(file)?:continue
+                    require(row.getString("infoDigest")==digest&&row.getInt("index")==index&&row.getBoolean("pieceVerified"))
+                    write(file,row.put("published",true))
+                }
+                // Compact original-identity history, no retained torrent
+                // payload. An unselected member has no delivered proof.
+                File(root(c),"proofs").listFiles().orEmpty().filter{it.name.startsWith(digest+"-")}.forEach{
+                    if(read(it)?.optBoolean("published")!=true)it.delete()
+                }
+                if(removeDescriptor)descriptor(c,sha).delete()
+            }
+        }
+    }
+
+    fun perform(c:Context,token:String,serviceStop:()->Boolean):JSONObject{
+        val body=checkNotNull(read(control(c,token,".json")));require(body.getString("token")==token)
+        val info=body.getString("infohash");require(info.length==40&&hash.matches(info))
+        val state=control(c,token,".state");val cancelled=control(c,token,".cancelled")
+        fun stop()=serviceStop()||cancelled.exists()||Thread.currentThread().isInterrupted
+        fun beat(stage:String,bytes:Long=0,wanted:Long=0,peers:Int=0,rate:Long=0){
+            write(state,JSONObject().put("token",token).put("infohash",info).put("state",stage).put("updated",System.currentTimeMillis())
+                .put("verifiedBytes",bytes).put("wantedBytes",wanted).put("peers",peers).put("rate",rate))
+        }
+        beat("starting")
+        val gate=TorrentSafetyGate.begin(c)
+        require(gate.allowed){gate.reason}
+        var handle:org.libtorrent4j.TorrentHandle?=null
+        try{
+            val session=TorrentTransfers.session(c)
+            return if(body.getString("operation")=="metadata"){
+                beat("metadata");active(::stop)
+                val magnet=body.getString("magnet");require(TorrentMetadataBridge.normalizedHexInfoHash(magnet)==info)
+                val bytes=session.fetchMagnet(magnet,100,c.cacheDir)?:throw IOException("No reachable peers supplied exact magnet metadata")
+                TorrentTransfers.checkRoute(c);active(::stop)
+                require(BencodedTorrentManifest.parse(bytes).infoHashHex==info)
+                val (sha,manifest)=retainDescriptor(c,bytes)
+                require(manifest.infoHashHex==info){"Peer metadata did not match selected magnet"}
+                JSONObject().put("descriptor",sha)
+            }else{
+                require(body.getString("operation")=="transfer")
+                val sha=body.getString("descriptor");val bytes=descriptor(c,sha).readBytes()
+                require(TorrentRelease.digest(bytes)==sha);val manifest=BencodedTorrentManifest.parse(bytes)
+                require(manifest.infoHashHex==info&&manifest.infoSha256==body.getString("infoDigest"))
+                val infoDigest=manifest.infoSha256
+                val selected=body.getInt("index");val member=manifest.files[selected]
+                require(member.size>0L)
+                RandomAccessFile(File(root(c),infoDigest+".worker"),"rw").use{lease->
+                    var lock=tryLease(lease)
+                    while(lock==null){active(::stop);beat("waiting-shared-pieces",wanted=member.size);Thread.sleep(500);lock=tryLease(lease)}
+                    checkNotNull(lock).use{
+                        // Another lane may have verified this exact member
+                        // while waiting. Reuse it rather than starting JNI
+                        // traffic again.
+                        verified(c,info,infoDigest,selected,member,::stop)?.let{return@use JSONObject()}
+                        val native=TorrentInfo(bytes);require(native.isValid()&&native.numFiles()==manifest.files.size)
+                        val files=native.files()
+                        require(manifest.files.indices.all{i->manifest.files[i].path==files.filePath(i)&&manifest.files[i].size==files.fileSize(i)})
+                        val folder=data(c,infoDigest);require(folder.isDirectory||folder.mkdirs()||folder.isDirectory)
+                        val file=File(folder,member.path).canonicalFile
+                        require(file.path.startsWith(folder.path+File.separator))
+                        val allocated=if(file.isFile)runCatching{android.system.Os.stat(file.path).st_blocks*512L}.getOrDefault(0L)else 0L
+                        require(folder.usableSpace>=member.size-allocated.coerceIn(0L,member.size)){"Insufficient private working space; existing pieces preserved"}
+                        val priorities=Array(native.numFiles()){if(it==selected)Priority.DEFAULT else Priority.IGNORE}
+                        session.download(native,folder,null,priorities,null,torrent_flags_t())
+                        var found=session.find(native.infoHash());var attempts=0
+                        while(found==null&&attempts++<100){active(::stop);TorrentTransfers.checkRoute(c);Thread.sleep(300);found=session.find(native.infoHash())}
+                        val torrent=checkNotNull(found);require(torrent.isValid());handle=torrent
+                        if(session.isPaused)session.resume();torrent.resume()
+                        var clock=TorrentPeerDiagnostics.ProgressClock(0L,android.os.SystemClock.elapsedRealtime())
+                        while(true){
+                            active(::stop);TorrentTransfers.checkRoute(c)
+                            val admission=TorrentSafetyGate.assess(c);if(!admission.allowed)throw IOException(admission.reason)
+                            val status=torrent.status();val checking=status.state().toString().contains("checking",true)
+                            val now=android.os.SystemClock.elapsedRealtime();val verified=status.totalWantedDone().coerceAtLeast(0L)
+                            clock=clock.observe(now,verified,checking)
+                            val peers=status.numPeers().coerceAtLeast(0);val seeds=status.numSeeds().coerceIn(0,peers)
+                            beat(if(checking)"checking" else "transferring",verified,status.totalWanted().coerceAtLeast(0L),peers,status.downloadPayloadRate().toLong().coerceAtLeast(0L))
+                            if(status.isFinished()&&!checking){torrent.pause();session.pause();break}
+                            if(!checking&&TorrentPeerDiagnostics.shouldReannounce(clock.idle(now),seeds,clock.reannounced)){
+                                torrent.forceReannounce(0,-1);clock=clock.copy(reannounced=true)
+                            }
+                            if(!checking&&clock.idle(now)>=(if(peers==0)300_000L else 420_000L))throw IOException("Torrent stalled; verified pieces retained for retry")
+                            Thread.sleep(2000)
+                        }
+                        require(file.isFile&&file.length()==member.size)
+                        beat("verifying",wanted=member.size)
+                        val review=TorrentQuarantineGate.preliminaryReview(file,member.path)
+                        var last=android.os.SystemClock.elapsedRealtime()
+                        val digest=TorrentRelease.digest(file){
+                            active(::stop);val now=android.os.SystemClock.elapsedRealtime()
+                            if(now-last>=2000){beat("verifying",wanted=member.size);last=now}
+                        }
+                        require(file.length()==member.size)
+                        write(proof(c,infoDigest,selected),JSONObject().put("infohash",info).put("infoDigest",infoDigest).put("descriptor",sha).put("index",selected)
+                            .put("path",member.path).put("bytes",member.size).put("sha256",digest).put("pieceVerified",true).put("seedingStopped",true)
+                            .put("review",review).put("malwareCleared",false))
+                        JSONObject()
+                    }
+                }
+            }
+        }finally{
+            runCatching{handle?.pause()}
+            // Complete the crash marker only after actual JNI shutdown.
+            TorrentTransfers.stopSessionWhenIdle()
+            TorrentSafetyGate.finished(c)
+        }
+    }
+
+    fun terminal(c:Context,token:String,result:JSONObject?,error:Throwable?){
+        val body=read(control(c,token,".json"))?:return
+        val row=result?:JSONObject().put("error",error?.message?:error?.javaClass?.simpleName?:"Native transfer interrupted")
+        row.put("token",token).put("infohash",body.getString("infohash")).put("state",if(error==null)"complete"else "failed").put("updated",System.currentTimeMillis())
+        write(control(c,token,".state"),row)
+    }
+}
+
+abstract class TorrentV11Service:Service(){
+    private var worker:Thread?=null
+    private var current:String?=null
+    @Volatile private var stopping=false
+    private var latest=0
+    override fun onBind(intent:Intent?):IBinder?=null
+    override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
+        latest=startId;val token=intent?.getStringExtra("token")?:return START_NOT_STICKY
+        val manager=getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel("nexus_torrent_v11","Nexus torrent acquisition",NotificationManager.IMPORTANCE_LOW))
+        val notice=Notification.Builder(this,"nexus_torrent_v11").setContentTitle("Nexus · Torrents")
+            .setContentText("Verifying and acquiring selected originals").setSmallIcon(android.R.drawable.stat_sys_download)
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true).build()
+        try{startForeground(if(this is TorrentV11PrimaryService)56824 else 56825,notice)}
+        catch(e:Exception){TorrentV11Transport.terminal(this,token,null,e);if(worker==null)stopSelfResult(startId);return START_NOT_STICKY}
+        if(worker!=null){
+            if(current!=token)TorrentV11Transport.terminal(this,token,null,IOException("Isolated torrent lane is finishing its previous request"))
+            return START_NOT_STICKY
+        }
+        current=token;stopping=false
+        worker=thread(start=false,name="nexus-v11-torrent-$token"){
+            var error:Throwable?=null;var result:JSONObject?=null
+            try{result=TorrentV11Transport.perform(applicationContext,token){stopping}}
+            catch(t:Throwable){if(t is VirtualMachineError||t is ThreadDeath)throw t;error=t}
+            finally{
+                TorrentV11Transport.terminal(applicationContext,token,result,error)
+                android.os.Handler(mainLooper).post{
+                    worker=null;current=null;stopForeground(STOP_FOREGROUND_REMOVE);stopSelfResult(latest)
+                }
+            }
+        }.also{it.start()}
+        return START_NOT_STICKY
+    }
+    override fun onTimeout(startId:Int,fServiceType:Int){stopping=true;worker?.interrupt();stopSelfResult(startId)}
+    override fun onDestroy(){stopping=true;worker?.interrupt();super.onDestroy()}
+}
+class TorrentV11PrimaryService:TorrentV11Service()
+class TorrentV11SecondaryService:TorrentV11Service()

@@ -47,6 +47,10 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
 
     override fun doWork():Result {
         val app=applicationContext
+        // Revision 11 migration owns any replay of this retained exact
+        // locator. A stale Android wake cannot start the donor transfer.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredDirectWorker())return Result.retry()
+
         fun edge(){
             runCatching{DirectTransferIndex(app).use{it.changed(id)}}
             DownloadStateSignals.changed(app)

@@ -24,6 +24,18 @@ internal object TorrentSafetyGate {
     private const val PREFS="torrent_native_safety_v1"
     private fun prefs(c:Context)=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
     private fun bootEpoch()=System.currentTimeMillis()-SystemClock.elapsedRealtime()
+    // Each isolated V11 process owns its own crash marker. A successful
+    // shutdown of one transfer must never clear another running transfer's
+    // interrupted-boot evidence.
+    private fun v11Markers(c:Context)=java.io.File(c.filesDir,"torrent-native-v11-incidents").also{it.mkdirs()}
+    private fun v11Marker(c:Context):java.io.File?{
+        val suffix=android.app.Application.getProcessName().substringAfter(':',"")
+        return if(suffix in setOf("torrent_v11a","torrent_v11b"))java.io.File(v11Markers(c),suffix+".running") else null
+    }
+    private fun interruptedV11(c:Context):List<java.io.File> = v11Markers(c).listFiles().orEmpty().filter{
+        it.name in setOf("torrent_v11a.running","torrent_v11b.running")&&
+            runCatching{abs(bootEpoch()-it.readText().trim().toLong())>120_000L}.getOrDefault(true)
+    }
     data class Admission(val allowed:Boolean,val reason:String="")
 
     internal fun batterySafeForNative(level:Int?,scale:Int):Boolean =
@@ -34,7 +46,7 @@ internal object TorrentSafetyGate {
         val p=prefs(c)
         val boot=bootEpoch()
         val previous=p.getLong("last_boot_epoch_ms",0L)
-        if(previous!=0L && abs(boot-previous)>120_000L &&
+        if(interruptedV11(c).isNotEmpty()||previous!=0L && abs(boot-previous)>120_000L &&
             p.getBoolean("native_request_running",false)){
             p.edit().putBoolean("suspected_device_restart",true).apply()
         }
@@ -89,6 +101,7 @@ internal object TorrentSafetyGate {
     @Synchronized fun ownerReviewedRetry(c:Context):Admission {
         if(!incidentHold(c))return assess(c)
         val p=prefs(c)
+        for(marker in interruptedV11(c))check(marker.delete()||!marker.exists()){"Cannot clear the reviewed torrent incident marker"}
         check(p.edit()
             .putBoolean("suspected_device_restart",false)
             .putBoolean("native_request_running",false)
@@ -102,6 +115,15 @@ internal object TorrentSafetyGate {
 
     @Synchronized fun begin(c:Context):Admission{
         val admission=assess(c)
+        val marker=v11Marker(c)
+        if(marker!=null){
+            if(!admission.allowed)return admission
+            val atomic=android.util.AtomicFile(marker)
+            val out=atomic.startWrite()
+            try{out.write(bootEpoch().toString().toByteArray());atomic.finishWrite(out)}
+            catch(t:Throwable){atomic.failWrite(out);throw t}
+            return admission
+        }
         if(admission.allowed && !prefs(c).edit()
             .putLong("last_boot_epoch_ms",bootEpoch())
             .putBoolean("native_request_running",true).commit())
@@ -111,6 +133,10 @@ internal object TorrentSafetyGate {
     @Synchronized fun finished(c:Context){
         // Call only after native shutdown returns. A reboot during JNI
         // cleanup must still be observed as an interrupted native request.
+        v11Marker(c)?.let{marker->
+            check(marker.delete()||!marker.exists()){"Unable to persist native shutdown completion"}
+            return
+        }
         check(prefs(c).edit()
             .putBoolean("native_request_running",false).commit()){
             "Unable to persist native shutdown completion"

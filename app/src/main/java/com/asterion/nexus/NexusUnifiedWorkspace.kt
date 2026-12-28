@@ -209,15 +209,10 @@ fun NexusWorkspace(
 ){
     when(section){
         "EpisodeAssembly"->NexusEpisodeAssemblyPane(onLibraryRefresh)
-        "Modules"->NexusDonorModules(onCoreRoute)
-        "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh,onRoute=onCoreRoute)
-        "Indexed sources"->NexusAcquisitionCatalog(false,onLibraryRefresh,"ALL")
-        "Creators"->NexusAcquisitionModule(AcquisitionModule.Sources)
+        "Modules","Suggestions","Search","Indexed sources","Creators","Transfers"->key("download-v11",section){NexusDownloadV11Pane(section,onCoreRoute)}
         // Different saved-state keys and different entry points. A private
         // query cannot become an external draft when switching destinations.
         "Library:Search"->key("library-only"){NexusPrivateSearch(onOpen,onSearchFolder,onCoreRoute)}
-        "Search"->key("external-only"){NexusUnifiedSearch(onLibraryRefresh,onCoreRoute)}
-        "Transfers"->NexusUnifiedTransfers()
         "Asterion Bridges"->NexusPartnerPane()
         "Cloud"->NexusUnifiedCloud(onOpen,onLibraryRefresh)
         "CloudConnect"->NexusUnifiedCloud(onOpen,onLibraryRefresh,true){onCoreRoute("ReturnLibrary")}
@@ -233,16 +228,8 @@ fun NexusWorkspace(
         "CoreGallery","Organize","Taxonomy","Intelligence","Preference suggestions"->
             com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
         else -> {
-            val module = AcquisitionModule.forRoute(section)
-            if(section.startsWith("Indexed sources:")){
-                val host=LocalContext.current as? NexusPremiumHomeActivity
-                val focus=host?.websiteFocus
-                key(section,focus,host?.websiteOpenVersion){
-                    val area=section.substringAfter(':')
-                    if(focus==null)NexusAcquisitionCatalog(false,onLibraryRefresh,area)
-                    else NexusFocusedIndexedCatalogue(area,focus,onLibraryRefresh)
-                }
-            }else if (module != null) key(module) { NexusAcquisitionModule(module) }
+            if(section.startsWith("Download:")||section.startsWith("Acquire:")||section.startsWith("Indexed sources:"))
+                key("download-v11",section){NexusDownloadV11Pane(section,onCoreRoute)}
             else if (section.startsWith("Core:")&&com.ailm.android.ui.navigation.AppDestination.entries.any{it.name==section.substringAfter(":")}) com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
             else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){TextButton(onClick={onCoreRoute("Modules")}){Text("Destination unavailable · Return to modules")}}
         }

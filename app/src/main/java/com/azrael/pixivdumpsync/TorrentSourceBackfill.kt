@@ -261,7 +261,7 @@ object TorrentSourceBackfill {
             scan(ctx.applicationContext)
         }
     }
-    private fun document(ctx:Context,url:String):Document {
+    internal fun document(ctx:Context,url:String):Document {
         require(TorrentFeedParser.source(url)!=null)
         val response=Jsoup.connect(url).userAgent(HttpClient.USER_AGENT)
             .timeout(20000).maxBodySize(8_000_000)
@@ -379,6 +379,9 @@ object TorrentSourceBackfill {
 class TorrentFeedJob:JobService(){
     private val stopped=AtomicBoolean(false)
     override fun onStartJob(params:JobParameters):Boolean{
+        // The new engine owns this provider's recurring work.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredJob(javaClass.name))return false
+
         stopped.set(false)
         thread(name="asterion-torrent-history"){
             try{TorrentSourceBackfill.scan(applicationContext,stop={stopped.get()})}

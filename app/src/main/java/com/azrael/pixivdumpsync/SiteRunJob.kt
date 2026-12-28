@@ -19,6 +19,9 @@ class SiteRunJob:JobService(){
     private val active=mutableMapOf<Int,Run>()
     private val main=Handler(Looper.getMainLooper())
     override fun onStartJob(params:JobParameters):Boolean{
+        // The new engine owns this provider's recurring work.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredJob(javaClass.name))return false
+
         val run=Run()
         active.put(params.jobId,run)?.stop()
         run.worker=thread(name="asterion-manual-provider-backfill"){

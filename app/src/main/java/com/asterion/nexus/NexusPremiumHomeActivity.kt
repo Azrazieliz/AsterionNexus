@@ -443,7 +443,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         }else if(intent?.action==NexusDownloadNotice.ACTION_OPEN){
             if(activeSection!="Transfers")rememberDestination(frame())
             if(activeSection!="Transfers")recordFrame()
-            activeSection="Transfers";query="";showSearch=false;websiteFocus=null;registeredView=NexusRegisteredView()
+            activeSection="Modules";query="";showSearch=false;websiteFocus=null;registeredView=NexusRegisteredView()
             selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent),NexusDownloadNotice.selectedSource(intent))
         }
         if(savedInstanceState==null&&intent?.action==Intent.ACTION_SEND)reviewSharedLink(intent)
@@ -570,13 +570,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     )
                 }
                 if(coldLaunch&&activeSection=="Home"&&!directDialog)NexusColdOpen{coldLaunch=false}
-                if(directDialog)NexusAcquireDialog(
+                if(directDialog)NexusDownloadV11PasteDialog(
                     initialAddress=linkDraft.address,
-                    draft=linkDraft,
-                    onCancel=::closeLinkDraft,
-                    onDownloads=::openDirectDownload,
-                    onWebsite=::openAcceptedWebsite,
-                    onRetained=::openRegisteredWebsite
+                    initialModule=NexusDownloadRoutes.active(activeSection).takeIf{it.startsWith("Download:")}?.substringAfter(':'),
+                    close=::closeLinkDraft,
+                    done={module->closeLinkDraft();navigate(module?.let{"Download:"+it}?:"Modules")}
                 )
             }
         }
@@ -881,7 +879,7 @@ private fun NexusHome(
     val contexts=mapOf(
         "Library" to listOf("Home","Folders","Series"),
         "Organising" to listOf("Activity","Taxonomy","Review","Asterion Bridges"),
-        "Downloading" to listOf("Modules","Suggestions","Search","Transfers"),
+        "Downloading" to listOf("Modules","Suggestions","Search"),
         "Astra" to listOf("Art","Sound","Writer","Foundry","Executables")
     )
     val navigationPrefs=remember(activity){activity.getSharedPreferences("nexus_library_navigation",Context.MODE_PRIVATE)}
@@ -905,7 +903,8 @@ private fun NexusHome(
             "Library","CoreGallery","Library:DeviceFolders","Library:RetainedSearch" -> libraryContext="Folders"
             "Activity","Taxonomy","Review","Asterion Bridges" -> organisingContext=section
             "Review:files" -> organisingContext="Review"
-            "Modules","Suggestions","Search","Transfers" -> downloadingContext=section
+            "Modules","Suggestions","Search" -> downloadingContext=section
+            "Transfers"->downloadingContext="Modules"
             "Creators" -> downloadingContext="Modules" // Legacy route only; following belongs to its module.
         }
     }
@@ -1200,7 +1199,7 @@ private fun NexusHome(
                 if(compact&&toolGroup.isEmpty()){
                     DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
                     DropdownMenuItem(text={Text("Open a file")},onClick={done(onOpenFile)})
-                    DropdownMenuItem(text={Text("Downloads")},onClick={done{select("Downloading","Transfers")}})
+                    DropdownMenuItem(text={Text("Downloads")},onClick={done{select("Downloading","Modules")}})
                     DropdownMenuItem(text={Text("Core automation")},onClick={done{select("Organising","Activity")}})
                     DropdownMenuItem(text={Text("External search")},onClick={done{select("Downloading","Search")}})
                     DropdownMenuItem(text={Text("Library tools")},onClick={toolGroup="library-options"})
@@ -1240,7 +1239,7 @@ private fun NexusHome(
                             if(!compact)DropdownMenuItem(text={Text("Open file")},onClick={done(onOpenFile)})
                             if(!compact)DropdownMenuItem(text={Text("Train")},onClick={done{chooseLibraryStudy=true}})
                             // No query is copied from private Library search.
-                            if(!compact)DropdownMenuItem(text={Text("Add website or video link")},onClick={done(onAcquire)})
+                            if(!compact)DropdownMenuItem(text={Text("Acquire a work")},onClick={done(onAcquire)})
                             if(section==NEXUS_HOME_SHELVES)DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
                             if(section=="Library:DeviceFolders"&&registeredVisible){
                                 DropdownMenuItem(text={Text("Add local file")},onClick={done(onImport)})
@@ -1259,14 +1258,10 @@ private fun NexusHome(
                             DropdownMenuItem(text={Text("Artwork tools")},onClick={toolGroup="library"})
                         }
                         "Downloading"->{
-                            DropdownMenuItem(text={Text("Add website or video link")},onClick={done(onAcquire)})
+                            DropdownMenuItem(text={Text("Acquire a work")},onClick={done(onAcquire)})
                             if(com.azrael.pixivdumpsync.PublisherAccessReview.pending(activity))
                                 DropdownMenuItem(text={Text("Publisher sign-ins")},onClick={done{
                                     com.azrael.pixivdumpsync.PublisherAccessReview.open(activity)
-                                }})
-                            if(acquisitionModule==null&&section=="Modules")
-                                DropdownMenuItem(text={Text("Manage registered websites")},onClick={done{
-                                    onRoute("Indexed sources")
                                 }})
                         }
                         else->{
@@ -1730,7 +1725,7 @@ private fun NexusHome(
             }
             if(compactHome)NexusHomeDock(
                 library={toggleSections("Library")},
-                downloads={showMore=false;showTools=false;toolGroup="";select("Downloading","Transfers")},
+                downloads={showMore=false;showTools=false;toolGroup="";select("Downloading","Modules")},
                 automation={showMore=false;showTools=false;toolGroup="";select("Organising","Activity")},
                 astra={toggleSections("Astra")},
                 libraryMenu={SectionMenu("Library")},astraMenu={SectionMenu("Astra")})

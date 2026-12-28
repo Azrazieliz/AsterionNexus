@@ -1,0 +1,1020 @@
+package com.asterion.nexus
+
+import android.content.Context
+import com.azrael.galleryflow.*
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.io.RandomAccessFile
+import java.net.URI
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.time.Duration
+import java.util.Locale
+import java.util.zip.CRC32
+import java.util.zip.ZipFile
+import com.asterion.nexus.NexusDownloadV11Contract.Adapter
+import com.asterion.nexus.NexusDownloadV11Contract.Source
+import com.asterion.nexus.NexusDownloadV11Contract.Member
+import com.asterion.nexus.NexusDownloadV11Contract.Work
+import com.asterion.nexus.NexusDownloadV11Contract.Scope
+import com.asterion.nexus.NexusDownloadV11Contract.Page
+import com.asterion.nexus.NexusDownloadV11Contract.Output
+
+/** Public/authorized publisher acquisition method, not another queue. All
+ * retained work/member identities go to the common acquisition agent. No
+ * transmission to a storage account occurs here. */
+internal object NexusDownloadV11Web : Adapter {
+    private val videoModules=setOf("Porn","Hentai")
+    private val methods=setOf("adaptive","web","gallery","video","legacy-gallery")
+    private val clean=Regex("""[\\/:*?"<>|\p{Cntrl}]""")
+    private val mediaTypes=setOf("ImageObject","VideoObject","AudioObject","MediaObject","DigitalDocument")
+    private val excludedSelector="header,nav,footer,aside,.related,.recommendations,.recommended,.advertisement,.ads,[data-ad],.carousel"
+    private val mediaSelector="a[download],a[rel~=original],[data-original-url],[data-download-url],[data-file-url],video[src],video source[src],audio[src],audio source[src],track[src],[itemprop=contentUrl]"
+    private val extentPattern=Regex("^[a-fA-F0-9]{64}$")
+    private val subtitleTypes=setOf("text/vtt","application/x-subrip")
+    private val manifestMime="application/vnd.apple.mpegurl"
+
+    override fun supports(source:Source)=source.module!="Torrents"&&
+        source.method in methods&&AdaptiveProviderUrl.parse(source.url)!=null
+
+    private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Acquisition paused")}
+    private fun meta(source:Source)=JSONObject(source.metadata)
+    private fun recipe(source:Source)=meta(source).optJSONObject("catalogue")?:JSONObject()
+    private fun digest(raw:String)=NexusOriginalStore.sourceKey(raw)
+    private fun opt(row:JSONObject,key:String)=row.opt(key)?.takeIf{it!=JSONObject.NULL&&it !is JSONObject&&it !is JSONArray}
+        ?.toString()?.trim()?.takeUnless{it.isBlank()||it=="null"}
+    private fun safe(url:String)=GalleryListing.retainable(url)
+    private fun samePublisher(root:String,url:String)=AdaptiveProviderUrl.samePublisher(root,url)
+    private fun stable(root:String,raw:String?):String?=raw?.let{AdaptiveProviderUrl.resolve(root,it)}?.takeIf(::safe)
+    private fun pathLeaf(address:String)=runCatching{URI(address).path.substringAfterLast('/')}.getOrDefault("")
+    private fun filename(title:String,id:String,extension:String)=
+        title.replace(clean,"_").trim().trim('.').take(100).ifBlank{"Original"}+"-"+id.take(12)+"."+extension
+    private fun strings(value:Any?):List<String> = when(value){
+        is JSONArray->(0 until value.length()).flatMap{strings(value.opt(it))}
+        is String->value.split(',').map(String::trim).filter(String::isNotBlank)
+        else->emptyList()
+    }
+    private fun types(row:JSONObject)=strings(row.opt("@type")).map{it.substringAfterLast('/').substringAfterLast('#')}.toSet()
+    private fun objects(value:Any?):List<JSONObject> = when(value){
+        is JSONArray->(0 until value.length()).flatMap{objects(value.opt(it))}
+        is JSONObject->listOf(value)
+        else->emptyList()
+    }
+    /** Keep only directly declared JSON-LD entities and graph entries. A
+     * recommendation's nested media must never become selected originals. */
+    private fun structured(page:Document):List<JSONObject> = page.select("script[type=application/ld+json]").flatMap{script->
+        val raw=script.data().ifBlank{script.html()}.trim()
+        val decoded=runCatching{if(raw.startsWith("["))JSONArray(raw) else JSONObject(raw)}.getOrNull()
+        objects(decoded).flatMap{root->listOf(root)+objects(root.opt("@graph"))}
+    }
+    private fun subject(row:JSONObject):String?=opt(row,"url")?:opt(row,"@id")
+    private fun tagged(row:JSONObject,key:String):String?=opt(row,key)?:objects(row.opt(key)).firstNotNullOfOrNull{opt(it,"name")}
+    private fun duration(row:JSONObject):Double?=opt(row,"duration")?.let{raw->
+        raw.toDoubleOrNull()?.takeIf{it>0&&it.isFinite()}?:runCatching{Duration.parse(raw).toMillis()/1000.0}.getOrNull()?.takeIf{it>0}
+    }
+    private fun mime(address:String,hint:String?=null):String?{
+        val ext=pathLeaf(address).substringAfterLast('.',"").lowercase(Locale.ROOT)
+        val byUrl=when(ext){
+            "jpg","jpeg"->"image/jpeg";"png"->"image/png";"gif"->"image/gif";"webp"->"image/webp";"avif"->"image/avif"
+            "mp4","m4v"->"video/mp4";"mov"->"video/quicktime";"webm"->"video/webm";"mkv"->"video/x-matroska"
+            "flv"->"video/x-flv";"ts"->"video/mp2t";"m3u8"->manifestMime
+            "zip"->"application/zip";"rar"->"application/x-rar-compressed";"7z"->"application/x-7z-compressed"
+            "vtt"->"text/vtt";"srt"->"application/x-subrip"
+            else->AdaptiveFileFormat.entries.firstOrNull{it.extension==ext}?.mime
+        }
+        val declared=hint?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)?.takeIf{
+            it.startsWith("image/")||it.startsWith("video/")||it in subtitleTypes||it==manifestMime||
+                AdaptiveFileFormat.fromMime(it)!=null||it in setOf("application/zip","application/x-rar-compressed","application/x-7z-compressed")
+        }
+        if(declared!=null&&byUrl!=null&&declared.substringBefore('/')!=byUrl.substringBefore('/'))return null
+        return declared?:byUrl
+    }
+    private fun extension(mime:String,address:String)=when(mime){
+        "image/jpeg"->"jpg";"video/mp4"->"mp4";"video/quicktime"->"mov";"video/x-matroska"->"mkv"
+        "video/x-flv"->"flv";"video/mp2t",manifestMime->"ts";"application/zip"->"zip"
+        "application/x-rar-compressed"->"rar";"application/x-7z-compressed"->"7z";"text/vtt"->"vtt";"application/x-subrip"->"srt"
+        else->AdaptiveFileFormat.fromMime(mime)?.extension?:pathLeaf(address).substringAfterLast('.',"").lowercase(Locale.ROOT).takeIf{it.matches(Regex("[a-z0-9]{1,12}"))}
+            ?:mime.substringAfter('/').takeIf{it.matches(Regex("[a-z0-9]{1,12}"))}?:"bin"
+    }
+    private fun kind(mime:String)=when{
+        mime.startsWith("image/")->MediaKind.IMAGE
+        mime.startsWith("video/")->MediaKind.VIDEO
+        mime in setOf("application/zip","application/x-rar-compressed","application/x-7z-compressed")->MediaKind.ARCHIVE
+        else->MediaKind.FILE
+    }
+    private fun transport(context:Context,source:Source,stop:()->Boolean)=AdaptiveProviderTransport(context,source.url,{!stop()&&!Thread.currentThread().isInterrupted})
+    private fun page(context:Context,source:Source,address:String,stop:()->Boolean):Document{
+        active(stop)
+        require(samePublisher(source.url,address)&&safe(address)){"Catalogue continuation is outside the registered website"}
+        if(SiteSession.explicitlyDisconnected(context,source.url))throw IOException("Website session has been disconnected")
+        val doc=transport(context,source,stop).page(address)
+        require(AdaptiveProviderUrl.sameSelection(address,doc.location())){"Publisher did not return this catalogue or work"}
+        return doc
+    }
+
+    private data class Card(val url:String,val title:String,val id:String?=null,val cover:String?=null)
+    private fun cards(doc:Document,source:Source,r:JSONObject):List<Card>{
+        val seen=linkedMapOf<String,Card>()
+        fun add(url:String?,title:String?,id:String?=null,cover:String?=null){
+            val exact=stable(doc.location(),url)?.takeIf{samePublisher(source.url,it)&&it!=doc.location()}?:return
+            val row=Card(exact,title?.trim()?.takeIf(String::isNotBlank)?:pathLeaf(exact),id?.takeIf(String::isNotBlank),stable(doc.location(),cover))
+            val old=seen[exact];if(old==null||old.title.isBlank())seen[exact]=row
+        }
+        for(node in structured(doc).filter{"ItemList" in types(it)}){
+            for(item in objects(node.opt("itemListElement"))){
+                val data=item.optJSONObject("item")?:item
+                add(subject(data)?:opt(item,"url"),opt(data,"name")?:opt(item,"name"),opt(data,"identifier"),opt(data,"thumbnailUrl"))
+            }
+        }
+        val selector=opt(r,"entrySelector")?:"a[rel~=bookmark],a[itemprop=url],article a[itemprop=mainEntityOfPage]"
+        for(element in doc.select(selector)){
+            if(element.closest(excludedSelector)!=null)continue
+            val anchor=if(element.hasAttr("href"))element else element.selectFirst("a[href]")?:continue
+            val id=opt(r,"workIdAttribute")?.let{element.attr(it).ifBlank{anchor.attr(it)}}
+            add(anchor.attr("href"),anchor.attr("title").ifBlank{anchor.text()},id,element.selectFirst("img[src]")?.attr("src"))
+        }
+        return seen.values.toList()
+    }
+    internal data class Candidate(val locator:String,val key:String,val mime:String,val sourcePage:String,val bytes:Long?,val sha:String?,
+                                 val label:String?,val role:String?,val language:String?,val duration:Double?,val relativePath:String?=null,val volumeOrdinal:Int?=null)
+    internal fun members(doc:Document,r:JSONObject,subjects:List<JSONObject>):List<Candidate>{
+        val result=linkedMapOf<String,Candidate>()
+        val locators=hashSetOf<String>()
+        fun add(raw:String?,key:String?,type:String?,name:String?,size:Long?,sha:String?,role:String?,lang:String?,seconds:Double?,relativePath:String?=null,volumeOrdinal:Int?=null){
+            val url=raw?.let{AdaptiveProviderUrl.resolve(doc.location(),it)}?:return
+            val m=mime(url,type)?:return
+            if(role?.lowercase() in setOf("preview","trailer","sample","thumbnail","excerpt"))return
+            // A stable source locator or independently named member is
+            // required. A signed CDN URL is never retained in the catalogue.
+            val id=key?.trim()?.takeIf{it.isNotBlank()&&!it.any(Char::isISOControl)&&(!it.contains("://")||safe(it))}?:url.takeIf(::safe)?:return
+            val item=Candidate(url,id,m,doc.location(),size?.takeIf{it>0},sha?.takeIf(extentPattern::matches)?.lowercase(),
+                name,role,lang,seconds,relativePath,volumeOrdinal)
+            // Distinct same-name media and cuts stay distinct. Ambiguous
+            // alternative locators for the same publisher slot are retained
+            // separately unless exact publisher byte digest proves equality.
+            if(!locators.add(url))return
+            val prior=result[id]
+            if(prior==null)result[id]=item
+            else if(prior.locator!=item.locator&&!(prior.sha!=null&&prior.sha==item.sha)){
+                result[id+"|"+digest(item.locator)]=item.copy(key=id+"|"+digest(item.locator))
+            }
+        }
+        fun visit(row:JSONObject){
+            if(types(row).any{it in mediaTypes}){
+                add(opt(row,"contentUrl"),opt(row,"identifier")?:opt(row,"@id"),opt(row,"encodingFormat"),opt(row,"name"),
+                    opt(row,"contentSize")?.toLongOrNull(),opt(row,"sha256"),opt(row,"additionalType"),opt(row,"inLanguage"),duration(row),opt(row,"path"),(opt(row,"volumeNumber")?:opt(row,"position"))?.toIntOrNull()?.takeIf{it>0})
+            }
+            // Only explicitly declared members of the selected work; no
+            // related/recommended works or thumbnailUrl promoted to original.
+            objects(row.opt("hasPart")).forEach(::visit)
+            objects(row.opt("associatedMedia")).forEach(::visit)
+        }
+        subjects.forEach(::visit)
+        val selected=opt(r,"memberSelector")?:mediaSelector
+        for(element in doc.select(selected)){
+            if(element.closest(excludedSelector)!=null)continue
+            val tag=element.normalName()
+            // Never promote preview image/srcset by a broad learned selector.
+            val raw=when{
+                element.hasAttr("data-original-url")->element.attr("data-original-url")
+                element.hasAttr("data-download-url")->element.attr("data-download-url")
+                element.hasAttr("data-file-url")->element.attr("data-file-url")
+                element.hasAttr("href")->element.attr("href")
+                element.hasAttr("content")&&element.attr("itemprop")=="contentUrl"->element.attr("content")
+                element.hasAttr("src")&&(tag in setOf("video","source","audio","track")||opt(r,"memberSelector")!=null)->element.attr("src")
+                else->null
+            }
+            val key=opt(r,"memberIdAttribute")?.let(element::attr)?.takeIf(String::isNotBlank)
+                ?:element.attr("data-original-id").takeIf(String::isNotBlank)
+            val role=element.attr("data-kind").ifBlank{element.attr("data-role")}.takeIf(String::isNotBlank)
+            val label=element.attr("download").ifBlank{element.attr("title")}.takeIf(String::isNotBlank)
+            val lang=if(tag=="track")element.attr("srclang") else element.attr("lang")
+            add(raw,key,element.attr("type").takeIf(String::isNotBlank),label,
+                element.attr("data-bytes").toLongOrNull(),element.attr("data-sha256"),role,lang.takeIf(String::isNotBlank),
+                element.attr("data-duration").toDoubleOrNull(),element.attr("data-relative-path").takeIf(String::isNotBlank),element.attr("data-volume-number").ifBlank{element.attr("data-position")}.toIntOrNull()?.takeIf{it>0})
+        }
+        return result.values.toList()
+    }
+    internal fun subjects(doc:Document):List<JSONObject>{
+        val all=structured(doc)
+        val exact=all.filter{row->subject(row)?.let{stable(doc.location(),it)}?.let{AdaptiveProviderUrl.sameSelection(doc.location(),it)}==true}
+        return exact.flatMap{listOf(it)+objects(it.opt("mainEntity"))}.ifEmpty{
+            // A single selected media entity on a page is usable only when
+            // it is the direct entity, rather than a list of search results.
+            all.filter{types(it).any{type->type in mediaTypes||type=="ImageGallery"}}.singleOrNull()?.let(::listOf).orEmpty()
+        }
+    }
+    private fun explicitKind(row:JSONObject?,doc:Document):String{
+        val source=opt(row?:JSONObject(),"additionalType")?:doc.selectFirst("[data-work-kind]")?.attr("data-work-kind")
+        val declared=source?.substringAfterLast('/')?.lowercase(Locale.ROOT)
+        return when(declared){
+            "excerpt","clip","sample","preview","trailer"->declared
+            "original","full","complete","standalone","release","episode"->"original"
+            else->"unknown"
+        }
+    }
+    private fun info(doc:Document,selected:List<JSONObject>):JSONObject{
+        val first=selected.firstOrNull()?:JSONObject()
+        val creator=tagged(first,"creator")?:tagged(first,"author")?:doc.selectFirst("meta[name=author]")?.attr("content")
+        val tags=(strings(first.opt("keywords"))+doc.select("a[rel=tag]").map(Element::text)).distinct()
+        val cover=stable(doc.location(),opt(first,"thumbnailUrl")?:doc.selectFirst("meta[property=og:image]")?.attr("content"))
+        return JSONObject().put("workUrl",doc.location()).put("tags",JSONArray(tags)).apply{
+            creator?.takeIf(String::isNotBlank)?.let{put("creator",it)}
+            cover?.let{put("cover",it)}
+            duration(first)?.let{put("durationSeconds",it)}
+            tagged(first,"partOfSeries")?.let{put("series",it)}
+            opt(first,"episodeNumber")?.let{put("episode",it)}
+            opt(first,"inLanguage")?.let{put("language",it)}
+            opt(first,"datePublished")?.let{put("publishedAt",it)}
+            opt(first,"dateModified")?.let{put("modifiedAt",it)}
+            opt(first,"identifier")?.let{put("publisherIdentity",it)}
+            for(key in listOf("position","volumeNumber","bookEdition","gamePlatform"))opt(first,key)?.let{put(key,it)}
+            val related=listOf("sequel","prequel","spinOff","adaptation","adaptationOf","isBasedOn","isPartOf","hasPart","citation","relatedLink").flatMap{key->
+                objects(first.opt(key)).mapNotNull{row->
+                    val declaredTypes=types(row)
+                    // hasPart in a media roster describes a required asset,
+                    // not another independently acquirable creative work.
+                    if(key=="hasPart"&&(declaredTypes.isEmpty()||declaredTypes.any{it in mediaTypes}))return@mapNotNull null
+                    stable(doc.location(),subject(row))?.let{url->
+                        JSONObject().put("relation",key).put("url",url).put("title",opt(row,"name"))
+                            .put("types",JSONArray(declaredTypes.toList()))
+                            .put("identifier",opt(row,"identifier")?:row.optJSONObject("identifier")?.optString("value"))
+                            .put("language",opt(row,"inLanguage")).put("sourceWorkUrl",doc.location()).apply{
+                                for(field in listOf("position","volumeNumber","bookEdition","gamePlatform"))opt(row,field)?.let{put(field,it)}
+                            }
+                    }
+                }
+            }
+            if(related.isNotEmpty())put("related",JSONArray(related))
+        }
+    }
+    private fun expectedCount(doc:Document,selected:List<JSONObject>,key:String):Int?=
+        selected.mapNotNull{it.opt(key)?.toString()?.toIntOrNull()?.takeIf{n->n>=0}}.distinct().singleOrNull()
+            ?:key.replace(Regex("[A-Z]")){"-"+it.value.lowercase(Locale.ROOT)}.let{attribute->
+                doc.selectFirst("[data-$attribute]")?.attr("data-$attribute")?.toIntOrNull()?.takeIf{it>=0}
+            }
+    private fun workMember(source:Source,workId:String,title:String,c:Candidate,index:Int):Member{
+        val identity=digest(source.id+"\n"+workId+"\n"+c.key)
+        val transient=!safe(c.locator)
+        val metadata=JSONObject().put("referer",c.sourcePage).put("memberKey",c.key).put("sourcePage",c.sourcePage).put("index",index)
+            .put("refreshLocator",transient)
+        if(source.module=="Books")c.volumeOrdinal?.let{metadata.put("volumeOrdinal",it)}
+        c.label?.let{metadata.put("title",it)};c.role?.let{metadata.put("role",it)};c.language?.let{metadata.put("language",it)};c.duration?.let{metadata.put("durationSeconds",it)}
+        val name=filename(c.label?.substringBeforeLast('.')?.takeIf{it.isNotBlank()}?:title,identity,extension(c.mime,c.locator))
+        val relative=c.relativePath?.takeIf{path->source.module in setOf("Games","3D Assets")&&path.split('/').all{
+            it.isNotBlank()&&it !in setOf(".","..")&&!it.contains(clean)&&!it.endsWith('.')
+        }}?:name
+        c.relativePath?.let{metadata.put("publisherRelativePath",relative.takeIf{path->path==it})}
+        return Member(identity,if(transient)c.sourcePage else c.locator,name,if(c.mime==manifestMime)"video/mp2t" else c.mime,c.bytes.takeUnless{c.mime==manifestMime},c.sha.takeUnless{c.mime==manifestMime},
+            if(c.mime==manifestMime)"hls-finite" else if(transient)"web-refresh" else "direct",metadata.toString(),relative)
+    }
+    private fun matchQuery(work:Work,query:String?):Boolean{
+        if(query.isNullOrBlank())return true
+        val row=JSONObject(work.metadata)
+        val text=(listOf(work.title,opt(row,"creator").orEmpty(),opt(row,"series").orEmpty(),opt(row,"episode").orEmpty(),
+            strings(row.opt("tags")).joinToString(" "))+work.members.map{it.mime}).joinToString(" ").lowercase(Locale.ROOT)
+        return query.lowercase(Locale.ROOT).split(Regex("\\s+")).filter(String::isNotBlank).all{text.contains(it)}
+    }
+    private fun inspect(context:Context,source:Source,card:Card,r:JSONObject,stop:()->Boolean):Work{
+        val first=page(context,source,card.url,stop)
+        val entities=subjects(first)
+        val data=info(first,entities)
+        val title=entities.firstNotNullOfOrNull{opt(it,"name")}?:first.selectFirst("h1")?.text()?.takeIf(String::isNotBlank)
+            ?:first.title().ifBlank{card.title}
+        // The landing selection stays stable across recovery. Publisher
+        // identifiers are retained as evidence, not silently substituted for
+        // the work key midway through a pending page.
+        val declared=card.url
+        card.id?.let{data.put("catalogueIdentity",it)}
+        val edition=entities.firstNotNullOfOrNull{opt(it,"version")}?:opt(r,"edition")?:"source-original"
+        val id=digest(source.id+"\n"+declared+"\n"+edition)
+        val observed=linkedMapOf<String,Candidate>();val visited=hashSetOf<String>();val locators=hashSetOf<String>()
+        val pageMembership=hashSetOf<String>()
+        var current:Document?=first
+        var blocked=false
+        while(current!=null){
+            active(stop)
+            val doc=checkNotNull(current)
+            if(!visited.add(doc.location())){blocked=true;break}
+            val actual=members(doc,r,subjects(doc))
+            val signature=digest(actual.joinToString("\n"){it.key})
+            if(actual.isEmpty()||!pageMembership.add(signature)){blocked=true;break}
+            for(item in actual){
+                if(!locators.add(item.locator))continue
+                val prior=observed[item.key]
+                if(prior==null)observed[item.key]=item
+                else if(prior.locator!=item.locator&&!(prior.sha!=null&&prior.sha==item.sha)){
+                    // A distinct explicit member with conflicting locator
+                    // cannot disappear merely because its slot label repeats.
+                    val key=item.key+"|"+digest(item.locator)
+                    observed.putIfAbsent(key,item.copy(key=key))
+                }
+            }
+            val next=opt(r,"memberNextSelector")?.let{selector->
+                val links=doc.select(selector).mapNotNull{stable(doc.location(),it.attr("href"))}.distinct()
+                if(links.size>1)AdaptiveProviderEngine.Continuation(blocked=true)
+                else AdaptiveProviderEngine.Continuation(links.singleOrNull())
+            }?:AdaptiveProviderEngine.continuation(doc,false,{samePublisher(source.url,it)})
+            if(next.blocked){blocked=true;break}
+            current=next.address?.let{address->
+                if(!safe(address)||!samePublisher(source.url,address)||!AdaptiveProviderEngine.paginationSibling(first.location(),address)){
+                    blocked=true;null
+                }else try{page(context,source,address,stop)}
+                catch(e:Exception){active(stop);blocked=true;null}
+            }
+        }
+        var adaptiveAuthority=false
+        if(observed.isEmpty()){
+            // Existing learned extraction remains useful for ordinary
+            // publishers that expose originals via a recognized custom
+            // layout instead of schema.org or explicit download links.
+            val native=try{AdaptiveProviderEngine(transport(context,source,stop),null,{samePublisher(source.url,it)})
+                .album(source.url,card.url,emptyList())}
+            catch(e:Exception){active(stop);null}
+            if(native!=null){
+                for(original in native.originals){
+                    val candidate=original.candidate
+                    val key=candidate.url.takeIf(::safe)?:continue
+                    observed[key]=Candidate(candidate.url,key,original.mime,candidate.page,original.expectedBytes,
+                        null,null,null,null,null)
+                }
+                visited.addAll(native.pages)
+                adaptiveAuthority=observed.size==native.originals.size&&observed.isNotEmpty()
+                if(adaptiveAuthority)blocked=false
+            }
+        }
+        val candidates=observed.values.toList()
+        val photos=candidates.count{it.mime.startsWith("image/")}
+        val videos=candidates.count{it.mime.startsWith("video/")||it.mime==manifestMime}
+        val expectedPhotos=expectedCount(first,entities,"photoCount")
+        val expectedVideos=expectedCount(first,entities,"videoCount")
+        val expectedTotal=expectedCount(first,entities,"numberOfItems")
+        val archiveOnly=source.module=="Cosplays"&&candidates.size==1&&candidates.single().mime=="application/zip"
+        data.put("photoCount",expectedPhotos?:photos).put("videoCount",expectedVideos?:videos)
+            .put("expectedPhotoCount",expectedPhotos).put("expectedVideoCount",expectedVideos).put("expectedTotal",expectedTotal)
+            .put("publisherPages",JSONArray(visited.toList()))
+        // A declared selected roster, exact explicit count or trusted site
+        // recipe may establish completeness. A thumbnail-only page never can.
+        val selectedRoster=entities.any{objects(it.opt("hasPart")).isNotEmpty()||objects(it.opt("associatedMedia")).isNotEmpty()||types(it).any{type->type in mediaTypes}&&opt(it,"contentUrl")!=null}
+        val authority=r.optBoolean("completeInventory")||selectedRoster||
+            (adaptiveAuthority&&(source.module!="Cosplays"||first.select("video,source[type^=video],[data-video-count]").isEmpty()))||expectedTotal!=null||
+            (source.module=="Cosplays"&&expectedPhotos!=null&&expectedVideos!=null)
+        val countsOkay=archiveOnly||((expectedPhotos==null||photos==expectedPhotos)&&(expectedVideos==null||videos==expectedVideos)&&
+            (expectedTotal==null||candidates.size==expectedTotal))
+        val complete=authority&&!blocked&&countsOkay&&candidates.isNotEmpty()&&
+            !(source.module=="Cosplays"&&!archiveOnly&&expectedPhotos==null&&expectedVideos==null&&!r.optBoolean("completeInventory")&&!selectedRoster&&!adaptiveAuthority)
+        val members=candidates.mapIndexedNotNull{index,c->
+            if(source.module in videoModules&&c.mime in subtitleTypes&&c.language?.lowercase(Locale.ROOT)?.let{it!="en"&&it!="eng"&&!it.startsWith("en-")}==true)null
+            else workMember(source,id,title,c,index)
+        }
+        data.put("declaredRosterComplete",complete).put("membershipDigest",digest(members.joinToString("\n"){it.id}))
+        val kind=if(source.module in videoModules){
+            val declaredKind=explicitKind(entities.firstOrNull(),first)
+            if(declaredKind=="unknown"&&r.optBoolean("completeWork"))"original" else declaredKind
+        }else "original"
+        return Work(id,source.id,source.module,title,source.id+":"+declared,edition,members,complete,data.toString(),kind,
+            required=source.module=="Cosplays")
+    }
+
+    private fun incomplete(source:Source,card:Card):Work{
+        val declared=card.url
+        val identity=source.id+":"+declared
+        val data=JSONObject().put("workUrl",card.url).put("cover",card.cover).put("inventoryState","unresolved")
+        val edition=opt(recipe(source),"edition")?:"source-original"
+        return Work(digest(source.id+"\n"+declared+"\n"+edition),source.id,source.module,card.title,identity,edition,
+            emptyList(),false,data.toString(),"unknown",required=source.module=="Cosplays")
+    }
+    private fun legacyWork(source:Source,adapter:SourceAdapter,gallery:GalleryRef,stop:()->Boolean):Work{
+        active(stop)
+        val (meta,files)=adapter.fetchGallery(gallery)
+        active(stop)
+        require(meta.canonicalUrl==gallery.canonicalUrl&&files.isNotEmpty())
+        val edition=opt(recipe(source),"edition")?:"source-original"
+        val id=digest(source.id+"\n"+gallery.canonicalUrl+"\n"+edition)
+        val seen=hashSetOf<String>()
+        val members=files.sortedBy{it.index}.mapNotNull{file->
+            if(!seen.add(file.stableId)||!safe(file.referer))return@mapNotNull null
+            val m=mime(file.url,file.mimeHint)?:return@mapNotNull null
+            // A legacy temporary bridge cannot be persisted as a permanent
+            // locator; require the new generic extractor to recover it.
+            if(!safe(file.url))return@mapNotNull null
+            val candidate=Candidate(file.url,file.stableId,m,file.referer,file.expectedOriginalBytes,null,null,null,null,null)
+            val actual=workMember(source,id,meta.title,candidate,file.index)
+            actual.copy(metadata=JSONObject(actual.metadata).apply{
+                file.expectedArchivePhotos?.let{put("expectedArchivePhotos",it)}
+                file.expectedOriginalWidth?.let{put("width",it)}
+                file.expectedOriginalHeight?.let{put("height",it)}
+                file.observedTag?.let{put("observedTag",it)}
+            }.toString())
+        }
+        val count=members.count{it.mime.startsWith("video/")}
+        val complete=members.size==files.size&&
+            (meta.expectedVideoCount==null||count==meta.expectedVideoCount)
+        val data=JSONObject().put("workUrl",meta.canonicalUrl).put("creator",meta.creator)
+            .put("tags",JSONArray(meta.tags)).put("publishedAt",meta.publishedAt)
+            .put("publisherPages",JSONArray(meta.pageUrls)).put("photoCount",members.count{it.mime.startsWith("image/")})
+            .put("videoCount",count).put("expectedVideoCount",meta.expectedVideoCount).put("declaredRosterComplete",complete)
+        return Work(id,source.id,source.module,meta.title,source.id+":"+gallery.canonicalUrl,edition,members,complete,
+            data.toString(),required=true)
+    }
+    private fun legacyPage(context:Context,source:Source,scope:Scope,cursor:String?,query:String?,stop:()->Boolean):Page?{
+        if(source.module!="Cosplays"||source.method !in setOf("adaptive","web","gallery","legacy-gallery")||
+            opt(recipe(source),"entrySelector")!=null||opt(recipe(source),"memberSelector")!=null)return null
+        val adapter=AdapterRegistry.forUrl(source.url,context)
+        if(adapter.source==SourceId.GENERIC||adapter !is PagedGallerySource)return null
+        // Existing first-party parser methods are called directly. Never
+        // start their service, ledger, scheduler, or publication path.
+        val entity=adapter.resolveEntity(source.url)
+        val root=adapter.listingRoots(entity).singleOrNull()?:return null
+        val binding=digest(source.id+"\nlegacy\n"+scope+"\n"+root+"\n"+query.orEmpty())
+        val state=cursor?.let{JSONObject(it)}?:JSONObject().put("binding",binding).put("next",root)
+            .put("pending",JSONArray()).put("seen",JSONArray())
+        require(state.getString("binding")==binding)
+        val pending=state.getJSONArray("pending").let{array->
+            (0 until array.length()).map{i->val row=array.getJSONObject(i)
+                GalleryRef(adapter.source,row.getString("id"),entity.stableId,row.getString("url"),row.getString("title"),opt(row,"publishedAt"))
+            }.associateByTo(linkedMapOf(),GalleryRef::stableId)
+        }
+        val seen=state.getJSONArray("seen").let{array->(0 until array.length()).map{array.getString(it)}.toMutableSet()}
+        val address=opt(state,"next")
+        var blocked=false
+        val batch=if(address!=null){
+            val listing=GalleryListing.read(adapter,entity,root,address)
+            val signature=digest(listing.rows.map{it.stableId}.distinct().sorted().joinToString("\n"))
+            if(!seen.add(signature)){blocked=true;emptyList()}
+            else{
+                for(row in listing.rows)pending.putIfAbsent(row.stableId,row)
+                blocked=listing.blocked
+                if(blocked)seen.remove(signature) else state.put("next",listing.next?:JSONObject.NULL)
+                listing.rows+listOfNotNull(pending.values.firstOrNull{prior->listing.rows.none{it.stableId==prior.stableId}})
+            }
+        }else listOfNotNull(pending.values.firstOrNull())
+        val works=batch.map{row->
+            active(stop)
+            val work=try{legacyWork(source,adapter,row,stop)}catch(e:Exception){active(stop);incomplete(source,Card(row.canonicalUrl,row.title,row.stableId))}
+            pending.remove(row.stableId)
+            if(!work.completeInventory)pending[row.stableId]=row
+            work
+        }
+        state.put("pending",JSONArray(pending.values.map{JSONObject().put("url",it.canonicalUrl).put("id",it.stableId).put("title",it.title).put("publishedAt",it.publishedAt)}))
+            .put("seen",JSONArray(seen.toList()))
+        val complete=opt(state,"next")==null&&pending.isEmpty()&&!blocked
+        return Page(works.filter{scope!=Scope.SEARCH||matchQuery(it,query)},if(complete)null else state.toString(),complete)
+    }
+
+    override fun discover(context:Context,source:Source,scope:Scope,cursor:String?,query:String?,stop:()->Boolean):Page{
+        active(stop)
+        require(AdaptiveProviderUrl.parse(source.url)!=null&&safe(source.url)){"Public HTTPS website required"}
+        val selectedUrl=query?.let{AdaptiveProviderUrl.parse(it)?.toString()}?.takeIf{samePublisher(source.url,it)&&safe(it)}
+        val exactSelection=selectedUrl?.takeIf{scope==Scope.OBJECTIVE||AdaptiveProviderUrl.sameSelection(source.url,it)}
+            ?:if(meta(source).optBoolean("transient"))source.url else null
+        if(exactSelection==null)legacyPage(context,source,scope,cursor,query,stop)?.let{return it}
+        val r=recipe(source)
+        val encoded=query?.let{URLEncoder.encode(it,"UTF-8")}
+        val objective=exactSelection
+        val search=if(scope==Scope.SEARCH&&encoded!=null)opt(r,"searchTemplate")?.takeIf{"{query}" in it}
+            ?.replace("{query}",encoded)?.let{stable(source.url,it)} else null
+        val root=objective?:search?:stable(source.url,if(scope==Scope.RELEASES)opt(r,"releaseUrl") else opt(r,"historyUrl"))?:source.url
+        require(samePublisher(source.url,root)){"Search or release discovery left the registered website"}
+        val binding=digest(source.id+"\n"+scope+"\n"+root+"\n"+query.orEmpty())
+        val retained=cursor?.let{JSONObject(it)}
+        if(retained!=null)require(retained.getString("binding")==binding){"Catalogue continuation belongs to another request"}
+        val state=retained?:JSONObject().put("binding",binding).put("next",root).put("seen",JSONArray()).put("pending",JSONArray())
+        fun restoreCards(rows:JSONArray)= (0 until rows.length()).map{i->
+            val row=rows.getJSONObject(i);Card(row.getString("url"),row.getString("title"),opt(row,"id"),opt(row,"cover"))
+        }
+        fun cardJson(card:Card)=JSONObject().put("url",card.url).put("title",card.title).put("id",card.id).put("cover",card.cover)
+        val pending=restoreCards(state.getJSONArray("pending")).associateByTo(linkedMapOf(),Card::url)
+        val seen=state.getJSONArray("seen").let{array->(0 until array.length()).map{array.getString(it)}.toMutableSet()}
+        val workRows=linkedMapOf<String,Work>()
+        var listingBlocked=false
+        val address=opt(state,"next")
+        if(address!=null){
+            require(samePublisher(source.url,address)&&safe(address))
+            val direct=mime(address)
+            if(direct!=null&&address==root){
+                val title=pathLeaf(address).substringBeforeLast('.').ifBlank{source.title}
+                val edition=opt(r,"edition")?:"source-original"
+                val id=digest(source.id+"\n"+address+"\n"+edition)
+                val member=workMember(source,id,title,Candidate(address,address,direct,address,null,null,null,"original",null,null),0)
+                val work=Work(id,source.id,source.module,title,source.id+":"+address,edition,listOf(member),true,
+                    JSONObject().put("workUrl",address).toString(),"original",required=source.module=="Cosplays")
+                return Page(listOf(work).filter{scope!=Scope.SEARCH||exactSelection!=null||matchQuery(it,query)},null,true)
+            }
+            val doc=page(context,source,address,stop)
+            var found=if(exactSelection!=null)listOf(Card(address,doc.title().ifBlank{source.title})) else cards(doc,source,r)
+            var learnedNext:AdaptiveProviderEngine.Continuation?=if(exactSelection!=null)AdaptiveProviderEngine.Continuation(explicitEnd=true) else null
+            if(found.isEmpty()&&members(doc,r,subjects(doc)).isNotEmpty()){
+                // A selected media page is one work, not a subscription.
+                found=listOf(Card(address,doc.title().ifBlank{source.title}))
+                learnedNext=AdaptiveProviderEngine.Continuation(explicitEnd=true)
+            }else if(found.isEmpty()){
+                // Reuse the established adaptive parser/verification
+                // mechanism as an inspection method, not its old DB/queue.
+                val adaptive=try{
+                    AdaptiveProviderEngine(transport(context,source,stop),null,{samePublisher(source.url,it)})
+                        .catalog(address,emptyList(),continuation=address!=root)
+                }catch(e:Exception){active(stop);throw IOException("Publisher catalogue structure could not be established",e)}
+                found=adaptive.entries.map{Card(it.url,it.title,cover=it.preview?.takeIf(::safe))}
+                learnedNext=AdaptiveProviderEngine.Continuation(adaptive.next,adaptive.continuationBlocked,adaptive.explicitEnd)
+            }
+            val signature=digest(found.map{it.url}.distinct().sorted().joinToString("\n"))
+            if(found.isEmpty()||!seen.add(signature)){
+                listingBlocked=true
+            }else{
+                for(card in found)pending.putIfAbsent(card.url,card)
+                val next=learnedNext?:opt(r,"nextSelector")?.let{selector->
+                    val links=doc.select(selector).mapNotNull{stable(doc.location(),it.attr("href"))}.distinct()
+                    if(links.size>1)AdaptiveProviderEngine.Continuation(blocked=true)
+                    else AdaptiveProviderEngine.Continuation(links.singleOrNull(),explicitEnd=links.isEmpty()&&r.optBoolean("completeHistory"))
+                }?:AdaptiveProviderEngine.continuation(doc,true,{samePublisher(source.url,it)})
+                listingBlocked=next.blocked
+                val following=next.address?.takeIf{samePublisher(source.url,it)&&safe(it)&&AdaptiveProviderEngine.paginationSibling(root,it)}
+                if(next.address!=null&&following==null)listingBlocked=true
+                if(!listingBlocked)state.put("next",following?:JSONObject.NULL)
+            }
+            if(listingBlocked){
+                // This cursor remains retryable; repeated membership is
+                // not proof that the publisher's history has been exhausted.
+                seen.remove(signature)
+                state.put("next",address)
+            }
+            // A finite observed page can be consumed concurrently with other
+            // websites. Detail failures stay pending rather than preventing
+            // subsequent listing pages from being recorded.
+            val preferred=found.map{it.url}.toSet()
+            val assess=pending.entries.filter{it.key in preferred}
+            val older=pending.entries.firstOrNull{it.key !in preferred}
+            val batch=assess.map{it.value}+listOfNotNull(older?.value)
+            for(card in batch){
+                active(stop)
+                val work=try{inspect(context,source,card,r,stop)}catch(e:Exception){active(stop);incomplete(source,card)}
+                workRows[work.id]=work
+                if(work.completeInventory)pending.remove(card.url)
+            }
+        }else{
+            // After a complete listing pass, reattempt a retained unresolved
+            // selection. Move it to the tail so one bad host cannot starve
+            // another work on that registered site.
+            pending.values.firstOrNull()?.let{card->
+                active(stop)
+                val work=try{inspect(context,source,card,r,stop)}catch(e:Exception){active(stop);incomplete(source,card)}
+                workRows[work.id]=work
+                pending.remove(card.url)
+                if(!work.completeInventory)pending[card.url]=card
+            }
+        }
+        state.put("seen",JSONArray(seen.toList())).put("pending",JSONArray(pending.values.map(::cardJson)))
+        val complete=opt(state,"next")==null&&pending.isEmpty()&&!listingBlocked
+        return Page(workRows.values.filter{scope!=Scope.SEARCH||exactSelection!=null||matchQuery(it,query)},if(complete)null else state.toString(),complete)
+    }
+
+    /** Specialist complete inventory may resolve an initially pending
+     * generic landing page (e.g. book chapters). Remove only those exact
+     * URLs; leave all other pending work and listing history intact. */
+    internal fun acceptSpecialistCompletion(page:Page,completedUrls:Set<String>):Page{
+        if(completedUrls.isEmpty()||page.nextCursor==null)return page
+        val state=runCatching{JSONObject(page.nextCursor)}.getOrNull()?.takeIf{it.has("pending")&&it.has("binding")}?:return page
+        val rows=state.getJSONArray("pending")
+        val pending=JSONArray((0 until rows.length()).map(rows::getJSONObject).filter{it.getString("url") !in completedUrls})
+        state.put("pending",pending)
+        val complete=opt(state,"next")==null&&pending.length()==0
+        return page.copy(nextCursor=if(complete)null else state.toString(),complete=complete)
+    }
+
+    private fun currentLocator(context:Context,source:Source,member:Member,stop:()->Boolean):String{
+        val data=JSONObject(member.metadata)
+        if(!data.optBoolean("refreshLocator"))return member.url
+        val selected=opt(data,"sourcePage")?:error("Deferred original has no publisher page")
+        val key=opt(data,"memberKey")?:error("Deferred original has no source member identity")
+        val doc=page(context,source,selected,stop)
+        val match=members(doc,recipe(source),subjects(doc)).singleOrNull{it.key==key}
+            ?:throw IOException("Selected original has changed or its exact member is unavailable")
+        require(member.sha256==null||match.sha==member.sha256){"Publisher source digest changed"}
+        return match.locator
+    }
+    private fun hashPrefix(file:File,length:Long,stop:()->Boolean):MessageDigest{
+        require(length>=0&&file.length()>=length)
+        val sha=MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use{input->
+            val buffer=ByteArray(256*1024);var remaining=length
+            while(remaining>0){
+                active(stop)
+                val n=input.read(buffer,0,minOf(remaining,buffer.size.toLong()).toInt())
+                require(n>0){"Original prefix changed during verification"}
+                remaining-=n;sha.update(buffer,0,n)
+            }
+        }
+        return sha
+    }
+    private fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it.toInt() and 255)}
+    private fun hash(file:File,stop:()->Boolean)=hex(hashPrefix(file,file.length(),stop).digest())
+    private fun checkpointHash(sha:MessageDigest):String?=runCatching{hex((sha.clone() as MessageDigest).digest())}.getOrNull()
+    private fun writeReceipt(file:File,row:JSONObject){
+        val atomic=android.util.AtomicFile(file);val out=atomic.startWrite()
+        try{out.write(row.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(out)}
+        catch(e:Throwable){atomic.failWrite(out);throw e}
+    }
+    private fun readReceipt(file:File):JSONObject?=runCatching{JSONObject(android.util.AtomicFile(file).readFully().toString(Charsets.UTF_8))}.getOrNull()
+    private fun atomically(from:File,to:File){
+        require(from.parentFile==to.parentFile&&from.isFile&&!to.exists())
+        if(!from.renameTo(to))throw IOException("Completed original could not enter private staging")
+    }
+
+    private fun verifyPayload(file:File,media:MediaRef?,format:String,stop:()->Boolean){
+        active(stop)
+        require(file.isFile&&file.length()>0)
+        if(format in subtitleTypes){
+            val timing=Regex("""\d{2}:\d{2}:\d{2}[,.]\d{3}\s+-->\s+\d{2}:\d{2}:\d{2}[,.]\d{3}|\d{2}:\d{2}\.\d{3}\s+-->\s+\d{2}:\d{2}\.\d{3}""")
+            var header=false;var timestamps=false;var first=true
+            file.inputStream().bufferedReader(Charsets.UTF_8).useLines{lines->lines.forEach{line->
+                active(stop)
+                require(!line.contains('\u0000')&&!line.trimStart().startsWith("<html",true))
+                if(first){header=if(format=="text/vtt")line.trimStart('\uFEFF').startsWith("WEBVTT") else line.trim().toIntOrNull()!=null;first=false}
+                if(timing.containsMatchIn(line))timestamps=true
+            }}
+            require(header&&timestamps){"Source has no recognizable subtitle timeline"}
+        }else if(media!=null)AdaptiveProviderTransport.verifyFile(file,media)
+        else verifyVideo(file,null)
+        active(stop)
+    }
+    private fun verifyVideo(file:File,expectedSeconds:Double?){
+        val reader=android.media.MediaMetadataRetriever()
+        try{
+            file.inputStream().use{reader.setDataSource(it.fd)}
+            val duration=reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0
+            val width=reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()?:0
+            require(duration>0&&width>0){"Complete video stream is not independently playable"}
+            if(expectedSeconds!=null)require(kotlin.math.abs(duration/1000.0-expectedSeconds)<=2.0){"Saved stream duration differs from complete source playlist"}
+        }finally{reader.release()}
+    }
+
+    override fun retrieve(context:Context,source:Source,work:Work,member:Member,destination:File,stop:()->Boolean):File{
+        active(stop)
+        require(member.id in work.members.map(Member::id)&&destination.canonicalFile==destination.absoluteFile&&destination.parentFile?.isDirectory==true)
+        if(SiteSession.explicitlyDisconnected(context,source.url))throw IOException("Website session has been disconnected")
+        val locator=currentLocator(context,source,member,stop)
+        val details=JSONObject(member.metadata)
+        val referer=opt(details,"referer")?:opt(JSONObject(work.metadata),"workUrl")?:source.url
+        require(safe(referer)&&AdaptiveProviderUrl.sameProvider(source.url,referer))
+        val mediaType=member.mime
+        if(member.method=="hls-finite")return finiteStream(context,source,locator,referer,destination,stop)
+        val mediaKind=kind(mediaType)
+        val worker=transport(context,source,stop)
+        val subtitle=mediaType in subtitleTypes
+        val probed=if(subtitle)null else (worker.verify(AdaptiveCandidate(locator,referer,mediaKind,fileFormat=AdaptiveFileFormat.fromMime(mediaType)))
+            ?:throw IOException("Publisher does not expose a verified original of the selected type"))
+        if(probed!=null){
+            require(probed.mime==mediaType){
+                "Publisher original format differs from the selected member"
+            }
+            if(member.bytes!=null&&probed.expectedBytes!=null)require(member.bytes==probed.expectedBytes){"Original extent differs from recorded membership"}
+        }
+        val expected=member.bytes?:probed?.expectedBytes
+        val media=MediaRef(SourceId.ADAPTIVE,member.id,work.id,details.optInt("index"),locator,locator,referer,
+            probed?.mime?:mediaType,mediaKind,expectedOriginalWidth=probed?.width,expectedOriginalHeight=probed?.height,
+            expectedOriginalBytes=expected,observedTag=probed?.observedTag)
+        if(destination.isFile){
+            // A prior replacement's local sidecar never grants ownership.
+            // Reverify complete bytes against the exact selected member.
+            val seal=File(destination.parentFile,destination.name+".verified")
+            val known=readReceipt(seal)
+            if(known!=null&&known.optString("member")==member.id&&known.optLong("bytes")==destination.length()&&
+                known.optString("sha256")==hash(destination,stop)&&
+                (probed?.observedTag==null||known.optString("observedTag")==probed.observedTag)&&
+                (member.sha256==null||known.optString("sha256").equals(member.sha256,true))&&
+                (expected==null||expected==destination.length())){
+                verifyPayload(destination,if(subtitle)null else media,mediaType,stop);return destination
+            }
+            throw IOException("Existing unverified destination requires separate staging recovery")
+        }
+        val part=File(destination.parentFile,destination.name+".download.part")
+        val journal=File(destination.parentFile,destination.name+".download.pin")
+        val ready=readReceipt(File(destination.parentFile,destination.name+".verified"))
+        if(part.isFile&&ready!=null&&ready.optString("member")==member.id&&ready.optLong("bytes")==part.length()&&
+            ready.optString("sha256")==hash(part,stop)&&(expected==null||expected==part.length())&&
+            (probed?.observedTag==null||ready.optString("observedTag")==probed.observedTag)&&
+            (member.sha256==null||ready.optString("sha256").equals(member.sha256,true))){
+            verifyPayload(part,if(subtitle)null else media,mediaType,stop);atomically(part,destination);journal.delete();return destination
+        }
+        val retained=readReceipt(journal)
+        var prefixDigest:MessageDigest?=null
+        val pin=retained?.takeIf{part.isFile&&it.optString("member")==member.id&&it.optLong("offset") in 1L..part.length()}
+            ?.let{row->
+                val pinned=GalleryRangePin(row.getLong("offset"),row.getLong("total"),row.getString("etag"),row.getString("urlHash"))
+                if(!GalleryRangePolicy.strong(pinned.etag)||pinned.offset !in 1L until pinned.total||
+                    (expected!=null&&pinned.total!=expected)||(probed?.observedTag!=null&&probed.observedTag!=pinned.etag))null
+                else{
+                    val state=hashPrefix(part,pinned.offset,stop)
+                    val check=checkpointHash(state)
+                    if((check?:hex(state.digest()))!=row.getString("sha256"))null
+                    else{
+                        prefixDigest=if(check!=null)state else hashPrefix(part,pinned.offset,stop)
+                        // A process death may leave an unjournaled suffix.
+                        // Retain every previously sealed byte, discard only
+                        // the unverified suffix of this disposable staging.
+                        RandomAccessFile(part,"rw").use{it.setLength(pinned.offset);it.fd.sync()}
+                        pinned
+                    }
+                }
+            }
+        var resumePin:GalleryRangePin?=null
+        try{
+            worker.open(media,pin).use{response->
+                active(stop)
+                val append=pin!=null&&GalleryRangePolicy.matches(pin,response)
+                require(response.statusCode==200||append){"Original returned an unverified partial response"}
+                val total=if(append)checkNotNull(pin).total else expected?:response.contentLength.takeIf{it>0}
+                if(total!=null&&response.statusCode==200&&response.contentLength>=0)require(response.contentLength==total)
+                val begin=if(append)checkNotNull(pin).offset else 0L
+                val effectiveTotal=total?:-1L
+                if(total!=null)GalleryRangePolicy.requireSpace(destination.parentFile!!.usableSpace,total-begin,if(append)0 else part.length())
+                resumePin=if(append)pin else total?.let{GalleryRangePolicy.newPin(response,it)}
+                if(!append&&!subtitle)GalleryRangePolicy.replacementPrefix(response.input,effectiveTotal,mediaKind,
+                    AdaptiveFileFormat.fromMime(media.mimeHint),{active(stop)})
+                if(!append)journal.delete()
+                RandomAccessFile(part,"rw").use{out->
+                    if(!append)out.setLength(0)
+                    out.seek(begin);val buffer=ByteArray(256*1024);var bytes=begin;var sealed=begin
+                    val running=if(append)checkNotNull(prefixDigest) else MessageDigest.getInstance("SHA-256")
+                    fun checkpoint(){
+                        val validator=resumePin?:return
+                        if(bytes<=sealed||bytes>=validator.total)return
+                        val digest=checkpointHash(running)?:return
+                        out.fd.sync()
+                        writeReceipt(journal,JSONObject().put("member",member.id).put("offset",bytes)
+                            .put("total",validator.total).put("etag",validator.etag).put("urlHash",validator.urlHash).put("sha256",digest))
+                        sealed=bytes
+                    }
+                    try{
+                        while(true){
+                            active(stop)
+                            val n=response.input.read(buffer);if(n<0)break;if(n==0)continue
+                            if(total==null)GalleryRangePolicy.requireSpace(destination.parentFile!!.usableSpace,n.toLong())
+                            bytes=Math.addExact(bytes,n.toLong())
+                            if(total!=null&&bytes>total)throw IOException("Original exceeds its proven extent")
+                            out.write(buffer,0,n);running.update(buffer,0,n)
+                            if(bytes-sealed>=8L*1024*1024)checkpoint()
+                        }
+                        out.fd.sync()
+                        require(bytes>0&&(total==null||bytes==total)){"Original ended before its proven extent"}
+                    }finally{checkpoint()}
+                }
+            }
+            verifyPayload(part,if(subtitle)null else media,mediaType,stop)
+            val sha=hash(part,stop)
+            require(member.sha256==null||member.sha256.equals(sha,true)){"Publisher source digest mismatch"}
+            writeReceipt(File(destination.parentFile,destination.name+".verified"),JSONObject().put("member",member.id).put("bytes",part.length()).put("sha256",sha).put("observedTag",probed?.observedTag))
+            atomically(part,destination)
+            journal.delete()
+            return destination
+        }catch(e:Exception){
+            // Exact durable checkpoints were sealed while the output was
+            // open. Never reinterpret an unsealed tail after a failure.
+            throw e
+        }
+    }
+
+    internal data class Segment(val url:String,val seconds:Double)
+    private fun readManifest(context:Context,source:Source,url:String,referer:String,stop:()->Boolean):Pair<String,String>{
+        val request=MediaRef(SourceId.ADAPTIVE,digest(url),"playlist",0,url,url,referer,manifestMime,MediaKind.FILE)
+        return transport(context,source,stop).open(request).use{response->
+            require(response.statusCode==200&&response.contentRange==null){"Partial stream playlist"}
+            val max=(Runtime.getRuntime().maxMemory()/32).coerceAtLeast(64*1024L)
+            val output=java.io.ByteArrayOutputStream()
+            val buffer=ByteArray(32*1024);var bytes=0L
+            while(true){active(stop);val n=response.input.read(buffer);if(n<0)break;if(n==0)continue
+                bytes+=n;require(bytes<=max){"Stream playlist exceeds actual available inspection memory"};output.write(buffer,0,n)}
+            require(response.contentLength<0||bytes==response.contentLength){"Incomplete stream playlist"}
+            val raw=output.toString("UTF-8")
+            require(raw.trimStart('\uFEFF').startsWith("#EXTM3U")){"Publisher returned no HLS playlist"}
+            raw to response.finalUrl
+        }
+    }
+    internal fun finiteSegments(raw:String,address:String):List<Segment>{
+        val lines=raw.lineSequence().map(String::trim).filter(String::isNotBlank).toList()
+        require(lines.any{it=="#EXT-X-ENDLIST"}&&lines.none{line->
+            line.startsWith("#EXT-X-STREAM-INF")||line.startsWith("#EXT-X-BYTERANGE")||
+                line.startsWith("#EXT-X-MAP")||line.startsWith("#EXT-X-DISCONTINUITY")||
+                line.startsWith("#EXT-X-KEY:")&&!line.substringAfter(':').startsWith("METHOD=NONE")
+        }){"Only a complete, unencrypted, independently playable finite transport-stream rendition is supported by this method"}
+        var duration:Double?=null
+        val segments=ArrayList<Segment>()
+        for(line in lines){
+            if(line.startsWith("#EXTINF:")){
+                require(duration==null)
+                duration=line.substringAfter(':').substringBefore(',').toDoubleOrNull()?.takeIf{it>0&&it.isFinite()}
+                    ?:throw IOException("Invalid HLS fragment duration")
+            }else if(!line.startsWith('#')){
+                val seconds=duration?:throw IOException("Stream member lacks exact duration")
+                val url=AdaptiveProviderUrl.resolve(address,line)?:throw IOException("Invalid HLS fragment locator")
+                require(AdaptiveProviderUrl.parse(url)?.host==AdaptiveProviderUrl.parse(address)?.host){"Fragment redirects outside the selected stream origin"}
+                segments+=Segment(url,seconds);duration=null
+            }
+        }
+        require(duration==null&&segments.isNotEmpty())
+        return segments
+    }
+    /** A master inventory represents editions of the same publisher
+     * stream, unlike unrelated same-title uploads. Select the highest
+     * advertised self-contained rendition whose actual finite media law
+     * verifies. Never discard an independent audio/subtitle group. */
+    private fun selectedPlaylist(context:Context,source:Source,locator:String,referer:String,stop:()->Boolean):Triple<String,String,List<Segment>>{
+        val (master,address)=readManifest(context,source,locator,referer,stop)
+        if(!master.contains("#EXT-X-STREAM-INF:"))return Triple(master,address,finiteSegments(master,address))
+        val lines=master.lineSequence().map(String::trim).filter(String::isNotBlank).toList()
+        val attr=Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]+)""")
+        fun attributes(line:String)=attr.findAll(line.substringAfter(':')).associate{it.groupValues[1] to it.groupValues[2].trim('"')}
+        val separateAudio=lines.filter{it.startsWith("#EXT-X-MEDIA:")}.map(::attributes)
+            .filter{it["TYPE"]=="AUDIO"&&!it["URI"].isNullOrBlank()}.mapNotNull{it["GROUP-ID"]}.toSet()
+        val separateSubtitles=lines.filter{it.startsWith("#EXT-X-MEDIA:")}.map(::attributes)
+            .filter{it["TYPE"]=="SUBTITLES"&&!it["URI"].isNullOrBlank()}.mapNotNull{it["GROUP-ID"]}.toSet()
+        data class Variant(val address:String,val area:Long,val bitrate:Long)
+        val variants=ArrayList<Variant>()
+        for(i in lines.indices){
+            val line=lines[i];if(!line.startsWith("#EXT-X-STREAM-INF:"))continue
+            val data=attributes(line)
+            if(data["AUDIO"]?.let{it in separateAudio}==true||data["SUBTITLES"]?.let{it in separateSubtitles}==true)continue
+            val next=lines.getOrNull(i+1)?.takeUnless{it.startsWith('#')}?:continue
+            val url=AdaptiveProviderUrl.resolve(address,next)?:continue
+            if(AdaptiveProviderUrl.parse(url)?.host!=AdaptiveProviderUrl.parse(address)?.host)continue
+            val dimensions=data["RESOLUTION"]?.split('x')
+            val area=dimensions?.takeIf{it.size==2}?.let{values->
+                val w=values[0].toLongOrNull()?.takeIf{it in 1L..Int.MAX_VALUE.toLong()}
+                val h=values[1].toLongOrNull()?.takeIf{it in 1L..Int.MAX_VALUE.toLong()}
+                if(w!=null&&h!=null)w*h else 0L
+            }?:0L
+            val bitrate=(data["AVERAGE-BANDWIDTH"]?:data["BANDWIDTH"])?.toLongOrNull()?.takeIf{it>0}?:continue
+            variants+=Variant(url,area,bitrate)
+        }
+        for(variant in variants.distinctBy{it.address}.sortedWith(compareByDescending<Variant>{it.area}.thenByDescending{it.bitrate})){
+            active(stop)
+            val (media,url)=readManifest(context,source,variant.address,referer,stop)
+            // Unsupported media shape is not proof of missing content; a
+            // different publisher-declared self-contained rendition may be
+            // supported. A genuine connection/authorization error is not
+            // silently treated as a lower-quality fallback.
+            val segments=try{finiteSegments(media,url)}catch(e:IllegalArgumentException){continue}
+            return Triple(master+"\n"+media,url,segments)
+        }
+        throw IOException("The selected master has no verified complete self-contained transport-stream rendition")
+    }
+    private fun finiteStream(context:Context,source:Source,locator:String,referer:String,destination:File,stop:()->Boolean):File{
+        val route=com.asterion.videoflow.NetworkRoute.bindSystemAcquisition(context,source.url,locator)
+        val (manifest,_,segments)=selectedPlaylist(context,source,locator,referer,stop)
+        val identity=digest(manifest)
+        val dir=File(destination.parentFile,destination.name+".segments")
+        require(dir.canonicalFile==dir.absoluteFile&&(dir.isDirectory||dir.mkdirs()))
+        val assembled=File(destination.parentFile,destination.name+".stream.part")
+        val verified=File(destination.parentFile,destination.name+".stream.verified")
+        if(destination.isFile){
+            val seal=runCatching{JSONObject(verified.readText())}.getOrNull()
+            require(seal!=null&&seal.optString("playlist")==identity&&seal.optString("sha256")==hash(destination,stop)&&
+                seal.optLong("bytes")==destination.length()){"Existing stream is not the selected complete rendition"}
+            verifyVideo(destination,segments.sumOf{it.seconds});return destination
+        }
+        val files=segments.mapIndexed{index,segment->
+            active(stop);route.checkCurrent();route.requireSameRoute(segment.url)
+            val slot=digest(identity+"\n"+index+"\n"+segment.url)
+            val file=File(dir,slot);val seal=File(dir,slot+".json")
+            val prior=runCatching{JSONObject(seal.readText())}.getOrNull()
+            if(file.isFile&&prior!=null&&prior.optLong("bytes")==file.length()&&prior.optString("sha256")==hash(file,stop))return@mapIndexed file
+            val part=File(dir,slot+".part");if(part.exists())require(part.delete())
+            val media=MediaRef(SourceId.ADAPTIVE,slot,"playlist",index,segment.url,segment.url,referer,"video/mp2t",MediaKind.VIDEO)
+            transport(context,source,stop).open(media).use{response->
+                require(response.statusCode==200&&response.contentRange==null)
+                if(response.contentLength>0)GalleryRangePolicy.requireSpace(dir.usableSpace,response.contentLength)
+                java.io.FileOutputStream(part).use{out->
+                    val packet=ByteArray(188)
+                    var bytes=0L
+                    while(true){
+                        active(stop)
+                        val first=response.input.read()
+                        if(first<0)break
+                        require(first==0x47){"Stream fragment was not an MPEG transport packet"}
+                        packet[0]=first.toByte()
+                        var offset=1
+                        while(offset<packet.size){val count=response.input.read(packet,offset,packet.size-offset)
+                            if(count<0)throw IOException("Incomplete HLS transport packet");if(count>0)offset+=count}
+                        if(response.contentLength<=0&&bytes%(188L*1024)==0L)GalleryRangePolicy.requireSpace(dir.usableSpace,188L*1024)
+                        out.write(packet);bytes+=packet.size
+                    }
+                    require(bytes>0&&(response.contentLength<0||bytes==response.contentLength)){"Fragment ended before its proven extent"}
+                    out.fd.sync()
+                }
+            }
+            if(file.exists())require(file.delete())
+            atomically(part,file)
+            seal.writeText(JSONObject().put("bytes",file.length()).put("sha256",hash(file,stop)).toString())
+            file
+        }
+        active(stop);route.checkCurrent()
+        val total=files.fold(0L){sum,f->Math.addExact(sum,f.length())}
+        GalleryRangePolicy.requireSpace(destination.parentFile!!.usableSpace,total,assembled.length())
+        java.io.FileOutputStream(assembled).use{out->
+            val buffer=ByteArray(256*1024);var bytes=0L
+            for(file in files)file.inputStream().buffered().use{input->
+                while(true){active(stop);val n=input.read(buffer);if(n<0)break;if(n>0){out.write(buffer,0,n);bytes+=n}}
+            }
+            require(bytes==total);out.fd.sync()
+        }
+        verifyVideo(assembled,segments.sumOf{it.seconds})
+        val sha=hash(assembled,stop)
+        verified.writeText(JSONObject().put("playlist",identity).put("bytes",assembled.length()).put("sha256",sha).toString())
+        atomically(assembled,destination)
+        // The common agent owns the completed original from this point.
+        // Remove only the local transport fragments, never the source or a
+        // remote original.
+        dir.deleteRecursively()
+        return destination
+    }
+
+    override fun outputs(context:Context,source:Source,work:Work,files:Map<String,File>,directory:File,stop:()->Boolean):List<Output>{
+        if(work.module!="Cosplays")return super<Adapter>.outputs(context,source,work,files,directory,stop)
+        val result=ArrayList<Output>()
+        val hashes=hashMapOf<String,Int>()
+        val expected=JSONObject(work.metadata)
+        for(member in work.members){
+            active(stop)
+            val file=checkNotNull(files[member.id])
+            if(member.mime.startsWith("image/")||member.mime.startsWith("video/")){
+                val sha=hash(file,stop)
+                if(!hashes.containsKey(sha)){hashes[sha]=result.size;result+=Output(file,member.name,member.mime,"Cosplays",listOf(member.id),member.name)}
+                else{
+                    // One exact physical file fulfils every logical member.
+                    val at=hashes.getValue(sha)
+                    require(at>=0);val old=result[at];result[at]=old.copy(memberIds=old.memberIds+member.id)
+                }
+                continue
+            }
+            require(member.mime=="application/zip"){"Flat Cosplay delivery requires verified original photos/videos or an intact ZIP of those originals"}
+            val folder=File(directory,"expanded-"+member.id)
+            require(folder.canonicalFile==folder.absoluteFile&&(folder.isDirectory||folder.mkdirs()))
+            var count=0;var photos=0;var videos=0
+            ZipFile(file).use{archive->
+                val names=hashSetOf<String>()
+                for(entry in archive.entries().asSequence()){
+                    active(stop)
+                    if(entry.isDirectory)continue
+                    // Archive member names are identity inputs only. Never
+                    // resolve them as local paths or create archive subfolders.
+                    val name=entry.name
+                    require(!name.startsWith("/")&&!name.startsWith("\\")&&name.split('/','\\').none{it==".."||it=="."}&&
+                        !name.contains('\u0000')&&names.add(name)){"Unsafe or ambiguous source archive member"}
+                    val m=mime("https://archive.invalid/"+URI(null,null,"/"+name.substringAfterLast('/'),null).rawPath.trimStart('/'))?:continue
+                    if(!m.startsWith("image/")&&!m.startsWith("video/"))continue
+                    require(entry.size>0&&entry.crc>=0){"Source archive contains an unverified media member extent"}
+                    val id=digest(member.id+"\n"+name)
+                    val outputName=filename(name.substringAfterLast('/').substringBeforeLast('.'),id,extension(m,"https://archive.invalid/"+URI(null,null,"/"+name.substringAfterLast('/'),null).rawPath.trimStart('/')))
+                    val target=File(folder,outputName);val part=File(folder,outputName+".part")
+                    val crc=CRC32()
+                    GalleryRangePolicy.requireSpace(folder.usableSpace,entry.size,part.length())
+                    archive.getInputStream(entry).buffered().use{input->java.io.FileOutputStream(part).use{out->
+                        val buffer=ByteArray(256*1024);var nBytes=0L
+                        while(true){active(stop);val n=input.read(buffer);if(n<0)break;if(n==0)continue
+                            nBytes+=n;require(nBytes<=entry.size);crc.update(buffer,0,n);out.write(buffer,0,n)}
+                        require(nBytes==entry.size&&crc.value==entry.crc){"Source archive media failed extent or CRC verification"}
+                        out.fd.sync()
+                    }}
+                    val prefix=part.inputStream().use{it.readNBytes(AdaptiveProviderTransport.PROBE_BYTES)}
+                    OriginalPayloadVerifier.verifyArchiveMember(kind(m),part.length(),entry.size,prefix,prefix.size)
+                    if(m.startsWith("image/")){
+                        val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                        android.graphics.BitmapFactory.decodeFile(part.path,bounds)
+                        require(bounds.outWidth>0&&bounds.outHeight>0)
+                        android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(part)){decoder,_,_->
+                            decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                            decoder.setOnPartialImageListener{false}
+                            decoder.setTargetSampleSize(Integer.highestOneBit((maxOf(bounds.outWidth,bounds.outHeight)/512).coerceAtLeast(1)))
+                        }.recycle();photos++
+                    }else{verifyVideo(part,null);videos++}
+                    count++
+                    val sha=hash(part,stop)
+                    if(!hashes.containsKey(sha)){
+                        hashes[sha]=result.size
+                        if(target.exists())require(target.delete())
+                        atomically(part,target)
+                        result+=Output(target,outputName,m,"Cosplays",listOf(member.id),outputName)
+                    }else{
+                        val at=hashes.getValue(sha);require(at>=0)
+                        val old=result[at];result[at]=old.copy(memberIds=(old.memberIds+member.id).distinct());part.delete()
+                    }
+                }
+            }
+            val metadata=JSONObject(member.metadata)
+            require(count>0&&(!metadata.has("expectedArchivePhotos")||metadata.getInt("expectedArchivePhotos")==photos)){"Original set archive does not contain its declared photographs"}
+            if(work.members.size==1){
+                require((!expected.has("expectedPhotoCount")||expected.getInt("expectedPhotoCount")==photos)&&
+                    (!expected.has("expectedVideoCount")||expected.getInt("expectedVideoCount")==videos)&&
+                    (!expected.has("expectedTotal")||expected.getInt("expectedTotal")==count)){"Original set archive differs from its declared membership"}
+            }
+        }
+        require(result.isNotEmpty()&&result.flatMap(Output::memberIds).toSet()==work.members.map(Member::id).toSet()){"Cosplay source membership is incomplete"}
+        return result
+    }
+}

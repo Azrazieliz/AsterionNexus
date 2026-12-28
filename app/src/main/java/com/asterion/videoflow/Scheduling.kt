@@ -123,6 +123,9 @@ class PollJobService: JobService() {
     private val tasks=java.util.concurrent.ConcurrentHashMap<Int,
         java.util.concurrent.FutureTask<Unit>>()
     override fun onStartJob(params: JobParameters?): Boolean {
+        // The new engine owns this provider's recurring work.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredJob(javaClass.name))return false
+
         val job=params?:return false
         if(!com.azrael.pixivdumpsync.AppPower.enabled(this))return false
         val manual=job.jobId==42682 || job.jobId==42683
@@ -169,6 +172,9 @@ class SecondaryPollJobService:JobService(){
     private val tasks=java.util.concurrent.ConcurrentHashMap<Int,
         java.util.concurrent.FutureTask<Unit>>()
     override fun onStartJob(params:JobParameters?):Boolean{
+        // The new engine owns this provider's recurring work.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredJob(javaClass.name))return false
+
         val job=params?:return false
         if(!com.azrael.pixivdumpsync.AppPower.enabled(this))return false
         if(!runCatching{ VideoDb(this).use{it.hasParallelRunnableWork()} }

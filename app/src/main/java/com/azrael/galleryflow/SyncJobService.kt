@@ -27,6 +27,9 @@ class SyncJobService : JobService() {
     @Volatile private var owner:Thread?=null
 
     override fun onStartJob(params:JobParameters?):Boolean {
+        // The new engine owns this provider's recurring work.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredJob(javaClass.name))return false
+
         if(params==null ||
             !com.azrael.pixivdumpsync.AppPower.enabled(this) ||
             !Prefs.autoSync(this) ||

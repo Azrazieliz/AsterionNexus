@@ -24,6 +24,9 @@ object ChapterRecovery {
 class ChapterRecoveryService:JobService(){
     private var active:Thread?=null
     override fun onStartJob(params:JobParameters?):Boolean {
+        // The new engine owns this provider's recurring work.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredJob(javaClass.name))return false
+
         val job=params?:return false
         if(!AppPower.enabled(this))return false
         val app=applicationContext

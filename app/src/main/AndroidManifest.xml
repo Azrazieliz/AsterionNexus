@@ -140,6 +140,8 @@
                 <action android:name="com.asterion.nexus.action.DOWNLOAD_REQUEST" />
             </intent-filter>
         </receiver>
+        <service android:name="com.asterion.nexus.NexusDownloadV11WakeJob"
+            android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/>
         <service android:name=".AsterionDownloadJob"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE"/>
@@ -348,6 +350,11 @@
         <service android:name=".TorrentTransferService" android:exported="false"
             android:process=":torrent"
             android:foregroundServiceType="dataSync" android:stopWithTask="false"/>
+        <service android:name=".TorrentV11PrimaryService" android:exported="false"
+            android:process=":torrent_v11a" android:foregroundServiceType="dataSync" android:stopWithTask="false"/>
+        <service android:name=".TorrentV11SecondaryService" android:exported="false"
+            android:process=":torrent_v11b" android:foregroundServiceType="dataSync" android:stopWithTask="false"/>
+
         <service android:name=".XPhotoService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".XPhotoJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".ChapterArchiveJobService"

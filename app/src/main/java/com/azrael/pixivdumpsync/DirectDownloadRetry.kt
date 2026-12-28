@@ -689,6 +689,9 @@ class DirectRetryJob:JobService(){
     private val tasks=java.util.concurrent.ConcurrentHashMap<Int,
         java.util.concurrent.FutureTask<Unit>>()
     override fun onStartJob(params:JobParameters):Boolean{
+        // The new engine owns this provider's recurring work.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredJob(javaClass.name))return false
+
         val token=Any()
         val task=java.util.concurrent.FutureTask<Unit> {
             var retry=false

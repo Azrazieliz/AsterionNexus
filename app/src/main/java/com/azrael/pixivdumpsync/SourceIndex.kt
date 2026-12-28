@@ -2439,7 +2439,9 @@ object SourceIndex {
         Triple("Shionlib","https://shionlib.com/","BOOKS"),
         Triple("Anna's Archive","https://annas-archive.org/","BOOKS")
     )
-    fun ensure(context:Context){
+    /** Preserve the curated source registry as migration input without
+     * scheduling its historical acquisition implementation. */
+    internal fun seedCatalogue(context:Context){
         SourceIndexDb(context).use{db->
             db.migrateOfficialSource(
                 "https://www.omg.xxx/fr/","https://www.omg.porn/fr/")
@@ -2530,6 +2532,14 @@ object SourceIndex {
         // Suppress retired hosts after all legacy migrations and custom-site
         // enrollment have finished. Never resurrect an old OMG/Pornhits watch.
         ProviderRetirement.disableExisting(context)
+    }
+    fun ensure(context:Context){
+        seedCatalogue(context)
+        // Old UI/API call sites can still request a source wake. Only the
+        // new module runtime owns acquisition after the Revision 11 cutover.
+        com.asterion.nexus.NexusDownloadV11Migration.restore(context)
+    }
+    private fun legacyEnsure(context:Context){
         val jobs=context.getSystemService(JobScheduler::class.java)
         if(jobs.allPendingJobs.none{it.id==RECURRING_ID})
             jobs.schedule(JobInfo.Builder(RECURRING_ID,
@@ -3441,6 +3451,9 @@ class SourceIndexJob:JobService() {
     private var active:Run?=null
     private val main=Handler(Looper.getMainLooper())
     override fun onStartJob(params:JobParameters):Boolean {
+        // The new engine owns this provider's recurring work.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredJob(javaClass.name))return false
+
         val lease=SourceIndex.beginWake(applicationContext,params.jobId)?:return false
         val run=Run(lease)
         active=run

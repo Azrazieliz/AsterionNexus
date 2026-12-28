@@ -125,6 +125,9 @@ class XPhotoJob:JobService(){
     private data class Run(val cancelled:AtomicBoolean,val ticket:XPhotoScheduler.Ticket?,val future:Future<*>)
     private val running=java.util.concurrent.ConcurrentHashMap<Int,Run>()
     override fun onStartJob(params:JobParameters?):Boolean{
+        // The new engine owns this provider's recurring work.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredJob(javaClass.name))return false
+
         val job=params?:return false
         if(!AppPower.enabled(this))return false
         val immediate=job.jobId==XPhotoScheduler.IMMEDIATE

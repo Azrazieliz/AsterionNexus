@@ -12,6 +12,8 @@ internal data class NexusNavigationFrame(
      * into a folder, a query, or a different provider. */
     fun withoutRetiredCollection():NexusNavigationFrame=
         if(retiredCollection(section))copy(section="Library",query="",search=false,focus=null,registered=NexusRegisteredView())
+        else if(NexusDownloadRoutes.active(section)!=section&&section in setOf("Transfers","Creators","Indexed sources","Acquire:Sources","Acquire:Creators","Acquire:Artwork","Acquire:Video"))
+            copy(section=NexusDownloadRoutes.active(section),query="",search=false,focus=null)
         else this
     fun encode():String=JSONObject().put("section",section).put("category",category)
         .put("query",query).put("cloud",cloud).put("account",account).put("search",search)
@@ -98,7 +100,7 @@ internal data class NexusNavigationFrame(
         }
 
         fun retiredCollection(section:String)=section=="Collections"||section=="Core:Collections"
-        fun activeSection(section:String)=if(retiredCollection(section))"Library" else section
+        fun activeSection(section:String)=if(retiredCollection(section))"Library" else if(section=="Transfers")"Modules" else section
         fun resumeDestination(requested:NexusNavigationFrame,saved:NexusNavigationFrame?):NexusNavigationFrame=
             (saved?.takeIf{destination(it.section)==destination(requested.section)}?:requested).withoutRetiredCollection()
 
@@ -140,7 +142,7 @@ internal data class NexusNavigationFrame(
             destination(section)=="Library"->libraryChoice(section)
             section.startsWith("Astra:")->section.substringAfter(":")
             section=="Review:files"->"Review"
-            section=="Creators"->"Modules"
+            section=="Creators"||section.startsWith("Download:")||section.startsWith("Acquire:")||section.startsWith("Indexed sources")||section=="Transfers"->"Modules"
             section in setOf("Activity","Taxonomy","Review","Asterion Bridges",
                 "Modules","Suggestions","Search","Transfers")->section
             else->null
@@ -150,7 +152,7 @@ internal data class NexusNavigationFrame(
             section.startsWith("Astra:")->"Astra"
             section in setOf("Activity","Organize","Intelligence","Taxonomy","Review","Review:files","Asterion Bridges")->"Organising"
             section in setOf("Modules","Search","Suggestions","Transfers","Creators","Indexed sources")||
-                section.startsWith("Indexed sources:")||section.startsWith("Acquire:")->"Downloading"
+                section.startsWith("Indexed sources:")||section.startsWith("Acquire:")||section.startsWith("Download:")->"Downloading"
             section.startsWith("Core:")->if(section.substringAfter(":") in setOf("LibraryBrowser","FolderBrowser","Search","AdvancedSearch","SemanticSearch","CharacterPage","SeriesPage","ImageViewer","Collections"))"Library" else "Organising"
             else->"Library"
         }

@@ -101,7 +101,7 @@ object NovelEpubService {
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setMinimumLatency(delay).setOverrideDeadline(delay+60_000L).build())
     }
-    private fun indexPage(context:Context,address:String,source:String,stop:()->Boolean):Document {
+    internal fun indexPage(context:Context,address:String,source:String,stop:()->Boolean):Document {
         var url=address
         val visited=hashSetOf<String>()
         repeat(4){
@@ -549,6 +549,9 @@ class NovelEpubJob:JobService(){
     // Keep ownership of each invocation until its own main-thread finish.
     private val runs=mutableMapOf<Int,AtomicBoolean>()
     override fun onStartJob(params:JobParameters):Boolean{
+        // The new engine owns this provider's recurring work.
+        if(com.asterion.nexus.NexusDownloadV11Migration.retiredJob(javaClass.name))return false
+
         val stopped=AtomicBoolean(false)
         runs.put(params.jobId,stopped)?.set(true)
         thread(name="asterion-novel-epub"){

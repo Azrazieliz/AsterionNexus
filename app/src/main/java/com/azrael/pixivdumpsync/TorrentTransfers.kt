@@ -47,7 +47,7 @@ object TorrentTransfers {
      * Always use the app's Android network, including a VPN when Android
      * routes the app through one. Keep that network pinned until shutdown. */
     @Synchronized internal fun session(context:Context):SessionManager {
-        check(android.app.Application.getProcessName()==context.packageName+":torrent"){
+        check(android.app.Application.getProcessName() in listOf(context.packageName+":torrent",context.packageName+":torrent_v11a",context.packageName+":torrent_v11b")){
             "Native torrent networking must run in its dedicated process"
         }
         check(!shutdownUncertain){"Previous native session did not shut down cleanly"}
