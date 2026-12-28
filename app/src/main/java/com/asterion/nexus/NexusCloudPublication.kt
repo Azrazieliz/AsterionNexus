@@ -1285,17 +1285,17 @@ object NexusCloudPublication {
                 check(staged.size==bytes&&staged.fsId>0&&staged.hashVerified&&staged.remoteMd5.equals(plan.md5,true))
                 // Stage must be proved before move, while other files in
                 // the same folder can independently upload.
-                verifyRemoteBytes(cloud,account.browserScope,staged,plan,::stop)
+                provePrivateV11(context,account.browserScope,staged,sha,::stop)
                 NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){
                     active();finishMove(client,cloud,staged,plan,folder,safeName,account.browserScope,::stop,::active)
-                }
+                }.also{forgetPrivateV11(context,account.browserScope,staged.fsId,sha)}
             }
             val selectedRow=cloud.selectedFileMetadata(final.path)
             val selected=NexusViewerOriginalPin().bind(account.browserScope,final.path,final.size,null,selectedRow)
             selected.requireRetained(account.browserScope,final.path,final.fsId,final.size,plan.md5)
             val exactFinal=final.copy(remoteModifiedSeconds=selectedRow.getLong("server_mtime"))
             require(exactFinal.remoteModifiedSeconds>0L)
-            val at=verifyRemoteBytes(cloud,account.browserScope,exactFinal,plan,::stop)
+            val at=provePrivateV11(context,account.browserScope,exactFinal,sha,::stop)
             NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){
                 active()
                 // Recheck the exact final revision after the byte readback
@@ -1306,18 +1306,73 @@ object NexusCloudPublication {
                 check(bound.revision.modified==
                     com.openlocal.office.core.FgCloudRevision.fromProviderSeconds(exactFinal.remoteModifiedSeconds))
                 check(!stop())
-                final.copy(remoteModifiedSeconds=row.getLong("server_mtime")).withReadback(sha,at).also(record)
+                final.copy(remoteModifiedSeconds=row.getLong("server_mtime")).withReadback(sha,at).also{
+                    record(it)
+                    forgetPrivateV11(context,account.browserScope,it.fsId,sha)
+                }
             }
         }
     }
 
-    /** Reverify exact current remote bytes when a stored Revision 11
-     * receipt's revision evidence is unavailable or changed. */
+    /** Resume the actual whole SHA-256 and MD5 for the same account/object/
+     * revision across Android wake windows. The private journal contains no
+     * original bytes. Every resumed transport is offset- and revision-pinned,
+     * and a completed witness requires full coverage and current metadata. */
     internal fun provePrivateV11(context:Context,scope:String,receipt:NduRemoteReceipt,sha:String,stop:()->Boolean):Long{
         val cloud=FgTeraboxClient.forScope(context,scope)
-        return readPublication(cloud,scope,receipt,stop){input->
-            val actual=NexusCloudReadback.read(input,receipt.size,checkNotNull(receipt.remoteMd5),null,stop){}
-            if(actual!=sha)throw NexusCloudReadback.ChecksumMismatch("Retained original differs from verified publication")
+        val pin=NexusViewerOriginalPin()
+        val md5=checkNotNull(receipt.remoteMd5).lowercase(java.util.Locale.ROOT)
+        val key=NexusV11Readback.objectKey(scope,receipt.fsId,sha)
+        fun active(){if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped();cloud.requireScope(scope)}
+        return NexusPublicationLock.withObjectLock(context.filesDir,"v11-readback",key,{stop()}){
+            fun confirm(row:org.json.JSONObject):com.openlocal.office.core.FgCloudRevision.Selection{
+                active()
+                val bound=pin.bind(scope,receipt.path,receipt.size,null,row)
+                bound.requireRetained(scope,receipt.path,receipt.fsId,receipt.size,md5)
+                if(receipt.remoteModifiedSeconds>0L)check(bound.revision.modified==
+                    com.openlocal.office.core.FgCloudRevision.fromProviderSeconds(receipt.remoteModifiedSeconds)){
+                    "Publication revision changed"
+                }
+                active();return bound.qualifiedRevision()
+            }
+            val revision=confirm(cloud.selectedFileMetadata(receipt.path))
+            val identity=NexusV11Readback.Identity(scope,receipt.path,receipt.fsId,revision.modified,receipt.size,sha,md5)
+            val journal=NexusV11Readback.Journal(NexusV11Readback.file(context.noBackupFilesDir,key),identity)
+            fun current(){confirm(cloud.selectedFileMetadata(receipt.path))}
+            NexusCloudReadback.recoverBoundedOriginal(stop,::current){complete,parts->
+                journal.verify({cloud.requireScope(scope);stop()},::current){offset->
+                    active()
+                    when{
+                        parts||complete&&offset>0L->NexusImageRead.ranges(receipt.size-offset,::active){position,length->
+                            cloud.readOriginalVerificationRange(revision,offset+position,length)
+                        }
+                        complete->cloud.openCompleteVerificationStream(receipt.path,revision)
+                        offset==0L->cloud.openPinnedReadback(receipt.path,receipt.size,false,::confirm)
+                        else->cloud.openRangeStream(receipt.path,offset,receipt.size,revision)
+                    }
+                }
+            }
+        }
+    }
+    /** Compact progress is only needed until the verified stage has moved or
+     * the final receipt is durably admitted. Failure to reclaim this tiny
+     * private witness cannot revoke an already committed publication. */
+    internal fun forgetPrivateV11(context:Context,scope:String,id:Long,sha:String){
+        runCatching{
+            val key=NexusV11Readback.objectKey(scope,id,sha)
+            val file=NexusV11Readback.file(context.noBackupFilesDir,key)
+            val pending=java.io.File(file.parentFile,file.name+".new")
+            if(!file.exists()&&!pending.exists())return@runCatching
+            // The caller may already own the delivery lock, never acquire a
+            // destination lock while holding this readback-only lock.
+            val started=System.nanoTime()
+            NexusPublicationLock.withObjectLock(context.filesDir,"v11-readback",key,{
+                Thread.currentThread().isInterrupted||System.nanoTime()-started>=1_000_000_000L
+            }){
+                if(file.isFile)file.delete()
+                if(pending.isFile&&pending.canonicalFile==pending)pending.delete()
+                Unit
+            }
         }
     }
 

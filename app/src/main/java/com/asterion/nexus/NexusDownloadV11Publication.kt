@@ -368,6 +368,7 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
         val sameRevision=proof?.optLong("modified")==modified&&registry.hasVerifiedCloudLocation(receipt.account,actual.remoteId,actual.path,actual.bytes,actual.checksum,actual.sha256)
         if(sameRevision&&proof?.optString("path")==actual.path){
             require(NduSettings.stillAuthorized(c,owner)&&!stop())
+            NexusCloudPublication.forgetPrivateV11(c,actual.account,actual.remoteId,actual.sha256)
             return true
         }
         if(!sameRevision){
@@ -380,6 +381,7 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
             check(!stop()&&NduSettings.stillAuthorized(c,owner))
             admit(c,cloud,actual,modified,proof?.optString("name")?.ifBlank{actual.path.substringAfterLast('/')}?:actual.path.substringAfterLast('/'),
                 proof?.optString("mime")?.ifBlank{"application/octet-stream"}?:"application/octet-stream")
+            NexusCloudPublication.forgetPrivateV11(c,actual.account,actual.remoteId,actual.sha256)
         }
         return true
     }

@@ -179,6 +179,7 @@ internal object NexusDownloadV11ElectionRecovery {
                     state.put("receipt",proof)
                     if(finalPath!=originalFinal)state.put("verifiedRelocatedFinal",finalPath)
                     save(journal,state)
+                    NexusCloudPublication.forgetPrivateV11(c,r.account,r.remoteId,r.sha256)
                     NexusPreviewPreparation.onCatalogueChanged(c)
                     com.azrael.pixivdumpsync.DownloadStateSignals.changed(c)
                 }

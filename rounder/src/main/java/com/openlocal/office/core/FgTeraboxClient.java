@@ -1870,6 +1870,8 @@ public final class FgTeraboxClient {
                         break;
                     }
                     if(!(status==206&&offset>=0)&&!(status==200&&offset<=0)){
+                        if(revision!=null&&offset>0&&status==200)
+                            throw new FgCloudRevision.RepresentationMismatch("Cloud did not honor the resumed original offset");
                         if(revision!=null&&(status==401||status==403||status==404||status==410)){
                             revision.requireDetails(selectedFileMetadata(safe));
                             throw new FgCloudResponse.EdgeUnavailable();
