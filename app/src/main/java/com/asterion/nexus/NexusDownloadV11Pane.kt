@@ -289,7 +289,12 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
         }else searchCoverage=emptyList()
         if(fixedModule!=null)paused=withContext(Dispatchers.IO){NexusDownloadV11Runtime.paused(app,fixedModule)}
         val objectiveSnapshot=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{store->
-            val rows=store.objectives(moduleFilter)
+            val rows=store.objectives(moduleFilter).filterNot{o->
+                if(o.action!="review-legacy-torrent")false else{
+                    val retained=runCatching{JSONObject(o.metadata).optString("legacyTorrentWork")}.getOrDefault("")
+                    retained.isNotBlank()&&store.status(retained).selectedTotal>0
+                }
+            }
             rows to rows.mapNotNull{o->store.referenceSite(o.id)?.siteUrl?.let{o.id to (runCatching{Uri.parse(it).host}.getOrNull()?:it)}}.toMap()
         }}
         objectives=objectiveSnapshot.first;referenceSites=objectiveSnapshot.second
@@ -559,7 +564,14 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
     selectedWork?.let{work->
         var selectedModule by remember(work.id){mutableStateOf(work.module.takeUnless{it=="Unassigned"})}
         val torrent=torrentWork(work)
-        val checked=remember(work.id){mutableStateMapOf<String,Boolean>()}
+        val legacySelection=remember(work.id){
+            runCatching{JSONObject(work.metadata).optJSONArray("legacySelectedIndices")?.let{a->(0 until a.length()).map{a.getInt(it)}.toSet()}.orEmpty()}.getOrDefault(emptySet())
+        }
+        val checked=remember(work.id){mutableStateMapOf<String,Boolean>().apply{
+            if(legacySelection.isNotEmpty())work.members.forEach{member->
+                if(runCatching{JSONObject(member.metadata).getInt("index") in legacySelection}.getOrDefault(false))put(member.id,true)
+            }
+        }}
         val destinations=remember(work.id){mutableStateMapOf<String,String>()}
         val selectedIds=work.members.filter{checked[it.id]==true}.map{it.id}
         val receivingModules=modules.filterNot{it=="Torrents"}
@@ -572,6 +584,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                 if(work.module=="Unassigned")NexusDownloadModuleSelect(modules,selectedModule,{selectedModule=it})
                 Text(if(work.completeInventory)"Complete source inventory" else "Source inventory is still being resolved")
                 Text(work.edition.takeIf{it.isNotBlank()}?:"Edition not yet established")
+                if(legacySelection.isNotEmpty())Text("Previous selection restored. Confirm the current Library destination for each file.",style=MaterialTheme.typography.bodySmall)
                 if(work.members.isNotEmpty()){
                     Text(if(torrent)"Choose the files you want from this torrent" else work.members.size.toString()+" required originals")
                     // Torrent descriptors can contain unrelated and already
@@ -816,7 +829,12 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                         Text(objective.subject)
                         referenceSites[objective.id]?.let{Text("Reference: $it",style=MaterialTheme.typography.bodySmall)}
                     }
-                    if(objective.action=="review-legacy"){
+                    if(objective.action=="review-legacy-torrent"){
+                        val facts=runCatching{JSONObject(objective.metadata)}.getOrDefault(JSONObject())
+                        val retainedWork=facts.optString("legacyTorrentWork")
+                        if(retainedWork.isNotBlank())TextButton(onClick={openWork(retainedWork)}){Text("Review previous selection")}
+                        else TextButton(onClick={torrentImport.launch(arrayOf("application/x-bittorrent","application/octet-stream"))}){Text("Choose descriptor again")}
+                    }else if(objective.action=="review-legacy"){
                         TextButton(onClick={
                             recoveryAddress=runCatching{JSONObject(objective.metadata).optString("exactWorkUrl")}.getOrDefault("")
                             recoveryModule=objective.module;acquire=true

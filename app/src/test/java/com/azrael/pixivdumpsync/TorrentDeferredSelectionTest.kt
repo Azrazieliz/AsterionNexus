@@ -83,4 +83,16 @@ class TorrentDeferredSelectionTest {
             put("job_indices_$id","1,20000")
         }).isEmpty())
     }
+    @Test fun retainedUpgradeDoesNotBroadenSelectedOrdinalsOrGuessMissingMembers(){
+        val five=listOf(100L,200L,300L,400L,500L)
+        assertEquals(listOf(1,3),TorrentDeferredSelection.retainedOrdinals("1,3",five))
+        for(raw in listOf("","3,1","1,1","1,5","1,03","1,"))
+            assertNull(TorrentDeferredSelection.retainedOrdinals(raw,five))
+        assertNull(TorrentDeferredSelection.retainedOrdinals("1,3",listOf(100L,200L,300L,0L,500L)))
+        val paused=state().apply{put("job_paused_$id",true);put("job_indices_$id","1,3")}
+        assertNull(TorrentDeferredSelection.read(id,paused,deferred=true))
+        assertEquals("1,3",TorrentDeferredSelection.read(id,paused,deferred=false)?.indices)
+        paused["job_cancelled_$id"]=true
+        assertNull(TorrentDeferredSelection.read(id,paused,deferred=false))
+    }
 }

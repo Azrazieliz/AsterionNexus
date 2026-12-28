@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import com.azrael.pixivdumpsync.BencodedTorrentManifest
+import com.azrael.pixivdumpsync.TorrentDeferredSelection
 import com.azrael.pixivdumpsync.TorrentFeedParser
 import com.azrael.pixivdumpsync.TorrentMetadataBridge
 import com.azrael.pixivdumpsync.TorrentSourceBackfill
@@ -93,6 +94,33 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
         val (sha,manifest)=TorrentV11Transport.retainDescriptor(context,bytes)
         val intended=explicitModule(module);val source=source("nexus-torrent://"+sha,manifest.name,intended)
         return source to NexusDownloadV11Contract.Page(listOf(work(context,source,sha,manifest,intended)),null,true)
+    }
+    /** Import metadata only. The exact previous selection is displayed for
+     * fresh destination confirmation; no member is eligible automatically. */
+    fun importRetained(context:Context,id:String,folder:String,indices:String):Pair<NexusDownloadV11Contract.Source,NexusDownloadV11Contract.Page>{
+        require(id.matches(Regex("[0-9a-f]{24}")))
+        val file=File(context.filesDir,"torrent-jobs/$id.torrent")
+        require(file.canonicalFile==file&&file.isFile&&file.length() in 33L..8_388_608L)
+        val bytes=file.readBytes();val hash=TorrentRelease.digest(bytes)
+        require(hash.take(24)==id)
+        val manifest=BencodedTorrentManifest.parse(bytes)
+        val selected=checkNotNull(TorrentDeferredSelection.retainedOrdinals(indices,manifest.files.map{it.size}))
+        val (sha,retained)=TorrentV11Transport.retainDescriptor(context,bytes,updateIndex=false)
+        require(sha==hash&&retained.infoSha256==manifest.infoSha256)
+        val s=source("nexus-torrent://"+sha,manifest.name,null).copy(id=key("legacy-torrent:"+id))
+        val base=work(context,s,sha,manifest,null)
+        val metadata=json(base.metadata).put("legacyTorrentJob",id).put("legacyFolder",folder)
+            .put("legacySelectedIndices",org.json.JSONArray(selected))
+        val members=base.members.map{member->
+            val facts=json(member.metadata)
+            if(facts.getInt("index") in selected)facts.put("legacyTorrentJob",id)
+            // Historical categories alone cannot establish the destination
+            // of an upgraded install. Use current verified receiving choices.
+            member.copy(destinationModule=null,relativePath=facts.getString("path"),metadata=facts.put("receiverResolved",false).toString())
+        }
+        val w=base.copy(members=members,metadata=metadata.put("unresolvedReceivers",members.size)
+            .put("receiverModules",org.json.JSONArray()).toString())
+        return s to NexusDownloadV11Contract.Page(listOf(w),null,true)
     }
     fun importMagnet(context:Context,magnet:String,module:String?):Pair<NexusDownloadV11Contract.Source,NexusDownloadV11Contract.Page>{
         val info=TorrentMetadataBridge.normalizedHexInfoHash(magnet)?:error("Invalid selected magnet")
@@ -198,7 +226,8 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
             require(exact.path==metadata.getString("path")&&exact.size==metadata.getLong("bytes"))
             sha=resolved.first
         }
-        val data=TorrentV11Transport.retrieve(context,sha,info,metadata.getInt("index"),stop)
+        val data=TorrentV11Transport.retrieve(context,sha,info,metadata.getInt("index"),stop,
+            metadata.optString("legacyTorrentJob").takeIf{it.isNotBlank()})
         require(data.length()==member.bytes&&data.canonicalFile==data)
         val proof=TorrentV11Transport.read(TorrentV11Transport.proof(context,metadata.getString("infoDigest"),metadata.getInt("index")))?:error("Native selected member proof unavailable")
         require(proof.getString("path")==metadata.getString("path")&&proof.getString("infohash")==info&&proof.getBoolean("pieceVerified")&&proof.getBoolean("seedingStopped"))

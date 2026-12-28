@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object NexusDownloadV11Migration {
     private val running=AtomicBoolean(false)
     private const val PREFS="nexus_download_v11_migration"
-    private const val VERSION=2
+    private const val VERSION=3
     private val jobs=setOf(
         "com.azrael.pixivdumpsync.SyncJobService","com.azrael.pixivdumpsync.DirectRetryJob",
         "com.azrael.pixivdumpsync.KoikakuFollowJob","com.azrael.pixivdumpsync.KoikakuFollowingJob",
@@ -170,20 +170,53 @@ internal object NexusDownloadV11Migration {
                 series.syncEnabled,"illustrated",true)
         }}
     }
+    /** Retain exact legacy torrent choices without reviving their service,
+     * trusting partial payload, or assigning a new permanent destination. */
+    private fun recoverRetainedTorrents(c:Context,store:NexusDownloadV11Store){
+        val prefs=c.getSharedPreferences("torrent_transfers",Context.MODE_PRIVATE).all
+        for(job in TorrentTransfers.allSnapshots(c)){
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Torrent migration paused")
+            if(job.stage in setOf("EXPORTED","CANCELLED")||TorrentTransfers.isMarkedCancelled(c,job.id))continue
+            val key="torrent:"+job.id
+            if(store.migrationRecord("pending",key)!=null)continue
+            val choice=TorrentDeferredSelection.read(job.id,prefs,deferred=false)
+            val exact=if(choice!=null)runCatching{
+                NexusDownloadV11Torrents.importRetained(c,job.id,choice.folder,choice.indices)
+            }.getOrNull()else null
+            val work=exact?.second?.works?.singleOrNull()
+            val facts=JSONObject().put("legacyRequest",key).put("legacyTorrentJob",job.id)
+                .put("legacyStatus",job.stage).put("legacyVerifiedBytes",job.verifiedBytes)
+                .put("legacyWantedBytes",job.wantedBytes).put("reviewRequired",true)
+                .put("legacyDestinationVerified",false).put("legacyAccountVerified",false)
+            if(choice!=null)facts.put("legacyFolder",choice.folder).put("legacySelectedIndices",choice.indices)
+            if(exact!=null&&work!=null){
+                if(store.work(work.id)==null)store.recordPage(exact.first,NexusDownloadV11Contract.Scope.SEARCH,null,exact.second)
+                facts.put("legacyTorrentWork",work.id)
+            }
+            // No replay authority: the old category is not a verified
+            // current TeraBox account or folder. Editing is not automatic.
+            if(store.objectives("Torrents").none{it.id==key})
+                store.putObjective(NexusDownloadV11Store.Objective(key,"Torrents",
+                    work?.title?:"Retained torrent "+job.id.take(8),emptyList(),"once",
+                    "review-legacy-torrent",facts.toString(),false))
+            store.rememberMigration("pending",key,facts.toString())
+        }
+    }
     private fun importLegacy(c:Context){
         val prefs=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
         val previous=prefs.getInt("version",0)
         if(previous>=VERSION)return
-        if(previous==1){
-            // Repair older migration's collapsed multi-section website records
-            // without repeating catalogue, pending-work or followings migration.
+        if(previous in 1..2){
+            // Preserve already adopted records; these upgrades only repair
+            // missing evidence and never replay the complete old catalogue.
             NexusDownloadV11Store(c).use{store->
-                SourceIndex.status(c,"ALL").forEach{old->
+                if(previous==1)SourceIndex.status(c,"ALL").forEach{old->
                     val m=module(old.moduleArea)?:return@forEach
                     val address=website(old.url)?:return@forEach
                     val prior=store.sources(m).firstOrNull{website(it.url)==address}?:return@forEach
                     sections(store,prior,old.url,old.enabled)
                 }
+                recoverRetainedTorrents(c,store)
             }
             check(prefs.edit().putInt("version",VERSION).commit())
             return
@@ -249,6 +282,7 @@ internal object NexusDownloadV11Migration {
                 }
             }
             recoverPending(c,store)
+            recoverRetainedTorrents(c,store)
             // WorkManager has no input replay authority after the cutover.
             // Its encrypted receipts remain available for contextual recovery.
             val manager=androidx.work.WorkManager.getInstance(c)

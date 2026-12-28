@@ -40,7 +40,7 @@ internal object TorrentV11Transport {
         val atomic=AtomicFile(file);val out=atomic.startWrite()
         try{out.write(value.toString().toByteArray());atomic.finishWrite(out)}catch(t:Throwable){atomic.failWrite(out);throw t}
     }
-    fun retainDescriptor(c:Context,bytes:ByteArray):Pair<String,BencodedTorrentManifest.Manifest>{
+    fun retainDescriptor(c:Context,bytes:ByteArray,updateIndex:Boolean=true):Pair<String,BencodedTorrentManifest.Manifest>{
         val parsed=BencodedTorrentManifest.parse(bytes);val sha=TorrentRelease.digest(bytes)
         val file=descriptor(c,sha)
         com.asterion.nexus.NexusPublicationLock.withObjectLock(c.filesDir,"torrent-descriptor",sha,{Thread.currentThread().isInterrupted}){
@@ -50,9 +50,11 @@ internal object TorrentV11Transport {
             }
             require(TorrentRelease.digest(file.readBytes())==sha)
         }
-        val index=File(root(c),"metadata-"+parsed.infoHashHex+".json")
-        com.asterion.nexus.NexusPublicationLock.withObjectLock(c.filesDir,"torrent-metadata",parsed.infoHashHex,{Thread.currentThread().isInterrupted}){
-            write(index,JSONObject().put("descriptor",sha).put("infoDigest",parsed.infoSha256))
+        if(updateIndex){
+            val index=File(root(c),"metadata-"+parsed.infoHashHex+".json")
+            com.asterion.nexus.NexusPublicationLock.withObjectLock(c.filesDir,"torrent-metadata",parsed.infoHashHex,{Thread.currentThread().isInterrupted}){
+                write(index,JSONObject().put("descriptor",sha).put("infoDigest",parsed.infoSha256))
+            }
         }
         return sha to parsed
     }
@@ -128,15 +130,63 @@ internal object TorrentV11Transport {
         if(!file.path.startsWith(directory.path+File.separator)||!file.isFile||file.length()!=member.size)return null
         return file.takeIf{TorrentRelease.digest(it){active(stop)}==row.getString("sha256")}
     }
-    fun retrieve(c:Context,sha:String,info:String,index:Int,stop:()->Boolean):File{
+    fun retrieve(c:Context,sha:String,info:String,index:Int,stop:()->Boolean,legacyJob:String?=null):File{
         val descriptor=descriptor(c,sha);val bytes=descriptor.readBytes()
         require(TorrentRelease.digest(bytes)==sha);val manifest=BencodedTorrentManifest.parse(bytes)
         require(manifest.infoHashHex==info&&index in manifest.files.indices&&manifest.files[index].size>0L)
         val member=manifest.files[index]
         verified(c,info,manifest.infoSha256,index,member,stop)?.let{return it}
         // No unrelated selected or already owned member is downloaded.
-        request(c,JSONObject().put("operation","transfer").put("descriptor",sha).put("infohash",info).put("infoDigest",manifest.infoSha256).put("index",index),stop)
+        val body=JSONObject().put("operation","transfer").put("descriptor",sha).put("infohash",info).put("infoDigest",manifest.infoSha256).put("index",index)
+        if(legacyJob!=null)body.put("legacyTorrentJob",legacyJob)
+        request(c,body,stop)
         return verified(c,info,manifest.infoSha256,index,member,stop)?:throw IOException("Native selected member proof unavailable")
+    }
+
+    /** Copy only the previously selected exact member into an empty V11
+     * staging location, on explicit retrieval rather than upgrade. Native
+     * piece checking remains the authority; this makes no verification
+     * receipt. Old bytes remain intact even after a failed copy. */
+    private fun seedRetainedMember(c:Context,id:String,sha:String,index:Int,member:BencodedTorrentManifest.Entry,target:File,folder:File,stop:()->Boolean){
+        if(!id.matches(Regex("[0-9a-f]{24}"))||sha.take(24)!=id||target.exists()||
+            TorrentTransfers.isMarkedCancelled(c,id))return
+        try{
+            TorrentWorkLease.run(c,id){seedRetainedMemberLocked(c,id,sha,index,member,target,folder,stop)}
+        }catch(e:InterruptedIOException){throw e}
+        catch(_:Exception){/* A busy or unavailable legacy source remains untouched. */}
+    }
+    private fun seedRetainedMemberLocked(c:Context,id:String,sha:String,index:Int,member:BencodedTorrentManifest.Entry,target:File,folder:File,stop:()->Boolean){
+        active(stop)
+        val selection=TorrentDeferredSelection.read(id,c.getSharedPreferences("torrent_transfers",Context.MODE_PRIVATE).all,deferred=false)?:return
+        if(index !in selection.indices.split(',').map{it.toInt()})return
+        val descriptor=File(c.filesDir,"torrent-jobs/$id.torrent")
+        if(!descriptor.isFile||descriptor.length() !in 33L..8_388_608L||TorrentRelease.digest(descriptor.readBytes())!=sha)return
+        val storage=c.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)?:c.filesDir
+        val root=File(storage,"torrent-data").canonicalFile
+        val oldRoot=File(root,id).canonicalFile
+        if(!oldRoot.path.startsWith(root.path+File.separator))return
+        val old=File(oldRoot,member.path).canonicalFile
+        if(!old.path.startsWith(oldRoot.path+File.separator)||!old.isFile)return
+        val length=old.length();val modified=old.lastModified()
+        // Do not inflate a sparse legacy partial or duplicate a large file
+        // without the actual workspace to finish its selected member.
+        val allocated=runCatching{android.system.Os.stat(old.path).st_blocks*512L}.getOrDefault(0L)
+        if(length<=0L||length>member.size||allocated<length||folder.usableSpace<member.size)return
+        val parent=checkNotNull(target.parentFile);require(parent.isDirectory||parent.mkdirs()||parent.isDirectory)
+        val stage=File(parent,".legacy-import-"+UUID.randomUUID()).canonicalFile
+        require(stage.parentFile==parent.canonicalFile)
+        try{
+            old.inputStream().use{input->stage.outputStream().use{output->
+                val buffer=ByteArray(128*1024);var copied=0L
+                while(true){active(stop);val n=input.read(buffer);if(n<0)break;require(n>0);copied=Math.addExact(copied,n.toLong());require(copied<=length);output.write(buffer,0,n)}
+                require(copied==length);output.fd.sync()
+            }}
+            active(stop)
+            if(old.length()!=length||old.lastModified()!=modified||TorrentTransfers.isMarkedCancelled(c,id)||target.exists())return
+            require(stage.renameTo(target))
+        }catch(e:InterruptedIOException){throw e}
+        catch(_:Exception){/* Ordinary acquisition still owns verification/recovery. */}
+        finally{if(stage.exists())stage.delete()}
     }
 
     fun progress(c:Context,info:String):List<JSONObject>{
@@ -232,6 +282,9 @@ internal object TorrentV11Transport {
                         val folder=data(c,infoDigest);require(folder.isDirectory||folder.mkdirs()||folder.isDirectory)
                         val file=File(folder,member.path).canonicalFile
                         require(file.path.startsWith(folder.path+File.separator))
+                        body.optString("legacyTorrentJob").takeIf{it.isNotBlank()}?.let{
+                            seedRetainedMember(c,it,sha,selected,member,file,folder,::stop)
+                        }
                         val allocated=if(file.isFile)runCatching{android.system.Os.stat(file.path).st_blocks*512L}.getOrDefault(0L)else 0L
                         require(folder.usableSpace>=member.size-allocated.coerceIn(0L,member.size)){"Insufficient private working space; existing pieces preserved"}
                         val priorities=Array(native.numFiles()){if(it==selected)Priority.DEFAULT else Priority.IGNORE}

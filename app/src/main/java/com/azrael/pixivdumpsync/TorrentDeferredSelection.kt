@@ -29,6 +29,21 @@ internal object TorrentDeferredSelection {
         return Selection(folder,raw)
     }
 
+    /** The verified descriptor's actual member roster, not its historical
+     * count, binds an upgrade. Zero-byte/unknown members are not silently
+     * removed: a damaged or unsupported selection stays unresolved. */
+    fun retainedOrdinals(raw:String,sizes:List<Long>):List<Int>?{
+        if(raw.isBlank())return null
+        val selected=ArrayList<Int>()
+        var last=-1
+        for(token in raw.split(',')){
+            val index=token.toIntOrNull()?:return null
+            if(token!=index.toString()||index<=last||index !in sizes.indices||sizes[index]<=0L)return null
+            selected.add(index);last=index
+        }
+        return selected.takeIf{it.isNotEmpty()}
+    }
+
     /** Cold starts must also account for slots that cannot run. Silently
      * dropping those from the in-memory queue leaves ADD permanently blocked.
      * Retire only the wait marker, never the owner's selection or tombstone. */
