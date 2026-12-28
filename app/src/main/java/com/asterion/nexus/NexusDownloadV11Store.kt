@@ -470,7 +470,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(!query.isNullOrBlank()){
             val tokens=Regex("[\\p{L}\\p{N}\\p{M}]+").findAll(query).map{it.value}.toList()
             val choices=mutableListOf<String>()
-            if(tokens.isNotEmpty()){
+            if(tokens.isNotEmpty()&&!(observedMatches&&NexusDownloadV11WatchPolicy.isResultKey(query))){
                 choices.add("w.rowid IN (SELECT docid FROM works_search WHERE works_search MATCH ?)")
                 args.add(tokens.joinToString(" "){ "\"${it}*\"" })
             }
@@ -2023,6 +2023,30 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     fun completeObjective(expected:Objective):Boolean=tx{db->
         if(!expected.enabled||objective(db,expected.id)!=expected)false else{
             putObjective(db,expected.copy(enabled=false));true
+        }
+    }
+    /** Repair exact legacy provenance before any agent may claim work.
+     * The ordinary objective CAS removes its former links and fences claims
+     * that do not have another independent acquisition authorization. */
+    fun repairLegacySearchWatches()=tx{db->
+        val inherited=query(db,"""SELECT o.*,m.metadata AS migration_meta FROM objectives o
+            LEFT JOIN migration_records m ON m.origin='objective' AND m.record_id=o.id
+            WHERE o.id LIKE 'search:%' AND o.action='maintain'""",emptyList()){
+            objective(it) to it.optional("migration_meta")
+        }
+        for((old,provenance) in inherited){
+            // Without provenance the previously shipped explicit Maintain
+            // dialog still leaves its exceptions field. Anything else is
+            // an unresolved historical grant, not acquisition authority.
+            val repair=if(provenance==null){
+                if(json(old.metadata).optJSONArray("exceptions")!=null)NexusDownloadV11WatchPolicy.Repair.NONE
+                else NexusDownloadV11WatchPolicy.Repair.HELD_DISCOVERY
+            }else NexusDownloadV11WatchPolicy.repair(old.action,old.scope,old.aliases,old.metadata,provenance)
+            when(repair){
+                NexusDownloadV11WatchPolicy.Repair.NONE->Unit
+                NexusDownloadV11WatchPolicy.Repair.DISCOVERY->putObjective(db,old.copy(action=NexusDownloadV11WatchPolicy.ACTION))
+                NexusDownloadV11WatchPolicy.Repair.HELD_DISCOVERY->putObjective(db,old.copy(action=NexusDownloadV11WatchPolicy.ACTION,enabled=false))
+            }
         }
     }
     fun putObjective(objective:Objective)=tx{db->putObjective(db,objective)}

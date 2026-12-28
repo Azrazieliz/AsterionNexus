@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object NexusDownloadV11Migration {
     private val running=AtomicBoolean(false)
     private const val PREFS="nexus_download_v11_migration"
-    private const val VERSION=3
+    private const val VERSION=4
     private val jobs=setOf(
         "com.azrael.pixivdumpsync.SyncJobService","com.azrael.pixivdumpsync.DirectRetryJob",
         "com.azrael.pixivdumpsync.KoikakuFollowJob","com.azrael.pixivdumpsync.KoikakuFollowingJob",
@@ -202,11 +202,75 @@ internal object NexusDownloadV11Migration {
             store.rememberMigration("pending",key,facts.toString())
         }
     }
+    /** An upgrade wake can precede Activity bootstrap. Reconcile old
+     * authority before the ordinary agents begin, independently of the
+     * potentially long catalogue migration. */
+    fun repairSearchWatchAuthority(c:Context){
+        if(c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).getInt("version",0)<VERSION)
+            NexusDownloadV11Store(c).use{store->
+                // Recover a missing provenance write only for the exact
+                // old watch identity retained on disk (interrupted v1–v3).
+                val unmarked=store.objectives().filter{it.id.startsWith("search:")&&it.action=="maintain"&&
+                    store.migrationRecord("objective",it.id)==null}.associateBy{it.id}
+                if(unmarked.isNotEmpty())SourceIndexDb(c).use{db->
+                    var offset=0
+                    while(true){
+                        val page=db.watchPage(offset);if(page.isEmpty())break
+                        for(watch in page){
+                            val row=unmarked["search:"+watch.watchId]?:continue
+                            val facts=JSONObject().put("legacyMode",watch.mode).put("externalOnly",watch.externalOnly)
+                            store.rememberMigration("objective",row.id,facts.toString())
+                        }
+                        offset+=page.size
+                    }
+                }
+                store.repairLegacySearchWatches()
+            }
+    }
+    private fun recoverSearchWatches(c:Context,store:NexusDownloadV11Store){
+        store.repairLegacySearchWatches()
+        val existing=store.objectives().mapTo(hashSetOf()){it.id}
+        SourceIndexDb(c).use{db->
+            var offset=0
+            while(true){
+                val page=db.watchPage(offset)
+                if(page.isEmpty())break
+                for(watch in page){
+                    val m=module(AsterionSearchHub.modeArea(watch.mode))?:continue
+                    val key="search:"+watch.watchId
+                    val meta=JSONObject().put("legacyMode",watch.mode).put("externalOnly",watch.externalOnly)
+                    if(store.migrationRecord("objective",key)==null){
+                        // Preserve an existing user-authored objective if a
+                        // crash occurred between its write and the marker.
+                        if(existing.add(key))
+                            store.putObjective(NexusDownloadV11Store.Objective(key,m,watch.term,emptyList(),"past+future",
+                                NexusDownloadV11WatchPolicy.ACTION,meta.toString()))
+                        store.rememberMigration("objective",key,meta.toString())
+                    }
+                    if(store.migrationRecord("watch-history",key)!=null)continue
+                    var edge:SourceIndexDb.WatchEdge?=null
+                    val hosts=if(watch.externalOnly)NexusSourceScope.registeredHosts(db)+store.sources().map{SiteControls.key(it.url)} else emptySet()
+                    do{
+                        val window=db.watchedWindow(watch,edge){item->
+                            AsterionSearchHub.stablePublicLink(item.url)&&(!watch.externalOnly||!NexusSourceScope.covered(hosts,item.url,item.referer))
+                        }
+                        for(item in window.rows)
+                            NexusDownloadV11Runtime.retainLegacyWatchMatch(store,key,m,item)
+                        edge=window.next
+                    }while(edge!=null)
+                    store.rememberMigration("watch-history",key,meta.toString())
+                }
+                offset+=page.size
+            }
+        }
+        store.repairLegacySearchWatches()
+    }
     private fun importLegacy(c:Context){
         val prefs=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
         val previous=prefs.getInt("version",0)
         if(previous>=VERSION)return
-        if(previous in 1..2){
+        repairSearchWatchAuthority(c)
+        if(previous in 1..3){
             // Preserve already adopted records; these upgrades only repair
             // missing evidence and never replay the complete old catalogue.
             NexusDownloadV11Store(c).use{store->
@@ -216,7 +280,8 @@ internal object NexusDownloadV11Migration {
                     val prior=store.sources(m).firstOrNull{website(it.url)==address}?:return@forEach
                     sections(store,prior,old.url,old.enabled)
                 }
-                recoverRetainedTorrents(c,store)
+                if(previous<3)recoverRetainedTorrents(c,store)
+                recoverSearchWatches(c,store)
             }
             check(prefs.edit().putInt("version",VERSION).commit())
             return
@@ -264,23 +329,7 @@ internal object NexusDownloadV11Migration {
                     store.rememberMigration("objective",key,meta.toString())
                 }
             }}
-            SourceIndexDb(c).use{db->
-                var offset=0
-                while(true){
-                    val page=db.watchPage(offset)
-                    if(page.isEmpty())break
-                    page.forEach{watch->
-                        val m=module(AsterionSearchHub.modeArea(watch.mode))?:return@forEach
-                        val key="search:"+watch.watchId
-                        val meta=JSONObject().put("legacyMode",watch.mode).put("externalOnly",watch.externalOnly)
-                        if(store.migrationRecord("objective",key)==null){
-                            store.putObjective(NexusDownloadV11Store.Objective(key,m,watch.term,emptyList(),"past+future","maintain",meta.toString()))
-                            store.rememberMigration("objective",key,meta.toString())
-                        }
-                    }
-                    offset+=page.size
-                }
-            }
+            recoverSearchWatches(c,store)
             recoverPending(c,store)
             recoverRetainedTorrents(c,store)
             // WorkManager has no input replay authority after the cutover.

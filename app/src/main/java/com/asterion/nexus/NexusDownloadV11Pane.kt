@@ -282,7 +282,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
             }
         }
         if(searched&&lastQuery.isNotBlank()){
-            canContinueSearch=withContext(Dispatchers.IO){
+            canContinueSearch=if(NexusDownloadV11WatchPolicy.isResultKey(lastQuery))false else withContext(Dispatchers.IO){
                 NexusDownloadV11Runtime.searchCanContinue(app,moduleFilter,entry,lastQuery)
             }
             searchCoverage=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{it.searchCoverage(moduleFilter,entry,lastQuery)}}
@@ -315,6 +315,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
     fun matchesView(work:NexusDownloadV11Contract.Work,sources:List<NexusDownloadV11Contract.Source>):Boolean{
         val meta=runCatching{JSONObject(work.metadata)}.getOrDefault(JSONObject())
         if(meta.optString("resolvedTo").isNotBlank())return false
+        if(searched&&NexusDownloadV11WatchPolicy.isResultKey(lastQuery))return true
         if(tabs.isEmpty())return true
         val source=sources.firstOrNull{it.id==work.sourceId}
         return when(fixedModule){
@@ -663,7 +664,9 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                 FilterChip(selected=objectiveScope=="past+future",onClick={objectiveScope="past+future"},label={Text("Past and future")})
                 FilterChip(selected=objectiveScope=="future",onClick={objectiveScope="future"},label={Text("Future only")})
             }
-            Text("Applies this module's normal acquisition rules. New games still need selection.",style=MaterialTheme.typography.bodySmall)
+            Text(if(editingObjective?.action==NexusDownloadV11WatchPolicy.ACTION)
+                "Convert this discovery watch to automatic acquisition under the module's normal rules. New games still need selection."
+                else "Applies this module's normal acquisition rules. New games still need selection.",style=MaterialTheme.typography.bodySmall)
         }
     },confirmButton={TextButton(enabled=objectiveSubject.isNotBlank()&&objectiveModule!=null,onClick={
         val chosen=checkNotNull(objectiveModule);val subject=objectiveSubject.trim()
@@ -829,7 +832,28 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                         Text(objective.subject)
                         referenceSites[objective.id]?.let{Text("Reference: $it",style=MaterialTheme.typography.bodySmall)}
                     }
-                    if(objective.action=="review-legacy-torrent"){
+                    if(objective.action==NexusDownloadV11WatchPolicy.ACTION){
+                        Column{
+                            Text("Discovery only",style=MaterialTheme.typography.bodySmall)
+                            TextButton(onClick={
+                                artistMode=false;selectedArtistId=null;selectedArtistName=null;entry=null
+                                query=objective.subject;localQuery="";lastQuery=NexusDownloadV11WatchPolicy.resultKey(objective.id)
+                                searched=true;feed="Catalogue";canContinueSearch=false;resetCatalogue();refreshData()
+                            }){Text("View matches")}
+                            TextButton(onClick={
+                                editingObjective=objective;objectiveOpen=true;objectiveModule=objective.module
+                                objectiveSubject=objective.subject;objectiveScope=objective.scope
+                                objectiveAliases=objective.aliases.joinToString(", ");objectiveExceptions=""
+                            }){Text("Maintain")}
+                            TextButton(onClick={
+                                scope.launch{withContext(Dispatchers.IO){
+                                    val updated=objective.copy(enabled=!objective.enabled)
+                                    NexusDownloadV11Store(app).use{it.putObjective(updated)}
+                                    NexusDownloadV11Runtime.objectiveChanged(app,updated)
+                                };refreshData()}
+                            }){Text(if(objective.enabled)"Pause" else "Resume")}
+                        }
+                    }else if(objective.action=="review-legacy-torrent"){
                         val facts=runCatching{JSONObject(objective.metadata)}.getOrDefault(JSONObject())
                         val retainedWork=facts.optString("legacyTorrentWork")
                         if(retainedWork.isNotBlank())TextButton(onClick={openWork(retainedWork)}){Text("Review previous selection")}

@@ -10,6 +10,9 @@ import android.net.Uri
 import android.os.SystemClock
 import com.azrael.pixivdumpsync.AppPower
 import com.azrael.pixivdumpsync.KeywordSources
+import com.azrael.pixivdumpsync.IndexedItem
+import com.azrael.pixivdumpsync.NexusSourceScope
+import com.azrael.pixivdumpsync.SiteControls
 import com.azrael.pixivdumpsync.SearchRanking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -233,13 +236,15 @@ internal object NexusDownloadV11Runtime {
     /** Search observes catalogue/source pages; it never creates an ongoing
      * objective or subscribes to an unfamiliar site. Public Search is routed
      * separately from private Library search. */
-    fun search(context:Context,module:String?,sourceId:String?,query:String,stop:()->Boolean):List<Work>{
-        val c=context.applicationContext;val term=query.trim();require(term.isNotBlank())
+    fun search(context:Context,module:String?,sourceId:String?,query:String,stop:()->Boolean):List<Work> =
+        searchPass(context,module,sourceId,query,query.trim(),false,stop)
+    private fun searchPass(context:Context,module:String?,sourceId:String?,query:String,retainedQuery:String,externalOnly:Boolean,stop:()->Boolean):List<Work>{
+        val c=context.applicationContext;val term=query.trim();require(term.isNotBlank()&&retainedQuery.isNotBlank())
         checkActive(stop)
         val results=linkedMapOf<String,Work>()
         val sources=NexusDownloadV11Store(c).use{store->
-            store.searchWorks(module,sourceId,term,100,0).forEach{results[it.id]=it}
-            store.sources(module).filter{it.enabled&&(sourceId==null||it.id==sourceId)&&!store.position(it.id,it.module,Scope.SEARCH,term).complete}
+            store.searchWorks(module,sourceId,retainedQuery,100,0).forEach{results[it.id]=it}
+            store.sources(module).filter{!externalOnly&&it.enabled&&(sourceId==null||it.id==sourceId)&&!store.position(it.id,it.module,Scope.SEARCH,retainedQuery).complete}
         }
         // Public discovery has an independent slot. A slow registered source
         // does not prevent the internet-wide index from advancing.
@@ -251,22 +256,24 @@ internal object NexusDownloadV11Runtime {
                 checkActive(stop)
                 val observed=mutableListOf<Work>()
                 NexusDownloadV11Store(c).use{store->
+                    val excludedHosts=if(externalOnly)NexusSourceScope.registeredHosts(c)+store.sources().map{SiteControls.key(it.url)} else emptySet()
                     val searchSource=transient("https://www.bing.com/",module?:"Unassigned","Public web search")
-                    val prior=store.position(searchSource.id,searchSource.module,Scope.SEARCH,term)
+                    val prior=store.position(searchSource.id,searchSource.module,Scope.SEARCH,retainedQuery)
                     if(!prior.complete){
                         val state=prior.cursor?.split(':',limit=2)
                         val page=KeywordSources.generalWeb(c,term,state?.getOrNull(1)?.toLongOrNull()?:1L,state?.firstOrNull()?:"bing")
                         for(hit in page.hits){
                             checkActive(stop)
-                            if(KeywordSources.generalPublisherUrl(hit.url)==null)continue
+                            if(KeywordSources.generalPublisherUrl(hit.url)==null||
+                                externalOnly&&NexusSourceScope.covered(excludedHosts,hit.url))continue
                             val m=module?:detectModule(hit.url)?:"Unassigned"
                             val src=transient(hit.url,m,hit.title)
                             val work=Work(digest("search\u0000${src.id}"),src.id,m,hit.title,SearchRanking.canonicalKey(hit.url),"discovery",emptyList(),false,
                                 JSONObject().put("workUrl",hit.url).put("description",hit.description).put("preview",hit.thumbnail).put("searchCandidate",true).toString())
-                            store.recordPage(src,Scope.SEARCH,term,Page(listOf(work),null,true));observed+=work
+                            store.recordPage(src,Scope.SEARCH,retainedQuery,Page(listOf(work),null,true));observed+=work
                         }
                         checkActive(stop)
-                        store.recordPage(searchSource,Scope.SEARCH,term,Page(emptyList(),page.nextFirst?.let{"${page.provider}:$it"},!page.incomplete&&page.nextFirst==null),prior.generation)
+                        store.recordPage(searchSource,Scope.SEARCH,retainedQuery,Page(emptyList(),page.nextFirst?.let{"${page.provider}:$it"},!page.incomplete&&page.nextFirst==null),prior.generation)
                     }
                 }
                 changed(c);observed
@@ -274,10 +281,10 @@ internal object NexusDownloadV11Runtime {
             for(source in sources)futures+=completion.submit{
                 checkActive(stop)
                 NexusDownloadV11Store(c).use{db->
-                    val position=db.position(source.id,source.module,Scope.SEARCH,term)
+                    val position=db.position(source.id,source.module,Scope.SEARCH,retainedQuery)
                     if(position.complete)return@use emptyList()
                     val page=adapter(source).discover(c,source,Scope.SEARCH,position.cursor,term,stop)
-                    checkActive(stop);db.recordPage(source,Scope.SEARCH,term,page,position.generation);changed(c);page.works
+                    checkActive(stop);db.recordPage(source,Scope.SEARCH,retainedQuery,page,position.generation);changed(c);page.works
                 }
             }
             var completed=0
@@ -289,6 +296,41 @@ internal object NexusDownloadV11Runtime {
             }
         }finally{futures.forEach{if(!it.isDone)it.cancel(true)};pool.shutdownNow()}
         return results.values.distinctBy{it.identity to it.edition}
+    }
+    /** The legacy index has a public, retained observation, not an
+     * acquisition receipt. Restore its exact selectable discovery route. */
+    fun retainLegacyWatchMatch(store:NexusDownloadV11Store,key:String,module:String,item:IndexedItem){
+        if(!SearchRanking.validUrl(item.url))return
+        val src=transient(item.url,module,item.title)
+        val work=Work(digest("search\u0000${src.id}"),src.id,module,item.title.ifBlank{"Retained search result"},
+            SearchRanking.canonicalKey(item.url),"discovery",emptyList(),false,
+            JSONObject().put("workUrl",item.url).put("preview",item.preview)
+                .put("searchCandidate",true).put("legacyDiscovery",true).toString())
+        // Do not overwrite a newer already resolved catalogue work.
+        val retained=store.work(work.id)?:work
+        require(retained.sourceId==src.id&&retained.module==module)
+        store.recordPage(src,Scope.SEARCH,NexusDownloadV11WatchPolicy.resultKey(key),Page(listOf(retained),null,true))
+    }
+    private fun discoveryWatch(c:Context,o:NexusDownloadV11Store.Objective,pollKey:String,now:Long,stop:()->Boolean):Boolean{
+        val term=o.subject.trim();val query=NexusDownloadV11WatchPolicy.resultKey(o.id)
+        val externalOnly=json(o.metadata).optBoolean("externalOnly")
+        val liveStop={stop()||!NexusDownloadV11Store(c).use{it.objectiveCurrent(o)}}
+        fun pending(reset:Boolean):Boolean=NexusDownloadV11Store(c).use{db->
+            val public=transient("https://www.bing.com/",o.module,"Public web search")
+            val sources=(if(externalOnly)emptyList()else db.sources(o.module).filter(Source::enabled))+public
+            val unfinished=sources.any{!db.position(it.id,it.module,Scope.SEARCH,query).complete}
+            if(!unfinished&&reset)for(source in sources)db.resetPosition(source.id,source.module,Scope.SEARCH,query)
+            unfinished
+        }
+        return try{
+            checkActive(liveStop)
+            pending(true)
+            val observed=searchPass(c,o.module,null,term,query,externalOnly,liveStop)
+            checkActive(liveStop)
+            prefs(c).edit().putLong(pollKey,now+if(pending(false))60_000L else RELEASE_POLL_MS).apply()
+            observed.isNotEmpty()
+        }catch(e:InterruptedException){throw e}
+        catch(e:Exception){prefs(c).edit().putLong(pollKey,now+60_000L).apply();false}
     }
     fun acquire(context:Context,url:String,module:String,title:String?=null,stop:()->Boolean):List<Work> =
         acquireExact(context,url,module,title,null,stop)
@@ -599,6 +641,7 @@ internal object NexusDownloadV11Runtime {
         val probe=transient("https://www.bing.com/",module,"Objective discovery")
         val key=pollKey(probe,Scope.OBJECTIVE,objective.id);val p=prefs(c);val now=System.currentTimeMillis()
         if(now<p.getLong(key,0L))return false
+        if(objective.action==NexusDownloadV11WatchPolicy.ACTION)return discoveryWatch(c,objective,key,now,stop)
         val term=objectiveTerm(c,objective,key)
         val objectiveMeta=json(objective.metadata)
         if(objective.action=="resume-exact"){
@@ -1270,6 +1313,7 @@ internal object NexusDownloadV11Runtime {
         return progress.get()
     }
     internal fun runAgents(c:Context,cancelled:AtomicBoolean):Boolean{
+        NexusDownloadV11Migration.repairSearchWatchAuthority(c)
         val ticket=AppPower.ticket(c);val end=SystemClock.elapsedRealtime()+7*60_000L
         val nextPower=AtomicLong(0);val powered=AtomicBoolean(true)
         val stop={
