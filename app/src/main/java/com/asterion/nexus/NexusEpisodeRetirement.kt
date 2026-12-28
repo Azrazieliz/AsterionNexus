@@ -94,6 +94,18 @@ internal object NexusEpisodeRetirement {
             val (source,remote)=sources[i];val fact=facts[i];val spans=intervals.filter{it.sha==source.item.sha256}
             val entry=JSONObject().put("sha",source.item.sha256).put("location",source.item.locationId).put("name",source.item.displayName)
                 .put("durationUs",fact.durationUs).put("spans",JSONArray(spans.map(NexusEpisodeRetirementProof::json))).put("state","held")
+            // Exact packet-repeat witnesses may translate a playback
+            // position inside a removed duplicate to the surviving scene.
+            // Perceptually decoded repeats do not establish an exact clock.
+            val rawRepeats=if(encoded)proof.optJSONArray("review_evidence")?:JSONArray()else proof.optJSONArray("exact_repeat_proofs")?:JSONArray()
+            val resume=JSONArray()
+            for(k in 0 until rawRepeats.length()){
+                val r=rawRepeats.getJSONObject(k);if(r.optString("method") !in setOf(NexusEpisodeProofReceipt.METHOD,"editor-retained-exact-av/1")||r.optString("source_sha")!=fact.sha)continue
+                val from=r.getLong("source_start_us");val until=r.getLong("source_end_us");val witness=r.getString("retained_source_sha");val wFrom=r.getLong("retained_start_us");val wUntil=r.getLong("retained_end_us")
+                val duration=facts.single{it.sha==witness}.durationUs
+                val survivor=intervals.singleOrNull{it.sha==witness&&it.from<=wFrom&&(it.until?:duration)>=wUntil&&(it.until?:duration)-it.from==it.outputUntil-it.outputFrom}?:continue
+                if(until-from==wUntil-wFrom)resume.put(JSONObject().put("fromUs",from).put("untilUs",until).put("outputFromUs",survivor.outputFrom+wFrom-survivor.from))
+            };entry.put("exactWitnessResume",resume)
             val prior=sourceMembership[i];val span=spans.singleOrNull()
             // A recovered prior assembly is only disposable when its entire
             // exact timeline survives and its full ordered member map shifts
@@ -124,6 +136,7 @@ internal object NexusEpisodeRetirement {
         val j=JSONObject(AtomicFile(f).readFully().toString(Charsets.UTF_8));val sha=j.getString("outputSha");val loc=j.getLong("outputLocation")
         require(f==file(c,sha,loc).baseFile&&j.getString("schema")=="nexus-episode-retirement/1");if(allTerminal(j))null else sha to loc
     }.getOrNull()}
+    fun hasPending(c:Context,item:NexusRegistry.Item):Boolean=read(c,item.sha256,item.locationId)?.let{!allTerminal(it)}?:false
     fun status(c:Context,item:NexusRegistry.Item):String?=read(c,item.sha256,item.locationId)?.let{j->
         val r=rows(j);val done=r.count{it.getString("state")=="retired"};val held=r.count{it.getString("state")=="held"};val uncertain=r.count{it.getString("state")=="unavailable-unacknowledged"}
         val pending=r.size-done-held-uncertain
@@ -176,7 +189,7 @@ internal object NexusEpisodeRetirement {
             if(!j.has("outputReceipt")){j.put("outputReceipt",json(output));save(c,j)}
             for(entry in rows(j).filter{!recovery.terminal(it.getString("state"))}){
                 active(stop);if(NexusRounderPlaybackActivity.editionPlayerActive())return false
-                val old=receipt(entry.getJSONObject("old"));require(old.account==owner.browser&&old.remoteId!=output.remoteId)
+                val old=receipt(entry.getJSONObject("old"));if(old.account!=owner.browser||old.remoteId==output.remoteId){entry.put("state","held").put("reason","Source is not an independent selected object of the current permanent account");save(c,j);continue}
                 val phase=recovery.step(entry.getString("state"));val recorded=recovery.resolution(entry)
                 val current=reg.remote(old.account,old.remoteId)
                 val replacement=NexusEpisodeReplacement.load(c,item)
@@ -200,6 +213,9 @@ internal object NexusEpisodeRetirement {
                             }
                             if(entry.getString("state")=="delete-accepted")return@withFolderLocks
                         }
+                        if(phase==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD&&cloud.confirmedPathAbsent(old.account,path)){
+                            entry.put("state","held").put("reason","Previous selected location unavailable before retirement request; no deletion attribution").put("priorLocationUnavailable",true);save(c,j);return@withFolderLocks
+                        }
                         val source=reg.findLocation(entry.getLong("location"),old.sha256)?:return@withFolderLocks
                         val actual=reg.exactVerifiedCloudLocation(source)
                         if(actual==null||!same(old,actual)||actual.path!=allowedPath||actual.path!=path||actual.pinned||isPrior&&backup==null){
@@ -212,7 +228,7 @@ internal object NexusEpisodeRetirement {
                         if(phase==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD&&backup==null&&revision.modified!=entry.getLong("admittedModified")){
                             entry.put("state","held").put("reason","Source revision changed since certified assembly");save(c,j);return@withFolderLocks
                         }
-                        if(!reg.preserveEpisodeRetirement(source,item,actual,currentOutput,revision,certificate,entry.toString())){
+                        if(!reg.preserveEpisodeRetirement(source,item,actual,currentOutput,revision,outPin.qualifiedRevision(),certificate,entry.toString())){
                             if(phase==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD){entry.put("state","held").put("reason","Independent source history or derivative must remain available");save(c,j)}
                             return@withFolderLocks
                         }

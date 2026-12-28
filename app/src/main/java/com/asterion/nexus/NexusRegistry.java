@@ -3284,7 +3284,7 @@ public final class NexusRegistry {
      * video's score is not an average or a new user observation. The source
      * SHA and exact original location remain in the episode membership. */
     boolean preserveEpisodeRetirement(Item source,Item output,RemoteLocation old,RemoteLocation replacement,
-            com.openlocal.office.core.FgCloudRevision.Selection revision,String certificate,String incorporation){
+            com.openlocal.office.core.FgCloudRevision.Selection revision,com.openlocal.office.core.FgCloudRevision.Selection outputRevision,String certificate,String incorporation){
         requireRatingIdentity(certificate);requireRatingIdentity(source.sha256);requireRatingIdentity(output.sha256);
         if(old.pinned||!hasVerifiedCloudLocation(old)||!hasVerifiedCloudLocation(replacement)||old.fsId!=revision.objectId||
             !source.sha256.equals(old.sha256)||!output.sha256.equals(replacement.sha256)||old.fsId==replacement.fsId)return false;
@@ -3317,9 +3317,65 @@ public final class NexusRegistry {
                 db.execSQL("INSERT OR IGNORE INTO episode_retirement_history(certificate,source_location,source_sha,output_sha,metadata) VALUES(?,?,?,?,?)",new Object[]{certificate,source.locationId,source.sha256,output.sha256,snapshot.toString()});
                 if(!exists(db,"SELECT 1 FROM episode_retirement_history WHERE certificate=? AND source_location=? AND source_sha=? AND output_sha=?",certificate,Long.toString(source.locationId),source.sha256,output.sha256))return false;
                 db.execSQL("INSERT OR IGNORE INTO content_relations(output_sha,source_sha,kind,operation,created_at) VALUES(?,?,?,?,?)",new Object[]{output.sha256,source.sha256,"episode_source_incorporated",certificate,System.currentTimeMillis()});
+                mapEpisodeResume(db,snapshot,source,output,old,replacement,revision,outputRevision,new org.json.JSONObject(incorporation));
             }catch(org.json.JSONException invalid){throw new IllegalStateException("Episode history could not be preserved",invalid);}
             db.setTransactionSuccessful();return true;
         }finally{db.endTransaction();helper.close();}
+    }
+    /** Translate only an exactly affine retained interval or a certified
+     * packet-repeat witness. An ambiguous position stays in source history;
+     * zero may mean either unwatched or finished in the existing player. */
+    private static Long episodeMappedPosition(org.json.JSONObject incorporation,long position,long duration)throws org.json.JSONException{
+        long sourceUs=incorporation.getLong("durationUs"),outputUs=incorporation.getLong("outputDurationUs");
+        if(position<=0||position>=duration||Math.abs(duration-sourceUs/1000L)>1L)return null;
+        long pos=Math.multiplyExact(position,1000L);Long mapped=null;
+        org.json.JSONArray spans=incorporation.getJSONArray("spans");
+        for(int i=0;i<spans.length();i++){
+            var r=spans.getJSONObject(i);long from=r.getLong("fromUs"),until=r.isNull("untilUs")?sourceUs:r.getLong("untilUs"),out=r.getLong("outputFromUs"),end=r.getLong("outputUntilUs");
+            if(pos>=from&&pos<until&&until-from==end-out){long candidate=out+pos-from;if(mapped!=null&&mapped!=candidate)return null;mapped=candidate;}
+        }
+        if(mapped==null){org.json.JSONArray witnesses=incorporation.optJSONArray("exactWitnessResume");
+            if(witnesses!=null)for(int i=0;i<witnesses.length();i++){
+                var r=witnesses.getJSONObject(i);long from=r.getLong("fromUs"),until=r.getLong("untilUs");
+                if(pos>=from&&pos<until){long candidate=r.getLong("outputFromUs")+pos-from;if(mapped!=null&&mapped!=candidate)return null;mapped=candidate;}
+            }
+        }
+        return mapped!=null&&mapped>=0&&mapped<outputUs&&mapped%1000L==0L&&mapped/1000L<outputUs/1000L?mapped/1000L:null;
+    }
+    private void mapEpisodeResume(SQLiteDatabase db,org.json.JSONObject snapshot,Item source,Item output,RemoteLocation old,RemoteLocation replacement,
+            com.openlocal.office.core.FgCloudRevision.Selection revision,com.openlocal.office.core.FgCloudRevision.Selection outputRevision,
+            org.json.JSONObject incorporation)throws org.json.JSONException{
+        long latest=0L;Long mapped=null;var local=snapshot.optJSONObject("contentProgress");
+        if(local!=null&&!local.isNull("location")&&local.getLong("location")==source.locationId){
+            Long value=episodeMappedPosition(incorporation,local.getLong("position"),local.getLong("total"));
+            if(value!=null){latest=local.getLong("updated");mapped=value;}
+        }
+        String oldIdentity=NexusPlaybackHistory.cloudIdentity(old.account,Long.toString(old.fsId),old.length,revision.modified/1000L);
+        String admitted=NexusPlaybackHistory.cloudIdentity(old.account,Long.toString(old.fsId),old.length,incorporation.optLong("admittedModified",revision.modified)/1000L);
+        org.json.JSONArray cloud=snapshot.getJSONArray("cloudProgress");for(int i=0;i<cloud.length();i++){
+            var p=cloud.getJSONObject(i);if(p.getLong("updated")<=latest||!(NexusPlaybackHistory.sameCloudRevision(oldIdentity,p.getString("identity"))||NexusPlaybackHistory.sameCloudRevision(admitted,p.getString("identity"))))continue;
+            Long value=episodeMappedPosition(incorporation,p.getLong("position"),p.getLong("total"));if(value!=null){latest=p.getLong("updated");mapped=value;}
+        }
+        if(mapped==null||latest<=0)return;
+        // Never replace a newer genuine progress record for the combined
+        // video, whether it was watched through Library or a cloud URI.
+        if(exists(db,"SELECT 1 FROM playback_progress WHERE sha256=? AND updated_at>=?",output.sha256,Long.toString(latest))||
+            exists(db,"SELECT 1 FROM cloud_progress WHERE scope=? AND kind='watch' AND identity LIKE ? AND updated_at>=?",replacement.account,replacement.account+":"+replacement.fsId+":%",Long.toString(latest)))return;
+        long total=incorporation.getLong("outputDurationUs")/1000L;if(mapped>=total)return;
+        String identity=NexusPlaybackHistory.cloudIdentity(replacement.account,Long.toString(replacement.fsId),replacement.length,outputRevision.modified/1000L);
+        if(identity==null)return;
+        // Existing exact direct-cloud history stays in its own mode; don't
+        // create a second canonical Continue entry alongside it.
+        if(exists(db,"SELECT 1 FROM cloud_progress WHERE scope=? AND kind='watch' AND identity=?",replacement.account,identity)){
+            db.execSQL("UPDATE cloud_progress SET position=?,total=?,updated_at=?,source_bytes=?,source_modified=? WHERE scope=? AND kind='watch' AND identity=? AND updated_at<?",new Object[]{mapped,total,latest,replacement.length,outputRevision.modified,replacement.account,identity,latest});
+        }else{
+            long selection;
+            try(Cursor c=db.rawQuery("SELECT id FROM locations WHERE sha256=? AND source_kind='cloud-verified' AND account_key=? AND origin_key=?",new String[]{output.sha256,replacement.account,NexusOriginalStore.sourceKey("terabox:"+replacement.account+":"+replacement.fsId)})){
+                if(!c.moveToFirst())return;selection=c.getLong(0);if(c.moveToNext())return;
+            }
+            db.execSQL("INSERT OR IGNORE INTO playback_progress(sha256,position_ms,duration_ms,updated_at,selected_location,local_pin,local_receipt) VALUES(?,?,?,?,?,0,0)",new Object[]{output.sha256,mapped,total,latest,selection});
+            db.execSQL("UPDATE playback_progress SET position_ms=?,duration_ms=?,updated_at=?,selected_location=?,local_pin=0,local_receipt=0 WHERE sha256=? AND updated_at<?",new Object[]{mapped,total,latest,selection,output.sha256,latest});
+        }
     }
     /** Local-only after exact location absence, preserving historical source
      * ratings/progress and all other independent cloud aliases. */

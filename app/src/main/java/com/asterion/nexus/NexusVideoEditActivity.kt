@@ -1073,11 +1073,12 @@ class NexusVideoEditActivity:ComponentActivity(){
                 // A failed cloud reservation does not undo a finished,
                 // readback-verified local export. Keep the two outcomes
                 // distinct and never query provider state on the UI thread.
+                var retirementAdmitted=false
                 if(retireAssembly)runCatching{
                     val proof=NexusEpisodeOutput.journal(NexusRegistry(applicationContext),item,checkNotNull(journal))
                     val locations=retirementIds.map{selectedLocations.getValue(it)}
-                    if(NexusEpisodeRetirement.admit(applicationContext,item,retirementIds,locations,proof,true))
-                        NexusEpisodeRetirementScheduler.schedule(applicationContext,item)
+                    retirementAdmitted=NexusEpisodeRetirement.admit(applicationContext,item,retirementIds,locations,proof,true)
+                    if(retirementAdmitted)NexusEpisodeRetirementScheduler.schedule(applicationContext,item)
                 }.onFailure{android.util.Log.w("NexusEpisode","Reviewed source retirement not admitted: "+it.javaClass.simpleName)}
                 val publication=runCatching{
                     val app=applicationContext
@@ -1099,7 +1100,8 @@ class NexusVideoEditActivity:ComponentActivity(){
                         if(retirement.isNullOrBlank())status else "$status · $retirement"
                     }
                 }.getOrDefault("MP4 saved in Library. TeraBox status is unavailable.")
-                Triple(item,publication,NexusMediaEditionUpload.available(applicationContext,item))
+                val notice=if(retireAssembly&&!retirementAdmitted)"$publication · Originals retained: exact retirement evidence unavailable." else publication
+                Triple(item,notice,NexusMediaEditionUpload.available(applicationContext,item))
             }
             runOnUiThread{
                 if(isDestroyed||isFinishing)return@runOnUiThread

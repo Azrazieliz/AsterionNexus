@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit
  * before enqueueing the upload; no source is retired by submitting a job. */
 internal object NexusEpisodeRetirementScheduler {
     fun schedule(context:Context,item:NexusRegistry.Item){
-        if(NexusEpisodeRetirement.status(context,item)==null||
+        if(!NexusEpisodeRetirement.hasPending(context,item)||
             NexusEpisodePublication.row(context,item)?.state in setOf("PAUSED","CANCELLED"))return
         require(item.locationId>0&&NexusAssemblyRequest.HEX.matches(item.sha256))
         val request=OneTimeWorkRequestBuilder<NexusEpisodeRetirementWorker>()
@@ -57,7 +57,7 @@ internal class NexusEpisodeRetirementWorker(c:Context,p:WorkerParameters):Corout
         val location=inputData.getLong("location",0L)
         if(location<=0L||!NexusAssemblyRequest.HEX.matches(sha))return Result.failure()
         val item=runInterruptible(Dispatchers.IO){NexusRegistry(c).findLocation(location,sha)}?:return Result.success()
-        if(NexusEpisodeRetirement.status(c,item)==null)return Result.success()
+        if(!NexusEpisodeRetirement.hasPending(c,item))return Result.success()
         val power=AppPower.ticket(c)
         if(!AppPower.current(c,power))return Result.retry()
         return try{

@@ -510,6 +510,8 @@ internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit,
                             }
                         }
                         if(currentPublication.isNotBlank())Text(currentPublication,style=MaterialTheme.typography.bodySmall)
+                        if(job.outputData.getBoolean("retirement_requested",false)&&!job.outputData.getBoolean("retirement_admitted",false))
+                            Text("Originals retained: exact incorporation or retirement evidence is not established.",style=MaterialTheme.typography.bodySmall)
                         if(selected!=null && journal!=null)
                             NexusEpisodeJoinPanel(journal,job.outputData.getBoolean("transcoded",false),item,selected,
                                 selectedLocations,job.outputData.getString("join_binding"))

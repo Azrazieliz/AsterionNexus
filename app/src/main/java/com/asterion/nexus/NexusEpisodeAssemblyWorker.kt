@@ -35,6 +35,7 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
         var locations=emptyList<Long>()
         var title=""
         var encodedJournal:String?=null
+        var retirementAdmitted=false
         suspend fun interruptedSource(episode:Int,total:Int):Result{
             if(runAttemptCount < 3){
                 setProgress(workDataOf("stage" to "source_retry","episode" to episode,"total" to total))
@@ -139,8 +140,8 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                     // certification, not just this successful renderer.
                     runCatching{
                         val certificate=NexusEpisodeOutput.journal(NexusRegistry(app),output,encodedJournal)
-                        if(NexusEpisodeRetirement.admit(app,output,ids,locations,certificate,encodedJournal!=null))
-                            NexusEpisodeRetirementScheduler.schedule(app,output)
+                        retirementAdmitted=NexusEpisodeRetirement.admit(app,output,ids,locations,certificate,encodedJournal!=null)
+                        if(retirementAdmitted)NexusEpisodeRetirementScheduler.schedule(app,output)
                     }.onFailure{android.util.Log.w("NexusEpisode","Source retirement not admitted: "+it.javaClass.simpleName)}
                     output
                 } finally {
@@ -176,6 +177,7 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                 "output_location" to result.locationId,"output_binding" to issued,
                 "source_locations" to locations.toLongArray(),"join_binding" to binding,
                 "assembly_journal" to journal,"transcoded" to (encodedJournal!=null),
+                "retirement_requested" to true,"retirement_admitted" to retirementAdmitted,
                 "publication" to publication.take(500)))
         } catch (e: CancellationException) {
             throw e
