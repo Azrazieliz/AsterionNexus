@@ -25,6 +25,100 @@ fn agreed_span<'a>(record:&Value,field:&str,source:&'a str,graph:&Value,b:&mut B
     if matches.len()!=1{return Ok(None)}
     let(a,z)=*matches.first().unwrap();Ok(Some((&source[a..z],(a,z))))
 }
+/// Acquired operation mappings are independent of edge-order interpretation.
+/// Every field is an exact, unanimous source-role span. A partial mapping,
+/// alternate operation, conflicting argument, or missing completion witness
+/// remains unavailable; the producer never guesses a native action from prose.
+#[derive(Default)]
+struct OperationBinding {
+    arguments:BTreeMap<String,Value>,
+    observations:BTreeMap<String,Value>,
+    completion:Option<Value>,
+    conflicted:bool,
+}
+fn insert_unique(map:&mut BTreeMap<String,Value>,key:String,value:Value)->bool{
+    if let Some(previous)=map.get(&key){return previous==&value}
+    map.insert(key,value);true
+}
+type Anchor=(String,usize,usize);
+type BindingKey=(Anchor,Anchor,Anchor);
+fn operation_bindings(source:&str,graph:&Value,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<Anchor,Vec<Value>>>{
+    let mut groups=BTreeMap::<BindingKey,OperationBinding>::new();
+    for record in graph["jointSourceIncidence"].as_array().into_iter().flatten(){
+        b.charge(1,c)?;
+        let fields=&record["jointFields"];
+        if fields.get("operation").is_none()||fields.get("exception").is_some()||fields.get("condition").is_some(){continue}
+        let Some((procedure,(pa,pz)))=agreed_span(record,"procedure",source,graph,b,c)?else{continue};
+        let Some((step,(sa,sz)))=agreed_span(record,"step",source,graph,b,c)?else{continue};
+        let Some((op,(oa,oz)))=agreed_span(record,"operation",source,graph,b,c)?else{continue};
+        let mut spans=[(pa,pz),(sa,sz),(oa,oz)];spans.sort_unstable();
+        if spans.windows(2).any(|p|p[0].1>p[1].0){continue}
+        b.reserve((procedure.len()+step.len()+op.len()) as u64+512)?;
+        let work=groups.entry(((procedure.into(),pa,pz),(step.into(),sa,sz),(op.into(),oa,oz))).or_default();
+        // These are optional independent role records. An incomplete record
+        // does not become an omitted input: reject its entire mapping.
+        if ["port","from","selector"].iter().any(|f|fields.get(*f).is_some()){
+            let port=agreed_span(record,"port",source,graph,b,c)?;
+            let from=agreed_span(record,"from",source,graph,b,c)?;
+            let selector=agreed_span(record,"selector",source,graph,b,c)?;
+            if let (Some((port,ps)),Some((from,fs)),Some((selector,ss)))=(port,from,selector){
+                if !matches!(from,"fact"|"literal")||(from=="literal"&&serde_json::from_str::<Value>(selector).is_err()){
+                    work.conflicted=true;
+                }else{
+                    let value=json!({"port":port,"portSpan":ps,"from":from,"fromSpan":fs,"selector":selector,"selectorSpan":ss});
+                    b.reserve(crate::native_program::value_bytes(&value,b.max_bytes,0)?+128)?;
+                    if !insert_unique(&mut work.arguments,port.into(),value){work.conflicted=true;}
+                }
+            }else{work.conflicted=true;}
+        }
+        if ["field","resultPointer"].iter().any(|f|fields.get(*f).is_some()){
+            let field=agreed_span(record,"field",source,graph,b,c)?;
+            let pointer=agreed_span(record,"resultPointer",source,graph,b,c)?;
+            if let (Some((field,fs)),Some((pointer,ps)))=(field,pointer){
+                if !pointer.starts_with('/') {work.conflicted=true;}
+                else{
+                    let value=json!({"field":field,"fieldSpan":fs,"resultPointer":pointer,"resultPointerSpan":ps});
+                    b.reserve(crate::native_program::value_bytes(&value,b.max_bytes,0)?+128)?;
+                    if !insert_unique(&mut work.observations,field.into(),value){work.conflicted=true;}
+                }
+            }else{work.conflicted=true;}
+        }
+        if ["completionPointer","completionOperator","completionValue"].iter().any(|f|fields.get(*f).is_some()){
+            let pointer=agreed_span(record,"completionPointer",source,graph,b,c)?;
+            let operator=agreed_span(record,"completionOperator",source,graph,b,c)?;
+            let expected=agreed_span(record,"completionValue",source,graph,b,c)?;
+            if let (Some((pointer,ps)),Some((operator,os)),Some((expected,vs)))=(pointer,operator,expected){
+                if !pointer.starts_with('/')||!matches!(operator,"eq"|"ne"|"gt"|"ge"|"lt"|"le"|"present")||
+                    serde_json::from_str::<Value>(expected).is_err(){work.conflicted=true;}
+                else{
+                    let value=json!({"resultPointer":pointer,"resultPointerSpan":ps,"operator":operator,
+                        "operatorSpan":os,"value":expected,"valueSpan":vs});
+                    b.reserve(crate::native_program::value_bytes(&value,b.max_bytes,0)?+128)?;
+                    if work.completion.as_ref().is_some_and(|p|p!=&value){work.conflicted=true;}
+                    else{work.completion=Some(value);}
+                }
+            }else{work.conflicted=true;}
+        }
+    }
+    // Even two individually coherent operation candidates for the same
+    // literal step are ambiguous to today's step-id graph. Never choose by
+    // count, lexical order or proximity.
+    let mut candidates=BTreeMap::<(Anchor,String),Vec<Option<Value>>>::new();
+    for ((anchor,(step,sa,sz),(operation,oa,oz)),work) in groups{
+        let binding=if work.conflicted{None}else{work.completion.map(|completion|json!({
+            "step":step,"stepSpan":[sa,sz],"operation":operation,"operationSpan":[oa,oz],
+            "arguments":work.arguments.into_values().collect::<Vec<_>>(),
+            "observations":work.observations.into_values().collect::<Vec<_>>(),"completion":completion
+        }))};
+        candidates.entry((anchor,step)).or_default().push(binding);
+    }
+    let mut result=BTreeMap::<Anchor,Vec<Value>>::new();
+    for ((anchor,_),mut choices) in candidates{
+        b.charge(1,c)?;
+        if choices.len()==1{if let Some(value)=choices.pop().flatten(){result.entry(anchor).or_default().push(value);}}
+    }
+    Ok(result)
+}
 fn order(edges:&[Edge],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut outgoing=BTreeMap::<String,BTreeSet<String>>::new();let mut incoming=BTreeMap::<String,usize>::new();
     for edge in edges{
@@ -111,12 +205,14 @@ fn summarize_policy(context:&Value,branches_enabled:bool,bound:bool,b:&mut Budge
         groups.entry((procedure.to_owned(),a,z)).or_default().entry((before.to_owned(),after.to_owned(),ba,bz,aa,az))
             .or_insert(Edge{before:before.to_owned(),after:after.to_owned(),witness:item});
     }
-    if groups.is_empty()&&branches.is_empty(){return Ok(None)}
-    for key in branches.keys(){groups.entry(key.clone()).or_default();}
+    let mut bindings=if bound&&goals["optionalAuthoredProcedureSynthesis"]["operationBindings"].is_string(){operation_bindings(source,graph,b,c)?}else{BTreeMap::new()};
+    if groups.is_empty()&&branches.is_empty()&&bindings.is_empty(){return Ok(None)}
+    for key in branches.keys().chain(bindings.keys()){groups.entry(key.clone()).or_default();}
     let mut procedures=Vec::new();
     for((name,a,z),edges)in groups{
         let rows=edges.into_values().collect::<Vec<_>>();
         let mut procedure=json!({"procedure":name,"procedureSourceSpan":[a,z],"ordering":order(&rows,b,c)?});
+        if let Some(actual)=bindings.remove(&(name.clone(),a,z)){procedure["operationBindings"]=json!(actual);}
         if branches_enabled{
             let mut cases=Vec::new();
             for((condition,ca,cz),branch)in branches.remove(&(name,a,z)).unwrap_or_default(){
@@ -150,6 +246,32 @@ fn summarize_policy(context:&Value,branches_enabled:bool,bound:bool,b:&mut Budge
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn acquired_operation_bindings_keep_exact_args_and_observed_completion()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
+        let source="Method transform native.normalize amplitude literal 2 verified /result/ok eq true native.other";
+        let span=|s:&str|{let a=source.find(s).unwrap();json!([[a,a+s.len()]])};
+        let make=|operation:&str,window:&str|{
+            let fields=json!({"procedure":"Method","step":"transform","operation":operation,"port":"amplitude",
+                "from":"literal","selector":"2","field":"verified","resultPointer":"/result/ok",
+                "completionPointer":"/result/ok","completionOperator":"eq","completionValue":"true"});
+            let spans=fields.as_object().unwrap().iter().map(|(key,value)|(key.clone(),span(value.as_str().unwrap()))).collect::<serde_json::Map<_,_>>();
+            let row=json!({"window":window,"objectPointer":"/binding","jointFields":fields,"exactRoleSpans":spans});
+            let roles=row["jointFields"].as_object().unwrap().iter().map(|(key,value)|json!({
+                "path":format!("/binding/{key}"),"value":value,"unanimousCompleteFrontier":true,
+                "candidateLiteralLocations":[{"originalByteSpan":row["exactRoleSpans"][key][0],"allAlternativesSupport":true}]})).collect::<Vec<_>>();
+            (row,json!({"window":window,"allAlternativesComplete":true,"typedRoleHypotheses":roles}))
+        };
+        let (one,r)=make("native.normalize","w/0");
+        let graph=json!({"jointSourceIncidence":[one.clone()],"localAcquiredRoleGraphs":[r.clone()]});
+        let bindings=operation_bindings(source,&graph,&mut b,&cancel)?;
+        let value=&bindings.values().next().unwrap()[0];
+        assert_eq!(value["operation"],"native.normalize");
+        assert_eq!(value["arguments"][0]["selector"],"2");
+        assert_eq!(value["completion"]["value"],"true");
+        let (conflict,rc)=make("native.other","w/1");
+        assert!(operation_bindings(source,&json!({"jointSourceIncidence":[one,conflict],"localAcquiredRoleGraphs":[r,rc]}),&mut b,&cancel)?.is_empty());
+        Ok(())
+    }
     #[test]fn unconditional_exact_source_method_exposes_actual_owned_planner()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
         let source="Method inspect prepare";let root=format!("{:x}",Sha256::digest(source.as_bytes()));
@@ -293,7 +415,8 @@ fn enact_policy(candidate:&mut Value,context:&Value,transfer:bool,b:&mut Budget,
     let report=&context["task"]["authoredProcedureSynthesis"];
     if report["schema"]!="asterion.creator-authored-procedure-synthesis/3"||
         report["procedures"].as_array().is_none_or(|rows|!rows.iter().any(|r|
-            (transfer&&r["ordering"]["strictEdges"].as_array().is_some_and(|edges|!edges.is_empty()))||
+            (transfer&&(r["ordering"]["strictEdges"].as_array().is_some_and(|edges|!edges.is_empty())||
+                r["operationBindings"].as_array().is_some_and(|bindings|!bindings.is_empty())))||
             r["conditionalOrdering"].as_array().is_some_and(|cases|cases.iter().any(|c|c["conditionBinding"].is_object())))){return Ok(Value::Null)}
     let Some(source)=candidate["data"]["methodology"]["writtenPolicy"]["source"].as_str()else{return Ok(Value::Null)};
     b.charge(source.len()as u64,c)?;
