@@ -77,6 +77,7 @@ fn projection(construction:&Value,knowledge:&Value)->Option<Projection>{
         let at=if matches!(kind.as_str(),"interpolate-x"|"interpolate-y"){
             let target=*ids.get(row["at"].as_str()?)?;if target==from||target==to{return None}Some(target)
         }else{None};
+        if kind=="larger-aperture"&&row["areaMetric"]!="projected-aperture-area"{return None;}
         let range=if kind=="light-ratio"{
             let range=row["ratio"].as_array().filter(|r|r.len()==2)?;
             let a=range[0].as_f64().filter(|v|v.is_finite()&&*v>=0.)?;let z=range[1].as_f64().filter(|v|v.is_finite()&&*v>=a)?;[a,z]
@@ -88,7 +89,7 @@ fn projection(construction:&Value,knowledge:&Value)->Option<Projection>{
             let axis=if matches!(kind.as_str(),"mirror-x"|"mirror-y"){
                 row["axisPosition"].as_f64().filter(|v|v.is_finite()&&(0.0..=1.).contains(v))?
             }else{0.};[offset,axis]
-        }else{let default=if matches!(kind.as_str(),"focus"|"larger"){1.}else{0.};let x=scalar(row,"minimum",default)?;if x<0.{return None;}[x,0.]};
+        }else{let default=if matches!(kind.as_str(),"focus"|"larger"|"larger-aperture"){1.}else{0.};let x=scalar(row,"minimum",default)?;if x<0.{return None;}[x,0.]};
         let strength=scalar(row,"strength",1.)?;if !(0.0..=1.).contains(&strength){return None;}
         relations.push(Relation{id,kind,from,to,at,range,strength});
     }
@@ -224,6 +225,11 @@ impl Moment{
     }
     fn normalized(&self,w:usize,h:usize)->[f64;4]{[self.bounds[0]as f64/w as f64,self.bounds[1]as f64/h as f64,self.bounds[2]as f64/w as f64,self.bounds[3]as f64/h as f64]}
     fn center(&self,w:usize,h:usize)->[f64;2]{[self.center[0]/self.n as f64/w as f64,self.center[1]/self.n as f64/h as f64]}
+    fn aperture_area(&self,total:usize)->f64{
+        // The independently observed connected component's bounding area,
+        // not the signed requested bounds and not its occupied-pixel count.
+        (self.bounds[2]-self.bounds[0])as f64*(self.bounds[3]-self.bounds[1])as f64/total as f64
+    }
     fn luma(&self)->f64{self.luma/self.n as f64}
     fn detail(&self)->f64{self.edge/self.n as f64}
 }
@@ -289,7 +295,7 @@ pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[
     let mut contacts=BTreeSet::new();for (i,&label) in owner.iter().enumerate(){if label==unbound{continue;}for j in neighbours(i,w,n){if owner[j]!=unbound&&owner[j]!=label{contacts.insert((label,owner[j]));}}}
     let mut relationships=Vec::new();for relation in &plan.relations{
         b.charge(128,0)?;let a=&moments[relation.from];let z=&moments[relation.to];let visible=!plan.regions[relation.from].plane&&!plan.regions[relation.to].plane&&relation.at.is_none_or(|i|!plan.regions[i].plane);
-        let eligible=matches!(relation.kind.as_str(),"focus"|"light-ratio")||visible&&matches!(relation.kind.as_str(),"left"|"above"|"separate-x"|"separate-y"|"larger"|"touch"|"inside-bounds"|"align-x"|"align-y"|"mirror-x"|"mirror-y"|"interpolate-x"|"interpolate-y");
+        let eligible=matches!(relation.kind.as_str(),"focus"|"light-ratio")||visible&&matches!(relation.kind.as_str(),"left"|"above"|"separate-x"|"separate-y"|"larger"|"larger-aperture"|"touch"|"inside-bounds"|"align-x"|"align-y"|"mirror-x"|"mirror-y"|"interpolate-x"|"interpolate-y");
         let anchored=[relation.from,relation.to].into_iter().chain(relation.at).all(|i|plan.regions[i].plane||plan.regions[i].swatch.is_some());
         let residual=if !eligible||!anchored||a.n==0||z.n==0{None}else{match relation.kind.as_str(){
             "left"=>Some((a.center(w,h)[0]+relation.range[0]-z.center(w,h)[0]).max(0.)),
@@ -318,6 +324,7 @@ pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[
                 Some((delta-relation.range[0]).max(0.))
             },
             "larger"=>Some((relation.range[0]*(z.n as f64/n as f64)-a.n as f64/n as f64).clamp(0.,1.)),
+            "larger-aperture"=>Some((relation.range[0]*z.aperture_area(n)-a.aperture_area(n)).clamp(0.,1.)),
             "touch"=>Some(if contacts.contains(&(relation.from,relation.to)){0.}else{1.}),
             "inside-bounds"=>{let [x,y,u,v]=a.normalized(w,h);let [l,t,r,d]=z.normalized(w,h);Some((l-x).max(t-y).max(u-r).max(v-d).max(0.))},
             "focus"=>Some((relation.range[0]*z.detail()-a.detail()).max(0.)),
@@ -328,6 +335,10 @@ pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[
         if let Some(value)=residual{errors.insert(format!("relation/theme/{}",key(&relation.id)),value*relation.strength);}
         let mut witness=json!({"id":relation.id,"kind":relation.kind,"from":plan.regions[relation.from].id,"to":plan.regions[relation.to].id,
             "state":if residual.is_some(){"measured"}else{"unresolved"},"rasterResidual":residual});
+        if relation.kind=="larger-aperture"{
+            witness["areaMetric"]=json!("projected-aperture-area");
+            if residual.is_some(){witness["actualNormalizedApertureAreas"]=json!([a.aperture_area(n),z.aperture_area(n)]);}
+        }
         if let Some(at)=relation.at{witness["at"]=json!(plan.regions[at].id);}
         relationships.push(witness);
     }
@@ -568,6 +579,33 @@ pub(super) fn register_projection(construction:&Value,knowledge:&Value,raw:&[u8]
         let (p,e,r)=raster(true);let mut reversed=BTreeMap::new();observe(&c,&Value::Null,&p,&e,&r,8,8,&mut reversed,&mut b)?;
         assert!(reversed["relation/theme/staging"]>0.);assert!(reversed["relation/theme/reflection"]>0.);assert!(reversed["shape/theme/lantern"]>0.);
         let focus=focus(&c,&Value::Null,&mut b)?;assert_eq!(focus.len(),2);assert!(focus.bias(0.25,0.5)>0.&&focus.bias(0.75,0.5)<0.);
+        Ok(())
+    }
+    #[test]fn reference_aperture_area_and_authored_occupied_area_distinguish_hollow_subjects()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let mut c=construction();let(w,h)=(32,32);let mut raw=vec![0u8;w*h*4];
+        // A connected broad hollow silhouette occupies fewer pixels than
+        // the compact filled subject, while its observed aperture is larger.
+        for y in 2..16{for x in 2..16{
+            if y==2||y==15||x==2||x==15{raw[(y*w+x)*4..(y*w+x)*4+4].copy_from_slice(&[255,0,0,255]);}
+        }}
+        for y in 20..28{for x in 20..28{raw[(y*w+x)*4..(y*w+x)*4+4].copy_from_slice(&[0,0,255,255]);}}
+        let source=json!({"schema":SCHEMA,"regions":[
+            {"id":"outline","bounds":[2./32.,2./32.,16./32.,16./32.],"swatch":"ff0000","swatchInvariant":true},
+            {"id":"solid","bounds":[20./32.,20./32.,28./32.,28./32.],"swatch":"0000ff","swatchInvariant":true}],
+            "relations":[
+                {"id":"reference-extent","kind":"larger-aperture","areaMetric":"projected-aperture-area","from":"outline","to":"solid","minimum":2.},
+                {"id":"authored-fill","kind":"larger","from":"outline","to":"solid","minimum":1.}]});
+        let wire=serde_json::to_string(&source)?;
+        c["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));
+        c["themeRasterSource"]=source.clone();c["scene"]["artworkObservation"]=source;c["themeRasterWire"]=json!(wire);
+        let pixels=raw.chunks_exact(4).map(|p|[p[0]as f64/255.,p[1]as f64/255.,p[2]as f64/255.]).collect::<Vec<_>>();
+        let mut errors=BTreeMap::new();
+        let observed=observe(&c,&Value::Null,&pixels,&vec![0.;w*h],&raw,w,h,&mut errors,&mut b)?;
+        assert_eq!(observed["regions"][0]["pixels"],52);assert_eq!(observed["regions"][1]["pixels"],64);
+        assert_eq!(errors["relation/theme/reference-extent"],0.);
+        assert!(errors["relation/theme/authored-fill"]>0.);
+        assert_eq!(observed["relations"][0]["actualNormalizedApertureAreas"],json!([196./1024.,64./1024.]));
         Ok(())
     }
     #[test]fn independent_isotropic_scene_sizes_recover_actual_relative_area_without_stretching()->Result<()>{

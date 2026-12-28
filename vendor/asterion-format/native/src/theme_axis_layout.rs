@@ -133,7 +133,7 @@ fn render(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,fit:[usize;4],c
     if output==raw{return Ok(None)}
     let (after,next)=measure(construction,knowledge,&corrected,w,h,b)?;
     let mut verified=Vec::new();let mut improved=false;let quantum=1./w.min(h)as f64;
-    let geometry=plan.relations.iter().filter(|r|matches!(r.kind.as_str(),"left"|"above"|"separate-x"|"separate-y"|"larger"|"touch"|"inside-bounds"|"align-x"|"align-y"|"mirror-x"|"mirror-y"|"interpolate-x"|"interpolate-y"))
+    let geometry=plan.relations.iter().filter(|r|matches!(r.kind.as_str(),"left"|"above"|"separate-x"|"separate-y"|"larger"|"larger-aperture"|"touch"|"inside-bounds"|"align-x"|"align-y"|"mirror-x"|"mirror-y"|"interpolate-x"|"interpolate-y"))
         .map(|r|format!("relation/theme/{}",key(&r.id))).collect::<Vec<_>>();
     // Actual source reobservation, not the predicted coordinates, decides
     // whether the source hypothesis is useful. All prior geometry/coverage

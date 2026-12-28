@@ -161,12 +161,13 @@ pub(super) fn source_laws(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<BT
         let minimum=fit.iter().filter_map(|r|r["measuredValue"].as_f64()).fold(f64::INFINITY,f64::min);
         if !minimum.is_finite()||held["measuredValue"].as_f64().is_none_or(|v|v<minimum){continue}
         let mut held=held;held["sourceGroups"]=json!(by_root[held_root]);
-        let law=json!({"from":key.0,"to":key.1,"kind":key.2,"minimum":minimum,
+        let mut law=json!({"from":key.0,"to":key.1,"kind":key.2,"minimum":minimum,
             "textSourceRoot":root,"exactTextRoleSpans":{"subject":aspan,"predicate":pspan,"object":zspan},
             "fitOriginalWitnesses":fit,"heldOriginalWitness":held,"heldExcludedFromFit":true,
             "sourceGroupingPolicy":"declared-lineage-and-identical-projection-components-v1",
             "conditionalAcquiredRoles":true,"sameIdentityEstablished":false,"physicalDepthEstablished":false,
             "physicalAreaEstablished":false});
+        if key.2=="larger"{law["areaMetric"]=json!("projected-aperture-area");}
         if let Some(prior)=results.get(&key){
             // Same semantic directional relation from another text may
             // support different source scope; don't union numerical laws.
@@ -282,10 +283,17 @@ pub(super) fn apply(mut native:Value,layout:&Value,b:&mut Budget,c:&AtomicBool)-
             _=>false,
         };
         if !compatible{continue}
-        if existing.iter().chain(added.iter()).any(|e:&Value|e["kind"]==kind&&((e["from"]==a&&e["to"]==z)||(e["from"]==z&&e["to"]==a))){continue}
+        // An independently acquired size law is measured from exact
+        // projected region rectangles, not from occupied pixel counts.
+        // Preserve the owner's authored "larger" operation and use a
+        // separate live Scene projection for source-derived extent.
+        let projected_kind=if kind=="larger"{"larger-aperture"}else{kind};
+        if existing.iter().chain(added.iter()).any(|e:&Value|
+            (e["kind"]==kind||e["kind"]==projected_kind)&&((e["from"]==a&&e["to"]==z)||(e["from"]==z&&e["to"]==a))){continue}
         let id=crate::operative::digest_metered("theme-acquired-source-spatial-relation/1",law,&mut|n|b.charge(n,c))?;
-        let projected=json!({"id":id,"kind":kind,"from":a,"to":z,"minimum":minimum,
+        let mut projected=json!({"id":id,"kind":projected_kind,"from":a,"to":z,"minimum":minimum,
             "sourceEvidence":"conditionally-supported-independent-original-layout","strength":1});
+        if projected_kind=="larger-aperture"{projected["areaMetric"]=json!("projected-aperture-area");}
         b.reserve(crate::native_program::value_bytes(&projected,b.max_bytes,0)?+256)?;
         added.push(projected);
     }
@@ -354,6 +362,8 @@ mod tests{
         let actual=apply(native.clone(),&law,&mut b,&cancel)?;
         assert_eq!(actual["artworkObservation"]["regions"],native["artworkObservation"]["regions"]);
         assert_eq!(actual["artworkObservation"]["relations"].as_array().unwrap().len(),2);
+        let size=actual["artworkObservation"]["relations"].as_array().unwrap().iter().find(|r|r["kind"]=="larger-aperture").unwrap();
+        assert_eq!(size["areaMetric"],"projected-aperture-area");
         let mut conflicting=native.clone();
         conflicting["artworkObservation"]["relations"]=json!([{"id":"owner","kind":"larger","from":"arch","to":"vessel","minimum":1.}]);
         let result=apply(conflicting,&law,&mut b,&cancel)?;
