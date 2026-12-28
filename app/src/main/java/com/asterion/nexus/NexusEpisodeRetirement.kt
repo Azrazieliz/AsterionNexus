@@ -16,6 +16,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * assembly, never a renderer cleanup or an instruction derived from names. */
 internal object NexusEpisodeRetirement {
     private val recovery=NexusDownloadV11RetirementRecovery
+    private const val ENCODED_RETIREMENT_HELD="Re-encoded source retained: full audio/video content continuity has not been certified"
     private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Episode retirement paused")}
     private fun root(c:Context)=File(c.noBackupFilesDir,"episode-source-retirement").canonicalFile.also{require(it.isDirectory||it.mkdirs()||it.isDirectory)}
     private fun file(c:Context,sha:String,location:Long)=AtomicFile(File(root(c),"$sha-$location.json")).also{require(NexusAssemblyRequest.HEX.matches(sha)&&location>0)}
@@ -116,6 +117,10 @@ internal object NexusEpisodeRetirement {
                     m.outputRangesUs.map{(a,b)->(a+span.outputFrom) to (b+span.outputFrom)}}
             when{
                 !fact.allTracks->entry.put("reason","Original has unique or unresolved tracks/ranges")
+                // Timeline coverage and representative decoding establish export
+                // usability, not preservation of every interior A/V interval.
+                // An encoded original cannot be retired on that evidence alone.
+                encoded->entry.put("reason",ENCODED_RETIREMENT_HELD)
                 remote==null->entry.put("reason","Not an exact selected TeraBox original")
                 remote.pinned->entry.put("reason","Original has an independent offline pin")
                 !priorFull->entry.put("reason","Previous assembly's full membership mapping is not certified")
@@ -140,7 +145,8 @@ internal object NexusEpisodeRetirement {
     fun status(c:Context,item:NexusRegistry.Item):String?=read(c,item.sha256,item.locationId)?.let{j->
         val r=rows(j);val done=r.count{it.getString("state")=="retired"};val held=r.count{it.getString("state")=="held"};val uncertain=r.count{it.getString("state")=="unavailable-unacknowledged"}
         val pending=r.size-done-held-uncertain
-        "Sources retired: $done · retained: $held"+(if(uncertain>0)" · previous location unavailable, deletion unconfirmed: $uncertain" else "")+(if(pending>0)" · awaiting verification: $pending" else "")
+        val encodedHeld=r.any{it.getString("state")=="held"&&it.optString("reason")==ENCODED_RETIREMENT_HELD}
+        "Sources retired: $done · retained: $held"+(if(encodedHeld)" · encoded content continuity not certified" else "")+(if(uncertain>0)" · previous location unavailable, deletion unconfirmed: $uncertain" else "")+(if(pending>0)" · awaiting verification: $pending" else "")
     }
     private fun outputReceipt(c:Context,item:NexusRegistry.Item,reg:NexusRegistry,owner:com.openlocal.office.core.FgPermanentStorage.Owner):Receipt?{
         val selected=NexusEpisodePublication.read(c,item)
@@ -159,6 +165,17 @@ internal object NexusEpisodeRetirement {
     fun process(c:Context,item:NexusRegistry.Item,stop:()->Boolean):Boolean{
         val j=read(c,item.sha256,item.locationId)?:return true
         if(allTerminal(j))return true
+        val encoded=j.getBoolean("encoded")
+        // Also fence previously queued encoded exports. They were admitted
+        // on the older structural proof; they must never start deletion.
+        if(encoded){
+            val unstarted=rows(j).filter{it.getString("state")=="published"}
+            if(unstarted.isNotEmpty()){
+                unstarted.forEach{it.put("state","held").put("reason",ENCODED_RETIREMENT_HELD)}
+                save(c,j)
+            }
+            if(allTerminal(j))return true
+        }
         val certificate=j.getString("certificate")
         require(NexusAssemblyRequest.digest(journal(c,j.getString("journal"),j.getBoolean("encoded")))==j.getString("journalDigest"))
         val owner=FgPermanentStorage.current(c)?.takeUnless{it.paused||it.expired}?:return false
@@ -228,6 +245,9 @@ internal object NexusEpisodeRetirement {
                         if(phase==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD&&backup==null&&revision.modified!=entry.getLong("admittedModified")){
                             entry.put("state","held").put("reason","Source revision changed since certified assembly");save(c,j);return@withFolderLocks
                         }
+                        // A previously requested encoded deletion may be reconciled
+                        // if absence was proved above, but must not be reissued.
+                        if(encoded){entry.put("state","held").put("reason",ENCODED_RETIREMENT_HELD);save(c,j);return@withFolderLocks}
                         if(!reg.preserveEpisodeRetirement(source,item,actual,currentOutput,revision,outPin.qualifiedRevision(),certificate,entry.toString())){
                             if(phase==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD){entry.put("state","held").put("reason","Independent source history or derivative must remain available");save(c,j)}
                             return@withFolderLocks
