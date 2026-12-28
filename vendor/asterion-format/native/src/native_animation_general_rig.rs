@@ -806,8 +806,17 @@ fn produce_signed_k06(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b
         b.charge(64,c)?;
         let node=index(&row["node"])?;let context=rows(&contexts)?.iter().find(|r|r["node"]==node as u64&&r["joint"]==row["joint"]).ok_or("E_BINDING: exact signed K06 receiver node")?;
         let slot=rig.joint_index.get(node).copied().flatten().ok_or("E_BINDING: actual signed K06 skin joint")?;
-        if rig.parents[node]!=rig.joint_parents[slot].map(|parent|rig.joints[parent]){
-            return Err("E_BINDING: signed parent-local motion needs its exact immediate named parent".into());
+        let named_parent=rig.joint_parents[slot].map(|parent|rig.joints[parent]);
+        // An identity-only organizational node is transparent. A genuine
+        // intervening affine change has no signed source chart and cannot
+        // be treated as the same parent-local receiver.
+        let mut actual_parent=rig.parents[node];
+        while actual_parent!=named_parent{
+            let parent=actual_parent.ok_or("E_BINDING: signed parent-local ancestor absent")?;
+            if rig.joint_index[parent].is_some()||bounded_error(rig.locals[parent],identity())>1e-8{
+                return Err("E_BINDING: signed parent-local motion has an unmapped intervening transform".into());
+            }
+            actual_parent=rig.parents[parent];
         }
         let domain=&row["domain"];let receiver=&context["joint"];
         let source_rest=quaternion(&domain["restQuaternion"])?;let rest=quaternion(&receiver["restRotation"])?;

@@ -83,9 +83,8 @@ internal object NexusSignedRigMotion {
         return found
     }
 
-    private fun sample(native:NativePackage,system:String,law:JSONObject,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal):JSONArray{
+    private fun sample(native:NativePackage,system:String,law:JSONObject,start:Clock,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal):JSONArray{
         val segments=law.getJSONArray("segments")
-        val start=clock(segments.getJSONObject(0).getJSONObject("startClock"))
         val end=start.plus(frames-1,fps)
         var covered=start
         for(i in 0 until segments.length()){
@@ -212,13 +211,16 @@ internal object NexusSignedRigMotion {
                 val roster=laws(native,pin.namespace,pin.revision,exports)?:JSONObject()
                 val authored=authoredRosters(native,pin,exports)
                 require(roster.length()>0||authored.isNotEmpty())
+                val origin=roster.keys().asSequence().map{system->
+                    clock(roster.getJSONObject(system).getJSONArray("segments").getJSONObject(0).getJSONObject("startClock"))
+                }.minOrNull()
                 for(system in roster.keys().asSequence().sorted()){
                     val law=roster.getJSONObject(system);val domain=law.getJSONObject("domain")
                     val receiver=bind(domain,rig.getJSONArray("directJointContexts"))
                     val node=receiver.getInt("node");require(joints.add(node to "rotation")){"Selected Motion files provide conflicting authority for a single joint"}
                     rows.put(JSONObject().put("kind","rotation").put("node",node).put("joint",receiver.getJSONObject("joint")).put("domain",domain)
                         .put("source",source).put("system",system).put("frame",law.getString("frame")).put("units",law.getString("units"))
-                        .put("samples",sample(native,system,law,frames,fps,loop,signal)))
+                        .put("samples",sample(native,system,law,checkNotNull(origin),frames,fps,loop,signal)))
                 }
                 for((operation,drivers) in authored){
                     val values=sampleAuthored(native,operation,drivers,frames,fps,loop,signal)
