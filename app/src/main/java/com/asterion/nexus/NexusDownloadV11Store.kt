@@ -282,17 +282,53 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             SQLiteDatabase.CONFLICT_REPLACE)
     }
     fun customModules()=query(readableDatabase,"SELECT * FROM modules ORDER BY name"){EntryModule(it.s("name"),it.s("description"),it.s("policy"))}
+    private fun source(db:SQLiteDatabase,id:String,module:String):Source?=
+        query(db,"SELECT * FROM sources WHERE id=? AND module=?",listOf(id,module),::source).singleOrNull()
     private fun putSource(db:SQLiteDatabase,source:Source){
         require(source.id.isNotBlank()&&source.module.isNotBlank()&&source.url.isNotBlank())
+        val prior=this.source(db,source.id,source.module)
         db.insertWithOnConflict("sources",null,values("id" to source.id,"module" to source.module,"url" to source.url,
             "title" to source.title,"method" to source.method,"metadata" to source.metadata,"enabled" to source.enabled),SQLiteDatabase.CONFLICT_REPLACE)
+        if(prior!=null&&(NexusDownloadV11SourceFrontier.registered(prior)||NexusDownloadV11SourceFrontier.registered(source))){
+            val changed=!NexusDownloadV11SourceFrontier.sameDiscovery(prior,source)
+            if(changed||prior.enabled!=source.enabled){
+                // Atomically fence every previously issued position, including
+                // user searches and objectives. Preserve unaffected progress
+                // on pause/resume rather than starting the archive again.
+                val rows=query(db,"SELECT scope,query,cursor,complete,generation FROM positions WHERE source_id=? AND module=?",
+                    listOf(source.id,source.module)){c->
+                    Triple(Scope.valueOf(c.s("scope")),c.s("query"),
+                        Position(c.optional("cursor"),c.b("complete"),generation=c.n("generation")))
+                }
+                for((scope,term,old) in rows){
+                    val retained=if(!changed||term.startsWith("legacy-catalogue:"))old.cursor
+                        else if(scope==Scope.HISTORY&&term.isEmpty())
+                            NexusDownloadV11SourceFrontier.retainedHistory(prior,source,old.cursor,old.complete)
+                        else null
+                    val complete=old.complete&&(!changed||term.startsWith("legacy-catalogue:"))
+                    db.update("positions",values("cursor" to retained,"complete" to complete,
+                        "updated" to System.currentTimeMillis(),"generation" to Math.addExact(old.generation,1)),
+                        "source_id=? AND module=? AND scope=? AND query=?",arrayOf(source.id,source.module,scope.name,term))
+                }
+                if(changed)invalidateStorageDecision(db,source.id,source.module)
+            }
+        }
     }
     fun putSource(source:Source)=tx{putSource(it,source)}
+    /** Compare and write the roster in the same transaction as its fences.
+     * A concurrent registration cannot replace a more recent section. */
+    fun replaceSource(expected:Source?,next:Source):Boolean=tx{db->
+        if(source(db,next.id,next.module)!=expected)return@tx false
+        putSource(db,next);true
+    }
+    fun toggleSource(id:String,module:String):Source=tx{db->
+        val old=checkNotNull(source(db,id,module))
+        old.copy(enabled=!old.enabled).also{putSource(db,it)}
+    }
     fun sources(module:String?=null):List<Source> = query(readableDatabase,
         "SELECT * FROM sources"+(if(module==null)""else " WHERE module=?")+" ORDER BY title,id",
         listOfNotNull(module),::source).filterNot{json(it.metadata).optBoolean("transient")}
-    fun source(id:String,module:String):Source?=query(readableDatabase,"SELECT * FROM sources WHERE id=? AND module=?",
-        listOf(id,module),::source).singleOrNull()
+    fun source(id:String,module:String):Source?=source(readableDatabase,id,module)
     private fun position(db:SQLiteDatabase,sourceId:String,module:String,scope:Scope,term:String?):Position=
         query(db,"SELECT cursor,complete,updated,generation FROM positions WHERE source_id=? AND module=? AND scope=? AND query=?",
             listOf(sourceId,module,scope.name,term.orEmpty())){
@@ -303,14 +339,36 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     /** Reopen exactly one discovery frontier, preserving catalogue, owned
      * membership, other scopes and all acquisition progress. */
     fun resetPosition(sourceId:String,module:String,scope:Scope,query:String?=null):Position=tx{db->
+        resetPosition(db,sourceId,module,scope,query)
+    }
+    private fun resetPosition(db:SQLiteDatabase,sourceId:String,module:String,scope:Scope,query:String?):Position{
         val old=position(db,sourceId,module,scope,query)
         if(scope==Scope.HISTORY)invalidateStorageDecision(db,sourceId,module)
         val next=Position(null,false,System.currentTimeMillis(),Math.addExact(old.generation,1))
+        writePosition(db,sourceId,module,scope,query,next)
+        return next
+    }
+    private fun writePosition(db:SQLiteDatabase,sourceId:String,module:String,scope:Scope,query:String?,next:Position){
         db.insertWithOnConflict("positions",null,values("source_id" to sourceId,"module" to module,"scope" to scope.name,
             "query" to query.orEmpty(),"cursor" to next.cursor,"complete" to next.complete,"updated" to next.updated,
             "generation" to next.generation),SQLiteDatabase.CONFLICT_REPLACE)
-        next
     }
+    /** Snapshot the exact queued registration and position atomically. Even
+     * a never-started position is materialized here so a subsequent edit
+     * fences its issued generation (including disable/enable cycles). */
+    fun beginRegisteredPosition(captured:Source,scope:Scope,query:String?,refreshComplete:Boolean):Position?=tx{db->
+        if(!NexusDownloadV11SourceFrontier.current(captured,source(db,captured.id,captured.module)))return@tx null
+        val prior=position(db,captured.id,captured.module,scope,query)
+        if(prior.complete){
+            if(!refreshComplete)return@tx null
+            resetPosition(db,captured.id,captured.module,scope,query)
+        }else{
+            writePosition(db,captured.id,captured.module,scope,query,prior)
+            prior
+        }
+    }
+    fun currentSource(captured:Source):Boolean=
+        NexusDownloadV11SourceFrontier.current(captured,source(captured.id,captured.module))
     /** A page may contain a large history. Commit small catalogue batches
      * independently, and advance the cursor only once the final batch is
      * durable. A stopped/restarted page is idempotent and never skips data.
@@ -324,6 +382,16 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         fun current(db:SQLiteDatabase){
             require(position(db,source.id,source.module,scope,query).generation==generation){
                 "Discovery frontier changed; reopen the source position"
+            }
+            val stored=this.source(db,source.id,source.module)
+            if(stored!=null&&NexusDownloadV11SourceFrontier.registered(stored)){
+                // Legacy catalogue import is non-acquiring evidence and may
+                // run for a paused entry, but still needs the exact roster.
+                val migration=scope==Scope.SEARCH&&query.orEmpty().startsWith("legacy-catalogue:")
+                require(NexusDownloadV11SourceFrontier.sameDiscovery(source,stored)&&
+                    (migration||stored.enabled&&source.enabled)){
+                    "Discovery source configuration changed; reopen the source position"
+                }
             }
             if(objective!=null)requireCurrentObjective(db,objective)
         }

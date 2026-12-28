@@ -207,7 +207,9 @@ internal object NexusDownloadV11Runtime {
             if(previous==null){
                 Source(id,canonical,title?.takeIf{it.isNotBlank()}?:URI(canonical).host,m,method(url,m),
                     JSONObject().put("websiteIdentity",canonical).put("entryUrl",url)
-                        .put("entryUrls",JSONArray(listOf(url))).toString()).also(store::putSource)
+                        .put("entryUrls",JSONArray(listOf(url))).toString()).also{
+                        check(store.replaceSource(null,it)){"Website changed during registration; try again"}
+                    }
             }else{
                 val metadata=json(previous.metadata)
                 val existing=metadata.optJSONArray("entryUrls")?.let{a->List(a.length()){a.optString(it)}}.orEmpty()
@@ -215,11 +217,10 @@ internal object NexusDownloadV11Runtime {
                     .filter{it.isNotBlank()&&runCatching{site(it)==canonical}.getOrDefault(false)}.distinct()
                 val updated=(existing+url).distinct()
                 val result=previous.copy(enabled=true,metadata=metadata.put("entryUrls",JSONArray(updated)).toString())
-                store.putSource(result)
-                if(updated!=existing){
-                    // Adding an observed subsection to the same entry reopens
-                    // its inventory, not any other website or acquired work.
-                    for(scope in listOf(Scope.HISTORY,Scope.RELEASES))store.resetPosition(result.id,m,scope)
+                // The source edit and every affected generation are one
+                // database transaction, not two independent writes.
+                check(store.replaceSource(previous,result)){"Website changed during registration; try again"}
+                if(updated!=existing||!previous.enabled){
                     val edit=prefs(c).edit()
                     for(scope in listOf(Scope.HISTORY,Scope.RELEASES))edit.remove(pollKey(result,scope,null))
                     edit.apply()
@@ -281,8 +282,8 @@ internal object NexusDownloadV11Runtime {
             for(source in sources)futures+=completion.submit{
                 checkActive(stop)
                 NexusDownloadV11Store(c).use{db->
-                    val position=db.position(source.id,source.module,Scope.SEARCH,retainedQuery)
-                    if(position.complete)return@use emptyList()
+                    val position=db.beginRegisteredPosition(source,Scope.SEARCH,retainedQuery,false)
+                        ?:return@use emptyList()
                     val page=adapter(source).discover(c,source,Scope.SEARCH,position.cursor,term,stop)
                     checkActive(stop);db.recordPage(source,Scope.SEARCH,retainedQuery,page,position.generation);changed(c);page.works
                 }
@@ -586,7 +587,8 @@ internal object NexusDownloadV11Runtime {
             if(page.complete&&scope!=Scope.SEARCH)runCatching{updateStorageDecision(c,s,db)}
         }
     }
-    private fun pollKey(s:Source,scope:Scope,query:String?)="poll:"+digest(s.id+"\u0000"+scope+"\u0000"+query.orEmpty())
+    private fun pollKey(s:Source,scope:Scope,query:String?)="poll:"+digest(
+        listOf(s.id,s.module,s.url,s.method,s.metadata,s.enabled.toString(),scope.name,query.orEmpty()).joinToString("\u0000"))
     private fun objectiveTerms(o:NexusDownloadV11Store.Objective)=
         (listOf(o.subject)+o.aliases).map(String::trim).filter(String::isNotEmpty).distinctBy{it.lowercase()}
     private fun objectiveTerm(c:Context,o:NexusDownloadV11Store.Objective,key:String):String{
@@ -607,26 +609,26 @@ internal object NexusDownloadV11Runtime {
         val key=pollKey(s,scope,frontier);val p=prefs(c);val now=System.currentTimeMillis()
         if(now<p.getLong(key,0L))return false
         val position=NexusDownloadV11Store(c).use{db->
-            val prior=db.position(s.id,s.module,scope,frontier)
-            if(prior.complete&&scope==Scope.HISTORY&&s.module!="Artworks")return false
-            if(prior.complete)db.resetPosition(s.id,s.module,scope,frontier) else prior
-        }
+            db.beginRegisteredPosition(s,scope,frontier,scope!=Scope.HISTORY||s.module=="Artworks")
+        }?:return false
         return try{
             val requested=objective?.let{objectiveTerm(c,it,key)}?:query
             val page=adapter(s).discover(c,s,scope,position.cursor,requested,stop);checkActive(stop)
             recordDiscovery(c,s,scope,frontier,page,objective,position.generation)
             // A complete release pass is periodically refreshed, never on a
             // bookmark or download completion; history has its own cursor.
-            val wait=if(page.nextCursor==null||page.nextCursor==position.cursor)RELEASE_POLL_MS else 0L
+            val wait=if(page.complete||page.nextCursor==null||page.nextCursor==position.cursor)RELEASE_POLL_MS else 0L
             if(page.complete&&objective!=null)advanceObjectiveTerm(c,objective,key)
             p.edit().putLong(key,now+wait).apply()
             val health=if(!page.complete&&(page.nextCursor==null||page.nextCursor==position.cursor))
                 NexusDownloadV11SourceHealth.State.INCOMPLETE else NexusDownloadV11SourceHealth.State.CHECKED
-            NexusDownloadV11SourceHealth.record(c,s,scope,health,System.currentTimeMillis(),now+wait)
+            if(NexusDownloadV11Store(c).use{it.currentSource(s)})
+                NexusDownloadV11SourceHealth.record(c,s,scope,health,System.currentTimeMillis(),now+wait)
             page.works.isNotEmpty()||page.nextCursor!=position.cursor
         }catch(e:InterruptedException){throw e}catch(e:Exception){
             p.edit().putLong(key,now+60_000L).apply()
-            NexusDownloadV11SourceHealth.record(c,s,scope,NexusDownloadV11SourceHealth.State.UNAVAILABLE,System.currentTimeMillis(),now+60_000L)
+            if(NexusDownloadV11Store(c).use{it.currentSource(s)})
+                NexusDownloadV11SourceHealth.record(c,s,scope,NexusDownloadV11SourceHealth.State.UNAVAILABLE,System.currentTimeMillis(),now+60_000L)
             android.util.Log.w("NexusDownload","Discovery deferred for ${s.id.take(12)}: ${e.javaClass.simpleName}");false
         }
     }

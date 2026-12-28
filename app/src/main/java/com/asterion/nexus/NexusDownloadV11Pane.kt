@@ -786,8 +786,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                                     try{
                                         withContext(Dispatchers.IO){
                                             NexusDownloadV11Store(app).use{store->
-                                                val actual=checkNotNull(store.source(source.id,source.module))
-                                                store.putSource(actual.copy(enabled=!actual.enabled))
+                                                store.toggleSource(source.id,source.module)
                                             }
                                             if(!source.enabled)NexusDownloadV11Runtime.refreshSource(app,source.id,source.module)
                                         }

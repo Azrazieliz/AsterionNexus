@@ -745,12 +745,17 @@ internal object NexusDownloadV11Web : Adapter {
         val explicit=query?.let{AdaptiveProviderUrl.parse(it)}!=null&&scope==Scope.OBJECTIVE
         val sections=sectionUrls(source)
         val outer=cursor?.let{JSONObject(it)}?.takeIf{it.optString("schema")=="nexus-web-sections/1"}
-        if(explicit||info.optBoolean("transient")||sections.size==1&&outer==null)
+        // Historical terminal evidence must also survive the single-section
+        // case so adding a second exact section does not rescan the first.
+        if(explicit||info.optBoolean("transient")||scope!=Scope.HISTORY&&sections.size==1&&outer==null)
             return discoverSection(context,source,scope,cursor,query,stop)
         val state=outer?:JSONObject().put("schema","nexus-web-sections/1").put("binding",digest(source.id+"\n"+scope+"\n"+query.orEmpty()))
             .put("sections",JSONObject()).put("lastSection",JSONObject.NULL)
         require(state.getString("binding")==digest(source.id+"\n"+scope+"\n"+query.orEmpty())){"Section continuation belongs to another request"}
         val progress=state.getJSONObject("sections")
+        // Drop proofs for sections no longer registered; a later addition
+        // must not inherit a stale proof for a removed section.
+        progress.keys().asSequence().filter{it !in sections}.toList().forEach{progress.remove(it)}
         // A pre-upgrade cursor belongs to the original registered section.
         if(outer==null&&cursor!=null)progress.put(sections.first(),JSONObject().put("cursor",cursor).put("complete",false))
         val prior=state.optString("lastSection")
@@ -759,14 +764,14 @@ internal object NexusDownloadV11Web : Adapter {
             sections.drop(next)+sections.take(next)
         }else sections
         val section=ordered.firstOrNull{progress.optJSONObject(it)?.optBoolean("complete")!=true}
-            ?:return Page(emptyList(),null,true)
+            ?:return Page(emptyList(),state.toString().takeIf{scope==Scope.HISTORY},true)
         val continuation=progress.optJSONObject(section)?.let{opt(it,"cursor")}
         val scoped=source.copy(metadata=JSONObject(source.metadata).apply{remove("entryUrls");put("entryUrl",section)}.toString())
         val page=discoverSection(context,scoped,scope,continuation,query,stop)
         progress.put(section,JSONObject().put("cursor",page.nextCursor?:JSONObject.NULL).put("complete",page.complete))
         state.put("lastSection",section)
         val complete=sections.all{progress.optJSONObject(it)?.optBoolean("complete")==true}
-        return Page(page.works,if(complete)null else state.toString(),complete)
+        return Page(page.works,if(complete&&scope!=Scope.HISTORY)null else state.toString(),complete)
     }
 
     private fun discoverSection(context:Context,source:Source,scope:Scope,cursor:String?,query:String?,stop:()->Boolean):Page{

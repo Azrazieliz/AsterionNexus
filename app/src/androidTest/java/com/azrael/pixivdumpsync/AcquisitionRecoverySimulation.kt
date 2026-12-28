@@ -315,6 +315,7 @@ internal object AcquisitionRecoverySimulation {
             heldTranslation(context)
             unicodeUploadHistory(context)
             com.asterion.nexus.NexusArtworkStorageSimulation.phoneStageOwnership(context)
+            com.asterion.nexus.NexusDownloadV11SourceFrontierFixture.verify(context)
             listingMigration(context)
             registeredBookOffer(context)
             temporaryOriginals(context)
