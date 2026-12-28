@@ -261,6 +261,10 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                 catch(e:Exception){active(stop);normalized.copy(completeInventory=false,
                     metadata=m.put("inventoryPending",e.message.orEmpty().take(240)).toString())}
             }
+            // One volume is not a complete title simply because its own
+            // original EPUB/ZIP is intact. Keep this explicit selection
+            // visible and recover the exact parent edition during discovery.
+            return normalized.copy(completeInventory=false,metadata=m.put("inventoryPending","Selected volume lacks an exact publisher parent title").toString())
         }
         try{volumeInventory(c,source,normalized,null,stop)?.let{return it}}
         catch(e:InterruptedIOException){throw e}
@@ -300,8 +304,12 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         val order=volumes.sortedBy{it.optString("position",it.optString("volumeNumber")).toBigDecimal()}
         require(order.map{it.optString("position",it.optString("volumeNumber")).toBigDecimal().stripTrailingZeros()}.distinct().size==order.size)
         if(selectedVolume!=null)require(order.any{AdaptiveProviderUrl.sameSelection(it.optString("url"),selectedVolume)}){"Selected volume is not in this parent edition"}
-        val language=m.optString("language")
-        val edition=m.optString("bookEdition")
+        val editionFacts=listOf("language","bookEdition","translationEdition","translator")
+        val expected=editionFacts.associateWith{m.optString(it).trim()}
+        val observed=editionFacts.associateWith{linkedSetOf<String>()}
+        fun value(key:String,v:String)=if(key=="language")v.trim().lowercase(Locale.ROOT).let{
+            when(it){"english","eng"->"en";else->it}
+        }else v.trim()
         val members=order.mapIndexed{i,declared->
             active(stop)
             val url=declared.getString("url")
@@ -310,10 +318,15 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                 AdaptiveProviderUrl.sameSelection(metadata(it.metadata).optString("workUrl"),url)&&it.completeInventory
             }?:error("Required volume inventory remains incomplete")
             val facts=metadata(exact.metadata)
-            val foundLanguage=facts.optString("language",declared.optString("language"))
-            val foundEdition=facts.optString("bookEdition",declared.optString("bookEdition"))
-            require(language.isBlank()||foundLanguage.equals(language,true)){"Volume translation does not match the title edition"}
-            require(edition.isBlank()||foundEdition==edition){"Volume belongs to another edition"}
+            for(field in editionFacts){
+                val listed=value(field,declared.optString(field));val actual=value(field,facts.optString(field))
+                require(listed.isBlank()||actual.isBlank()||listed==actual){"Volume source conflicts on $field"}
+                val effective=actual.ifBlank{listed}
+                val wanted=value(field,expected.getValue(field))
+                require(wanted.isBlank()||effective==wanted){"Volume lacks the matching title $field"}
+                observed.getValue(field).add(effective)
+                require(observed.getValue(field).filter(String::isNotBlank).distinct().size<=1){"Incompatible volume $field"}
+            }
             val member=exact.members.singleOrNull{ext(it.name) in setOf("epub","zip","cbz")}
                 ?:error("Required volume is not a single complete supported book original")
             member.copy(metadata=metadata(member.metadata)
@@ -323,7 +336,14 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         val written=members.all{ext(it.name)=="epub"}
         require(written||members.all{ext(it.name) in setOf("zip","cbz")}){"Mixed written/illustrated editions cannot be spliced"}
         val mode=if(written)"written" else "illustrated"
-        val stable=stableBookTitle(work,source,parent,mode)
+        // Preserve only unanimous explicitly supplied edition metadata;
+        // unknown language never becomes an inferred English edition.
+        for(field in editionFacts){
+            val unique=observed.getValue(field).singleOrNull()
+            if(!unique.isNullOrBlank()&&expected.getValue(field).isBlank())m.put(field,unique)
+            require(observed.getValue(field).size<=1){"Mixed unknown and declared volume $field"}
+        }
+        val stable=stableBookTitle(work.copy(metadata=m.toString()),source,parent,mode)
         val roster=members.map{member->
             val details=metadata(member.metadata)
             val stableMember=id(stable,canonicalTitleAddress(details.getString("volumeSource")))
@@ -488,7 +508,12 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         }
     }
 
-    private fun packageInventory(source:Source,work:Work):Work{
+    private val updateRoles=setOf("update","patch","dlc","expansion","translation-patch")
+    internal fun gameUpdate(work:Work):Boolean=metadata(work.metadata).optString("releaseRole").lowercase(Locale.ROOT) in updateRoles
+
+    /** Exact source-declared dependency slots, never an approximate filename.
+     * A base dependency is deliberately not copied into a patch package. */
+    internal fun packageInventory(source:Source,work:Work):Work{
         val m=metadata(work.metadata)
         val site=metadata(source.metadata)
         val compat=m.optJSONObject("compatibility")?:site.optJSONObject("compatibility")
@@ -496,23 +521,71 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         if(source.module=="Games"){
             m.put("destinationCategory","games").put("requiresExplicitSelection",true).put("installationVerified",false)
             if(!m.has("platform"))m.optString("gamePlatform").takeIf{it.isNotBlank()}?.let{m.put("platform",it)}
-            // Never infer an update from a similar title. Only exact
-            // publisher-declared base game identity + compatible platform
-            // and edition and dependency witness can scope maintenance.
+        }else m.put("destinationCategory","assets").put("renderingVerified",false)
+        val dependencies=m.optJSONArray("dependencies")?:JSONArray()
+        val resolved=JSONArray()
+        var valid=true
+        for(i in 0 until dependencies.length()){
+            val dep=dependencies.optJSONObject(i)
+            val sha=dep?.optString("sha256")?.lowercase(Locale.ROOT)
+            if(dep==null||sha==null||!sha.matches(Regex("[0-9a-f]{64}"))){valid=false;continue}
+            val baseKey=dep.optString("baseMemberId")
+            val localKey=dep.optString("memberId",dep.optString("identifier"))
+            if(baseKey.isNotBlank()&&source.module=="Games"&&gameUpdate(work)){
+                resolved.put(JSONObject(dep.toString()).put("sha256",sha).put("scope","base"))
+                continue
+            }
+            val candidates=work.members.filter{member->
+                localKey.isNotBlank()&&(member.id==localKey||metadata(member.metadata).optString("memberKey")==localKey)&&
+                    member.sha256?.equals(sha,true)==true&&
+                    (!dep.has("version")||metadata(member.metadata).optString("version")==dep.optString("version"))
+            }
+            val selected=candidates.singleOrNull()
+            if(selected==null){valid=false;continue}
+            resolved.put(JSONObject(dep.toString()).put("memberId",selected.id).put("sha256",sha).put("scope","package"))
+        }
+        m.put("resolvedDependencies",resolved).put("dependencyDeclarationsResolved",valid)
+        if(source.module=="Games"){
             val base=m.optJSONObject("compatibleBase")
-            val witnesses=m.optJSONArray("dependencies")
-            val compatible=base!=null&&base.optString("identity").isNotBlank()&&base.optString("edition").isNotBlank()&&
+            val isUpdate=gameUpdate(work)
+            val compatible=isUpdate&&base!=null&&base.optString("identity").isNotBlank()&&base.optString("edition").isNotBlank()&&
                 base.optString("platform").isNotBlank()&&base.optString("platform")==m.optString("platform")&&
-                (witnesses?.length()?:0)>0
+                valid&&(0 until resolved.length()).any{resolved.getJSONObject(it).optString("scope")=="base"}
             m.put("compatibleUpdate",compatible)
             if(compatible){
                 val actual=checkNotNull(base)
                 m.put("baseEdition",actual.getString("edition")).put("baseIdentity",actual.getString("identity"))
                 actual.optString("title").takeIf{it.isNotBlank()}?.let{m.put("gameTitle",it)}
             }
-        }else m.put("destinationCategory","assets").put("renderingVerified",false)
-        val identity=if(source.module=="Games"&&m.optBoolean("compatibleUpdate"))m.getString("baseIdentity") else work.identity
-        return work.copy(identity=identity,metadata=m.toString())
+        }
+        // Keep the release's own identity. A distinct update must never
+        // impersonate its base or a standalone game with a similar name.
+        val invalidLayout=work.members.any{member->
+            val info=metadata(member.metadata)
+            info.optBoolean("publisherRelativePathInvalid")||
+                runCatching{path(member.relativePath)}.isFailure
+        }||work.members.map{it.relativePath.lowercase(Locale.ROOT)}.distinct().size!=work.members.size
+        return work.copy(metadata=m.toString(),completeInventory=work.completeInventory&&!invalidLayout&&valid&&(!gameUpdate(work)||m.optBoolean("compatibleUpdate")))
+    }
+
+    /** A selected game is maintained only from its exact owned base edition
+     * and platform, and independently verified original dependency hashes. */
+    internal fun matchesOwnedBase(update:Work,base:Work,verified:Map<String,String>):Boolean{
+        val u=metadata(update.metadata);val b=metadata(base.metadata)
+        if(!u.optBoolean("compatibleUpdate")||base.module!="Games"||!base.completeInventory||gameUpdate(base)||
+            update.sourceId!=base.sourceId||base.edition!=u.optString("baseEdition")||
+            b.optString("platform")!=u.optString("platform")||base.members.isEmpty())return false
+        val identity=u.optString("baseIdentity")
+        if(identity.isBlank()||identity !in listOf(base.identity,b.optString("publisherIdentity"),b.optString("workUrl")))return false
+        if(base.members.any{it.id !in verified})return false
+        val deps=u.optJSONArray("resolvedDependencies")?:return false
+        val baseDeps=(0 until deps.length()).map(deps::getJSONObject).filter{it.optString("scope")=="base"}
+        return baseDeps.isNotEmpty()&&baseDeps.all{dep->
+            val key=dep.optString("baseMemberId")
+            val member=base.members.singleOrNull{it.id==key||metadata(it.metadata).optString("memberKey")==key}
+            member!=null&&verified[member.id]?.equals(dep.optString("sha256"),true)==true&&
+                (!dep.has("version")||metadata(member.metadata).optString("version")==dep.optString("version"))
+        }
     }
 
     override fun outputs(context:Context,source:Source,work:Work,files:Map<String,File>,directory:File,stop:()->Boolean):List<Output>{
@@ -527,7 +600,10 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         return when(work.module){
             "Books"->assembleBook(work,files,directory,stop)
             "Audio"->listOf(audio(work,files,stop))
-            "Games","3D Assets"->packageOutputs(work,files,stop)
+            "Games","3D Assets"->{
+                if(gameUpdate(work))require(NexusDownloadV11Store(context).use{it.verifiedGameBase(work)}){"The exact compatible base game is not verified in the Library"}
+                packageOutputs(work,files,stop)
+            }
             else->error("Unsupported specialist work")
         }
     }
@@ -865,27 +941,38 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             path(if(artist==null)outputName else clean(artist)+"/"+outputName),m.toString())
     }
 
-    private fun packageOutputs(work:Work,files:Map<String,File>,stop:()->Boolean):List<Output>{
+    /** Validate the same complete package roster before either staged
+     * production or exact shared-resource membership is admitted. */
+    internal fun validatePackageDeclarations(work:Work){
+        require(work.module in setOf("Games","3D Assets")&&work.completeInventory)
         val meta=metadata(work.metadata)
-        val series=meta.optString("seriesTitle").takeIf{it.isNotBlank()}?:meta.optString("series").takeIf{it.isNotBlank()}
-        val game=meta.optString("gameTitle").takeIf{it.isNotBlank()}?:work.title
-        val group=if(series==null||series==game)clean(game) else clean(series)+"/"+clean(game)
         val resources=work.members.associateBy{it.id}
-        val dependencies=meta.optJSONArray("dependencies")?:JSONArray()
+        val dependencies=meta.optJSONArray("resolvedDependencies")?:JSONArray()
+        require(meta.optBoolean("dependencyDeclarationsResolved",!meta.has("dependencies"))){"Source dependency declarations remain unresolved"}
         if(meta.optBoolean("requiresDependencies"))require(dependencies.length()>0){"Source has unresolved required dependencies"}
-        if(work.module=="Games"&&meta.optString("releaseRole") in setOf("patch","dlc","expansion","translation-patch")){
+        if(work.module=="Games"&&gameUpdate(work)){
             require(meta.optString("baseEdition").isNotBlank()&&meta.optString("platform").isNotBlank()&&dependencies.length()>0){
                 "The update lacks its exact base-edition, platform and verified dependency declarations"
             }
         }
         for(i in 0 until dependencies.length()){
-            val dep=dependencies.getJSONObject(i);val required=resources[dep.getString("memberId")]
+            val dep=dependencies.getJSONObject(i)
+            if(dep.optString("scope")=="base")continue
+            val required=resources[dep.getString("memberId")]
                 ?:error("Required dependency is not in the exact package")
             require(required.sha256!=null&&required.sha256==dep.getString("sha256")){"Dependency identity/version not verified"}
             if(dep.has("version"))require(metadata(required.metadata).optString("version")==dep.getString("version"))
         }
         val paths=hashSetOf<String>()
         for(member in work.members)require(paths.add(path(member.relativePath).lowercase(Locale.ROOT))){"Conflicting package paths"}
+    }
+    private fun packageOutputs(work:Work,files:Map<String,File>,stop:()->Boolean):List<Output>{
+        val meta=metadata(work.metadata)
+        val series=meta.optString("seriesTitle").takeIf{it.isNotBlank()}?:meta.optString("series").takeIf{it.isNotBlank()}
+        val game=meta.optString("gameTitle").takeIf{it.isNotBlank()}?:work.title
+        val group=if(series==null||series==game)clean(game) else clean(series)+"/"+clean(game)
+        validatePackageDeclarations(work)
+        val packageGroup=if(work.module=="Games")group+"/"+clean(work.edition)+"-"+key(work.identity+"\n"+work.edition).take(12) else group
         return work.members.filter{it.id in files}.map{member->
             active(stop);val exact=files.getValue(member.id)
             val relative=path(member.relativePath)
@@ -918,7 +1005,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                             .put("pngBytes",evidence.pngBytes).put("verifiedInteractiveRendering",false))
                 }
             }
-            Output(exact,relative.substringAfterLast('/'),member.mime,work.module,listOf(member.id),path(group+"/"+relative),facts.toString())
+            Output(exact,relative.substringAfterLast('/'),member.mime,work.module,listOf(member.id),path(packageGroup+"/"+relative),facts.toString())
         }
     }
     /** Validate actual buffer/image relationships from the selected glTF

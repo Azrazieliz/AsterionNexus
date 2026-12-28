@@ -25,6 +25,8 @@ import java.util.concurrent.Future;
 import java.util.HashSet;
 
 public final class NexusRounderPlaybackActivity extends Activity {
+    private static final java.util.concurrent.atomic.AtomicInteger ACTIVE_EDITION_PLAYERS=new java.util.concurrent.atomic.AtomicInteger();
+    static boolean editionPlayerActive(){return ACTIVE_EDITION_PLAYERS.get()!=0;}
     private FgMediaPlayer player;
     private List<NexusFileOpen.PlaybackItem> queue = List.of();
     private int index;
@@ -63,6 +65,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        ACTIVE_EDITION_PLAYERS.incrementAndGet();
         getWindow().setStatusBarColor(Color.BLACK);
         getWindow().setNavigationBarColor(Color.BLACK);
         Intent intent = getIntent();
@@ -554,5 +557,8 @@ public final class NexusRounderPlaybackActivity extends Activity {
         handler.removeCallbacks(checkpoint);
         if (player != null) player.close();
         super.onDestroy();
+        new Thread(()->{try{while(!progressIO.awaitTermination(1,java.util.concurrent.TimeUnit.SECONDS)){} }
+            catch(InterruptedException ignored){Thread.currentThread().interrupt();return;}
+            ACTIVE_EDITION_PLAYERS.decrementAndGet();},"nexus-playback-state-release").start();
     }
 }

@@ -3186,6 +3186,98 @@ public final class NexusRegistry {
         }finally{db.endTransaction();helper.close();}
         publishHistoryChange(false);
     }
+    /** Same exact A/V samples and presentation timeline, verified additional
+     * track only. Keep the old recording lineage and migrate unambiguous
+     * rating/playback state without manufacturing a new user observation. */
+    boolean preserveMediaEditionState(String account,long oldId,long newId,String oldSha,String newSha,
+            com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,
+            long durationUs,String operation){
+        requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
+        if(oldSha.equals(newSha)||oldId==newId||durationUs<=0)return false;
+        RemoteLocation oldRemote=remote(account,oldId),newRemote=remote(account,newId);
+        if(oldRemote==null||newRemote==null||oldRemote.pinned||!hasVerifiedCloudLocation(oldRemote)||!hasVerifiedCloudLocation(newRemote)||
+            !oldSha.equals(oldRemote.sha256)||!newSha.equals(newRemote.sha256)||oldRev.objectId!=oldId||newRev.objectId!=newId)return false;
+        Item before=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+oldId);
+        Item after=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+newId);
+        if(before==null||after==null)return false;
+        String oldCloud=NexusPlaybackHistory.cloudIdentity(account,Long.toString(oldId),oldRev.size,oldRev.modified/1000L);
+        String newCloud=NexusPlaybackHistory.cloudIdentity(account,Long.toString(newId),newRev.size,newRev.modified/1000L);
+        if(oldCloud==null||newCloud==null)return false;
+        String newUri=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccountSelection(account,newRev).toString();
+        Database helper=new Database(app);SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
+        try{
+            if(exists(db,"SELECT 1 FROM collection_members WHERE sha256=?",oldSha)||
+                exists(db,"SELECT 1 FROM locations WHERE sha256=? AND id<>?",oldSha,Long.toString(before.locationId))||
+                exists(db,"SELECT 1 FROM content_relations WHERE source_sha=? AND kind<>'media_edition_supersedes'",oldSha))return false;
+            // Old provider ratings that cannot be bound to the exact
+            // selected revision do not authorize a silent migration.
+            String[] rated={account,Long.toString(oldId),Long.toString(oldRev.size),Long.toString(oldRev.modified),oldRemote.md5};
+            if(exists(db,"SELECT 1 FROM cloud_object_ratings WHERE account=? AND fs_id=? AND NOT (bytes=? AND modified=? AND md5=?)",rated))return false;
+            String[] newRated={account,Long.toString(newId),Long.toString(newRev.size),Long.toString(newRev.modified),newRemote.md5};
+            Integer score=singleInt(db,"SELECT score FROM file_ratings WHERE sha256=?",oldSha);
+            Integer pending=singleInt(db,"SELECT score FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?",rated);
+            if(pending!=null){if(score!=null&&!score.equals(pending))return false;score=pending;}
+            Integer current=singleInt(db,"SELECT score FROM file_ratings WHERE sha256=?",newSha);
+            Integer currentPending=singleInt(db,"SELECT score FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?",newRated);
+            if(score!=null&&((current!=null&&!score.equals(current))||(currentPending!=null&&!score.equals(currentPending))))return false;
+            if(score!=null&&score>=0)db.execSQL("INSERT OR IGNORE INTO file_ratings(sha256,score,updated_at) VALUES(?,?,?)",new Object[]{newSha,score,System.currentTimeMillis()});
+            try(Cursor c=db.rawQuery("SELECT position_ms,duration_ms,selected_location,local_pin,local_receipt FROM playback_progress WHERE sha256=?",new String[]{oldSha})){
+                if(c.moveToFirst()){
+                    long pos=c.getLong(0),duration=c.getLong(1);
+                    if(Math.abs(duration-durationUs/1000L)>1L||pos>=duration||c.getInt(3)!=0||c.getInt(4)!=0||(!c.isNull(2)&&c.getLong(2)!=before.locationId))return false;
+                    if(exists(db,"SELECT 1 FROM playback_progress WHERE sha256=? AND (position_ms<>? OR duration_ms<>? OR (selected_location IS NOT NULL AND selected_location<>?))",newSha,Long.toString(pos),Long.toString(duration),Long.toString(after.locationId)))return false;
+                    db.execSQL("INSERT OR IGNORE INTO playback_progress(sha256,position_ms,duration_ms,updated_at,selected_location,local_pin,local_receipt) SELECT ?,position_ms,duration_ms,updated_at,?,0,0 FROM playback_progress WHERE sha256=?",new Object[]{newSha,after.locationId,oldSha});
+                }
+            }
+            try(Cursor c=db.rawQuery("SELECT identity,position,total FROM cloud_progress WHERE scope=? AND kind='watch' AND identity LIKE ?",new String[]{account,account+":"+oldId+":%"})){
+                while(c.moveToNext()){
+                    if(!NexusPlaybackHistory.sameCloudRevision(c.getString(0),oldCloud)||Math.abs(c.getLong(2)-durationUs/1000L)>1L)return false;
+                    if(exists(db,"SELECT 1 FROM cloud_progress WHERE scope=? AND kind='watch' AND identity=? AND (position<>? OR total<>?)",account,newCloud,Long.toString(c.getLong(1)),Long.toString(c.getLong(2))))return false;
+                    db.execSQL("INSERT OR IGNORE INTO cloud_progress(scope,kind,identity,uri,mime,name,position,total,updated_at,source_bytes,source_modified,remaining_scroll) SELECT scope,kind,?,?,mime,?,position,total,updated_at,?,?,0 FROM cloud_progress WHERE scope=? AND kind='watch' AND identity=?",new Object[]{newCloud,newUri,after.displayName,newRev.size,newRev.modified,account,c.getString(0)});
+                }
+            }
+            // Media3 track-choice fingerprints include runtime group labels.
+            // An explicit choice cannot be transported purely from MP4 track
+            // IDs. Retain the old original in that case, rather than reset it.
+            if(hasExplicitMediaTrackChoice(oldSha,account,oldRev))return false;
+            db.execSQL("INSERT OR IGNORE INTO content_relations(output_sha,source_sha,kind,operation,created_at) VALUES(?,?,?,?,?)",new Object[]{newSha,oldSha,"media_edition_supersedes",operation,System.currentTimeMillis()});
+            db.setTransactionSuccessful();return true;
+        }finally{db.endTransaction();helper.close();}
+    }
+    private boolean hasExplicitMediaTrackChoice(String sha,String account,com.openlocal.office.core.FgCloudRevision.Selection revision){
+        String cloudKey;
+        try{
+            java.security.MessageDigest d=java.security.MessageDigest.getInstance("SHA-256");
+            for(String value:new String[]{account,revision.path,revision.suffix()}){
+                d.update(Integer.toString(value.length()).getBytes(java.nio.charset.StandardCharsets.US_ASCII));d.update((byte)':');
+                d.update(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            StringBuilder result=new StringBuilder("tb-v1:");for(byte b:d.digest()){result.append(Character.forDigit((b&255)>>>4,16));result.append(Character.forDigit(b&15,16));}
+            cloudKey=result.toString();
+        }catch(java.security.NoSuchAlgorithmException e){return true;}
+        var all=app.getSharedPreferences("nexus_video_tracks",Context.MODE_PRIVATE).getAll();
+        for(String key:all.keySet())if(key.startsWith(sha+":")||key.startsWith(cloudKey+":"))return true;
+        // Earlier selections may have omitted the already observed MD5 in
+        // the URI suffix. Such exact historical preferences also own state.
+        if(revision.md5!=null)return hasExplicitMediaTrackChoice(sha,account,new com.openlocal.office.core.FgCloudRevision.Selection(revision.path,revision.objectId,revision.size,revision.modified));
+        return false;
+    }
+    void retireMediaEditionLocation(String account,long oldId,String oldSha,long bytes,String md5,String newSha,String operation){
+        requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
+        Database helper=new Database(app);SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
+        try{
+            String[] exact={account,Long.toString(oldId),oldSha,Long.toString(bytes),md5};
+            if(!exists(db,"SELECT 1 FROM content_relations WHERE output_sha=? AND source_sha=? AND kind='media_edition_supersedes' AND operation=?",newSha,oldSha,operation)||
+                !exists(db,"SELECT 1 FROM remote_locations WHERE account=? AND fs_id=? AND sha256=? AND bytes=? AND remote_md5=? AND pinned=0",exact))
+                throw new IllegalStateException("Retired media does not match its verified edition replacement");
+            db.execSQL("CREATE TABLE IF NOT EXISTS media_retired_cloud_progress AS SELECT * FROM cloud_progress WHERE 0");
+            db.execSQL("INSERT INTO media_retired_cloud_progress SELECT * FROM cloud_progress WHERE scope=? AND kind='watch' AND identity LIKE ?",new Object[]{account,account+":"+oldId+":%"});
+            db.delete("cloud_progress","scope=? AND kind='watch' AND identity LIKE ?",new String[]{account,account+":"+oldId+":%"});
+            db.delete("remote_content_proofs","account=? AND fs_id=? AND sha256=? AND bytes=? AND md5=?",exact);
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();helper.close();}
+        publishHistoryChange(true);
+    }
     private static boolean exists(SQLiteDatabase db,String sql,String...args){try(Cursor c=db.rawQuery(sql,args)){return c.moveToFirst();}}
     private static Integer singleInt(SQLiteDatabase db,String sql,String...args){try(Cursor c=db.rawQuery(sql,args)){return c.moveToFirst()?c.getInt(0):null;}}
     private static boolean sameBookBookmark(Bookmark a,Bookmark b){return a.chapter==b.chapter&&a.fraction==b.fraction&&a.mode==b.mode&&a.layout==b.layout&&a.anchor==b.anchor;}

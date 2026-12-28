@@ -44,6 +44,9 @@ internal object NexusDownloadV11Segmented {
         }
         return state.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
     }
+    private fun checkpointDigest(state:MessageDigest):String?=runCatching{
+        (state.clone() as MessageDigest).digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+    }.getOrNull()
     private fun receipt(file:File,row:JSONObject){
         val atomic=android.util.AtomicFile(file);val out=atomic.startWrite()
         try{out.write(row.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(out)}
@@ -55,12 +58,14 @@ internal object NexusDownloadV11Segmented {
         if(!from.renameTo(to))throw IOException("Cannot commit completed private stream")
     }
     private class Reader(val context:Context,val publisher:String,val referer:String,
-                         val route:NetworkRoute.AcquisitionBinding,val stop:()->Boolean){
-        fun get(url:String):GalleryMediaResponse{
-            active(stop);route.checkCurrent();route.requireSameRoute(url)
+                         val route:NetworkRoute.AcquisitionBinding,val stop:()->Boolean,val admitUrl:(String)->Boolean){
+        fun get(url:String,pin:GalleryRangePin?=null):GalleryMediaResponse{
+            active(stop);require(admitUrl(url)){"Selected media resource is outside its admitted origin"};route.checkCurrent();route.requireSameRoute(url)
             val item=MediaRef(SourceId.ADAPTIVE,digest(url),"selected-stream",0,url,url,referer,
                 "application/octet-stream",MediaKind.FILE)
-            return AdaptiveProviderTransport(context,publisher,{!stop()&&!Thread.currentThread().isInterrupted}).open(item)
+            return AdaptiveProviderTransport(context,publisher,{!stop()&&!Thread.currentThread().isInterrupted},admitUrl=admitUrl).open(item,pin).also{response->
+                if(!admitUrl(response.finalUrl)){response.close();throw IOException("Selected media response left its admitted origin")}
+            }
         }
         fun text(url:String):Text=get(url).use{response->
             require(response.statusCode==200&&response.contentRange==null){"Incomplete selected manifest"}
@@ -80,26 +85,80 @@ internal object NexusDownloadV11Segmented {
             if(!final.exists()&&partial.isFile&&known!=null&&known.optLong("bytes")==partial.length()&&known.optString("sha256")==sha(partial,stop)){
                 move(partial,final);return final
             }
-            get(url).use{response->
-                require(response.statusCode==200&&response.contentRange==null)
-                if(response.contentLength>0)GalleryRangePolicy.requireSpace(directory.usableSpace,response.contentLength,partial.length())
-                FileOutputStream(partial).use{out->
-                    val buffer=ByteArray(256*1024);var bytes=0L
-                    while(true){
-                        active(stop);val n=response.input.read(buffer);if(n<0)break;if(n==0)continue
-                        if(response.contentLength<0)GalleryRangePolicy.requireSpace(directory.usableSpace,n.toLong())
-                        bytes=Math.addExact(bytes,n.toLong())
-                        if(response.contentLength>=0&&bytes>response.contentLength)throw IOException("Selected fragment exceeds source extent")
-                        out.write(buffer,0,n)
+            val journal=File(directory,key+".prefix.json")
+            val retained=readReceipt(journal)
+            var prefix:MessageDigest?=null
+            val pin=retained?.let{r->
+                // A sealed prefix belongs to this exact selected manifest
+                // resource, not to an arbitrary same-size replacement.
+                val offset=r.optLong("offset")
+                val total=r.optLong("total")
+                val tag=r.optString("etag")
+                val urlHash=r.optString("urlHash")
+                if(r.optString("resource")!=key||!partial.isFile||offset !in 1L until total||
+                    offset>partial.length()||!GalleryRangePolicy.strong(tag)||!urlHash.matches(Regex("[a-f0-9]{64}")))null
+                else {
+                    val state=MessageDigest.getInstance("SHA-256")
+                    partial.inputStream().buffered().use{input->
+                        val buffer=ByteArray(256*1024);var left=offset
+                        while(left>0){active(stop);val n=input.read(buffer,0,minOf(left,buffer.size.toLong()).toInt())
+                            require(n>0){"Sealed fragment prefix is missing"};state.update(buffer,0,n);left-=n}
                     }
-                    require(bytes>0&&(response.contentLength<0||bytes==response.contentLength)){"Selected fragment ended early"}
-                    out.fd.sync()
+                    val witness=checkpointDigest(state)
+                    if(witness==null||witness!=r.optString("sha256"))null else {
+                        prefix=state
+                        RandomAccessFile(partial,"rw").use{it.setLength(offset);it.fd.sync()}
+                        GalleryRangePin(offset,total,tag,urlHash)
+                    }
+                }
+            }
+            get(url,pin).use{response->
+                val append=pin!=null&&GalleryRangePolicy.matches(pin,response)
+                require(append||response.statusCode==200&&response.contentRange==null){"Unverified fragment range"}
+                require(GalleryRangePolicy.identityEncoding(response.contentEncoding)){"Encoded fragment extent cannot be verified"}
+                val total=if(append)checkNotNull(pin).total else response.contentLength.takeIf{it>0}
+                val begin=if(append)checkNotNull(pin).offset else 0L
+                val validator=if(append)pin else total?.let{GalleryRangePolicy.newPin(response,it)}
+                if(total!=null)GalleryRangePolicy.requireSpace(directory.usableSpace,total-begin,if(append)0 else partial.length())
+                if(!append){
+                    // Inspect a real nonempty replacement response before
+                    // invalidating a usable prefix or its receipt.
+                    response.input.mark(1)
+                    require(response.input.read()>=0){"Empty replacement fragment"}
+                    response.input.reset()
+                    journal.delete()
+                }
+                RandomAccessFile(partial,"rw").use{out->
+                    if(!append)out.setLength(0)
+                    out.seek(begin)
+                    val buffer=ByteArray(256*1024);var bytes=begin;var sealed=begin
+                    val running=if(append)checkNotNull(prefix) else MessageDigest.getInstance("SHA-256")
+                    fun checkpoint(){
+                        if(validator==null||bytes<=sealed||bytes>=validator.total)return
+                        val hash=checkpointDigest(running)?:return
+                        out.fd.sync()
+                        receipt(journal,JSONObject().put("resource",key).put("offset",bytes)
+                            .put("total",validator.total).put("etag",validator.etag).put("urlHash",validator.urlHash).put("sha256",hash))
+                        sealed=bytes
+                    }
+                    try{
+                        while(true){
+                            active(stop);val n=response.input.read(buffer);if(n<0)break;if(n==0)continue
+                            if(total==null)GalleryRangePolicy.requireSpace(directory.usableSpace,n.toLong())
+                            bytes=Math.addExact(bytes,n.toLong())
+                            if(total!=null&&bytes>total)throw IOException("Selected fragment exceeds source extent")
+                            out.write(buffer,0,n);running.update(buffer,0,n)
+                            if(bytes-sealed>=8L*1024*1024)checkpoint()
+                        }
+                        require(bytes>0&&(total==null||bytes==total)){"Selected fragment ended early"}
+                        out.fd.sync()
+                        receipt(seal,JSONObject().put("bytes",bytes).put("sha256",running.digest().joinToString(""){"%02x".format(it.toInt() and 255)}))
+                    }finally{checkpoint()}
                 }
             }
             if(final.exists())require(final.delete())
-            val hash=sha(partial,stop)
-            receipt(seal,JSONObject().put("bytes",partial.length()).put("sha256",hash))
-            move(partial,final);return final
+            active(stop)
+            move(partial,final);journal.delete();return final
         }
     }
 
@@ -504,10 +563,16 @@ internal object NexusDownloadV11Segmented {
             m.start();started=true
             val info=MediaCodec.BufferInfo();var data=ByteBuffer.allocateDirect(1024*1024)
             val witness=Witness();val last=LongArray(2){-1L};val first=LongArray(2){-1L}
+            // A transport MPEG clock may start at arbitrary nonzero PTS.
+            // Normalize exactly once, across ALL tracks, before MP4 muxing;
+            // this preserves source A/V offset and prevents muxer-specific
+            // epoch normalization from invalidating the packet witnesses.
+            val origin=sources.map{it.extractor.sampleTime}.filter{it>=0}.minOrNull()
+                ?:throw IOException("Selected source has no initial presentation clock")
             while(true){
                 active(stop)
                 val input=sources.filter{it.extractor.sampleTrackIndex>=0}.minByOrNull{it.extractor.sampleTime}?:break
-                val ex=input.extractor;val size=ex.sampleSize;val time=ex.sampleTime;val flags=ex.sampleFlags
+                val ex=input.extractor;val size=ex.sampleSize;val time=Math.subtractExact(ex.sampleTime,origin);val flags=ex.sampleFlags
                 require(time>=0&&flags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME)==0){"Encrypted or partial source packet"}
                 data=ensureBuffer(data,size);data.clear();require(ex.readSampleData(data,0)==size.toInt())
                 data.position(0);data.limit(size.toInt())
@@ -524,6 +589,9 @@ internal object NexusDownloadV11Segmented {
                     kotlin.math.abs((last[source.role]-first[source.role])/1_000_000.0-expectedDuration)<=tolerance){
                     "Compressed source duration does not match complete declared presentation"
                 }
+            }
+            require(last.maxOrNull()!!/1_000_000.0<=expectedDuration+tolerance) {
+                "Selected source audio/video clocks disagree despite matching individual durations"
             }
             m.stop();started=false;m.release();mux=null
             active(stop)
@@ -572,10 +640,10 @@ internal object NexusDownloadV11Segmented {
         }
         return seen
     }
-    fun retrieve(context:Context,publisher:String,locator:String,referer:String,originalLanguage:String?,destination:File,stop:()->Boolean):File{
-        active(stop)
+    fun retrieve(context:Context,publisher:String,locator:String,referer:String,originalLanguage:String?,destination:File,stop:()->Boolean,admitUrl:(String)->Boolean={true}):File{
+        active(stop);require(admitUrl(locator)){"Selected manifest is outside its admitted origin"}
         val route=NetworkRoute.bindSystemAcquisition(context,publisher,locator)
-        val reader=Reader(context,publisher,referer,route,stop)
+        val reader=Reader(context,publisher,referer,route,stop,admitUrl)
         val root=reader.text(locator)
         val plan=if(root.text.startsWith("#EXTM3U"))hlsPlan(reader,root,originalLanguage) else dashPlan(root.text,root.address,originalLanguage,stop)
         route.checkCurrent()

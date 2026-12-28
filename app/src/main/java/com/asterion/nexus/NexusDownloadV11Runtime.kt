@@ -198,7 +198,7 @@ internal object NexusDownloadV11Runtime {
         checkActive(stop)
         val results=linkedMapOf<String,Work>()
         val sources=NexusDownloadV11Store(c).use{store->
-            store.works(module,sourceId,term,100,0).forEach{results[it.id]=it}
+            store.searchWorks(module,sourceId,term,100,0).forEach{results[it.id]=it}
             store.sources(module).filter{it.enabled&&(sourceId==null||it.id==sourceId)&&!store.position(it.id,it.module,Scope.SEARCH,term).complete}
         }
         // Public discovery has an independent slot. A slow registered source
@@ -620,10 +620,20 @@ internal object NexusDownloadV11Runtime {
                 task("maintenance","local-maintenance"){
                     reclaimVerifiedStages(c,module,stop)
                     if(module=="Books")NexusDownloadV11BookReplacement.recover(c,stop)
+                    NexusDownloadV11MediaReplacement.recover(c,module,stop)
                     false
                 }
                 // Maintenance will remain a candidate until it has actually
                 // entered a slot; the discovery pump parks it when complete.
+            }
+            val owner=com.openlocal.office.core.FgPermanentStorage.current(c)?.takeUnless{it.paused||it.expired}
+            if(owner!=null){
+                val pendingPublications=NexusDownloadV11Store(c).use{it.pendingContentElections(module)}
+                for(election in pendingPublications.filter{it.account==owner.browser}){
+                    task("recovery:"+election.deliveryKey,"publication-recovery"){
+                        recoverPublication(c,election,stop)
+                    }
+                }
             }
             for(objective in objectives){
                 val probe=transient("https://www.bing.com/",module,"Objective discovery")
@@ -704,15 +714,24 @@ internal object NexusDownloadV11Runtime {
     /** Reservation is a byte counter, not a download lock. Existing staged
      * bytes count in the real free-space reading; claims reserve only their
      * remaining estimated originals. Unknown sizes remain interruptible. */
-    private fun reserve(c:Context,claim:NexusDownloadV11Store.Claim,work:Work,store:NexusDownloadV11Store):Boolean{
+    private fun reserve(c:Context,key:String,work:Work,members:List<Member>,store:NexusDownloadV11Store,assembly:Boolean=false):Boolean{
         var bytes=0L
-        for(m in work.members){val estimate=m.bytes?:0L;val staged=store.staged(work.id,m.id)?.bytes?:0L
-            bytes=Math.addExact(bytes,(estimate-staged).coerceAtLeast(0L))}
+        for(m in members){
+            if(!assembly&&store.memberReceipts(work.id,m.id).isNotEmpty())continue
+            val estimate=m.bytes?:0L
+            val staged=store.staged(work.id,m.id)?.bytes?:0L
+            bytes=Math.addExact(bytes,(estimate-staged).coerceAtLeast(0L))
+        }
+        // Completed staged originals must be allowed to drain even when
+        // working space is low. Only additional physical bytes are reserved.
+        if(bytes==0L)return true
         val root=safeRoot(c);val floor=(root.totalSpace/200L).coerceAtLeast(16L*1024*1024)
-        reservations[claim.token]=bytes
-        if(root.usableSpace-floor<reservations.values.fold(0L){a,b->if(Long.MAX_VALUE-a<b)Long.MAX_VALUE else a+b}){
-            reservations.remove(claim.token);return false
-        };return true
+        return synchronized(reservations){
+            val already=reservations.values.fold(0L){a,b->if(Long.MAX_VALUE-a<b)Long.MAX_VALUE else a+b}
+            val available=(root.usableSpace-floor).coerceAtLeast(0L)
+            if(already>available||bytes>available-already)false
+            else{reservations[key]=bytes;true}
+        }
     }
     private fun stagingSpace(c:Context)=safeRoot(c).let{it.usableSpace>maxOf(16L*1024*1024,it.totalSpace/200L)}
     private fun restoreBookMember(c:Context,claim:NexusDownloadV11Store.Claim,m:Member,dir:File,
@@ -749,8 +768,10 @@ internal object NexusDownloadV11Runtime {
         };store.clearStage(claim,m.id)}
         val extension=m.name.substringAfterLast('.',"").takeIf{it.matches(Regex("[A-Za-z0-9]{1,12}"))}.orEmpty()
         val target=File(dir,digest(m.id)+if(extension.isEmpty())".part" else ".$extension")
-        val recovered=restoreBookMember(c,claim,m,dir,store,target,stop)
-        val result=if(recovered)target else a.retrieve(c,claim.source,claim.work,m,target,stop);checkActive(stop)
+        val transferStop={stop()||!stagingSpace(c)}
+        checkActive(transferStop)
+        val recovered=restoreBookMember(c,claim,m,dir,store,target,transferStop)
+        val result=if(recovered)target else a.retrieve(c,claim.source,claim.work,m,target,transferStop);checkActive(stop)
         val file=if(under(result,dir))result else result.copyTo(target,overwrite=true)
         val sha=hash(file,stop);require(m.bytes==null||m.bytes==file.length()){"Original extent differs from expected member"}
         require(m.sha256==null||m.sha256.equals(sha,true)){"Original checksum differs from expected member"}
@@ -766,6 +787,25 @@ internal object NexusDownloadV11Runtime {
      * retrieval. Elect an exact account/content publisher now, not a global
      * uploader. A matching waiter keeps its verified stage, releases its
      * work lease, and may serve other work while the original is reconciled. */
+    /** Reconcile only the prior exact write obligation: it is not permission
+     * to revive an ended objective or start another upload. */
+    private fun recoverPublication(c:Context,election:NexusDownloadV11Store.PendingContentElection,stop:()->Boolean):Boolean {
+        val key=election.account+"\u0000"+election.sha256+"\u0000"+election.bytes
+        val token="recover:"+election.token
+        if(inFlightContent.putIfAbsent(key,token)!=null)return false
+        try{
+            val result=NexusDownloadV11ElectionRecovery.reconcile(c,election,stop)
+            return NexusDownloadV11Store(c).use{store->
+                when(result){
+                    is NexusDownloadV11ElectionRecovery.Outcome.Verified->store.settleContentElection(election,result.receipt)
+                    NexusDownloadV11ElectionRecovery.Outcome.NoWrite->store.settleContentElection(election,null,noWrite=true)
+                    is NexusDownloadV11ElectionRecovery.Outcome.Pending->{
+                        store.deferContentElection(election,System.currentTimeMillis()+60_000L);false
+                    }
+                }
+            }
+        }finally{inFlightContent.remove(key,token)}
+    }
     private fun deliverExact(c:Context,store:NexusDownloadV11Store,claim:NexusDownloadV11Store.Claim,
                              work:Work,output:Output,sha:String,stop:()->Boolean):Receipt{
         checkActive(stop);check(store.isCurrent(claim))
@@ -781,7 +821,7 @@ internal object NexusDownloadV11Runtime {
         if(inFlightContent.putIfAbsent(key,claim.token)!=null)throw SharedContentPending()
         var elected=false;var started=false
         try{
-            if(!store.claimContent(account,sha,bytes,claim))throw SharedContentPending()
+            if(!store.claimContent(account,sha,bytes,claim,NexusDownloadV11Publication.deliveryKey(work,output,sha),output.module))throw SharedContentPending()
             elected=true
             // The previous publisher may have finished between the first
             // lookup and the atomic election. Its verified physical object
@@ -793,6 +833,7 @@ internal object NexusDownloadV11Runtime {
             check(receipt.account==account&&receipt.sha256.equals(sha,true)&&receipt.bytes==bytes){"Publication identity differs from elected original"}
             check(store.isCurrent(claim));store.observePublishedObject(claim,receipt,output.module)
             check(store.releaseContent(account,sha,bytes,claim));elected=false
+            store.clearDeliveryHold(account);commonDeliveryHold.set(0L)
             return receipt
         }finally{
             // A started but uncertain publication retains its exact owner for
@@ -801,15 +842,15 @@ internal object NexusDownloadV11Runtime {
             inFlightContent.remove(key,claim.token)
         }
     }
-    private fun runClaim(c:Context,claim:NexusDownloadV11Store.Claim,agentStop:()->Boolean,permits:Semaphore){
+    private fun runClaim(c:Context,claim:NexusDownloadV11Store.Claim,agentStop:()->Boolean,permits:Semaphore,first:NexusDownloadV11Concurrency.FirstTurns){
         // If a catalogue revision supersedes a live claim, its replacement
         // must not write or clear the same resumable member files concurrently.
         try{NexusPublicationLock.withObjectLock(c.filesDir,"v11-work",digest(claim.work.id),{agentStop()}){
-            runClaimLeased(c,claim,agentStop,permits);Unit
+            runClaimLeased(c,claim,agentStop,permits,first);Unit
         }}catch(e:Exception){NexusDownloadV11Store(c).use{it.release(claim,System.currentTimeMillis()+30_000L,e.message?.take(240))}}
     }
     private data class MemberIntake(val member:Member,val file:File?,val sha:String?,val reuse:NexusDownloadV11Store.Published?)
-    private fun runClaimLeased(c:Context,claim:NexusDownloadV11Store.Claim,agentStop:()->Boolean,permits:Semaphore){
+    private fun runClaimLeased(c:Context,claim:NexusDownloadV11Store.Claim,agentStop:()->Boolean,permits:Semaphore,first:NexusDownloadV11Concurrency.FirstTurns){
         val store=NexusDownloadV11Store(c);val lost=AtomicBoolean(false)
         val renewal=Executors.newSingleThreadScheduledExecutor()
         val pulse=renewal.scheduleAtFixedRate({try{if(!store.renew(claim,LEASE_MS))lost.set(true)}catch(_:Exception){lost.set(true)}},30,30,TimeUnit.SECONDS)
@@ -821,12 +862,13 @@ internal object NexusDownloadV11Runtime {
             if(now>=last&&nextClaimCheck.compareAndSet(last,now+500L)){
                 if(!runCatching{store.isCurrent(claim)}.getOrDefault(false))lost.set(true)
             }
-            agentStop()||lost.get()||!stagingSpace(c)||Thread.currentThread().isInterrupted
+            agentStop()||lost.get()||Thread.currentThread().isInterrupted
         }
         try{
-            checkActive(stop);check(store.isCurrent(claim));check(reserve(c,claim,w,store)){"Insufficient disposable working space"}
+            checkActive(stop);check(store.isCurrent(claim))
             val a=adapter(claim.source);val dir=workspace(c,w)
             val completeAssembly=a.requiresCompleteAssembly(w)
+            if(a===NexusDownloadV11Specialist&&w.module in setOf("Games","3D Assets"))NexusDownloadV11Specialist.validatePackageDeclarations(w)
             if(completeAssembly&&!w.completeInventory){store.release(claim,System.currentTimeMillis()+60_000L,"Waiting for complete source inventory");return}
             val missing=w.members.filter{store.memberReceipts(w.id,it.id).isEmpty()}
             // A whole book needs all source members. Independent originals
@@ -844,11 +886,23 @@ internal object NexusDownloadV11Runtime {
             fun deliver(group:List<Member>,borrow:Boolean){
                 checkActive(stop);check(store.isCurrent(claim))
                 val groupDir=File(dir,digest(group.joinToString("\u0000"){it.id})).canonicalFile.also{check(it.isDirectory||it.mkdirs()||it.isDirectory)}
+                val reservationKey=claim.token+":"+groupDir.name
+                check(reserve(c,reservationKey,w,group,store,completeAssembly)){"Insufficient disposable working space for additional original bytes"}
+                try{
                 val published=mutableListOf<NexusDownloadV11Store.Published>()
                 val files=linkedMapOf<String,File>();val hashes=linkedMapOf<File,String>()
-                val acquired=NexusDownloadV11Concurrency.withSpareLane(group,permits,borrow&&a!==NexusDownloadV11Torrents,stop){m->
+                val acquired=NexusDownloadV11Concurrency.withSpareLane(group,permits,borrow&&first.secondaryAllowed()&&a!==NexusDownloadV11Torrents,stop){m->
                     checkActive(stop)
                     val output=Output(File(dir,"unmaterialized"),m.name,m.mime,m.destinationModule?:w.module,listOf(m.id),m.relativePath)
+                    val resource=NexusDownloadV11SharedResource.proof(w,m)?.let{proof->
+                        val account=com.openlocal.office.core.FgPermanentStorage.current(c)?.browser
+                        if(account==null)null else NexusDownloadV11SharedResource.candidates(store,account,proof)
+                            .firstOrNull{publish().verify(c,it.receipt,stop)}
+                    }
+                    if(resource!=null){
+                        store.observeOriginal(claim,m.id,resource.receipt.sha256,resource.receipt.bytes)
+                        return@withSpareLane MemberIntake(m,null,null,NexusDownloadV11SharedResource.attach(w,m,resource))
+                    }
                     val candidates=if(directReusable(w,m,a)){
                         val shared=if(m.sha256!=null&&m.bytes!=null)store.lookupReceipt(m.sha256,m.bytes,output.module)else null
                         (listOfNotNull(shared)+NexusDownloadV11LegacyOwnership.candidates(c,m)).distinct()
@@ -858,8 +912,10 @@ internal object NexusDownloadV11Runtime {
                         store.observeOriginal(claim,m.id,candidate.sha256,candidate.bytes)
                         MemberIntake(m,null,null,NexusDownloadV11Store.Published(listOf(m.id),candidate))
                     }else{
+                        val previousBytes=store.staged(w.id,m.id)?.bytes?:0L
                         val (file,sha)=staged(c,claim,m,groupDir,store,a,stop)
-                        reservations.computeIfPresent(claim.token){_,n->(n-file.length()).coerceAtLeast(0L)}
+                        val newlyStaged=(file.length()-previousBytes).coerceAtLeast(0L)
+                        reservations.computeIfPresent(reservationKey){_,n->(n-newlyStaged).coerceAtLeast(0L)}
                         MemberIntake(m,file,sha,null)
                     }
                 }
@@ -873,7 +929,7 @@ internal object NexusDownloadV11Runtime {
                         else w.copy(members=group.filter{files.containsKey(it.id)})
                     val outputs=a.outputs(c,claim.source,processing,files,groupDir,stop)
                     check(outputs.isNotEmpty()&&outputs.flatMap{it.memberIds}.toSet()==files.keys){"Output roster does not account for every acquired member"}
-                    val deliveries=NexusDownloadV11Concurrency.withSpareLane(outputs,permits,borrow,stop){raw->
+                    val deliveries=NexusDownloadV11Concurrency.withSpareLane(outputs,permits,borrow&&first.secondaryAllowed(),stop){raw->
                         val canonical=raw.copy(file=raw.file.canonicalFile)
                         checkActive(stop);check(store.isCurrent(claim));require(under(canonical.file,dir)&&canonical.file.isFile){"Output is outside the private workspace"}
                         val retainedHash=hashes[canonical.file.canonicalFile]
@@ -887,7 +943,7 @@ internal object NexusDownloadV11Runtime {
                         }
                         val prepared=canonical.copy(metadata=provenance.toString())
                         val output=if(w.module=="Books")NexusDownloadV11BookReplacement.prepare(c,store,w,prepared,files,
-                            hashes+mapOf(prepared.file.canonicalFile to sha),groupDir,stop)else prepared
+                            hashes+mapOf(prepared.file.canonicalFile to sha),groupDir,stop)else NexusDownloadV11MediaReplacement.prepare(c,store,w,prepared,sha,groupDir,stop)
                         check(!store.isRemovedOriginal(sha,output.file.length())){"This exact output was deliberately removed"}
                         val receipt=try{deliverExact(c,store,claim,w,output,sha,stop)}
                         catch(e:Exception){if(e !is SharedContentPending&&e !is InterruptedException)delivering.set(true);throw e}
@@ -905,6 +961,7 @@ internal object NexusDownloadV11Runtime {
                 if(published.isNotEmpty()){
                     store.recordOutputs(claim,published)
                     if(w.module=="Books")runCatching{NexusDownloadV11BookReplacement.complete(c,store,w,published,stop)}
+                    else runCatching{NexusDownloadV11MediaReplacement.complete(c,store,w,published,stop)}
                 }
                 check(group.all{store.memberReceipts(w.id,it.id).isNotEmpty()}){"Required originals remain unresolved"}
                 if(!completeAssembly){
@@ -912,9 +969,10 @@ internal object NexusDownloadV11Runtime {
                     for(file in (files.values+disposable).distinct())if(under(file,dir))file.delete()
                 }
                 changed(c)
+                }finally{reservations.remove(reservationKey)}
             }
             val outcomes=if(groups.size==1)listOf(runCatching{deliver(groups.single(),true)})
-                else NexusDownloadV11Concurrency.withSpareLane(groups,permits,true,stop){group->
+                else NexusDownloadV11Concurrency.withSpareLane(groups,permits,first.secondaryAllowed(),stop){group->
                     if(System.currentTimeMillis()<commonDeliveryHold.get())Result.failure(IllegalStateException("The shared Library destination is temporarily unavailable"))
                     else runCatching{deliver(group,false)}
                 }
@@ -953,7 +1011,11 @@ internal object NexusDownloadV11Runtime {
             // unrelated transfers. Only actual account/space failure has a
             // common effect; preserve resumable bytes until it recovers.
             if(delivering.get()&&e !is InterruptedException&&(owner==null||owner.paused||owner.expired||
-                reason?.contains("storage limit",true)==true))commonDeliveryHold.set(System.currentTimeMillis()+delay)
+                reason?.contains("storage limit",true)==true)){
+                val until=System.currentTimeMillis()+delay
+                commonDeliveryHold.set(until)
+                owner?.browser?.let{account->runCatching{store.rememberDeliveryHold(account,until,reason?:"Permanent Library unavailable")}}
+            }
             runCatching{store.release(claim,System.currentTimeMillis()+delay,reason)}
             android.util.Log.w("NexusDownload","${w.module} work deferred: ${w.id.take(12)}: ${e.javaClass.simpleName}")
             changed(c)
@@ -976,13 +1038,16 @@ internal object NexusDownloadV11Runtime {
                 try{
                     if(number==2)first.awaitSecondary(stop)
                     while(!stop()){
-                        if(number==2&&!stagingSpace(c))break
-                        if(System.currentTimeMillis()<commonDeliveryHold.get())break
+                        val owner=com.openlocal.office.core.FgPermanentStorage.current(c)
+                        // Discovery remains useful without a Library binding,
+                        // but starting byte transfers cannot produce a
+                        // permanent result and would accumulate phone copies.
+                        if(owner==null||owner.paused||owner.expired||System.currentTimeMillis()<commonDeliveryHold.get())break
                         if(!permits.tryAcquire(500L,TimeUnit.MILLISECONDS))continue
                         val claimed=try{
                             val claim=NexusDownloadV11Store(c).use{it.claim(module,worker,LEASE_MS)}
                             if(number==1)first.attempted(module)
-                            if(claim!=null){progress.set(true);runClaim(c,claim,stop,permits);true}else false
+                            if(claim!=null){progress.set(true);runClaim(c,claim,stop,permits,first);true}else false
                         }finally{permits.release()}
                         if(claimed)continue
                         if(discoveryDone.get())break
@@ -1007,7 +1072,11 @@ internal object NexusDownloadV11Runtime {
             if(now>=last&&nextPower.compareAndSet(last,now+500L))powered.set(AppPower.current(c,ticket))
             cancelled.get()||!powered.get()||now>=end||Thread.currentThread().isInterrupted
         }
-        val modules=NexusDownloadV11Store(c).use{it.modules()}.filterNot{paused(c,it)}
+        val modules=NexusDownloadV11Store(c).use{db->
+            val owner=com.openlocal.office.core.FgPermanentStorage.current(c)?.browser
+            commonDeliveryHold.set(owner?.let{db.deliveryHold(it)?.until}?:0L)
+            db.modules()
+        }.filterNot{paused(c,it)}
         // Ratings are local metadata; recompute independently, never hold up
         // any module or use the resulting prediction as new supervision.
         Thread({runCatching{NexusDownloadV11Preference.refresh(c)}},"nexus-v11-preference-refresh").apply{isDaemon=true;start()}

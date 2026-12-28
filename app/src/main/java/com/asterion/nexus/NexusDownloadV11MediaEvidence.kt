@@ -1,0 +1,198 @@
+package com.asterion.nexus
+
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import java.io.File
+import java.io.RandomAccessFile
+import java.io.InterruptedIOException
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+import java.security.MessageDigest
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** An actual non-identical but strictly improved rendition: the entire
+ * existing MP4 track roster, sample payloads, clocks, edit lists, codec
+ * descriptors and metadata remain exact, with a new usable declared-English
+ * timed-text track appended. No statistical similarity or claimed resolution
+ * is accepted as content equivalence. */
+internal object NexusDownloadV11MediaEvidence {
+    data class Track(val id:Int,val handler:String,val mime:String,val language:String,val clockUs:Long,val structure:String,
+                     val format:String,val samples:String,val count:Long,val first:Long,val last:Long,val validEnglishText:Boolean){
+        fun json()=JSONObject().put("id",id).put("handler",handler).put("mime",mime).put("language",language).put("clockUs",clockUs)
+            .put("structure",structure).put("format",format).put("samples",samples).put("count",count).put("first",first).put("last",last)
+            .put("validEnglishText",validEnglishText)
+    }
+    data class Proof(val metadata:String,val tracks:List<Track>){fun json()=JSONObject().put("metadata",metadata).put("tracks",JSONArray(tracks.map{it.json()}))}
+    /** Strict append, not a missing-track match or transcode assertion. */
+    fun improves(old:Proof,new:Proof):Boolean{
+        if(old.metadata!=new.metadata||old.tracks.none{it.handler=="vide"}||old.tracks.size+1!=new.tracks.size||new.tracks.take(old.tracks.size)!=old.tracks)return false
+        if(old.tracks.any{it.handler in setOf("text","sbtl","subt")&&english(it.language)})return false
+        val added=new.tracks.last();val duration=old.tracks.filter{it.handler=="vide"||it.handler=="soun"}.maxOf{it.clockUs}
+        return added.id !in old.tracks.map{it.id}&&added.handler in setOf("text","sbtl","subt")&&added.mime=="text/3gpp"&&english(added.language)&&added.validEnglishText&&added.count>0&&added.first>=0&&added.last<duration&&added.clockUs<=duration
+    }
+    /** A smaller native container with exactly identical media tracks and
+     * retained meaningful metadata is a real storage improvement, not a
+     * re-encode or a claim that fewer pixels are better. */
+    fun improvementKind(old:Proof,new:Proof,oldBytes:Long,newBytes:Long):String?=when{
+        improves(old,new)->"same-publisher-all-original-packets-and-timed-text-superset/1"
+        old.metadata==new.metadata&&old.tracks==new.tracks&&old.tracks.any{it.handler=="vide"}&&newBytes in 1 until oldBytes->
+            "same-publisher-exact-packets-smaller-original-container/1"
+        else->null
+    }
+    private fun english(s:String)=s.equals("en",true)||s.equals("eng",true)||s.startsWith("en-",true)
+    private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Media edition assessment paused")}
+    private fun digest()=MessageDigest.getInstance("SHA-256")
+    private fun hex(d:MessageDigest)=d.digest().joinToString(""){"%02x".format(it)}
+    private fun field(d:MessageDigest,value:String){val b=value.toByteArray(Charsets.UTF_8);d.update(ByteBuffer.allocate(4).putInt(b.size).array());d.update(b)}
+    private fun number(d:MessageDigest,v:Long){d.update(ByteBuffer.allocate(8).putLong(v).array())}
+    private data class Box(val type:String,val data:Long,val end:Long){val size get()=end-data}
+    private data class Extent(val start:Long,val end:Long)
+    private data class StructuralTrack(val id:Int,val handler:String,val proof:String,val count:Long,val extents:List<Extent>)
+    private data class Structure(val metadata:String,val tracks:List<StructuralTrack>)
+    private fun boxes(f:RandomAccessFile,start:Long,end:Long,stop:()->Boolean):List<Box>{
+        require(start>=0&&end>=start&&end<=f.length());val result=ArrayList<Box>();var at=start
+        while(at<end){active(stop);require(end-at>=8);f.seek(at)
+            var bytes=f.readInt().toLong() and 0xffffffffL;val type=String(ByteArray(4).also{f.readFully(it)},Charsets.ISO_8859_1)
+            var header=8L;if(bytes==1L){bytes=f.readLong();header=16;require(bytes>=header)}else if(bytes==0L)bytes=end-at
+            require(bytes>=header&&bytes<=end-at);result+=Box(type,at+header,at+bytes);at+=bytes
+        };return result
+    }
+    private fun child(f:RandomAccessFile,b:Box,stop:()->Boolean)=boxes(f,b.data,b.end,stop)
+    private fun raw(f:RandomAccessFile,b:Box,d:MessageDigest,stop:()->Boolean){
+        field(d,b.type);number(d,b.size);f.seek(b.data);var left=b.size;val buf=ByteArray(128*1024)
+        while(left>0){active(stop);val n=minOf(left,buf.size.toLong()).toInt();f.readFully(buf,0,n);d.update(buf,0,n);left-=n}
+    }
+    /** Only timestamps and movie next-track counter are bookkeeping fields.
+     * Preserve exact durations, transforms, media timescale, languages and
+     * track-id/flags. Unknown versions fail closed. */
+    private fun header(f:RandomAccessFile,b:Box,d:MessageDigest,stop:()->Boolean):ByteBuffer{
+        active(stop);require(b.size in 20..512);val bytes=ByteArray(b.size.toInt());f.seek(b.data);f.readFully(bytes)
+        val v=bytes[0].toInt() and 255;require(v==0||v==1)
+        require(bytes.size==when(b.type){"mvhd"->if(v==0)100 else 112;"tkhd"->if(v==0)84 else 96;"mdhd"->if(v==0)24 else 36;else->error("Unknown MP4 header")})
+        val normalized=bytes.clone();val clockBytes=if(v==0)8 else 16;require(bytes.size>=4+clockBytes)
+        normalized.fill(0,4,4+clockBytes)
+        if(b.type=="mvhd")normalized.fill(0,normalized.size-4,normalized.size)
+        field(d,b.type);number(d,b.size);d.update(normalized)
+        return ByteBuffer.wrap(bytes)
+    }
+    /** The extractor is not allowed to silently hide source bytes or an
+     * unobserved sample description. Verify all declared chunk/sample
+     * extents from the actual MP4 and require every mdat byte to be either
+     * referenced once or demonstrable zero padding. */
+    private fun sampleExtents(f:RandomAccessFile,table:List<Box>,stop:()->Boolean):Pair<Long,List<Extent>>{
+        fun uint()=f.readInt().toLong() and 0xffffffffL
+        fun entryCount(b:Box,width:Int,header:Int):Long{require(b.size>=header);f.seek(b.data+header-4);val n=uint()
+            require(Math.addExact(header.toLong(),Math.multiplyExact(n,width.toLong()))==b.size);return n}
+        val descriptions=table.single{it.type=="stsd"};require(descriptions.size>=8);f.seek(descriptions.data+4);require(uint()==1L)
+        // Compact stz2 size tables require a different exact parser. Do not
+        // claim completeness for them with guessed sample sizes.
+        require(table.none{it.type=="stz2"});val sizes=table.single{it.type=="stsz"};require(sizes.size>=12)
+        f.seek(sizes.data+4);val fixed=uint();val sampleCount=uint();require(sampleCount>0&&sizes.size==12L+if(fixed==0L)Math.multiplyExact(sampleCount,4L)else 0L)
+        val chunkMap=table.single{it.type=="stsc"};val mapCount=entryCount(chunkMap,12,8);require(mapCount in 1..Int.MAX_VALUE.toLong())
+        data class Rule(val first:Long,val samples:Long)
+        f.seek(chunkMap.data+8);val rules=ArrayList<Rule>();repeat(mapCount.toInt()){
+            active(stop);val first=uint();val samples=uint();require(samples>0&&uint()==1L&&(rules.lastOrNull()?.first?:0L)<first);rules+=Rule(first,samples)
+        };require(rules.first().first==1L)
+        val offsets=table.single{it.type=="stco"||it.type=="co64"};val width=if(offsets.type=="stco")4 else 8;val chunks=entryCount(offsets,width,8);require(chunks>0&&rules.last().first<=chunks)
+        val extents=ArrayList<Extent>();var cursor=0L;var rule=0;var chunk=1L
+        while(chunk<=chunks){active(stop);while(rule+1<rules.size&&rules[rule+1].first<=chunk)rule++
+            val n=rules[rule].samples;require(n<=sampleCount-cursor);f.seek(offsets.data+8+(chunk-1)*width)
+            val start=if(width==4)uint()else f.readLong();require(start>=0&&start<=f.length())
+            val bytes=if(fixed!=0L)Math.multiplyExact(n,fixed)else{f.seek(sizes.data+12+cursor*4L);var total=0L;var k=0L
+                while(k<n){val extent=uint();require(extent>0);total=Math.addExact(total,extent);k++};total}
+            require(bytes>0&&bytes<=f.length()-start);extents+=Extent(start,start+bytes);cursor+=n;chunk++
+        };require(cursor==sampleCount);return sampleCount to extents
+    }
+    private fun verifyCoverage(f:RandomAccessFile,media:List<Box>,extents:List<Extent>,stop:()->Boolean){
+        val sorted=extents.sortedBy{it.start};var index=0
+        val zeros=ByteArray(128*1024)
+        fun padding(start:Long,end:Long){require(end>=start);f.seek(start);var left=end-start
+            while(left>0){active(stop);val n=minOf(zeros.size.toLong(),left).toInt();f.readFully(zeros,0,n);require((0 until n).all{zeros[it]==0.toByte()}){"Unaccounted original media data"};left-=n}}
+        for(box in media){var cursor=box.data
+            while(index<sorted.size&&sorted[index].start<box.end){active(stop);val span=sorted[index++];require(span.start>=cursor&&span.end<=box.end);padding(cursor,span.start);cursor=span.end}
+            padding(cursor,box.end)
+        };require(index==sorted.size)
+    }
+    private fun structure(file:File,stop:()->Boolean):Structure=RandomAccessFile(file,"r").use{f->
+        val top=boxes(f,0,f.length(),stop);require(top.count{it.type=="moov"}==1&&top.count{it.type=="ftyp"}==1&&top.any{it.type=="mdat"}&&top.none{it.type=="moof"||it.type=="mfra"})
+        val global=digest();top.filter{it.type !in setOf("moov","mdat","free","skip","wide")}.forEach{raw(f,it,global,stop)}
+        val movie=child(f,top.single{it.type=="moov"},stop);require(movie.count{it.type=="mvhd"}==1)
+        movie.filter{it.type !in setOf("trak","free","skip")}.forEach{if(it.type=="mvhd")header(f,it,global,stop)else raw(f,it,global,stop)}
+        val tracks=movie.filter{it.type=="trak"}.map{track->
+            val d=digest();val parts=child(f,track,stop);val tk=parts.single{it.type=="tkhd"};val h=header(f,tk,d,stop)
+            val id=h.getInt(if(h.get(0).toInt()==0)12 else 20);require(id>0)
+            val mdia=parts.single{it.type=="mdia"};parts.filter{it.type !in setOf("tkhd","mdia","free","skip")}.forEach{raw(f,it,d,stop)}
+            val media=child(f,mdia,stop);val handler=media.single{it.type=="hdlr"};require(handler.size>=12);f.seek(handler.data+8)
+            val type=String(ByteArray(4).also{f.readFully(it)},Charsets.ISO_8859_1);require(type in setOf("vide","soun","text","sbtl","subt"))
+            media.filter{it.type !in setOf("minf","free","skip")}.forEach{if(it.type=="mdhd")header(f,it,d,stop)else raw(f,it,d,stop)}
+            val minf=child(f,media.single{it.type=="minf"},stop)
+            minf.filter{it.type !in setOf("stbl","free","skip")}.forEach{raw(f,it,d,stop)}
+            val samples=child(f,minf.single{it.type=="stbl"},stop);require(samples.count{it.type=="stsd"}==1)
+            // File offsets/chunk layout may change. The actual complete
+            // sample stream proves sizes, timing and extents independently.
+            samples.filter{it.type !in setOf("stco","co64","stsc","stsz","stz2","free","skip")}.forEach{raw(f,it,d,stop)}
+            val (count,extents)=sampleExtents(f,samples,stop)
+            StructuralTrack(id,type,hex(d),count,extents)
+        };require(tracks.isNotEmpty()&&tracks.map{it.id}.distinct().size==tracks.size)
+        verifyCoverage(f,top.filter{it.type=="mdat"},tracks.flatMap{it.extents},stop)
+        Structure(hex(global),tracks)
+    }
+    private fun format(format:MediaFormat):String{
+        val d=digest()
+        for(key in format.keys.sorted()){
+            if(key in setOf("track-id","max-input-size","bitrate"))continue // measured separately, not codec semantics
+            field(d,key);val type=format.getValueTypeForKey(key);number(d,type.toLong())
+            when(type){
+                MediaFormat.TYPE_NULL->Unit
+                MediaFormat.TYPE_INTEGER->number(d,format.getInteger(key).toLong())
+                MediaFormat.TYPE_LONG->number(d,format.getLong(key))
+                MediaFormat.TYPE_FLOAT->number(d,format.getFloat(key).toRawBits().toLong())
+                MediaFormat.TYPE_STRING->field(d,format.getString(key).orEmpty())
+                MediaFormat.TYPE_BYTE_BUFFER->{val b=checkNotNull(format.getByteBuffer(key)).duplicate();number(d,b.remaining().toLong());d.update(b)}
+                else->error("Unknown media format metadata type")
+            }
+        };return hex(d)
+    }
+    private class State(val structural:StructuralTrack,val format:MediaFormat){
+        val digest=digest();val mime=format.getString(MediaFormat.KEY_MIME).orEmpty();val language=format.getString(MediaFormat.KEY_LANGUAGE).orEmpty()
+        val duration=format.getLong(MediaFormat.KEY_DURATION);var count=0L;var first=Long.MAX_VALUE;var last=-1L;var useful=0L;var valid=true
+        fun finish()=Track(structural.id,structural.handler,mime,language,duration,structural.proof,format(format),hex(digest),count,first,last,
+            structural.handler in setOf("text","sbtl","subt")&&mime=="text/3gpp"&&english(language)&&valid&&useful>0)
+    }
+    private fun textSample(b:ByteBuffer):Boolean?{
+        val s=b.duplicate();if(s.remaining()<2)return null;val n=s.short.toInt() and 65535;if(n>s.remaining())return null
+        val bytes=ByteArray(n);s.get(bytes)
+        // tx3g optional style boxes are not silently accepted as subtitles
+        // unless their extents are well formed.
+        while(s.hasRemaining()){if(s.remaining()<8)return null;val size=s.int;if(size<8||size-4>s.remaining())return null;s.position(s.position()+size-4)}
+        if(n==0)return false
+        return try{
+            val charset=if(bytes.size>=2&&((bytes[0].toInt() and 255)==254&&(bytes[1].toInt() and 255)==255||
+                (bytes[0].toInt() and 255)==255&&(bytes[1].toInt() and 255)==254))Charsets.UTF_16 else Charsets.UTF_8
+            charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes)).toString().isNotBlank()
+        }catch(_:Exception){null}
+    }
+    fun inspect(file:File,stop:()->Boolean):Proof{
+        val structural=structure(file,stop);val reader=MediaExtractor()
+        try{
+            reader.setDataSource(file.absolutePath);require(reader.trackCount==structural.tracks.size)
+            val states=(0 until reader.trackCount).map{i->
+                val f=reader.getTrackFormat(i);val track=structural.tracks[i];require(f.getInteger("track-id")==track.id)
+                State(track,f).also{s->require(s.duration>0&&when(track.handler){"vide"->s.mime.startsWith("video/");"soun"->s.mime.startsWith("audio/");else->s.mime=="text/3gpp"});reader.selectTrack(i)}
+            }
+            var buffer=ByteBuffer.allocate(0)
+            while(reader.sampleTrackIndex>=0){active(stop);val state=states[reader.sampleTrackIndex];val size=reader.sampleSize;val time=reader.sampleTime;val flags=reader.sampleFlags
+                require(size in 1..Int.MAX_VALUE.toLong()&&time>=0&&time<=state.duration&&flags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME)==0)
+                if(buffer.capacity()<size){require(size<Runtime.getRuntime().maxMemory()-Runtime.getRuntime().totalMemory()+Runtime.getRuntime().freeMemory());buffer=ByteBuffer.allocate(size.toInt())}
+                buffer.clear();require(reader.readSampleData(buffer,0).toLong()==size);buffer.position(0);buffer.limit(size.toInt())
+                number(state.digest,time);number(state.digest,flags.toLong());number(state.digest,size);state.digest.update(buffer.duplicate())
+                state.first=minOf(state.first,time);state.last=maxOf(state.last,time);state.count=Math.addExact(state.count,1L)
+                if(state.mime=="text/3gpp")when(textSample(buffer)){true->state.useful++;null->state.valid=false;else->Unit}
+                if(!reader.advance())break
+            }
+            require(states.all{it.count==it.structural.count});return Proof(structural.metadata,states.map{it.finish()})
+        }finally{reader.release()}
+    }
+}

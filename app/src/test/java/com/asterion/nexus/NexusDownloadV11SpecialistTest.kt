@@ -133,4 +133,29 @@ class NexusDownloadV11SpecialistTest {
         assertNull(cards[2].originalBytes)
         assertEquals(8192L,cards[3].originalBytes)
     }
+    @Test fun gameUpdateRequiresExactSelectedEditionAndVerifiedBaseOriginals(){
+        val source=NexusDownloadV11Contract.Source("publisher","https://publisher.invalid","Publisher","Games")
+        val digest="a".repeat(64)
+        val baseFile=NexusDownloadV11Contract.Member("base-slot","https://publisher.invalid/base","base.zip",sha256=digest,
+            metadata=JSONObject().put("memberKey","original-base").put("version","1").toString())
+        val base=NexusDownloadV11Contract.Work("base","publisher","Games","Title","publisher:base","1",
+            listOf(baseFile),true,metadata=JSONObject().put("publisherIdentity","game-123").put("platform","Android").toString())
+        val patch=NexusDownloadV11Contract.Member("patch-slot","https://publisher.invalid/patch","patch.zip",sha256=digest,
+            metadata=JSONObject().put("memberKey","patch-file").put("version","2").toString())
+        val meta=JSONObject().put("releaseRole","patch").put("platform","Android")
+            .put("compatibleBase",JSONObject().put("identity","game-123").put("edition","1").put("platform","Android"))
+            .put("dependencies",org.json.JSONArray(listOf(
+                JSONObject().put("baseMemberId","original-base").put("sha256",digest).put("version","1"),
+                JSONObject().put("memberId","patch-file").put("sha256",digest).put("version","2"))))
+        val update=NexusDownloadV11Specialist.packageInventory(source,base.copy(id="patch",identity="publisher:patch",edition="2",
+            members=listOf(patch),metadata=meta.toString()))
+        assertEquals("publisher:patch",update.identity)
+        assertTrue(JSONObject(update.metadata).getBoolean("compatibleUpdate"))
+        assertEquals("patch-slot",JSONObject(update.metadata).getJSONArray("resolvedDependencies").getJSONObject(1).getString("memberId"))
+        assertTrue(NexusDownloadV11Specialist.matchesOwnedBase(update,base,mapOf("base-slot" to digest)))
+        assertFalse(NexusDownloadV11Specialist.matchesOwnedBase(update,base.copy(edition="2"),mapOf("base-slot" to digest)))
+        assertFalse(NexusDownloadV11Specialist.matchesOwnedBase(update,base,mapOf("base-slot" to "b".repeat(64))))
+        assertFalse(NexusDownloadV11Specialist.matchesOwnedBase(update,base.copy(sourceId="other"),mapOf("base-slot" to digest)))
+        assertFalse(NexusDownloadV11Specialist.matchesOwnedBase(update,base,emptyMap()))
+    }
 }

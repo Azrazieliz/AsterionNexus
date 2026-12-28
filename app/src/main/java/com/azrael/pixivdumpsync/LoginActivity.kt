@@ -304,6 +304,7 @@ class LoginActivity : Activity() {
             manager.flush()
             SessionStore.saveCookie(this, session, verified = true)
             NetworkCookies.install(this)
+            setResult(RESULT_OK)
 
             checking = false
             status.text = "Connected. Pixiv session verified."

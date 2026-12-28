@@ -22,12 +22,21 @@
     const profile=ownProfile();
     return match&&profile.slice(1).toLowerCase()===match[1].toLowerCase()?match[1]:"";
   };
-  const describe=(url,method,headers)=>{
+  const describe=(url,method,headers,body)=>{
     try{
       const target=new URL(url,location.href);
-      if(target.origin!==location.origin||method.toUpperCase()!=="GET"||
+      method=method.toUpperCase();
+      if(target.origin!==location.origin||!["GET","POST"].includes(method)||
          !/^\/i\/api\/graphql\/[^/]+\/Following\/?$/.test(target.pathname))return null;
-      const variables=JSON.parse(target.searchParams.get("variables")||"null");
+      let envelope=null,variables=null;
+      if(method==="GET")variables=JSON.parse(target.searchParams.get("variables")||"null");
+      else{
+        if(typeof body!=="string")return null;
+        envelope=JSON.parse(body);
+        if(!envelope||Array.isArray(envelope)||Object.prototype.hasOwnProperty.call(envelope,"query")||
+           (envelope.operationName!=null&&envelope.operationName!=="Following"))return null;
+        variables=envelope.variables;
+      }
       if(!variables||!/^[0-9]+$/.test(String(variables.userId||"")))return null;
       if(variables.cursor!=null&&typeof variables.cursor!=="string")return null;
       // Record the actual document route at request initiation. A result
@@ -35,13 +44,13 @@
       // after navigating back to the signed-in owner's list.
       const path=location.pathname.replace(/\/$/,"").toLowerCase();
       if(!/^\/[a-z0-9_]{1,15}\/following$/.test(path))return null;
-      return {url:target.href,variables,headers:new Headers(headers),cursor:variables.cursor||"",path};
+      return {url:target.href,method,envelope,variables,headers:new Headers(headers),cursor:variables.cursor||"",path};
     }catch(_){return null;}
   };
-  let template=null, problem="", active=null, requested=null;
+  let template=null, problem="", active=null, requested=null,statusCode=0,failedCursor="";
   const pages=new Map();
   function decode(desc,body){
-    const target=body?.data?.user?.result;
+    const raw=body?.data?.user?.result,target=raw?.user||raw;
     if(!target)throw Error("Following response has no account timeline");
     const id=String(desc.variables.userId);
     if(String(target.rest_id||"")!==id||!/[1-9]/.test(id))
@@ -92,6 +101,7 @@
         users.set(userId,handle);
       }
     }
+    if(bottom===null&&!terminated)throw Error("Following continuation unavailable");
     if(!recognized)throw Error("Following page did not contain timeline instructions");
     const rawCount=target.legacy?.friends_count;
     const count=rawCount==null?NaN:Number(rawCount);
@@ -102,7 +112,7 @@
   }
   function received(desc,status,body){
     if(!desc||desc.path!==location.pathname.replace(/\/$/,"").toLowerCase())return;
-    if(status!==200){problem="Following request returned HTTP "+status;return;}
+    if(status!==200){problem="Following request returned HTTP "+status;statusCode=status;failedCursor=desc.cursor;return;}
     try{
       const packet=decode(desc,body);
       // Bind the retained request to the actual initial page. Continuation
@@ -111,24 +121,28 @@
       if(template&&String(template.variables.userId)!==packet.account)return;
       if(desc.cursor===""||requested===desc.cursor){
         pages.set(desc.cursor,packet);
-        problem="";
+        problem="";statusCode=0;failedCursor="";
       }
     }catch(error){problem=String(error.message||"Following response unavailable");}
   }
   window.fetch=function(input,options){
-    let desc=null;
+    let desc=Promise.resolve(null);
     try{
-      const request=input instanceof Request?input:null;
-      desc=describe(request?request.url:String(input),
-        options?.method||request?.method||"GET",
-        options?.headers||request?.headers);
+      const request=input instanceof Request?input:null,url=request?request.url:String(input),
+        method=options?.method||request?.method||"GET",headers=options?.headers||request?.headers;
+      if(String(method).toUpperCase()==="POST"&&request&&options?.body==null)
+        desc=request.clone().text().then(body=>describe(url,method,headers,body)).catch(()=>null);
+      else desc=Promise.resolve(describe(url,method,headers,options?.body));
     }catch(_){}
     const promise=nativeFetch(input,options);
-    if(desc)promise.then(response=>{
-      if(new URL(response.url||desc.url,location.href).origin!==location.origin)return;
-      response.clone().json().then(body=>received(desc,response.status,body))
-        .catch(()=>{problem="Following response could not be read";});
-    }).catch(()=>{problem="Following request failed";});
+    promise.then(response=>{
+      const clone=response.clone();
+      desc.then(d=>{
+        if(!d||new URL(response.url||d.url).origin!==location.origin)return;
+        if(!response.ok){received(d,response.status,null);return;}
+        clone.json().then(body=>received(d,response.status,body)).catch(()=>{problem="Following response could not be read";});
+      }).catch(()=>{});
+    }).catch(()=>{});
     return promise;
   };
   const metadata=new WeakMap();
@@ -144,13 +158,13 @@
     if(meta)try{meta.headers.append(name,value);}catch(_){}
     return originalHeader.apply(this,arguments);
   };
-  XMLHttpRequest.prototype.send=function(){
+  XMLHttpRequest.prototype.send=function(body){
     const meta=metadata.get(this);
-    const desc=meta&&describe(meta.url,meta.method,meta.headers);
+    const desc=meta&&describe(meta.url,meta.method,meta.headers,body);
     if(desc)this.addEventListener("loadend",()=>{
       try{
         if(new URL(this.responseURL||desc.url,location.href).origin!==location.origin)return;
-        const body=this.responseType==="json"?this.response:JSON.parse(this.responseText);
+        const body=this.status===200?(this.responseType==="json"?this.response:JSON.parse(this.responseText)):null;
         received(desc,this.status,body);
       }catch(_){problem="Following response could not be read";}
     },{once:true});
@@ -158,7 +172,7 @@
   };
   function status(cursor){
     const profile=ownProfile(), owner=pageOwner();
-    const result={profile,path:location.pathname,owner,problem,pending:!!active};
+    const result={profile,path:location.pathname,owner,problem,statusCode,failedCursor,pending:!!active};
     if(owner&&pages.has(cursor)){
       const packet=pages.get(cursor);
       if(packet.path===("/"+owner+"/following").toLowerCase()&&
@@ -174,19 +188,23 @@
       problem="The verified Following request is no longer available";return false;
     }
     if(active)return false;
-    requested=cursor;problem="";
+    requested=cursor;problem="";statusCode=0;failedCursor="";
     if(pages.has(cursor))return true;
     const target=new URL(template.url);
     const variables=Object.assign({},template.variables,{cursor});
-    target.searchParams.set("variables",JSON.stringify(variables));
-    const desc=describe(target.href,"GET",template.headers);
+    let body;
+    if(template.method==="GET")target.searchParams.set("variables",JSON.stringify(variables));
+    else body=JSON.stringify({...template.envelope,variables});
+    const desc=describe(target.href,template.method,template.headers,body);
     if(!desc){problem="Following continuation request changed";return false;}
     const controller=new AbortController();
     active=controller;
     try{
-      const response=await nativeFetch(target.href,{method:"GET",headers:template.headers,
-        credentials:"include",mode:"same-origin",redirect:"error",signal:controller.signal});
-      if(!response.ok){problem="Following request returned HTTP "+response.status;return false;}
+      const init={method:template.method,headers:template.headers,
+        credentials:"include",mode:"same-origin",redirect:"error",signal:controller.signal};
+      if(body!=null)init.body=body;
+      const response=await nativeFetch(target.href,init);
+      if(!response.ok){received(desc,response.status,null);return false;}
       received(desc,response.status,await response.json());
       if(!pages.has(cursor))problem=problem||"The continuation returned no verified page";
       return pages.has(cursor);

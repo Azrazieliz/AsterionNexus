@@ -139,6 +139,50 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
         com.azrael.pixivdumpsync.DownloadStateSignals.changed(c)
     }
 
+    /** The original display name remains preferred. An already occupied
+     * unrelated path gets a deterministic content suffix, never overwrite.
+     * Choose and persist the physical target before authorizing a file write. */
+    private fun collisionName(context:Context,cloud:FgTeraboxClient,scope:String,folder:String,
+                              output:NexusDownloadV11Contract.Output,sha:String,stop:()->Boolean):String{
+        val original=com.azrael.pixivdumpsync.NduTeraboxClient.safeFileName(output.name)
+        var localMd5:String?=null
+        fun canUse(name:String):Boolean{
+            if(stop())throw java.io.InterruptedIOException("Publication stopped")
+            val path=NexusCloudOperations.target(folder,name)
+            if(cloud.confirmedPathAbsent(scope,path))return true
+            if(cloud.existingDirectory(path))return false
+            val row=cloud.selectedFileMetadata(path)
+            require(row.getString("path")==path)
+            if(row.getLong("size")!=output.file.length())return false
+            val id=row.getLong("fs_id")
+            val retained=NexusRegistry(context).remote(scope,id)
+            if(retained!=null&&retained.length==output.file.length()&&retained.sha256==sha&&
+                retained.md5.equals(row.getString("md5"),true))return true
+            if(localMd5==null){
+                val hash=MessageDigest.getInstance("MD5")
+                output.file.inputStream().buffered().use{input->
+                    val buf=ByteArray(128*1024)
+                    while(true){if(stop())throw java.io.InterruptedIOException("Publication stopped");val n=input.read(buf);if(n<0)break;if(n>0)hash.update(buf,0,n)}
+                }
+                localMd5=hash.digest().joinToString(""){"%02x".format(it)}
+            }
+            // This is only a same-name candidate. The normal publisher
+            // independently requires exact full SHA-256 readback.
+            return localMd5.equals(row.getString("md5"),true)
+        }
+        if(canUse(original))return original
+        val stem=original.substringBeforeLast('.',original)
+        val extension=original.substringAfterLast('.', "").takeIf{it.isNotBlank()&&it!=original&&it.length<=20}?.let{".$it"}.orEmpty()
+        var version=0L
+        while(true){
+            val suffix=" ["+sha+(if(version==0L)""else "-$version")+"]"
+            val name=stem.take((180-suffix.length-extension.length).coerceAtLeast(1)).trimEnd()+suffix+extension
+            val safe=com.azrael.pixivdumpsync.NduTeraboxClient.safeFileName(name)
+            if(canUse(safe))return safe
+            version=Math.addExact(version,1L)
+        }
+    }
+
     internal fun deliveryKey(work:NexusDownloadV11Contract.Work,output:NexusDownloadV11Contract.Output,sha256:String):String=
         digest("delivery\n"+work.id+"\n"+output.module+"\n"+output.relativePath+"\n"+output.memberIds.sorted().joinToString("\n")+"\n"+sha256)
 
@@ -178,21 +222,33 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
                 require(folder==state.getString("folder"))
                 state.put("folderId",id);save(c,key,state)
             }
-            // A retry after an uncertain write reuses the same folder and
-            // stage, and verifies the exact final before another upload.
-            // Persist the exact write boundary before the first possible
-            // file mutation; absent old markers are not evidence of no write.
-            state.put("fileWriteStarted",true);save(c,key,state)
-            val remote=NexusCloudPublication.publishPrivateV11(c,owner,output.file,sha256,output.name,state.getString("folder"),
-                state.getLong("folderId"),stop){done->
-                require(done.fullReadbackVerified&&done.readbackSha256==sha256)
-                val r=NexusDownloadV11Contract.Receipt(owner.browserScope,done.path,done.fsId,done.size,sha256,checkNotNull(done.remoteMd5).lowercase(java.util.Locale.ROOT))
-                admit(c,cloud,r,done.remoteModifiedSeconds,output.name,output.mime)
-                state.put("receipt",json(r,done.remoteModifiedSeconds,output.name,output.mime));save(c,key,state)
+            // Serialize only competing display names in the same exact
+            // folder. Other files (including in this folder) still publish
+            // concurrently. This closes the absent-path check/upload race.
+            val folder=state.getString("folder")
+            val originalName=com.azrael.pixivdumpsync.NduTeraboxClient.safeFileName(output.name)
+            NexusPublicationLock.withObjectLock(c.filesDir,"v11-name:"+owner.browserScope,
+                NexusCloudOperations.target(folder,originalName),{stop()}){
+                val requested=state.optString("finalName").takeIf{it.isNotBlank()}
+                    ?:if(state.opt("fileWriteStarted")==false)collisionName(c,cloud,owner.browserScope,folder,output,sha256,stop)
+                    else originalName
+                val finalPath=NexusCloudOperations.target(folder,requested)
+                if(state.has("finalPath"))require(state.getString("finalPath")==finalPath)
+                // Persist the precise collision-safe path and write boundary
+                // together. A retry never guesses a different final target.
+                state.put("finalName",requested).put("finalPath",finalPath).put("fileWriteStarted",true)
+                save(c,key,state)
+                val remote=NexusCloudPublication.publishPrivateV11(c,owner,output.file,sha256,requested,folder,
+                    state.getLong("folderId"),stop){done->
+                    require(done.fullReadbackVerified&&done.readbackSha256==sha256&&done.path==finalPath)
+                    val r=NexusDownloadV11Contract.Receipt(owner.browserScope,done.path,done.fsId,done.size,sha256,checkNotNull(done.remoteMd5).lowercase(java.util.Locale.ROOT))
+                    admit(c,cloud,r,done.remoteModifiedSeconds,requested,output.mime)
+                    state.put("receipt",json(r,done.remoteModifiedSeconds,requested,output.mime));save(c,key,state)
+                }
+                val r=receipt(state.getJSONObject("receipt"))
+                require(r.remoteId==remote.fsId&&r.path==remote.path)
+                r
             }
-            val r=receipt(state.getJSONObject("receipt"))
-            require(r.remoteId==remote.fsId&&r.path==remote.path)
-            r
         }
     }
 

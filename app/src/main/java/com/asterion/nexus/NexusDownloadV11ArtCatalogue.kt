@@ -154,12 +154,20 @@ internal class NexusDownloadV11ArtCatalogue(context:Context):SQLiteOpenHelper(co
         return readableDatabase.rawQuery("SELECT artist,handle,metadata FROM roster WHERE source=? AND account=? AND revision=? ORDER BY length(artist),artist LIMIT 1 OFFSET ?",
             arrayOf(source,account,revision,position.toString())).use{r->if(r.moveToFirst())Artist(r.getString(0),r.getString(1),JSONObject(r.getString(2)))else null}
     }
-    fun rosterPage(source:String,account:String,offset:Int,count:Int):List<Artist>{
+    fun rosterPage(source:String,account:String,offset:Int,count:Int,query:String?=null):List<Artist>{
         val revision=head(source,account)?:return emptyList()
-        return readableDatabase.rawQuery("SELECT artist,handle,metadata FROM roster WHERE source=? AND account=? AND revision=? ORDER BY lower(handle),artist LIMIT ? OFFSET ?",
-            arrayOf(source,account,revision,count.toString(),offset.toString())).use{r->buildList{
+        val needle=query?.trim()?.takeIf{it.isNotEmpty()}
+        val filter=if(needle==null)"" else " AND (instr(lower(handle),lower(?))>0 OR artist=? OR instr(lower(metadata),lower(?))>0)"
+        val args=if(needle==null)arrayOf(source,account,revision,count.toString(),offset.toString())
+            else arrayOf(source,account,revision,needle,needle,needle,count.toString(),offset.toString())
+        return readableDatabase.rawQuery("SELECT artist,handle,metadata FROM roster WHERE source=? AND account=? AND revision=?"+filter+" ORDER BY lower(handle),artist LIMIT ? OFFSET ?",args).use{r->buildList{
             while(r.moveToNext())add(Artist(r.getString(0),r.getString(1),JSONObject(r.getString(2))))
         }}
+    }
+    fun hasArtist(source:String,account:String,artist:String):Boolean{
+        val revision=head(source,account)?:return false
+        return readableDatabase.rawQuery("SELECT 1 FROM roster WHERE source=? AND account=? AND revision=? AND artist=?",
+            arrayOf(source,account,revision,artist)).use{it.moveToFirst()}
     }
     fun postCount(source:String,account:String,run:String,artist:String):Int?=
         readableDatabase.rawQuery("SELECT count FROM artwork_snapshot_head WHERE source=? AND account=? AND run=? AND artist=?",

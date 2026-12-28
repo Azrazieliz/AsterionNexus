@@ -104,14 +104,14 @@ internal object NexusDownloadV11Web : Adapter {
     private fun extension(mime:String,address:String)=when(mime){
         "image/jpeg"->"jpg";"video/mp4"->"mp4";"video/quicktime"->"mov";"video/x-matroska"->"mkv"
         "video/x-flv"->"flv";"video/mp2t"->"ts";manifestMime,dashMime->"mp4";"application/zip"->"zip"
-        "application/x-rar-compressed"->"rar";"application/x-7z-compressed"->"7z";"text/vtt"->"vtt";"application/x-subrip"->"srt"
+        "application/x-rar-compressed"->"rar";"application/x-7z-compressed"->"7z";"application/x-archive"->"archive";"text/vtt"->"vtt";"application/x-subrip"->"srt"
         else->AdaptiveFileFormat.fromMime(mime)?.extension?:pathLeaf(address).substringAfterLast('.',"").lowercase(Locale.ROOT).takeIf{it.matches(Regex("[a-z0-9]{1,12}"))}
             ?:mime.substringAfter('/').takeIf{it.matches(Regex("[a-z0-9]{1,12}"))}?:"bin"
     }
     private fun kind(mime:String)=when{
         mime.startsWith("image/")->MediaKind.IMAGE
         mime.startsWith("video/")->MediaKind.VIDEO
-        mime in setOf("application/zip","application/x-rar-compressed","application/x-7z-compressed")->MediaKind.ARCHIVE
+        mime in setOf("application/zip","application/x-rar-compressed","application/x-7z-compressed","application/x-archive")->MediaKind.ARCHIVE
         else->MediaKind.FILE
     }
     private fun transport(context:Context,source:Source,stop:()->Boolean)=AdaptiveProviderTransport(context,source.url,{!stop()&&!Thread.currentThread().isInterrupted})
@@ -148,11 +148,39 @@ internal object NexusDownloadV11Web : Adapter {
         return seen.values.toList()
     }
     internal data class Candidate(val locator:String,val key:String,val mime:String,val sourcePage:String,val bytes:Long?,val sha:String?,
-                                 val label:String?,val role:String?,val language:String?,val duration:Double?,val relativePath:String?=null,val volumeOrdinal:Int?=null)
+                                 val label:String?,val role:String?,val language:String?,val duration:Double?,val relativePath:String?=null,val volumeOrdinal:Int?=null,val version:String?=null,val resourceIdentity:String?=null,val requiredRelativePath:Boolean=true)
+    /** HTML source children are alternative encodings of one media
+     * element, not additional works. Prefer actual declared dimensions,
+     * bitrate and the browser's original order when those are unavailable.
+     * Independent media elements and independently declared originals still
+     * remain distinct. */
+    internal fun selectedMediaSource(parent:Element):Element?{
+        if(parent.normalName() !in setOf("video","audio"))return null
+        fun known(e:Element):Boolean {
+            val locator=listOf("data-original-url","data-download-url","data-file-url","src")
+                .firstNotNullOfOrNull{e.attr(it).takeIf(String::isNotBlank)}?:return false
+            val role=e.attr("data-kind").ifBlank{e.attr("data-role")}.lowercase(Locale.ROOT)
+            if(role in setOf("preview","trailer","sample","thumbnail","excerpt"))return false
+            val media=mime(locator,e.attr("type"))?:return false
+            return if(parent.normalName()=="video")media.startsWith("video/")||manifest(media) else media.startsWith("audio/")
+        }
+        // Per HTML media selection semantics, a src directly on the parent
+        // selects that resource, independently of child source fallbacks.
+        if(known(parent))return parent
+        val ranked=parent.children().filter{it.normalName()=="source"&&known(it)}
+        fun value(e:Element,key:String)=e.attr("data-$key").ifBlank{e.attr(key)}.toLongOrNull()?.takeIf{it>0}?:0L
+        fun pixels(e:Element):Long{
+            val w=value(e,"width").coerceAtMost(Int.MAX_VALUE.toLong())
+            val h=value(e,"height").coerceAtMost(Int.MAX_VALUE.toLong())
+            return w*h
+        }
+        return ranked.withIndex().maxWithOrNull(compareBy<IndexedValue<Element>>{pixels(it.value)}
+            .thenBy{value(it.value,"bitrate")}.thenBy{-it.index})?.value
+    }
     internal fun members(doc:Document,r:JSONObject,subjects:List<JSONObject>):List<Candidate>{
         val result=linkedMapOf<String,Candidate>()
         val locators=hashSetOf<String>()
-        fun add(raw:String?,key:String?,type:String?,name:String?,size:Long?,sha:String?,role:String?,lang:String?,seconds:Double?,relativePath:String?=null,volumeOrdinal:Int?=null){
+        fun add(raw:String?,key:String?,type:String?,name:String?,size:Long?,sha:String?,role:String?,lang:String?,seconds:Double?,relativePath:String?=null,volumeOrdinal:Int?=null,version:String?=null,resourceIdentity:String?=null,requiredRelativePath:Boolean=true){
             val url=raw?.let{AdaptiveProviderUrl.resolve(doc.location(),it)}?:return
             val m=mime(url,type)?:return
             if(role?.lowercase() in setOf("preview","trailer","sample","thumbnail","excerpt"))return
@@ -160,7 +188,7 @@ internal object NexusDownloadV11Web : Adapter {
             // required. A signed CDN URL is never retained in the catalogue.
             val id=key?.trim()?.takeIf{it.isNotBlank()&&!it.any(Char::isISOControl)&&(!it.contains("://")||safe(it))}?:url.takeIf(::safe)?:return
             val item=Candidate(url,id,m,doc.location(),size?.takeIf{it>0},sha?.takeIf(extentPattern::matches)?.lowercase(),
-                name,role,lang,seconds,relativePath,volumeOrdinal)
+                name,role,lang,seconds,relativePath,volumeOrdinal,version,resourceIdentity,requiredRelativePath)
             // Distinct same-name media and cuts stay distinct. Ambiguous
             // alternative locators for the same publisher slot are retained
             // separately unless exact publisher byte digest proves equality.
@@ -174,7 +202,7 @@ internal object NexusDownloadV11Web : Adapter {
         fun visit(row:JSONObject){
             if(types(row).any{it in mediaTypes}){
                 add(opt(row,"contentUrl"),opt(row,"identifier")?:opt(row,"@id"),opt(row,"encodingFormat"),opt(row,"name"),
-                    opt(row,"contentSize")?.toLongOrNull(),opt(row,"sha256"),opt(row,"additionalType"),opt(row,"inLanguage"),duration(row),opt(row,"path"),(opt(row,"volumeNumber")?:opt(row,"position"))?.toIntOrNull()?.takeIf{it>0})
+                    opt(row,"contentSize")?.toLongOrNull(),opt(row,"sha256"),opt(row,"additionalType"),opt(row,"inLanguage"),duration(row),opt(row,"path"),(opt(row,"volumeNumber")?:opt(row,"position"))?.toIntOrNull()?.takeIf{it>0},opt(row,"version"),opt(row,"resourceIdentity"),row.optBoolean("requiredRelativePath",true))
             }
             // Only explicitly declared members of the selected work; no
             // related/recommended works or thumbnailUrl promoted to original.
@@ -183,8 +211,16 @@ internal object NexusDownloadV11Web : Adapter {
         }
         subjects.forEach(::visit)
         val selected=opt(r,"memberSelector")?:mediaSelector
-        for(element in doc.select(selected)){
-            if(element.closest(excludedSelector)!=null)continue
+        val selectedParents=hashSetOf<Element>()
+        for(initial in doc.select(selected)){
+            if(initial.closest(excludedSelector)!=null)continue
+            val mediaParent=when{
+                initial.normalName() in setOf("video","audio")->initial
+                initial.normalName()=="source"->initial.parent()?.takeIf{it.normalName() in setOf("video","audio")}
+                else->null
+            }
+            if(mediaParent!=null&&!selectedParents.add(mediaParent))continue
+            val element=if(mediaParent!=null)selectedMediaSource(mediaParent)?:continue else initial
             val tag=element.normalName()
             // Never promote preview image/srcset by a broad learned selector.
             val raw=when{
@@ -196,14 +232,17 @@ internal object NexusDownloadV11Web : Adapter {
                 element.hasAttr("src")&&(tag in setOf("video","source","audio","track")||opt(r,"memberSelector")!=null)->element.attr("src")
                 else->null
             }
-            val key=opt(r,"memberIdAttribute")?.let(element::attr)?.takeIf(String::isNotBlank)
+            val key=opt(r,"memberIdAttribute")?.let{attribute->
+                mediaParent?.attr(attribute)?.takeIf(String::isNotBlank)?:element.attr(attribute).takeIf(String::isNotBlank)
+            }?:mediaParent?.attr("data-original-id")?.takeIf(String::isNotBlank)
                 ?:element.attr("data-original-id").takeIf(String::isNotBlank)
-            val role=element.attr("data-kind").ifBlank{element.attr("data-role")}.takeIf(String::isNotBlank)
+            val role=element.attr("data-kind").ifBlank{element.attr("data-role")}
+                .ifBlank{mediaParent?.attr("data-kind").orEmpty().ifBlank{mediaParent?.attr("data-role").orEmpty()}}.takeIf(String::isNotBlank)
             val label=element.attr("download").ifBlank{element.attr("title")}.takeIf(String::isNotBlank)
             val lang=if(tag=="track")element.attr("srclang") else element.attr("lang")
             add(raw,key,element.attr("type").takeIf(String::isNotBlank),label,
                 element.attr("data-bytes").toLongOrNull(),element.attr("data-sha256"),role,lang.takeIf(String::isNotBlank),
-                element.attr("data-duration").toDoubleOrNull(),element.attr("data-relative-path").takeIf(String::isNotBlank),element.attr("data-volume-number").ifBlank{element.attr("data-position")}.toIntOrNull()?.takeIf{it>0})
+                element.attr("data-duration").toDoubleOrNull(),element.attr("data-relative-path").takeIf(String::isNotBlank),element.attr("data-volume-number").ifBlank{element.attr("data-position")}.toIntOrNull()?.takeIf{it>0},element.attr("data-version").takeIf(String::isNotBlank),element.attr("data-resource-identity").takeIf(String::isNotBlank),element.attr("data-required-relative-path")!="false")
         }
         return result.values.toList()
     }
@@ -241,7 +280,8 @@ internal object NexusDownloadV11Web : Adapter {
             opt(first,"datePublished")?.let{put("publishedAt",it)}
             opt(first,"dateModified")?.let{put("modifiedAt",it)}
             opt(first,"identifier")?.let{put("publisherIdentity",it)}
-            for(key in listOf("position","volumeNumber","bookEdition","gamePlatform","releaseRole"))opt(first,key)?.let{put(key,it)}
+            for(key in listOf("position","volumeNumber","bookEdition","bookKind","translationEdition","gamePlatform","releaseRole"))opt(first,key)?.let{put(key,it)}
+            tagged(first,"translator")?.let{put("translator",it)}
             first.optJSONObject("compatibleBase")?.let{put("compatibleBase",it)}
             first.optJSONArray("dependencies")?.let{put("dependencies",it)}
             val related=listOf("sequel","prequel","spinOff","adaptation","adaptationOf","isBasedOn","isPartOf","hasPart","citation","relatedLink").flatMap{key->
@@ -255,7 +295,8 @@ internal object NexusDownloadV11Web : Adapter {
                             .put("types",JSONArray(declaredTypes.toList()))
                             .put("identifier",opt(row,"identifier")?:row.optJSONObject("identifier")?.optString("value"))
                             .put("language",opt(row,"inLanguage")).put("sourceWorkUrl",doc.location()).apply{
-                                for(field in listOf("position","volumeNumber","bookEdition","gamePlatform"))opt(row,field)?.let{put(field,it)}
+                                for(field in listOf("position","volumeNumber","bookEdition","bookKind","translationEdition","gamePlatform"))opt(row,field)?.let{put(field,it)}
+                                tagged(row,"translator")?.let{put("translator",it)}
                             }
                     }
                 }
@@ -279,7 +320,13 @@ internal object NexusDownloadV11Web : Adapter {
         val relative=c.relativePath?.takeIf{path->source.module in setOf("Games","3D Assets")&&path.split('/').all{
             it.isNotBlank()&&it !in setOf(".","..")&&!it.contains(clean)&&!it.endsWith('.')
         }}?:name
-        c.relativePath?.let{metadata.put("publisherRelativePath",relative.takeIf{path->path==it})}
+        c.relativePath?.let{
+            metadata.put("publisherRelativePathInvalid",relative!=it)
+            if(relative==it)metadata.put("publisherRelativePath",it)
+        }
+        c.version?.let{metadata.put("version",it)}
+        c.resourceIdentity?.let{metadata.put("resourceIdentity",it)}
+        metadata.put("requiredRelativePath",c.requiredRelativePath)
         return Member(identity,if(transient)c.sourcePage else c.locator,name,if(manifest(c.mime))"video/mp4" else c.mime,c.bytes.takeUnless{manifest(c.mime)},c.sha.takeUnless{manifest(c.mime)},
             if(manifest(c.mime))"segment-video" else if(transient)"web-refresh" else "direct",metadata.toString(),relative)
     }
@@ -409,7 +456,12 @@ internal object NexusDownloadV11Web : Adapter {
         val seen=hashSetOf<String>()
         val members=files.sortedBy{it.index}.mapNotNull{file->
             if(!seen.add(file.stableId)||!safe(file.referer))return@mapNotNull null
-            val m=mime(file.url,file.mimeHint)?:return@mapNotNull null
+            // The established publisher bridge can identify an intact
+            // archive while its actual container is only disclosed by the
+            // selected file response. Do not lose that original merely
+            // because the share landing URL has no extension.
+            val m=mime(file.url,file.mimeHint)?.takeIf{file.kind!=MediaKind.ARCHIVE||kind(it)==MediaKind.ARCHIVE}
+                ?:if(file.kind==MediaKind.ARCHIVE)"application/x-archive" else return@mapNotNull null
             // A legacy temporary bridge cannot be persisted as a permanent
             // locator; require the new generic extractor to recover it.
             if(!safe(file.url))return@mapNotNull null
@@ -426,8 +478,12 @@ internal object NexusDownloadV11Web : Adapter {
             }.toString())
         }
         val count=members.count{it.mime.startsWith("video/")}
+        val deferredArchive=members.any{kind(it.mime)==MediaKind.ARCHIVE}
+        // Discovery has established the exact archive member, not the
+        // internal roster. Only permit acquisition to attempt it; final
+        // outputs below independently reconcile the announced videos.
         val complete=members.size==files.size&&
-            (meta.expectedVideoCount==null||count==meta.expectedVideoCount)
+            (meta.expectedVideoCount==null||count==meta.expectedVideoCount||deferredArchive&&count<meta.expectedVideoCount)
         val data=JSONObject().put("workUrl",meta.canonicalUrl).put("creator",meta.creator)
             .put("tags",JSONArray(meta.tags)).put("publishedAt",meta.publishedAt)
             .put("publisherPages",JSONArray(meta.pageUrls)).put("photoCount",members.count{it.mime.startsWith("image/")})
@@ -481,7 +537,48 @@ internal object NexusDownloadV11Web : Adapter {
         return Page(works.filter{scope!=Scope.SEARCH||matchQuery(it,query)},if(complete)null else state.toString(),complete)
     }
 
+    internal fun sectionUrls(source:Source):List<String>{
+        val values=meta(source).optJSONArray("entryUrls")
+        val registered=(0 until (values?.length()?:0)).map{values!!.getString(it)}
+        return (listOf(registeredEntry(source))+registered.map{raw->
+            stable(source.url,raw)?.takeIf{samePublisher(source.url,it)}
+                ?:throw IOException("Registered catalogue section is outside the verified publisher")
+        }).distinct()
+    }
+
+    /** One website entry can expose several explicitly registered
+     * sections. Keep independent continuation and completion per section
+     * without creating another subscription, queue or work identity. */
     override fun discover(context:Context,source:Source,scope:Scope,cursor:String?,query:String?,stop:()->Boolean):Page{
+        val info=meta(source)
+        val explicit=query?.let{AdaptiveProviderUrl.parse(it)}!=null&&scope==Scope.OBJECTIVE
+        val sections=sectionUrls(source)
+        val outer=cursor?.let{JSONObject(it)}?.takeIf{it.optString("schema")=="nexus-web-sections/1"}
+        if(explicit||info.optBoolean("transient")||sections.size==1&&outer==null)
+            return discoverSection(context,source,scope,cursor,query,stop)
+        val state=outer?:JSONObject().put("schema","nexus-web-sections/1").put("binding",digest(source.id+"\n"+scope+"\n"+query.orEmpty()))
+            .put("sections",JSONObject()).put("lastSection",JSONObject.NULL)
+        require(state.getString("binding")==digest(source.id+"\n"+scope+"\n"+query.orEmpty())){"Section continuation belongs to another request"}
+        val progress=state.getJSONObject("sections")
+        // A pre-upgrade cursor belongs to the original registered section.
+        if(outer==null&&cursor!=null)progress.put(sections.first(),JSONObject().put("cursor",cursor).put("complete",false))
+        val prior=state.optString("lastSection")
+        val ordered=if(prior in sections){
+            val next=sections.indexOf(prior)+1
+            sections.drop(next)+sections.take(next)
+        }else sections
+        val section=ordered.firstOrNull{progress.optJSONObject(it)?.optBoolean("complete")!=true}
+            ?:return Page(emptyList(),null,true)
+        val continuation=progress.optJSONObject(section)?.let{opt(it,"cursor")}
+        val scoped=source.copy(metadata=JSONObject(source.metadata).apply{remove("entryUrls");put("entryUrl",section)}.toString())
+        val page=discoverSection(context,scoped,scope,continuation,query,stop)
+        progress.put(section,JSONObject().put("cursor",page.nextCursor?:JSONObject.NULL).put("complete",page.complete))
+        state.put("lastSection",section)
+        val complete=sections.all{progress.optJSONObject(it)?.optBoolean("complete")==true}
+        return Page(page.works,if(complete)null else state.toString(),complete)
+    }
+
+    private fun discoverSection(context:Context,source:Source,scope:Scope,cursor:String?,query:String?,stop:()->Boolean):Page{
         active(stop)
         require(AdaptiveProviderUrl.parse(source.url)!=null&&safe(source.url)){"Public HTTPS website required"}
         val selectedUrl=query?.let{AdaptiveProviderUrl.parse(it)?.toString()}?.takeIf{samePublisher(source.url,it)&&safe(it)}
@@ -505,6 +602,18 @@ internal object NexusDownloadV11Web : Adapter {
         fun cardJson(card:Card)=JSONObject().put("url",card.url).put("title",card.title).put("id",card.id).put("cover",card.cover)
         val pending=restoreCards(state.getJSONArray("pending")).associateByTo(linkedMapOf(),Card::url)
         val seen=state.getJSONArray("seen").let{array->(0 until array.length()).map{array.getString(it)}.toMutableSet()}
+        // Catalogue coverage is about the publisher's pagination chain,
+        // not unique card rosters. Adjacent pages can legitimately repeat
+        // pinned works. Retain the visited addresses and distinct works as
+        // separate evidence so overlaps never stall the later history.
+        fun savedSet(key:String)=state.optJSONArray(key)?.let{rows->
+            (0 until rows.length()).map{rows.getString(it)}.toMutableSet()
+        }?:linkedSetOf<String>()
+        val visitedPages=savedSet("visitedPages")
+        val observedWorks=savedSet("observedWorks")
+        val resolvedCards=savedSet("resolvedCards")
+        var declaredTotal=state.optLong("declaredTotal",-1L).takeIf{it>=0}
+        var totalConflict=state.optBoolean("totalConflict")
         val workRows=linkedMapOf<String,Work>()
         var listingBlocked=false
         val address=opt(state,"next")
@@ -527,6 +636,8 @@ internal object NexusDownloadV11Web : Adapter {
                 // A selected media page is one work, not a subscription.
                 found=listOf(Card(address,doc.title().ifBlank{source.title}))
                 learnedNext=AdaptiveProviderEngine.Continuation(explicitEnd=true)
+            }else if(found.isEmpty()&&structured(doc).any{"ItemList" in types(it)&&opt(it,"numberOfItems")=="0"}){
+                learnedNext=AdaptiveProviderEngine.Continuation(explicitEnd=true)
             }else if(found.isEmpty()){
                 // Reuse the established adaptive parser/verification
                 // mechanism as an inspection method, not its old DB/queue.
@@ -538,10 +649,23 @@ internal object NexusDownloadV11Web : Adapter {
                 learnedNext=AdaptiveProviderEngine.Continuation(adaptive.next,adaptive.continuationBlocked,adaptive.explicitEnd)
             }
             val signature=digest(found.map{it.url}.distinct().sorted().joinToString("\n"))
-            if(found.isEmpty()||!seen.add(signature)){
+            val pageKey=digest(address)
+            val repeatedPage=pageKey in visitedPages
+            val observedCounts=structured(doc).filter{"ItemList" in types(it)}.mapNotNull{row->
+                opt(row,"numberOfItems")?.toLongOrNull()?.takeIf{it>=0}
+            }.distinct()
+            if(observedCounts.size>1)totalConflict=true
+            else observedCounts.singleOrNull()?.let{total->
+                if(declaredTotal!=null&&declaredTotal!=total)totalConflict=true else declaredTotal=total
+            }
+            if(repeatedPage){
                 listingBlocked=true
             }else{
-                for(card in found)pending.putIfAbsent(card.url,card)
+                for(card in found){
+                    val workKey=digest(card.url)
+                    if(workKey !in resolvedCards)pending.putIfAbsent(card.url,card)
+                    observedWorks.add(workKey)
+                }
                 val next=learnedNext?:opt(r,"nextSelector")?.let{selector->
                     val links=doc.select(selector).mapNotNull{stable(doc.location(),it.attr("href"))}.distinct()
                     if(links.size>1)AdaptiveProviderEngine.Continuation(blocked=true)
@@ -549,13 +673,25 @@ internal object NexusDownloadV11Web : Adapter {
                 }?:AdaptiveProviderEngine.continuation(doc,true,{samePublisher(source.url,it)})
                 listingBlocked=next.blocked
                 val following=next.address?.takeIf{samePublisher(source.url,it)&&safe(it)&&AdaptiveProviderEngine.paginationSibling(root,it)}
-                if(next.address!=null&&following==null)listingBlocked=true
-                if(!listingBlocked)state.put("next",following?:JSONObject.NULL)
+                if(next.address!=null&&(following==null||digest(following) in visitedPages||following==address))listingBlocked=true
+                // A missing Next link alone is not proof of an exhaustive
+                // history. A complete item count, publisher's explicit end,
+                // trusted complete-history recipe or explicitly selected
+                // work provides that authority. Release/search snapshots
+                // may end, but never certify autonomous historical coverage.
+                val completeCount=!totalConflict&&declaredTotal!=null&&observedWorks.size.toLong()==declaredTotal
+                val terminal=exactSelection!=null||next.explicitEnd||completeCount||r.optBoolean("completeHistory")||
+                    scope!=Scope.HISTORY
+                if(following==null&&!terminal)listingBlocked=true
+                if(scope==Scope.HISTORY&&exactSelection==null&&following==null&&declaredTotal!=null&&
+                    observedWorks.size.toLong()!=declaredTotal)listingBlocked=true
+                if(!listingBlocked){
+                    visitedPages.add(pageKey)
+                    seen.add(signature)
+                    state.put("next",following?:JSONObject.NULL)
+                }
             }
             if(listingBlocked){
-                // This cursor remains retryable; repeated membership is
-                // not proof that the publisher's history has been exhausted.
-                seen.remove(signature)
                 state.put("next",address)
             }
             // A finite observed page can be consumed concurrently with other
@@ -569,7 +705,7 @@ internal object NexusDownloadV11Web : Adapter {
                 active(stop)
                 val work=try{inspect(context,source,card,r,stop)}catch(e:Exception){active(stop);incomplete(source,card)}
                 workRows[work.id]=work
-                if(work.completeInventory)pending.remove(card.url)
+                if(work.completeInventory){pending.remove(card.url);resolvedCards.add(digest(card.url))}
             }
         }else{
             // After a complete listing pass, reattempt a retained unresolved
@@ -580,10 +716,13 @@ internal object NexusDownloadV11Web : Adapter {
                 val work=try{inspect(context,source,card,r,stop)}catch(e:Exception){active(stop);incomplete(source,card)}
                 workRows[work.id]=work
                 pending.remove(card.url)
-                if(!work.completeInventory)pending[card.url]=card
+                if(!work.completeInventory)pending[card.url]=card else resolvedCards.add(digest(card.url))
             }
         }
         state.put("seen",JSONArray(seen.toList())).put("pending",JSONArray(pending.values.map(::cardJson)))
+            .put("visitedPages",JSONArray(visitedPages.toList())).put("observedWorks",JSONArray(observedWorks.toList()))
+            .put("resolvedCards",JSONArray(resolvedCards.toList()))
+            .put("declaredTotal",declaredTotal?:JSONObject.NULL).put("totalConflict",totalConflict)
         val complete=opt(state,"next")==null&&pending.isEmpty()&&!listingBlocked
         return Page(workRows.values.filter{scope!=Scope.SEARCH||exactSelection!=null||matchQuery(it,query)},if(complete)null else state.toString(),complete)
     }
@@ -593,10 +732,29 @@ internal object NexusDownloadV11Web : Adapter {
      * URLs; leave all other pending work and listing history intact. */
     internal fun acceptSpecialistCompletion(page:Page,completedUrls:Set<String>):Page{
         if(completedUrls.isEmpty()||page.nextCursor==null)return page
-        val state=runCatching{JSONObject(page.nextCursor)}.getOrNull()?.takeIf{it.has("pending")&&it.has("binding")}?:return page
+        val state=runCatching{JSONObject(page.nextCursor)}.getOrNull()?:return page
+        if(state.optString("schema")=="nexus-web-sections/1"){
+            val progress=state.optJSONObject("sections")?:return page
+            val selected=opt(state,"lastSection")?:return page
+            val entry=progress.optJSONObject(selected)?:return page
+            val selectedCursor=opt(entry,"cursor")?:return page
+            val updated=acceptSpecialistCompletion(Page(page.works,selectedCursor,false),completedUrls)
+            if(updated.nextCursor==selectedCursor)return page
+            entry.put("cursor",updated.nextCursor?:JSONObject.NULL).put("complete",updated.complete)
+            // We cannot independently infer whether the complete current
+            // source roster has additional unvisited sections. The next
+            // ordinary discovery pass will close the wrapper when all end.
+            return page.copy(nextCursor=state.toString(),complete=false)
+        }
+        if(!state.has("pending")||!state.has("binding"))return page
         val rows=state.getJSONArray("pending")
-        val pending=JSONArray((0 until rows.length()).map(rows::getJSONObject).filter{it.getString("url") !in completedUrls})
-        state.put("pending",pending)
+        val entries=(0 until rows.length()).map(rows::getJSONObject)
+        val pending=JSONArray(entries.filter{it.getString("url") !in completedUrls})
+        val resolved=state.optJSONArray("resolvedCards")?.let{values->
+            (0 until values.length()).map{values.getString(it)}.toMutableSet()
+        }?:linkedSetOf<String>()
+        entries.filter{it.getString("url") in completedUrls}.forEach{resolved.add(digest(it.getString("url")))}
+        state.put("resolvedCards",JSONArray(resolved.toList())).put("pending",pending)
         val complete=opt(state,"next")==null&&pending.length()==0
         return page.copy(nextCursor=if(complete)null else state.toString(),complete=complete)
     }
@@ -640,7 +798,7 @@ internal object NexusDownloadV11Web : Adapter {
         if(!from.renameTo(to))throw IOException("Completed original could not enter private staging")
     }
 
-    private fun verifyPayload(file:File,media:MediaRef?,format:String,stop:()->Boolean){
+    private fun verifyPayload(file:File,media:MediaRef?,format:String,stop:()->Boolean,archivePassword:String?=null){
         active(stop)
         require(file.isFile&&file.length()>0)
         if(format in subtitleTypes){
@@ -653,7 +811,10 @@ internal object NexusDownloadV11Web : Adapter {
                 if(timing.containsMatchIn(line))timestamps=true
             }}
             require(header&&timestamps){"Source has no recognizable subtitle timeline"}
-        }else if(media!=null)AdaptiveProviderTransport.verifyFile(file,media)
+        }else if(media!=null){
+            if(media.kind!=MediaKind.ARCHIVE||!NexusDownloadV11ArchiveTransport.validateEncryptedZipTransport(file,archivePassword,stop))
+                AdaptiveProviderTransport.verifyFile(file,media)
+        }
         else verifyVideo(file,null)
         active(stop)
     }
@@ -678,6 +839,8 @@ internal object NexusDownloadV11Web : Adapter {
         require(safe(publisherReferer)&&AdaptiveProviderUrl.sameProvider(source.url,publisherReferer))
         val mediaType=member.mime
         val mediaKind=kind(mediaType)
+        val archivePassword=if(work.module=="Cosplays"&&mediaKind==MediaKind.ARCHIVE)
+            opt(details,"publisherArchivePassword")?:opt(meta(source),"archivePassword") else null
         val resolution=if(member.method=="publisher-archive"){
             require(mediaKind==MediaKind.ARCHIVE)
             val provider=opt(details,"publisherArchiveProvider")?:throw IOException("Selected archive bridge lost its publisher identity")
@@ -701,10 +864,15 @@ internal object NexusDownloadV11Web : Adapter {
         val probed=if(subtitle)null else (worker.verify(AdaptiveCandidate(locator,referer,mediaKind,fileFormat=AdaptiveFileFormat.fromMime(mediaType)))
             ?:throw IOException("Publisher does not expose a verified original of the selected type"))
         if(probed!=null){
-            require(probed.mime==mediaType||resolution!=null&&mediaKind==MediaKind.ARCHIVE&&kind(probed.mime)==MediaKind.ARCHIVE){
+            require(probed.mime==mediaType||(resolution!=null||mediaType=="application/x-archive")&&mediaKind==MediaKind.ARCHIVE&&kind(probed.mime)==MediaKind.ARCHIVE){
                 "Publisher original format differs from the selected member"
             }
             if(member.bytes!=null&&probed.expectedBytes!=null)require(member.bytes==probed.expectedBytes){"Original extent differs from recorded membership"}
+            details.optInt("width",0).takeIf{it>0}?.let{require(probed.width==it){"Original width differs from recorded publisher evidence"}}
+            details.optInt("height",0).takeIf{it>0}?.let{require(probed.height==it){"Original height differs from recorded publisher evidence"}}
+            opt(details,"observedTag")?.takeIf{GalleryRangePolicy.strong(it)}?.let{
+                require(probed.observedTag==it){"Selected original revision differs from recorded publisher evidence"}
+            }
         }
         resolution?.expectedBytes?.let{size->
             require((member.bytes==null||member.bytes==size)&&(probed?.expectedBytes==null||probed.expectedBytes==size)){"Archive share extent changed after selection"}
@@ -724,7 +892,7 @@ internal object NexusDownloadV11Web : Adapter {
                 (probed?.observedTag==null||known.optString("observedTag")==probed.observedTag)&&
                 (member.sha256==null||known.optString("sha256").equals(member.sha256,true))&&
                 (expected==null||expected==destination.length())){
-                verifyPayload(destination,if(subtitle)null else media,mediaType,stop);return destination
+                verifyPayload(destination,if(subtitle)null else media,mediaType,stop,archivePassword);return destination
             }
             throw IOException("Existing unverified destination requires separate staging recovery")
         }
@@ -736,7 +904,7 @@ internal object NexusDownloadV11Web : Adapter {
             (resolution?.expectedMd5==null||ready.optString("publisherMd5").equals(resolution.expectedMd5,true))&&
             (probed?.observedTag==null||ready.optString("observedTag")==probed.observedTag)&&
             (member.sha256==null||ready.optString("sha256").equals(member.sha256,true))){
-            verifyPayload(part,if(subtitle)null else media,mediaType,stop);atomically(part,destination);journal.delete();return destination
+            verifyPayload(part,if(subtitle)null else media,mediaType,stop,archivePassword);atomically(part,destination);journal.delete();return destination
         }
         val retained=readReceipt(journal)
         var prefixDigest:MessageDigest?=null
@@ -802,7 +970,7 @@ internal object NexusDownloadV11Web : Adapter {
                     }finally{checkpoint()}
                 }
             }
-            verifyPayload(part,if(subtitle)null else media,mediaType,stop)
+            verifyPayload(part,if(subtitle)null else media,mediaType,stop,archivePassword)
             val sha=hash(part,stop)
             require(member.sha256==null||member.sha256.equals(sha,true)){"Publisher source digest mismatch"}
             val publisherMd5=resolution?.expectedMd5?.let{expectedMd5->
@@ -1053,6 +1221,15 @@ internal object NexusDownloadV11Web : Adapter {
             }
         }
         require(result.isNotEmpty()&&result.flatMap(Output::memberIds).toSet()==work.members.map(Member::id).toSet()){"Cosplay source membership is incomplete"}
+        if(work.members.any{kind(it.mime)==MediaKind.ARCHIVE}){
+            val photos=result.count{it.mime.startsWith("image/")}
+            val videos=result.count{it.mime.startsWith("video/")}
+            require((!expected.has("expectedPhotoCount")||expected.getInt("expectedPhotoCount")==photos)&&
+                (!expected.has("expectedVideoCount")||expected.getInt("expectedVideoCount")==videos)&&
+                (!expected.has("expectedTotal")||expected.getInt("expectedTotal")==photos+videos)){
+                "Mixed source originals and archive members do not reconcile the declared set inventory"
+            }
+        }
         return result
     }
 }

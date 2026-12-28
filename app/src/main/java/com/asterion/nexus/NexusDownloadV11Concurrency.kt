@@ -10,6 +10,7 @@ internal object NexusDownloadV11Concurrency {
     class FirstTurns(modules:Collection<String>){
         private val waiting=ConcurrentHashMap.newKeySet<String>().apply{addAll(modules)}
         fun attempted(module:String){waiting.remove(module)}
+        fun secondaryAllowed():Boolean=waiting.isEmpty()
         fun awaitSecondary(stop:()->Boolean){while(waiting.isNotEmpty()&&!stop())Thread.sleep(25L)}
     }
     fun <T> runModules(modules:List<String>,run:(String,FirstTurns)->T):List<Result<T>>{
@@ -36,7 +37,10 @@ internal object NexusDownloadV11Concurrency {
             worker.isDaemon=true
             try{worker.start()}catch(e:Throwable){permits.release();throw e}
             val first=runCatching{action(items[index])}
-            if(first.isFailure)worker.interrupt()
+            // An ordinary first-member failure is not cancellation of
+            // the independent sibling. Let its verified stage/receipt finish;
+            // only a real module stop or interruption cancels both.
+            if(first.exceptionOrNull() is InterruptedException||runCatching(stop).getOrDefault(true))worker.interrupt()
             var interrupted=false
             // Hold the exact work claim until both file paths have settled;
             // cancellation cannot release the workspace over an in-flight write.
@@ -53,8 +57,15 @@ internal object NexusDownloadV11Concurrency {
             val transfers=(1..2).map{number->pool.submit{lane(number)}}
             // Every task was submitted before waiting. A slow catalogue or
             // lane never prevents a sibling from producing/verifying bytes.
-            for(task in transfers)runCatching{task.get()}
-            runCatching{catalogue.get()}
+            var failure:Throwable?=null
+            for(task in transfers+catalogue){
+                try{task.get()}catch(interrupted:InterruptedException){Thread.currentThread().interrupt();throw interrupted}
+                catch(error:java.util.concurrent.ExecutionException){if(failure==null)failure=error.cause?:error}
+                catch(error:Exception){if(failure==null)failure=error}
+            }
+            // Surface failure only after other independent paths settled.
+            // A swallowed worker exception is not evidence of completion.
+            failure?.let{throw it}
         }finally{pool.shutdownNow()}
     }
 }

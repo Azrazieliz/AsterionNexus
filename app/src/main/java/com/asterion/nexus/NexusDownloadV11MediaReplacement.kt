@@ -1,0 +1,124 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.util.AtomicFile
+import com.openlocal.office.core.FgPermanentStorage
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxSearchIndex
+import org.json.JSONObject
+import java.io.File
+import java.io.InterruptedIOException
+import java.security.MessageDigest
+import com.asterion.nexus.NexusDownloadV11Contract.Work
+import com.asterion.nexus.NexusDownloadV11Contract.Output
+import com.asterion.nexus.NexusDownloadV11Contract.Receipt
+
+/** Same stable source/work edition, exact old verified object, independently
+ * read new rendition and genuinely additive playable content. Distinct or
+ * uncertain cuts/encodes remain independently owned. */
+internal object NexusDownloadV11MediaReplacement {
+    private val videoModules=setOf("Artworks","Cosplays","Porn","Hentai")
+    private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Media edition paused")}
+    private fun digest(s:String)=MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString(""){"%02x".format(it)}
+    private fun root(c:Context,module:String)=File(c.noBackupFilesDir,"nexus-media-edition/"+digest(module)).canonicalFile.also{require(it.isDirectory||it.mkdirs()||it.isDirectory)}
+    private fun journal(c:Context,module:String,key:String)=AtomicFile(File(root(c,module),key+".json")).also{require(key.matches(Regex("[0-9a-f]{64}")))}
+    private fun read(c:Context,module:String,key:String):JSONObject?{val a=journal(c,module,key);if(a.baseFile.exists()||File(a.baseFile.path+".bak").exists())return JSONObject(a.openRead().bufferedReader().use{it.readText()})
+        val done=File(root(c,module),key+".settled");return if(done.isFile)JSONObject(done.readText())else null}
+    private fun save(c:Context,module:String,key:String,j:JSONObject){val a=journal(c,module,key);val out=a.startWrite();try{out.write(j.toString().toByteArray());a.finishWrite(out)}catch(t:Throwable){a.failWrite(out);throw t}}
+    private fun receipt(r:Receipt)=JSONObject().put("account",r.account).put("path",r.path).put("id",r.remoteId).put("bytes",r.bytes).put("sha256",r.sha256).put("md5",r.checksum)
+    private fun receipt(r:JSONObject)=Receipt(r.getString("account"),r.getString("path"),r.getLong("id"),r.getLong("bytes"),r.getString("sha256"),r.getString("md5"))
+    fun prepare(c:Context,store:NexusDownloadV11Store,w:Work,output:Output,sha:String,dir:File,stop:()->Boolean):Output{
+        if(w.module !in videoModules||w.module!=output.module||!w.completeInventory||w.members.size!=1||output.memberIds!=listOf(w.members.single().id)||
+            !w.members.single().mime.startsWith("video/")||output.mime!="video/mp4"||w.kind.lowercase() in setOf("preview","trailer","sample","thumbnail","excerpt","unknown","descriptor-pending"))return output
+        require(sha.matches(Regex("[0-9a-f]{64}"))&&output.file.length()>0)
+        val member=w.members.single();val meta=JSONObject(output.metadata).put("mediaEditionCandidate",true).put("mediaSingleWork",true)
+            .put("mediaSource",w.sourceId).put("mediaWork",w.id).put("mediaIdentity",w.identity).put("mediaEdition",w.edition)
+        val prior=store.mediaPredecessors(w,member.id).filter{it.receipt.sha256!=sha}
+        if(prior.isEmpty())return output.copy(metadata=meta.toString())
+        val name=output.name.substringBeforeLast('.')+" ["+sha.take(16)+"].mp4"
+        val prepared=output.copy(name=name,relativePath=output.relativePath.substringBeforeLast('/',"").let{if(it.isEmpty())name else "$it/$name"},metadata=meta.toString())
+        if(prior.size!=1)return prepared.copy(metadata=meta.put("mediaEditionHold","Multiple possible predecessors").toString())
+        val old=prior.single();val pm=JSONObject(old.metadata)
+        if(pm.optString("mediaWork",w.id)!=w.id||pm.optString("mediaIdentity",w.identity)!=w.identity||pm.optString("mediaEdition",w.edition)!=w.edition||pm.optString("mediaSource",w.sourceId)!=w.sourceId)return prepared
+        if(!old.receipt.path.endsWith(".mp4",true))return prepared.copy(metadata=meta.put("mediaEditionHold","Unsupported predecessor container for exact track proof").toString())
+        val key=digest(w.id+"\n"+member.id+"\n"+w.edition+"\n"+sha)
+        fun bound()=prepared.copy(metadata=meta.put("mediaEarlierSha",old.receipt.sha256).put("mediaReplacementJournal",key).toString())
+        if(read(c,w.module,key)!=null)return bound()
+        val file=File(dir,"media-prior-"+old.receipt.sha256+".mp4").canonicalFile;require(file.parentFile==dir.canonicalFile)
+        try{
+            active(stop)
+            val next=NexusDownloadV11MediaEvidence.inspect(output.file,stop)
+            if(next.tracks.none{it.validEnglishText}&&output.file.length()>=old.receipt.bytes)return prepared.copy(metadata=meta.put("mediaEditionHold","No evidenced additional timed text or storage improvement").toString())
+            NexusDownloadV11Publication.restore(c,old.receipt,file,stop)
+            val previous=NexusDownloadV11MediaEvidence.inspect(file,stop)
+            val method=NexusDownloadV11MediaEvidence.improvementKind(previous,next,old.receipt.bytes,output.file.length())
+                ?:return prepared.copy(metadata=meta.put("mediaEditionHold","Not an exact audiovisual and metadata-preserving improvement").toString())
+            val duration=previous.tracks.filter{it.handler in setOf("vide","soun")}.maxOf{it.clockUs}
+            val row=JSONObject().put("state","prepared").put("module",w.module).put("work",w.id).put("member",member.id).put("source",w.sourceId)
+                .put("identity",w.identity).put("edition",w.edition).put("old",receipt(old.receipt)).put("newSha",sha).put("newBytes",output.file.length())
+                .put("method",method).put("durationUs",duration).put("priorEvidence",previous.json()).put("nextEvidence",next.json())
+            save(c,w.module,key,row);return bound()
+        }catch(e:InterruptedIOException){throw e}
+        catch(e:Exception){active(stop);return prepared.copy(metadata=meta.put("mediaEditionHold","Exact rendition proof unavailable").toString())}
+        finally{if(file.isFile)file.delete()}
+    }
+    fun complete(c:Context,store:NexusDownloadV11Store,w:Work,published:List<NexusDownloadV11Store.Published>,stop:()->Boolean){
+        for(p in published){val key=JSONObject(p.metadata).optString("mediaReplacementJournal");if(key.isBlank())continue
+            val row=checkNotNull(read(c,w.module,key));require(row.getString("work")==w.id&&row.getString("edition")==w.edition&&row.getString("newSha")==p.receipt.sha256&&row.getLong("newBytes")==p.receipt.bytes)
+            if(!row.has("new")){row.put("new",receipt(p.receipt)).put("state","published");save(c,w.module,key,row)}
+            runCatching{settle(c,store,key,row,stop)}.onFailure{if(it is InterruptedIOException)throw it}
+        }
+    }
+    fun recover(c:Context,module:String,stop:()->Boolean){
+        if(module !in videoModules)return
+        NexusDownloadV11Store(c).use{store->for(file in root(c,module).listFiles().orEmpty().filter{it.name.endsWith(".json")}.sortedBy{it.lastModified()}.take(16)){
+            active(stop);val key=file.name.removeSuffix(".json");val row=read(c,module,key)?:continue
+            if(row.optString("state") in setOf("retired","held")){file.renameTo(File(file.parentFile,key+".settled"));continue}
+            if(!row.has("new")){
+                val w=store.work(row.getString("work"));val member=row.getString("member")
+                val candidate=if(w==null)null else store.mediaPredecessors(w,member).singleOrNull{it.receipt.sha256==row.getString("newSha")&&it.receipt.bytes==row.getLong("newBytes")&&JSONObject(it.metadata).optString("mediaReplacementJournal")==key}
+                if(candidate==null){file.setLastModified(System.currentTimeMillis());continue}
+                row.put("new",receipt(candidate.receipt)).put("state","published");save(c,module,key,row)
+            }
+            runCatching{settle(c,store,key,row,stop)}.onFailure{if(it is InterruptedIOException)throw it}
+            if(file.isFile)file.setLastModified(System.currentTimeMillis())
+        }}
+    }
+    private fun settle(c:Context,store:NexusDownloadV11Store,key:String,j:JSONObject,stop:()->Boolean){
+        if(j.optString("state") in setOf("held","retired"))return
+        val old=receipt(j.getJSONObject("old"));val next=receipt(j.getJSONObject("new"));val work=j.getString("work");val member=j.getString("member");val module=j.getString("module")
+        val owner=FgPermanentStorage.current(c)?.takeUnless{it.paused||it.expired}?:return
+        require(owner.browser==old.account&&next.account==old.account&&old.remoteId!=next.remoteId)
+        if(NexusRounderPlaybackActivity.editionPlayerActive()||!store.canRetireMediaPredecessor(work,member,old,next))return
+        val cloud=FgTeraboxClient.forScope(c,old.account);val reg=NexusRegistry(c);val a=reg.remote(old.account,old.remoteId)?:return;val b=reg.remote(next.account,next.remoteId)?:return
+        require(a.sha256==old.sha256&&a.length==old.bytes&&a.md5.equals(old.checksum,true)&&b.sha256==next.sha256&&b.length==next.bytes&&b.md5.equals(next.checksum,true))
+        require(NexusDownloadV11Publication.verify(c,next,stop))
+        NexusPublicationLock.withFolderLocks(c.filesDir,old.account,listOf(a.path.substringBeforeLast('/').ifEmpty{"/"},b.path.substringBeforeLast('/').ifEmpty{"/"}),stop){
+            active(stop);if(NexusRounderPlaybackActivity.editionPlayerActive()||!store.reserveMediaRetirement(work,member,old,next))return@withFolderLocks
+            try{
+                val newRow=cloud.selectedFileMetadata(b.path);val newPin=NexusViewerOriginalPin().bind(next.account,b.path,next.bytes,null,newRow)
+                newPin.requireRetained(next.account,b.path,next.remoteId,next.bytes,next.checksum)
+                val state=j.getString("state")
+                if(state in setOf("delete-requested","delete-accepted")&&cloud.confirmedPathAbsent(old.account,a.path)){
+                    if(state!="delete-accepted")return@withFolderLocks
+                }else{
+                    val oldPin=NexusViewerOriginalPin().bind(old.account,a.path,old.bytes,null,cloud.selectedFileMetadata(a.path));oldPin.requireRetained(old.account,a.path,old.remoteId,old.bytes,old.checksum)
+                    if(NexusRounderPlaybackActivity.editionPlayerActive())return@withFolderLocks
+                    if(!reg.preserveMediaEditionState(old.account,old.remoteId,next.remoteId,old.sha256,next.sha256,oldPin.revision,newPin.revision,j.getLong("durationUs"),key)){
+                        j.put("state","held").put("reason","Ambiguous retained playback/track selection or related original");save(c,module,key,j);return@withFolderLocks
+                    }
+                    active(stop);if(NexusRounderPlaybackActivity.editionPlayerActive()||!store.canRetireMediaPredecessor(work,member,old,next))return@withFolderLocks
+                    j.put("state","delete-requested");save(c,module,key,j)
+                    if(!store.markMediaRetirementStarted(work,member,old,next))return@withFolderLocks
+                    cloud.deleteSelectedCloud(old.account,oldPin.revision,old.checksum)
+                    j.put("state","delete-accepted");save(c,module,key,j)
+                    if(!cloud.confirmedPathAbsent(old.account,a.path))return@withFolderLocks
+                }
+                FgTeraboxSearchIndex(c,cloud,old.account,null).use{it.noteFileDeparture(old.account,a.path,old.remoteId,old.bytes,old.checksum)}
+                if(!store.retireMediaPredecessor(work,member,old,next))return@withFolderLocks
+                reg.retireMediaEditionLocation(old.account,old.remoteId,old.sha256,old.bytes,old.checksum,next.sha256,key)
+                j.put("state","retired");save(c,module,key,j)
+            }finally{store.releaseMediaRetirement(work,member,old,next)}
+        }
+    }
+}

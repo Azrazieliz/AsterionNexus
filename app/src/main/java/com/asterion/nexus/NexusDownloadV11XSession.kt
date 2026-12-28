@@ -81,9 +81,9 @@ internal class NexusDownloadV11XSession(private val app:Context,private val stop
     }
     data class FollowingPage(val account:String,val owner:String,val artists:List<NexusDownloadV11ArtCatalogue.Artist>,
                              val cursor:String,val next:String?,val total:Int,val terminal:Boolean)
-    fun followingPage(cursor:String?):FollowingPage{
-        load("https://x.com/home")
-        val owner=waitPacket("window.__nexusFollowingReader?.status('') || ''"){it.optString("profile").matches(Regex("/[A-Za-z0-9_]{1,15}"))}
+    fun followingPage(cursor:String?,expectedOwner:String?=null,expectedAccount:String?=null):FollowingPage{
+        if(expectedOwner==null)load("https://x.com/home")
+        val owner=expectedOwner?:waitPacket("window.__nexusFollowingReader?.status('') || ''"){it.optString("profile").matches(Regex("/[A-Za-z0-9_]{1,15}"))}
             .getString("profile").trim('/')
         load("https://x.com/$owner/following")
         val first=waitPacket("window.__nexusFollowingReader?.status('') || ''"){p->
@@ -95,11 +95,16 @@ internal class NexusDownloadV11XSession(private val app:Context,private val stop
             val q=JSONObject.quote(requested)
             evaluate("window.__nexusFollowingReader?.next($q); ''")
             waitPacket("window.__nexusFollowingReader?.status($q) || ''"){p->
-                if(p.optString("problem").isNotBlank())throw IOException(p.getString("problem"))
+                if(p.optString("problem").isNotBlank()){
+                    if(p.optString("failedCursor")==requested&&p.optInt("statusCode") in setOf(400,404,410))
+                        throw ContinuationRejected("Following")
+                    throw IOException(p.getString("problem"))
+                }
                 p.optString("profile").trim('/').equals(owner,true)&&p.optJSONObject("page")!=null
             }.getJSONObject("page")
         }
         val account=packet.getString("account")
+        if(expectedAccount!=null&&account!=expectedAccount)throw AccountChanged()
         require(account==first.getString("account")&&account.matches(Regex("[1-9][0-9]*"))&&
             packet.getString("owner").equals(owner,true)&&packet.getString("cursor")==requested)
         require(!packet.isNull("total")&&!first.isNull("total")&&packet.getInt("total")==first.getInt("total")){"X Following total not independently established"}
@@ -113,30 +118,70 @@ internal class NexusDownloadV11XSession(private val app:Context,private val stop
         require(terminal||next!=null&&next!=requested){"X Following continuation unavailable"}
         return FollowingPage(account,owner,rows,requested,next,packet.getInt("total"),terminal)
     }
-    fun timeline(search:String?,cursor:String?):JSONObject{
-        val kind=if(search==null)"HomeTimeline" else "SearchTimeline"
-        load(if(search==null)"https://x.com/home" else "https://x.com/search?q="+URLEncoder.encode(search,"UTF-8")+"&src=typed_query&f=live")
+    class ContinuationRejected(val kind:String):IOException("X $kind continuation expired; restart its discovery frontier")
+    class AccountChanged:IOException("X authenticated account changed during pagination")
+    private fun account(owner:String):String{
+        val value=main{CookieManager.getInstance().getCookie("https://x.com")}.orEmpty()
+        val raw=value.split(';').map{it.trim()}.firstOrNull{it.startsWith("twid=")}?.substringAfter('=')
+        val numeric=raw?.let{runCatching{java.net.URLDecoder.decode(it,"UTF-8")}.getOrNull()}
+            ?.let{Regex("u=([1-9][0-9]*)").matchEntire(it.trim('"'))?.groupValues?.get(1)}
+        return numeric?.let{"x:$it"}?:"handle:"+owner.lowercase()
+    }
+    fun timeline(search:String?,cursor:String?,following:Boolean=false,expectedAccount:String?=null):JSONObject{
+        val kind=if(search!=null)"SearchTimeline" else if(following)"HomeLatestTimeline" else "HomeTimeline"
+        val url=if(search==null)"https://x.com/home" else "https://x.com/search?q="+URLEncoder.encode(search,"UTF-8")+"&src=typed_query&f=live"
+        return readTimeline(url,kind,cursor,expectedAccount,if(search==null)if(following)"following" else "for you" else null)
+            .also{if(search!=null)require(it.getString("query")==search){"X search returned a different query"}}
+    }
+    fun artistTimeline(handle:String,id:String,cursor:String?,expectedAccount:String?=null):JSONObject{
+        require(handle.matches(Regex("[A-Za-z0-9_]{1,15}"))&&id.matches(Regex("[1-9][0-9]*")))
+        return readTimeline("https://x.com/$handle/with_replies","UserTweetsAndReplies",cursor,expectedAccount,null)
+            .also{require(it.getString("subject")==id){"X artist identity differs from requested numeric owner"}}
+    }
+    fun post(id:String):JSONObject{
+        require(id.matches(Regex("[1-9][0-9]*")))
+        return readTimeline("https://x.com/i/web/status/$id","TweetDetail",null,null,null)
+            .also{require(it.getString("subject")==id)}
+    }
+    private fun readTimeline(url:String,kind:String,cursor:String?,expectedAccount:String?,tab:String?):JSONObject{
+        load(url)
         var requested=false
-        var attemptedForYou=false
+        var attemptedTab=false
+        var boundAccount:String?=null
         val quoted=JSONObject.quote(cursor.orEmpty());val operation=JSONObject.quote(kind)
-        return waitPacket("window.__nexusArtworks?.status($operation,$quoted) || ''"){p->
-            if(p.optString("problem").isNotBlank())throw IOException(p.getString("problem"))
-            val owner=p.optString("owner");if(!owner.matches(Regex("[A-Za-z0-9_]{1,15}")))false
-            else if(p.optJSONObject("page")!=null)true
+        val status=waitPacket("window.__nexusArtworks?.status($operation,$quoted) || ''"){p->
+            if(p.optString("problem").isNotBlank()){
+                if(!cursor.isNullOrEmpty()&&p.optString("failedCursor")==cursor&&p.optInt("statusCode") in setOf(400,404,410))
+                    throw ContinuationRejected(kind)
+                throw IOException(p.getString("problem"))
+            }
+            val owner=p.optString("owner")
+            if(!owner.matches(Regex("[A-Za-z0-9_]{1,15}")))false
             else{
-                if(search==null&&!p.optBoolean("first")&&!attemptedForYou){
-                    attemptedForYou=evaluate("""(function(){
-                        const tab=Array.from(document.querySelectorAll('[role="tab"]')).find(x=>x.textContent.trim().toLowerCase()==='for you');
-                        if(!tab)return '';if(tab.getAttribute('aria-selected')!=='true')tab.click();return 'selected';
-                    })()""")=="selected"
+                val actual=account(owner)
+                if(expectedAccount!=null&&actual!=expectedAccount||boundAccount!=null&&actual!=boundAccount)throw AccountChanged()
+                boundAccount=actual
+                if(p.optJSONObject("page")!=null)true
+                else{
+                    if(tab!=null&&!p.optBoolean("first")&&!attemptedTab){
+                        val label=JSONObject.quote(tab)
+                        attemptedTab=evaluate("""(function(){
+                            const tab=Array.from(document.querySelectorAll('[role="tab"]')).find(x=>x.textContent.trim().toLowerCase()===$label);
+                            if(!tab)return '';if(tab.getAttribute('aria-selected')!=='true')tab.click();return 'selected';
+                        })()""")=="selected"
+                    }
+                    if(!cursor.isNullOrEmpty()&&p.optBoolean("first")&&!requested&&!p.optBoolean("pending")){
+                        evaluate("window.__nexusArtworks?.next($operation,$quoted); ''");requested=true
+                    }
+                    false
                 }
-                if(!cursor.isNullOrEmpty()&&p.optBoolean("first")&&!requested&&!p.optBoolean("pending")){
-                evaluate("window.__nexusArtworks?.next($operation,$quoted); ''");requested=true
-            };false}
-        }.getJSONObject("page").also{page->
-            require(page.getString("kind")==kind&&page.getString("cursor")==cursor.orEmpty())
-            if(search!=null)require(page.getString("query")==search){"X search returned a different query"}
+            }
         }
+        val page=status.getJSONObject("page")
+        require(page.getString("kind")==kind&&page.getString("cursor")==cursor.orEmpty())
+        val actual=account(page.getString("owner"))
+        if(actual!=boundAccount)throw AccountChanged()
+        return page.put("account",actual)
     }
     override fun close(){
         handler.post{view?.let{web->runCatching{

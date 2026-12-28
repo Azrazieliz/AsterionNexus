@@ -93,7 +93,8 @@ internal class AdaptiveProviderTransport(
     private val context: Context,
     private val provider: String,
     private val checkpoint: () -> Boolean,
-    private val watch:com.asterion.videoflow.DirectRequestWatch?=null
+    private val watch:com.asterion.videoflow.DirectRequestWatch?=null,
+    private val admitUrl:(String)->Boolean={true}
 ) : AdaptiveEvidence {
     private var requests = 0
     override fun remainingRequests():Int=(MAX_REQUESTS-requests).coerceAtLeast(0)
@@ -284,6 +285,7 @@ internal class AdaptiveProviderTransport(
         resume:GalleryRangePin?=null
     ):Observed{
         val initial = AdaptiveProviderUrl.parse(address) ?: throw AdapterException("Invalid publisher HTTPS URL")
+        if(!admitUrl(initial.toString()))throw AdapterException("Selected original lies outside the admitted resource origin")
         val selected = AdaptiveProviderUrl.parse(referer) ?: throw AdapterException("Invalid selection source")
         if (!AdaptiveProviderUrl.sameProvider(provider, selected.toString()))
             throw AdapterException("Selection is outside the registered provider")
@@ -293,6 +295,7 @@ internal class AdaptiveProviderTransport(
         val pinnedNetwork=binding.systemNetwork()
         repeat(5) {
             if (!checkpoint()) throw SyncCancelledException()
+            if(!admitUrl(current.toString()))throw AdapterException("Original redirect lies outside the admitted resource origin")
             if (++requests > MAX_REQUESTS) throw AdaptiveInspectionLimit()
             if(transfer&&(!visited.add(current.toString())||
                 com.azrael.pixivdumpsync.ProviderRetirement.isRetired(current.toString())))

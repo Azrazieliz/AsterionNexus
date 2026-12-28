@@ -38,6 +38,32 @@ internal object NexusDownloadV11ArchiveTransport {
             return Member(name,target,bytes,sha)
         }catch(e:Throwable){target.delete();throw e}
     }
+    /** A password-protected ZIP can have an intact central directory
+     * rejected by java.util.zip before the password-aware extractor runs.
+     * Permit its structurally verified selected transport only when the
+     * explicit publisher/owner password is available. Extraction still
+     * verifies every admitted member and actual plaintext. */
+    fun validateEncryptedZipTransport(source:File,password:String?,stop:()->Boolean):Boolean{
+        if(password.isNullOrBlank())return false
+        active(stop)
+        val marker=source.inputStream().use{it.readNBytes(4)}
+        if(marker.size<4||marker[0]!=0x50.toByte()||marker[1]!=0x4b.toByte())return false
+        val zip=net.lingala.zip4j.ZipFile(source,password.toCharArray())
+        if(!zip.isEncrypted)return false
+        require(zip.isValidZipFile&&!zip.isSplitArchive){"Split or invalid selected encrypted ZIP"}
+        val names=hashSetOf<String>()
+        val headers=zip.fileHeaders
+        require(headers.any{!it.isDirectory}){"Selected ZIP has no original members"}
+        for(header in headers){
+            active(stop)
+            if(header.isDirectory)continue
+            val name=header.fileName
+            require(safePath(name)&&names.add(java.text.Normalizer.normalize(name.replace('\\','/'),java.text.Normalizer.Form.NFC)))
+            require(header.uncompressedSize>=0&&header.compressedSize>=0&&header.compressedSize<=source.length())
+        }
+        return true
+    }
+
     fun extract(source:File,directory:File,password:String?,stop:()->Boolean,include:(String)->Boolean,consume:(Member)->Unit){
         require(source.isFile&&directory.isDirectory&&directory.canonicalFile==directory.absoluteFile)
         active(stop)

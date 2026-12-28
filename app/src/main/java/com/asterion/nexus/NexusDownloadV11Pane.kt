@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -26,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.collectLatest
 import org.json.JSONObject
 
 /** All Download surfaces consume the same work identities, catalogue and
@@ -75,7 +77,7 @@ internal fun NexusDownloadV11PasteDialog(initialAddress:String="",initialModule:
                                        close:()->Unit,done:(String?)->Unit){
     val app=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
-    var address by rememberSaveable{mutableStateOf(initialAddress)}
+    var address by remember(initialAddress){mutableStateOf(initialAddress)}
     var module by rememberSaveable{mutableStateOf(initialModule)}
     var title by rememberSaveable{mutableStateOf("")}
     var error by remember{mutableStateOf<String?>(null)}
@@ -152,7 +154,8 @@ internal fun NexusDownloadV11PasteDialog(initialAddress:String="",initialModule:
 }
 
 private data class DownloadWorkCard(val work:NexusDownloadV11Contract.Work,val state:String,val total:Int,val verified:Int,
-                                    val error:String?,val stagedBytes:Long,val torrentProgress:List<JSONObject> = emptyList())
+                                    val error:String?,val stagedBytes:Long,val torrentProgress:List<JSONObject> = emptyList(),
+                                    val selectedTotal:Int=0,val selectedVerified:Int=0,val selectionComplete:Boolean=false)
 private fun torrentWork(work:NexusDownloadV11Contract.Work)=work.module=="Torrents"||
     work.kind.contains("torrent",true)||work.members.any{it.method.contains("torrent",true)}
 private fun downloadIssue(error:String):String{
@@ -160,6 +163,9 @@ private fun downloadIssue(error:String):String{
     if(error.contains("http",true)||error.startsWith("{")||error.startsWith("["))return "The source or destination needs to be rechecked."
     return error.replace(Regex("[\r\n]+")," ").take(220)
 }
+private data class DownloadCatalogueScope(val module:String?,val view:String,val source:String?,
+                                          val query:String?,val observed:Boolean,val feed:String)
+private data class DownloadSourceCoverage(val history:NexusDownloadV11Store.Position,val releases:NexusDownloadV11Store.Position)
 @Composable internal fun NexusDownloadV11Pane(section:String,onRoute:(String)->Unit,onOpen:(Uri,String,String,Int)->Unit){
     val app=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
@@ -193,10 +199,21 @@ private fun downloadIssue(error:String):String{
     var sites by remember{mutableStateOf<List<NexusDownloadV11Contract.Source>>(emptyList())}
     var workRows by remember{mutableStateOf<List<DownloadWorkCard>>(emptyList())}
     var searching by remember{mutableStateOf(false)}
-    var searched by remember{mutableStateOf(false)}
+    var searched by rememberSaveable(section){mutableStateOf(false)}
     var error by remember{mutableStateOf<String?>(null)}
     var refresh by remember{mutableIntStateOf(0)}
-    var requested by rememberSaveable(section,moduleFilter,view,entry,localQuery){mutableIntStateOf(80)}
+    var pageRequest by remember{mutableIntStateOf(0)}
+    var catalogueReload by remember{mutableIntStateOf(0)}
+    var loadedScope by remember{mutableStateOf<DownloadCatalogueScope?>(null)}
+    var loadedGeneration by remember{mutableIntStateOf(-1)}
+    var frontier by remember{mutableStateOf<NexusDownloadV11Store.CatalogueCursor?>(null)}
+    var pageBusy by remember{mutableStateOf(false)}
+    var updatesAvailable by remember{mutableStateOf(false)}
+    var sourceCoverage by remember{mutableStateOf<Map<String,DownloadSourceCoverage>>(emptyMap())}
+    var accessSourceId by remember{mutableStateOf<String?>(null)}
+    var sourceSelector by remember{mutableStateOf(false)}
+    var feed by rememberSaveable(section){mutableStateOf("For you")}
+    val catalogueList=rememberLazyListState()
     var more by remember{mutableStateOf(false)}
     var selectedWork by remember{mutableStateOf<NexusDownloadV11Contract.Work?>(null)}
     var objectiveOpen by remember{mutableStateOf(false)}
@@ -210,16 +227,31 @@ private fun downloadIssue(error:String):String{
     var artists by remember{mutableStateOf<List<NexusDownloadV11ArtCatalogue.Artist>>(emptyList())}
     var artistRequested by rememberSaveable(view){mutableIntStateOf(80)}
     var moreArtists by remember{mutableStateOf(false)}
-    var results by remember{mutableStateOf<Set<String>?>(null)}
-    var lastQuery by remember{mutableStateOf("")}
+    var lastQuery by rememberSaveable(section){mutableStateOf("")}
+    var canContinueSearch by remember{mutableStateOf(true)}
+    var searchCoverage by remember{mutableStateOf<List<NexusDownloadV11Store.SearchCoverage>>(emptyList())}
     var paused by remember(moduleFilter){mutableStateOf(false)}
     LaunchedEffect(directory){
         if(directory)withContext(Dispatchers.IO){
             runCatching{NexusDownloadV11Migration.restore(app)}
         }
+        if(directory)refresh++
     }
     val tabs=when(fixedModule){"Artworks"->listOf("Pixiv","X","Other");"Books"->listOf("Written","Illustrated");"Audio"->listOf("Music","Sound");else->emptyList()}
-    LaunchedEffect(fixedModule,refresh){
+    LaunchedEffect(moduleFilter,refresh){
+        val listings=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{store->
+            val sources=store.sources(moduleFilter)
+            Triple(store.modules(),sources,sources.associate{source->source.id to DownloadSourceCoverage(
+                store.position(source.id,source.module,NexusDownloadV11Contract.Scope.HISTORY),
+                store.position(source.id,source.module,NexusDownloadV11Contract.Scope.RELEASES))})
+        }}
+        modules=listings.first;sites=listings.second;sourceCoverage=listings.third
+        if(searched&&lastQuery.isNotBlank()){
+            canContinueSearch=withContext(Dispatchers.IO){
+                NexusDownloadV11Runtime.searchCanContinue(app,moduleFilter,entry,lastQuery)
+            }
+            searchCoverage=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{it.searchCoverage(moduleFilter,entry,lastQuery)}}
+        }else searchCoverage=emptyList()
         if(fixedModule!=null)paused=withContext(Dispatchers.IO){NexusDownloadV11Runtime.paused(app,fixedModule)}
         val objectiveSnapshot=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{store->
             val rows=store.objectives(moduleFilter)
@@ -254,7 +286,20 @@ private fun downloadIssue(error:String):String{
         if(tabs.isEmpty())return true
         val source=sources.firstOrNull{it.id==work.sourceId}
         return when(fixedModule){
-            "Artworks"->(source?.let(NexusDownloadRoutes::sourceView)?:"Other")==view
+            "Artworks"->{
+                val platform=source?.let(NexusDownloadRoutes::sourceView)?:meta.optString("site").takeIf{it in setOf("Pixiv","X")}
+                    ?:runCatching{Uri.parse(meta.optString("workUrl")).host.orEmpty().lowercase()}.getOrDefault("").let{host->
+                        when{host=="pixiv.net"||host.endsWith(".pixiv.net")->"Pixiv"
+                            host=="x.com"||host.endsWith(".x.com")||host=="twitter.com"||host.endsWith(".twitter.com")->"X"
+                            else->"Other"}
+                    }
+                val matchingFeed=searched||localQuery.isNotBlank()||when(feed){
+                    "For you"->meta.optBoolean("platformRecommendation")||meta.optBoolean("observedPlatformRecommendation")||meta.optString("scope")=="recommendation"
+                    "Following"->work.followed||meta.optBoolean("followedArtist")||meta.optBoolean("observedFollowingFeed")||meta.optString("scope")=="following"
+                    else->true
+                }
+                platform==view&&matchingFeed
+            }
             "Books"->{val format=meta.optString("bookFormat").ifBlank{meta.optString("format")}.lowercase()
                 val inferred=when{format in setOf("written","epub","novel")->"Written";format in setOf("illustrated","zip","comic","manga")->"Illustrated";else->source?.let(NexusDownloadRoutes::sourceView)}
                 inferred==null||inferred==view}
@@ -267,76 +312,151 @@ private fun downloadIssue(error:String):String{
     fun refreshData(){
         refresh++
     }
-    LaunchedEffect(section,moduleFilter,view,entry,localQuery,requested,refresh,results){
-        while(true){
-            try{
-                val snapshot=withContext(Dispatchers.IO){
-                    NexusDownloadV11Store(app).use{store->
-                        val ms=store.modules()
-                        val ss=store.sources(moduleFilter)
-                        val rows=mutableListOf<DownloadWorkCard>()
-                        var offset=0
-                        var exhausted=false
-                        if(!directory){
-                            // Page the actual index; filtered results do not impose a
-                            // permanent cap and may span any number of catalogue pages.
-                            val matched=results
-                            if(matched!=null){
-                                matched.asSequence().mapNotNull{store.work(it)}.filter{matchesView(it,ss)}.take(requested+1).forEach{work->
-                                    val status=store.status(work.id)
-                                    rows.add(DownloadWorkCard(work,status.state,status.total,status.verified,status.error,status.stagedBytes))
-                                }
-                                exhausted=true
-                            }
-                            while(rows.size<=requested&&!exhausted){
-                                val page=store.works(moduleFilter,entry,localQuery.ifBlank{null},100,offset)
-                                offset+=page.size
-                                exhausted=page.size<100
-                                page.forEach{work->
-                                    if((results==null||work.id in checkNotNull(results))&&matchesView(work,ss)&&
-                                        (!suggestions||work.score!=null||runCatching{JSONObject(work.metadata).optBoolean("preferenceEligible")}.getOrDefault(false)||work.module=="Games")){
-                                        val status=store.status(work.id)
-                                        rows.add(DownloadWorkCard(work,status.state,status.total,status.verified,status.error,status.stagedBytes))
-                                    }
-                                }
-                            }
+    fun resetCatalogue(){
+        catalogueReload++;updatesAvailable=false
+    }
+    fun clearSearch(){
+        searched=false;lastQuery="";localQuery="";error=null;resetCatalogue()
+    }
+    val catalogueScope=DownloadCatalogueScope(moduleFilter,view,entry,
+        if(searched)lastQuery.ifBlank{null}else localQuery.ifBlank{null},searched,feed)
+    fun statusCard(store:NexusDownloadV11Store,work:NexusDownloadV11Contract.Work):DownloadWorkCard{
+        val state=store.status(work.id)
+        return DownloadWorkCard(work,state.state,state.total,state.verified,state.error,state.stagedBytes,
+            if(torrentWork(work))NexusDownloadV11Torrents.progress(app,work)else emptyList(),
+            state.selectedTotal,state.selectedVerified,state.selectionComplete)
+    }
+    // A changed scope starts an exact new catalogue frontier. Appending
+    // older windows never rescans every previous row or decodes its members.
+    LaunchedEffect(section,catalogueScope,pageRequest,catalogueReload){
+        if(directory)return@LaunchedEffect
+        val initial=loadedScope!=catalogueScope||loadedGeneration!=catalogueReload
+        val append=!initial&&frontier!=null
+        if(!initial&&!append&&workRows.isNotEmpty())return@LaunchedEffect
+        if(initial){frontier=null;workRows=emptyList();more=false;updatesAvailable=false}
+        pageBusy=true
+        try{
+            val seen=if(append)workRows.mapTo(hashSetOf()){it.work.id}else emptySet()
+            val oldFrontier=if(append)frontier else null
+            val window=runInterruptible(Dispatchers.IO){
+                NexusDownloadV11Store(app).use{store->
+                    val actualSources=store.sources(catalogueScope.module)
+                    val rows=mutableListOf<DownloadWorkCard>()
+                    var next=oldFrontier
+                    do{
+                        if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                        val slice=store.catalogueSlice(catalogueScope.module,catalogueScope.source,catalogueScope.query,
+                            catalogueScope.observed,next,80)
+                        slice.rows.forEach{work->
+                            val meta=runCatching{JSONObject(work.metadata)}.getOrDefault(JSONObject())
+                            if(work.id !in seen&&matchesView(work,actualSources)&&
+                                (!suggestions||work.score!=null||meta.optBoolean("preferenceEligible")||work.module=="Games"))
+                                rows.add(statusCard(store,work))
                         }
-                        // Exact native job observations, limited to visible
-                        // catalogue works, not simulated byte throughput.
-                        val observed=rows.take(requested+1).map{entry->
-                            if(torrentWork(entry.work))entry.copy(torrentProgress=NexusDownloadV11Torrents.progress(app,entry.work))else entry
-                        }
-                        Triple(ms,ss,observed)
-                    }
+                        next=slice.next
+                    }while(rows.size<80&&next!=null)
+                    rows to next
                 }
-                modules=snapshot.first;sites=snapshot.second
-                val rows=if(suggestions)snapshot.third.sortedByDescending{it.work.score}else snapshot.third
-                more=rows.size>requested;workRows=rows.take(requested)
+            }
+            if(append)workRows=(workRows+window.first).distinctBy{it.work.id}
+            else workRows=window.first
+            frontier=window.second;more=window.second!=null;loadedScope=catalogueScope;loadedGeneration=catalogueReload
+        }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+        catch(_:Exception){error="Catalogue unavailable. Retry without changing the saved work."}
+        finally{pageBusy=false}
+    }
+    // Read only rows actually visible and refresh actual verification and
+    // transfer receipts; a background page commit never moves the viewport.
+    LaunchedEffect(section,catalogueScope){
+        while(!directory){
+            delay(3000L)
+            val keys=catalogueList.layoutInfo.visibleItemsInfo.mapNotNull{(it.key as? String)?.takeIf{it.startsWith("work:")}?.removePrefix("work:")}
+            val rows=workRows.filter{it.work.id in keys}
+            if(rows.isNotEmpty()){
+                try{
+                    val updated=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{store->
+                        rows.associate{row->row.work.id to statusCard(store,row.work)}
+                    }}
+                    workRows=workRows.map{updated[it.work.id]?:it}
+                }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                catch(_:Exception){/* Retain last observed receipt; retry visible status next tick. */}
+            }
+            val focused=sites.firstOrNull{it.id==entry}
+            if(focused!=null){
+                val coverage=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{store->
+                    DownloadSourceCoverage(store.position(focused.id,focused.module,NexusDownloadV11Contract.Scope.HISTORY),
+                        store.position(focused.id,focused.module,NexusDownloadV11Contract.Scope.RELEASES))
+                }}
+                sourceCoverage=sourceCoverage+(focused.id to coverage)
+            }
+            if(fixedModule=="Torrents")torrentHold=withContext(Dispatchers.IO){com.azrael.pixivdumpsync.TorrentSafetyGate.incidentHold(app)}
+        }
+    }
+    DisposableEffect(app,section){
+        val uri=Uri.parse("content://"+app.packageName+".download-events/revision11")
+        val handler=android.os.Handler(android.os.Looper.getMainLooper())
+        var pending=false
+        val update=Runnable{
+            pending=false;updatesAvailable=true
+            if(directory)refreshData()
+            if(workRows.isEmpty()&&!pageBusy){loadedScope=null;frontier=null;pageRequest++}
+        }
+        val observer=object:android.database.ContentObserver(handler){
+            override fun onChange(selfChange:Boolean){
+                if(!pending)pending=handler.postDelayed(update,1200L)
+            }
+        }
+        runCatching{app.contentResolver.registerContentObserver(uri,false,observer)}
+        onDispose{handler.removeCallbacks(update);runCatching{app.contentResolver.unregisterContentObserver(observer)}}
+    }
+    LaunchedEffect(catalogueList,more,pageBusy,artistMode,moreArtists){
+        snapshotFlow{catalogueList.layoutInfo.visibleItemsInfo.lastOrNull()?.key}.collectLatest{key->
+            if(!pageBusy&&more&&!artistMode&&key=="more")pageRequest++
+            else if(artistMode&&moreArtists&&key=="more-artists")artistRequested+=80
+        }
+    }
+    fun openWork(id:String){
+        scope.launch{
+            try{
+                val exact=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{it.work(id)}}
+                    ?:error("Work no longer available")
+                selectedWork=exact
             }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
-            catch(_:Exception){error="Catalogue unavailable. Retry without changing the saved work."}
-            delay(3500L)
+            catch(_:Exception){error="The selected work changed. Reopen its catalogue entry."}
         }
     }
     fun search(){
         if(query.isBlank())return
         searching=true;error=null;searched=true
-        val requestedQuery=query
+        val requestedQuery=query.trim()
         val selectedModule=moduleFilter;val selectedEntry=entry
+        val continuing=lastQuery==requestedQuery
+        lastQuery=requestedQuery;localQuery=""
+        if(!continuing)resetCatalogue()
         scope.launch{
             try{
                 val found=runInterruptible(Dispatchers.IO){
                     NexusDownloadV11Runtime.search(app,selectedModule,selectedEntry,requestedQuery){Thread.currentThread().isInterrupted}
                 }
-                results=(if(lastQuery==requestedQuery)results.orEmpty()else emptySet())+found.map{it.id}
-                lastQuery=requestedQuery;localQuery="";refreshData()
-                if(found.isEmpty())error="No verified catalogue matches were found in this pass."
+                if(moduleFilter!=selectedModule||entry!=selectedEntry||lastQuery!=requestedQuery)return@launch
+                canContinueSearch=withContext(Dispatchers.IO){NexusDownloadV11Runtime.searchCanContinue(app,selectedModule,selectedEntry,requestedQuery)}
+                // Retained query association is authoritative. Reopen the
+                // paged union; returned objects are not the complete search.
+                resetCatalogue();refreshData()
+                if(found.isEmpty()&&canContinueSearch)error="No new results in this pass. More sources may be available."
             }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
             catch(_:Exception){error="Search was interrupted. Existing catalogue results remain available."}
             finally{searching=false}
         }
     }
-    val siteAccess=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){
-        scope.launch{withContext(Dispatchers.IO){NexusDownloadV11Runtime.kick(app)};refreshData()}
+    val siteAccess=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
+        val exact=sites.firstOrNull{it.id==accessSourceId}
+        accessSourceId=null
+        // Explicit sign-in success wakes only that source. Cancellation is
+        // not an admission or permission to restart unrelated work.
+        if(result.resultCode==android.app.Activity.RESULT_OK&&exact!=null){
+            scope.launch{withContext(Dispatchers.IO){NexusDownloadV11Runtime.refreshSource(app,exact.id,exact.module)};refreshData()}
+        }
     }
     val torrentImport=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null){
@@ -344,15 +464,15 @@ private fun downloadIssue(error:String):String{
                 try{
                     val imported=withContext(Dispatchers.IO){NexusDownloadV11Runtime.importTorrent(app,uri,moduleFilter?.takeUnless{it=="Torrents"}).also{NexusDownloadV11Runtime.kick(app)}}
                     if(imported.size==1&&imported.single().members.isNotEmpty())selectedWork=imported.single()
-                    refreshData()
+                    refreshData();resetCatalogue()
                 }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
                 catch(_:Exception){error="Could not read the torrent descriptor."}
             }
         }
     }
-    if(register)NexusDownloadV11PasteDialog(initialModule=moduleFilter,registerOnly=true,close={register=false},done={register=false;refreshData()})
+    if(register)NexusDownloadV11PasteDialog(initialModule=moduleFilter,registerOnly=true,close={register=false},done={register=false;refreshData();resetCatalogue()})
     if(acquire)NexusDownloadV11PasteDialog(initialAddress=recoveryAddress,initialModule=recoveryModule?:moduleFilter,
-        close={acquire=false;recoveryAddress="";recoveryModule=null},done={acquire=false;recoveryAddress="";recoveryModule=null;refreshData()})
+        close={acquire=false;recoveryAddress="";recoveryModule=null},done={acquire=false;recoveryAddress="";recoveryModule=null;refreshData();resetCatalogue()})
     fun openReceipt(receipt:NexusDownloadV11Contract.Receipt){
         openingBusy=true
         scope.launch{
@@ -542,13 +662,13 @@ private fun downloadIssue(error:String):String{
         }
         return
     }
-    LazyColumn(contentPadding=PaddingValues(14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+    LazyColumn(state=catalogueList,contentPadding=PaddingValues(14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
         item(key="heading"){
             Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
                 Text(fixedModule?:if(global)"Search the internet" else "Suggestions",style=MaterialTheme.typography.headlineSmall)
-                if(global||suggestions)NexusDownloadModuleSelect(modules,moduleFilter,{moduleFilter=it;entry=null;results=null;searched=false},all=true)
+                if(global||suggestions)NexusDownloadModuleSelect(modules,moduleFilter,{moduleFilter=it;entry=null;clearSearch()},all=true)
                 if(tabs.isNotEmpty())Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                    tabs.forEach{tab->FilterChip(selected=view==tab,onClick={view=tab;entry=null;results=null},label={Text(tab)})}
+                    tabs.forEach{tab->FilterChip(selected=view==tab,onClick={view=tab;entry=null;clearSearch()},label={Text(tab)})}
                 }
                 if(fixedModule!=null){
                     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
@@ -559,9 +679,16 @@ private fun downloadIssue(error:String):String{
                             scope.launch{withContext(Dispatchers.IO){NexusDownloadV11Runtime.pause(app,fixedModule,!old)};paused=!old;refreshData()}
                         }){Text(if(paused)"Resume" else "Pause")}
                     }
-                    if(fixedModule=="Artworks")Row{
-                        FilterChip(selected=!artistMode,onClick={artistMode=false},label={Text("Feed")})
-                        Spacer(Modifier.width(6.dp));FilterChip(selected=artistMode,onClick={artistMode=true},label={Text("Artists")})
+                    if(fixedModule=="Artworks"){
+                        Row{
+                            FilterChip(selected=!artistMode,onClick={artistMode=false},label={Text("Feed")})
+                            Spacer(Modifier.width(6.dp));FilterChip(selected=artistMode,onClick={artistMode=true},label={Text("Artists")})
+                        }
+                        if(!artistMode)Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            listOf("For you","Following","Catalogue").forEach{which->
+                                FilterChip(selected=feed==which,onClick={feed=which;clearSearch()},label={Text(which)})
+                            }
+                        }
                     }
                     if(fixedModule=="Torrents"){
                         TextButton(onClick={torrentImport.launch(arrayOf("application/x-bittorrent","application/octet-stream"))}){Text("Import .torrent")}
@@ -578,36 +705,66 @@ private fun downloadIssue(error:String):String{
                             TextButton(onClick={folderModule=fixedModule}){Text("Choose Library folder")}
                         }
                     }
-                    var sourcesOpen by remember{mutableStateOf(false)}
                     val filtered=sites.filter{tabs.isEmpty()||NexusDownloadRoutes.sourceView(it)?.let{v->v==view}!=false}
-                    Box{
-                        OutlinedButton(onClick={sourcesOpen=true}){Text(sites.firstOrNull{it.id==entry}?.title?:"All websites")}
-                        DropdownMenu(expanded=sourcesOpen,onDismissRequest={sourcesOpen=false}){
-                            DropdownMenuItem(text={Text("All websites")},onClick={entry=null;sourcesOpen=false;results=null})
-                            filtered.forEach{site->DropdownMenuItem(text={Text(site.title)},onClick={entry=site.id;sourcesOpen=false;results=null})}
-                        }
+                    OutlinedButton(onClick={sourceSelector=true}){Text(sites.firstOrNull{it.id==entry}?.title?:"All websites")}
+                    if(sourceSelector)NexusDownloadSourcePicker(filtered,entry,sourceCoverage,{sourceSelector=false}){selected->
+                        sourceSelector=false;entry=selected?.id;clearSearch()
                     }
                     val accessSource=sites.firstOrNull{it.id==entry}?:if(fixedModule=="Artworks")sites.firstOrNull{NexusDownloadRoutes.sourceView(it)==view}else null
                     accessSource?.let{source->
-                        TextButton(onClick={
-                            val intent=if(NexusDownloadRoutes.sourceView(source)=="Pixiv")
-                                android.content.Intent(app,com.azrael.pixivdumpsync.LoginActivity::class.java)
-                            else android.content.Intent(app,com.azrael.galleryflow.SiteLoginActivity::class.java)
-                                .putExtra(com.azrael.galleryflow.SiteLoginActivity.EXTRA_URL,source.url)
-                            siteAccess.launch(intent)
-                        }){Text("Website access")}
+                        val coverage=sourceCoverage[source.id]
+                        Text(downloadCoverage(coverage),style=MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                            TextButton(onClick={
+                                accessSourceId=source.id
+                                val intent=if(NexusDownloadRoutes.sourceView(source)=="Pixiv")
+                                    android.content.Intent(app,com.azrael.pixivdumpsync.LoginActivity::class.java)
+                                else android.content.Intent(app,com.azrael.galleryflow.SiteLoginActivity::class.java)
+                                    .putExtra(com.azrael.galleryflow.SiteLoginActivity.EXTRA_URL,source.url)
+                                siteAccess.launch(intent)
+                            }){Text("Website access")}
+                            TextButton(onClick={
+                                scope.launch{
+                                    withContext(Dispatchers.IO){NexusDownloadV11Runtime.refreshSource(app,source.id,source.module)}
+                                    refreshData()
+                                }
+                            }){Text("Retry website")}
+                            TextButton(onClick={
+                                scope.launch{
+                                    try{
+                                        withContext(Dispatchers.IO){
+                                            NexusDownloadV11Store(app).use{store->
+                                                val actual=checkNotNull(store.source(source.id,source.module))
+                                                store.putSource(actual.copy(enabled=!actual.enabled))
+                                            }
+                                            if(!source.enabled)NexusDownloadV11Runtime.refreshSource(app,source.id,source.module)
+                                        }
+                                        refreshData()
+                                    }catch(_:Exception){error="Could not change this website's acquisition preference."}
+                                }
+                            }){Text(if(source.enabled)"Pause new works" else "Resume website")}
+                        }
                     }
                 }
                 TextButton(onClick={editingObjective=null;objectiveOpen=true;objectiveSubject=query;objectiveModule=moduleFilter}){Text("Maintain ongoing objective")}
                 if(!suggestions){
                     OutlinedTextField(query,{query=it},label={Text(if(global)"Search the internet" else "Tags, names, titles…")},singleLine=true,modifier=Modifier.fillMaxWidth())
                     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        Button(enabled=!searching&&query.isNotBlank(),onClick=::search){Text(if(searching)"Searching…" else if(searched&&lastQuery==query)"Search more" else "Search")}
-                        if(!global)TextButton(onClick={localQuery=query;results=null;searched=false;refreshData()}){Text("Filter catalogue")}
-                        if(searched||localQuery.isNotBlank())TextButton(onClick={results=null;localQuery="";searched=false;error=null}){Text("Clear")}
+                        Button(enabled=!searching&&query.isNotBlank()&&(!searched||lastQuery!=query.trim()||canContinueSearch),onClick=::search){Text(if(searching)"Searching…" else if(searched&&lastQuery==query.trim())if(canContinueSearch)"Search more" else "Observed pages complete" else "Search")}
+                        if(!global)TextButton(onClick={localQuery=query;lastQuery="";searched=false;resetCatalogue()}){Text("Filter catalogue")}
+                        if(searched||localQuery.isNotBlank())TextButton(onClick={clearSearch()}){Text("Clear")}
                     }
                 }
-                if(searching)LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(searched&&lastQuery.isNotBlank()){
+                    val scoped=searchCoverage.filter{c->sites.any{it.id==c.sourceId}}
+                    val complete=scoped.count{it.complete}
+                    val observed=scoped.sumOf{it.observedWorks.toLong()}
+                    if(scoped.isNotEmpty())Text("$complete / ${scoped.size} checked websites reached their observed end · $observed observed matches",
+                        style=MaterialTheme.typography.bodySmall)
+                    if(!canContinueSearch)Text("Current observed scope reached its end; later updates may add results.",style=MaterialTheme.typography.bodySmall)
+                }
+                if(searching||pageBusy)LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(updatesAvailable&&!artistMode)TextButton(onClick={resetCatalogue();refreshData()}){Text("Refresh catalogue")}
                 error?.let{Text(it,color=MaterialTheme.colorScheme.error)}
                 if(workRows.isEmpty()&&!searching)Text(if(suggestions)"No suggestions backed by current evidence." else "No works in this view yet.",style=MaterialTheme.typography.bodyMedium)
             }
@@ -647,7 +804,8 @@ private fun downloadIssue(error:String):String{
         if(artistMode){
             items(artists,key={it.id}){artist->
                 Card(Modifier.fillMaxWidth().clickable{
-                    query=artist.id;artistMode=false;search()
+                    query=artist.handle;localQuery=artist.id;feed="Catalogue";searched=false;lastQuery="";
+                    artistMode=false;entry=sites.firstOrNull{NexusDownloadRoutes.sourceView(it)==view}?.id;resetCatalogue()
                 }){
                     Column(Modifier.padding(12.dp)){
                         Text(artist.handle,style=MaterialTheme.typography.titleMedium)
@@ -669,10 +827,10 @@ private fun downloadIssue(error:String):String{
             }
             if(moreArtists)item(key="more-artists"){TextButton(onClick={artistRequested+=80}){Text("Show more artists")}}
         }
-        items(if(artistMode)emptyList()else workRows,key={it.work.id}){row->
+        items(if(artistMode)emptyList()else workRows,key={"work:"+it.work.id}){row->
             val work=row.work
             val meta=remember(work.metadata){runCatching{JSONObject(work.metadata)}.getOrDefault(JSONObject())}
-            Card(Modifier.fillMaxWidth().clickable{selectedWork=work}){
+            Card(Modifier.fillMaxWidth().clickable{openWork(work.id)}){
                 Column(Modifier.padding(12.dp)){
                     val cover=meta.optString("cover").ifBlank{meta.optString("preview")}
                     if(cover.startsWith("https://")){
@@ -682,6 +840,8 @@ private fun downloadIssue(error:String):String{
                     }
                     Text(work.title,style=MaterialTheme.typography.titleMedium,maxLines=2,overflow=TextOverflow.Ellipsis)
                     Text(sites.firstOrNull{it.id==work.sourceId}?.title?:work.module,style=MaterialTheme.typography.bodySmall)
+                    downloadWorkFacts(work,meta,row.total).takeIf{it.isNotBlank()}?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
+                    if(row.selectedTotal>0&&torrentWork(work))Text("${row.selectedVerified} / ${row.selectedTotal} chosen files verified",style=MaterialTheme.typography.bodySmall)
                     if(row.total>0)Text("${row.verified} / ${row.total} originals verified",style=MaterialTheme.typography.bodySmall)
                     if(row.torrentProgress.isNotEmpty()){
                         row.torrentProgress.sortedByDescending{it.optLong("updated")}.forEach{progress->
@@ -698,7 +858,7 @@ private fun downloadIssue(error:String):String{
                     }
                     if(row.stagedBytes>0L)Text(android.text.format.Formatter.formatFileSize(app,row.stagedBytes)+" staged, awaiting delivery",style=MaterialTheme.typography.bodySmall)
                     row.error?.takeIf{it.isNotBlank()}?.let{Text(downloadIssue(it),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)}
-                    val state=when(row.state.lowercase()){
+                    val state=if(row.selectionComplete&&row.state!="complete")"Selected files saved" else when(row.state.lowercase()){
                         "complete","saved","owned","verified"->"Saved to Library"
                         "queued","selected"->"Selected"
                         "running","retrieving","downloading","in-progress"->"Acquiring"
@@ -708,20 +868,22 @@ private fun downloadIssue(error:String):String{
                         else->"In catalogue"
                     }
                     Row(verticalAlignment=Alignment.CenterVertically){Text(state,modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
-                        if(state=="Saved to Library")TextButton(enabled=!openingBusy,onClick={
+                        if(state=="Saved to Library"||row.selectionComplete)TextButton(enabled=!openingBusy,onClick={
                             scope.launch{
                                 try{
-                                    val exact=withContext(Dispatchers.IO){NexusDownloadV11Library.outputs(app,work)}
+                                    val exact=withContext(Dispatchers.IO){NexusDownloadV11Library.outputs(app,NexusDownloadV11Store(app).use{store->checkNotNull(store.work(work.id))})}
                                     if(exact.size==1)openReceipt(exact.single())else if(exact.isNotEmpty())openingOutputs=exact
                                     else error="The verified Library receipt is unavailable."
                                 }catch(_:Exception){error="The saved Library receipt could not be opened."}
                             }
                         }){Text("Open in Library")}
-                        else TextButton(onClick={selectedWork=work}){Text(if(work.module=="Games")"View game" else "View work")}}
+                        else TextButton(onClick={openWork(work.id)}){Text(if(work.module=="Games")"View game" else "View work")}}
                 }
             }
         }
-        if(more&&!artistMode)item(key="more"){TextButton(onClick={requested+=80}){Text("Show more")}}
+        if(more&&!artistMode)item(key="more"){
+            TextButton(enabled=!pageBusy,onClick={pageRequest++}){Text(if(pageBusy)"Loading…" else "Show more")}
+        }
     }
 }
 
@@ -788,4 +950,69 @@ internal object NexusDownloadModulePolicy {
             finally{busy=false}
         }
     }){Text("Use this folder")}},dismissButton={TextButton(enabled=!busy,onClick=close){Text("Cancel")}})
+}
+
+private fun downloadCoverage(status:DownloadSourceCoverage?):String{
+    if(status==null)return "Coverage not yet observed"
+    val history=when{
+        status.history.updated==0L->"History awaiting observation"
+        status.history.complete->"History reached the observed end"
+        else->"History partially observed"
+    }
+    val releases=when{
+        status.releases.updated==0L->"new releases awaiting first pass"
+        status.releases.complete->"latest observed pass complete"
+        else->"new release pass incomplete"
+    }
+    return "$history · $releases"
+}
+
+@Composable private fun NexusDownloadSourcePicker(sources:List<NexusDownloadV11Contract.Source>,selected:String?,
+    coverage:Map<String,DownloadSourceCoverage>,close:()->Unit,choose:(NexusDownloadV11Contract.Source?)->Unit){
+    var query by remember{mutableStateOf("")}
+    val shown=remember(sources,query){sources.filter{it.title.contains(query,true)||it.url.contains(query,true)}}
+    AlertDialog(onDismissRequest=close,title={Text("Websites")},text={
+        Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+            OutlinedTextField(query,{query=it},label={Text("Find website")},singleLine=true,modifier=Modifier.fillMaxWidth())
+            TextButton(onClick={choose(null)}){Text("All websites")}
+            LazyColumn(Modifier.heightIn(max=340.dp)){
+                items(shown,key={it.id}){source->
+                    Row(Modifier.fillMaxWidth().clickable{choose(source)}.padding(vertical=9.dp),verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f)){
+                            Text(source.title,style=MaterialTheme.typography.titleSmall)
+                            Text(downloadCoverage(coverage[source.id]),style=MaterialTheme.typography.bodySmall)
+                            if(!source.enabled)Text("Automatic acquisition paused",style=MaterialTheme.typography.bodySmall)
+                        }
+                        RadioButton(selected=selected==source.id,onClick={choose(source)})
+                    }
+                    HorizontalDivider()
+                }
+            }
+        }
+    },confirmButton={TextButton(onClick=close){Text("Close")}})
+}
+
+/** Actual source-declared facts only. Never present a catalogue title or
+ * claimed edition as independently verified availability. */
+private fun downloadWorkFacts(work:NexusDownloadV11Contract.Work,meta:JSONObject,total:Int):String{
+    val facts=mutableListOf<String>()
+    fun fact(key:String){meta.optString(key).takeIf{it.isNotBlank()&&it!="null"}?.let{facts.add(it)}}
+    when(work.module){
+        "Artworks"->{
+            fact("artist")
+            if(meta.optBoolean("platformRecommendation")||meta.optBoolean("observedPlatformRecommendation"))
+                facts.add("Platform recommendation")
+            else if(work.followed||meta.optBoolean("followedArtist")||meta.optBoolean("observedFollowingFeed"))facts.add("Followed artist")
+            if(total>1)facts.add("$total attachments")
+            if(!work.completeInventory)facts.add("Attachment list incomplete")
+        }
+        "Cosplays"->{fact("creator");if(total>1)facts.add("$total originals in set");if(!work.completeInventory)facts.add("Set inventory incomplete")}
+        "Books"->{fact("bookKind");fact("bookFormat");fact("language");if(total>0)facts.add("$total required components");if(!work.completeInventory)facts.add("Edition inventory incomplete")}
+        "Games"->{fact("platform");fact("gameType");fact("language");if(!work.explicit)facts.add("Choose game before acquisition")}
+        "Audio"->{fact("artist");fact("audioFormat");fact("releaseTitle");if(meta.optBoolean("preferenceEligible"))facts.add("Matches your preferences")}
+        "3D Assets"->{fact("assetKind");fact("format");if(!work.completeInventory)facts.add("Dependency inventory incomplete")}
+        "Torrents"->{if(total>0)facts.add("$total files in descriptor");if(!work.completeInventory)facts.add("File list not yet established")}
+        else->{fact("creator");fact("language");if(!work.completeInventory)facts.add("Source inventory incomplete")}
+    }
+    return facts.distinct().joinToString(" · ")
 }
