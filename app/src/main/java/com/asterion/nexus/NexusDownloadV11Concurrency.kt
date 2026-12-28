@@ -13,6 +13,14 @@ internal object NexusDownloadV11Concurrency {
         fun secondaryAllowed():Boolean=waiting.isEmpty()
         fun awaitSecondary(stop:()->Boolean){while(waiting.isNotEmpty()&&!stop())Thread.sleep(25L)}
     }
+    /** A wake admits each exact dead publication at most once across both
+     * module lanes. The durable election and in-flight content fence remain
+     * authoritative; this only avoids selecting the same readback twice. */
+    class RecoveryTurns {
+        private val attempted=ConcurrentHashMap.newKeySet<String>()
+        fun <T> next(candidates:List<T>,identity:(T)->String):T? =
+            candidates.firstOrNull{attempted.add(identity(it))}
+    }
     fun <T> runModules(modules:List<String>,run:(String,FirstTurns)->T):List<Result<T>>{
         val first=FirstTurns(modules)
         val pool=Executors.newCachedThreadPool{r->Thread(r,"nexus-v11-module").apply{isDaemon=true}}

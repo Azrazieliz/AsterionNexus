@@ -1241,15 +1241,16 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
      * publication journal even if an objective has been stopped or edited.
      * Returning a row is never permission to begin a new upload. */
     fun pendingContentElections(limit:Int=32):List<PendingContentElection> = pendingContentElections(null,limit)
-    fun pendingContentElections(module:String?,limit:Int=32):List<PendingContentElection>{
+    fun pendingContentElections(module:String?,limit:Int=32,account:String?=null):List<PendingContentElection>{
         require(limit>0)
         val now=System.currentTimeMillis()
         return query(readableDatabase,"""SELECT e.* FROM content_elections e JOIN works w ON w.id=e.work_id
             WHERE e.started=1 AND e.delivery_key<>'' AND e.recovery_after<=?
             AND NOT EXISTS(SELECT 1 FROM claims c WHERE c.work_id=e.work_id AND c.expires>?)"""+
             (if(module==null)""else " AND w.module=?")+
+            (if(account==null)""else " AND e.account=?")+
             " ORDER BY e.recovery_after,e.updated,e.account,e.sha,e.bytes LIMIT ?",
-            listOf(now.toString(),now.toString())+listOfNotNull(module)+listOf(limit.toString())){
+            listOf(now.toString(),now.toString())+listOfNotNull(module,account)+listOf(limit.toString())){
             PendingContentElection(it.s("account"),it.s("sha"),it.n("bytes"),it.s("work_id"),it.s("token"),
                 it.s("delivery_key"),it.s("delivery_module"),it.n("updated"))
         }

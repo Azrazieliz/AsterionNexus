@@ -771,15 +771,6 @@ internal object NexusDownloadV11Runtime {
                 // Maintenance will remain a candidate until it has actually
                 // entered a slot; the discovery pump parks it when complete.
             }
-            val owner=com.openlocal.office.core.FgPermanentStorage.current(c)?.takeUnless{it.paused||it.expired}
-            if(owner!=null){
-                val pendingPublications=NexusDownloadV11Store(c).use{it.pendingContentElections(module)}
-                for(election in pendingPublications.filter{it.account==owner.browser}){
-                    task("recovery:"+election.deliveryKey,"publication-recovery"){
-                        recoverPublication(c,election,stop)
-                    }
-                }
-            }
             for(objective in objectives){
                 val probe=transient("https://www.bing.com/",module,"Objective discovery")
                 if(due(pollKey(probe,Scope.OBJECTIVE,objective.id))){
@@ -991,8 +982,9 @@ internal object NexusDownloadV11Runtime {
      * work lease, and may serve other work while the original is reconciled. */
     /** Reconcile only the prior exact write obligation: it is not permission
      * to revive an ended objective or start another upload. */
+    private fun contentIdentity(account:String,sha256:String,bytes:Long)=account+"\u0000"+sha256+"\u0000"+bytes
     private fun recoverPublication(c:Context,election:NexusDownloadV11Store.PendingContentElection,stop:()->Boolean):Boolean {
-        val key=election.account+"\u0000"+election.sha256+"\u0000"+election.bytes
+        val key=contentIdentity(election.account,election.sha256,election.bytes)
         val token="recover:"+election.token
         if(inFlightContent.putIfAbsent(key,token)!=null)return false
         try{
@@ -1019,7 +1011,7 @@ internal object NexusDownloadV11Runtime {
             r.account==account&&publish().canReuse(c,work,output,r)&&publish().verify(c,r,stop)
         }
         reusable()?.let{return it}
-        val key=account+"\u0000"+sha+"\u0000"+bytes
+        val key=contentIdentity(account,sha,bytes)
         if(inFlightContent.putIfAbsent(key,claim.token)!=null)throw SharedContentPending()
         var elected=false;var started=false
         try{
@@ -1278,27 +1270,50 @@ internal object NexusDownloadV11Runtime {
         val stop={overallStop()||cancelled.get()||paused(c,module)||Thread.currentThread().isInterrupted}
         val progress=AtomicBoolean(false);val discoveryDone=AtomicBoolean(false)
         val permits=Semaphore(2,true)
+        val recoveryTurns=NexusDownloadV11Concurrency.RecoveryTurns()
         try{
             NexusDownloadV11Concurrency.runAgent(module,discover={
                 try{catalogue(c,module,stop,progress)}finally{discoveryDone.set(true)}
             },lane={number->
                 val worker="$module:$number:${UUID.randomUUID()}"
+                // Recovery does full original readback and is therefore byte
+                // work, not a catalogue request. Alternate it with ordinary
+                // claims using the same two physical permits. Neither a
+                // slow recovery nor a slow catalogue monopolizes a module.
+                var preferRecovery=true
+                fun recoverNext(account:String):Boolean{
+                    val candidates=NexusDownloadV11Store(c).use{it.pendingContentElections(module,account=account)}
+                    val election=recoveryTurns.next(candidates){contentIdentity(it.account,it.sha256,it.bytes)}
+                        ?:return false
+                    if(number==1)first.attempted(module)
+                    if(recoverPublication(c,election,stop)){progress.set(true);changed(c)}
+                    return true
+                }
                 try{
                     if(number==2)first.awaitSecondary(stop)
                     while(!stop()){
                         val owner=com.openlocal.office.core.FgPermanentStorage.current(c)
-                        // Discovery remains useful without a Library binding,
-                        // but starting byte transfers cannot produce a
-                        // permanent result and would accumulate phone copies.
-                        if(owner==null||owner.paused||owner.expired||System.currentTimeMillis()<commonDeliveryHold.get())break
+                        // Read-only recovery can reconcile existing files even
+                        // during a storage-limit hold on new publication.
+                        // It still requires the same valid permanent account.
+                        if(owner==null||owner.paused||owner.expired)break
                         if(!permits.tryAcquire(500L,TimeUnit.MILLISECONDS))continue
-                        val claimed=try{
-                            val claim=NexusDownloadV11Store(c).use{it.claim(module,worker,LEASE_MS)}
-                            if(number==1)first.attempted(module)
-                            if(claim!=null){progress.set(true);runClaim(c,claim,stop,permits,first);true}else false
+                        val worked=try{
+                            val writeHeld=System.currentTimeMillis()<commonDeliveryHold.get()
+                            if((preferRecovery||writeHeld)&&recoverNext(owner.browser)){
+                                preferRecovery=false;true
+                            }else{
+                                val claim=if(writeHeld)null else NexusDownloadV11Store(c).use{it.claim(module,worker,LEASE_MS)}
+                                if(number==1)first.attempted(module)
+                                if(claim!=null){
+                                    preferRecovery=true;progress.set(true);runClaim(c,claim,stop,permits,first);true
+                                }else if(!preferRecovery&&!writeHeld&&recoverNext(owner.browser)){
+                                    preferRecovery=false;true
+                                }else false
+                            }
                         }finally{permits.release()}
-                        if(claimed)continue
-                        if(discoveryDone.get())break
+                        if(worked)continue
+                        if(discoveryDone.get()||System.currentTimeMillis()<commonDeliveryHold.get())break
                         Thread.sleep(500L)
                     }
                 }finally{if(number==1)first.attempted(module)}

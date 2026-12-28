@@ -84,6 +84,54 @@ class NexusDownloadV11ConcurrencyTest {
             assertEquals(lanes.toLong()*extent,bytes.get())
         }finally{server.close();workers.shutdownNow();acceptor.join(3000)}
     }
+    @Test fun stalledRestartReadbackDoesNotHoldUnrelatedRecoveryOrOrdinaryWork(){
+        data class Pending(val account:String,val original:String,val bytes:Long,val delivery:String)
+        val a=Pending("owner","sha-a",100,"delivery-a")
+        val alias=a.copy(delivery="alias-a")
+        val b=Pending("owner","sha-b",200,"delivery-b")
+        val recovery=NexusDownloadV11Concurrency.RecoveryTurns()
+        val permits=java.util.concurrent.Semaphore(2,true)
+        val stalled=CountDownLatch(1)
+        val release=CountDownLatch(1)
+        val bSettled=CountDownLatch(1)
+        val ordinary=CountDownLatch(1)
+        val attempts=java.util.concurrent.CopyOnWriteArrayList<String>()
+        val failure=java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        fun next()=recovery.next(listOf(a,alias,b)){it.account+"\u0000"+it.original+"\u0000"+it.bytes}
+        val runner=Thread{
+            try{
+                NexusDownloadV11Concurrency.runAgent("Videos",discover={},lane={number->
+                    if(number==2)check(stalled.await(5,TimeUnit.SECONDS))
+                    permits.acquire()
+                    try{
+                        val pending=checkNotNull(next());attempts.add(pending.delivery)
+                        if(number==1){
+                            assertEquals(a,pending);stalled.countDown()
+                            check(release.await(10,TimeUnit.SECONDS))
+                        }else{
+                            assertEquals(b,pending);bSettled.countDown()
+                            assertEquals(null,next())
+                            // The free physical lane can deliver unrelated
+                            // ordinary work while A remains unresolved.
+                        }
+                    }finally{permits.release()}
+                    if(number==2)ordinary.countDown()
+                })
+            }catch(t:Throwable){failure.set(t)}
+        }
+        runner.start()
+        try{
+            assertTrue(stalled.await(3,TimeUnit.SECONDS))
+            assertTrue(bSettled.await(3,TimeUnit.SECONDS))
+            assertTrue(ordinary.await(3,TimeUnit.SECONDS))
+            assertEquals(listOf("delivery-a","delivery-b"),attempts.toList())
+            assertEquals(1,permits.availablePermits())
+        }finally{release.countDown();runner.join(6000)}
+        assertTrue(!runner.isAlive);assertEquals(null,failure.get())
+        assertEquals(2,permits.availablePermits())
+        // A later process/wake can retry an unresolved exact journal.
+        assertEquals(a,NexusDownloadV11Concurrency.RecoveryTurns().next(listOf(a,alias,b)){it.original})
+    }
     @Test fun oneLargeWorkBorrowsOnlyItsModulesUnusedSecondLane(){
         val permits=java.util.concurrent.Semaphore(2,true)
         permits.acquire() // ordinary owning byte lane
