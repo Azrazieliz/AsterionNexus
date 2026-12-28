@@ -142,7 +142,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 val sources=q.getJSONArray("knowledge");return (0 until sources.length()).map{i->
                     val entry=sources.getJSONObject(i);val source=NexusPrivateReviewSource.parse(c,Uri.parse(entry.getString("uri")))
                     val metadata=NexusKnowledgeFiles.metadata(c,source);require(metadata.getString("manifestChunk")==entry.getString("manifest"));NexusKnowledgeFiles.requireStudySelection(c,metadata)
-                    if(source.profile=="K06"&&!metadata.optBoolean("motionCapabilitiesInspected")){
+                    if(source.profile=="K06"&&!NexusMotionAvailability.current(metadata)){
                         val observed=NexusMotionAvailability.inspect(c,metadata,signal)
                         NexusKnowledgeFiles.recordMotionInspection(c,source,metadata.getString("manifestChunk"),observed)
                     }else metadata

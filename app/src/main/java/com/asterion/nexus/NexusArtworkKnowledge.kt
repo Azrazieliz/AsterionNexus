@@ -22,13 +22,14 @@ internal object NexusArtworkKnowledge {
         return when(row.optString("profile")){
             "K03"->"theme.construct" in names&&row.optInt("themeVersionCount")>0
             "K04"->"style.apply" in names&&row.optInt("styleGrammarCount")>0
+            "K02"->"methodology.plan-procedure" in names&&row.optBoolean("sourceProcedureAvailable")
             else->false
         }
     }
     fun compatible(row:JSONObject)=when(row.optString("profile")){
         "K01"->true
         "K03","K04"->row.optBoolean("visual")||typedConstruction(row)||!NexusKnowledgeCapabilities.current(row)
-        "K02"->row.optBoolean("visual")
+        "K02"->row.optBoolean("visual")||typedConstruction(row)
         else->false
     }&&!row.optBoolean("workingK07")
     // Geometry and Animation consume typed Methodology construction data,

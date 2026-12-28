@@ -61,6 +61,11 @@ internal object NexusMethodologyProduction {
         private var plan=p.copy(initial)
         fun advance(stage:String,raster:String,width:Int,height:Int,native:(JSONObject)->JSONObject):JSONObject{
             require(p.sha.matches(raster)&&width>0&&height>0)
+            return advanceObserved(stage,JSONObject().put("winnerRasterSha256",raster),
+                JSONObject().put("width",width).put("height",height).put("pixels",width.toLong()*height),native)
+        }
+        fun guidance()=p.copy(plan)
+        fun advanceObserved(stage:String,evidence:JSONObject,actualFacts:JSONObject,native:(JSONObject)->JSONObject):JSONObject{
             val before=plan.getJSONArray("procedures")
             val observed=JSONArray()
             for(i in 0 until before.length()){
@@ -72,11 +77,12 @@ internal object NexusMethodologyProduction {
                     completed.put(match);observed.put(match)
                 }
             }
-            facts.put("completedPhase",stage).put("width",width).put("height",height).put("pixels",width.toLong()*height)
+            facts.put("completedPhase",stage)
+            actualFacts.keys().forEach{key->facts.put(key,actualFacts.get(key))}
             val input=JSONObject().put("facts",p.copy(facts)).put("completed",JSONArray(completed.toString()))
             val actual=native(p.copy(source).apply{remove("authority");remove("input");put("facts",input.getJSONObject("facts"));put("completed",input.getJSONArray("completed"))})
             plan=context(actual,source.getJSONObject("authority"),input,p.digest(source.getString("source")))
-            rows.put(JSONObject().put("phase",stage).put("winnerRasterSha256",raster).put("observedCompletions",observed)
+            rows.put(JSONObject().put("phase",stage).put("actualEvidence",p.copy(evidence)).put("observedCompletions",observed)
                 .put("reevaluatedPlan",p.copy(plan)).put("reportedCompletionConflicts",JSONArray().apply{
                     val procedures=actual.getJSONArray("procedures");for(i in 0 until procedures.length()){
                         val row=procedures.getJSONObject(i);if(row.getJSONArray("reportedCompletionConflicts").length()>0)

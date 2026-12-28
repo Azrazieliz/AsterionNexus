@@ -463,9 +463,13 @@ internal object NexusAnimationSequence {
             // Knowledge construction across the authored film, rather than
             // resampling its thematic/material identity on every cut. A cut
             // changes direction and camera, not the underlying selected file.
-            val stableScene=if(!authoredMotion&&layout.optString("appearanceMemory")=="observed-causal-appearance-regions/1"&&take.studioBrief!=null&&selected.isNotEmpty()){
-                NexusArtworkKnowledge.prepare(c,selected,p.digest(take.seed+"/film-construction"),NexusArtworkPlan(),signal,"E04").construction
+            val stablePrepared=if(!authoredMotion&&layout.optString("appearanceMemory")=="observed-causal-appearance-regions/1"&&take.studioBrief!=null&&selected.isNotEmpty()){
+                NexusArtworkKnowledge.prepare(c,selected,p.digest(take.seed+"/film-construction"),NexusArtworkPlan(),signal,"E04")
             }else null
+            var methodology:NexusMethodologyProduction.VisualExecution?=null
+            fun methodPlan(args:JSONObject):JSONObject=JSONObject(native.request(args.put("method","nativeMethodologyTask")
+                .put("expected",pin.revision).toString()))
+
             var unseen=0L;var opaque=true
             val proof=parent?.let{it.codec.open(it.file,it.digest)}.use{prior->
                 codec.write(animation,::pictureRoom){sink->
@@ -556,7 +560,12 @@ internal object NexusAnimationSequence {
                     val openingOnly=draft?.needsOpening(i,identity!=null)==true
                     if(draft!=null&&i!=draft.index&&!openingOnly)continue
                     val semantic=if(take.studioBrief!=null&&selected.isNotEmpty()&&(prior==null||shot.id==take.reviseOnly)){
-                        val construction=stableScene?.let{JSONObject(it.toString())}?:NexusArtworkKnowledge.prepare(c,selected,p.digest(take.seed+"/"+shot.id+"/construction"),NexusArtworkPlan(),signal,"E04").construction
+                        val prepared=stablePrepared?:NexusArtworkKnowledge.prepare(c,selected,p.digest(take.seed+"/"+shot.id+"/construction"),NexusArtworkPlan(),signal,"E04")
+                        val construction=JSONObject(prepared.construction.toString())
+                        if(methodology==null&&route==null&&approvedTask==null&&draft==null&&prior==null){
+                            prepared.methodologySource?.let{source->methodology=NexusMethodologyProduction.VisualExecution(source,checkNotNull(construction.optJSONObject("methodologyProcedure")))}
+                        }
+                        methodology?.let{construction.put("methodologyProcedure",it.guidance())}
                         construction.put("shot",JSONObject().put("direction",shot.instruction).put("frames",shot.frames).put("fps",take.fps))
                         if(phaseSources.isNotEmpty())construction.put("authoredMotionPhaseIntent",NexusMotionPhaseCooperation.context(phaseSources))
                         construction
@@ -749,6 +758,12 @@ internal object NexusAnimationSequence {
                         .apply{if(directionalWindows>0)put("directionalMotionAlignment",JSONObject().put("acceptedWindows",directionalWindows).put("heldoutRegionalDirectionalLossBefore",heldoutDirectionalBefore).put("heldoutRegionalDirectionalLossAfter",heldoutDirectionalAfter).put("sourceWindowAlignmentOnly",true))}
                         .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())
                         .apply{semantic?.let{put("nativeConstructionDigest",p.digest(it))};if(detail!=null)put("temporalDetail",JSONObject().put("windows",detailWindows).put("digest",p.hex(detailDigest.digest()))) }))
+                    methodology?.let{state->
+                        val evidence=shotEvidence.getJSONObject(shotEvidence.length()-1)
+                        state.advanceObserved("render-shot-"+(i+1),JSONObject().put("shot",shot.id).put("rgbaSha256",evidence.getString("rgbaSha256")),
+                            JSONObject().put("renderedShotCount",i+1).put("renderedFrames",done).put("fps",take.fps)
+                                .put("coverageGaps",unseen),::methodPlan)
+                    }
                 }
                 prior?.finish()
                 }
@@ -756,6 +771,12 @@ internal object NexusAnimationSequence {
             report("Checking the picture clock and every frame")
             require(animation.length()<=maximum)
             codec.readback(animation,proof){signal.throwIfCanceled()}
+            methodology?.let{state->
+                state.advanceObserved("verify-film-clock",JSONObject().put("orderedRgbaSha256",p.hex(proof)),
+                    JSONObject().put("filmClockVerified",true).put("renderedFrames",pictureCount).put("fps",take.fps),::methodPlan)
+                record.put("methodologyExecution",state.receipt())
+            }
+
             if(draft!=null){
                 NexusPhoneBudget.ready(c,signal)
                 NexusAnimationDraft.save(base,key,take.shots[draft.index],codec,animation,proof,binding,

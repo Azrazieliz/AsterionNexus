@@ -13,7 +13,8 @@ internal object NexusKnowledgeCapabilities {
 
     fun current(row:JSONObject):Boolean=row.optJSONObject("signedCapabilities")?.let{
         it.optString("schema")=="nexus.knowledge-capabilities/1"&&
-            listOf("namespace","revision","profile","sha256","manifestChunk").all{key->it.opt(key)==row.opt(key)}
+            listOf("namespace","revision","profile","sha256","manifestChunk").all{key->it.opt(key)==row.opt(key)}&&
+            (row.optString("profile")!="K02"||it.optJSONObject("fields")?.optBoolean("sourceProcedureInspected")==true)
     }==true
 
     fun inspect(native:NativePackage,pin:NexusPrivateReviewSource.Binding,manifest:String,
@@ -58,13 +59,22 @@ internal object NexusKnowledgeCapabilities {
         val fields=JSONObject()
         when(pin.profile){
             "K02"->{
-                fields.put("writtenPolicyInspected",true)
+                fields.put("writtenPolicyInspected",true).put("sourceProcedureInspected",true)
                 if(exports.has("methodology.evaluate-written")){
                 val policy=member("/payload/data/methodology/writtenPolicy") as? JSONObject
                 val source=policy?.optString("source").orEmpty()
                 val rules=policy?.optJSONArray("rules")
-                if(source.isNotBlank()&&(rules?.length()?:0)>0)
-                    fields.put("writtenSourceSha256",p.digest(source)).put("writtenRuleCount",rules!!.length())
+                if(source.isNotBlank()&&(rules?.length()?:0)>0){
+                    val digest=p.digest(source)
+                    fields.put("writtenSourceSha256",digest).put("writtenRuleCount",rules!!.length())
+                    if(exports.has("methodology.plan-procedure")){
+                        val intent=member("/payload/data/authoredProcedureIntent") as? JSONObject
+                        if(intent!=null&&intent.optString("schema")=="asterion.creator-authored-procedure-synthesis/3"&&
+                            intent.optString("sourceRoot")==digest&&intent.opt("canonicalTruth")==false&&
+                            intent.opt("independentlyAccepted")==false&&(intent.optJSONArray("procedures")?.length()?:0)>0)
+                            fields.put("sourceProcedureAvailable",true)
+                    }
+                }
                 }
             }
             "K03"->(member("/payload/content/theme.versions") as? JSONArray)?.let{fields.put("themeVersionCount",it.length())}
@@ -85,7 +95,7 @@ internal object NexusKnowledgeCapabilities {
         // Only derived factual fields. Never restore a review/admission,
         // canonical association, quality judgment or source authorization.
         for(key in listOf("writtenSourceSha256","writtenRuleCount","writtenPolicyInspected",
-            "themeVersionCount","styleGrammarCount","styleIllustrationCount")){
+            "themeVersionCount","styleGrammarCount","styleIllustrationCount","sourceProcedureAvailable","sourceProcedureInspected")){
             if(fields.has(key))row.put(key,fields.get(key))
             else row.remove(key)
         }

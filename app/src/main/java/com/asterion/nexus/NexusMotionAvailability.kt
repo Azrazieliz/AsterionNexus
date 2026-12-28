@@ -12,6 +12,9 @@ internal object NexusMotionAvailability {
     private val fields=listOf("motionCapabilitiesInspected","motionDriverCount","responsiveMotion","temporalMotion",
         "visual","motionPhaseIntent","motionPhaseSourceRoot")
 
+    fun current(row:JSONObject):Boolean=row.optBoolean("motionCapabilitiesInspected")&&
+        row.optString("motionCapabilitiesManifest").let{it.isNotBlank()&&it==row.optString("manifestChunk")}
+
     internal fun classify(exports:JSONObject,drivers:JSONObject,attached:JSONObject?,study:JSONObject?,phase:JSONObject?):JSONObject{
         val responsive=exports.has("motion.respond")&&NexusResponsiveMotion.hasResponsive(drivers)
         val temporal=exports.has("motion.sample-timeline")&&NexusResponsiveMotion.hasTemporal(drivers)||
@@ -73,6 +76,6 @@ internal object NexusMotionAvailability {
     internal fun apply(row:JSONObject,observed:JSONObject):JSONObject{
         require(observed.getBoolean("motionCapabilitiesInspected"))
         for(field in fields){if(observed.has(field))row.put(field,observed.get(field))else row.remove(field)}
-        return row
+        return row.put("motionCapabilitiesManifest",row.getString("manifestChunk"))
     }
 }

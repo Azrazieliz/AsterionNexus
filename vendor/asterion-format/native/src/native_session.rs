@@ -1679,6 +1679,18 @@ impl NativeSession {
             "nativeCanvas"=>self.canvas(&q,&mut b,cancel.clone()),
             "nativeAnimationSequence"=>self.animation_sequence(&q,&mut b,cancel.clone()),
             "nativeWritingSection"=>self.writing_section(&q,&mut b,cancel.clone()),
+            "nativeMethodologyTask"=>{
+                let manifest=&self.source.reader.manifest().manifest;
+                if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
+                    q["expected"]!=self.source.revision()||!manifest.dependencies.is_empty()||
+                    !matches!(manifest.profile,Some(Profile::Executable(3|4))){
+                    return Err("E_PERMISSION: current signed Geometry or Animation task required".into())
+                }
+                let source=q["source"].as_str().ok_or("E_TYPE: exact Methodology source")?;
+                let result=crate::native_program::methodology_procedure::plan(source,&q["intent"],&q["facts"],&q["completed"],&mut b)?;
+                b.output(&result)?;Ok(result)
+            },
+
             "nativeWrittenMethodologyLiteral"=>self.written_methodology_literal(&q,&mut b,cancel.clone()),
             "nativeTextSpecialistPlan"=>self.text_specialist_plan(&q,&mut b),
             "nativeIdentificationEvidence" if q.get("timeline").is_some()=>self.identification_frame(&q,&mut b,cancel.clone()),

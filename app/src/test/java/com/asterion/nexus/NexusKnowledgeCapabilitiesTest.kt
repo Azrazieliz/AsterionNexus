@@ -11,7 +11,7 @@ class NexusKnowledgeCapabilitiesTest{
     private fun summary()=row().put("schema","nexus.knowledge-capabilities/1")
         .put("exports",JSONArray().put("methodology.evaluate-written"))
         .put("signedDependencies",JSONArray()).put("fields",JSONObject()
-            .put("writtenSourceSha256","observed").put("writtenRuleCount",7).put("writtenPolicyInspected",true))
+            .put("writtenSourceSha256","observed").put("writtenRuleCount",7).put("writtenPolicyInspected",true).put("sourceProcedureInspected",true))
     @Test fun exactMetadataRecoveryDoesNotAdmitOrAccept(){
         val observed=NexusKnowledgeCapabilities.apply(row().put("qualityAccepted",false),summary())
         assertTrue(NexusKnowledgeCapabilities.current(observed))

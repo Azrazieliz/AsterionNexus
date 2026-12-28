@@ -111,8 +111,9 @@ internal object NexusIntegratedResults {
         runCatching{NexusKnowledgeObservationQueue.enqueue(c,id,bytes)}
     }
     fun retain(c:Context,pin:NexusPrivateReviewSource.Binding,native:NativePackage,raw:String,
-               signal:CancellationSignal=CancellationSignal(),delivery:Delivery=Delivery(pin)){
-        try{retainChecked(c,pin,native,raw,signal,delivery)}catch(failure:IOException){throw failure}
+               signal:CancellationSignal=CancellationSignal(),delivery:Delivery=Delivery(pin),
+               observedGeometry:((JSONObject,File,JSONObject)->Unit)?=null){
+        try{retainChecked(c,pin,native,raw,signal,delivery,observedGeometry=observedGeometry)}catch(failure:IOException){throw failure}
         catch(failure:NexusIntegratedExecutables.OrdinaryEditionChanged){throw failure}
         catch(failure:Exception){throw IOException("The output was generated, but could not be retained: "+failure.message,failure)}
     }
@@ -137,7 +138,8 @@ internal object NexusIntegratedResults {
     }
 
     private fun retainChecked(c:Context,pin:NexusPrivateReviewSource.Binding,native:NativePackage,raw:String,signal:CancellationSignal,
-                              delivery:Delivery,geometry:NexusGeometryRetained.Proof?=null){
+                              delivery:Delivery,geometry:NexusGeometryRetained.Proof?=null,
+                              observedGeometry:((JSONObject,File,JSONObject)->Unit)?=null){
         signal.throwIfCanceled()
         require(pin.kind=="integrated"&&pin.profile in NexusIntegratedExecutables.profiles&&raw.length<=METADATA&&p.utf8(raw).size<=METADATA)
         val output=JSONObject(raw)
@@ -304,6 +306,16 @@ internal object NexusIntegratedResults {
                 NexusGeometryRetained.checkGlb(File(directory,NexusGeometryRetained.FILE),geometry.bytes,signal::throwIfCanceled)
             }
             if(pin.profile=="E03"&&output.has("geometryStudio")){
+                observedGeometry?.let{observe->
+                    require(files.length()==1)
+                    val exact=files.getJSONObject(0)
+                    val artifact=output.getJSONArray("artifacts").getJSONObject(0)
+                    require(exact.getString("sha256")==artifact.getString("sha256")&&exact.getLong("bytes")==artifact.getLong("size"))
+                    val file=File(directory,exact.getString("file"))
+                    NexusGeometryRetained.checkGlb(file,exact.getLong("bytes"),signal::throwIfCanceled)
+                    observe(output,file,exact)
+                }
+
                 // A portable GLB is not the native editable construction.
                 // Keep every real generated record inside the same atomic
                 // result transaction; the private sidecar is never a user

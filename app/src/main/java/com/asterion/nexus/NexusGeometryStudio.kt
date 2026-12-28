@@ -129,6 +129,11 @@ internal object NexusGeometryProduction {
                 .ifBlank{"Construct an editable 3D model from the selected original references."}}
             val delivery=NexusIntegratedResults.Delivery(pin,project,outputId=outputId)
             val saved=NexusVisualKnowledge.read(c,pin,signal){native->
+                val procedure=prepared?.methodologySource?.let{source->
+                    NexusMethodologyProduction.VisualExecution(source,checkNotNull(checkNotNull(prepared).construction.optJSONObject("methodologyProcedure")))
+                }
+                fun methodPlan(args:JSONObject):JSONObject=JSONObject(native.request(args.put("method","nativeMethodologyTask")
+                    .put("expected",pin.revision).toString()))
                 val role=edition(native,pin,constructionNodes(prepared?.construction),originals.isNotEmpty())
                 val inputs=p.copy(role.defaults).put("instruction",direction)
                     .put("nativeConstruction",prepared?.construction?:JSONObject.NULL)
@@ -162,6 +167,8 @@ internal object NexusGeometryProduction {
                 require(artifact.getString("mime")==NexusGeometryRetained.MIME&&
                     artifact.getString("namespace")==pin.namespace&&artifact.getString("revision")==pin.revision&&
                     p.sha.matches(artifact.getString("sha256")))
+                procedure?.advanceObserved("construct-model",JSONObject().put("artifactSha256",artifact.getString("sha256")).put("operation",role.operation),
+                    JSONObject().put("artifactBytes",artifact.getLong("size")).put("modelAvailable",true),::methodPlan)
                 response.put("geometryStudio",JSONObject().put("schema","nexus.geometry-studio/1")
                     .put("operation",role.operation).put("seed",seed).put("knowledge",prepared?.evidence?:JSONArray())
                     .put("job",outputId).put("requestDigest",requestDigest)
@@ -173,7 +180,12 @@ internal object NexusGeometryProduction {
                     }}
                     .put("typedOnlyCharacterReferencesDueToViewCapacity",references?.typedOnly?:JSONArray()).put("independentQualityVerified",false))
                 progress("Retaining the verified GLB")
-                NexusIntegratedResults.retain(c,pin,native,response.toString(),signal,delivery)
+                NexusIntegratedResults.retain(c,pin,native,response.toString(),signal,delivery,
+                    observedGeometry=procedure?.let{state->{output:JSONObject,_:java.io.File,exact:JSONObject->
+                        state.advanceObserved("verify-glb",JSONObject().put("artifactSha256",exact.getString("sha256")),
+                            JSONObject().put("glbFramingVerified",true).put("artifactBytes",exact.getLong("bytes")),::methodPlan)
+                        output.getJSONObject("geometryStudio").put("methodologyExecution",state.receipt())
+                    }})
                 val uri=android.net.Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
                     .appendPath("E03").appendPath(delivery.outputId).appendPath(NexusGeometryRetained.FILE).build()
                 val (item,file)=NexusIntegratedResults.resolve(c,uri)

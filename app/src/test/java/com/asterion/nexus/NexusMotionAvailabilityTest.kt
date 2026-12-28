@@ -10,11 +10,12 @@ class NexusMotionAvailabilityTest {
         .put("basis","finite-linear").put("effect","displacement").put("target","screen/0/1")
         .put("frame",frame).put("units","frame-fraction")
     private fun row(observed:JSONObject)=NexusMotionAvailability.apply(JSONObject().put("profile","K06")
-        .put("qualityAccepted",false).put("independentCreatorAdmitted",false),observed)
+        .put("manifestChunk","a".repeat(64)).put("qualityAccepted",false).put("independentCreatorAdmitted",false),observed)
     @Test fun ordinaryAuthoredMotionIsSelectableAndExecutesOnActualE04Clock(){
         val d=JSONObject().put("track",driver())
         val exports=JSONObject().put("motion.sample-timeline",JSONObject())
         val selected=row(NexusMotionAvailability.classify(exports,d,null,null,null))
+        assertTrue(NexusMotionAvailability.current(selected))
         assertTrue(NexusMotionPhaseCooperation.hasTrajectory(selected))
         assertTrue(NexusResponsiveMotion.accepts(selected))
         assertFalse(selected.getBoolean("qualityAccepted"))

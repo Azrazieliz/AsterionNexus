@@ -141,8 +141,17 @@ internal object NexusKnowledgeFiles {
 
     /** Worker-side explicit use of a retained revision. Unlike plain
      * metadata this may open native bytes and restore a missing exact file. */
-    internal fun operationalMetadata(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject=
-        recoverSignedCapabilities(c,metadata(c,pin),signal)
+    internal fun operationalMetadata(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject{
+        val row=metadata(c,pin)
+        if(pin.profile=="K07")return row
+        val recovered=recoverSignedCapabilities(c,row,signal)
+        return when(pin.profile){
+            "K05"->inspectArtistCapabilities(c,recovered,signal)
+            "K06"->if(NexusMotionAvailability.current(recovered))recovered else
+                recordMotionInspection(c,pin,recovered.getString("manifestChunk"),NexusMotionAvailability.inspect(c,recovered,signal))
+            else->recovered
+        }
+    }
 
     fun binding(row:JSONObject)=NexusPrivateReviewSource.Binding("knowledge",row.getString("sha256"),
         row.getString("namespace"),row.getString("profile"),row.getString("revision"),row.getString("sha256"),row.getLong("bytes"))
@@ -391,13 +400,20 @@ internal object NexusKnowledgeFiles {
                         report.getString("namespace")==pin.namespace&&report.getString("revision")==pin.revision&&
                         report.getString("profile")==pin.profile&&report.getLong("ignoredTailBytes")==0L&&
                         report.getLong("physicalBytes")==pin.bytes&&report.getLong("committedBytes")==pin.bytes)
-                    require(JSONObject(native.request("""{"method":"derivativeValidate"}""")).getString("state")=="structurally-admissible")
+                    val structure=JSONObject(native.request("""{"method":"derivativeValidate"}"""))
+                    require(structure.getString("state")=="structurally-admissible")
                     if(row.optBoolean("visual"))NexusVisualKnowledge.checkOperation(native,pin.profile)
+                    if(pin.profile=="K05"){
+                        NexusArtistKnowledgeStatus.merge(row,NexusArtistKnowledgeStatus.capabilities(structure,pin.revision,row.getString("manifestChunk")))
+                    }
+                    if(pin.profile=="K06"){
+                        NexusMotionAvailability.apply(row,NexusMotionAvailability.fromNative(native,pin.namespace,pin.revision,row.getString("manifestChunk")))
+                    }
                     if(!NexusKnowledgeCapabilities.current(row)){
                         val summary=NexusKnowledgeCapabilities.fromVerified(native,pin,row.getString("manifestChunk"),signal)
                         NexusKnowledgeCapabilities.apply(row,summary)
-                        save(c,File(dir,pin.sha+".json"),row)
                     }
+                    save(c,File(dir,pin.sha+".json"),row)
                 }
                 signal.throwIfCanceled()
                 save(c,head,row)

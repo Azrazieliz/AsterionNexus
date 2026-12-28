@@ -898,7 +898,14 @@ Complete draft:
                     },Err(e)=>return Err(e)
                 }
             }
-            let procedure_receipt=if q["sourceProcedureExecution"]=="observed-native/1"{
+            let procedure_receipt=if q["sourceProcedureExecution"]=="observed-native/1"&&q["sourceProcedureReplay"]["state"]=="resource-pending"{
+                // Preserve a previously retained baseline rather than
+                // silently introducing a new successful procedure on replay.
+                let pending=&q["sourceProcedureReplay"];
+                if pending["schema"]!="asterion.writing-source-procedure-execution/1"||pending["qualityAccepted"]!=false||
+                    pending["canonicalWrite"]!=false{return Err("E_INTEGRITY: exact procedure pending receipt".into())}
+                pending.clone()
+            }else if q["sourceProcedureExecution"]=="observed-native/1"{
                 let old=b.limits.work;
                 b.limits.work=b.work.saturating_add(old.saturating_sub(b.work)/3);
                 let execution=b.with_memory_cap(b.limits.memory_bytes/3,|b|procedure_execution::execute(self,q,&request,&observed,b,&cancel));

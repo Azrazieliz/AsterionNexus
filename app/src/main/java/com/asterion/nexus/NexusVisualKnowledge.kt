@@ -74,7 +74,7 @@ internal object NexusVisualKnowledge {
     fun list(c:Context,consumer:String="E09",signal:CancellationSignal=CancellationSignal(),responsiveRig:Boolean=false,typedConstruction:Boolean=false,unavailable:()->Unit={}):List<JSONObject>{
         val entries=files.entries(c,signal,unavailable)
         val available=entries.map{row->
-            if(consumer=="E04"&&row.optString("profile")=="K06"&&!row.optBoolean("motionCapabilitiesInspected"))try{
+            if(consumer=="E04"&&row.optString("profile")=="K06"&&!NexusMotionAvailability.current(row))try{
                 val observed=NexusMotionAvailability.inspect(c,row,signal)
                 files.recordMotionInspection(c,files.binding(row),row.getString("manifestChunk"),observed)
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
