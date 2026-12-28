@@ -198,6 +198,19 @@ internal object NexusDownloadV11Web : Adapter {
         }
         return static
     }
+    // A weak unchanged static shell should not trigger a second browser
+    // observation on every wake. This is only a temporary negative hint,
+    // never an admission, a permanent skip or a completion witness.
+    private val catalogueRechecks=object:LinkedHashMap<String,Long>(64,0.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Long>?)=size>256
+    }
+    private fun mayRecheck(signature:String):Boolean=synchronized(catalogueRechecks){
+        val now=android.os.SystemClock.elapsedRealtime()
+        val prior=catalogueRechecks[signature]
+        if(prior!=null&&now-prior in 0 until 300_000L)false
+        else{catalogueRechecks[signature]=now;true}
+    }
+
     private data class Card(val url:String,val title:String,val id:String?=null,val cover:String?=null)
     private fun cards(doc:Document,source:Source,r:JSONObject):List<Card>{
         val seen=linkedMapOf<String,Card>()
@@ -221,6 +234,85 @@ internal object NexusDownloadV11Web : Adapter {
         }
         return seen.values.toList()
     }
+    private fun declaredCatalogueCounts(doc:Document)=structured(doc).filter{"ItemList" in types(it)}.mapNotNull{
+        opt(it,"numberOfItems")?.toLongOrNull()?.takeIf{n->n>=0}
+    }.distinct()
+
+    private data class Supplement(val catalog:AdaptiveCatalog?,val unresolved:Boolean)
+    private fun supplement(context:Context,source:Source,address:String,root:String,doc:Document,
+                           found:List<Card>,recipes:NexusDownloadV11RecipeMemory.Session,
+                           total:Long?,observedWorks:Set<String>,initial:AdaptiveProviderEngine.Continuation,
+                           stop:()->Boolean):Supplement?{
+        val saved=recipes.candidates().filter{it.listingSelector!=null}
+        if(saved.isEmpty())return null
+        val transport=transport(context,source,stop)
+        val staticEngine=AdaptiveProviderEngine(transport,null,{samePublisher(source.url,it)})
+        val generic=found.map{it.url}.toSet()
+        val known=staticEngine.observedListing(doc,saved)
+        val observed=(observedWorks+generic.map(::digest)).size.toLong()
+        val missingRoute=known.isEmpty()&&(total==null||observed<total)
+        if(!missingRoute&&!NexusDownloadV11CatalogueCoverage.needsSupplement(generic,known,total,observed,initial))return null
+        // Reuse the fetched page. Let the learned selector establish a
+        // supplemental roster on that exact page, not a fresh default URL.
+        var selected=doc
+        val signature=digest(listOf(source.module,source.id,root,address,saved.toString(),generic.sorted().toString(),
+            known.sorted().toString(),initial.toString(),total.toString()).joinToString("\n"))
+        if(generic.containsAll(known)&&(missingRoute||initial.address==null)&&mayRecheck(signature)){
+            val rendered=try{
+                NexusDownloadV11Rendered.page(context,source.url,address,stop){fresh->
+                    val freshLearned=staticEngine.observedListing(fresh,saved)
+                    !generic.containsAll(freshLearned)
+                }
+            }catch(e:Exception){active(stop);null}
+            if(rendered!=null){
+                selected=rendered
+                synchronized(catalogueRechecks){catalogueRechecks.remove(signature)}
+            }
+        }
+        // In particular do not expend verification on the same generic
+        // cards again when the verified route has contributed nothing.
+        val expected=staticEngine.observedListing(selected,saved)-generic
+        if(expected.isEmpty())return null
+        // Prefer the verified selectors which actually observe missing
+        // rows. A stale narrow recipe must not win just because it can
+        // still resolve the one generic bookmark.
+        val useful=saved.sortedByDescending{(staticEngine.observedListing(selected,listOf(it))-generic).size}
+        val evidence=object:AdaptiveEvidence by transport{
+            override fun page(url:String)=if(AdaptiveProviderUrl.sameSelection(address,url))selected else transport.page(url)
+            // This root has already been observed; detail pages can still
+            // use the normal authorized renderer and independent probes.
+            override fun rendered(url:String)=if(AdaptiveProviderUrl.sameSelection(address,url))null else transport.rendered(url)
+        }
+        val probe=AdaptiveProbePass(evidence,{!stop()})
+        val engine=AdaptiveProviderEngine(probe,null,{samePublisher(source.url,it)})
+        var combined:AdaptiveCatalog?=null
+        val covered=generic.toMutableSet()
+        for(route in useful){
+            active(stop)
+            if(covered.containsAll(staticEngine.observedListing(selected,listOf(route))))continue
+            val result=try{
+                AdaptiveGalleryAdapter.retainedCatalog(engine.catalog(address,listOf(route),continuation=address!=root))
+            }catch(e:Exception){active(stop);null}?:continue
+            if(result.recipe.listingSelector==null||result.verifiedRoutes.isEmpty())continue
+            covered.addAll(result.entries.map{it.url})
+            val previous=combined
+            combined=if(previous==null)result else{
+                val next=NexusDownloadV11CatalogueCoverage.reconcileCatalogue(
+                    AdaptiveProviderEngine.Continuation(previous.next,previous.continuationBlocked,previous.explicitEnd),
+                    AdaptiveProviderEngine.Continuation(result.next,result.continuationBlocked,result.explicitEnd))
+                val verified=previous.verifiedRoutes+result.verifiedRoutes
+                previous.copy(entries=(previous.entries+result.entries).distinctBy{it.url},
+                    routes=previous.routes+result.routes.filterKeys{it !in previous.verifiedRoutes||it in result.verifiedRoutes},
+                    verifiedRoutes=verified,samples=verified.size,next=next.address,
+                    continuationBlocked=next.blocked,explicitEnd=next.explicitEnd)
+            }
+            if(covered.containsAll(expected))break
+        }
+        active(stop)
+        combined?.let(recipes::catalogue)
+        return Supplement(combined,!covered.containsAll(expected))
+    }
+
     internal data class Candidate(val locator:String,val key:String,val mime:String,val sourcePage:String,val bytes:Long?,val sha:String?,
                                  val label:String?,val role:String?,val language:String?,val duration:Double?,val relativePath:String?=null,val volumeOrdinal:Int?=null,val version:String?=null,val resourceIdentity:String?=null,val requiredRelativePath:Boolean=true,
                                  val width:Int?=null,val height:Int?=null,val observedTag:String?=null)
@@ -755,12 +847,34 @@ internal object NexusDownloadV11Web : Adapter {
                 found=adaptive.entries.map{Card(it.url,it.title,cover=it.preview?.takeIf(::safe))}
                 learnedNext=AdaptiveProviderEngine.Continuation(adaptive.next,adaptive.continuationBlocked,adaptive.explicitEnd)
             }
+            // A single generic bookmark does not establish coverage of a
+            // learned section. Supplement it with the section's independently
+            // sampled listing, and resolve every added card through ordinary
+            // work inspection before it can be acquired.
+            if(exactSelection==null&&found.isNotEmpty()&&learnedNext==null){
+                val genericNext=opt(r,"nextSelector")?.let{selector->
+                    val links=doc.select(selector).mapNotNull{stable(doc.location(),it.attr("href"))}.distinct()
+                    if(links.size>1)AdaptiveProviderEngine.Continuation(blocked=true)
+                    else AdaptiveProviderEngine.Continuation(links.singleOrNull(),explicitEnd=links.isEmpty()&&r.optBoolean("completeHistory"))
+                }?:observedContinuation(doc,source,true)
+                val count=declaredCatalogueCounts(doc).singleOrNull()?:declaredTotal
+                val additional=supplement(context,source,address,root,doc,found,recipes,count,observedWorks,genericNext,stop)
+                if(additional!=null){
+                    val learned=additional.catalog
+                    if(learned!=null){
+                        found=(found+learned.entries.filter{safe(it.url)&&samePublisher(source.url,it.url)}.map{
+                            Card(it.url,it.title,cover=it.preview?.takeIf(::safe))
+                        }).distinctBy(Card::url)
+                        learnedNext=NexusDownloadV11CatalogueCoverage.reconcileCatalogue(genericNext,
+                            AdaptiveProviderEngine.Continuation(learned.next,learned.continuationBlocked,learned.explicitEnd))
+                    }
+                    if(additional.unresolved)learnedNext=AdaptiveProviderEngine.Continuation(blocked=true)
+                }
+            }
             val signature=digest(found.map{it.url}.distinct().sorted().joinToString("\n"))
             val pageKey=digest(address)
             val repeatedPage=pageKey in visitedPages
-            val observedCounts=structured(doc).filter{"ItemList" in types(it)}.mapNotNull{row->
-                opt(row,"numberOfItems")?.toLongOrNull()?.takeIf{it>=0}
-            }.distinct()
+            val observedCounts=declaredCatalogueCounts(doc)
             if(observedCounts.size>1)totalConflict=true
             else observedCounts.singleOrNull()?.let{total->
                 if(declaredTotal!=null&&declaredTotal!=total)totalConflict=true else declaredTotal=total
