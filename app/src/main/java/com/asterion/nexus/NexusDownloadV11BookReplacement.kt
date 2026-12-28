@@ -171,9 +171,9 @@ internal object NexusDownloadV11BookReplacement {
             // of later discovery revisions or successor replacement.
             if(!store.retireBookPredecessor(work,old,newer,result))return
             if(result.path.isNotEmpty()){
-                FgTeraboxSearchIndex(c,cloud,old.account,null).use{it.noteFileDeparture(old.account,result.path,old.remoteId,old.bytes,old.checksum)}
-                if(!reg.retireBookAppendLocation(old.account,old.remoteId,old.sha256,old.bytes,old.checksum,newer.sha256,key,result.path))
-                    j.put("registryLocationRetained",true)
+                if(reg.retireBookAppendLocation(old.account,old.remoteId,old.sha256,old.bytes,old.checksum,newer.sha256,key,result.path,result.observedAt))
+                    FgTeraboxSearchIndex(c,cloud,old.account,null).use{it.noteFileDeparture(old.account,result.path,old.remoteId,old.bytes,old.checksum)}
+                else j.put("registryLocationRetained",true)
             }else j.put("registryLocationRetained",true)
             j.put("state",result.cause.terminal);save(c,key,j)
         }

@@ -108,9 +108,9 @@ internal object NexusDownloadV11MediaReplacement {
             // local index or Registry cleanup does not re-open deletion.
             if(!store.retireMediaPredecessor(work,member,old,next,result))return
             if(result.path.isNotEmpty()){
-                FgTeraboxSearchIndex(c,cloud,old.account,null).use{it.noteFileDeparture(old.account,result.path,old.remoteId,old.bytes,old.checksum)}
-                if(!reg.retireMediaEditionLocation(old.account,old.remoteId,old.sha256,old.bytes,old.checksum,next.sha256,key,result.path))
-                    j.put("registryLocationRetained",true)
+                if(reg.retireMediaEditionLocation(old.account,old.remoteId,old.sha256,old.bytes,old.checksum,next.sha256,key,result.path,result.observedAt))
+                    FgTeraboxSearchIndex(c,cloud,old.account,null).use{it.noteFileDeparture(old.account,result.path,old.remoteId,old.bytes,old.checksum)}
+                else j.put("registryLocationRetained",true)
             }else j.put("registryLocationRetained",true)
             j.put("state",result.cause.terminal);save(c,module,key,j)
         }

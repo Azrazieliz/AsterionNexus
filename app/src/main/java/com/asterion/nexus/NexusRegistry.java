@@ -3169,8 +3169,8 @@ public final class NexusRegistry {
     }
     /** Withdraw only the exact previously reconciled location, not a moved
      * or replaced object that happens to retain the same provider ID. */
-    boolean retireBookAppendLocation(String account,long oldId,String oldSha,long bytes,String md5,String newSha,String operation,String expectedPath){
-        return retireVerifiedEditionLocation(account,oldId,oldSha,bytes,md5,newSha,operation,expectedPath,false);
+    boolean retireBookAppendLocation(String account,long oldId,String oldSha,long bytes,String md5,String newSha,String operation,String expectedPath,long absentObservedAt){
+        return retireVerifiedEditionLocation(account,oldId,oldSha,bytes,md5,newSha,operation,expectedPath,absentObservedAt,false);
     }
     /** Same exact A/V samples and presentation timeline, verified additional
      * track only. Keep the old recording lineage and migrate unambiguous
@@ -3248,12 +3248,12 @@ public final class NexusRegistry {
         if(revision.md5!=null)return hasExplicitMediaTrackChoice(sha,account,new com.openlocal.office.core.FgCloudRevision.Selection(revision.path,revision.objectId,revision.size,revision.modified));
         return false;
     }
-    boolean retireMediaEditionLocation(String account,long oldId,String oldSha,long bytes,String md5,String newSha,String operation,String expectedPath){
-        return retireVerifiedEditionLocation(account,oldId,oldSha,bytes,md5,newSha,operation,expectedPath,true);
+    boolean retireMediaEditionLocation(String account,long oldId,String oldSha,long bytes,String md5,String newSha,String operation,String expectedPath,long absentObservedAt){
+        return retireVerifiedEditionLocation(account,oldId,oldSha,bytes,md5,newSha,operation,expectedPath,absentObservedAt,true);
     }
-    private boolean retireVerifiedEditionLocation(String account,long oldId,String oldSha,long bytes,String md5,String newSha,String operation,String expectedPath,boolean media){
+    private boolean retireVerifiedEditionLocation(String account,long oldId,String oldSha,long bytes,String md5,String newSha,String operation,String expectedPath,long absentObservedAt,boolean media){
         requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
-        if(expectedPath==null||!expectedPath.startsWith("/"))return false;
+        if(expectedPath==null||!expectedPath.startsWith("/")||absentObservedAt<=0)return false;
         String kind=media?"media_edition_supersedes":"book_append_supersedes";
         String progress=media?"watch":"read",archive=media?"media_retired_cloud_progress":"book_retired_cloud_progress";
         Database helper=new Database(app);SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
@@ -3268,6 +3268,10 @@ public final class NexusRegistry {
             if(exists(db,"SELECT 1 FROM remote_locations WHERE account=? AND fs_id=?",account,Long.toString(oldId))&&
                 !exists(db,"SELECT 1 FROM remote_locations WHERE account=? AND fs_id=? AND sha256=? AND bytes=? AND remote_md5=? AND pinned=0 AND path=?",account,Long.toString(oldId),oldSha,Long.toString(bytes),md5,expectedPath))return false;
             if(exists(db,"SELECT 1 FROM remote_content_proofs WHERE account=? AND fs_id=? AND NOT (sha256=? AND bytes=? AND md5=?)",exact))return false;
+            // A fresh exact readback after the old absence may mean the
+            // owner restored the prior copy. Preserve that new proof and
+            // do not remove its current catalogue entry on stale evidence.
+            if(exists(db,"SELECT 1 FROM remote_content_proofs WHERE account=? AND fs_id=? AND verified_at>?",account,Long.toString(oldId),Long.toString(absentObservedAt)))return false;
             db.execSQL("CREATE TABLE IF NOT EXISTS "+archive+" AS SELECT * FROM cloud_progress WHERE 0");
             db.execSQL("INSERT INTO "+archive+" SELECT * FROM cloud_progress WHERE scope=? AND kind=? AND identity LIKE ?",new Object[]{account,progress,account+":"+oldId+":%"});
             db.delete("cloud_progress","scope=? AND kind=? AND identity LIKE ?",new String[]{account,progress,account+":"+oldId+":%"});
