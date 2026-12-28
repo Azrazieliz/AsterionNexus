@@ -142,6 +142,14 @@ internal object NexusLayeredSound {
             }.also{NexusKnowledgeFiles.requireStudySelection(c,it)}
         }
         plan.voices.forEach{character(it)}
+        val selectedMethods=(prepared.mapNotNull{it.layer.direction.methodologySha}+plan.voices.mapNotNull{it.direction.methodologySha}).toSet()
+        val methods=if(selectedMethods.isEmpty())emptyList()else NexusAudioMethodology.choices(c,plan.project,signal)
+        fun methodology(sha:String?):JSONObject?=sha?.let{
+            requireNotNull(methods.singleOrNull{row->row.optString("sha256")==it}){
+                "The exact Methodology selected for a saved direction changed. Choose an updated direction."
+            }
+        }
+        selectedMethods.forEach{methodology(it)}
         retain(c,plan)
         val stems=mutableListOf<NexusIntegratedResults.Saved>()
         val inputs=mutableListOf<NexusRetainedSoundMix.Layer>()
@@ -152,7 +160,7 @@ internal object NexusLayeredSound {
             current();val selected=checkNotNull(voicePin);val d=layer.direction
             progress("Voice ${i+1}/${plan.voices.size} · rendering the selected performance")
             val saved=NexusVoicePhrases.produce(c,selected,d.event?.line?:d.script,d.seed,d.pauseMs,character(layer),d.listenerText,
-                signal,Math.multiplyExact(d.maximumMiB,1L shl 20),project=plan.project,literalText=d.literal&&d.event==null,singingPlan=d.singingPlan,delivery=d.delivery,originalSpeechScript=d.originalScript,ownedArtist=d.ownedArtist){status->
+                signal,Math.multiplyExact(d.maximumMiB,1L shl 20),project=plan.project,literalText=d.literal&&d.event==null,singingPlan=d.singingPlan,delivery=d.delivery,originalSpeechScript=d.originalScript,ownedArtist=d.ownedArtist,methodology=methodology(d.methodologySha)){status->
                 progress("Voice ${i+1}/${plan.voices.size} · $status")
             }
             val sound=E04Sound.approve(c,saved,signal,plan.project)
@@ -163,7 +171,7 @@ internal object NexusLayeredSound {
                 current();progress("Rendering original lower countervoice · Voice ${i+1}")
                 val harmony=NexusVoicePhrases.produce(c,selected,d.script,d.seed,d.pauseMs,character(layer),false,
                     signal,Math.multiplyExact(d.maximumMiB,1L shl 20),project=plan.project,literalText=true,
-                    singingPlan=d.singingPlan,backingHarmony=true,backingHarmonyPolicy=plan.harmonyPolicy,ownedArtist=d.ownedArtist){status->progress("Countervoice ${i+1} · $status")}
+                    singingPlan=d.singingPlan,backingHarmony=true,backingHarmonyPolicy=plan.harmonyPolicy,ownedArtist=d.ownedArtist,methodology=methodology(d.methodologySha)){status->progress("Countervoice ${i+1} · $status")}
                 val extra=E04Sound.approve(c,harmony,signal,plan.project)
                 require(extra.producer==sound.producer&&extra.revision==sound.revision&&extra.rate==sound.rate&&extra.samples==sound.samples){
                     "The independently rendered countervoice did not preserve the original score and rest clock."
@@ -184,7 +192,7 @@ internal object NexusLayeredSound {
             progress("Layer ${i+1}/${prepared.size} · ${d.title}")
             val saved=NexusArrangement.run(c,pin,part.brief,part.lines,part.bpm,part.beats,part.bars,
                 d.seed,artist(part.layer),signal,d.search,part.maximumWave,project=plan.project,
-                barMemory=d.barMemory,durationUs=part.durationUs,sharedRhythmOrigin=rhythmOrigins[i]){status->
+                barMemory=d.barMemory,durationUs=part.durationUs,sharedRhythmOrigin=rhythmOrigins[i],methodology=methodology(d.methodologySha)){status->
                 progress("Layer ${i+1}/${prepared.size} · $status")
             }
             val sound=E04Sound.approve(c,saved,signal,plan.project)

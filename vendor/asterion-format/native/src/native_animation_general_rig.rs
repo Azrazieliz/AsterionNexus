@@ -769,6 +769,145 @@ fn produce_direct(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b:&mu
     if let Some((_,clock))=joined{witness["motion"]["authoredActionClock"]=clock;}
     Ok((output,witness))
 }
+const SIGNED_K06_MOTION:&str="asterion.e04-signed-k06-local-motion/1";
+
+/// The Android owner reader reopened and sampled each exact K06 revision.
+/// Native verifies the genuine receiver hierarchy/rest frame and absolute
+/// local samples, not E04 learned weights. Preserve actual sample cadence
+/// including held poses and the original skinned geometry/material/binds.
+fn produce_signed_k06(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    if frames<2||fps==0||plan["schema"]!=SIGNED_K06_MOTION||plan["frames"]!=frames as u64||plan["fps"]!=fps as u64||plan["loop"]!=closed{
+        return Err("E_CLOCK: exact signed K06 receiver clock".into());
+    }
+    let source_sha=format!("{:x}",Sha256::digest(raw));
+    if plan["sourceSha256"]!=source_sha{return Err("E_BINDING: signed K06 target model changed".into());}
+    let pins=rows(&plan["pins"])?;
+    if pins.is_empty()||pins.iter().any(|p|p["profile"]!="K06"||p["namespace"].as_str().is_none_or(str::is_empty)||
+        ["sha256","revision","manifestChunk"].iter().any(|key|p[*key].as_str().is_none_or(|v|v.len()!=64||!v.bytes().all(|x|x.is_ascii_hexdigit())))){
+        return Err("E_BINDING: signed K06 source roster".into());
+    }
+    let glb=gltf::binary::Glb::from_slice(raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: actual original embedded GLB")?;
+    let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(raw,&glb.json,bin,None,b,c)?;
+    let rig=Rig::read(&doc,&j,bin,b,c)?;let contexts=direct_joint_contexts(&rig,&doc);
+    if plan["rigDigest"]!=crate::operative::digest("e04-actual-direct-rig-contexts/1",&contexts)?{
+        return Err("E_BINDING: signed K06 target rig changed".into());
+    }
+    let quaternion=|value:&Value|->Result<[f64;4]>{
+        let q:[f64;4]=serde_json::from_value(value.clone())?;
+        let norm=q.iter().map(|x|x*x).sum::<f64>();
+        if !norm.is_finite()||(norm-1.).abs()>1e-5{return Err("E_EVIDENCE: signed K06 actual unit quaternion".into());}
+        qnormalize(q)
+    };
+    let candidates=rows(&plan["tracks"])?;
+    if candidates.is_empty(){return Err("E_EVIDENCE: signed K06 actual rotation roster".into());}
+    b.reserve((candidates.len()as u64).checked_mul(frames as u64).and_then(|n|n.checked_mul(96)).ok_or("E_LIMIT: signed K06 frame workset")?)?;
+    let mut keys=BTreeMap::<usize,Vec<[f64;4]>>::new();let mut travel=BTreeMap::<usize,Vec<[f64;3]>>::new();let mut bindings=Vec::new();
+    for row in candidates{
+        b.charge(64,c)?;
+        let node=index(&row["node"])?;let context=rows(&contexts)?.iter().find(|r|r["node"]==node as u64&&r["joint"]==row["joint"]).ok_or("E_BINDING: exact signed K06 receiver node")?;
+        let slot=rig.joint_index.get(node).copied().flatten().ok_or("E_BINDING: actual signed K06 skin joint")?;
+        if rig.parents[node]!=rig.joint_parents[slot].map(|parent|rig.joints[parent]){
+            return Err("E_BINDING: signed parent-local motion needs its exact immediate named parent".into());
+        }
+        let domain=&row["domain"];let receiver=&context["joint"];
+        let source_rest=quaternion(&domain["restQuaternion"])?;let rest=quaternion(&receiver["restRotation"])?;
+        let dot=|a:[f64;4],z:[f64;4]|a.iter().zip(z).map(|(x,y)|x*y).sum::<f64>();
+        let translation=row["kind"]=="translation";
+        let expected=if translation{("parent-local-xyz","m","translation-displacement")}else{("body","unit-quaternion-xyzw","joint-local-quaternion")};
+        if row["frame"]!=expected.0||row["units"]!=expected.1||domain["quantity"]!=expected.2||
+            domain["joint"]!=receiver["joint"]||domain.get("parent").is_none()||domain["parent"]!=receiver["parent"]||
+            !pins.contains(&row["source"])||row["system"].as_str().is_none_or(str::is_empty){
+            return Err("E_BINDING: independent K06 source local axes or named receiver topology differ".into());
+        }
+        // The source and receiver are explicitly named parent-local charts.
+        // Transfer displacement relative to the authored zero, not the
+        // source absolute orientation in an unrelated rest pose.
+        let inverse=|q:[f64;4]|[-q[0],-q[1],-q[2],q[3]];
+        let chart=qnormalize(qmul(rest,inverse(source_rest)))?;
+        let samples=rows(&row["samples"])?;if samples.len()!=frames{return Err("E_CLOCK: every actual K06 sample is required".into());}
+        if translation{
+            // Local GLB translation is relative to the immediate parent,
+            // not an arbitrary nearest ancestor with unobserved transforms.
+            let source_translation:[f64;3]=serde_json::from_value(domain["restTranslation"].clone())?;
+            if source_translation.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: signed K06 metric source rest translation".into());}
+            let receiver_translation=rig.animated[node].unwrap().translation;
+            let rotate=|q:[f64;4],v:[f64;3]|{
+                let z=qmul(qmul(q,[v[0],v[1],v[2],0.]),inverse(q));[z[0],z[1],z[2]]
+            };
+            let mut actual=Vec::<[f64;3]>::with_capacity(frames);
+            for sample in samples{
+                b.charge(48,c)?;
+                let source:[f64;3]=serde_json::from_value(sample.clone())?;
+                if source.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: signed K06 authored local displacement".into());}
+                let delta=rotate(chart,source);let back=rotate(inverse(chart),delta);
+                if norm(sub(back,source))>1e-8*norm(source).max(1.)||(norm(delta)-norm(source)).abs()>1e-8*norm(source).max(1.){
+                    return Err("E_NUMERIC: signed K06 metre displacement transport".into());
+                }
+                let target=add(receiver_translation,delta);
+                if target.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: signed K06 receiver metric position".into());}
+                actual.push(target);
+            }
+            if closed&&norm(sub(actual[0],actual[frames-1]))>1e-8*norm(actual[0]).max(1.){
+                return Err("E_EVIDENCE: signed K06 authored local translation does not close".into());
+            }
+            if travel.insert(slot,actual).is_some(){return Err("E_BINDING: overlapping signed K06 translation authority".into());}
+            bindings.push(json!({"node":node,"path":"translation","source":row["source"],"system":row["system"],"operation":row["operation"],"joint":receiver["joint"],"parent":receiver["parent"],
+                "sourceRestRotation":source_rest,"receiverRestRotation":rest,"sourceRestTranslation":source_translation,"receiverRestTranslation":receiver_translation,
+                "sourceToReceiverRestChart":chart,"metricUnits":"m","restRelativeInverseTransportVerified":true,"sampleCount":frames}));
+            continue;
+        }
+        let mut actual=Vec::<[f64;4]>::with_capacity(frames);
+        for sample in samples{
+            b.charge(32,c)?;
+            let source=quaternion(sample)?;
+            let q=qnormalize(qmul(chart,source))?;
+            let back=qnormalize(qmul(inverse(chart),q))?;
+            if dot(back,source).abs()<1.-1e-10||(dot(rest,q).abs()-dot(source_rest,source).abs()).abs()>1e-10{
+                return Err("E_NUMERIC: signed K06 rest-relative rotation did not preserve source displacement".into());
+            }
+            // Align signs continuously on the actual receiver clock.
+            let q=if actual.last().is_some_and(|prior|dot(*prior,q)<0.){q.map(|v|-v)}else{q};
+            actual.push(q);
+        }
+        if closed&&dot(actual[0],actual[frames-1]).abs()<1.-1e-10{return Err("E_EVIDENCE: signed finite source does not close".into());}
+        if keys.insert(slot,actual).is_some(){return Err("E_BINDING: overlapping signed K06 rotation authority".into());}
+        bindings.push(json!({"node":node,"path":"rotation","source":row["source"],"system":row["system"],"joint":receiver["joint"],"parent":receiver["parent"],"sourceRestRotation":source_rest,"receiverRestRotation":rest,"sourceToReceiverRestChart":chart,
+            "restRelativeInverseTransportVerified":true,"sampleCount":frames}));
+    }
+    if pins.iter().any(|pin|!bindings.iter().any(|row|row["source"]==*pin)){return Err("E_BINDING: unused signed K06 source".into());}
+    let bank=skin_quality::SkinQuality::read_with_static_morphs(&rig,&doc,bin,&BTreeSet::new(),b,c)?;
+    let rest_pose=vec![QID;rig.joints.len()];let mut tracks=keys.keys().map(|slot|Track{node:rig.joints[*slot],path:"rotation",times:Vec::new(),values:Vec::new(),width:4}).collect::<Vec<_>>();
+    let mut translations=travel.keys().map(|slot|Track{node:rig.joints[*slot],path:"translation",times:Vec::new(),values:Vec::new(),width:3}).collect::<Vec<_>>();
+    b.reserve((rig.locals.len()as u64).checked_mul(1536).ok_or("E_LIMIT: signed K06 receiver workset")?)?;
+    let mut posed=rig.clone();let mut checked=0usize;
+    for frame in 0..frames{
+        b.charge((keys.len()+travel.len())as u64*96,c)?;
+        let mut pose=rest_pose.clone();
+        for ((&slot,samples),track) in keys.iter().zip(tracks.iter_mut()){
+            let target=samples[frame];let r=rig.animated[rig.joints[slot]].unwrap().rotation;
+            pose[slot]=qnormalize(qmul(target,[-r[0],-r[1],-r[2],r[3]]))?;
+            // No dropped repeated sample: an actual held pose must remain
+            // held until its next measured output clock.
+            track.push(frame,fps,&target.map(|v|v as f32),true)?;
+        }
+        for ((&slot,samples),track) in travel.iter().zip(translations.iter_mut()){
+            let node=rig.joints[slot];let local=rig.animated[node].unwrap();let target=samples[frame].map(|v|v as f32);
+            posed.animated[node]=Some(Local{translation:target.map(f64::from),..local});
+            track.push(frame,fps,&target,true)?;
+        }
+        if let Some(bank)=bank.as_ref(){
+            if !bank.nonworse(&rig,&rest_pose,&posed,&pose,b,c)?{return Err("E_EVIDENCE: signed K06 poses introduce actual skinned-face collapse".into());}
+            checked+=1;
+        }
+    }
+    tracks.extend(translations);
+    let output=append_tracks(raw,&doc,&j,bin,&rig,tracks,b,c)?;
+    Ok((output,json!({"rig":rig.description(),"motion":{"schema":SIGNED_K06_MOTION,"sourcePins":pins,
+        "hostReopenedSourceSamples":true,"actualReceiverBindingVerified":true,"bindings":bindings,"actualCheckedSkinSamples":checked,
+        "exactDeliveredFrames":frames,"fps":fps,"rotationTracks":keys.len(),"translationTracks":travel.len(),"rasterIkUsed":false,"untargetedJointsRetained":true,
+        "originalGeometryMaterialAndBindPreserved":true,"independentMotionQualityVerified":false}})))
+}
+
 fn produce(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     produce_with_visibility(raw,rules,frames,fps,closed,mirror,None,b,c)
 }
@@ -979,7 +1118,7 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
             };
             let mut donor_handle=None;
             let (bytes,witness)=if let Some(meta)=q.get("motionSource"){
-                if visibility.is_some()||responsive.is_some()||q.get("directLearnedMotion").is_some()||q["motionRules"].as_array().is_none_or(|r|!r.is_empty()){
+                if visibility.is_some()||responsive.is_some()||q.get("directLearnedMotion").is_some()||q.get("signedK06Motion").is_some()||q["motionRules"].as_array().is_none_or(|r|!r.is_empty()){
                     return Err("E_SCOPE: authored rig motion transfer is independent of learned or K06 programs".into());
                 }
                 let mut donor=descriptor(q,"motionSourceFd",false)?;
@@ -996,7 +1135,12 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
                 donor_handle=Some(donor);
                 retarget::produce(&raw,&original,clip,frames,fps,closed,&mut numeric,c)?
             }else if q.get("motionSourceFd").is_some(){return Err("E_BINDING: exact motion source metadata and descriptor".into());}
-            else if let Some(plan)=q.get("directLearnedMotion"){
+            else if let Some(plan)=q.get("signedK06Motion"){
+                if visibility.is_some()||responsive.is_some()||q.get("directLearnedMotion").is_some()||q["motionRules"].as_array().is_none_or(|r|!r.is_empty()){
+                    return Err("E_SCOPE: signed K06 local rotation is an independently sampled native trajectory".into());
+                }
+                produce_signed_k06(&raw,plan,frames,fps,closed,&mut numeric,c)?
+            }else if let Some(plan)=q.get("directLearnedMotion"){
                 if visibility.is_some()||responsive.is_some()||q["motionRules"].as_array().is_none_or(|r|!r.is_empty()){
                     return Err("E_SCOPE: direct learned local rotation is independent of raster/K06 trajectory".into());
                 }
@@ -1033,6 +1177,35 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn signed_k06_receiver_transports_distinct_rest_rotation_and_actual_translation()->Result<()>{
+        let raw=original()?;let cancelled=AtomicBool::new(false);
+        let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().unwrap();
+        let mut b=Numeric::new(1<<28,1<<34);
+        let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut b,&cancelled)?;
+        let rig=Rig::read(&doc,&j,bin,&mut b,&cancelled)?;
+        let contexts=direct_joint_contexts(&rig,&doc);
+        let root=rows(&contexts)?.iter().find(|r|r["joint"]["joint"]=="root").unwrap();
+        let source=json!({"profile":"K06","namespace":"signed-motion","revision":"a".repeat(64),"sha256":"b".repeat(64),"manifestChunk":"c".repeat(64)});
+        let turn=qstep([0.,1.,0.],0.1);
+        let plan=json!({"schema":SIGNED_K06_MOTION,"sourceSha256":format!("{:x}",Sha256::digest(&raw)),
+            "rigDigest":crate::operative::digest("e04-actual-direct-rig-contexts/1",&contexts)?,"frames":3,"fps":2,"loop":false,"pins":[source],
+            "tracks":[{"kind":"rotation","node":root["node"],"joint":root["joint"],"domain":{"quantity":"joint-local-quaternion","joint":"root","parent":null,"restQuaternion":QID},
+                "source":source,"system":"observed-turn","frame":"body","units":"unit-quaternion-xyzw","samples":[QID,QID,turn]},
+              {"kind":"translation","node":root["node"],"joint":root["joint"],"domain":{"quantity":"translation-displacement","joint":"root","parent":null,"restQuaternion":QID,"restTranslation":[0.,0.,0.]},
+                "source":source,"system":"authored-slide","operation":"motion.sample-timeline","frame":"parent-local-xyz","units":"m","samples":[[0.,0.,0.],[0.,0.,0.],[0.1,0.,0.]]}]});
+        let (output,witness)=produce_signed_k06(&raw,&plan,3,2,false,&mut b,&cancelled)?;
+        assert_eq!(witness["motion"]["rotationTracks"],1);assert_eq!(witness["motion"]["translationTracks"],1);
+        let animated=gltf::binary::Glb::from_slice(&output)?;let document=gltf::Gltf::from_slice(&output)?.document;
+        let clip=document.animations().last().unwrap();let actual_bin=animated.bin.as_deref().unwrap();
+        for channel in clip.channels(){
+            let reader=channel.reader(|_|Some(actual_bin));
+            let times=reader.read_inputs().unwrap().collect::<Vec<_>>();assert_eq!(times,vec![0.,0.5,1.]);
+        }
+        let mut bad=plan.clone();bad["tracks"][0]["domain"]["parent"]=json!("another-parent");
+        assert!(produce_signed_k06(&raw,&bad,3,2,false,&mut b,&cancelled).is_err());
+        Ok(())
+    }
     fn original()->Result<Vec<u8>>{
         let root=reconstruct([1.,2.,0.],[0.,0.,2f64.sqrt()/2.,2f64.sqrt()/2.],[1.5,0.8,1.]);
         let child=mul(root,reconstruct([1.,0.,0.],[0.,0.,0.,1.],[1.,1.2,1.]));

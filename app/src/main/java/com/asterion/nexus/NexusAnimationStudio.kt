@@ -99,7 +99,7 @@ import org.json.JSONObject
     }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
         Text("Animation Studio",style=MaterialTheme.typography.headlineSmall)
-        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){for(option in NexusAnimationStudioPlan.Mode.entries)FilterChip(mode==option,{mode=option;if(option==NexusAnimationStudioPlan.Mode.PLANNED)selected=selected.filterValues{!NexusResponsiveMotion.accepts(it)}},enabled=idle,label={Text(option.label)})}
+        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){for(option in NexusAnimationStudioPlan.Mode.entries)FilterChip(mode==option,{mode=option;if(option!=NexusAnimationStudioPlan.Mode.RIG)selected=selected.filterValues{!NexusSignedRigMotion.accepts(it)&&(option!=NexusAnimationStudioPlan.Mode.PLANNED||!NexusResponsiveMotion.accepts(it))}},enabled=idle,label={Text(option.label)})}
         if(mode==NexusAnimationStudioPlan.Mode.PLANNED)OutlinedTextField(plan,{plan=it},enabled=idle,label={Text("Authored plan (optional with Knowledge)")},minLines=3,modifier=Modifier.fillMaxWidth())
         else if(mode==NexusAnimationStudioPlan.Mode.REFERENCE){
             val authored=selected.values.any(NexusResponsiveMotion::accepts)
@@ -154,7 +154,8 @@ import org.json.JSONObject
     if(training)NexusExecutableTrainingChoice(activity,"E04",project=project.orEmpty()){training=false}
     picker?.let{role->AlertDialog(onDismissRequest={picker=null},title={Text(labels.getValue(role))},text={Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
         OutlinedTextField(filter,{filter=it},label={Text("Find Knowledge")},singleLine=true);val rows=all.orEmpty().filter{it.optString("profile")==role&&label(it).contains(filter,true)&&
-            (mode!=NexusAnimationStudioPlan.Mode.PLANNED||!NexusResponsiveMotion.accepts(it))}
+            (mode!=NexusAnimationStudioPlan.Mode.PLANNED||!NexusResponsiveMotion.accepts(it))&&
+            (mode==NexusAnimationStudioPlan.Mode.RIG||!NexusSignedRigMotion.accepts(it))}
         if(rows.isEmpty())Text(if(all==null)"Loading Knowledge…" else "No matching saved Knowledge")
         LazyColumn(Modifier.heightIn(max=360.dp)){items(rows,key={it.getString("namespace")}){row->val id=row.getString("namespace");TextButton(onClick={selected=if(id in selected)selected-id else if(role in setOf("K01","K06"))selected+(id to row) else selected.filterValues{it.optString("profile")!=role}+(id to row);if(role !in setOf("K01","K06"))picker=null}){Text((if(id in selected)"✓ " else "")+label(row))}}}
     }},confirmButton={TextButton(onClick={picker=null}){Text("Done")}})}

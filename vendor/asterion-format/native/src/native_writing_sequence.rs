@@ -785,6 +785,24 @@ Complete draft:
                     }
                 })?
             }else{(base,Value::Null)};
+            let (capture,bound_preparation)=if q["sourceProcedurePreparationReplay"]["state"]=="resource-pending"{
+                (capture,q["sourceProcedurePreparationReplay"].clone())
+            }else if q["sourceProcedureExecution"]=="observed-native/1"&&
+                q["knowledge"].as_array().into_iter().flatten().any(|row|row["authoredProcedureIntent"]["procedures"].as_array().into_iter().flatten().any(|p|p["operationBindings"].as_array().is_some_and(|v|!v.is_empty()))){
+                let old=b.limits.work;
+                b.limits.work=b.work.saturating_add(old.saturating_sub(b.work)/4);
+                let result=b.with_memory_cap(b.limits.memory_bytes/3,|b|procedure_execution::prepare_bound(self,q,capture.clone(),b,&cancel));
+                b.limits.work=old;
+                match result{
+                    Ok(value)=>value,
+                    Err(error)if ["E_RESOURCE","E_BUDGET","E_LIMIT","E_CAPACITY"].iter().any(|p|error.to_string().starts_with(p))=>{
+                        b.check()?;(capture,json!({"state":"resource-pending"}))
+                    },Err(error)=>return Err(error)
+                }
+            }else{(capture,Value::Null)};
+            if q.get("sourceProcedurePreparationReplay").is_some_and(|r|r!=&bound_preparation){
+                return Err("E_INTEGRITY: exact retained bound procedure preparation changed".into())
+            }
             let (capture,future_receipt)=if q["plannedFuturePolicy"]=="actual-outline-intent/1"&&matches!(q["mode"].as_str(),Some("open"|"continue")){
                 let old=b.limits.work;
                 b.limits.work=b.work.saturating_add(old.saturating_sub(b.work)/8);
@@ -908,7 +926,7 @@ Complete draft:
             }else if q["sourceProcedureExecution"]=="observed-native/1"{
                 let old=b.limits.work;
                 b.limits.work=b.work.saturating_add(old.saturating_sub(b.work)/3);
-                let execution=b.with_memory_cap(b.limits.memory_bytes/3,|b|procedure_execution::execute(self,q,&request,&observed,b,&cancel));
+                let execution=b.with_memory_cap(b.limits.memory_bytes/3,|b|procedure_execution::execute(self,q,&request,&observed,&bound_preparation,b,&cancel));
                 b.limits.work=old;
                 let receipt=match execution{
                     Ok((next,receipt))=>{if let Some((value,capture))=next{observed=value;request["inputs"]["captured_context"]=json!(capture);}receipt},
@@ -944,6 +962,7 @@ Complete draft:
             if !future_receipt.is_null(){answer["futureOutlineConditioning"]=future_receipt;}
             if !temporal_receipt.is_null(){answer["temporalFrontierSelection"]=temporal_receipt;}
             if !procedure_receipt.is_null(){answer["sourceProcedureExecution"]=procedure_receipt;}
+            if !bound_preparation.is_null(){answer["sourceProcedurePreparation"]=bound_preparation;}
             if let Some(receipt)=retake_receipt{answer["methodologyAdaptiveEvidence"]=receipt;}
             if let Some(receipt)=causal_receipt{answer["causalRetakeEvidence"]=receipt;}
             if !methodology_guidance.is_null(){

@@ -681,6 +681,8 @@ internal object NexusWritingSequence {
                     request.put("methodologyAdaptiveReplay",replay)
                 }
                 if(sourceProcedureExecution&&existing!=null)request.put("sourceProcedureReplay",checkNotNull(existing.optJSONObject("sourceProcedureExecution")))
+                if(sourceProcedureExecution&&existing?.has("sourceProcedurePreparation")==true)
+                    request.put("sourceProcedurePreparationReplay",checkNotNull(existing).get("sourceProcedurePreparation"))
                 if(request.has("temporalFrontierPolicy")&&existing!=null){
                     request.put("temporalFrontierReplay",checkNotNull(existing.optJSONObject("temporalFrontierSelection")))
                 }

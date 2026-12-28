@@ -9,10 +9,10 @@ import org.json.JSONObject
  * metadata. An exported operation, driver count or timing-only narrative does
  * not establish an executable trajectory in E04's receiver coordinate system. */
 internal object NexusMotionAvailability {
-    private val fields=listOf("motionCapabilitiesInspected","motionDriverCount","responsiveMotion","temporalMotion",
+    private val fields=listOf("motionCapabilitiesInspected","signedRigMotion","motionCapabilityVersion","motionDriverCount","responsiveMotion","temporalMotion",
         "visual","motionPhaseIntent","motionPhaseSourceRoot")
 
-    fun current(row:JSONObject):Boolean=row.optBoolean("motionCapabilitiesInspected")&&
+    fun current(row:JSONObject):Boolean=row.optBoolean("motionCapabilitiesInspected")&&row.optInt("motionCapabilityVersion")==2&&
         row.optString("motionCapabilitiesManifest").let{it.isNotBlank()&&it==row.optString("manifestChunk")}
 
     internal fun classify(exports:JSONObject,drivers:JSONObject,attached:JSONObject?,study:JSONObject?,phase:JSONObject?):JSONObject{
@@ -23,7 +23,7 @@ internal object NexusMotionAvailability {
             setOf("asterion.visual-transfer/1","asterion.motion-phase/1",NexusOriginalMotionRasters.TRANSPORT)
         val root=phase?.optString("sourceRoot").orEmpty()
         val timing=NexusMotionPhaseCooperation.validated(phase,root)
-        return JSONObject().put("motionCapabilitiesInspected",true).put("motionDriverCount",drivers.length()+(attached?.length()?:0))
+        return JSONObject().put("motionCapabilitiesInspected",true).put("motionCapabilityVersion",2).put("motionDriverCount",drivers.length()+(attached?.length()?:0))
             .put("responsiveMotion",responsive).put("temporalMotion",temporal).put("visual",visual)
             .put("motionPhaseIntent",timing).apply{if(timing)put("motionPhaseSourceRoot",root)}
     }
@@ -56,6 +56,9 @@ internal object NexusMotionAvailability {
             if(rows.getJSONObject(0).getBoolean("present"))JSONObject().put("schema",rows.getJSONObject(0).getString("value"))else null
         }else null
         return classify(exports,drivers,attached,study,member("/payload/data/motionPhaseIntent"))
+            .put("signedRigMotion",NexusSignedRigMotion.laws(native,namespace,revision,exports)!=null||
+                exports.has("motion.sample-timeline")&&NexusSignedRigMotion.hasAuthored(drivers)||
+                exports.has("motion.sample-authored-timeline")&&attached?.let(NexusSignedRigMotion::hasAuthored)==true)
     }
 
     internal fun inspect(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject{

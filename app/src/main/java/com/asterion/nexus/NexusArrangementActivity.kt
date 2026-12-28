@@ -53,6 +53,9 @@ class NexusArrangementActivity:ComponentActivity(){
         var status by remember{mutableStateOf("")}
         var chosen by remember{mutableStateOf<JSONObject?>(null)}
         var artists by remember{mutableStateOf(emptyList<JSONObject>())}
+        var methods by remember{mutableStateOf(emptyList<JSONObject>())}
+        var selectedMethod by remember{mutableStateOf<JSONObject?>(null)}
+        var missingMethod by remember{mutableStateOf(false)}
         var job by remember{mutableStateOf<CancellationSignal?>(null)}
         var retaking by remember{mutableStateOf(false)}
         var completed by remember(pin){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
@@ -84,8 +87,9 @@ class NexusArrangementActivity:ComponentActivity(){
         }
         LaunchedEffect(pin,permit){
             if(permit==null)try{
-                artists=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,"E05")
-                    .onEach{NexusVisualKnowledge.label(it)}}
+                val loaded=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,"E05")
+                    .onEach{NexusVisualKnowledge.label(it)} to NexusAudioMethodology.choices(applicationContext,project)}
+                artists=loaded.first;methods=loaded.second
             }catch(e:CancellationException){throw e}
             catch(_:Exception){knowledgeNotice="Artist Knowledge is unavailable. No artist is selected."}
             catch(_:LinkageError){knowledgeNotice="The Artist runtime is unavailable. No artist is selected."}
@@ -138,7 +142,9 @@ class NexusArrangementActivity:ComponentActivity(){
                                         search=d.search;barMemory=d.barMemory&&!d.elapsed
                                         chosen=artists.singleOrNull{it.optString("sha256")==d.artistSha}
                                         draftArtistMissing=d.artistSha!=null&&chosen==null
-                                        if(draftArtistMissing)details=true
+                                        selectedMethod=methods.singleOrNull{it.optString("sha256")==d.methodologySha}
+                                        missingMethod=d.methodologySha!=null&&selectedMethod==null
+                                        if(draftArtistMissing||missingMethod)details=true
                                         showSavedDirections=false;status="Saved direction opened."
                                     }){Text(d.title)}
                                     TextButton(onClick={
@@ -152,9 +158,9 @@ class NexusArrangementActivity:ComponentActivity(){
                         },confirmButton={TextButton(onClick={showSavedDirections=false}){Text("Close")}})
                     if(saveDirection)AlertDialog(onDismissRequest={saveDirection=false},title={Text("Save this direction")},
                         text={OutlinedTextField(directionTitle,{directionTitle=it},label={Text("Name")},singleLine=true)},
-                        confirmButton={Button(enabled=directionTitle.isNotBlank()&&!draftArtistMissing,onClick={
+                        confirmButton={Button(enabled=directionTitle.isNotBlank()&&!draftArtistMissing&&!missingMethod,onClick={
                             val draft=NexusSoundDirectionStore.Direction(directionTitle.trim(),brief,score,elapsed,seconds,
-                                tempo,beats,bars,seed,chosen?.getString("sha256"),search,barMemory)
+                                tempo,beats,bars,seed,chosen?.getString("sha256"),search,barMemory,selectedMethod?.getString("sha256"))
                             saveDirection=false
                             scope.launch{
                                 try{
@@ -185,6 +191,9 @@ class NexusArrangementActivity:ComponentActivity(){
                     Text(if(details)"Hide sound options" else "Sound options")
                 }
                 if(elapsed)OutlinedTextField(seconds,{seconds=it},enabled=idle,label={Text("Seconds per section")},singleLine=true)
+                if(permit==null)NexusAudioMethodologyPicker(methods,selectedMethod,missingMethod,idle){row->
+                    selectedMethod=row;missingMethod=false
+                }
                 if(showDetails) {
                     if(!elapsed)Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                         OutlinedTextField(tempo,{tempo=it},Modifier.weight(1f),enabled=idle,label={Text("BPM")})
@@ -232,7 +241,7 @@ class NexusArrangementActivity:ComponentActivity(){
                 if(!inspecting&&idle&&(showDetails||notice.isNotEmpty()))TextButton(onClick={inspection++}){
                     Text(if(simpleTask)"Check again" else "Refresh limits and free space")
                 }
-                if(idle)Button(enabled=!inspecting&&!draftArtistMissing&&preflightProblem==null&&approved!=null&&brief.isNotBlank()&&(!elapsed||snapshot!=null)&&
+                if(idle)Button(enabled=!inspecting&&!draftArtistMissing&&!missingMethod&&preflightProblem==null&&approved!=null&&brief.isNotBlank()&&(!elapsed||snapshot!=null)&&
                     taskScore.score.isNotBlank()&&seed.isNotBlank()&&(!taskScore.fromBrief||snapshot!=null),onClick={
                     if(job!=null||retaking)return@Button
                     // Bind the exact brief and the same resolved score that
@@ -243,6 +252,7 @@ class NexusArrangementActivity:ComponentActivity(){
                     val options=if(time!=null)listOf(120,4,1) else listOf(tempo,beats,bars).map{it.trim().toInt()}
                     val fixedSeed=seed
                     val artist=chosen
+                    val method=selectedMethod
                     val useSearch=search
                     val useBarMemory=barMemory&&!elapsed
                     val autoGoal=taskScore.fromBrief&&snapshot?.layout?.acousticGoal==true&&!useSearch&&!useBarMemory
@@ -255,7 +265,7 @@ class NexusArrangementActivity:ComponentActivity(){
                             val saved=withContext(Dispatchers.IO){
                                 NexusArrangement.run(applicationContext,pin,direction,lines,options[0],options[1],options[2],
                                     fixedSeed,artist,signal,useSearch,limit,project=intent.getStringExtra("project"),
-                                    permit=permit,barMemory=useBarMemory,durationUs=time,autoGoal=autoGoal,harmonicGoal=autoGoal&&snapshot?.layout?.harmonicGoal==true,wholeForm=autoGoal&&snapshot?.layout?.wholeForm==true,timbreGoal=autoGoal&&snapshot?.layout?.timbreGoal==true){step->
+                                    permit=permit,barMemory=useBarMemory,durationUs=time,autoGoal=autoGoal,harmonicGoal=autoGoal&&snapshot?.layout?.harmonicGoal==true,wholeForm=autoGoal&&snapshot?.layout?.wholeForm==true,timbreGoal=autoGoal&&snapshot?.layout?.timbreGoal==true,methodology=method){step->
                                     scope.launch(Dispatchers.Main){if(job===signal)status=step}
                                 }
                             }

@@ -134,6 +134,7 @@ internal object NexusGeometryProduction {
                 }
                 fun methodPlan(args:JSONObject):JSONObject=JSONObject(native.request(args.put("method","nativeMethodologyTask")
                     .put("expected",pin.revision).toString()))
+                procedure?.let{state->checkNotNull(prepared).construction.put("methodologyProcedure",state.runBindings(::methodPlan))}
                 val role=edition(native,pin,constructionNodes(prepared?.construction),originals.isNotEmpty())
                 val inputs=p.copy(role.defaults).put("instruction",direction)
                     .put("nativeConstruction",prepared?.construction?:JSONObject.NULL)

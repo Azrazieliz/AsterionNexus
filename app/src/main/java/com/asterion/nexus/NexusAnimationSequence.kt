@@ -269,7 +269,7 @@ internal object NexusAnimationSequence {
         // actual rig timeline. It is not a visual optical-flow operator.
         // Keep its exact source revision in delivery/readback without
         // misrepresenting it as a learned plate conditioning tensor.
-        for(row in selected.filter(NexusResponsiveMotion::accepts)){
+        for(row in selected.filter{NexusResponsiveMotion.accepts(it)||NexusSignedRigMotion.accepts(it)}){
             require((authoredMotion||take.shots.all{it.surface?.let{surface->surface.skin!=null||surface.generalRigClip!=null}==true})&&!take.shotMotion)
             NexusKnowledgeFiles.requireStudySelection(c,row)
             closure.put(NexusResponsiveMotion.pin(row))
@@ -563,7 +563,10 @@ internal object NexusAnimationSequence {
                         val prepared=stablePrepared?:NexusArtworkKnowledge.prepare(c,selected,p.digest(take.seed+"/"+shot.id+"/construction"),NexusArtworkPlan(),signal,"E04")
                         val construction=JSONObject(prepared.construction.toString())
                         if(methodology==null&&route==null&&approvedTask==null&&draft==null&&prior==null){
-                            prepared.methodologySource?.let{source->methodology=NexusMethodologyProduction.VisualExecution(source,checkNotNull(construction.optJSONObject("methodologyProcedure")))}
+                            prepared.methodologySource?.let{source->
+                                methodology=NexusMethodologyProduction.VisualExecution(source,checkNotNull(construction.optJSONObject("methodologyProcedure")))
+                                methodology?.runBindings(::methodPlan)
+                            }
                         }
                         methodology?.let{construction.put("methodologyProcedure",it.guidance())}
                         construction.put("shot",JSONObject().put("direction",shot.instruction).put("frames",shot.frames).put("fps",take.fps))

@@ -141,7 +141,7 @@ internal fun NexusApprovedAudioScreen(activity:NexusArrangementActivity,pin:Nexu
                 if(!owner.currentState.isAtLeast(Lifecycle.State.RESUMED))return@TextButton
                 activity.startActivity(Intent(activity,NexusArrangementActivity::class.java)
                     .setData(NexusPrivateReviewSource.uri(activity,pin)).putExtra("project",project))
-            }){Text(if(voice)"Open Advanced Voice" else "Open Advanced Sound")}
+            }){Text(if(voice)"Open Advanced Voice" else "Create sound with optional Methodology")}
         }
     }
 }

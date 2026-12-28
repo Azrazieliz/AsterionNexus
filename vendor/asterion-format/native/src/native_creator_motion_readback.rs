@@ -9,7 +9,9 @@ use std::sync::atomic::AtomicBool;
 fn time(v:&Value)->Option<f64>{v.as_f64().filter(|n|n.is_finite()&&*n>=0.).map(|n|if n==0.{0.}else{n})}
 fn interval(v:&Value)->Option<[f64;2]>{let row=v.as_array().filter(|a|a.len()==2)?;let a=time(&row[0])?;let z=time(&row[1])?;(a<z).then_some([a,z])}
 fn exact_scope(driver:&Value,source:&Value)->bool{
-    ["target","frame","units","effect","timeDomain","basis"].iter().all(|k|driver[*k]==source[*k])&&interval(&driver["interval"])==interval(&source["interval"])&&driver["basis"]=="finite-linear"
+    ["target","frame","units","effect","timeDomain","basis"].iter().all(|k|driver[*k]==source[*k])&&
+        (source["frame"]!="parent-local-xyz"||["parent","receiverBinding"].iter().all(|k|driver[*k]==source[*k]))&&
+        interval(&driver["interval"])==interval(&source["interval"])&&driver["basis"]=="finite-linear"
 }
 fn boundaries(driver:&Value,scope:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<Option<BTreeSet<u64>>>{
     let Some(segments)=driver["segments"].as_array().filter(|a|!a.is_empty())else{return Ok(None)};
@@ -31,7 +33,7 @@ fn boundaries(driver:&Value,scope:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<O
 // actual native single-segment invocation instead of rescanning every
 // learned key for every source/candidate sample. Half-open selection and
 // final endpoint behaviour match driver_at exactly.
-struct Sampler<'a>{rows:&'a[Value],at:usize}
+struct Sampler<'a>{rows:&'a[Value],at:usize,dimensions:usize}
 impl<'a> Sampler<'a>{
     fn position(&mut self,t:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f64>>>{
         while self.at+1<self.rows.len()&&self.rows[self.at]["end"].as_f64().is_some_and(|z|t>=z){
@@ -43,7 +45,7 @@ impl<'a> Sampler<'a>{
             b.reserve(n+512)?;
             let scoped=json!({"basis":"finite-linear","segments":[piece]});
             Ok(match crate::knowledge_native::driver_at(&scoped,t){
-                Ok((p,_))if p.len()==2&&p.iter().all(|n|n.is_finite())=>Some(p),
+                Ok((p,_))if p.len()==self.dimensions&&p.iter().all(|n|n.is_finite())=>Some(p),
                 _=>None,
             })
         })
@@ -63,8 +65,9 @@ fn assess(driver:&Value,source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value
     // sampling the adjacent endpoint values below.
     let valid_structure=valid_intervals;
     if let Some(keys)=boundaries{for k in keys{if knots.insert(k){b.reserve(64)?}}}
-    let mut source_sampler=Sampler{rows:source["segments"].as_array().unwrap(),at:0};
-    let mut learned_sampler=if valid_intervals{Some(Sampler{rows:driver["segments"].as_array().unwrap(),at:0})}else{None};
+    let dimensions=source["segments"][0]["first"].as_array().map(Vec::len).filter(|n|matches!(*n,2|3)).ok_or("E_TYPE: authored finite Motion dimensions")?;
+    let mut source_sampler=Sampler{rows:source["segments"].as_array().unwrap(),at:0,dimensions};
+    let mut learned_sampler=if valid_intervals{Some(Sampler{rows:driver["segments"].as_array().unwrap(),at:0,dimensions})}else{None};
     // A linear function on each interval is fully determined by its
     // endpoints. Every authored AND learned breakpoint is visited. A
     // midpoint independently observes the segment's left-limit behaviour
@@ -123,7 +126,7 @@ pub(super) fn claims(candidate:&Value,report:&Value,b:&mut Budget,c:&AtomicBool)
         detail["sourceLawDigest"]=json!(crate::operative::digest_metered("creator-exact-authored-motion-law/1",law,&mut|n|b.charge(n,c))?);
         detail["exactSourceKeyWitnesses"]=report["keyframeEvidence"].as_array().into_iter().flatten().find(|r|r["driver"]==id.as_str()).cloned().unwrap_or(Value::Null);
         let row=json!({"path":format!("/data/motion/drivers/{}",esc(key)),"sourceRoot":report["sourceRoot"],
-            "left":key,"right":target,"predicate":"enacts-exact-authored-finite-trajectory","metric":"frame-fraction",
+            "left":key,"right":target,"predicate":"enacts-exact-authored-finite-trajectory","metric":law["units"],
             "state":if correct{"supported"}else{"contradicted"},"exactSourceContradiction":!correct,
             "observations":[{"association":"exact-authored-motion-driver-readback","actual":detail}],
             "canonicalTruth":false});

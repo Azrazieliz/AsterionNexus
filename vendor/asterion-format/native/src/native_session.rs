@@ -39,6 +39,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="owned_image_resource.rs"]mod image_resource;
 #[path="native_raster_survey.rs"]mod raster_survey;
 #[path="native_canvas.rs"]mod canvas;
+#[path="native_methodology_bound_execution.rs"]mod methodology_bound_execution;
 #[path="native_nexus_signed_task.rs"]mod nexus_signed_task;
 #[path="native_animation_sequence.rs"]mod animation_sequence;
 #[path="native_sound_sequence.rs"]mod sound_sequence;
@@ -1683,11 +1684,13 @@ impl NativeSession {
                 let manifest=&self.source.reader.manifest().manifest;
                 if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
                     q["expected"]!=self.source.revision()||!manifest.dependencies.is_empty()||
-                    !matches!(manifest.profile,Some(Profile::Executable(3|4))){
-                    return Err("E_PERMISSION: current signed Geometry or Animation task required".into())
+                    !matches!(manifest.profile,Some(Profile::Executable(1..=7))){
+                    return Err("E_PERMISSION: current signed production task required".into())
                 }
-                let source=q["source"].as_str().ok_or("E_TYPE: exact Methodology source")?;
-                let result=crate::native_program::methodology_procedure::plan(source,&q["intent"],&q["facts"],&q["completed"],&mut b)?;
+                let result=if q["mode"]=="execute-bound-step"{self.methodology_bound_execution(&q,&mut b,&cancel)?}else{
+                    let source=q["source"].as_str().ok_or("E_TYPE: exact Methodology source")?;
+                    crate::native_program::methodology_procedure::plan(source,&q["intent"],&q["facts"],&q["completed"],&mut b)?
+                };
                 b.output(&result)?;Ok(result)
             },
 

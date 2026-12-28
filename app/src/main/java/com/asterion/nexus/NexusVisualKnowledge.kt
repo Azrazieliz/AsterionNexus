@@ -60,7 +60,7 @@ internal object NexusVisualKnowledge {
         else if(consumer=="E07"&&NexusWritingMethodologyCooperation.accepts(row))true
         else if(consumer=="E04"&&NexusArtworkKnowledge.typedConstruction(row))true
         else if(consumer=="E04"&&NexusMotionPhaseCooperation.accepts(row))true
-        else if(consumer=="E04"&&NexusResponsiveMotion.accepts(row))true
+        else if(consumer=="E04"&&(NexusResponsiveMotion.accepts(row)||NexusSignedRigMotion.accepts(row)))true
         else row.optBoolean("visual")&&when(consumer){
             "E01","E02"->row.optString("profile") in setOf("K01","K02","K03","K04")
             "E03"->row.optString("profile") in setOf("K02","K03","K04")
@@ -78,7 +78,7 @@ internal object NexusVisualKnowledge {
                 val observed=NexusMotionAvailability.inspect(c,row,signal)
                 files.recordMotionInspection(c,files.binding(row),row.getString("manifestChunk"),observed)
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
-            catch(_:Exception){signal.throwIfCanceled();unavailable();p.copy(row).put("responsiveMotion",false).put("temporalMotion",false)}
+            catch(_:Exception){signal.throwIfCanceled();unavailable();p.copy(row).put("responsiveMotion",false).put("temporalMotion",false).put("signedRigMotion",false)}
             else if(consumer!="E07"||row.optString("profile")!="K02"||row.optBoolean("writtenPolicyInspected")||
                 NexusWritingMethodologyCooperation.accepts(row))row
             else try{
@@ -88,7 +88,7 @@ internal object NexusVisualKnowledge {
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(_:Exception){signal.throwIfCanceled();unavailable();row}
         }.filter{row->row.optString("profile")!="K07"&&accepts(row,consumer)&&
-            (!NexusResponsiveMotion.accepts(row)||consumer!="E04"||responsiveRig)&&
+            (!(NexusResponsiveMotion.accepts(row)||NexusSignedRigMotion.accepts(row))||consumer!="E04"||responsiveRig)&&
             (consumer!="E04"||typedConstruction||row.optBoolean("visual")||!NexusArtworkKnowledge.typedConstruction(row))}
         return if(consumer=="E08")available+NexusK07Transfer.catalogs(c,signal) else available
     }
@@ -761,7 +761,7 @@ internal object NexusVisualKnowledge {
             return JSONArray(rules.values.toList())
         }
         if(consumer=="E05")return resolve(c,selected.filterNot{NexusArtistReferenceDynamics.accepts(it)&&!it.optBoolean("visual")},signal)
-        if(consumer!="E06")return resolve(c,if(consumer=="E04")selected.filterNot{NexusResponsiveMotion.accepts(it)||NexusMotionPhaseCooperation.accepts(it)&&!it.optBoolean("visual")||
+        if(consumer!="E06")return resolve(c,if(consumer=="E04")selected.filterNot{NexusResponsiveMotion.accepts(it)||NexusSignedRigMotion.accepts(it)||NexusMotionPhaseCooperation.accepts(it)&&!it.optBoolean("visual")||
             NexusArtworkKnowledge.typedConstruction(it)&&!it.optBoolean("visual")}else selected,signal,motionStack=consumer=="E04",characterStack=consumer=="E04")
         val row=selected.singleOrNull()?:error("Choose one Character or Artist voice")
         val pin=files.binding(row)

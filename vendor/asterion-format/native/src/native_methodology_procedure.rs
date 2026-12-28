@@ -11,6 +11,38 @@ fn span(raw:&str,value:&Value,literal:&str)->Option<(usize,usize)>{
     let a=usize::try_from(value[0].as_u64()?).ok()?;let z=usize::try_from(value[1].as_u64()?).ok()?;
     (!literal.is_empty()&&a<z&&raw.get(a..z)==Some(literal)).then_some((a,z))
 }
+/// A binding is admitted only by exact authored literal roles. It is not
+/// enough that a decoder emits an existing operation name.
+pub(crate) fn witnessed<'a>(raw:&str,binding:&'a Value,field:&str)->Option<&'a str>{
+    let value=binding[field].as_str()?;
+    span(raw,&binding[format!("{field}Span")],value)?;
+    Some(value)
+}
+pub(crate) fn bound_step<'a>(raw:&str,binding:&'a Value)->Option<&'a str>{
+    let step=witnessed(raw,binding,"step")?;
+    let operation=witnessed(raw,binding,"operation")?;
+    let a=span(raw,&binding["stepSpan"],step)?;
+    let z=span(raw,&binding["operationSpan"],operation)?;
+    if a.0<z.1&&z.0<a.1{return None}
+    let completion=binding.get("completion")?;
+    if !witnessed(raw,completion,"resultPointer")?.starts_with('/'){return None}
+    let operator=witnessed(raw,completion,"operator")?;
+    if !matches!(operator,"eq"|"ne"|"lt"|"le"|"gt"|"ge"|"present"){return None}
+    let expected=serde_json::from_str::<Value>(witnessed(raw,completion,"value")?).ok()?;
+    if operator=="present"&&expected!=true{return None}
+    let mut ports=BTreeSet::new();
+    for row in binding["arguments"].as_array()?{
+        if !ports.insert(witnessed(raw,row,"port")?){return None}
+        let from=witnessed(raw,row,"from")?;
+        let selector=witnessed(raw,row,"selector")?;
+        if !matches!(from,"fact"|"literal")||(from=="literal"&&serde_json::from_str::<Value>(selector).is_err()){return None}
+    }
+    let mut fields=BTreeSet::new();
+    for row in binding["observations"].as_array()?{
+        if !fields.insert(witnessed(raw,row,"field")?)||!witnessed(raw,row,"resultPointer")?.starts_with('/'){return None}
+    }
+    Some(step)
+}
 fn equal(actual:&Value,literal:&str)->Option<bool>{
     if let Some(s)=actual.as_str(){return Some(s==literal)}
     if let Some(n)=actual.as_f64(){return literal.parse::<f64>().ok().filter(|v|v.is_finite()).map(|v|n==v)}
@@ -92,6 +124,23 @@ pub(crate) fn plan(raw:&str,report:&Value,facts:&Value,completed:&Value,b:&mut B
             b.branch()?;incoming.entry(a.clone()).or_default();incoming.entry(z.clone()).or_default().insert(a.clone());
             outgoing.entry(a.clone()).or_default().insert(z.clone());
         }
+        // A standalone exact operation binding is a real graph node.
+        // Do not turn a step from a currently false/unknown conditional
+        // edge into an unconditional node merely because it has a binding.
+        let mut mentioned=BTreeSet::<&str>::new();
+        for order in std::iter::once(&procedure["ordering"]).chain(
+            procedure["conditionalOrdering"].as_array().into_iter().flatten().map(|c|&c["orderingIfApplicable"])){
+            for edge in order["strictEdges"].as_array().into_iter().flatten(){
+                b.branch()?;
+                for field in ["before","after"]{if let Some(v)=edge[field].as_str(){mentioned.insert(v);}}
+            }
+        }
+        let mut seen=BTreeMap::<&str,usize>::new();
+        for binding in procedure["operationBindings"].as_array().into_iter().flatten(){
+            b.branch()?;
+            if let Some(step)=bound_step(raw,binding){*seen.entry(step).or_default()+=1;}
+        }
+        for (step,count) in seen {if count==1&&!mentioned.contains(step){incoming.entry(step.into()).or_default();}}
         let completed_rows=completed.as_array().unwrap().iter().filter(|v|v["procedureSourceSpan"]==*anchor)
             .filter_map(|r|r["step"].as_str()).collect::<BTreeSet<_>>();
         let done=completed_rows.iter().filter(|s|incoming.contains_key(**s)).copied().collect::<BTreeSet<_>>();

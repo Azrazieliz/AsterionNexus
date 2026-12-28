@@ -243,8 +243,9 @@ internal object NexusDirectWrittenCreator {
                     .put("operation","When exact source hypotheses agree, use normalized rational period seconds; period = reciprocal of frequency or explicit total duration divided by explicit cycle count. Preserve conflicts and unresolved values.")
                     .put("deriveFromActualSourceOnly",true))
                 if(profile=="K06")goals.put("optionalExactAuthoredFiniteMotion",JSONObject()
-                    .put("roles","target, frame, units, effect, interpolation, time, x, y; acquire only explicit jointly anchored source keyframes.")
-                    .put("supportedLaw","Explicit finite linear displacement in normalised-screen-xy-down, frame-fraction units and an exact screen/row/column target; no invented movement, wrap or extrapolation. Time values in s or ms.")
+                    .put("spatialPolicy","parent-local-translation/1")
+                    .put("roles","target, frame, units, effect, interpolation, time, x, y; additionally z and parent for an authored 3D joint trajectory. Acquire only explicit jointly anchored source keyframes.")
+                    .put("supportedLaw","Explicit finite linear displacement in normalised-screen-xy-down, frame-fraction units and exact screen/row/column target; or finite linear translation-displacement in parent-local-xyz, m units and exact joint/name target with explicitly named parent. Keep the receiver-bind requirement: no inferred skeleton, parent axes or pose. To establish an exact bind description, additionally acquire only explicit restX/restY/restZ in metres, restQx/restQy/restQz/restQw (unit local quaternion xyzw) and optional complete restSx/restSy/restSz; parent literal <none> means no parent. If missing, retain the signed trajectory but leave its receiver binding unresolved. No wrap or extrapolation. Time values in s or ms.")
                     .put("operation","Preserve the exact supported finite source keys; a source-bound native timeline is distinct from observed physical motion and earns independent review."))
                 if(profile=="K03")goals.put("optionalArtworkObservation",themeArtworkObservation())
                 themePlan?.let{plan->

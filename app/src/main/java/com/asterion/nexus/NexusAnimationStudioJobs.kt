@@ -43,6 +43,7 @@ internal object NexusAnimationStudioJobs {
                               format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null):String{
         require(knowledge.all{NexusVisualKnowledge.accepts(it,"E04")&&it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}})
         require(mode!=NexusAnimationStudioPlan.Mode.PLANNED||knowledge.none(NexusResponsiveMotion::accepts)){"Choose an illustration or rig for authored screen Motion."}
+        require(mode==NexusAnimationStudioPlan.Mode.RIG||knowledge.none(NexusSignedRigMotion::accepts)){"Choose a 3D model for signed local joint Motion."}
         val authoredMotion=mode==NexusAnimationStudioPlan.Mode.REFERENCE&&knowledge.any(NexusResponsiveMotion::accepts)
         if(authoredMotion)require(references.size==1&&knowledge.all(NexusResponsiveMotion::accepts)&&steps==null){"Direct authored screen Motion uses one illustration and Motion Knowledge; no learned scene or integration-step control."}
         require(knowledge.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank()||rigModel!=null||originalModel!=null){"Choose Knowledge, a plan or an original illustration"}
@@ -199,7 +200,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     val anchor=if(!legacy&&refs.isEmpty()&&selected.none(NexusMotionPhaseCooperation::hasTrajectory))NexusAnimationGeneralRig.opening(c,pin,model,project,layout.getInt("width"),layout.getInt("height"),signal)else null
                     guide=if(selected.none(NexusMotionPhaseCooperation::hasTrajectory))NexusAnimationRigGuide.create(c,pin,layout,model,project,plan,selected,refs,fps,loop,steps,total,signal,anchor,!legacy,exactClock,::progress)else null
                     progress("Solving the actual model's rig over the selected duration")
-                    if(legacy)NexusAnimationRigMotion.construct(c,checkNotNull(retained),project,selected,total,fps,loop,signal,guide?.law)
+                    if(legacy&&selected.none(NexusSignedRigMotion::accepts))NexusAnimationRigMotion.construct(c,checkNotNull(retained),project,selected,total,fps,loop,signal,guide?.law)
                     else NexusAnimationGeneralRig.prepare(c,pin,model,project,selected,guide?.law,total,fps,loop,signal)
                 }
                 val prepared=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.RIG,if(donor==null)plan else "Animate the selected original 3D motion clip.",selected,refs,seconds,fps,loop,audio,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id,rigAuthoredClock=exactClock)

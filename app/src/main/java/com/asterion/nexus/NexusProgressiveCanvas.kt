@@ -689,13 +689,12 @@ internal object NexusProgressiveCanvas {
                     val procedure=nativeArtwork?.methodologySource?.let{source->
                         NexusMethodologyProduction.VisualExecution(source,checkNotNull(nativeArtwork.construction.optJSONObject("methodologyProcedure")))
                     }
+                    fun methodologyOperation(args:JSONObject):JSONObject=JSONObject(native.request(args.put("method","nativeMethodologyTask")
+                        .put("expected",pin.revision).toString()))
+                    procedure?.let{state->checkNotNull(nativeArtwork).construction.put("methodologyProcedure",state.runBindings(::methodologyOperation))}
                     fun procedurePhase(stage:String,layer:Layer,digest:String){
                         procedure?.let{state->
-                            val next=state.advance(stage,digest,layer.w,layer.h){args->
-                                val q=request("methodologyProcedureObserve")
-                                args.keys().forEach{key->q.put(key,args.get(key))}
-                                JSONObject(native.request(q.toString()))
-                            }
+                            val next=state.advance(stage,digest,layer.w,layer.h,::methodologyOperation)
                             // The next actual native window receives the
                             // newly observed task context, not the initial plan.
                             checkNotNull(nativeArtwork).construction.put("methodologyProcedure",next)

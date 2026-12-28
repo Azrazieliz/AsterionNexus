@@ -100,10 +100,16 @@ internal object NexusAnimationGeneralRig {
                 generated:JSONObject?,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal,direct:JSONObject?=null,donor:E04OriginalModel?=null,donorClip:Int?=null):E04Surface{
         val file=owner(c,source,project,signal)
         val selected=knowledge.filter(NexusMotionPhaseCooperation::hasTrajectory)
-        val responsive=selected.filter(NexusResponsiveMotion::accepts);val visual=selected.filterNot(NexusResponsiveMotion::accepts)
+        val signed=selected.filter(NexusSignedRigMotion::accepts)
+        val responsive=selected.filter{NexusResponsiveMotion.accepts(it)&&!NexusSignedRigMotion.accepts(it)};val visual=selected.filterNot{NexusResponsiveMotion.accepts(it)||NexusSignedRigMotion.accepts(it)}
+        val signedPlan=if(signed.isNotEmpty()){
+            require(responsive.isEmpty()&&visual.isEmpty()&&signed.none{NexusResponsiveMotion.accepts(it)||it.optBoolean("visual")}&&generated==null&&direct==null&&donor==null){"Signed local-joint trajectories cannot silently replace a separately selected trajectory"}
+            val rig=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-inspect"))
+            NexusSignedRigMotion.prepare(c,signed,rig,source.sha,frames,fps,loop,signal)
+        }else null
         val donorFile=donor?.open(c,signal)
         require(donor!=null||donorClip==null)
-        val rules=if(donor!=null){require(donorClip!=null&&donorClip>=0&&selected.isEmpty()&&generated==null&&direct==null);JSONArray()}else if(direct!=null){require(selected.isEmpty()&&generated==null&&direct.getString("sourceSha256")==source.sha);JSONArray()}else if(visual.isNotEmpty())NexusVisualKnowledge.resolve(c,visual,signal,motionStack=true)else if(responsive.isNotEmpty())JSONArray()else{
+        val rules=if(donor!=null){require(donorClip!=null&&donorClip>=0&&selected.isEmpty()&&generated==null&&direct==null);JSONArray()}else if(direct!=null){require(selected.isEmpty()&&generated==null&&direct.getString("sourceSha256")==source.sha);JSONArray()}else if(visual.isNotEmpty())NexusVisualKnowledge.resolve(c,visual,signal,motionStack=true)else if(responsive.isNotEmpty()||signedPlan!=null)JSONArray()else{
             val guide=checkNotNull(generated);require(guide.getString("schema")=="asterion.e04-generated-motion-guide/1"&&!guide.getBoolean("independentMotionCapture"))
             JSONArray().put(JSONObject().put("strength",1.0).put("model",guide.getJSONObject("law")))
         }
@@ -114,6 +120,7 @@ internal object NexusAnimationGeneralRig {
         if(source is E04ModelSource.Original)request.put("ownerOriginalModel",source.item.json())
         if(responsive.isNotEmpty())request.put("responsive",JSONArray(responsive.map(NexusResponsiveMotion::pin)))
         direct?.let{request.put("directMotionDigest",p.digest(it))}
+        signedPlan?.let{request.put("signedK06MotionDigest",p.digest(it)).put("signedK06Pins",it.getJSONArray("pins"))}
         donor?.let{request.put("motionSource",it.json()).put("motionClip",donorClip)}
         val key=p.digest(request);val dir=store.directory(folder(c,pin),key);val record=File(dir,"receipt.json");val clip=File(dir,"animated.glb")
         if(record.exists())open(c,pin,key,source.sha,signal,(source as? E04ModelSource.Original)?.item)else{
@@ -123,6 +130,7 @@ internal object NexusAnimationGeneralRig {
                 val q=JSONObject().put("mode","general-rig-build").put("motionRules",rules)
                     .put("frames",frames).put("fps",fps).put("loop",loop).put("generatedReflectedCycle",generated!=null&&loop&&!generated.getJSONObject("law").optBoolean("cycle"))
                 direct?.let{q.put("directLearnedMotion",it)}
+                signedPlan?.let{q.put("signedK06Motion",it)}
                 donor?.let{q.put("motionSource",JSONObject().put("sha256",it.sha).put("bytes",it.bytes).put("clip",donorClip))}
                 if(responsive.isNotEmpty()){
                     val rig=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-inspect"))
@@ -146,6 +154,7 @@ internal object NexusAnimationGeneralRig {
                 }
                 val body=invoke(c,pin,signal,file,source.sha,source.bytes,q,stage,visibility,responseBank.takeIf{responsive.isNotEmpty()},donorFile)
                 if(donor!=null)verifyMotion(body,donor,checkNotNull(donorClip),source.sha)
+                signedPlan?.let{val witness=body.getJSONObject("witness").getJSONObject("motion");require(witness.getString("schema")==NexusSignedRigMotion.SCHEMA&&p.canonical(witness.getJSONArray("sourcePins"))==p.canonical(it.getJSONArray("pins"))&&witness.getBoolean("actualReceiverBindingVerified"))}
                 if(direct!=null){val motion=body.getJSONObject("witness").getJSONObject("motion");require(motion.optBoolean("sourceBoundDirectLearnedLocalRotations")||motion.optBoolean("sourceBoundDirectLearnedLocalTranslations"))
                     if(direct.optString("schema")==ACTION_CLOCK){
                         val clock=motion.getJSONObject("authoredActionClock")
@@ -188,6 +197,12 @@ internal object NexusAnimationGeneralRig {
         val exact=request.optJSONObject("ownerOriginalModel")?.let(E04OriginalModel::read)
         require(exact==original&& (exact==null||request.getString("sourceId")==exact.id&&exact.sha==sourceSha))
         request.optJSONObject("motionSource")?.let{raw->val donor=E04OriginalModel.read(raw);donor.open(c,signal);verifyMotion(native,donor,request.getInt("motionClip"),sourceSha)}
+        request.optJSONArray("signedK06Pins")?.let{sources->
+            val motion=native.getJSONObject("witness").getJSONObject("motion")
+            require(p.sha.matches(request.getString("signedK06MotionDigest"))&&motion.getString("schema")==NexusSignedRigMotion.SCHEMA&&
+                motion.getBoolean("actualReceiverBindingVerified")&&p.canonical(motion.getJSONArray("sourcePins"))==p.canonical(sources)&&
+                motion.getInt("exactDeliveredFrames")==request.getInt("frames")&&motion.getInt("fps")==request.getInt("fps"))
+        }
         val file=File(dir,"animated.glb");val bytes=native.getLong("bytes");val sha=native.getString("sha256");verifyBytes(file,bytes,sha,signal)
         return Clip(key,file,sha,bytes,native)
     }

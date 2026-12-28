@@ -51,12 +51,14 @@ internal object NexusArrangement {
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
             seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,barMemory:Boolean=false,
-            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,wholeForm:Boolean=false,ensembleCompanions:JSONArray?=null,timbreGoal:Boolean=false,ensembleMacro:Boolean=false,ensembleTrajectory:NexusEnsembleMacroTrajectory.Context?=null,songClock:NexusOriginalSongClock.Clock?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
+            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,wholeForm:Boolean=false,ensembleCompanions:JSONArray?=null,timbreGoal:Boolean=false,ensembleMacro:Boolean=false,ensembleTrajectory:NexusEnsembleMacroTrajectory.Context?=null,songClock:NexusOriginalSongClock.Clock?=null,methodology:JSONObject?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
         val sections=if(durationUs==null)NexusSoundEstimate.sections(lines,bpm,beats,bars) else NexusSoundEstimate.choices(lines)
         val count=sections.size*bars
         val route=NexusMeasuredProduction.current(c,pin,permit)
+        require(methodology==null||route==null&&approvedTask==null&&permit==null)
+        val methodAuthority=methodology?.let{NexusAudioMethodology.identity(c,it,project.orEmpty())}
         require(sharedRhythmOrigin==null||sharedRhythmOrigin>=0&&durationUs==null&&!barMemory&&route==null&&approvedTask==null&&permit==null)
         require(!harmonicGoal||autoGoal)
         require(!wholeForm||autoGoal&&harmonicGoal)
@@ -76,6 +78,7 @@ internal object NexusArrangement {
         fun current(){
             route?.check(c)
             approvedTask?.current(c,pin,project,signal)
+            methodology?.let{require(p.same(NexusAudioMethodology.identity(c,it,project.orEmpty()),checkNotNull(methodAuthority)))}
         }
         current()
         require(!barMemory||bars>=2){
@@ -99,6 +102,7 @@ internal object NexusArrangement {
             .apply{if(durationUs==null)put("bars",count).put("beats",beats).put("bpm",bpm)
                 else put("clock","elapsed-sample/1").put("durationUsPerSection",durationUs)}
             .put("choices",JSONArray(lines)).put("rules",knowledge)
+        methodAuthority?.let{record.put("audioMethodology",it)}
         dynamicsSource?.let{record.put("artistReferenceDynamics",it)}
         descriptionSource?.let{record.put("artistAcquiredDescriptions",it)}
         route?.mark(record)
@@ -158,6 +162,7 @@ internal object NexusArrangement {
             NexusSoundWorkIdentity.checkPublication(inputs,result,length,maximumWave)
             NexusSoundWaveContainer.requireSavedExtent(result.getLong("frames"),result.getInt("channels"),length,
                 result.opt("wavePadBytes"))
+            methodAuthority?.let{NexusAudioMethodology.verify(result,it)}
         }
         val linked=NexusSoundArrangementLookup.read(c,basis)
         (linked?:NexusSoundArrangementLookup.read(c,legacyBasis)?:
@@ -184,6 +189,12 @@ internal object NexusArrangement {
         }
         return NexusVisualKnowledge.read(c,pin,signal){native->
             approvedTask?.verifyNative(native,signal)
+            val procedure=methodology?.let{NexusAudioMethodology.prepare(c,it,checkNotNull(methodAuthority),pin,native,
+                JSONObject().put("sectionCount",sections.size).put("elapsed",durationUs!=null).apply{
+                    if(durationUs!=null)put("secondsPerSection",durationUs.toDouble()/1e6)
+                    else put("bpm",bpm).put("beats",beats).put("barsPerSection",bars)
+                },signal)}
+            procedure?.boundSteps()
             var learnedRoute:JSONObject?=if(route==null&&approvedTask==null)NexusAudioRoutePin.retain(c,"E05",basis,pin.revision,null)else null
             var conditionedBrief=brief
             fun invoke(q:JSONObject):JSONObject{
@@ -279,6 +290,8 @@ internal object NexusArrangement {
             val waveHeader=ByteArray(44){i->codes.getInt(i).also{require(it in 0..255)}.toByte()}
             val expectedHeader=NexusSoundWaveContainer.expectedHeader(header(frames.toInt(),rate,channels),pad)
             require(waveHeader.contentEquals(expectedHeader)){"Studio and native Sound clocks or RIFF layout disagree"}
+            procedure?.observe("plan-sound-clock",JSONObject().put("nativeGridDigest",p.digest(grid)),
+                JSONObject().put("plannedFrames",frames).put("sampleRate",rate).put("channels",channels).put("clockPlanned",true))
             val waveBytes=allowance.wave
             require(waveBytes<=maximumWave){"Allow at least ${allowance.minimumMiB} MiB per WAV"}
             val pulse=if(barMemory)NexusSoundPulse(rate,bpm,beats,bars,channels,window,prefixFrames) else null
@@ -1003,6 +1016,7 @@ internal object NexusArrangement {
                         if(maximumWave!=NexusSoundWorkIdentity.DEFAULT_MAX_WAVE)record.put("maximumWaveBytes",maximumWave)
                         current()
                         approvedTask?.verifyNative(native,signal)
+                        procedure?.finish(wave,record.getString("waveSha256"),frames,rate,channels)?.let{record.put("audioMethodologyExecution",it)}
                         checkSaved(record,waveBytes)
                         NexusAudioPublication.seal(c,pin,dir,wave,key,record,project,signal)
                         NexusSoundArrangementLookup.retain(c,basis,key,signal)

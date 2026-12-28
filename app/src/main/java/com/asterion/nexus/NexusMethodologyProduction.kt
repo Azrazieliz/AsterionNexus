@@ -11,7 +11,7 @@ internal object NexusMethodologyProduction {
     const val OPERATION="methodology.plan-procedure"
 
     fun input(profile:String,selected:List<JSONObject>,context:JSONObject):JSONObject {
-        require(profile in setOf("E01","E02","E03","E04"))
+        require(profile in setOf("E01","E02","E03","E04","E05","E06","E07"))
         // Only facts actually known before the constructor runs. Missing
         // actor, lighting, action, geometry or material facts stay unknown.
         val facts=JSONObject().put("executable",profile).put("phase","production")
@@ -55,8 +55,10 @@ internal object NexusMethodologyProduction {
      * similarity to a rendering phase. Conditional branches are recomputed
      * over the actual stage measurements before the next learned pass. */
     class VisualExecution(private val source:JSONObject,private val initial:JSONObject){
-        private val facts=p.copy(source.getJSONObject("input").getJSONObject("facts"))
-        private val completed=JSONArray()
+        private var facts=p.copy(source.getJSONObject("input").getJSONObject("facts"))
+        private var completed=JSONArray()
+        private var factRoles=JSONObject()
+        private val bindings=JSONArray()
         private val rows=JSONArray()
         private var plan=p.copy(initial)
         fun advance(stage:String,raster:String,width:Int,height:Int,native:(JSONObject)->JSONObject):JSONObject{
@@ -65,20 +67,51 @@ internal object NexusMethodologyProduction {
                 JSONObject().put("width",width).put("height",height).put("pixels",width.toLong()*height),native)
         }
         fun guidance()=p.copy(plan)
+        private fun hasBinding(anchor:JSONArray,step:String):Boolean{
+            val procedures=source.getJSONObject("intent").optJSONArray("procedures")?:JSONArray()
+            return (0 until procedures.length()).map(procedures::getJSONObject).any{procedure->
+                p.canonical(procedure.getJSONArray("procedureSourceSpan"))==p.canonical(anchor)&&
+                    procedure.optJSONArray("operationBindings")?.let{ops->(0 until ops.length()).any{ops.getJSONObject(it).optString("step")==step}}==true
+            }
+        }
+        /** Actual receiver dispatches, not a mapping guessed from labels.
+         * Use the exact source and current task state; signed receiver
+         * contracts and explicit completion predicates are verified natively. */
+        fun runBindings(native:(JSONObject)->JSONObject):JSONObject{
+            val procedures=source.getJSONObject("intent").optJSONArray("procedures")?:JSONArray()
+            if((0 until procedures.length()).none{(procedures.getJSONObject(it).optJSONArray("operationBindings")?.length()?:0)>0})return guidance()
+            val wire=p.copy(source).apply{
+                remove("authority");remove("input");put("mode","execute-bound-step")
+                put("facts",p.copy(facts));put("completed",JSONArray(completed.toString()));put("factRoles",p.copy(factRoles))
+            }
+            val result=native(wire)
+            require(result.getString("schema")=="asterion.methodology-bound-execution/1"&&
+                result.getString("sourceSha256")==p.digest(source.getString("source"))&&
+                !result.getBoolean("canonicalTruth")&&!result.getBoolean("independentlyAccepted"))
+            facts=p.copy(result.getJSONObject("facts"));completed=JSONArray(result.getJSONArray("completed").toString())
+            factRoles=p.copy(result.getJSONObject("factRoles"))
+            val steps=result.getJSONArray("steps")
+            for(i in 0 until steps.length())bindings.put(steps.getJSONObject(i))
+            val input=JSONObject().put("facts",facts).put("completed",completed)
+            plan=context(result.getJSONObject("plan"),source.getJSONObject("authority"),input,p.digest(source.getString("source")))
+            return guidance()
+        }
+
         fun advanceObserved(stage:String,evidence:JSONObject,actualFacts:JSONObject,native:(JSONObject)->JSONObject):JSONObject{
             val before=plan.getJSONArray("procedures")
             val observed=JSONArray()
             for(i in 0 until before.length()){
                 val row=before.getJSONObject(i)
                 val ready=row.getJSONArray("readyUnderKnownFacts")
-                if((0 until ready.length()).any{ready.getString(it)==stage}&&row.getJSONArray("cycleOrDependentSteps").length()==0&&
+                if((0 until ready.length()).any{ready.getString(it)==stage}&&!hasBinding(row.getJSONArray("procedureSourceSpan"),stage)&&
+                    row.getJSONArray("cycleOrDependentSteps").length()==0&&
                     (row.optJSONArray("reportedCompletionConflicts")?.length()?:0)==0){
                     val match=JSONObject().put("procedureSourceSpan",row.getJSONArray("procedureSourceSpan")).put("step",stage)
                     completed.put(match);observed.put(match)
                 }
             }
-            facts.put("completedPhase",stage)
-            actualFacts.keys().forEach{key->facts.put(key,actualFacts.get(key))}
+            facts.put("completedPhase",stage);factRoles.remove("completedPhase")
+            actualFacts.keys().forEach{key->facts.put(key,actualFacts.get(key));factRoles.remove(key)}
             val input=JSONObject().put("facts",p.copy(facts)).put("completed",JSONArray(completed.toString()))
             val actual=native(p.copy(source).apply{remove("authority");remove("input");put("facts",input.getJSONObject("facts"));put("completed",input.getJSONArray("completed"))})
             plan=context(actual,source.getJSONObject("authority"),input,p.digest(source.getString("source")))
@@ -89,9 +122,13 @@ internal object NexusMethodologyProduction {
                             put(JSONObject().put("procedureSourceSpan",row.getJSONArray("procedureSourceSpan")).put("conflicts",row.getJSONArray("reportedCompletionConflicts")))
                     }
                 }))
-            return p.copy(plan)
+            return runBindings(native)
         }
         fun receipt()=JSONObject().put("schema","nexus.visual-methodology-execution/1").put("authority",source.getJSONObject("authority"))
-            .put("stages",rows).put("executionEstablished",false).put("independentlyAccepted",false)
+            .put("stages",rows).apply{
+                val procedures=source.getJSONObject("intent").optJSONArray("procedures")?:JSONArray()
+                if((0 until procedures.length()).any{(procedures.getJSONObject(it).optJSONArray("operationBindings")?.length()?:0)>0})
+                    put("boundOperations",bindings)
+            }.put("executionEstablished",false).put("independentlyAccepted",false)
     }
 }
