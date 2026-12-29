@@ -38,4 +38,18 @@ class NexusDownloadV11AdaptiveBookTest {
         val doc=Jsoup.parse("<div class='novel-chapters'><a href='/leaf/1'>Chapter 1</a></div>",title)
         assertEquals("illustrated",NexusDownloadV11AdaptiveBook.format(doc,listOf(JSONObject("""{"@type":"ComicStory"}"""))))
     }
+    @Test fun onlyReciprocalExactEnglishTranslationOfTheSameEditionQualifies(){
+        val origin=JSONObject().put("workUrl",title).put("bookKind","web novel").put("bookEdition","original-1")
+        val variant="https://mirror.example/qualified-english-title"
+        val relation=JSONObject().put("relation","workTranslation").put("sourceWorkUrl",title)
+            .put("url",variant).put("language","en")
+        val actual=JSONObject().put("workUrl",variant).put("bookKind","WN").put("bookEdition","original-1").put("language","en-US")
+            .put("related",org.json.JSONArray().put(JSONObject().put("relation","translationOfWork")
+                .put("sourceWorkUrl",variant).put("url",title)))
+        assertTrue(NexusDownloadV11Specialist.matchingEnglishVariant(origin,relation,actual))
+        assertFalse(NexusDownloadV11Specialist.matchingEnglishVariant(origin,relation,
+            JSONObject(actual.toString()).put("bookKind","LN")))
+        assertFalse(NexusDownloadV11Specialist.matchingEnglishVariant(origin,relation,
+            JSONObject(actual.toString()).put("related",org.json.JSONArray())))
+    }
 }

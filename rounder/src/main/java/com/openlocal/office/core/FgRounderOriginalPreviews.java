@@ -393,6 +393,25 @@ public final class FgRounderOriginalPreviews {
         cloud.requireScope(scope);return result;
     }
 
+    /** Audio without embedded artwork is a valid observation, not an
+     * invitation to redownload the recording forever or invent cover art. */
+    private static final class NoEmbeddedArtwork extends IOException{}
+    public Bitmap prepareAudioArtwork(String path,long size,long modified,String objectId,String md5)throws Exception{
+        String scope=cloud.metadataScope();cloud.requireScope(scope);
+        String identity=FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,"audio-cover",md5);
+        try{
+            Bitmap result=FgDerivedPreviewCache.load(context,identity,()->{
+                FgCloudPreviewRevision pin=FgCloudPreviewRevision.observe(cloud,scope,path,objectId,size,modified,md5);
+                Bitmap image=FgRounderVideoPreviews.cloudEmbeddedArt(cloud,path,pin.observedSize(),pin.selection());
+                try{
+                    pin.verify(cloud);
+                    if(image==null)throw new NoEmbeddedArtwork();
+                    return new FgDerivedPreviewCache.Produced(image,pin.durable());
+                }catch(Exception changed){if(image!=null)image.recycle();throw changed;}
+            });
+            cloud.requireScope(scope);return result;
+        }catch(NoEmbeddedArtwork absent){return null;}
+    }
     public Bitmap loadPreview(String path,long size,long modified,String objectId,String parent,int page,boolean allowOriginal)throws Exception{
         String scope=cloud.metadataScope();cloud.requireScope(scope);
         if(FgTeraboxClient.image(path))

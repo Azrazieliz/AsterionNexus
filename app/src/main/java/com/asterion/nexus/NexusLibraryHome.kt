@@ -1276,7 +1276,7 @@ internal fun registeredPreview(entry:NexusRegistry.Item):HomePreview{
         while(true){
             val image=kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.loadChecked(context,entry,cachedOnly=true)}
             if(image!=null){publish(image);break}
-            kotlinx.coroutines.delay(3_000L)
+            NexusPreviewPreparation.awaitPreviewChange()
         }
     }
 }
@@ -1402,7 +1402,7 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
             kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                 if(uri.authority==context.packageName+".library"){
                     NexusContentThumbnail.loadChecked(context,NexusLibraryProvider.selectedOriginal(context,uri),
-                        retainedPin=NexusLibraryProvider.retainedPin(context,uri))
+                        retainedPin=NexusLibraryProvider.retainedPin(context,uri),cachedOnly=true)
                 }else{
                     val actual=NexusDeviceRevision.read(context,uri)
                     if(actual==null||actual.identity()!=entry.identity())null

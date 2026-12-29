@@ -11,6 +11,7 @@ import java.util.PriorityQueue
  * Scores order retrieval results; they are not truth/confidence scores. */
 internal object NexusKnowledgeQuestionSearch {
     data class Fact(val label:String,val value:String,val source:String,val path:String,val score:Int=0)
+    data class Cursor(val score:Int,val source:String,val path:String,val shown:Long,val scope:String)
     private val stop=setOf("a","an","the","is","are","of","to","in","on","for","with","and","or","it","its",
         "this","that","what","which","where","when","why","how","does","do","did","can","could","would","should",
         "tell","me","about","please","show","give","find","get","has","have","had","be","was","were","known",
@@ -89,28 +90,33 @@ internal object NexusKnowledgeQuestionSearch {
     }
     /** Keep the best visible passages while scanning any number of pages;
      * long numerical media arrays are not turned into fictitious answers. */
-    class Collector(question:String,private val capacity:Int=25,private val check:()->Unit={}){
-        init{require(capacity>0)}
+    class Collector(question:String,private val capacity:Int=25,private val check:()->Unit={},private val after:Cursor?=null,private val scope:String="scan"){
+        init{require(capacity>0&&(after==null||after.scope==scope))}
         private val matcher=Matcher(terms(question))
         private val order=compareBy<Fact>{it.score}.thenByDescending{it.source}.thenByDescending{it.path}
         private val best=PriorityQueue(order)
         private val seen=hashSetOf<String>()
-        var matched=0;private set
-        private fun offer(label:String,value:String,source:String,path:String){
+        var matched=0L;private set
+        private var eligible=0L
+        private val boundary=after?.let{Fact("","",it.source,it.path,it.score)}
+        private fun offer(label:String,value:String,source:String,path:String,using:Matcher=matcher,exact:Boolean=false){
             check()
-            val score=matcher.match(label,value,check)
+            val score=if(exact)Int.MAX_VALUE else using.match(label,value,check)
             if(score==0)return
             val key=source+"#"+path
             if(key in seen)return
-            matched++
+            matched=Math.incrementExact(matched)
             val entry=Fact(label,value,source,path,score)
+            if(boundary!=null&&order.compare(entry,boundary)>=0)return
+            eligible=Math.incrementExact(eligible)
             if(best.size>=capacity&&order.compare(entry,best.peek())<=0)return
             if(best.size>=capacity){val removed=best.remove();seen.remove(removed.source+"#"+removed.path)}
             best.add(entry);seen.add(key)
         }
         fun fact(label:String,value:String,source:String,path:String)=offer(label,value,source,path)
-        fun field(source:String,path:String,label:String,value:Any?)=walk(value,label,path,source)
-        fun record(record:JSONObject,kind:String="objects"){
+        fun exactFact(label:String,value:String,source:String,path:String)=offer(label,value,source,path,exact=true)
+        fun field(source:String,path:String,label:String,value:Any?)=walk(value,label,path,source,matcher,emptySet())
+        fun record(record:JSONObject,kind:String="objects",specificQuestion:String?=null,exclude:Set<String> = emptySet()){
             val id=record.optString("id",record.optString("object",record.optString("canonicalId")))
             if(id.isBlank())return
             // Preserve record type and actual local semantic label, not a
@@ -118,10 +124,10 @@ internal object NexusKnowledgeQuestionSearch {
             val head=name(record)?:kind.trimEnd('s')
             val payload=record.opt("payload")?:record
             val path=if(payload===record)"" else "/payload"
-            walk(payload,head,path,id)
+            walk(payload,head,path,id,specificQuestion?.let{Matcher(terms(it))}?:matcher,exclude)
         }
         private data class Visit(val value:Any?,val label:String,val path:String)
-        private fun walk(value:Any?,label:String,path:String,id:String){
+        private fun walk(value:Any?,label:String,path:String,id:String,using:Matcher,exclude:Set<String>){
             // Lazy DFS retains a single iterator per active ancestor, not a
             // queue of all children or an arbitrary nesting-depth cutoff.
             val pending=java.util.ArrayDeque<Iterator<Visit>>()
@@ -131,6 +137,7 @@ internal object NexusKnowledgeQuestionSearch {
                 val next=pending.peekLast()
                 if(!next.hasNext()){pending.removeLast();continue}
                 val item=next.next()
+                if(item.path in exclude)continue
                 when(val node=item.value){
                     null,JSONObject.NULL->Unit
                     is JSONObject->{
@@ -154,7 +161,7 @@ internal object NexusKnowledgeQuestionSearch {
                         // are searched item by item at their exact address.
                         if(size<=64&&(0 until size).all{check();node.opt(it) is String}){
                             val text=(0 until size).mapNotNull{plain(node.opt(it))}.joinToString(", ")
-                            if(text.isNotBlank())offer(item.label,text,id,item.path)
+                            if(text.isNotBlank())offer(item.label,text,id,item.path,using)
                         }else if(size>8&&(0 until size).all{check();node.opt(it) is Number}){
                             // Pure numerical media vectors are intentionally
                             // not prose; a mixed array must never be skipped
@@ -166,11 +173,17 @@ internal object NexusKnowledgeQuestionSearch {
                             }.iterator())
                         }
                     }
-                    else->plain(node)?.let{offer(item.label,it,id,item.path)}
+                    else->plain(node)?.let{offer(item.label,it,id,item.path,using)}
                 }
             }
         }
         fun facts():List<Fact> =best.toList().sortedWith(order.reversed())
+        fun next():Cursor?{
+            if(eligible<=best.size)return null
+            val last=best.peek()?:return null
+            val shown=Math.addExact(after?.shown?:0L,best.size.toLong())
+            return Cursor(last.score,last.source,last.path,shown,scope)
+        }
     }
     /** Preserve the original spacing and language for the signed catalog's
      * exact alias index; removing conversational words is only a lookup aid. */

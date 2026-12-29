@@ -1278,8 +1278,15 @@ internal object NexusDownloadV11Runtime {
                 if(files.isNotEmpty()||retainedPages.isNotEmpty()){
                     val processing=if(completeAssembly||a===NexusDownloadV11Specialist&&w.module in setOf("Games","3D Assets"))w
                         else w.copy(members=group.filter{files.containsKey(it.id)})
-                    val outputs=if(retainedPages.isNotEmpty()||englishChapters.isNotEmpty())NexusDownloadV11Specialist.assembleBook(w,files,groupDir,stop,retainedPages)
-                        else a.outputs(c,claim.source,processing,files,groupDir,stop)
+                    val outputs=if(completeAssembly&&w.module=="Books"){
+                        val identity=digest(w.id+"\n"+w.edition+"\n"+w.members.joinToString("\n"){member->
+                            val f=files[member.id]
+                            val retained=retainedPages[member.id]
+                            member.id+":"+(if(f!=null)checkNotNull(hashes[f.canonicalFile])+":"+f.length()
+                                else checkNotNull(retained).sha256+":"+retained.bytes)
+                        })
+                        NexusDownloadV11Specialist.assembleBook(w,files,groupDir,stop,retainedPages,identity)
+                    }else a.outputs(c,claim.source,processing,files,groupDir,stop)
                     check(outputs.isNotEmpty()&&outputs.flatMap{it.memberIds}.toSet()==files.keys+retainedPages.keys){"Output roster does not account for every acquired member"}
                     val deliveries=NexusDownloadV11Concurrency.withSpareLane(outputs,permits,borrow&&first.secondaryAllowed(claim.work.module),stop){raw->
                         val canonical=raw.copy(file=raw.file.canonicalFile)

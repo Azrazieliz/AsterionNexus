@@ -206,7 +206,7 @@ private fun MetadataArtworkPreview(uri:Uri,title:String,modifier:Modifier,onRati
             // original-preview service to recover a missing thumbnail.
             val thumbnail=NexusMediaPreviews.thumbnailOnly(app,uri)
             if(thumbnail!=null)value=MetadataPreviewState(bitmap=thumbnail)
-            else NexusMediaPreviews.progressive(app,uri,onPreview={value=MetadataPreviewState(bitmap=it)})
+            else NexusMediaPreviews.progressive(app,uri,preparedOnly=false,onPreview={value=MetadataPreviewState(bitmap=it)})
             if(value.bitmap==null)value=MetadataPreviewState(unavailable=true)
         }catch(_:CancellationException){
             // A cancelled source request is not always a cancelled screen.

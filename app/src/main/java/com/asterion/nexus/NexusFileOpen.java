@@ -28,6 +28,18 @@ public final class NexusFileOpen {
             resolved=concrete?inferred:"application/octet-stream";
         }else if(requested.endsWith("/*")&&concrete&&inferred.startsWith(requested.substring(0,requested.length()-1))){
             resolved=inferred;
+        }else if(zipReader(requested)&&concrete&&java.util.Set.of(
+                "application/epub+zip","application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "application/vnd.oasis.opendocument.text","application/vnd.oasis.opendocument.spreadsheet",
+                "application/vnd.oasis.opendocument.presentation","application/x-sdocx").contains(inferred)){
+            // SAF/cloud MIME often identifies only the ZIP container. A
+            // supported packaged document gets its native parser instead
+            // of a generic comic/archive listing. The parser independently
+            // verifies its required members; a filename cannot certify it.
+            resolved=inferred;
+        }else if("text/csv".equals(inferred)&&("text/plain".equals(requested)||"application/vnd.ms-excel".equals(requested))){
+            resolved=inferred;
         }
         return NexusRegistry.canonicalComicMime(title,resolved);
     }

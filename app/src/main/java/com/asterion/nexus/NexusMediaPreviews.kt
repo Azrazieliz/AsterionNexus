@@ -113,14 +113,17 @@ internal object NexusMediaPreviews {
             val file=FgTeraboxDocumentsProvider.scopedFile(uri)
             if(!FgTeraboxClient.scopeActive(context,file.scope))return null
             val exact=FgTeraboxDocumentsProvider.revisionForUri(uri)
-            val selected=NexusCloudPreviewKey.select(file.path,exact,file.size,size,modified,objectId)
+            val requested=NexusCloudPreviewKey.select(file.path,exact,file.size,size,modified,objectId)
+            val indexed=if(exact==null)com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(
+                context,file.scope,file.path,requested.size)?.takeIf{requested.accepts(it.size,it.modified,it.objectId)} else null
+            val selected=if(indexed!=null)NexusCloudPreviewKey(indexed.size,indexed.modified,indexed.objectId) else requested
             if(selected.size<0||selected.modified<=0||selected.objectId.isEmpty())return null
             val still=!book&&FgTeraboxClient.image(file.path)
             val cache=com.openlocal.office.core.FgDerivedPreviewCache
                 .cloudIdentity(file.scope,file.path,selected.objectId,selected.size,selected.modified,
                     if(book)"book-cover" else if(still)"original-still" else "visible")
             val identity=com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,
-                selected.objectId,selected.size,selected.modified,if(book)"book-cover" else if(still)"original-still" else "visible",exact?.md5)
+                selected.objectId,selected.size,selected.modified,if(book)"book-cover" else if(still)"original-still" else "visible",exact?.md5?:indexed?.checksum)
             val image=com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,identity)
                 ?: com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,cache)
                 ?: if(book||still)null else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
@@ -141,7 +144,7 @@ internal object NexusMediaPreviews {
         while(FgTeraboxClient.scopeActive(context,file.scope)){
             val prepared=runInterruptible(quickDispatcher){cachedCloudDisk(context,uri,book,size,modified,objectId)}
             if(prepared!=null){onPreview(prepared);return}
-            delay(3_000L)
+            NexusPreviewPreparation.awaitPreviewChange()
         }
     }
 
@@ -171,8 +174,8 @@ internal object NexusMediaPreviews {
      * Cancellation does not discard pixels already delivered to the view. */
     suspend fun progressive(context:Context,uri:Uri,version:String=uri.toString(),size:Long=-1,
                             modified:Long=0,parent:String?=null,page:Int=-1,objectId:String="",
-                            warm:Bitmap?=null,allowOriginal:Boolean=true,onPreview:(Bitmap)->Unit){
-        observePreview(context,uri,version,size,modified,parent,page,objectId,warm,allowOriginal,{},onPreview)
+                            warm:Bitmap?=null,allowOriginal:Boolean=true,preparedOnly:Boolean=true,onPreview:(Bitmap)->Unit){
+        observePreviewInternal(context,uri,version,size,modified,parent,page,objectId,warm,allowOriginal,preparedOnly,{},onPreview)
     }
 
     /** Same bounded workers and cache for retries and first display. Never
@@ -180,7 +183,12 @@ internal object NexusMediaPreviews {
     suspend fun observePreview(context:Context,uri:Uri,version:String,size:Long,modified:Long,
                                parent:String?,page:Int,objectId:String,warm:Bitmap?,allowOriginal:Boolean,
                                onFailure:()->Unit,onPreview:(Bitmap)->Unit){
-        if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
+        observePreviewInternal(context,uri,version,size,modified,parent,page,objectId,warm,allowOriginal,true,onFailure,onPreview)
+    }
+    private suspend fun observePreviewInternal(context:Context,uri:Uri,version:String,size:Long,modified:Long,
+                               parent:String?,page:Int,objectId:String,warm:Bitmap?,allowOriginal:Boolean,
+                               preparedOnly:Boolean,onFailure:()->Unit,onPreview:(Bitmap)->Unit){
+        if(preparedOnly&&uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
             if(warm==null)awaitPrepared(context,uri,false,size,modified,objectId,onPreview)
             return
         }

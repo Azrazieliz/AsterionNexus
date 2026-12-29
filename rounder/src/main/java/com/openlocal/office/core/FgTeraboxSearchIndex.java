@@ -121,7 +121,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
     }
     private static void createPreviewDeltaIndex(SQLiteDatabase db){
-        db.execSQL("CREATE INDEX IF NOT EXISTS objects_preview_delta ON objects(scope,generation,intake_revision,path) WHERE folder=0 AND size>0 AND kind IN ('image','video','book','comic','pdf','archive','document')");
+        db.execSQL("CREATE INDEX IF NOT EXISTS objects_preview_delta ON objects(scope,generation,intake_revision,path) WHERE folder=0 AND size>0 AND kind IN ('image','video','audio','book','comic','pdf','archive','document')");
     }
     private static void createReconciliationTables(SQLiteDatabase db){
         db.execSQL("CREATE INDEX IF NOT EXISTS objects_parent ON objects(scope,generation,parent,path)");
@@ -1720,30 +1720,35 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
      * Missing or pre-v5 data must not become a permanent revision key. */
     public static final class PreviewMetadata {
         public final long size,modified;
-        public final String objectId,parent;
+        public final String objectId,parent,checksum;
         public final int page;
         PreviewMetadata(Cursor row){
             size=row.getLong(0);modified=row.getLong(1);
-            objectId=Long.toString(row.getLong(2));parent=row.getString(3);page=row.getInt(4);
+            objectId=Long.toString(row.getLong(2));parent=row.getString(3);page=row.getInt(4);checksum=FgCloudRevision.checksum(row.getString(5));
         }
     }
     public static PreviewMetadata cachedPreviewMetadata(Context context,FgTeraboxClient client,String path,long expectedSize)throws java.io.IOException{
         String scope=client.metadataScope();client.requireScope(scope);
+        PreviewMetadata result=cachedPreviewMetadata(context,scope,path,expectedSize);
+        client.requireScope(scope);return result;
+    }
+    /** Retained metadata is available offline to the current account owner. */
+    public static PreviewMetadata cachedPreviewMetadata(Context context,String scope,String path,long expectedSize)throws java.io.IOException{
+        if(!FgTeraboxClient.scopeActive(context,scope))return null;
         if(path==null||!path.startsWith("/"))return null;
         java.io.File file=context.getDatabasePath("rounder-terabox-search-v1.db");
         if(!file.isFile())return null;
         PreviewMetadata result=null;
         try(SQLiteDatabase db=SQLiteDatabase.openDatabase(file.getAbsolutePath(),null,SQLiteDatabase.OPEN_READONLY)){
-            try(Cursor row=db.rawQuery("SELECT o.size,o.modified,o.fs_id,o.parent,o.listing_page "+
+            try(Cursor row=db.rawQuery("SELECT o.size,o.modified,o.fs_id,o.parent,o.listing_page,o.checksum "+
                 "FROM objects o JOIN accounts a ON a.scope=o.scope "+
                 "WHERE o.scope=? AND o.path=? AND o.folder=0 AND o.generation="+
                 "CASE WHEN a.active>0 THEN a.active ELSE a.building END "+
-                "AND o.modified>0 AND o.fs_id>0 LIMIT 1",new String[]{scope,path})){
+                "AND o.modified>0 AND o.fs_id>0 AND NOT EXISTS(SELECT 1 FROM suspect_locations s WHERE s.scope=o.scope AND s.generation=o.generation AND s.path=o.path) LIMIT 1",new String[]{scope,path})){
                 if(row.moveToFirst()&&(expectedSize<0||row.getLong(0)==expectedSize))result=new PreviewMetadata(row);
             }
         }catch(android.database.SQLException unavailable){return null;}
-        client.requireScope(scope);
-        return result;
+        return FgTeraboxClient.scopeActive(context,scope)?result:null;
     }
     /** Existing authenticated metadata only: bounded Home selection, no scan,
      * provider listing, original read or acquisition is triggered here. */
@@ -1796,7 +1801,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         return result;
     }
 
-    private static final String PREVIEW_ROWS="SELECT path,name,kind,size,modified,fs_id,parent,listing_page,intake_revision,checksum FROM objects WHERE scope=? AND generation=? AND folder=0 AND size>0 AND kind IN ('image','video','book','comic','pdf','archive','document')";
+    private static final String PREVIEW_ROWS="SELECT path,name,kind,size,modified,fs_id,parent,listing_page,intake_revision,checksum FROM objects WHERE scope=? AND generation=? AND folder=0 AND size>0 AND kind IN ('image','video','audio','book','comic','pdf','archive','document')";
     public java.util.List<PreviewItem> previewDeltaPage(String folder,int gen,long afterRevision,String afterPath,int limit)throws java.io.IOException{
         String scope=connectedScope();cloud.requireScope(scope);
         if(previewFrontier().generation!=gen)throw new java.io.IOException("Catalogue generation changed");

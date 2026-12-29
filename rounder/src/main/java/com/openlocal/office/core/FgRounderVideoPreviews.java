@@ -155,6 +155,22 @@ public final class FgRounderVideoPreviews {
             return result;
         }finally{retriever.release();}
     }
+    /** Embedded artwork from the actual selected audio object. Random
+     * access reads only what the platform metadata decoder needs. */
+    static Bitmap cloudEmbeddedArt(FgTeraboxClient provider,String path,long size,FgCloudRevision.Selection selected)throws Exception{
+        if(size<=0)throw new IOException("Audio extent unavailable");
+        String scope=provider.metadataScope();provider.requireScope(scope);
+        MediaMetadataRetriever retriever=new MediaMetadataRetriever();
+        try(RangedVideo source=new RangedVideo(provider,path,size,selected)){
+            retriever.setDataSource(source);
+            byte[] art=retriever.getEmbeddedPicture();
+            if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Audio cover cancelled");
+            if(art==null){provider.requireScope(scope);return null;}
+            Bitmap result=FgRounderOriginalPreviews.decodePreviewSource(android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(art)));
+            try{provider.requireScope(scope);return result;}
+            catch(Exception changed){result.recycle();throw changed;}
+        }finally{retriever.release();}
+    }
     public static InputStream cloud(Context context,FgTeraboxClient provider,String path)throws Exception{
         if(!isVideo(path)||path==null||!path.startsWith("/"))throw new IOException("Invalid remote video preview path");
         String scope=provider.metadataScope();provider.requireScope(scope);

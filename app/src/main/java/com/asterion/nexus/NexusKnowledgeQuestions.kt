@@ -11,8 +11,8 @@ internal object NexusKnowledgeQuestions {
     data class CharacterLink(val namespace:String,val revision:String,val manifest:String)
     data class CatalogCharacter(val id:String,val name:String,val series:String?,val link:CharacterLink?)
     data class Answer(val heading:String,val facts:List<NexusKnowledgeQuestionSearch.Fact>,
-                      val complete:Boolean,val note:String="",val matched:Int=facts.size,
-                      val characters:List<CatalogCharacter> = emptyList())
+                      val complete:Boolean,val note:String="",val matched:Long=facts.size.toLong(),
+                      val characters:List<CatalogCharacter> = emptyList(),val next:NexusKnowledgeQuestionSearch.Cursor?=null,val shownBefore:Long=0L)
     private val p=NexusCorpusProtocol
     private val profiles=(1..7).map{"K0$it"}.toSet()
     private fun query(pin:NexusPrivateReviewSource.Binding,operation:String)=JSONObject().put("method","nativeQuery")
@@ -103,17 +103,17 @@ internal object NexusKnowledgeQuestions {
         }
         return source
     }
-    fun ask(c:Context,pin:NexusPrivateReviewSource.Binding,text:String,s:CancellationSignal):Answer{
+    fun ask(c:Context,pin:NexusPrivateReviewSource.Binding,text:String,s:CancellationSignal,after:NexusKnowledgeQuestionSearch.Cursor?=null):Answer{
         require(pin.profile in profiles&&pin.kind in setOf("knowledge","first"))
         require(text.isNotBlank())
         val answer=open(c,pin,s){native->
-            if(pin.profile=="K07")catalog(native,pin,text,s)
-            else study(native,pin,text,s)
+            if(pin.profile=="K07")catalog(native,pin,text,s,after)
+            else study(native,pin,text,s,after)
         }
         // Unaccepted named source hypotheses belong only to the current
         // live Identification investigation, not a historical signed file.
         // Query exact name/URI after closing the canonical read session.
-        if(pin.profile!="K07")return answer
+        if(pin.profile!="K07"||after!=null)return answer
         val extra=try{
             val active=preferredCatalog(NexusK07Transfer.catalogs(c,s))?.let(NexusFirstFiles::binding)
             if(active==pin){
@@ -131,25 +131,25 @@ internal object NexusKnowledgeQuestions {
             note=listOf(answer.note,"Separate unsigned source hypotheses and ordinary source-topic associations establish no canonical K07 identity or qualified recognition.")
                 .filter(String::isNotBlank).joinToString(" "))
     }
-    private fun study(native:NativePackage,pin:NexusPrivateReviewSource.Binding,text:String,s:CancellationSignal):Answer{
+    private fun study(native:NativePackage,pin:NexusPrivateReviewSource.Binding,text:String,s:CancellationSignal,after:NexusKnowledgeQuestionSearch.Cursor?):Answer{
         fun call(q:JSONObject):JSONObject{s.throwIfCanceled();return JSONObject(native.request(q.toString())).also{s.throwIfCanceled()}}
-        val search=NexusKnowledgeQuestionSearch.Collector(text,check=s::throwIfCanceled)
+        require(after==null||after.scope in setOf("typed","scan"))
         val capability=call(JSONObject().put("method","capabilities"))
         checked(pin,capability)
         require(capability.getString("profile")==pin.profile&&!capability.getBoolean("edit"))
         // The acquired file-owned resolver is useful when it can answer a
         // typed query. No mutation, production or web action can run here.
-        val conversational=runCatching{
+        val conversational=if(after?.scope=="scan")null else runCatching{
             call(JSONObject().put("method","conversationResolve").put("namespace",pin.namespace).put("revision",pin.revision)
                 .put("utterance",text).put("questionOnly",true).put("selection",JSONObject.NULL)
                 .put("context",JSONObject().put("locale",Locale.getDefault().toLanguageTag())))
         }.getOrNull()
         s.throwIfCanceled()
         if(conversational?.optString("state")=="answered"&&conversational.optString("revision")==pin.revision){
+            val search=NexusKnowledgeQuestionSearch.Collector(text,check=s::throwIfCanceled,after=after,scope="typed")
             val result=conversational.getJSONObject("answer").getJSONObject("result")
             val records=if(result.optString("namespace")==pin.namespace&&result.optString("revision")==pin.revision)
                 result.optJSONArray("records")?:JSONArray() else JSONArray()
-            val facts=mutableListOf<NexusKnowledgeQuestionSearch.Fact>()
             for(i in 0 until records.length()){
                 val row=records.getJSONObject(i)
                 val id=row.optString("id",row.optString("object"))
@@ -158,20 +158,24 @@ internal object NexusKnowledgeQuestions {
                 if(id.isNotBlank()&&value!=null&&value!=JSONObject.NULL &&
                     (value is String||value is Number||value is Boolean)){
                     val label=path.substringAfterLast('/').ifBlank{"Stored value"}
-                    facts.add(NexusKnowledgeQuestionSearch.Fact(label,value.toString(),id,path))
+                    search.exactFact(label,value.toString(),id,path)
                 }else if(id.isNotBlank()&&value!=null&&value!=JSONObject.NULL&&row.has("pointer")){
                     search.field(id,path,path.substringAfterLast('/').ifBlank{"Stored value"},value)
                 }else search.record(row)
             }
-            facts.addAll(search.facts())
-            if(facts.isNotEmpty()){
-                return Answer("Answer from the file",facts,result.optBoolean("complete"),matched=maxOf(search.matched,facts.size))
+            if(result.optBoolean("complete")&&search.matched>0){
+                return Answer("Answer from the file",search.facts(),true,matched=search.matched,next=search.next(),shownBefore=after?.shown?:0L)
             }
+            // An incomplete typed query cannot hide the remainder of the
+            // signed file. The ordinary evidence traversal below has its
+            // own stable ranking and page continuation.
+
         }
+        require(after?.scope!="typed"){"The original typed answer could not be reopened; retry this exact page."}
         // Older signed studies may have no acquired resolver yet. Their
         // actual content is still searchable without E09 or a model.
         var complete=true
-        val index=NexusKnowledgeQuestionSearch.Collector(text,check=s::throwIfCanceled)
+        val index=NexusKnowledgeQuestionSearch.Collector(text,check=s::throwIfCanceled,after=after)
         for(kind in listOf("assertions","relations","objects")){
             var cursor:JSONObject?=null
             var pageSize=16
@@ -224,7 +228,7 @@ internal object NexusKnowledgeQuestions {
         val matches=index.facts()
         return Answer(if(matches.isEmpty())"No matching stored fact" else "Relevant stored facts",matches,complete,
             if(matches.isEmpty())"Try a more specific term or the name of a field in this Knowledge file."
-            else "These are retrieved passages, not generated conclusions.",index.matched)
+            else "These are retrieved passages, not generated conclusions.",index.matched,next=if(complete)index.next()else null,shownBefore=after?.shown?:0L)
     }
     internal fun preferredCatalog(rows:List<JSONObject>):JSONObject?{
         val active=rows.filter{it.optBoolean("workingK07")}
@@ -246,7 +250,7 @@ internal object NexusKnowledgeQuestions {
                 ?.takeIf{it.optString("canonicalNamespace")=="SE"}?.optString("canonicalId")})
             .filter{it.matches(Regex("SE[0-9]+"))}.distinct()
     }
-    private fun catalog(native:NativePackage,pin:NexusPrivateReviewSource.Binding,text:String,s:CancellationSignal):Answer{
+    private fun catalog(native:NativePackage,pin:NexusPrivateReviewSource.Binding,text:String,s:CancellationSignal,after:NexusKnowledgeQuestionSearch.Cursor?):Answer{
         fun call(mode:String,configure:(JSONObject)->Unit={}):JSONObject{
             s.throwIfCanceled()
             val q=query(pin,"canonicalCatalog").put("mode",mode);configure(q)
@@ -296,10 +300,16 @@ internal object NexusKnowledgeQuestions {
             }
         }
         var complete=true
-        try{
-            add(call("questionLookup"){q->q.put("names",JSONArray(names))
-                if(lookupCodes.isNotEmpty())q.put("families",JSONArray(lookupCodes.filter{it!="SE"}))})
-        }catch(e:Exception){s.throwIfCanceled();complete=false}
+        fun aliases(batch:List<String>){
+            try{
+                add(call("questionLookup"){q->q.put("names",JSONArray(batch))
+                    if(lookupCodes.isNotEmpty())q.put("families",JSONArray(lookupCodes.filter{it!="SE"}))})
+            }catch(e:Exception){
+                s.throwIfCanceled()
+                if(batch.size==1)complete=false else{val split=batch.size/2;aliases(batch.subList(0,split));aliases(batch.subList(split,batch.size))}
+            }
+        }
+        names.chunked(64).forEach(::aliases)
         if(codes.isEmpty()||"SE" in codes||countQualifier!=null){
             for(name in names){
                 try{add(call("resolve"){q->q.put("canonicalNamespace","SE").put("name",name)})}
@@ -308,7 +318,7 @@ internal object NexusKnowledgeQuestions {
         }
         if(found.isEmpty())return Answer(if(countQuestion)"Count unavailable" else "No exact catalog match",emptyList(),complete,
             if(countQuestion)countNote else "Try a character, series or tag name (including aliases), or ask for a family count.")
-        val facts=mutableListOf<NexusKnowledgeQuestionSearch.Fact>()
+        val search=NexusKnowledgeQuestionSearch.Collector(text,check=s::throwIfCanceled,after=after,scope="catalog")
         val fieldIds=linkedSetOf<String>()
         for(row in found.values){
             val attributes=row.optJSONObject("attributes")?:continue
@@ -333,7 +343,7 @@ internal object NexusKnowledgeQuestions {
             val id=row.optString("canonicalId",row.optString("code"))
             val label=row.optString("canonicalName",row.optString("canonical_name",id))
             val source=row.optString("object",id)
-            facts.add(NexusKnowledgeQuestionSearch.Fact(label,id,source,"/payload/canonicalId"))
+            search.exactFact(label,id,source,"/payload/canonicalId")
             val attributes=row.optJSONObject("attributes")
             if(attributes!=null)for(family in attributes.keys()){
                 val attribute=attributes.optJSONObject(family)?:continue
@@ -344,12 +354,11 @@ internal object NexusKnowledgeQuestions {
                 val values=attribute.optJSONArray("values")?:JSONArray()
                 val observed=(0 until values.length()).mapNotNull{values.opt(it) as? String}
                 val value=if(observed.isEmpty())status else observed.joinToString(", "){term->labels[term]?.let{"$it ($term)"}?:term}+" · "+status
-                facts.add(NexusKnowledgeQuestionSearch.Fact("$label · $fieldName",value,source,
-                    "/payload/attributes/"+family.replace("~","~0").replace("/","~1")))
+                search.exactFact("$label · $fieldName",value,source,
+                    "/payload/attributes/"+family.replace("~","~0").replace("/","~1"))
             }
-            val local=NexusKnowledgeQuestionSearch.Collector(text+" "+label,check=s::throwIfCanceled)
-            local.record(JSONObject().put("id",source).put("type",label).put("payload",row),"catalog")
-            facts.addAll(local.facts().filter{it.path!="/payload/canonicalId"&&it.path!="/payload/canonicalName"})
+            search.record(JSONObject().put("id",source).put("type",label).put("payload",row),"catalog",
+                specificQuestion=text+" "+label,exclude=setOf("/payload/canonicalId","/payload/canonicalName"))
         }
         val characters=mutableListOf<CatalogCharacter>()
         if(!countQuestion)for(row in found.values){
@@ -372,7 +381,8 @@ internal object NexusKnowledgeQuestions {
             }
         }
         return Answer(if(countQuestion)"Count unavailable · related catalog evidence" else if(found.size>1)"Matching catalog entries" else "Catalog entry",
-            facts,complete,if(countQuestion)countNote else "Entries and associations come from the selected signed K07 revision.",
-            characters=characters.distinct())
+            search.facts(),complete,if(countQuestion)countNote else "Entries and associations come from the selected signed K07 revision.",
+            matched=search.matched,characters=if(after==null)characters.distinct()else emptyList(),
+            next=if(complete)search.next()else null,shownBefore=after?.shown?:0L)
     }
 }

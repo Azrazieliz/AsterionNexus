@@ -17,7 +17,8 @@ import org.w3c.dom.Element
  * volume directories, with one combined manifest and authored spine. */
 internal class NexusBookJoiner(private val output:File,private val title:String,
                                private val epub:Boolean,private val stop:()->Boolean,
-                               private val capacity:()->Long):java.io.Closeable {
+                               private val capacity:()->Long,
+                               private val constructionModified:java.time.Instant=java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS)):java.io.Closeable {
     private data class Proof(val length:Long,val crc:Long)
     private data class Item(val id:String,val href:String,val media:String,val properties:String,
                             val fallback:String?,val overlay:String?)
@@ -37,7 +38,7 @@ internal class NexusBookJoiner(private val output:File,private val title:String,
             val bytes="application/epub+zip".toByteArray(Charsets.US_ASCII)
             val crc=CRC32().apply{update(bytes)}.value
             zip.putNextEntry(ZipEntry("mimetype").apply{
-                method=ZipEntry.STORED;size=bytes.size.toLong();compressedSize=size;this.crc=crc
+                time=constructionModified.toEpochMilli();method=ZipEntry.STORED;size=bytes.size.toLong();compressedSize=size;this.crc=crc
             })
             zip.write(bytes);zip.closeEntry();proofs["mimetype"]=Proof(bytes.size.toLong(),crc)
         }
@@ -54,7 +55,7 @@ internal class NexusBookJoiner(private val output:File,private val title:String,
     private fun write(name:String,bytes:ByteArray){
         safePath(name);check(name !in proofs)
         active();check(capacity()>=bytes.size){"Insufficient space for assembled book"}
-        zip.putNextEntry(ZipEntry(name));zip.write(bytes);zip.closeEntry()
+        zip.putNextEntry(ZipEntry(name).apply{time=constructionModified.toEpochMilli()});zip.write(bytes);zip.closeEntry()
         proofs[name]=Proof(bytes.size.toLong(),CRC32().apply{update(bytes)}.value)
     }
     private fun copy(input:ZipFile,entry:ZipEntry,destination:String){
@@ -65,7 +66,7 @@ internal class NexusBookJoiner(private val output:File,private val title:String,
         // destination avoids deflating unchanged resources and the streaming
         // checksum still verifies their original decoded bytes.
         zip.putNextEntry(ZipEntry(destination).apply{
-            method=ZipEntry.STORED;size=entry.size;compressedSize=size;crc=entry.crc
+            time=constructionModified.toEpochMilli();method=ZipEntry.STORED;size=entry.size;compressedSize=size;crc=entry.crc
         })
         val crc=CRC32();var count=0L
         input.getInputStream(entry).use{source->
@@ -186,7 +187,7 @@ internal class NexusBookJoiner(private val output:File,private val title:String,
             write("META-INF/container.xml","""<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""".toByteArray())
             val language=languages.firstOrNull()?:"und"
             val identifier="urn:uuid:"+java.util.UUID.nameUUIDFromBytes((title+manifest.joinToString{it.id+it.href}).toByteArray())
-            val modified=java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()
+            val modified=constructionModified.toString()
             val opf=buildString{
                 append("""<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="book-id">${xml(identifier)}</dc:identifier><dc:title>${xml(title)}</dc:title><dc:language>${xml(language)}</dc:language><meta property="dcterms:modified">${xml(modified)}</meta></metadata><manifest><item id="combined-nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>""")
                 for(item in manifest){

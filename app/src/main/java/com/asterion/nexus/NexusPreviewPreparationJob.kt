@@ -18,6 +18,7 @@ import java.io.InterruptedIOException
 import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import kotlinx.coroutines.flow.first
 
 /** Automatic preparation of persistent indexed Library previews, not acquisition/training.
  * One retained delta cursor per authorized account + folder. A restart
@@ -28,6 +29,19 @@ internal object NexusPreviewPreparation {
     private const val NOW=9562
     private const val RETRY=9563
     private val catalogueChanged=java.util.concurrent.atomic.AtomicBoolean(false)
+    private val readyEpoch=kotlinx.coroutines.flow.MutableStateFlow(0L)
+    private val lastSignal=java.util.concurrent.atomic.AtomicLong()
+    private fun signalPreviewReady(){
+        val now=SystemClock.elapsedRealtime()
+        val before=lastSignal.get()
+        if(now-before>=2_000L&&lastSignal.compareAndSet(before,now))readyEpoch.value=readyEpoch.value+1
+    }
+    suspend fun awaitPreviewChange(){
+        val seen=readyEpoch.value
+        kotlinx.coroutines.withTimeoutOrNull(30_000L){readyEpoch.first{it!=seen}}
+        // Bound visible miss rechecks independently of producer throughput.
+        kotlinx.coroutines.delay(750L)
+    }
     private var running=false
     private var followup=false
     private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,2){
@@ -76,7 +90,8 @@ internal object NexusPreviewPreparation {
         }
         val scheduler=c.getSystemService(JobScheduler::class.java)
         if(!enabled){scheduler.cancel(PERIODIC);scheduler.cancel(NOW);scheduler.cancel(RETRY);return}
-        if(scheduler.getPendingJob(PERIODIC)!=null)return
+        val existing=scheduler.getPendingJob(PERIODIC)
+        if(existing!=null&&existing.networkType==JobInfo.NETWORK_TYPE_NONE)return
         scheduler.schedule(JobInfo.Builder(PERIODIC,ComponentName(c,NexusPreviewPreparationJob::class.java))
             .setPersisted(true)
             .setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setPeriodic(15*60_000L).build())
@@ -137,21 +152,30 @@ internal object NexusPreviewPreparation {
     }
     private fun prepare(c:Context,client:FgTeraboxClient,index:FgTeraboxSearchIndex,j:Job,item:FgTeraboxSearchIndex.PreviewItem):Boolean{
         val m=item.media
-        val book=NexusFolderPolicy.visible("Books",m.path,FgTeraboxClient.mime(m.name),false)
-        if(m.kind!="image"&&m.kind!="video"&&!book)return false
+        val mime=FgTeraboxClient.mime(m.name)
+        val audio=m.kind=="audio"
+        // A text-only document has no native cover decoder; its ordinary
+        // typed file presentation is not an acquisition failure.
+        val book=m.kind in setOf("book","comic","pdf")||
+            (m.name.endsWith(".zip",true)||m.name.endsWith(".rar",true)||m.name.endsWith(".cbr",true))&&
+            NexusFolderPolicy.visible("Books",m.path,mime,false)
+        if(m.kind!="image"&&m.kind!="video"&&!book&&!audio)return false
         if(m.modified<=0||m.objectId=="0"||m.objectId.isBlank())throw IOException("Exact provider revision not yet observed")
         client.requireScope(j.scope)
         val current=index.previewExact(j.generation,m.path)
         if(current==null||current.revision!=item.revision||current.media.objectId!=m.objectId)
             throw IOException("Preview revision changed before preparation")
-        val kind=if(book)"book-cover" else if(m.kind=="image")"original-still" else "visible"
+        val kind=if(audio)"audio-cover" else if(book)"book-cover" else if(m.kind=="image")"original-still" else "visible"
         val checksum=m.checksum?.takeIf{it.matches(Regex("[0-9a-f]{32}"))}
         val key=FgDerivedPreviewCache.cloudPreparedIdentity(j.scope,m.path,m.objectId,m.size,m.modified,kind,checksum)
         val oldKey=FgDerivedPreviewCache.cloudIdentity(j.scope,m.path,m.objectId,m.size,m.modified,kind)
         if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key)&&!FgDerivedPreviewCache.hasVerifiedDurable(c,oldKey)){
-            if(book)NexusBookCovers.load(c,m.uri(),m.name,m.size,m.modified,m.objectId)
+            if(audio){
+                if(FgRounderOriginalPreviews(c,client).prepareAudioArtwork(m.path,m.size,m.modified,m.objectId,checksum)==null)return false
+            }else if(book)NexusBookCovers.load(c,m.uri(),m.name,m.size,m.modified,m.objectId)
             else FgRounderOriginalPreviews(c,client).prepareOriginalPreview(m.path,m.size,m.modified,m.objectId,checksum)
             if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key))throw IOException("Durable original-quality preview not available yet")
+            signalPreviewReady()
         }
         client.requireScope(j.scope)
         val confirmed=index.previewExact(j.generation,m.path)
@@ -178,6 +202,7 @@ internal object NexusPreviewPreparation {
                     // terminal observation, not an unsuccessful acquisition.
                     if(cover!=null&&!FgDerivedPreviewCache.hasVerifiedDurable(c,key))
                         throw IOException("Persistent registered preview unavailable")
+                    if(cover!=null)signalPreviewReady()
                 }
                 db.execSQL("DELETE FROM registry_retries WHERE location=?",arrayOf(item.locationId))
             }catch(e:InterruptedException){throw e}

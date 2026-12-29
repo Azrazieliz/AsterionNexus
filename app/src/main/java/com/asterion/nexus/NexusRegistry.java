@@ -3237,6 +3237,48 @@ public final class NexusRegistry {
             return c.moveToFirst()?c.getInt(0):-1;
         }finally{helper.close();}
     }
+    static final class RatingDecision {
+        final int score; final long observedAt;
+        RatingDecision(int score,long observedAt){
+            if(!PersonalRating.isInput(score))throw new IllegalStateException("Invalid signed rating decision");
+            this.score=score;this.observedAt=observedAt;
+        }
+    }
+    private static RatingDecision readRating(SQLiteDatabase db,String sql,String...args){
+        try(Cursor row=db.rawQuery(sql,args)){return row.moveToFirst()?new RatingDecision(row.getInt(0),row.getLong(1)):null;}
+    }
+    private static RatingDecision latestRating(RatingDecision a,RatingDecision b){
+        if(a==null)return b;if(b==null)return a;
+        if(a.observedAt==b.observedAt&&a.score!=b.score)throw new IllegalStateException("Conflicting simultaneous owner ratings");
+        return a.observedAt>=b.observedAt?a:b;
+    }
+    /** Read actual signed value/withdrawal from the existing authority. A
+     * deleted row is unknown unless an explicit clear clock still exists. */
+    static RatingDecision signedRatingDecision(SQLiteDatabase db,String sha){
+        if(!signedRatings(db))return null;
+        return latestRating(readRating(db,"SELECT score,updated_at FROM file_ratings WHERE sha256=?",sha),
+            readRating(db,"SELECT score,observed_at FROM preference_rating_clock WHERE sha256=?",sha));
+    }
+    /** A caller has already certified the exact same-member/edition route.
+     * Preserve its prior owner decision (including negative and clear) with
+     * its original timestamp, never create a new owner evidence event.
+     * A differing independent decision on the destination blocks inheritance. */
+    static boolean preserveExactRating(SQLiteDatabase db,String oldSha,String newSha,String[] rated,String[] newRated){
+        if(!db.inTransaction()||!signedRatings(db))return false;
+        final String cloud="SELECT score,updated_at FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?";
+        try{
+            if(exists(db,"SELECT 1 FROM cloud_object_ratings WHERE account=? AND fs_id=? AND NOT (bytes=? AND modified=? AND md5=?)",rated)||
+                exists(db,"SELECT 1 FROM cloud_object_ratings WHERE account=? AND fs_id=? AND NOT (bytes=? AND modified=? AND md5=?)",newRated))return false;
+            RatingDecision prior=latestRating(signedRatingDecision(db,oldSha),readRating(db,cloud,rated));
+            RatingDecision current=latestRating(signedRatingDecision(db,newSha),readRating(db,cloud,newRated));
+            if(prior==null)return true;
+            if(current!=null)return current.score==prior.score;
+            if(PersonalRating.isScore(prior.score))db.execSQL("INSERT OR IGNORE INTO file_ratings(sha256,score,updated_at) VALUES(?,?,?)",new Object[]{newSha,prior.score,prior.observedAt});
+            else db.execSQL("INSERT OR IGNORE INTO preference_rating_clock(sha256,score,observed_at) VALUES(?,?,?)",new Object[]{newSha,PersonalRating.UNRATED,prior.observedAt});
+            return true;
+        }catch(IllegalStateException conflict){return false;}
+    }
+
     /** Both selected originals have already been independently verified and
      * the actual Reader's old sequence/resources are an exact prefix. Never
      * overwrite divergent user history or remap an unrelated legacy link. */
@@ -3272,13 +3314,7 @@ public final class NexusRegistry {
             // existing SHA rating; conflicting user values require review.
             String[] rated={account,Long.toString(oldId),Long.toString(oldRev.size),Long.toString(oldRev.modified),oldRemote.md5};
             String[] newRated={account,Long.toString(newId),Long.toString(newRev.size),Long.toString(newRev.modified),newRemote.md5};
-            Integer score=singleInt(db,"SELECT score FROM file_ratings WHERE sha256=?",oldSha);
-            Integer pending=singleInt(db,"SELECT score FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?",rated);
-            if(pending!=null){if(score!=null&&!score.equals(pending))return false;score=pending;}
-            Integer current=singleInt(db,"SELECT score FROM file_ratings WHERE sha256=?",newSha);
-            Integer currentPending=singleInt(db,"SELECT score FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?",newRated);
-            if(score!=null&&((current!=null&&!score.equals(current))||(currentPending!=null&&!score.equals(currentPending))))return false;
-            if(score!=null&&PersonalRating.isScore(score))db.execSQL("INSERT OR IGNORE INTO file_ratings(sha256,score,updated_at) VALUES(?,?,?)",new Object[]{newSha,score,System.currentTimeMillis()});
+            if(!preserveExactRating(db,oldSha,newSha,rated,newRated))return false;
             Long oldPos=null;
             try(Cursor c=db.rawQuery("SELECT position,total,selected_location,local_pin,local_receipt FROM reading_progress WHERE sha256=?",new String[]{oldSha})){
                 if(c.moveToFirst()){
@@ -3329,9 +3365,9 @@ public final class NexusRegistry {
         return retireVerifiedEditionLocation(account,oldId,oldSha,bytes,md5,newSha,operation,expectedPath,absentObservedAt,false);
     }
     /** Exact same-member raster improvement. The owner-visible rating,
-     * review or progress must not be silently lost or manufactured. Until
-     * those contextual observations can transfer without changing their
-     * evidence identity, hold the old original rather than deleting it. */
+     * review or progress must not be silently lost or manufactured. The
+     * exact rating transfer preserves original clocks without creating
+     * owner events; conflicting or nontransferable state holds the original. */
     boolean preserveRasterEditionState(String account,long oldId,long newId,String oldSha,String newSha,
             com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,String operation){
         requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
@@ -3349,12 +3385,12 @@ public final class NexusRegistry {
                 exists(db,"SELECT 1 FROM locations WHERE sha256=? AND id<>?",oldSha,Long.toString(before.locationId))||
                 exists(db,"SELECT 1 FROM content_relations WHERE source_sha=? AND kind<>'media_edition_supersedes'",oldSha)||
                 exists(db,"SELECT 1 FROM native_recognition_reviews WHERE source_sha=?",oldSha)||
-                exists(db,"SELECT 1 FROM file_ratings WHERE sha256=?",oldSha)||
-                exists(db,"SELECT 1 FROM preference_rating_clock WHERE sha256=?",oldSha)||
-                exists(db,"SELECT 1 FROM cloud_object_ratings WHERE account=? AND fs_id=?",account,Long.toString(oldId))||
                 exists(db,"SELECT 1 FROM playback_progress WHERE sha256=?",oldSha)||
                 exists(db,"SELECT 1 FROM reading_progress WHERE sha256=?",oldSha)||
                 exists(db,"SELECT 1 FROM cloud_progress WHERE scope=? AND identity LIKE ?",account,account+":"+oldId+":%"))return false;
+            String[] rated={account,Long.toString(oldId),Long.toString(oldRev.size),Long.toString(oldRev.modified),oldRemote.md5};
+            String[] newRated={account,Long.toString(newId),Long.toString(newRev.size),Long.toString(newRev.modified),newRemote.md5};
+            if(!preserveExactRating(db,oldSha,newSha,rated,newRated))return false;
             db.execSQL("INSERT OR IGNORE INTO content_relations(output_sha,source_sha,kind,operation,created_at) VALUES(?,?,?,?,?)",
                 new Object[]{newSha,oldSha,"media_edition_supersedes",operation,System.currentTimeMillis()});
             db.setTransactionSuccessful();return true;
@@ -3388,13 +3424,7 @@ public final class NexusRegistry {
             String[] rated={account,Long.toString(oldId),Long.toString(oldRev.size),Long.toString(oldRev.modified),oldRemote.md5};
             if(exists(db,"SELECT 1 FROM cloud_object_ratings WHERE account=? AND fs_id=? AND NOT (bytes=? AND modified=? AND md5=?)",rated))return false;
             String[] newRated={account,Long.toString(newId),Long.toString(newRev.size),Long.toString(newRev.modified),newRemote.md5};
-            Integer score=singleInt(db,"SELECT score FROM file_ratings WHERE sha256=?",oldSha);
-            Integer pending=singleInt(db,"SELECT score FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?",rated);
-            if(pending!=null){if(score!=null&&!score.equals(pending))return false;score=pending;}
-            Integer current=singleInt(db,"SELECT score FROM file_ratings WHERE sha256=?",newSha);
-            Integer currentPending=singleInt(db,"SELECT score FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?",newRated);
-            if(score!=null&&((current!=null&&!score.equals(current))||(currentPending!=null&&!score.equals(currentPending))))return false;
-            if(score!=null&&PersonalRating.isScore(score))db.execSQL("INSERT OR IGNORE INTO file_ratings(sha256,score,updated_at) VALUES(?,?,?)",new Object[]{newSha,score,System.currentTimeMillis()});
+            if(!preserveExactRating(db,oldSha,newSha,rated,newRated))return false;
             try(Cursor c=db.rawQuery("SELECT position_ms,duration_ms,selected_location,local_pin,local_receipt FROM playback_progress WHERE sha256=?",new String[]{oldSha})){
                 if(c.moveToFirst()){
                     long pos=c.getLong(0),duration=c.getLong(1);

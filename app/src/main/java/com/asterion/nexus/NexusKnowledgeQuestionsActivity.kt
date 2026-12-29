@@ -35,7 +35,8 @@ class NexusKnowledgeQuestionsActivity:ComponentActivity(){
         internal fun catalogHome(c:Context)=Intent(c,NexusKnowledgeQuestionsActivity::class.java).putExtra(CURRENT_K07,true)
     }
     private var running:CancellationSignal?=null
-    private data class Turn(val text:String,val answer:NexusKnowledgeQuestions.Answer?=null,val error:String="")
+    private data class Turn(val text:String,val answer:NexusKnowledgeQuestions.Answer?=null,val error:String="",
+                            val pages:List<NexusKnowledgeQuestionSearch.Cursor?> = listOf(null))
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         if(intent.getBooleanExtra(CURRENT_K07,false)&&intent.data==null){
@@ -110,21 +111,29 @@ class NexusKnowledgeQuestionsActivity:ComponentActivity(){
             }
         }
         val list=rememberLazyListState()
-        fun ask(){
-            val question=input.trim()
-            if(question.isEmpty()||busy)return
-            input="";busy=true
-            val index=turns.size;turns.add(Turn(question))
+        fun fetch(index:Int,anchors:List<NexusKnowledgeQuestionSearch.Cursor?>){
+            if(busy)return
+            val previous=turns[index];val question=previous.text
+            busy=true
             val signal=CancellationSignal();running=signal
             scope.launch{
                 try{
-                    val answer=runInterruptible(Dispatchers.IO){NexusKnowledgeQuestions.ask(applicationContext,pin,question,signal)}
-                    signal.throwIfCanceled();turns[index]=Turn(question,answer)
+                    val answer=runInterruptible(Dispatchers.IO){
+                        NexusKnowledgeQuestions.ask(applicationContext,pin,question,signal,anchors.last())
+                    }
+                    signal.throwIfCanceled();turns[index]=Turn(question,answer,pages=anchors)
                 }catch(cancel:CancellationException){signal.cancel();throw cancel}
-                catch(_:LinkageError){turns[index]=Turn(question,error="The matching native runtime is not installed.")}
-                catch(_:Exception){turns[index]=Turn(question,error=if(signal.isCanceled)"Search stopped." else "This exact Knowledge revision could not be queried. Reopen it and try again.")}
+                catch(_:LinkageError){turns[index]=previous.copy(error="The matching native runtime is not installed.")}
+                catch(_:Exception){turns[index]=previous.copy(error=if(signal.isCanceled)"Search stopped." else "This exact Knowledge revision could not be queried. Reopen it and try again.")}
                 finally{if(running===signal)running=null;busy=false}
             }
+        }
+        fun ask(){
+            val question=input.trim()
+            if(question.isEmpty()||busy)return
+            input=""
+            val index=turns.size;turns.add(Turn(question))
+            fetch(index,listOf(null))
         }
         LaunchedEffect(turns.size){if(turns.isNotEmpty())list.animateScrollToItem(turns.size-1)}
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()){
@@ -176,7 +185,12 @@ class NexusKnowledgeQuestionsActivity:ComponentActivity(){
                                     else "Create "+character.name+" · "+character.series.orEmpty())
                             }
                             if(linkMessage.isNotBlank())Text(linkMessage,color=MaterialTheme.colorScheme.error)
-                            if(answer.matched>answer.facts.size)Text("Showing "+answer.facts.size+" most relevant of "+answer.matched+" matching fields.",style=MaterialTheme.typography.bodySmall)
+                            if(answer.next!=null||turn.pages.size>1)Row(verticalAlignment=Alignment.CenterVertically){
+                                TextButton(enabled=!busy&&turn.pages.size>1,onClick={fetch(i,turn.pages.dropLast(1))}){Text("Previous answers")}
+                                TextButton(enabled=!busy&&answer.next!=null,onClick={answer.next?.let{fetch(i,turn.pages+it)}}){Text("More answers")}
+                            }
+                            if(answer.matched>answer.facts.size||answer.shownBefore>0)Text("Showing a ranked page of "+answer.facts.size+" returned fields · "+answer.matched+" matched in this scan.",style=MaterialTheme.typography.bodySmall)
+                            if(turn.error.isNotBlank())Text(turn.error,color=MaterialTheme.colorScheme.error)
                             if(!answer.complete)Text("The search was incomplete within the native read budget. A narrower question may help.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
                         }else if(turn.error.isNotBlank())Text(turn.error,color=MaterialTheme.colorScheme.error)
                         else if(i==turns.lastIndex&&busy)LinearProgressIndicator(Modifier.fillMaxWidth())

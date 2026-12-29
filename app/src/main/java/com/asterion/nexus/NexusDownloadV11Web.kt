@@ -529,7 +529,7 @@ internal object NexusDownloadV11Web : Adapter {
             tagged(first,"translator")?.let{put("translator",it)}
             first.optJSONObject("compatibleBase")?.let{put("compatibleBase",it)}
             first.optJSONArray("dependencies")?.let{put("dependencies",it)}
-            val related=listOf("sequel","prequel","spinOff","adaptation","adaptationOf","isBasedOn","isPartOf","hasPart","citation","relatedLink").flatMap{key->
+            val related=listOf("sequel","prequel","spinOff","adaptation","adaptationOf","isBasedOn","isPartOf","hasPart","workTranslation","translationOfWork","citation","relatedLink").flatMap{key->
                 objects(first.opt(key)).mapNotNull{row->
                     val declaredTypes=types(row)
                     // hasPart in a media roster describes a required asset,
