@@ -757,6 +757,7 @@ internal object NexusVisualKnowledge {
                     prior.put("writtenSourceSha256",exact.getString("writtenSourceSha256"))
                         .put("writtenPolicy",exact.getJSONObject("writtenPolicy"))
                     exact.optJSONObject("authoredProcedureIntent")?.let{prior.put("authoredProcedureIntent",it)}
+                    exact.optJSONArray("procedureAlternatives")?.let{prior.put("procedureAlternatives",it)}
                 }
             }
             require(rules.isNotEmpty()){"No retained writing relations or authored Methodology are available in these Knowledge editions"}

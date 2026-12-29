@@ -133,7 +133,7 @@ internal object NexusAudioMethodology {
         signal.setOnCancelListener(native::cancel)
         signal.throwIfCanceled()
         val context=NexusMethodologyProduction.context(plan,authority,input,digest)
-        val wire=JSONObject().put("source",authored).put("intent",intent).put("authority",authority).put("input",input)
+        val wire=JSONObject().put("source",authored).put("intent",intent).put("authority",authority).put("input",input).put("procedureAlternatives",source.optJSONArray("procedureAlternatives")?:JSONArray())
         return Execution(authority,NexusMethodologyProduction.VisualExecution(wire,context),receiver,native,signal)
     }
 

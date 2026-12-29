@@ -166,7 +166,130 @@ impl Alternatives{
     fn take(self)->Option<(usize,Value,Value)>{if self.conflict{None}else{self.chosen}}
 }
 
+use crate::knowledge_methodology_alternatives as trial;
+fn override_literal(raw:&str,binding:&Value,contract:&Contract,inputs:&Value,policy:&Value,value:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if binding["operation"]!=policy["operation"]||contract.fingerprint()?!=policy["contractFingerprint"].as_str().unwrap_or(""){return Ok(None)}
+    let port=operative::field(policy,"inputPort")?;
+    // Domain-specific scalar ports such as the actual E04 frameRate
+    // are not named native:number. Require an exact scalar source literal,
+    // a non-tensor non-handle port and native admission of every trial.
+    let Some(role)=contract.inputs.get(port).filter(|r|r.shape.is_empty()&&!r.native_type.contains("handle"))else{return Ok(None)};
+    let mut args=binding["arguments"].as_array().into_iter().flatten().filter(|r|r["port"]==port);
+    let Some(arg)=args.next()else{return Ok(None)};
+    if args.next().is_some()||procedure::witnessed(raw,arg,"from")!=Some("literal")||
+        procedure::witnessed(raw,arg,"port")!=Some(port){return Ok(None)}
+    let Some(original)=procedure::witnessed(raw,arg,"selector").and_then(literal)else{return Ok(None)};
+    if !trial::value_equal(&original,&policy["baseline"])?||!trial::value_equal(&inputs[port],&original)?||
+        !shaped(value,role,b)?{return Ok(None)}
+    let mut next=inputs.clone();next[port]=value.clone();
+    for pre in &contract.preconditions{if contracts::predicate(pre,&next,b)?!=Truth::True{return Ok(None)}}
+    Ok(Some(next))
+}
 impl NativeSession{
+    fn procedure_trial_receiver(&self,operation:&str,contract:&Contract,closure:String)->Result<Value>{
+        let profile=self.source.reader.manifest().manifest.profile.ok_or("E_SCOPE: native procedure receiver")?;
+        let sha=self.source.reader.preserved_sha256().ok_or("E_INTEGRITY: exact preserved production package")?;
+        let number=match profile{Profile::Executable(n @ 3..=7)=>n,_=>return Err("E_SCOPE: nonvisual producer only".into())};
+        Ok(json!({"profile":format!("E{number:02}"),"namespace":self.source.namespace(),"revision":self.source.revision(),
+            "sha256":sha.to_string(),"operation":operation,"contractFingerprint":contract.fingerprint()?,"closure":closure,"implementation":trial::implementation_digest()}))
+    }
+    /// Typed information for authoring a signed trial against an existing
+    /// exact native export. It grants no operation, setting or evidence.
+    pub(super) fn methodology_alternative_contract(&self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let operation=operative::field(q,"operation")?;
+        let export=self.source.reader.manifest().manifest.exports.get(operation).ok_or("E_SCOPE: exact signed export")?;
+        let record=self.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_SCOPE: exact native mechanism")?;
+        let contract:Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
+        if !contract.effects.is_empty()||!matches!(contract.owner_revision.as_str(),"self")&&contract.owner_revision!=self.source.revision(){
+            return Err("E_PERMISSION: current pure procedure contract only".into())
+        }
+        let receiver=self.procedure_trial_receiver(operation,&contract,export.closure.to_string())?;
+        Ok(json!({"receiver":receiver,"inputRoles":contract.inputs,"outputRoles":contract.outputs,"qualityAccepted":false}))
+    }
+    /// One actual sandboxed pure invocation on an immutable held-out pair.
+    /// No candidate, source or control is learned or selected by this entry.
+    pub(super) fn methodology_alternative_trial(&self,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let policy=&q["policy"];let validated=trial::validate(policy)?;
+        let raw=q["source"].as_str().ok_or("E_TYPE: exact written source")?;
+        let plan_source=&q["intent"];let root=format!("{:x}",<sha2::Sha256 as sha2::Digest>::digest(raw.as_bytes()));
+        if policy["sourceSha256"]!=root||plan_source["sourceRoot"]!=root{return Err("E_STALE: exact authored procedure source".into())}
+        let a=trial::hash(&q["inputSha256"])?;
+        let (z,work,lineage)=validated.cases.get(a).ok_or("E_SCOPE: signed independent case")?;
+        let input=trial::case_doc(operative::field(q,"inputOriginal")?,a,trial::CASE,work,lineage)?;
+        let target=trial::case_doc(operative::field(q,"controlOriginal")?,z,trial::CONTROL,work,lineage)?;
+        let facts=&input["facts"];let roles=&input["factRoles"];let completed=&input["completed"];
+        if !facts.is_object()||!roles.is_object()||!completed.is_array(){return Err("E_TYPE: observed held-case facts".into())}
+        let plan=procedure::plan(raw,plan_source,facts,completed,b)?;
+        let anchor=&policy["procedureSourceSpan"];let step=operative::field(policy,"step")?;
+        let ready=plan["procedures"].as_array().into_iter().flatten().any(|r|r["procedureSourceSpan"]==*anchor&&
+            r["readyUnderKnownFacts"].as_array().is_some_and(|a|a.iter().any(|v|v==step))&&
+            r["reportedCompletionConflicts"].as_array().is_some_and(Vec::is_empty)&&r["cycleOrDependentSteps"].as_array().is_some_and(Vec::is_empty));
+        if !ready{return Err("E_EVIDENCE: authored step not ready in independent case".into())}
+        let mut rows=plan_source["procedures"].as_array().into_iter().flatten().filter(|r|r["procedureSourceSpan"]==*anchor);
+        let authored=rows.next().ok_or("E_SCOPE: exact authored procedure")?;
+        if rows.next().is_some(){return Err("E_SCOPE: ambiguous authored procedure".into())}
+        let binding=matching_step(raw,authored,step).ok_or("E_SCOPE: exact source-bound step")?;
+        let operation=operative::field(policy,"operation")?;
+        let export=self.source.reader.manifest().manifest.exports.get(operation).ok_or("E_SCOPE: exact signed native operation export")?;
+        let record=self.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_SCOPE: exact retained mechanism")?;
+        let contract:Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
+        if !contract.effects.is_empty()||!matches!(contract.owner_revision.as_str(),"self")&&contract.owner_revision!=self.source.revision(){
+            return Err("E_PERMISSION: current pure procedure alternative".into())
+        }
+        let receiver=self.procedure_trial_receiver(operation,&contract,export.closure.to_string())?;
+        if receiver["profile"]!=policy["consumer"]||receiver["contractFingerprint"]!=policy["contractFingerprint"]{
+            return Err("E_STALE: exact typed trial receiver".into())
+        }
+        let base=make_inputs(raw,&binding,&contract,facts,roles,b)?.ok_or("E_TYPE: actual independent typed inputs")?;
+        trial::candidate_index(validated.values,&q["parameter"])?;
+        let inputs=override_literal(raw,&binding,&contract,&base,policy,&q["parameter"],b)?.ok_or("E_SCOPE: source-owned literal trial")?;
+        let pointer=operative::field(policy,"outputPointer")?;
+        let output_role=pointer_port(pointer,&contract).ok_or("E_SCOPE: exact signed output projection")?;
+        if policy["metric"]=="absolute-native-unit-error"&&(!trial::scalar_role(output_role)||
+            pointer.strip_prefix('/').is_none_or(|s|s.contains('/'))){
+            return Err("E_SCOPE: physical-unit error requires a complete native scalar role".into())
+        }
+        // Nested observed values have no invented unit or role. Their
+        // independently held control names the exact projection and the whole
+        // signed parent output role. The native result is checked below.
+        if target["role"]!=serde_json::to_value(output_role)?||target["resultPointer"]!=pointer{
+            return Err("E_TYPE: control projection differs from signed native role".into())
+        }
+        trial::loss(policy,&target["desired"],&target["desired"])?;
+        let output=self.invoke_metered(&json!({"operation":operation,"inputs":inputs,"revision":self.source.revision(),"seed":vec![0u8;32]}),b,cancel.clone())?;
+        if output["namespace"]!=self.source.namespace()||output["revision"]!=self.source.revision()||output["mechanism"]!=export.object.to_string()||
+            output["validatedPure"]!=true||output["acquisitionGranted"]!=false{return Err("E_INTEGRITY: exact native trial receipt".into())}
+        self.check_output_retention(&output["dependencies"],"local",cancel)?;
+        let result=&output["result"];
+        let actual=consequences(raw,&binding,&contract,result,facts,roles,b)?;
+        let comparable=result.pointer(pointer).filter(|v|!v.is_null());
+        let observed_completion=actual.is_some()&&output_shape(pointer,&contract,result,b)?&&
+            comparable.is_some_and(|v|trial::loss(policy,v,&target["desired"]).is_ok());
+        let consequence_digest=actual.map(|(observed,observed_roles)|
+            operative::digest("methodology-bound-consequences/1",&json!([observed,observed_roles]))).transpose()?;
+        if observed_completion{trial::loss(policy,comparable.unwrap(),&target["desired"])?;}
+        Ok(json!({"inputSha256":a,"controlSha256":z,"work":work,"independentWorkRoot":lineage,"parameter":q["parameter"],"receiver":receiver,
+            "policyDigest":trial::policy_digest(policy)?,"actual":if observed_completion{comparable.unwrap().clone()}else{Value::Null},"desired":target["desired"],
+            "baselineInputDigest":operative::digest("methodology-bound-input/1",&base)?,"inputDigest":operative::digest("methodology-bound-input/1",&inputs)?,"resultDigest":operative::digest("methodology-bound-result/1",result)?,
+            "receiptDigest":operative::digest("methodology-bound-invocation/1",&output["receipt"])?,"consequenceDigest":consequence_digest,
+            "observedCompletion":observed_completion,"validatedPure":true,"qualityAccepted":false}))
+    }
+
+    fn selected_procedure_inputs(&self,q:&Value,raw:&str,anchor:&Value,step:&str,binding:&Value,contract:&Contract,base:&Value,
+                                 operation:&str,closure:String,b:&mut Budget<'_>)->Result<Option<(Value,Value)>>{
+        let consumer=match self.source.reader.manifest().manifest.profile{Some(Profile::Executable(n @ 3..=7))=>format!("E{n:02}"),_=>return Ok(None)};
+        let mut rows=q["procedureAlternatives"].as_array().into_iter().flatten().filter(|r|r["policy"]["procedureSourceSpan"]==*anchor&&
+            r["policy"]["step"]==step&&r["policy"]["operation"]==operation&&r["policy"]["consumer"]==consumer);
+        let Some(row)=rows.next()else{return Ok(None)};
+        if rows.next().is_some(){return Ok(None)}
+        let policy=&row["policy"];
+        let Ok(receiver)=self.procedure_trial_receiver(operation,contract,closure)else{return Ok(None)};
+        if policy["consumer"]!=receiver["profile"]||policy["sourceSha256"]!=format!("{:x}",<sha2::Sha256 as sha2::Digest>::digest(raw.as_bytes())){return Ok(None)}
+        let Ok(Some(value))=trial::selected(policy,&row["estimate"],&receiver)else{return Ok(None)};
+        if trial::value_equal(value,&policy["baseline"])?{return Ok(None)}
+        let Some(inputs)=override_literal(raw,binding,contract,base,policy,value,b)?else{return Ok(None)};
+        Ok(Some((inputs,json!({"field":row["field"],"parameter":value,"policyDigest":trial::policy_digest(policy)?,"receiver":receiver,"independentlyAccepted":false}))))
+    }
     pub(super) fn methodology_bound_execution(&self,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let raw=q["source"].as_str().ok_or("E_TYPE: exact Methodology source")?;
         let intent=&q["intent"];
@@ -263,14 +386,31 @@ impl NativeSession{
             }else{None};
             let mut retained_choice=None;let mut witnessed_consequence:Option<String>=None;
             for (ordinal,(operation,export)) in candidates.into_iter().enumerate(){
-                let call=json!({"operation":operation,"inputs":inputs,"revision":self.source.revision(),"seed":vec![0u8;32]});
+                let selected_input=if exact{self.selected_procedure_inputs(q,raw,&anchor,&step,&binding,&contract,&inputs,operation,export.closure.to_string(),b)?}else{None};
+                let mut actual_inputs=selected_input.as_ref().map(|r|r.0.clone()).unwrap_or_else(||inputs.clone());
+                let mut selected_evidence=selected_input.map(|r|r.1);
+                let mut call=json!({"operation":operation,"inputs":actual_inputs,"revision":self.source.revision(),"seed":vec![0u8;32]});
                 let remaining=trial_end.saturating_sub(b.work);let share=remaining/(total-ordinal)as u64;
                 if share==0{
                     unavailable+=1;records.push((ordinal,json!({"procedureSourceSpan":anchor,"step":step,"authoredOperation":authored_operation,"operation":operation,
                         "state":"actual-operation-unavailable","candidateCompletionObserved":false,"observedCompletion":false,"independentlyAccepted":false})));continue;
                 }
-                b.limits.work=b.work.saturating_add(share);
-                let outcome=self.invoke_metered(&call,b,cancel.clone());
+                let full_end=b.work.saturating_add(share);
+                b.limits.work=if selected_evidence.is_some(){b.work.saturating_add(share/2)}else{full_end};
+                let mut outcome=self.invoke_metered(&call,b,cancel.clone());
+                // A learned setting does not suppress the original authored
+                // procedure when it cannot complete on this new input.
+                if selected_evidence.is_some(){
+                    b.limits.work=full_end;
+                    let retry=match &outcome{
+                        Ok(v) if v["validatedPure"]==true&&v["acquisitionGranted"]==false=>
+                            consequences(raw,&binding,&contract,&v["result"],&facts,&roles,b)?.is_none(),
+                        Err(error)=>["E_RESOURCE","E_BUDGET","E_UNAVAILABLE","E_TYPE","E_SHAPE","E_CONSTRAINT","E_INDETERMINATE","E_LIMIT","E_CAPACITY","E_INCOMPATIBLE"].iter().any(|p|error.to_string().starts_with(p)),
+                        _=>false
+                    };
+                    if retry{b.limits.work=full_end;b.check()?;actual_inputs=inputs.clone();call["inputs"]=actual_inputs.clone();selected_evidence=None;
+                        outcome=self.invoke_metered(&call,b,cancel.clone());}
+                }
                 b.limits.work=current_work;
                 let output=match outcome{
                     Ok(output)=>output,
@@ -306,7 +446,8 @@ impl NativeSession{
                 alternatives.add(ordinal,actual);
                 let receipt=json!({"procedureSourceSpan":anchor,"step":step,"authoredOperation":authored_operation,"operation":operation,"mechanism":output["mechanism"],
                     "namespace":output["namespace"],"revision":output["revision"],"contractChunk":export.contract.to_string(),"contractFingerprint":fingerprint,
-                    "planBefore":before,"inputDigest":input_digest,"resultDigest":result_digest,
+                    "planBefore":before,"inputDigest":operative::digest("methodology-bound-input/1",&actual_inputs)?,"resultDigest":result_digest,
+                    "selectedProcedureAlternative":selected_evidence,
                     "actualReceiptDigest":actual_receipt_digest,"consequenceDigest":projection_digest,
                     "candidateCompletionObserved":success,"observedCompletion":false,"independentlyAccepted":false});
                 records.push((ordinal,receipt));

@@ -267,6 +267,13 @@ class NexusKnowledgeObservationWorker(c:Context,p:WorkerParameters):Worker(c,p){
                                 .put("receiptSha256",sha).put("receipt",receipt).put("qualityAccepted",false)
                             if(law=="measured-domain"){
                                 if(ref.profile=="K02"&&NexusKnowledgeFiles.binding(current)==usedPin){
+                                    val nonvisual=NexusNonvisualMethodologyTrials.collect(c,current,descriptor,receipt,sha,signal)
+                                    if(nonvisual!=null){
+                                        if(!nonvisual.complete){unresolved=true;continue}
+                                        nonvisual.evidence?.let{packet->NexusKnowledgeEvolution.apply(c,current,JSONObject()
+                                            .put("operation","learn").put("law",law).put("observations",packet).put("evidence",packet.getJSONArray("evidence")),signal)}
+                                        ledger.remember(ref.namespace,law,sha);continue
+                                    }
                                     val trials=NexusMethodologyOutcomeTrials.collect(c,current,descriptor,receipt,sha,signal)
                                     if(trials!=null){
                                         if(!trials.complete){unresolved=true;continue}

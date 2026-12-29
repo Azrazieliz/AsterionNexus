@@ -38,6 +38,17 @@ internal object NexusWritingMethodologyCooperation {
             val policy=records.getJSONObject(0).getJSONObject("value")
             val source=policy.getString("source");val digest=p.digest(source)
             require(row.optString("writtenSourceSha256").let{it.isBlank()||it==digest}&&policy.getJSONArray("rules").length()>0)
+            // Read only relevant signed field descriptors and compact
+            // selected estimates. Never load the complete observation history.
+            fun member(path:String):JSONObject?{
+                val reply=JSONObject(native.request(query("get").put("kind","objects").put("id",id)
+                    .put("pointer","/payload/data/methodology"+path).put("limit",1).toString()))
+                val rows=reply.getJSONArray("records")
+                return rows.optJSONObject(0)?.takeIf{reply.optBoolean("complete")&&rows.length()==1&&it.optString("id")==id&&it.optBoolean("present")}?.optJSONObject("value")
+            }
+            val alternatives=member("/editableFields")?.let{fields->
+                NexusNonvisualMethodologyTrials.selectedFields(fields,pin.namespace,source){path->member(path+"/estimate")}
+            }?:org.json.JSONArray()
             val acquiredResult=JSONObject(native.request(query("get").put("kind","objects").put("id",id)
                 .put("pointer","/payload/data/authoredProcedureIntent").put("limit",1).toString()))
             val acquiredRecords=acquiredResult.getJSONArray("records")
@@ -50,6 +61,7 @@ internal object NexusWritingMethodologyCooperation {
                 for(key in listOf("profile","namespace","revision","manifestChunk","sha256"))put(key,row.get(key))
                 put("writtenSourceSha256",digest);put("writtenPolicy",policy)
                 acquired?.let{put("authoredProcedureIntent",it)}
+                if(alternatives.length()>0)put("procedureAlternatives",alternatives)
             }
         }
     }

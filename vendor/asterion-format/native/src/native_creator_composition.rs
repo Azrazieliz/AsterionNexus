@@ -9,7 +9,7 @@ use crate::knowledge_native::written_rules;
 
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: Creator composition rows".into())}
 fn root(v:&Value)->Result<&str>{v.as_str().filter(|s|!s.is_empty()).ok_or_else(||"E_EVIDENCE: exact Creator source root".into())}
-fn token_count(value:&Value,tokenizer:&Value,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+pub(crate) fn token_count(value:&Value,tokenizer:&Value,b:&mut Budget,c:&AtomicBool)->Result<usize>{
     b.with_live_scope(|b|{
         let extent=crate::native_program::value_bytes(value,b.max_bytes,0)?;
         b.reserve(extent.checked_mul(8).ok_or("E_LIMIT: Creator context tokenization")?)?;

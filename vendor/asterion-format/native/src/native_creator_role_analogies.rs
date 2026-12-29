@@ -208,22 +208,61 @@ pub(super) fn graph(rows:&[Value],reopen:bool,b:&mut Budget,c:&AtomicBool)->Resu
         "optionalWitness":{"basis":BASIS,"shapeDigest":"actual measured shapeDigest","exampleDigests":"at least two distinct actual exampleDigests from the same shape group"},
         "independentlyAccepted":false,"canonicalTruth":false}))
 }
-pub(super) fn augment(mut context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(super) fn augment(mut context:Value,admission:Option<(&Value,usize)>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let Some(task)=context.get_mut("task").and_then(Value::as_object_mut)else{return Ok(context)};
     task.remove("crossOriginalAnalogicalHypotheses");
-    let Some(rows)=task.get("evidence").and_then(Value::as_array)else{return Ok(context)};
+    if task.get("evidence").and_then(Value::as_array).is_none(){return Ok(context)}
     // Optional open analogy cannot discard incumbent exact construction.
     // Charge an actual limited phase so a huge source does not exhaust
     // the remaining construction grant while adding advisory evidence.
     let mut local=Budget::new(b.max_bytes.saturating_sub(b.live_bytes)/4,b.max_work.saturating_sub(b.work)/12);
-    let result=graph(rows,false,&mut local,c);
+    let resource=|error:&str|["E_LIMIT","E_RESOURCE_EXHAUSTED","E_BUDGET"].iter().any(|p|error.starts_with(p));
+    let attempt=(||->Result<()>{
+        let mut measured=graph(context["task"]["evidence"].as_array().unwrap(),false,&mut local,c)?;
+        if measured["analogyGroups"].as_array().is_none_or(Vec::is_empty){return Ok(())}
+        if let Some((tokenizer,trained))=admission{
+            let baseline=crate::native_program::creator_composition::token_count(&context,tokenizer,&mut local,c)?;
+            if baseline<=trained{
+                // Preserve the incumbent complete context. Admit as many
+                // measured analogy groups as fit the *actual* signed
+                // encoder; do not force a full-source decode to partition
+                // merely because optional representation was appended.
+                let groups=match measured["analogyGroups"].take(){Value::Array(rows)=>rows,_=>Vec::new()};
+                measured["analogyGroups"]=json!([]);
+                context["task"]["crossOriginalAnalogicalHypotheses"]=measured;
+                for group in groups{
+                    local.charge(1,c)?;
+                    context["task"]["crossOriginalAnalogicalHypotheses"]["analogyGroups"].as_array_mut().unwrap().push(group);
+                    let count=crate::native_program::creator_composition::token_count(&context,tokenizer,&mut local,c);
+                    match count{
+                        Ok(n)if n<=trained=>{},
+                        Ok(_)=>{context["task"]["crossOriginalAnalogicalHypotheses"]["analogyGroups"].as_array_mut().unwrap().pop();}
+                        Err(e)if !c.load(std::sync::atomic::Ordering::Relaxed)&&resource(&e.to_string())=>{
+                            context["task"]["crossOriginalAnalogicalHypotheses"]["analogyGroups"].as_array_mut().unwrap().pop();break
+                        },
+                        Err(e)=>return Err(e)
+                    }
+                }
+                if context["task"]["crossOriginalAnalogicalHypotheses"]["analogyGroups"].as_array().is_none_or(Vec::is_empty){
+                    context["task"].as_object_mut().unwrap().remove("crossOriginalAnalogicalHypotheses");
+                }
+                return Ok(())
+            }
+        }
+        // The incumbent already needs source partitioning. Actual
+        // per-partition admission can retain locally useful groups.
+        context["task"]["crossOriginalAnalogicalHypotheses"]=measured;
+        Ok(())
+    })();
     b.charge(local.work,c)?;b.reserve(local.peak_bytes)?;b.release(local.peak_bytes);
-    match result{
-        Ok(v)if v["analogyGroups"].as_array().is_some_and(|r|!r.is_empty())=>{keep(&v,b,c)?;task.insert("crossOriginalAnalogicalHypotheses".into(),v);}
-        Ok(_)=>{},
-        Err(e)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_LIMIT","E_RESOURCE_EXHAUSTED","E_BUDGET"].iter().any(|p|e.to_string().starts_with(p))=>{},
+    match attempt{
+        Ok(())=>{},
+        Err(e)if !c.load(std::sync::atomic::Ordering::Relaxed)&&resource(&e.to_string())=>{
+            context["task"].as_object_mut().unwrap().remove("crossOriginalAnalogicalHypotheses");
+        },
         Err(e)=>return Err(e)
     }
+    if let Some(v)=context["task"].get("crossOriginalAnalogicalHypotheses"){keep(v,b,c)?;}
     Ok(context)
 }
 
@@ -291,7 +330,7 @@ pub(crate) fn witnesses(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicB
         let stop=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
         let one=original("rain","river","sea","work-one");let two=original("spark","fire","ash","work-two");
         let context=super::super::structure_cross_original(json!({"task":{"evidence":[one.clone(),two]}}),&mut b,&stop)?;
-        let context=augment(context,&mut b,&stop)?;
+        let context=augment(context,None,&mut b,&stop)?;
         let group=&context["task"]["crossOriginalAnalogicalHypotheses"]["analogyGroups"][0];
         let examples=group["examples"].as_array().unwrap().iter().map(|r|&r["exampleDigest"]).collect::<Vec<_>>();
         assert_eq!(examples.len(),2);assert_eq!(group["semanticEquivalenceEstablished"],false);
@@ -302,14 +341,14 @@ pub(crate) fn witnesses(candidate:&Value,context:&Value,b:&mut Budget,c:&AtomicB
         assert_eq!(witnesses(&wrong,&context,&mut b,&stop)?[0]["state"],"unresolved");
         let same=original("spark","fire","ash","work-one");
         let context=super::super::structure_cross_original(json!({"task":{"evidence":[one,same]}}),&mut b,&stop)?;
-        assert!(augment(context,&mut b,&stop)?["task"]["crossOriginalAnalogicalHypotheses"].is_null());
+        assert!(augment(context,None,&mut b,&stop)?["task"]["crossOriginalAnalogicalHypotheses"].is_null());
         let a=original("rain","river","sea","first");let z=original("spark","fire","ash","second");
         let mut bridge=original("seed","root","leaf","first");
         bridge["groups"]=json!(["first","second"]);
         // The intermediate source need not present the same motif.
         bridge["native"]["learnedInterpretation"]["windows"]=json!([]);
         let context=super::super::structure_cross_original(json!({"task":{"evidence":[a,bridge,z]}}),&mut b,&stop)?;
-        assert!(augment(context,&mut b,&stop)?["task"]["crossOriginalAnalogicalHypotheses"].is_null());
+        assert!(augment(context,None,&mut b,&stop)?["task"]["crossOriginalAnalogicalHypotheses"].is_null());
         Ok(())
     }
 }

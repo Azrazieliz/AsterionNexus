@@ -152,10 +152,31 @@ pub(super) fn partition_relations(context:&Value,tokenizer:&Value,trained:usize,
         let mut sorted=group.clone();sorted.sort_unstable();
         let actual=sorted.iter().map(|i|evidence[*i].clone()).collect::<Vec<_>>();
         patch["evidence"]=json!(actual);
-        let count=b.with_live_scope(|b|{
+        let mut count=b.with_live_scope(|b|{
             let mut candidate=base.clone();patch_task(&mut candidate,&patch);
             token_count(&candidate,tokenizer,b,c)
         })?;
+        if count>trained&&patch["crossOriginalAnalogicalHypotheses"]["analogyGroups"].as_array().is_some_and(|r|!r.is_empty()){
+            // Preserve a whole incumbent source group whenever possible.
+            // Admit independently useful analogies one at a time against
+            // the actual local encoder, never evict a raw original just
+            // to make room for a derived representation.
+            let groups=match patch["crossOriginalAnalogicalHypotheses"]["analogyGroups"].take(){Value::Array(rows)=>rows,_=>Vec::new()};
+            patch["crossOriginalAnalogicalHypotheses"]["analogyGroups"]=json!([]);
+            count=b.with_live_scope(|b|{
+                let mut candidate=base.clone();patch_task(&mut candidate,&patch);token_count(&candidate,tokenizer,b,c)
+            })?;
+            if count<=trained{
+                for analogy in groups{
+                    b.charge(1,c)?;
+                    patch["crossOriginalAnalogicalHypotheses"]["analogyGroups"].as_array_mut().unwrap().push(analogy);
+                    let next=b.with_live_scope(|b|{
+                        let mut candidate=base.clone();patch_task(&mut candidate,&patch);token_count(&candidate,tokenizer,b,c)
+                    })?;
+                    if next<=trained{count=next}else{patch["crossOriginalAnalogicalHypotheses"]["analogyGroups"].as_array_mut().unwrap().pop();}
+                }
+            }
+        }
         if count>trained&&group.len()>1{
             let last=group.pop().unwrap();pending.push_front(vec![last]);pending.push_front(group);continue
         }

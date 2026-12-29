@@ -267,6 +267,7 @@ mod methodology_trials;
 mod theme_light_learning;
 pub(crate) fn changes(profile:&str,knowledge:&Value,input:&Value,evidence:&Value,budget:&mut Budget<'_>)->Result<Value>{
     if roles(profile).is_empty(){return Err("E_SCOPE: measured Knowledge domain".into())}
+    if input["schema"]==crate::knowledge_methodology_alternatives::SCHEMA{return crate::knowledge_methodology_alternatives::changes(profile,knowledge,input,evidence,budget);}
     if input["schema"]=="asterion.k02-independent-transfer-trials/1"{return methodology_trials::changes(profile,knowledge,input,evidence,budget);}
     if input["schema"]=="asterion.k03-independent-light-calibration/1"{return theme_light_learning::changes(profile,knowledge,input,evidence,budget);}
     let sources=evidence.as_array().ok_or("E_EVIDENCE: retained observation references")?;

@@ -15,7 +15,7 @@ pub(super) fn prepare_bound(session:&NativeSession,q:&Value,mut capture:String,b
         if !has_explicit_bindings(intent){continue}
         let source=row["writtenPolicy"]["source"].as_str().ok_or("E_INTEGRITY: procedure source")?;
         if row["writtenSourceSha256"]!=sha_text(source){return Err("E_INTEGRITY: procedure source pin changed".into())}
-        let result=session.methodology_bound_execution(&json!({"source":source,"intent":intent,"facts":facts,"completed":[]}),b,cancel)?;
+        let result=session.methodology_bound_execution(&json!({"source":source,"intent":intent,"facts":facts,"completed":[],"procedureAlternatives":row["procedureAlternatives"]}),b,cancel)?;
         let changed=result["facts"]!=facts;
         let mut conditioned=!changed;
         if changed{
@@ -60,7 +60,7 @@ pub(super) fn execute(session:&NativeSession,q:&Value,request:&Value,observed:&V
         let final_plan=loop{
             b.check()?;
             let plan=if has_explicit_bindings(intent){
-                let result=session.methodology_bound_execution(&json!({"source":source,"intent":intent,"facts":task,"completed":completed,"factRoles":roles}),b,cancel)?;
+                let result=session.methodology_bound_execution(&json!({"source":source,"intent":intent,"facts":task,"completed":completed,"factRoles":roles,"procedureAlternatives":row["procedureAlternatives"]}),b,cancel)?;
                 task=result["facts"].clone();roles=result["factRoles"].clone();
                 completed=result["completed"].as_array().cloned().ok_or("E_INTEGRITY: observed bound procedure completion")?;
                 bound_steps.extend(result["steps"].as_array().cloned().ok_or("E_INTEGRITY: bound procedure step evidence")?);

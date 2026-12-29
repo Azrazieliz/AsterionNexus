@@ -155,8 +155,15 @@ impl NativeSession{
                     if signed["id"]!=profile||signed["pointer"]!=format!("/payload/data/{domain}{pointer}")||signed["schema"]!=field["schema"]{continue;}
                     if !strings(&field["effects"])?.is_subset(&BTreeSet::from(["candidate.write".into()])){continue;}
                     if let Some(value)=knowledge.pointer(&pointer){
+                        let mut measurement=field["measurementLearning"].clone();
+                        if measurement["productionWitness"]["schema"]==crate::knowledge_methodology_alternatives::SCHEMA&&
+                            crate::knowledge_methodology_alternatives::validate_enrollment(knowledge,&row["payload"]["data"]["authoredProcedureIntent"],&measurement["productionWitness"]).is_err(){
+                            // An invalid optional trial cannot become a
+                            // production control or disable ordinary editing.
+                            measurement=Value::Null;
+                        }
                         choices.insert(id.clone(),json!({"label":field["label"].as_str().unwrap_or(id),"schema":field["schema"],"value":value,
-                            "pointer":pointer,"unit":field["unit"],"effects":field["effects"],"measurementLearning":field["measurementLearning"]}));
+                            "pointer":pointer,"unit":field["unit"],"effects":field["effects"],"measurementLearning":measurement}));
                     }
                 }
             }
@@ -185,6 +192,15 @@ impl NativeSession{
                 if domain!="methodology"||name!="measured-domain"||input["trialModel"]!=export.closure.to_string()||input["conditionModel"]!=condition.closure.to_string(){
                     return Err("E_STALE: independent Methodology trials must use the exact signed transfer closure".into());
                 }
+            }
+            if input["schema"]==crate::knowledge_methodology_alternatives::SCHEMA{
+                if domain!="methodology"||name!="measured-domain"||declaration["observationRole"]!="retained-production-receipt"||
+                    !declaration["sourceProfiles"].as_array().is_some_and(|rows|rows.iter().any(|r|r==&input["receiver"]["profile"])){
+                    return Err("E_SCOPE: independently enrolled procedure trial source is not declared by this Knowledge".into());
+                }
+                let field=operative::field(input,"field")?;
+                let policy=&knowledge["editableFields"][field]["measurementLearning"]["productionWitness"];
+                crate::knowledge_methodology_alternatives::validate_enrollment(knowledge,&row["payload"]["data"]["authoredProcedureIntent"],policy)?;
             }
             if input["schema"]=="asterion.k03-independent-light-calibration/1"{
                 let export=self.source.reader.manifest().manifest.exports.get("theme.construct").ok_or("E_SCOPE: actual retained Theme construction")?;
@@ -227,6 +243,10 @@ impl NativeSession{
             let id=operative::field(change,"field")?;
             let field=fields.and_then(|rows|rows.get(id)).ok_or("E_SCOPE: no owner-declared editable field")?;
             if field["authority"]!=namespace{return Err("E_AUTHORITY: direct evolution field belongs to another file".into());}
+            if field["measurementLearning"]["productionWitness"]["schema"]==crate::knowledge_methodology_alternatives::SCHEMA&&
+                !(request["operation"]=="learn"&&request["observations"]["schema"]==crate::knowledge_methodology_alternatives::SCHEMA){
+                return Err("E_EVIDENCE: this owner-enrolled procedure setting evolves only through actual matched independent trials".into());
+            }
             let pointer=field_pointer(field,domain)?;
             let absolute=format!("/payload/data/{domain}{pointer}");
             let signed=&catalog["editable_fields"][id];

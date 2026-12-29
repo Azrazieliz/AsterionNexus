@@ -40,6 +40,7 @@ mod knowledge_audio;
 mod knowledge_relations;
 mod knowledge_grounding;
 mod knowledge_appearance;
+mod knowledge_methodology_alternatives;
 pub(crate) mod native_independent_metrics;
 pub mod owned_inference;
 pub(crate) mod owned_backward;

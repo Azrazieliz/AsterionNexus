@@ -496,7 +496,8 @@ internal object NexusArtworkKnowledge {
                         it.optString("sourceRoot")==p.digest(source)&&
                         it.optString("schema")=="asterion.creator-authored-procedure-synthesis/3"
                     }?.let{intent->methodologySource=JSONObject().put("source",source).put("intent",intent)
-                        .put("authority",method.pin).put("input",input)}
+                        .put("authority",method.pin).put("input",input)
+                        .put("procedureAlternatives",NexusNonvisualMethodologyTrials.selected(method.data.optJSONObject("methodology"),method.pin.getString("namespace"),source))}
 
                 }
             }

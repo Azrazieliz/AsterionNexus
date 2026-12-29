@@ -632,8 +632,8 @@ fn text_policy(native:&Value,row:&Value,root:&str,cross_original:bool,b:&mut Bud
 /// Explicit operation wrapper for future signed Creator derivatives. The
 /// incumbent profile-specific semantics are constructed first; actual
 /// independent structural analogies are an additional optional context.
-pub(crate) fn structure_analogical(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    role_analogies::augment(context,b,c)
+pub(crate) fn structure_analogical(context:Value,tokenizer:&Value,trained:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    role_analogies::augment(context,Some((tokenizer,trained)),b,c)
 }
 pub(crate) fn structure(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     structure_policy(context,false,b,c)

@@ -476,7 +476,7 @@ fn knowledge_compilers(em: &mut Emitter<'_>, ids: &Value, blueprint:bool, lex:&V
             }
             let measured_context=json!({"op":if profile=="K01"{"creator.structure-evidence-v15"}else if profile=="K03"{"creator.structure-evidence-v21"}else if profile=="K05"{"creator.structure-evidence-v16"}else if profile=="K04"{"creator.structure-evidence-v18"}else if profile=="K06"{"creator.structure-evidence-v13"}else if profile=="K02"{"creator.structure-evidence-v20"}else{"creator.structure-evidence-v3"},"context":context});
             binding["value"]=if matches!(profile,"K01"|"K03"|"K04"|"K05"|"K06"){
-                json!({"op":"creator.structure-analogical-evidence-v1","context":measured_context})
+                json!({"op":"creator.structure-analogical-evidence-v1","context":measured_context,"tokenizer":constant(lex.clone()),"trainedContextSlots":constant(json!(trained))})
             }else{measured_context};
             if profile=="K06"{
                 // Preserve independently computed phase intent in the actual signed K06 data.

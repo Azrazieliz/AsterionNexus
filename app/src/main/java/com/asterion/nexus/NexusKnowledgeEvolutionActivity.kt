@@ -75,6 +75,16 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
                 signerAvailable=true;status="Local signing document retained for future Knowledge revisions."
             }
         }
+        var pendingTrialSource by remember{mutableStateOf<Pair<String,String>?>(null)}
+        val trialOriginal=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            val selected=pendingTrialSource;pendingTrialSource=null
+            if(uri!=null&&selected!=null&&row!=null)execute{signal->
+                withContext(Dispatchers.IO){
+                    NexusNonvisualMethodologyTrials.attach(app,checkNotNull(row),selected.first,selected.second,uri,signal)
+                }
+                status="Verified independent control retained; the next matching observation can measure the signed alternatives."
+            }
+        }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
@@ -119,6 +129,23 @@ class NexusKnowledgeEvolutionActivity:ComponentActivity(){
                 }
                 val field=choices.optJSONObject(chosen)
                 if(field!=null){
+                    if(pin.profile=="K02")NexusNonvisualMethodologyTrials.policy(field)?.let{policy->
+                        Text("Independent procedure Laboratory",style=MaterialTheme.typography.titleMedium)
+                        Text("Only the existing signed alternatives and exact independent controls will be compared.")
+                        val cases=policy.getJSONArray("cases")
+                        for(i in 0 until cases.length()){
+                            val study=cases.getJSONObject(i)
+                            Text(study.getString("work"),style=MaterialTheme.typography.bodyMedium)
+                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                OutlinedButton(enabled=!busy&&signerAvailable,onClick={
+                                    pendingTrialSource=chosen to study.getString("inputSha256");trialOriginal.launch(arrayOf("*/*"))
+                                }){Text("Attach input")}
+                                OutlinedButton(enabled=!busy&&signerAvailable,onClick={
+                                    pendingTrialSource=chosen to study.getString("controlSha256");trialOriginal.launch(arrayOf("*/*"))
+                                }){Text("Attach control")}
+                            }
+                        }
+                    }
                     val schema=field.optJSONObject("schema")?:JSONObject()
                     val type=schema.optString("type")
                     val values=schema.optJSONArray("enum")
