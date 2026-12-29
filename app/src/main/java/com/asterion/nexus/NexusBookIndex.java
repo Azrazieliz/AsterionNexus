@@ -58,7 +58,7 @@ public final class NexusBookIndex {
         db.execSQL("ALTER TABLE books ADD COLUMN plain_stamp BLOB");
     }
     static final class DB extends SQLiteOpenHelper {
-        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,11);setWriteAheadLoggingEnabled(true);}
+        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,12);setWriteAheadLoggingEnabled(true);}
         @Override public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT NOT NULL,mime TEXT NOT NULL,chapter_count INTEGER NOT NULL DEFAULT 0,next_chapter INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',error TEXT,updated INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL REFERENCES books(sha),chapter INTEGER NOT NULL,title TEXT NOT NULL,characters INTEGER NOT NULL,UNIQUE(sha,chapter))");
@@ -75,6 +75,12 @@ public final class NexusBookIndex {
             addV9(db);
             addScriptEvidence(db);
             addPlainOffset(db);
+            addEpubStreaming(db);
+        }
+        private void addEpubStreaming(SQLiteDatabase db){
+            db.execSQL("CREATE TABLE epub_index_parts(sha TEXT NOT NULL,chapter INTEGER NOT NULL,ordinal INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(sha,chapter,ordinal))");
+            db.execSQL("CREATE TRIGGER epub_index_parts_removed AFTER DELETE ON books BEGIN DELETE FROM epub_index_parts WHERE sha=old.sha; END");
+            db.execSQL("CREATE TRIGGER epub_index_parts_failed AFTER UPDATE OF state ON books WHEN new.state IN ('failed','unsupported') BEGIN DELETE FROM epub_index_parts WHERE sha=new.sha; END");
         }
         private void addV9(SQLiteDatabase db){
             // Old jobs have no selected-row evidence. Do not invent it by
@@ -132,6 +138,7 @@ public final class NexusBookIndex {
             if(before==8&&after>=9){addV9(db);before=9;}
             if(before==9&&after>=10){addScriptEvidence(db);before=10;}
             if(before==10&&after>=11){addPlainOffset(db);before=11;}
+            if(before==11&&after>=12){addEpubStreaming(db);before=12;}
             if(before==after)return;
             throw new IllegalStateException("No destructive book-index migration");
         }
@@ -361,15 +368,140 @@ public final class NexusBookIndex {
             Turn turn=turn();
             for(int i=p.next;i<count;i++){
                 if(yieldPage(turn,p,i,count,stop))return;
-                JSONObject chapter=archive.chapter(i);
-                String title=chapter.optString("title","Chapter "+(i+1));
-                String html=chapter.optString("html","");
-                String plain=Jsoup.parse(html).body().text();
-                if(plain.length()>MAX_TEXT_CHARS)throw new IOException("Chapter exceeds private index limit");
-                record(p.sha,i,title,plain,count,"native_text","","",plain.isBlank()?"empty":"native_text",
-                    archive.chapterHasDeclaredTitle(i));
+                if(archive.chapterBytes(i)>2L*1024*1024){
+                    streamEpubChapter(p,item,archive,i,count,stop);
+                }else{
+                    JSONObject chapter=archive.chapter(i);
+                    String title=chapter.optString("title","Chapter "+(i+1));
+                    String html=chapter.optString("html","");
+                    String plain=Jsoup.parse(html).body().text();
+                    record(p.sha,i,title,plain,count,"native_text","","",plain.isBlank()?"empty":"native_text",
+                        archive.chapterHasDeclaredTitle(i));
+                }
             }
             finishCoverage(item,count,stop);
+        }
+    }
+
+    /** Stream the exact oversized XHTML source into ordered private
+     * staging fragments. The existing FTS chapter identity remains the
+     * authoritative Reader/search anchor; assemble the full native SQLite
+     * index without Java chapter-body or cursor-window materialization.
+     * Interrupted fragments are not falsely published as a completed chapter. */
+    private void streamEpubChapter(Pending p,NexusRegistry.Item item,BookArchive archive,int chapter,int total,AtomicBoolean stop)throws Exception{
+        String title=archive.chapterTitle(chapter);
+        boolean declared=archive.chapterHasDeclaredTitle(chapter);
+        String indexedTitle=declared?title:"";
+        NexusCjkTerms.Builder terms=new NexusCjkTerms.Builder();
+        terms.append(indexedTitle);terms.append("\n");
+        try(DB helper=new DB(app);InputStream source=archive.chapterStream(chapter)){
+            SQLiteDatabase db=helper.getWritableDatabase();
+            String number=Integer.toString(chapter);
+            final int[] ordinal={0},characters={0};
+            final long[] bytes={0L};
+            StringBuilder buffer=new StringBuilder(65536);
+            // Real token boundaries and complete body text, preserving
+            // separators at block boundaries across processing fragments.
+            class Text {
+                boolean separated=false,content=false;
+                void separator(){if(content)separated=true;}
+                void emit(int point)throws IOException{
+                    if(Character.isWhitespace(point)||Character.isSpaceChar(point)){separator();return;}
+                    if(separated&&content){buffer.append(' ');separated=false;}
+                    buffer.appendCodePoint(point);content=true;
+                    if(buffer.length()>=65536)flush();
+                }
+                void flush()throws IOException{
+                    if(buffer.length()==0)return;
+                    if(interrupted(stop))throw new InterruptedIOException("EPUB indexing paused");
+                    String text=buffer.toString();buffer.setLength(0);
+                    byte[] encoded=text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    if(NexusPhoneBudget.INSTANCE.spendable(app.getFilesDir())<indexHeadroom(encoded.length,0,0,db.getPageSize()))
+                        throw new TextIndexStorage();
+                    db.execSQL("INSERT OR REPLACE INTO epub_index_parts(sha,chapter,ordinal,body) VALUES(?,?,?,?)",
+                        new Object[]{p.sha,chapter,ordinal[0]++,text});
+                    bytes[0]=Math.addExact(bytes[0],encoded.length);
+                    characters[0]=Math.addExact(characters[0],text.length());terms.append(text);
+                }
+            }
+            Text text=new Text();
+            Set<String> blocks=new HashSet<>(Arrays.asList("address","article","aside","blockquote","br","caption","dd","div",
+                "dl","dt","figcaption","figure","footer","form","h1","h2","h3","h4","h5","h6","header","hr","li","main",
+                "nav","ol","p","pre","section","table","tbody","td","tfoot","th","thead","tr","ul"));
+            org.xmlpull.v1.XmlPullParser parser=android.util.Xml.newPullParser();
+            parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES,true);
+            parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_DOCDECL,false);
+            parser.setInput(source,"UTF-8");
+            int body=0,skip=0;boolean hadBody=false;
+            while(true){
+                if(interrupted(stop))throw new InterruptedIOException("EPUB indexing paused");
+                int event=parser.nextToken();
+                if(event==org.xmlpull.v1.XmlPullParser.END_DOCUMENT)break;
+                if(event==org.xmlpull.v1.XmlPullParser.DOCDECL){
+                    String declaration=parser.getText();
+                    if(declaration!=null&&(declaration.contains("[")||declaration.toUpperCase(Locale.ROOT).contains("ENTITY")))
+                        throw new IOException("EPUB contains unsupported entity declarations");
+                }else if(event==org.xmlpull.v1.XmlPullParser.START_TAG){
+                    String name=parser.getName().toLowerCase(Locale.ROOT);
+                    if(name.equals("body")){body++;hadBody=true;}
+                    if(name.equals("script")||name.equals("style"))skip++;
+                    if(body>0&&skip==0&&blocks.contains(name))text.separator();
+                }else if(event==org.xmlpull.v1.XmlPullParser.END_TAG){
+                    String name=parser.getName().toLowerCase(Locale.ROOT);
+                    if(body>0&&skip==0&&blocks.contains(name))text.separator();
+                    if(name.equals("body"))body--;
+                    if(name.equals("script")||name.equals("style"))skip--;
+                }else if(body>0&&skip==0&&(event==org.xmlpull.v1.XmlPullParser.TEXT||
+                    event==org.xmlpull.v1.XmlPullParser.CDSECT||event==org.xmlpull.v1.XmlPullParser.ENTITY_REF)){
+                    String value=parser.getText();if(value==null)throw new IOException("Unresolved EPUB text entity");
+                    for(int offset=0;offset<value.length();){
+                        if((offset&65535)==0&&interrupted(stop))throw new InterruptedIOException("EPUB indexing paused");
+                        int point=value.codePointAt(offset);offset+=Character.charCount(point);
+                        if(point==0||point==0xfffd)throw new IOException("EPUB contains invalid reading text");
+                        text.emit(point);
+                    }
+                }
+            }
+            if(!hadBody||body!=0||skip!=0)throw new IOException("Incomplete EPUB body coverage");
+            text.flush();
+            NexusCjkTerms.Terms projected=terms.finish();
+            // The FTS4 engine materializes one native SQLite chapter text
+            // value at final commit. That is a genuine engine/resource
+            // limit, not the former fixed two-million-character ceiling.
+            long headroom=indexHeadroom(bytes[0],title.length(),projected.text.length(),db.getPageSize());
+            if(NexusPhoneBudget.INSTANCE.spendable(app.getFilesDir())<headroom)throw new TextIndexStorage();
+            db.beginTransaction();
+            try{
+                if(interrupted(stop))throw new InterruptedIOException("EPUB indexing paused");
+                db.execSQL("DELETE FROM epub_index_parts WHERE sha=? AND chapter=? AND ordinal>=?",
+                    new Object[]{p.sha,chapter,ordinal[0]});
+                try(Cursor check=db.rawQuery("SELECT count(*),coalesce(sum(length(CAST(body AS BLOB))),0) FROM epub_index_parts WHERE sha=? AND chapter=?",
+                    new String[]{p.sha,number})){
+                    if(!check.moveToFirst()||check.getInt(0)!=ordinal[0]||check.getLong(1)!=bytes[0])
+                        throw new IOException("Incomplete staged EPUB body coverage");
+                }
+                ContentValues row=new ContentValues();row.put("sha",p.sha);row.put("chapter",chapter);
+                row.put("title",title);row.put("characters",characters[0]);
+                db.insertWithOnConflict("chapters",null,row,SQLiteDatabase.CONFLICT_IGNORE);
+                long id;
+                try(Cursor c=db.rawQuery("SELECT rowid FROM chapters WHERE sha=? AND chapter=?",new String[]{p.sha,number})){
+                    if(!c.moveToFirst())throw new IOException("Chapter ledger insert failed");
+                    id=c.getLong(0);
+                }
+                db.execSQL("INSERT OR REPLACE INTO book_text(docid,chapter_id,title,body) "+
+                    "SELECT ?,?,?,coalesce(group_concat(body,''),'') FROM (SELECT body FROM epub_index_parts WHERE sha=? AND chapter=? ORDER BY ordinal)",
+                    new Object[]{id,id,indexedTitle,p.sha,chapter});
+                db.execSQL("UPDATE chapters SET title=?,characters=?,source_method='native_text',model_id='',model_version='',coverage=?,declared_title=?,ocr_language=NULL WHERE rowid=?",
+                    new Object[]{title,characters[0],characters[0]==0?"empty":"native_text",declared?1:0,id});
+                writeCjk(db,id,projected);
+                ContentValues progress=new ContentValues();progress.put("next_chapter",chapter+1);progress.put("chapter_count",total);
+                progress.put("state","running");progress.putNull("error");progress.put("updated",System.currentTimeMillis());
+                if(db.update("books",progress,"sha=? AND next_chapter=? AND state='running' AND (source_location IS NULL OR source_location=?)",
+                    new String[]{p.sha,number,Long.toString(item.locationId)})!=1)
+                    throw new IOException("EPUB index changed while writing streamed chapter");
+                db.execSQL("DELETE FROM epub_index_parts WHERE sha=? AND chapter=?",new Object[]{p.sha,chapter});
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
         }
     }
     /** The old archive reader emitted "Chapter N" for both missing

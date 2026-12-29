@@ -133,12 +133,13 @@ object NexusCloudPublication {
             com.openlocal.office.core.FgTeraboxSearchIndex(context,cloud,owner.browser,null).use{it.clearVerifiedBrowseLoginWarning()}
         }
         restoreStep("previews"){NexusPreviewPreparation.onCatalogueChanged(context)}
+        // Reading/indexing/translation use the renewed original source
+        // regardless of publication pause. Requeue all exact matching
+        // waiting originals, including failures from the last two minutes.
+        // Do not reopen unrelated historical identities or reset progress.
+        restoreStep("reader-source-holds"){NexusBookCloudReplay.afterReconnect(context,owner.browser)}
         if(!owner.paused){
-            restoreStep("download-v11"){
-                NexusDownloadV11Runtime.kick(context)
-                NexusBookIndex(context).retryUnavailableCloudSources()
-            }
-            restoreStep("translation-recovery"){NexusTranslationQueue(context).retryUnavailableCloudSources()}
+            restoreStep("download-v11"){NexusDownloadV11Runtime.kick(context)}
             restoreStep("learning-archives"){NexusLearningCloudArchive.scheduleAll(context)}
             restoreStep("knowledge-archive"){NexusKnowledgeCloudArchive.schedule(context)}
             restoreStep("organization"){NexusOrganizationJob.schedule(context,immediate=true)}

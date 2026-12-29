@@ -330,6 +330,10 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
      * when the original transport session requires renewal. */
     private AssetFileDescriptor retainedThumbnail(String documentId,String cloud,CancellationSignal signal)throws Exception{
         String scope=scopeOf(documentId);
+        // Preserve previously bound historical grants, but thumbnail lookup
+        // cannot establish a new account binding merely from a path.
+        if(scope==null)scope=getContext().getSharedPreferences("nexus_legacy_cloud_grants",Context.MODE_PRIVATE)
+            .getString("scope",null);
         if(scope==null||!FgTeraboxClient.retainedScopeActive(getContext(),scope))
             throw new IOException("Retained preview owner unavailable");
         if(signal!=null)signal.throwIfCanceled();

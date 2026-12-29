@@ -41,7 +41,7 @@ internal object NexusBookCloudReplay {
 
     private data class Waiter(val id:Long,val sha:String,val location:Long,val updated:Long)
 
-    fun afterReconnect(context:Context,scope:String)=replay(context,scope,Long.MAX_VALUE)
+    fun afterReconnect(context:Context,scope:String)=replay(context,scope,Long.MAX_VALUE,strict=true)
 
     /** Use a live read already performed by the owner or Library maintenance.
      * Cached listings never reach here. Give recent source errors time to
@@ -62,19 +62,31 @@ internal object NexusBookCloudReplay {
         }finally{browseReplayLock.unlock()}
     }
 
-    private fun replay(context:Context,scope:String,olderThan:Long){
+    private fun replay(context:Context,scope:String,olderThan:Long,strict:Boolean=false){
         val app=context.applicationContext
-        if(!FgTeraboxClient.scopeActive(app,scope))return
+        if(!FgTeraboxClient.scopeActive(app,scope)){
+            if(strict)throw java.io.IOException("Exact Library account unavailable for reader recovery")
+            return
+        }
         val registry=NexusRegistry(app)
+        val failures=mutableListOf<Exception>()
+        fun recover(queue:Queue,db:SQLiteDatabase,wake:NexusBookWake){
+            val changed=requeue(db,queue,registry,scope,olderThan)
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Reader recovery interrupted")
+            // If a prior recovery committed queued rows but its Android
+            // wake failed, a later pass still wakes them. A false JobScheduler
+            // result never consumes the durable session recovery marker.
+            val alreadyQueued=strict&&db.rawQuery("SELECT 1 FROM "+queue.table+
+                " WHERE state='queued'"+queue.fence+" LIMIT 1",null).use{it.moveToFirst()}
+            if((changed||alreadyQueued)&&!wake.request(app)&&strict)
+                throw java.io.IOException("Reader work wake unavailable")
+        }
         // Each queue is independent. A failed ledger open must not prevent
-        // the other from resuming or masquerade as a failed provider login.
-        runCatching {
-            val changed=NexusBookIndex.DB(app).use{requeue(it.writableDatabase,Queue.INDEX,registry,scope,olderThan)}
-            if(changed)NexusBookWake.INDEX.request(app)
-        }
-        runCatching {
-            val changed=NexusTranslationQueue.DB(app).use{requeue(it.writableDatabase,Queue.TRANSLATION,registry,scope,olderThan)}
-            if(changed)NexusBookWake.TRANSLATION.request(app)
-        }
+        // the other from resuming or masquerade as failed provider login.
+        try{NexusBookIndex.DB(app).use{recover(Queue.INDEX,it.writableDatabase,NexusBookWake.INDEX)}}
+        catch(error:Exception){failures+=error}
+        try{NexusTranslationQueue.DB(app).use{recover(Queue.TRANSLATION,it.writableDatabase,NexusBookWake.TRANSLATION)}}
+        catch(error:Exception){failures+=error}
+        if(strict&&failures.isNotEmpty())throw java.io.IOException("Retained reader recovery will resume",failures.first())
     }
 }

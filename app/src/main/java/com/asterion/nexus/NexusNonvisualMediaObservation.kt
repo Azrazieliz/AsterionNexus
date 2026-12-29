@@ -1,0 +1,169 @@
+package com.asterion.nexus
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.graphics.pdf.PdfRenderer
+import android.media.MediaExtractor
+import android.media.MediaMetadataRetriever
+import android.os.ParcelFileDescriptor
+import android.system.Os
+import android.system.OsConstants
+import com.openlocal.office.core.BookArchive
+import com.openlocal.office.core.FgCloudRevision
+import com.openlocal.office.core.FgRounderVideoPreviews
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.InterruptedIOException
+
+/**
+ * Native observations of an exact, currently admitted provider revision.
+ * These are structural/embedded metadata, not author authentication,
+ * semantic understanding or proof that every original byte was decoded.
+ * No originals are retained. The generic organizer uses only actual file
+ * type evidence for existing approved routes, never embedded text as identity.
+ */
+internal object NexusNonvisualMediaObservation {
+    private const val SCHEMA="nexus.native-container-observation/1"
+    fun supported(kind:String,extension:String)=kind=="audio"||kind=="video"||extension in setOf("epub","cbz","pdf")
+    data class Observation(val body:JSONObject){
+        fun agrees(kind:String,extension:String):Boolean=when{
+            kind=="audio"->body.optInt("audioTracks")>0&&body.optInt("videoTracks")==0
+            kind=="video"->body.optInt("videoTracks")>0
+            extension=="epub"->body.optString("container")=="epub"&&body.optInt("chapters")>0
+            extension=="cbz"->body.optString("container")=="cbz"&&body.optInt("imageMembers")>0
+            extension=="pdf"->body.optString("container")=="pdf"&&body.optInt("pages")>0
+            else->false
+        }
+    }
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_nonvisual_container_facts.sqlite",null,1) {
+        override fun onCreate(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE observation(account TEXT NOT NULL,fs_id INTEGER NOT NULL,path TEXT NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT NOT NULL,schema TEXT NOT NULL,facts TEXT NOT NULL,PRIMARY KEY(account,fs_id))")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unknown container evidence schema")
+        fun read(account:String,pin:FgCloudRevision.Selection):Observation?=readableDatabase.rawQuery(
+            "SELECT facts FROM observation WHERE account=? AND fs_id=? AND path=? AND bytes=? AND modified=? AND md5=? AND schema=?",
+            arrayOf(account,pin.objectId.toString(),pin.path,pin.size.toString(),pin.modified.toString(),checkNotNull(pin.md5),SCHEMA)
+        ).use{if(it.moveToFirst())Observation(JSONObject(it.getString(0)))else null}
+        fun write(account:String,pin:FgCloudRevision.Selection,facts:JSONObject) {
+            val row=ContentValues().apply{
+                put("account",account);put("fs_id",pin.objectId);put("path",pin.path);put("bytes",pin.size);put("modified",pin.modified)
+                put("md5",pin.md5);put("schema",SCHEMA);put("facts",facts.toString())
+            }
+            check(writableDatabase.insertWithOnConflict("observation",null,row,SQLiteDatabase.CONFLICT_REPLACE)>0)
+        }
+    }
+    private fun live(provider:FgTeraboxClient,account:String,pin:FgCloudRevision.Selection,stop:()->Boolean) {
+        if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Container inspection paused")
+        provider.requireScope(account)
+        pin.requireDetails(provider.selectedFileMetadata(pin.path))
+        provider.requireScope(account)
+    }
+    private fun descriptor(c:Context,uri:android.net.Uri,bytes:Long):ParcelFileDescriptor {
+        val fd=c.contentResolver.openFileDescriptor(uri,"r")?:error("Seekable selected original unavailable")
+        try{
+            check(Os.lseek(fd.fileDescriptor,0L,OsConstants.SEEK_END)==bytes){"Selected original is not an exact seekable document"}
+            Os.lseek(fd.fileDescriptor,0L,OsConstants.SEEK_SET)
+            return fd
+        }catch(failure:Throwable){fd.close();throw failure}
+    }
+
+    /** Must be called only after the actual source is inspected and the
+     * existing destination route is admitted. On cache hit the live revision
+     * is still checked; the native parser need not reread unchanged metadata. */
+    fun observe(c:Context,provider:FgTeraboxClient,account:String,pin:FgCloudRevision.Selection,
+                kind:String,extension:String,stop:()->Boolean):Observation{
+        require(supported(kind,extension)&&pin.md5!=null&&pin.size>0)
+        live(provider,account,pin,stop)
+        Store(c).use{store->
+            store.read(account,pin)?.let{return it}
+            val facts=JSONObject().put("schema",SCHEMA).put("providerRevisionVerified",true)
+                .put("fullOriginalShaVerified",false).put("embeddedAttributionVerified",false)
+            when {
+                kind=="audio"||kind=="video"->media(provider,pin,facts,stop)
+                extension=="epub"||extension=="cbz"->{
+                    val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(account,pin.path,pin.size,
+                        pin.objectId.toString(),pin.modified,pin.md5)
+                    // BookArchive's supported seekable descriptor path is
+                    // reused, but the explicit descriptor admission prevents
+                    // its streaming-only whole-book spool fallback.
+                    BookArchive(c,uri,extension=="epub",null,BookArchive.DescriptorSource{
+                        if(stop())throw InterruptedIOException("Container inspection paused")
+                        descriptor(c,uri,pin.size)
+                    }).use{book->
+                        facts.put("container",extension).put("chapters",book.chapterCount()).put("imageMembers",book.imageCount())
+                        if(extension=="epub"){
+                            facts.put("embeddedTitle",book.title()).put("embeddedCreator",book.author())
+                            facts.put("declaredLanguages",book.metadata().optJSONArray("declaredLanguages")?:JSONArray())
+                        }
+                    }
+                }
+                extension=="pdf"->{
+                    val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(account,pin.path,pin.size,
+                        pin.objectId.toString(),pin.modified,pin.md5)
+                    val fd=descriptor(c,uri,pin.size)
+                    val renderer=try{PdfRenderer(fd)}catch(failure:Throwable){fd.close();throw failure}
+                    renderer.use{facts.put("container","pdf").put("pages",it.pageCount)}
+                }
+            }
+            live(provider,account,pin,stop)
+            store.write(account,pin,facts)
+            return Observation(facts)
+        }
+    }
+
+    private fun media(provider:FgTeraboxClient,pin:FgCloudRevision.Selection,facts:JSONObject,stop:()->Boolean) {
+        val tracks=JSONArray()
+        var audio=0;var video=0;var other=0
+        val ex=MediaExtractor()
+        try{
+            FgRounderVideoPreviews.originalMetadataSource(provider,pin){stop()}.use{source->
+                ex.setDataSource(source)
+                check(ex.trackCount>0){"No native media tracks"}
+                for(index in 0 until ex.trackCount){
+                    if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Container inspection paused")
+                    val format=ex.getTrackFormat(index)
+                    val mime=format.getString("mime").orEmpty()
+                    when{
+                        mime.startsWith("audio/")->audio++
+                        mime.startsWith("video/")->video++
+                        else->other++
+                    }
+                    val row=JSONObject().put("mime",mime)
+                    for(key in listOf("width","height","sample-rate","channel-count")){
+                        if(format.containsKey(key))runCatching{row.put(key,format.getInteger(key))}
+                    }
+                    if(format.containsKey("durationUs"))runCatching{row.put("durationUs",format.getLong("durationUs"))}
+                    tracks.put(row)
+                }
+            }
+        }finally{ex.release()}
+        facts.put("container","native-timed-media").put("audioTracks",audio).put("videoTracks",video)
+            .put("otherTracks",other).put("trackFacts",tracks)
+        // Optional author-provided tags are claimed metadata, not owner
+        // taste evidence or independently established creator identity.
+        val retriever=MediaMetadataRetriever()
+        try{
+            FgRounderVideoPreviews.originalMetadataSource(provider,pin){stop()}.use{source->
+                retriever.setDataSource(source)
+                val attributes=JSONObject()
+                for((name,key) in listOf("title" to MediaMetadataRetriever.METADATA_KEY_TITLE,
+                    "artist" to MediaMetadataRetriever.METADATA_KEY_ARTIST,"album" to MediaMetadataRetriever.METADATA_KEY_ALBUM,
+                    "albumArtist" to MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST,
+                    "durationMs" to MediaMetadataRetriever.METADATA_KEY_DURATION,
+                    "mime" to MediaMetadataRetriever.METADATA_KEY_MIMETYPE)){
+                    retriever.extractMetadata(key)?.takeIf{it.isNotBlank()}?.let{attributes.put(name,it)}
+                }
+                facts.put("embedded",attributes)
+            }
+        }catch(failure:Exception){
+            if(stop()||Thread.currentThread().isInterrupted)throw failure
+            // The independently parsed track facts remain useful even if
+            // this optional metadata parser cannot decode embedded tags.
+            facts.put("embeddedUnavailable",true)
+        }finally{retriever.release()}
+    }
+}

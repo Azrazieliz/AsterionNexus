@@ -318,6 +318,30 @@ object NexusAutomaticOrganization {
                                     }
                                 }
                             }
+                            // Structural native evidence prevents a file
+                            // merely named with a media extension from being
+                            // silently routed as the wrong type. The exact
+                            // revision is cached, not the original. Tags do
+                            // not authorize a new name or creator identity.
+                            var observedPin:com.openlocal.office.core.FgCloudRevision.Selection?=null
+                            if(NexusNonvisualMediaObservation.supported(kind,ext)){
+                                val listedModified=com.openlocal.office.core.FgCloudRevision.number(item,"server_mtime",-1L)
+                                val modified=if(listedModified>0)listedModified else
+                                    com.openlocal.office.core.FgCloudRevision.number(client.selectedFileMetadata(path),"server_mtime",-1L)
+                                if(modified<=0){
+                                    needsReview("Exact container revision unavailable",route.destination);continue
+                                }
+                                val pin=com.openlocal.office.core.FgCloudRevision.Selection(path,current.fsId,current.bytes,modified,current.md5)
+                                val facts=try{NexusNonvisualMediaObservation.observe(c,client,account,pin,kind,ext){!canProceed()}}
+                                catch(failure:Exception){
+                                    if(!canProceed()){completed=false;break}
+                                    needsReview("Native container evidence unavailable; original preserved",route.destination);continue
+                                }
+                                if(!facts.agrees(kind,ext)){
+                                    needsReview("Actual native container does not establish the proposed file type",route.destination);continue
+                                }
+                                observedPin=pin
+                            }
                             var outputName=name
                             if(identityAsset){
                                 val uri=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account,path,current.bytes)
@@ -333,6 +357,9 @@ object NexusAutomaticOrganization {
                             if(stop()||!settings.getBoolean(base+":enabled",false)){completed=false;break}
                             fun authorized()=canProceed()&&client.directoryObservationEpoch(account,folder)==admittedEpoch&&
                                 sources.root(id)==root&&sources.route(path)?.let{it.source==id&&it.destination==route.destination}==true
+                            // The retained observation cannot license a move
+                            // after the exact source metadata changed.
+                            observedPin?.requireDetails(client.selectedFileMetadata(path))
                             val receipt=NexusCloudOperations.move(c,current,route.destination,outputName,true,
                                 recoverAutomatically=true,canProceed=::authorized)
                             if(receipt.state=="CANCELLED"){completed=false;break}

@@ -178,6 +178,15 @@ public final class FgRounderVideoPreviews {
         return new FgRounderOriginalPreviews(context,provider).openPreview(path,details.optLong("size",-1L),
             details.optLong("server_mtime",0L),details.optString("fs_id"),null,-1,true);
     }
+    /** The same bounded random-access transport for native audio/video
+     * container metadata, without acquiring or retaining the whole original. */
+    public static MediaDataSource originalMetadataSource(FgTeraboxClient provider,FgCloudRevision.Selection selected,
+            java.util.function.BooleanSupplier stopped)throws Exception{
+        if(selected==null||selected.size<=0||selected.md5==null)throw new IOException("Exact media revision required");
+        String scope=provider.metadataScope();provider.requireScope(scope);
+        if(stopped.getAsBoolean())throw new java.io.InterruptedIOException("Metadata inspection paused");
+        return new RangedVideo(provider,selected.path,selected.size,selected,stopped);
+    }
     /** Bounded random access lets Android retrieve MP4 headers and keyframes only. */
     private static final class RangedVideo extends MediaDataSource{
         private static final int WINDOW=256*1024;
@@ -194,13 +203,17 @@ public final class FgRounderVideoPreviews {
             new java.util.LinkedHashMap<Long,byte[]>(16,.75f,true);
         private boolean closed=false;
         private final FgCloudRevision.Selection selected;
+        private final java.util.function.BooleanSupplier stopped;
         RangedVideo(FgTeraboxClient client,String path,long size,FgCloudRevision.Selection selected){
-            this.selected=selected;
+            this(client,path,size,selected,()->false);
+        }
+        RangedVideo(FgTeraboxClient client,String path,long size,FgCloudRevision.Selection selected,java.util.function.BooleanSupplier stopped){
+            this.selected=selected;this.stopped=stopped;
             this.client=client;this.path=path;this.length=size;this.scope=client.metadataScope();
         }
         @Override public synchronized int readAt(long position,byte[] destination,
                 int offset,int count)throws IOException{
-            if(closed||owner.isInterrupted()||Thread.currentThread().isInterrupted())
+            if(closed||owner.isInterrupted()||Thread.currentThread().isInterrupted()||stopped.getAsBoolean())
                 throw new java.io.InterruptedIOException("Video frame source closed or cancelled");
             client.requireScope(scope);
             if(position<0||offset<0||count<0||offset>destination.length-count)
