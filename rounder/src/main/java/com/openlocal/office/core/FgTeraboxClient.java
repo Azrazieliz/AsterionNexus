@@ -872,6 +872,24 @@ public final class FgTeraboxClient {
     public void moveFileChecked(String source,String directory,String name,
                                 long expectedSize,long expectedId,String expectedMd5,
                                 java.util.function.BooleanSupplier canProceed)throws Exception {
+        moveFileReadback(source,directory,name,expectedSize,expectedId,expectedMd5,null,canProceed);
+    }
+    /** A successful, precisely revision-pinned server-side move. Only this
+     * acknowledged route can carry already-read byte evidence across paths.
+     * Returning a new clock never certifies it as the old byte revision. */
+    public FgCloudRevision.Selection moveFileRevisionChecked(String expectedScope,FgCloudRevision.Selection selection,
+            String directory,String name,java.util.function.BooleanSupplier canProceed)throws Exception{
+        requireScope(expectedScope);
+        if(selection==null||selection.md5==null)throw new IOException("Exact source revision and checksum required");
+        JSONObject row=moveFileReadback(selection.path,directory,name,selection.size,selection.objectId,selection.md5,selection,canProceed);
+        requireScope(expectedScope);
+        long seconds=FgCloudRevision.number(row,"server_mtime",-1);
+        return new FgCloudRevision.Selection(row.optString("path"),selection.objectId,selection.size,
+            FgCloudRevision.fromProviderSeconds(seconds),selection.md5);
+    }
+    private JSONObject moveFileReadback(String source,String directory,String name,
+                                long expectedSize,long expectedId,String expectedMd5,FgCloudRevision.Selection revision,
+                                java.util.function.BooleanSupplier canProceed)throws Exception {
         String from=safePath(source),dest=safePath(directory);
         String target=dest.equals("/")?"/"+name:dest+"/"+name;
         if(from.equals("/")||name==null||
@@ -881,7 +899,11 @@ public final class FgTeraboxClient {
             throw new IllegalArgumentException("Invalid move");
         String scope=metadataScope();
         if(!scope.isEmpty())requireScope(scope);
-        if(expectedId>0)requireMovedIdentity(selectedFileMetadata(from),from,expectedSize,expectedId,expectedMd5);
+        if(expectedId>0){
+            JSONObject selected=selectedFileMetadata(from);
+            requireMovedIdentity(selected,from,expectedSize,expectedId,expectedMd5);
+            if(revision!=null)revision.requireDetails(selected);
+        }
         if(!scope.isEmpty())requireScope(scope);
         JSONArray files=new JSONArray();
         files.put(new JSONObject().put("path",from).put("dest",dest)
@@ -897,6 +919,7 @@ public final class FgTeraboxClient {
             throw new IOException("Move response unverified: destination size");
         if(expectedId>0)requireMovedIdentity(readBack,target,expectedSize,expectedId,expectedMd5);
         if(!scope.isEmpty())requireScope(scope);
+        return readBack;
     }
     private static void requireMovedIdentity(JSONObject row,String path,long size,long id,String md5)throws IOException{
         if(!path.equals(row.optString("path"))||FgCloudRevision.number(row,"isdir",-1)!=0||

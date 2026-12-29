@@ -84,6 +84,23 @@ internal object NexusV11Readback {
         }
         private fun completed(at:Long,digests:ByteArray)=write(1,ByteBuffer.allocate(56).putLong(at).put(digests).array())
 
+        /** Transfer a full completed digest witness only across an
+         * acknowledged move of the same immutable object/revision. Caller
+         * owns the exact object lock and verifies current source and target
+         * through the move operation. Partial hashes never transfer. */
+        fun rebindAcknowledgedMove(next:Identity):Long?{
+            if(identity.path==next.path||identity.account!=next.account||identity.id!=next.id||
+                identity.modified!=next.modified||identity.extent!=next.extent||
+                identity.sha!=next.sha||identity.md5!=next.md5)return null
+            val prior=decode()
+            if(prior.at<=0)return null
+            fun bytes(hex:String)=hex.chunked(2).map{it.toInt(16).toByte()}.toByteArray()
+            // decode() independently validated the completed saved digests
+            // against this exact SHA and MD5, not a local transfer claim.
+            Journal(file,next).completed(prior.at,bytes(identity.sha)+bytes(identity.md5))
+            return prior.at
+        }
+
         /** Reopen exactly at a durable block boundary after an interruption.
          * The open callback must validate range offset, total extent, and
          * authorization. Final metadata is confirmed before durable success. */

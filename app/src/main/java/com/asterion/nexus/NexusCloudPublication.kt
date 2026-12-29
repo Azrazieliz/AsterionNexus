@@ -1069,7 +1069,9 @@ object NexusCloudPublication {
     private fun finishMove(client:NduTeraboxClient,cloud:FgTeraboxClient,staged:NduRemoteReceipt,
                            plan:com.azrael.pixivdumpsync.NduBoundUpload.Plan,folder:String,name:String,
                            scope:String,stop:()->Boolean,folderCheck:()->Unit={},
-                           reviewedFinal:(()->Unit)?=null):NduRemoteReceipt{
+                           reviewedFinal:(()->Unit)?=null,
+                           qualifiedStage:com.openlocal.office.core.FgCloudRevision.Selection?=null,
+                           acknowledgedMove:(com.openlocal.office.core.FgCloudRevision.Selection)->Unit={}):NduRemoteReceipt{
         fun active(){
             check(!stop()){"Publication account changed before receipt"}
             cloud.requireScope(scope)
@@ -1090,7 +1092,14 @@ object NexusCloudPublication {
             }
             active()
             attempted=true
-            cloud.moveFileChecked(staged.path,folder,name,plan.bytes,staged.fsId,plan.md5)
+            if(qualifiedStage!=null){
+                // No proof inheritance if a request is lost, the exact old
+                // revision changed, or the provider reports a new revision.
+                require(qualifiedStage.path==staged.path&&qualifiedStage.objectId==staged.fsId&&
+                    qualifiedStage.size==staged.size&&qualifiedStage.md5==plan.md5)
+                val moved=cloud.moveFileRevisionChecked(scope,qualifiedStage,folder,name){!stop()}
+                acknowledgedMove(moved)
+            }else cloud.moveFileChecked(staged.path,folder,name,plan.bytes,staged.fsId,plan.md5)
         },::active)
     }
     /** Provider MD5 is a transfer receipt, not full SHA-256 evidence.
@@ -1260,7 +1269,7 @@ object NexusCloudPublication {
      * move and metadata/admission transaction, not unrelated uploads. */
     internal fun publishPrivateV11(context:Context,account:NduSettings.UploadAccount,file:java.io.File,
             sha:String,name:String,folder:String,folderId:Long,cancelled:()->Boolean,
-            record:(NduRemoteReceipt)->Unit):NduRemoteReceipt{
+            recovering:Boolean=true,record:(NduRemoteReceipt)->Unit):NduRemoteReceipt{
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
         val client=NduTeraboxClient.forAccount(context,account)
         fun stop()=cancelled()||!NduSettings.allowsPass(context,0L)||!NduSettings.stillAuthorized(context,account)
@@ -1277,19 +1286,48 @@ object NexusCloudPublication {
         return NexusPublicationLock.withObjectLock(context.filesDir,account.browserScope,target,{stop()}){
             active();client.connect()
             // Exact final/path and content, never a filename-only hit.
-            val existing=client.verifyPinned(plan,safeName,folder,::stop)
+            // Fresh delivery has had an exact collision/absence check
+            // and cannot have issued its own mutation. Avoid the read-after-
+            // write settling delays on a merely absent final/stage. A
+            // recovering delivery retains full uncertainty reconciliation.
+            val existing=client.verifyPinned(plan,safeName,folder,::stop,settle=recovering)
             val final=if(existing!=null)existing else{
                 val stageName=pinnedStageName(folderId,sha,safeName)
-                val staged=client.verifyPinned(plan,stageName,folder,::stop)
+                val staged=client.verifyPinned(plan,stageName,folder,::stop,settle=recovering)
                     ?:client.uploadPinned(context,Uri.fromFile(file),stageName,folder,account.scope,plan,::stop,{_,_->},folderId,safeName,
                         ::active,{active();require(file.isFile&&file.canonicalFile==file&&file.length()==bytes);file.inputStream()})
                 check(staged.size==bytes&&staged.fsId>0&&staged.hashVerified&&staged.remoteMd5.equals(plan.md5,true))
                 // Stage must be proved before move, while other files in
                 // the same folder can independently upload.
-                provePrivateV11(context,account.browserScope,staged,sha,::stop)
+                val stagePin=NexusViewerOriginalPin().bind(account.browserScope,staged.path,staged.size,null,cloud.selectedFileMetadata(staged.path))
+                stagePin.requireRetained(account.browserScope,staged.path,staged.fsId,staged.size,plan.md5)
+                val exactStage=stagePin.qualifiedRevision()
+                provePrivateV11(context,account.browserScope,staged.copy(remoteModifiedSeconds=exactStage.modified/1000L),sha,::stop)
                 NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){
-                    active();finishMove(client,cloud,staged,plan,folder,safeName,account.browserScope,::stop,::active)
-                }.also{forgetPrivateV11(context,account.browserScope,staged.fsId,sha)}
+                    active()
+                    finishMove(client,cloud,staged,plan,folder,safeName,account.browserScope,::stop,::active,
+                        qualifiedStage=exactStage,acknowledgedMove={moved->
+                            // A move with an unchanged clock, object and MD5
+                            // is an exact metadata-only relocation. Preserve
+                            // the completed stage witness under the new path
+                            // before releasing this operation's folder lock.
+                            // Any failure falls back to actual final readback.
+                            if(moved.modified==exactStage.modified&&!stop()){
+                                val readbackKey=NexusV11Readback.objectKey(account.browserScope,exactStage.objectId,sha)
+                                NexusPublicationLock.withObjectLock(context.filesDir,"v11-readback",readbackKey,{stop()}){
+                                    val file=NexusV11Readback.file(context.noBackupFilesDir,readbackKey)
+                                    val source=NexusV11Readback.Identity(account.browserScope,exactStage.path,
+                                        exactStage.objectId,exactStage.modified,exactStage.size,sha,plan.md5)
+                                    val target=NexusV11Readback.Identity(account.browserScope,moved.path,
+                                        moved.objectId,moved.modified,moved.size,sha,plan.md5)
+                                    // Final provePrivateV11 still performs a
+                                    // fresh metadata confirmation against
+                                    // this exact transferred witness.
+                                    NexusV11Readback.Journal(file,source).rebindAcknowledgedMove(target)
+                                }
+                            }
+                        })
+                }
             }
             val selectedRow=cloud.selectedFileMetadata(final.path)
             val selected=NexusViewerOriginalPin().bind(account.browserScope,final.path,final.size,null,selectedRow)

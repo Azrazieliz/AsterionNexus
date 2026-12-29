@@ -178,22 +178,24 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
     /** The original display name remains preferred. An already occupied
      * unrelated path gets a deterministic content suffix, never overwrite.
      * Choose and persist the physical target before authorizing a file write. */
-    private fun collisionName(context:Context,cloud:FgTeraboxClient,scope:String,folder:String,
+    private fun collisionName(context:Context,account:NduSettings.UploadAccount,folder:String,
                               output:NexusDownloadV11Contract.Output,sha:String,stop:()->Boolean):String{
         val original=com.azrael.pixivdumpsync.NduTeraboxClient.safeFileName(output.name)
+        val client=com.azrael.pixivdumpsync.NduTeraboxClient.forAccount(context,account)
+        val scope=account.browserScope
         var localMd5:String?=null
         fun canUse(name:String):Boolean{
             if(stop())throw java.io.InterruptedIOException("Publication stopped")
             val path=NexusCloudOperations.target(folder,name)
-            if(cloud.confirmedPathAbsent(scope,path))return true
-            if(cloud.existingDirectory(path))return false
-            val row=cloud.selectedFileMetadata(path)
-            require(row.getString("path")==path)
-            if(row.getLong("size")!=output.file.length())return false
-            val id=row.getLong("fs_id")
+            val row=client.exactPublicationPath(path,stop)?:return true
+            if(com.openlocal.office.core.FgCloudRevision.number(row,"isdir",-1L)==1L)return false
+            if(com.openlocal.office.core.FgCloudRevision.number(row,"size",-1L)!=output.file.length())return false
+            val id=com.openlocal.office.core.FgCloudRevision.number(row,"fs_id",-1L)
             val retained=NexusRegistry(context).remote(scope,id)
+            val md5=com.openlocal.office.core.FgCloudRevision.checksum(row.optString("md5"))
+                ?:return false
             if(retained!=null&&retained.length==output.file.length()&&retained.sha256==sha&&
-                retained.md5.equals(row.getString("md5"),true))return true
+                retained.md5.equals(md5,true))return true
             if(localMd5==null){
                 val hash=MessageDigest.getInstance("MD5")
                 output.file.inputStream().buffered().use{input->
@@ -202,9 +204,9 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
                 }
                 localMd5=hash.digest().joinToString(""){"%02x".format(it)}
             }
-            // This is only a same-name candidate. The normal publisher
-            // independently requires exact full SHA-256 readback.
-            return localMd5.equals(row.getString("md5"),true)
+            // Same-name candidate only; the publisher still verifies exact
+            // complete SHA-256 rather than treating an MD5 as content truth.
+            return localMd5.equals(md5,true)
         }
         if(canUse(original))return original
         val stem=original.substringBeforeLast('.',original)
@@ -279,8 +281,9 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
             val originalName=com.azrael.pixivdumpsync.NduTeraboxClient.safeFileName(output.name)
             NexusPublicationLock.withObjectLock(c.filesDir,"v11-name:"+owner.browserScope,
                 NexusCloudOperations.target(folder,originalName),{stop()}){
+                val recovering=state.optBoolean("fileWriteStarted",true)
                 val requested=state.optString("finalName").takeIf{it.isNotBlank()}
-                    ?:if(state.opt("fileWriteStarted")==false)collisionName(c,cloud,owner.browserScope,folder,output,sha256,stop)
+                    ?:if(!recovering)collisionName(c,owner,folder,output,sha256,stop)
                     else originalName
                 val finalPath=NexusCloudOperations.target(folder,requested)
                 if(state.has("finalPath"))require(state.getString("finalPath")==finalPath)
@@ -289,7 +292,7 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
                 state.put("finalName",requested).put("finalPath",finalPath).put("fileWriteStarted",true)
                 save(c,key,state)
                 val remote=NexusCloudPublication.publishPrivateV11(c,owner,output.file,sha256,requested,folder,
-                    state.getLong("folderId"),stop){done->
+                    state.getLong("folderId"),stop,recovering=recovering){done->
                     require(done.fullReadbackVerified&&done.readbackSha256==sha256&&done.path==finalPath)
                     val r=NexusDownloadV11Contract.Receipt(owner.browserScope,done.path,done.fsId,done.size,sha256,checkNotNull(done.remoteMd5).lowercase(java.util.Locale.ROOT))
                     admit(c,cloud,r,done.remoteModifiedSeconds,requested,output.mime)

@@ -397,6 +397,20 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
         }
     }
 
+    /** One exact publication-name observation. A missing filemetas row
+     * rejected by this provider is reconciled via the existing verified
+     * parent enumeration, not mistaken for an inaccessible original.
+     * Null is proven absence; a file or directory row is exact occupancy. */
+    internal fun exactPublicationPath(path:String,cancelled:()->Boolean):JSONObject?{
+        val parent=path.substringBeforeLast('/').ifEmpty{"/"}
+        require(operationPath(parent,safeFileName(path.substringAfterLast('/')))==path)
+        connect()
+        val row=NduRemoteProof.exactPathRow(exactFileObservation(path,cancelled),path)?:return null
+        require(com.openlocal.office.core.FgCloudRevision.number(row,"fs_id",-1L)>0L&&
+            com.openlocal.office.core.FgCloudRevision.number(row,"isdir",-1L) in 0L..1L){"Exact destination type unavailable"}
+        NduBoundUpload.active(cancelled);requireCurrent();return row
+    }
+
     /** Do not mark an upload complete just because /api/create accepted the request.
      * Check that the remote object exists at the expected path with exact file size.
      * When a remote whole-file hash is available, require it to match as well.

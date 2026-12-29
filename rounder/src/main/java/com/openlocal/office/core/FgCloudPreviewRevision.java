@@ -34,7 +34,7 @@ public final class FgCloudPreviewRevision {
     public static FgCloudPreviewRevision observe(FgTeraboxClient cloud,String scope,String path,
             String id,long size,long modified,String expectedMd5)throws Exception{
         cloud.requireScope(scope);
-        FgCloudPreviewRevision result=new FgCloudPreviewRevision(scope,path,cloud.fileDetails(path),id,size,modified,expectedMd5);
+        FgCloudPreviewRevision result=new FgCloudPreviewRevision(scope,path,cloud.selectedFileMetadata(path),id,size,modified,expectedMd5);
         cloud.requireScope(scope);
         return result;
     }
@@ -49,7 +49,7 @@ public final class FgCloudPreviewRevision {
     public boolean durable(){return durable&&selection()!=null;}
     public void verify(FgTeraboxClient cloud)throws Exception{
         cloud.requireScope(scope);
-        JSONObject row=cloud.fileDetails(path);
+        JSONObject row=cloud.selectedFileMetadata(path);
         FgCloudPreviewRevision after=new FgCloudPreviewRevision(scope,path,row,id,size,modified,md5.isEmpty()?null:md5);
         if(!id.equals(after.id)||modified!=after.modified||!md5.equals(after.md5))
             throw new IOException("Original preview source changed during decode");
