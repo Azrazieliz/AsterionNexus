@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,16) {
+    context.applicationContext,"nexus-download-revision11.db",null,17) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -120,6 +120,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradeExplorationChoices(db)
         upgradeCatalogueLedger(db)
         upgradeUserTransfers(db)
+        upgradeCustomPolicyGeneration(db)
     }
     private fun upgradeV2(db:SQLiteDatabase){
         db.execSQL("ALTER TABLE positions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
@@ -234,7 +235,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..15&&newVersion==16){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..16&&newVersion==17){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -249,7 +250,16 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(oldVersion<=12)upgradePreferenceDependencies(db)
         if(oldVersion<=13)upgradeExplorationChoices(db)
         if(oldVersion<=14)upgradeCatalogueLedger(db)
-        upgradeUserTransfers(db)
+        if(oldVersion<=15)upgradeUserTransfers(db)
+        upgradeCustomPolicyGeneration(db)
+    }
+    private fun upgradeCustomPolicyGeneration(db:SQLiteDatabase){
+        db.execSQL("ALTER TABLE modules ADD COLUMN policy_generation INTEGER NOT NULL DEFAULT 1")
+        db.execSQL("ALTER TABLE members ADD COLUMN custom_policy_generation INTEGER NOT NULL DEFAULT -1")
+        db.execSQL("CREATE INDEX members_destination_policy ON members(destination,custom_policy_generation,work_id)")
+        // No migration-time catalogue scan. Current policy gates every
+        // candidate immediately; stale preference projections are paged by
+        // ordinary independent discovery maintenance.
     }
     private fun upgradeUserTransfers(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE user_transfer_requests(work_id TEXT PRIMARY KEY,nonce TEXT NOT NULL UNIQUE,job_id INTEGER NOT NULL UNIQUE,
@@ -340,11 +350,75 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
 
     fun modules():List<String> = NexusDownloadV11Contract.modules+
         query(readableDatabase,"SELECT name FROM modules ORDER BY name"){it.s("name")}.filterNot{it in NexusDownloadV11Contract.modules}
-    fun putModule(name:String,description:String,policy:String="selection"){
+    fun putModule(name:String,description:String,policy:String="selection")=tx{db->
         require(name.isNotBlank()&&name!="Unassigned"&&name !in NexusDownloadV11Contract.modules)
         require(policy in setOf("selection","exhaustive","preference","storage-aware"))
-        writableDatabase.insertWithOnConflict("modules",null,values("name" to name,"description" to description,"policy" to policy),
-            SQLiteDatabase.CONFLICT_REPLACE)
+        val old=query(db,"SELECT policy,policy_generation FROM modules WHERE name=?",listOf(name)){it.s("policy") to it.n("policy_generation")}.singleOrNull()
+        if(old==null){
+            db.insertOrThrow("modules",null,values("name" to name,"description" to description,"policy" to policy,"policy_generation" to 1L))
+        }else if(old.first!=policy){
+            db.update("modules",values("description" to description,"policy" to policy,"policy_generation" to Math.addExact(old.second,1L)),"name=?",arrayOf(name))
+            // A previous storage-aware permission is not valid under a
+            // different policy or when the policy later changes back.
+            db.execSQL("INSERT OR IGNORE INTO storage_epochs(source_id,module,generation) SELECT id,module,0 FROM sources WHERE module=?",arrayOf(name))
+            db.execSQL("UPDATE storage_epochs SET generation=generation+1 WHERE module=?",arrayOf(name))
+            db.delete("storage_decisions","module=?",arrayOf(name))
+            // Only in-flight leases touching this receiving module need
+            // immediate fencing; explicit selections and current objectives
+            // retain authority. Retain stages, originals and write journals.
+            for(id in affectedCustomClaims(db,name))fenceObjectiveClaims(db,id)
+        }else db.update("modules",values("description" to description),"name=?",arrayOf(name))
+        Unit
+    }
+    private fun affectedCustomClaims(db:SQLiteDatabase,module:String):List<String> = query(db,
+        """SELECT DISTINCT c.work_id FROM claims c JOIN works w ON w.id=c.work_id
+            JOIN claim_members cm ON cm.token=c.token JOIN members m ON m.work_id=w.id AND m.id=cm.member_id
+            WHERE COALESCE(m.destination,w.module)=?""",listOf(module)){it.s("work_id")}
+    private fun policyGeneration(db:SQLiteDatabase,module:String):Long=query(db,
+        "SELECT policy_generation FROM modules WHERE name=?",listOf(module)){it.n("policy_generation")}.singleOrNull()?:-1L
+    /** Selection/exhaustive policy is live, not a stale member bit.
+     * Preference/storage projections must belong to this exact generation.
+     * Standard modules retain their existing policy and storage semantics. */
+    private val effectiveAutomaticMemberSql="""(
+        (m.eligible_auto=1 AND NOT EXISTS(SELECT 1 FROM modules cp WHERE cp.name=COALESCE(m.destination,w.module))) OR
+        EXISTS(SELECT 1 FROM modules cp WHERE cp.name=COALESCE(m.destination,w.module)
+            AND (cp.policy='exhaustive' OR (cp.policy IN ('preference','storage-aware') AND
+                m.custom_policy_generation=cp.policy_generation AND m.eligible_auto=1))) OR
+        (COALESCE(m.destination,w.module)=w.module AND
+            (w.module='3D Assets' OR EXISTS(SELECT 1 FROM modules sp WHERE sp.name=w.module AND sp.policy='storage-aware')) AND
+            EXISTS(SELECT 1 FROM storage_decisions d JOIN storage_epochs e ON e.source_id=d.source_id AND e.module=d.module AND e.generation=d.generation
+                WHERE d.source_id=w.source_id AND d.module=w.module AND d.acceptable=1 AND d.account=?)))"""
+    /** Reproject a bounded page of previously retained catalogue members
+     * only after policy revision. No media retrieval, source reindex or
+     * repeated native taste inference. Missing rows remain a durable
+     * generation mismatch until this module's own maintenance resumes. */
+    fun refreshCustomPolicyProjection(module:String,limit:Int,stop:()->Boolean):Boolean{
+        require(limit>0)
+        val ids=query(readableDatabase,"""SELECT DISTINCT w.id FROM works w JOIN members m ON m.work_id=w.id
+            JOIN modules cp ON cp.name=COALESCE(m.destination,w.module)
+            WHERE w.module=? AND w.removed=0 AND w.auto_allowed=1 AND m.active=1 AND m.removed=0
+            AND cp.policy IN ('preference','storage-aware') AND m.custom_policy_generation<>cp.policy_generation
+            ORDER BY w.id LIMIT ?""",listOf(module,limit.toString())){it.s("id")}
+        var changed=false
+        for(id in ids){
+            if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException()
+            if(tx{db->
+                val work=query(db,"SELECT * FROM works WHERE id=? AND auto_allowed=1 AND removed=0",listOf(id)){work(db,it)}.singleOrNull()?:return@tx false
+                val stale=query(db,"""SELECT m.id,cp.policy_generation FROM members m JOIN works w ON w.id=m.work_id
+                    JOIN modules cp ON cp.name=COALESCE(m.destination,w.module)
+                    WHERE m.work_id=? AND m.active=1 AND m.removed=0 AND cp.policy IN ('preference','storage-aware')
+                    AND m.custom_policy_generation<>cp.policy_generation""",listOf(id)){it.s("id") to it.n("policy_generation")}.toMap()
+                if(stale.isEmpty())return@tx false
+                for(member in work.members){
+                    val generation=stale[member.id]?:continue
+                    db.update("members",values("eligible_auto" to eligible(db,work.copy(explicit=false),member,false),
+                        "custom_policy_generation" to generation),"work_id=? AND id=? AND active=1",arrayOf(id,member.id))
+                }
+                fenceObjectiveClaims(db,id)
+                true
+            })changed=true
+        }
+        return changed||ids.isNotEmpty()
     }
     fun customModules()=query(readableDatabase,"SELECT * FROM modules ORDER BY name"){EntryModule(it.s("name"),it.s("description"),it.s("policy"))}
     private fun source(db:SQLiteDatabase,id:String,module:String):Source?=
@@ -644,12 +718,14 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             db.update("works",row,"id=?",arrayOf(w.id))
         }
         if(w.completeInventory)db.update("members",values("active" to false),"work_id=?",arrayOf(w.id))
+        val policyGenerations=hashMapOf<String,Long>()
         next.forEachIndexed{ordinal,m->
             require(m.id.isNotBlank()&&(m.bytes==null||m.bytes>=0))
             require(m.sha256==null||sha(m.sha256)!=null)
             val mv=values("url" to m.url,"name" to m.name,"mime" to m.mime,"bytes" to m.bytes,"sha" to sha(m.sha256),
                 "method" to m.method,"metadata" to m.metadata,"relative_path" to m.relativePath,"destination" to m.destinationModule,
-                "ordinal" to ordinal,"version" to memberVersion(m),"active" to true,"eligible_auto" to (automatic&&eligible(db,effective,m,false)))
+                "ordinal" to ordinal,"version" to memberVersion(m),"active" to true,"eligible_auto" to (automatic&&eligible(db,effective,m,false)),
+                "custom_policy_generation" to policyGenerations.getOrPut(m.destinationModule?:w.module){policyGeneration(db,m.destinationModule?:w.module)})
             if(db.update("members",mv,"work_id=? AND id=?",arrayOf(w.id,m.id))==0){
                 mv.put("work_id",w.id);mv.put("id",m.id);db.insertOrThrow("members",null,mv)
             }
@@ -1018,7 +1094,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("UPDATE storage_epochs SET generation=generation+1 WHERE source_id=? AND module=?",arrayOf(sourceId,module))
         db.delete("storage_decisions","source_id=? AND module=?",arrayOf(sourceId,module))
     }
-    private fun storageDecision(db:SQLiteDatabase,sourceId:String,module:String):StorageDecision?=query(db,
+    private fun storageDecision(db:SQLiteDatabase,sourceId:String,module:String):StorageDecision?=if(!storagePolicy(db,module))null else query(db,
         """SELECT d.acceptable,d.evidence,d.generation,d.updated,d.account FROM storage_decisions d JOIN storage_epochs e
             ON e.source_id=d.source_id AND e.module=d.module AND e.generation=d.generation
             WHERE d.source_id=? AND d.module=? AND d.account=?""",listOf(sourceId,module,currentBrowser())){
@@ -1039,7 +1115,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             if(!estimate.completeInventory||estimate.unknownMembers>0||estimate.uniqueMembers==0)return false
         }
         return tx{writer->
-            if(currentBrowser()!=account||storageEpoch(writer,sourceId,module)!=epoch||position(writer,sourceId,module,Scope.HISTORY,null).generation!=before.generation)
+            if(currentBrowser()!=account||!storagePolicy(writer,module)||storageEpoch(writer,sourceId,module)!=epoch||position(writer,sourceId,module,Scope.HISTORY,null).generation!=before.generation)
                 return@tx false
             writer.insertWithOnConflict("storage_epochs",null,values("source_id" to sourceId,"module" to module,"generation" to epoch),SQLiteDatabase.CONFLICT_IGNORE)
             writer.insertWithOnConflict("storage_decisions",null,values("source_id" to sourceId,"module" to module,
@@ -1458,12 +1534,25 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val committed=tx{db->
                 val row=query(db,"SELECT * FROM works WHERE id=?",listOf(id)){work(db,it) to it.b("auto_allowed")}.singleOrNull()?:return@tx false
                 if(row.first!=before)return@tx null
-                if(projected==before)return@tx false
-                db.update("works",values("metadata" to projected.metadata),"id=?",arrayOf(id))
-                for(m in projected.members)db.update("members",values("metadata" to m.metadata,
-                    "eligible_auto" to (row.second&&eligible(db,projected.copy(explicit=false),m,false))),
-                    "work_id=? AND id=? AND active=1",arrayOf(id,m.id))
-                indexPreference(db,projected)
+                val metadataChanged=projected!=before
+                if(!metadataChanged&&projected.members.none{(it.destinationModule?:projected.module) !in NexusDownloadV11Contract.modules})return@tx false
+                var changed=metadataChanged
+                if(metadataChanged)db.update("works",values("metadata" to projected.metadata),"id=?",arrayOf(id))
+                val flags=query(db,"SELECT id,eligible_auto,custom_policy_generation FROM members WHERE work_id=? AND active=1",listOf(id)){
+                    it.s("id") to (it.b("eligible_auto") to it.n("custom_policy_generation"))}.toMap()
+                val generations=hashMapOf<String,Long>()
+                for(m in projected.members){
+                    val module=m.destinationModule?:projected.module
+                    val generation=generations.getOrPut(module){policyGeneration(db,module)}
+                    val allowed=row.second&&eligible(db,projected.copy(explicit=false),m,false)
+                    if(metadataChanged||flags[m.id]!=(allowed to generation)){
+                        db.update("members",values("metadata" to m.metadata,"eligible_auto" to allowed,
+                            "custom_policy_generation" to generation),"work_id=? AND id=? AND active=1",arrayOf(id,m.id))
+                        changed=true
+                    }
+                }
+                if(!changed)return@tx false
+                if(metadataChanged)indexPreference(db,projected)
                 fenceObjectiveClaims(db,id)
                 true
             }
@@ -1678,7 +1767,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             "3D Assets"->json(w.metadata).optBoolean("marginalStorageAcceptable")||(preferenceCurrent&&preference(db,w,m))
             "Torrents"->false
             else->when(query(db,"SELECT policy FROM modules WHERE name=?",listOf(module)){it.s("policy")}.singleOrNull()){
-                "exhaustive"->true;"preference"->preferenceCurrent&&preference(db,w,m);"storage-aware"->json(w.metadata).optBoolean("marginalStorageAcceptable")||(preferenceCurrent&&preference(db,w,m))
+                "exhaustive"->true;"preference","storage-aware"->preferenceCurrent&&preference(db,w,m)
                 else->false
             }
         }
@@ -1740,8 +1829,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0
                 AND (w.explicit=1 OR m.explicit=1 OR EXISTS(SELECT 1 FROM objective_works ca JOIN objectives co ON co.id=ca.objective_id
                     AND co.revision=ca.objective_revision WHERE ca.work_id=w.id AND co.enabled=1 AND co.action='control-exact') OR (s.enabled=1 AND (
-                    (w.auto_allowed=1 AND (m.eligible_auto=1 OR (COALESCE(m.destination,w.module)=w.module AND EXISTS(
-                        SELECT 1 FROM storage_decisions d WHERE d.source_id=w.source_id AND d.module=w.module AND d.acceptable=1 AND d.account=?))))
+                    (w.auto_allowed=1 AND ${effectiveAutomaticMemberSql})
                     OR (COALESCE(m.destination,w.module)<>'Games' AND EXISTS(
                         SELECT 1 FROM objective_works a JOIN objectives o ON o.id=a.objective_id
                         AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND o.action IN ('maintain','current-reference'))))))
@@ -2110,9 +2198,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                     AND (m.method<>'torrent' OR m.destination IS NOT NULL)
                     AND (w.explicit=1 OR m.explicit=1 OR EXISTS(SELECT 1 FROM objective_works ca JOIN objectives co ON co.id=ca.objective_id
                     AND co.revision=ca.objective_revision WHERE ca.work_id=w.id AND co.enabled=1 AND co.action='control-exact') OR (s.enabled=1 AND (
-                        (w.auto_allowed=1 AND (m.eligible_auto=1 OR (COALESCE(m.destination,w.module)=w.module AND EXISTS(
-                            SELECT 1 FROM storage_decisions d WHERE d.source_id=w.source_id AND d.module=w.module
-                            AND d.acceptable=1 AND d.account=?))))
+                        (w.auto_allowed=1 AND ${effectiveAutomaticMemberSql})
                         OR (COALESCE(m.destination,w.module)<>'Games' AND EXISTS(
                             SELECT 1 FROM objective_works a JOIN objectives o ON o.id=a.objective_id
                             AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND o.action IN ('maintain','current-reference'))))))
@@ -2847,8 +2933,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             WHERE cm.token=? AND (m.id IS NULL OR m.active=0 OR m.removed=1 OR NOT(
                 w.explicit=1 OR m.explicit=1 OR EXISTS(SELECT 1 FROM objective_works ca JOIN objectives co ON co.id=ca.objective_id
                     AND co.revision=ca.objective_revision WHERE ca.work_id=w.id AND co.enabled=1 AND co.action='control-exact') OR (COALESCE(s.enabled,0)=1 AND (
-                    (w.auto_allowed=1 AND (m.eligible_auto=1 OR (COALESCE(m.destination,w.module)=w.module AND EXISTS(
-                        SELECT 1 FROM storage_decisions d WHERE d.source_id=w.source_id AND d.module=w.module AND d.acceptable=1 AND d.account=?))))
+                    (w.auto_allowed=1 AND ${effectiveAutomaticMemberSql})
                     OR (COALESCE(m.destination,w.module)<>'Games' AND EXISTS(
                         SELECT 1 FROM objective_works a JOIN objectives o ON o.id=a.objective_id
                         AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND (o.action='maintain' OR (?='yes' AND o.action='current-reference'))))))))
@@ -3003,10 +3088,19 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     fun migrationRecord(origin:String,recordId:String):String?=query(readableDatabase,
         "SELECT metadata FROM migration_records WHERE origin=? AND record_id=?",listOf(origin,recordId)){it.s("metadata")}.singleOrNull()
     data class Destination(val account:String,val path:String,val remoteId:Long)
-    fun putDestination(module:String,scope:String,destination:Destination){
+    fun putDestination(module:String,scope:String,destination:Destination)=tx{db->
         require(destination.account.isNotBlank()&&destination.path.isNotBlank()&&destination.remoteId>0)
-        writableDatabase.insertWithOnConflict("destination_bindings",null,values("module" to module,"scope" to scope,
+        val old=query(db,"SELECT * FROM destination_bindings WHERE module=? AND scope=?",listOf(module,scope)){
+            Destination(it.s("account"),it.s("path"),it.n("remote_id"))}.singleOrNull()
+        db.insertWithOnConflict("destination_bindings",null,values("module" to module,"scope" to scope,
             "account" to destination.account,"path" to destination.path,"remote_id" to destination.remoteId),SQLiteDatabase.CONFLICT_REPLACE)
+        if(scope=="default"&&module !in NexusDownloadV11Contract.modules&&old!=null&&
+            (old.account!=destination.account||old.remoteId!=destination.remoteId)){
+            // Stop the obsolete placement lease, not the owner's selected
+            // work. Exact pending writes survive for journal reconciliation.
+            for(id in affectedCustomClaims(db,module))db.delete("claims","work_id=?",arrayOf(id))
+        }
+        Unit
     }
     /** A verified provider folder ID follows an owner move/rename; a
      * concurrent explicit rebind must never be overwritten by stale proof. */

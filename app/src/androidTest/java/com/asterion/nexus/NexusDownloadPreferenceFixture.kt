@@ -54,11 +54,29 @@ internal object NexusDownloadPreferenceFixture {
             check(!db.refreshClaimAuthority(claim))
             check(JSONObject(checkNotNull(db.work(wanted.id)).metadata).getInt("personalRating")==0)
             check(db.claim(module,"neutral-preference-fixture",30000)==null)
+            // Editing an existing custom module is live authority over
+            // already indexed members, not a future-discovery preference.
+            val originalFolder=checkNotNull(db.destination(module,"default"))
+            db.putModule(module,"Neutral fixture","exhaustive")
+            val automatic=checkNotNull(db.claim(module,"custom-policy-exhaustive",30_000L))
+            check(db.destination(module,"default")==originalFolder)
+            db.putModule(module,"Neutral fixture","selection")
+            check(!db.isCurrent(automatic)&&db.claim(module,"custom-policy-selection",30_000L)==null)
+            db.putModule(module,"Neutral fixture","preference")
+            repeat(3){check(db.refreshCustomPolicyProjection(module,1){false})}
+            check(!db.refreshCustomPolicyProjection(module,1){false})
+            check(db.claim(module,"custom-policy-preference",30_000L)==null)
             // Explicit acquisition authority does not depend on inferred taste.
             db.select(unrelated.id)
             val chosen=checkNotNull(db.claim(module,"neutral-preference-fixture",30000))
             check(chosen.work.id==unrelated.id&&db.refreshClaimAuthority(chosen))
-            db.release(chosen)
+            db.putModule(module,"Neutral fixture","selection")
+            check(db.isCurrent(chosen))
+            db.putDestination(module,"default",NexusDownloadV11Store.Destination("fixture-account","/owned/new-books",3))
+            check(!db.isCurrent(chosen))
+            val rebound=checkNotNull(db.claim(module,"custom-policy-rebound",30_000L))
+            check(rebound.work.id==unrelated.id&&db.destination(module,"default")?.remoteId==3L)
+            db.release(rebound)
             check(!db.requestProjectReference(unknown.id,"unverified-project","version","missing view"))
         }
         // Exact retained feedback must follow a corrected source projection,

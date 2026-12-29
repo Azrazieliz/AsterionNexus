@@ -903,6 +903,14 @@ internal object NexusDownloadV11Runtime {
             }
             fun due(key:String)=System.currentTimeMillis()>=prefs(c).getLong(key,0L)
             fun group(s:Source)=runCatching{URI(s.url).host?.lowercase()?.removePrefix("www.")}.getOrNull()?:s.id
+            if(module=="Torrents"||module !in NexusDownloadV11Contract.modules){
+                // Only retained catalogue metadata with a stale custom
+                // policy generation: separate durable bounded turns, no
+                // publisher requests or repeated numerical taste inference.
+                task("custom-policy-projection","local-policy"){
+                    NexusDownloadV11Store(c).use{it.refreshCustomPolicyProjection(module,32,stop)}
+                }
+            }
             run {
                 task("maintenance","local-maintenance"){
                     reclaimVerifiedStages(c,module,stop)

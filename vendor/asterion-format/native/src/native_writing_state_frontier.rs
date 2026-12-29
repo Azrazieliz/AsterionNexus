@@ -6,6 +6,10 @@ use super::*;
 use std::collections::{BTreeMap,BTreeSet};
 
 pub(super) const POLICY:&str="source-character-state/1";
+pub(super) const RELATIONAL_POLICY:&str="source-character-relations/2";
+pub(super) fn supports(v:&Value)->bool{v.as_str().is_some_and(|s|s==POLICY||s==RELATIONAL_POLICY)}
+pub(super) fn mode(q:&Value)->bool{q["mode"]=="continue"||q["characterStatePolicy"]==RELATIONAL_POLICY&&q["mode"]=="revise-context"}
+pub(super) fn schema(policy:&Value)->&'static str{if policy.as_str()==Some(RELATIONAL_POLICY){"asterion.writing-character-state-context/2"}else{"asterion.writing-character-state-context/1"}}
 fn actor(v:&Value)->bool{
     matches!(v["type"].as_str(),Some("character"|"person"|"agent"|"speaker"|"recipient"))&&
         v["entity"].as_str().is_some_and(|s|!s.is_empty())
@@ -25,11 +29,21 @@ fn event(claim:&Value)->Option<(&Value,&str,bool)>{
     let effect=match predicate{"knows"=>negative,"learns"|"discovers" if !negative=>false,"forgets" if !negative=>true,_=>return None};
     Some((atom,predicate,effect))
 }
+/// Open typed actor relation, independent of fixed knowledge predicates.
+ /// Neither prediction nor absence of a later claim is a state transition.
+pub(super) fn relational(claim:&Value)->bool{
+    if claim["commitment"]!="asserted"||!claim["speaker"].is_null(){return false}
+    let atom=&claim["atom"];
+    atom["predicate"].as_str().is_some_and(|s|!s.is_empty())&&atom["negative"].as_bool().is_some()&&
+        atom["scope"].as_str().is_some_and(|s|!s.is_empty())&&
+        atom["arguments"].as_array().is_some_and(|args|!args.is_empty()&&args.iter().all(matter)&&args.iter().any(actor))
+}
 /// Exact full original retained literal, parser identity and all carried
 /// scalar spans are rebound before any older access observation can enter.
 pub(super) fn history(q:&Value,ordinal:u64,selected:&BTreeMap<u64,&str>,b:&mut Budget<'_>)->Result<Vec<Value>>{
     let Some(rows)=q.get("characterStateHistory")else{return Ok(vec![])};
-    if q["characterStatePolicy"]!=POLICY||q["mode"]!="continue"{return Err("E_PERMISSION: manuscript-local state history only".into())}
+    if !supports(&q["characterStatePolicy"])||!mode(q){return Err("E_PERMISSION: manuscript-local state history only".into())}
+    let open=q["characterStatePolicy"]==RELATIONAL_POLICY;
     let mut last=0;let mut held=0u64;let mut output=Vec::new();
     for row in rows.as_array().ok_or("E_TYPE: actual retained character state history")?{
         b.branch()?;
@@ -48,7 +62,8 @@ pub(super) fn history(q:&Value,ordinal:u64,selected:&BTreeMap<u64,&str>,b:&mut B
         let mut checked=Vec::new();
         for claim in obs["claims"].as_array().ok_or("E_TYPE: retained state claims")?{
             b.branch()?;
-            if event(claim).is_none(){continue}
+            let eligible=if open{relational(claim)}else{event(claim).is_some()};
+            if !eligible{continue}
             let span=claim["span"].as_array().filter(|r|r.len()==2).ok_or("E_TYPE: retained state claim span")?;
             let a=usize::try_from(span[0].as_u64().ok_or("E_SCOPE: actual state span start")?)?;
             let z=usize::try_from(span[1].as_u64().ok_or("E_SCOPE: actual state span end")?)?;
@@ -57,7 +72,13 @@ pub(super) fn history(q:&Value,ordinal:u64,selected:&BTreeMap<u64,&str>,b:&mut B
             if claim["spanSha256"]!=sha_text(exact){return Err("E_INTEGRITY: actual retained state span changed".into())}
             held=held.checked_add(crate::native_program::value_bytes(claim,b.limits.memory_bytes,0)?.saturating_add(256))
                 .filter(|n|*n<=b.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: exact retained state source history")?;
-            checked.push(claim.clone());
+            let mut retained=claim.clone();
+            if open{
+                held=held.checked_add(exact.len()as u64).filter(|n|*n<=b.limits.memory_bytes/2)
+                    .ok_or("E_RESOURCE_EXHAUSTED: exact actor relation anchor custody")?;
+                retained["literalAnchor"]=json!(exact);
+            }
+            checked.push(retained);
         }
         if !checked.is_empty(){output.push(json!({"section":section,"literalSha256":obs["literalSha256"],
             "parserProgramDigest":obs["parserProgramDigest"],"claims":checked}));}
@@ -69,6 +90,9 @@ struct Scene{observed:BTreeSet<(String,bool)>,effects:BTreeSet<bool>}
 struct Track{identity:Value,actor:String,scenes:BTreeMap<u64,Scene>}
 pub(super) fn condition(mut capture:String,carriage:&Value,first_only:bool,replay:Option<&Value>,b:&mut Budget<'_>,
     mut fits:impl FnMut(&str,&mut Budget<'_>)->Result<bool>)->Result<(String,Value)>{
+    if carriage["characterStatePolicy"]==RELATIONAL_POLICY{
+        return condition_relations(capture,carriage,first_only,replay,b,fits);
+    }
     if let Some(replay)=replay{
         if replay["schema"]!="asterion.writing-character-state-context/1"{return Err("E_INTEGRITY: retained character state context schema".into())}
         if replay["state"]=="resource-pending"{return Ok((capture,replay.clone()))}
@@ -135,9 +159,147 @@ pub(super) fn condition(mut capture:String,carriage:&Value,first_only:bool,repla
         "capacityPendingTracks":omitted,"unknownHistoryIsNotContradiction":true,"qualityAccepted":false,"canonicalWrite":false})))
 }
 
+/// Native generation sees the actual earlier narrated wording under a
+/// bounded tokenizer-admitted context, rather than only a machine JSON
+/// representation that the byte-language course did not acquire as prose.
+/// Preserve exact competing predicates/polarity in a group; presentation
+/// order is explicitly not persisted world state or canonical chronology.
+fn condition_relations(mut capture:String,carriage:&Value,first_only:bool,replay:Option<&Value>,b:&mut Budget<'_>,
+    mut fits:impl FnMut(&str,&mut Budget<'_>)->Result<bool>)->Result<(String,Value)>{
+    const SCHEMA:&str="asterion.writing-character-state-context/2";
+    if let Some(replay)=replay{
+        if replay["schema"]!=SCHEMA{return Err("E_INTEGRITY: retained open actor relation schema".into())}
+        if replay["state"]=="resource-pending"{return Ok((capture,replay.clone()))}
+    }
+    let wanted=replay.and_then(|row|row["conditionedTracks"].as_array());
+    if replay.is_some()&&wanted.is_none(){return Err("E_INTEGRITY: retained actor relation selection".into())}
+    #[derive(Clone)]struct Anchor{section:u64,start:u64,sha:String,literal:String}
+    struct Relations{actors:BTreeSet<String>,variants:BTreeMap<String,(Anchor,Anchor)>}
+    let mut tracks=BTreeMap::<String,Relations>::new();
+    let mut active=BTreeSet::<String>::new();let mut recalled=BTreeSet::<String>::new();
+    let mut held=0u64;let mut unavailable=0usize;let current=carriage["currentSection"].as_u64().ok_or("E_SCOPE: current actor relation section")?;
+    for (selected,source) in carriage["sources"].as_array().into_iter().flatten().map(|s|(true,s))
+        .chain(carriage["characterStateSources"].as_array().into_iter().flatten().map(|s|(false,s))){
+        let section=source["section"].as_u64().ok_or("E_SCOPE: actual earlier actor relation source")?;
+        let parser=source["parserProgramDigest"].as_str().ok_or("E_SCOPE: actual actor relation parser")?;
+        for claim in source["claims"].as_array().into_iter().flatten(){
+            b.branch()?;if !relational(claim){continue}
+            let atom=&claim["atom"];let args=atom["arguments"].as_array().unwrap();
+            let identity=json!({"parser":parser,"scope":atom["scope"],"typedArguments":args});
+            let key=operative::digest_metered("writing-open-actor-relation/2",&identity,&mut|n|b.charge(n,0))?;
+            let predicate=operative::digest_metered("writing-open-actor-relation-variant/2",
+                &json!({"predicate":atom["predicate"],"negative":atom["negative"]}),&mut|n|b.charge(n,0))?;
+            let mut actors=BTreeSet::new();
+            for a in args.iter().filter(|v|actor(v)){
+                let actor_key=operative::digest_metered("writing-open-actor-relation-person/2",
+                    &json!([parser,atom["scope"],a]),&mut|n|b.charge(n,0))?;
+                if section+1==current{active.insert(actor_key.clone());}
+                if selected{recalled.insert(actor_key.clone());}
+                actors.insert(actor_key);
+            }
+            let Some(literal)=claim["literalAnchor"].as_str().filter(|s|!s.is_empty())else{unavailable+=1;continue};
+            if claim["spanSha256"]!=sha_text(literal){return Err("E_INTEGRITY: actor relation literal anchor changed".into())}
+            let start=claim["span"].as_array().and_then(|r|r.first()).and_then(Value::as_u64).ok_or("E_SCOPE: actor relation anchor start")?;
+            let anchor=Anchor{section,start,sha:claim["spanSha256"].as_str().unwrap().into(),literal:literal.into()};
+            if !tracks.contains_key(&key){
+                held=held.checked_add(crate::native_program::value_bytes(&identity,b.limits.memory_bytes,0)?.saturating_add(512))
+                    .filter(|n|*n<=b.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: open actor relation history")?;
+                tracks.insert(key.clone(),Relations{actors,variants:BTreeMap::new()});
+            }
+            let track=tracks.get_mut(&key).unwrap();
+            if let Some((first,last))=track.variants.get_mut(&predicate){
+                // Actual presentation range, not a resulting fact.
+                if (section,start)<(first.section,first.start){
+                    held=held.saturating_sub(first.literal.len()as u64).checked_add(literal.len()as u64)
+                        .filter(|n|*n<=b.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: first actor relation anchor")?;*first=anchor.clone();
+                }
+                if (section,start)>(last.section,last.start){
+                    held=held.saturating_sub(last.literal.len()as u64).checked_add(literal.len()as u64)
+                        .filter(|n|*n<=b.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: last actor relation anchor")?;*last=anchor;
+                }
+            }else{
+                held=held.checked_add((literal.len()as u64).saturating_mul(2).saturating_add(384))
+                    .filter(|n|*n<=b.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: open actor relation variants")?;
+                track.variants.insert(predicate,(anchor.clone(),anchor));
+            }
+        }
+    }
+    let mut ranked=tracks.into_iter().collect::<Vec<_>>();
+    ranked.sort_by(|(ak,a),(zk,z)|{
+        let relevant=|r:&Relations,set:&BTreeSet<String>|r.actors.iter().any(|id|set.contains(id));
+        let latest=|r:&Relations|r.variants.values().map(|(_,a)|a.section).max().unwrap_or(0);
+        relevant(z,&active).cmp(&relevant(a,&active)).then(relevant(z,&recalled).cmp(&relevant(a,&recalled)))
+            .then(latest(z).cmp(&latest(a))).then(ak.cmp(zk))
+    });
+    let mut included=Vec::new();let mut omitted=0usize;let mut evidence=Vec::new();
+    let mut carried=BTreeSet::<(u64,u64,String)>::new();
+    for(key,track)in ranked{
+        b.branch()?;if wanted.is_some_and(|r|!r.iter().any(|v|v==&key)){continue}
+        let mut anchors=BTreeMap::new();let mut group=BTreeSet::new();
+        for(a,z)in track.variants.values(){for anchor in [a,z]{
+            let address=(anchor.section,anchor.start,anchor.sha.clone());
+            group.insert(address.clone());
+            if !carried.contains(&address){anchors.insert(address,anchor);}
+        }}
+        // Each candidate group preserves observed opposing variants; a
+        // tokenizer-constrained group may abstain, never pick a convenient
+        // single polarity as if it were the character's current state.
+        let mut fragment=String::new();
+        if included.is_empty(){fragment.push_str("
+Earlier exact character-related narration. Use these actual observations when relevant; the order shown is presentation order, not an assumed current state. Preserve distinctions and explain real changes.
+");}
+        for(anchor,source)in &anchors{
+            use std::fmt::Write as _;
+            write!(&mut fragment,"Earlier section {}: {}
+",anchor.0,source.literal)?;
+        }
+        if capture.len().checked_add(fragment.len()).is_some_and(|n|n as u64<=b.limits.memory_bytes){
+            let next=format!("{capture}{fragment}");
+            if fits(&next,b)?{
+                for(address,_)in anchors{carried.insert(address);}
+                evidence.push(json!({"track":key,"sourceAnchors":group.iter().map(|(section,start,sha)|json!([section,start,sha])).collect::<Vec<_>>() }));
+                capture=next;included.push(key);if first_only{break}continue
+            }
+        }
+        omitted+=1;
+    }
+    if let Some(expected)=wanted{
+        if &json!(included)!=&json!(expected)||replay.unwrap()["actualLiteralAnchors"]!=json!(evidence){
+            return Err("E_INTEGRITY: retained actor relation context not recovered".into())}
+        return Ok((capture,replay.unwrap().clone()))
+    }
+    Ok((capture,json!({"schema":SCHEMA,"conditionedTracks":included,"actualLiteralAnchors":evidence,
+        "capacityPendingTracks":omitted,"unavailableLiteralAnchorClaims":unavailable,"unknownHistoryIsNotContradiction":true,
+        "exclusiveStateOrChronologyInferred":false,"qualityAccepted":false,"canonicalWrite":false})))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn open_actor_relations_supply_exact_competing_narration_not_an_inferred_state()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
+        let claim=|predicate:&str,negative:bool,span:&str,quoted:bool|json!({
+            "atom":{"predicate":predicate,"scope":"harbor","negative":negative,
+              "arguments":[{"entity":"Ada","type":"character"},{"entity":"compass","type":"object"}]},
+            "commitment":if quoted{"quoted"}else{"asserted"},"speaker":if quoted{json!("other")}else{Value::Null},
+            "span":[0,span.chars().count()],"spanSha256":sha_text(span)});
+        let earlier="Ada carried the compass.";
+        let later="Ada no longer carried the compass.";
+        let row=|section:u64,literal:&str,claims:Vec<Value>|json!({"section":section,"literal":literal,"observation":{
+            "schema":"asterion.writing-narrative-observation/1","literalSha256":sha_text(literal),
+            "parserProgramDigest":"b".repeat(64),"canonicalWrite":false,"independentAcceptance":false,"claims":claims}});
+        let request=json!({"mode":"revise-context","characterStatePolicy":RELATIONAL_POLICY,"characterStateHistory":[
+            row(2,earlier,vec![claim("carries",false,earlier,false)]),
+            row(6,later,vec![claim("carries",true,later,false),claim("owns",true,later,true)])]});
+        let history=history(&request,9,&BTreeMap::new(),&mut b)?;
+        let carriage=json!({"characterStatePolicy":RELATIONAL_POLICY,"currentSection":9,"sources":[],"characterStateSources":history});
+        let(captured,proof)=condition("Owner direction".into(),&carriage,false,None,&mut b,|_,_|Ok(true))?;
+        assert!(captured.contains(earlier)&&captured.contains(later));
+        assert_eq!(proof["exclusiveStateOrChronologyInferred"],false);
+        assert_eq!(proof["conditionedTracks"].as_array().unwrap().len(),1);
+        assert_eq!(proof["actualLiteralAnchors"][0]["sourceAnchors"].as_array().unwrap().len(),2);
+        Ok(())
+    }
     #[test]fn nonadjacent_observed_states_are_actual_generation_context_not_assumed_persistence()->Result<()>{
         let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
         let claim=|predicate:&str,negative:bool,span:&str,quoted:bool|json!({

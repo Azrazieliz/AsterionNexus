@@ -114,6 +114,54 @@ internal object NexusStyleReferenceEvidence {
                 if(projected.length()>0)result.put("roleConditionedRelativeAppearance",projected)
             }
         }
+        val pair=report.optJSONObject("pairedRoleAppearance")
+        if(pair?.optString("schema")=="asterion.creator-style-paired-role-appearance/1"&&pair.optString("heldoutRoot")==held&&
+            pair.optBoolean("fitPredictionsExcludeHoldout")&&!pair.optBoolean("canonicalTruth",true)&&!pair.optBoolean("universalStyleLawEstablished",true)){
+            val surveys=(0 until roots.length()).associate{roots.getJSONObject(it).let{r->r.getString("sourceRoot") to r.getString("surveyDigest")}}
+            val heldSurvey=report.optJSONObject("heldoutSource")?.optString("surveyDigest")
+            fun delta(w:JSONObject,root:String,survey:String?):List<Double>?{
+                if(survey==null||!p.sha.matches(survey)||w.optString("sourceRoot")!=root||w.optString("surveyDigest")!=survey||!w.optBoolean("disjointOriginalPixels"))return null
+                fun inside(x:JSONObject):Pair<List<Long>,List<Double>>?{
+                    if(x.optString("sourceRoot")!=root||x.optString("surveyDigest")!=survey||!p.sha.matches(x.optString("acquiredOutputSha256"))||
+                        x.optLong("acquiredWindow",-1)<0||x.optLong("insidePixels",0)<=0||!x.optBoolean("boundaryCellsExcluded"))return null
+                    val box=x.optJSONArray("originalAperture")?.takeIf{it.length()==4}?:return null
+                    val a=(0..3).map{box.optLong(it,-1)}
+                    if(a.any{it<0}||a[2]<=a[0]||a[3]<=a[1])return null
+                    val values=x.optJSONArray("insideValues")?.takeIf{it.length()==4}?:return null
+                    val v=(0..3).map{values.optDouble(it,Double.NaN)}
+                    if(v.indices.any{v[it] !in (if(it<2)0.0..1.0 else -1.0..1.0)})return null
+                    return a to v
+                }
+                val a=inside(w.optJSONObject("left")?:return null)?:return null
+                val z=inside(w.optJSONObject("right")?:return null)?:return null
+                if(!(a.first[2]<=z.first[0]||z.first[2]<=a.first[0]||a.first[3]<=z.first[1]||z.first[3]<=a.first[1]))return null
+                val d=(0..3).map{a.second[it]-z.second[it]}
+                val retained=w.optJSONArray("relativeValues")?.takeIf{it.length()==4}?:return null
+                if(d.indices.any{!(kotlin.math.abs(d[it]-retained.optDouble(it,Double.NaN))<=1e-12)})return null
+                return d
+            }
+            val projected=JSONArray();val rows=pair.optJSONArray("relations")?:JSONArray()
+            for(i in 0 until rows.length()){
+                val row=rows.getJSONObject(i);val a=row.optJSONObject("leftRole")?:continue;val z=row.optJSONObject("rightRole")?:continue
+                fun role(r:JSONObject)=r.optString("rolePath").startsWith("/")&&r.optString("regionLabel").isNotBlank()
+                if(!role(a)||!role(z)||(a.optString("rolePath")==z.optString("rolePath")&&a.optString("regionLabel")==z.optString("regionLabel"))||
+                    row.optBoolean("samePhysicalRegionEstablished",true)||row.optBoolean("absolutePaletteCopied",true))continue
+                val ws=row.optJSONArray("fitSourceWitnesses")?:continue;val fitted=linkedSetOf<String>();val values=mutableListOf<List<Double>>()
+                for(j in 0 until ws.length()){val w=ws.getJSONObject(j);val root=w.optString("sourceRoot");if(root !in actual||!fitted.add(root))break
+                    values.add(delta(w,root,surveys[root])?:break)}
+                if(values.size!=ws.length()||values.size<2)continue
+                val withheld=delta(row.optJSONObject("heldSourceWitness")?:continue,held,heldSurvey)?:continue
+                val metrics=JSONArray()
+                listOf("relativeLuminance","relativeLocalContrast","relativeRedGreen","relativeBlueGreen").forEachIndexed{j,name->
+                    val sorted=values.map{it[j]}.sorted();val lo=sorted.first();val hi=sorted.last()
+                    if((lo>0||hi<0)&&withheld[j] in lo..hi)metrics.put(JSONObject().put("metric",name).put("fitRange",JSONArray(listOf(lo,hi)))
+                        .put("fitMedian",(sorted[(sorted.size-1)/2]+sorted[sorted.size/2])*0.5).put("heldMeasured",withheld[j]).put("heldDirectionAgrees",true))
+                }
+                if(metrics.length()>0)projected.put(JSONObject().put("leftRole",a).put("rightRole",z).put("fitOriginals",JSONArray(fitted.toList()))
+                    .put("withheldOriginal",held).put("conditionalRelativeAppearance",metrics))
+            }
+            if(projected.length()>0)result.put("pairedRoleRelativeAppearance",projected)
+        }
         return result
     }
 }

@@ -8,13 +8,14 @@ import org.json.JSONObject
  * section before native generation. Neither character names nor inferred
  * psychology are used as facts. Sparse or unresolved history is unknown.
  */
-internal class NexusWritingStateFrontier(private val available:()->Long) {
+internal class NexusWritingStateFrontier(private val policy:String=POLICY,private val available:()->Long) {
     companion object {
         const val POLICY="source-character-state/1"
+        const val RELATIONAL_POLICY="source-character-relations/2"
         private val predicates=setOf("knows","learns","discovers","forgets")
         private val actors=setOf("character","person","agent","speaker","recipient")
         private val p=NexusCorpusProtocol
-        internal data class Track(val key:String,val actor:String,val transition:Boolean,val knowledgeEffect:Boolean)
+        internal data class Track(val key:String,val actor:String,val transition:Boolean,val knowledgeEffect:Boolean,val variant:String?=null)
         internal fun track(parser:String,claim:JSONObject):Track?{
             if(claim.optString("commitment")!="asserted"||!claim.isNull("speaker"))return null
             val atom=claim.optJSONObject("atom")?:return null
@@ -32,23 +33,53 @@ internal class NexusWritingStateFrontier(private val available:()->Long) {
             return Track(p.digest(JSONObject().put("parser",parser).put("scope",scope).put("typedArguments",args)),actorKey,
                 predicate!="knows",effect)
         }
+        /** Open relation history follows actual acquired typed actor
+         * arguments, rather than a fixed vocabulary of names or actions.
+         * Different predicates/polarities sharing exact arguments remain
+         * distinct observations; no inferred transition/exclusive state. */
+        internal fun relationalTracks(parser:String,claim:JSONObject):List<Track>{
+            if(claim.optString("commitment")!="asserted"||!claim.isNull("speaker"))return emptyList()
+            val atom=claim.optJSONObject("atom")?:return emptyList()
+            val predicate=atom.optString("predicate").takeIf(String::isNotBlank)?:return emptyList()
+            if(atom.opt("negative") !is Boolean)return emptyList()
+            val scope=atom.optString("scope").takeIf(String::isNotBlank)?:return emptyList()
+            val args=atom.optJSONArray("arguments")?.takeIf{it.length()>0}?:return emptyList()
+            val actual=(0 until args.length()).map{args.optJSONObject(it)?:return emptyList()}
+            if(actual.any{term->term.optString("type").isBlank()||
+                !(term.optString("entity").isNotBlank()||p.sha.matches(term.optString("claim"))||
+                    term.has("literal")&&!term.isNull("literal")&&term.get("literal") !is JSONObject&&term.get("literal") !is org.json.JSONArray)})return emptyList()
+            val relation=p.digest(JSONObject().put("parser",parser).put("scope",scope).put("typedArguments",args))
+            val variant=p.digest(JSONObject().put("predicate",predicate).put("negative",atom.getBoolean("negative")))
+            return actual.filter{it.optString("type") in actors&&it.optString("entity").isNotBlank()}.map{actor->
+                val actorKey=p.digest(JSONObject().put("parser",parser).put("scope",scope).put("actor",actor))
+                Track(p.digest(relation+":"+actorKey),actorKey,false,false,variant)
+            }.distinctBy{it.key}
+        }
+
     }
     private data class History(val actor:String,var previous:Int?=null,var latest:Int,
-        var lastTransition:Int?=null,var lastKnown:Int?=null,var lastUnknown:Int?=null)
+        var lastTransition:Int?=null,var lastKnown:Int?=null,var lastUnknown:Int?=null,
+        val variants:MutableMap<String,Pair<Int,Int>> = linkedMapOf())
     private val byTrack=linkedMapOf<String,History>()
     private var through=0
     private var lastSha=""
     private var activeActors=emptySet<String>()
     private var exhausted=false
+    private val sourcePins=linkedMapOf<Int,String>()
+    private var retainedBytes=0L
+    private fun tracks(parser:String,claim:JSONObject)=if(policy==RELATIONAL_POLICY)relationalTracks(parser,claim)
+        else listOfNotNull(track(parser,claim))
+    private fun sourcePin(row:JSONObject)=row.getString("literalSha256")+":"+
+        row.optJSONObject("narrativeObservation")?.let{p.digest(it)}.orEmpty()
+    private fun reset(){byTrack.clear();sourcePins.clear();through=0;lastSha="";activeActors=emptySet();exhausted=false;retainedBytes=0L}
     /** Call only with ordinary sequential production. A new shorter branch
      * or revised immediate source invalidates the incremental index. For a
      * continued manuscript, each retained observation enters exactly once. */
-    fun select(index:Int,resolved:(Int)->JSONObject,included:Set<Int>,budget:Long):List<Int>{
+    fun select(index:Int,resolved:(Int)->JSONObject,included:Set<Int>,budget:Long,pins:Map<Int,String>?=null):List<Int>{
         if(index<=1||budget<=0)return emptyList()
-        if(through>index||through>0&&resolved(through).getString("literalSha256")!=lastSha){
-            byTrack.clear();through=0;lastSha="";activeActors=emptySet();exhausted=false
-        }
-        if(exhausted&&(available()/32)>byTrack.size*640L){byTrack.clear();through=0;lastSha="";exhausted=false}
+        if(through>index||through>0&&resolved(through).getString("literalSha256")!=lastSha||
+            policy==RELATIONAL_POLICY&&sourcePins.any{(number,pin)->(pins?.get(number)?:sourcePin(resolved(number)))!=pin})reset()
+        if(exhausted&&(available()/32)>maxOf(retainedBytes,byTrack.size*640L))reset()
         if(exhausted)return emptyList()
         for(section in through+1..index){
             val row=resolved(section);val observed=row.optJSONObject("narrativeObservation")
@@ -59,19 +90,32 @@ internal class NexusWritingStateFrontier(private val available:()->Long) {
                 val parser=observed.getString("parserProgramDigest");require(p.sha.matches(parser))
                 val claims=observed.getJSONArray("claims")
                 for(i in 0 until claims.length()){
-                    val actual=track(parser,claims.getJSONObject(i))?:continue
-                    recent+=actual.actor
-                    val old=byTrack[actual.key]?:run{
-                        if((byTrack.size+1)*640L>available()/32){exhausted=true;return emptyList()}
-                        History(actual.actor,latest=section).also{byTrack[actual.key]=it}
+                    for(actual in tracks(parser,claims.getJSONObject(i))){
+                        recent+=actual.actor
+                        val old=byTrack[actual.key]?:run{
+                            if(retainedBytes+640L>available()/32){exhausted=true;return emptyList()}
+                            retainedBytes+=640L
+                            History(actual.actor,latest=section).also{byTrack[actual.key]=it}
+                        }
+                        if(old.latest!=section){old.previous=old.latest;old.latest=section}
+                        val variant=actual.variant
+                        if(variant!=null){
+                            val prior=old.variants[variant]
+                            if(prior==null){if(retainedBytes+192L>available()/32){exhausted=true;return emptyList()};retainedBytes+=192L}
+                            old.variants[variant]=(prior?.first?:section) to section
+                        }else{
+                            if(actual.transition)old.lastTransition=section
+                            if(actual.knowledgeEffect)old.lastKnown=section else old.lastUnknown=section
+                        }
                     }
-                    if(old.latest!=section){old.previous=old.latest;old.latest=section}
-                    if(actual.transition)old.lastTransition=section
-                    if(actual.knowledgeEffect)old.lastKnown=section else old.lastUnknown=section
                 }
             }
             activeActors=recent
             through=section;lastSha=row.getString("literalSha256")
+            if(policy==RELATIONAL_POLICY){
+                if(retainedBytes+192L>available()/32){exhausted=true;return emptyList()}
+                retainedBytes+=192L;sourcePins[section]=pins?.get(section)?:sourcePin(row)
+            }
         }
         // Whole evidence groups retain the latest explicit transition and
         // opposing state variants even after many repeated assertions.
@@ -83,9 +127,16 @@ internal class NexusWritingStateFrontier(private val available:()->Long) {
             val row=resolved(section);val observation=checkNotNull(row.optJSONObject("narrativeObservation"))
             Math.addExact(Math.addExact(row.getLong("bytes"),p.utf8(p.canonical(observation)).size.toLong()),512L)
         }
-        val ordered=byTrack.values.sortedWith(compareByDescending<History>{it.actor in activeActors}.thenByDescending{it.latest}.thenBy{it.actor})
+        val recalledActors=if(policy==RELATIONAL_POLICY)included.flatMap{number->
+            val row=resolved(number);val observed=row.optJSONObject("narrativeObservation")?:return@flatMap emptyList()
+            val claims=observed.getJSONArray("claims");val parser=observed.getString("parserProgramDigest")
+            (0 until claims.length()).flatMap{tracks(parser,claims.getJSONObject(it)).map{t->t.actor}}
+        }.toSet()else emptySet()
+        val ordered=byTrack.values.sortedWith(compareByDescending<History>{it.actor in activeActors}
+            .thenByDescending{it.actor in recalledActors}.thenByDescending{it.latest}.thenBy{it.actor})
         for(track in ordered){
-            val group=listOfNotNull(track.previous,track.latest,track.lastTransition,track.lastKnown,track.lastUnknown)
+            val variantSources=if(policy==RELATIONAL_POLICY)track.variants.values.flatMap{listOf(it.first,it.second)}else emptyList()
+            val group=(listOfNotNull(track.previous,track.latest,track.lastTransition,track.lastKnown,track.lastUnknown)+variantSources)
                 .distinct().filter{it !in included&&it !in selected}
             val amount=group.fold(0L){total,section->Math.addExact(total,cost(section))}
             if(amount<=remaining){selected+=group;remaining-=amount}

@@ -935,7 +935,11 @@ public final class NexusBookIndex {
         }finally{db.endTransaction();helper.close();}
         if(complete&&NexusDocumentTextIndex.profile(item.mime,item.displayName)==null&&("application/epub+zip".equalsIgnoreCase(item.mime)||"text/plain".equalsIgnoreCase(item.mime)
             ||"application/pdf".equalsIgnoreCase(item.mime)
-            ||"application/vnd.openxmlformats-officedocument.wordprocessingml.document".equalsIgnoreCase(item.mime)))NexusPreferenceEvidence.markLibraryChanged(app,sha);
+            ||"application/vnd.openxmlformats-officedocument.wordprocessingml.document".equalsIgnoreCase(item.mime))){
+            NexusPreferenceEvidence.markLibraryChanged(app,sha);
+            try{NexusLiterarySemantics.requestOrdinary(app,sha);}
+            catch(RuntimeException ignored){/* optional exact semantic study; indexed reading remains valid */}
+        }
     }
     private InputStream openSource(NexusRegistry.Item item)throws IOException{
         return new android.os.ParcelFileDescriptor.AutoCloseInputStream(

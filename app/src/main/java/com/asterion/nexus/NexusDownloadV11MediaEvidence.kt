@@ -105,7 +105,8 @@ internal object NexusDownloadV11MediaEvidence {
      * unobserved sample description. Verify all declared chunk/sample
      * extents from the actual MP4 and require every mdat byte to be either
      * referenced once or demonstrable zero padding. */
-    private fun sampleExtents(f:RandomAccessFile,table:List<Box>,packetDigest:MessageDigest,stop:()->Boolean,spatial:Boolean=false):Pair<Long,List<Extent>>{
+    private fun sampleExtents(f:RandomAccessFile,table:List<Box>,packetDigest:MessageDigest,stop:()->Boolean,spatial:Boolean=false,
+                              segments:List<Long>?=null,segmentResults:MutableList<String>?=null):Pair<Long,List<Extent>>{
         fun uint()=f.readInt().toLong() and 0xffffffffL
         fun entryCount(b:Box,width:Int,header:Int):Long{require(b.size>=header);f.seek(b.data+header-4);val n=uint()
             require(Math.addExact(header.toLong(),Math.multiplyExact(n,width.toLong()))==b.size);return n}
@@ -125,7 +126,12 @@ internal object NexusDownloadV11MediaEvidence {
         val offsets=table.single{it.type=="stco"||it.type=="co64"};val width=if(offsets.type=="stco")4 else 8;val chunks=entryCount(offsets,width,8);require(chunks>0&&rules.last().first<=chunks)
         require(Math.multiplyExact(chunks,48L)<=heapRoom()/4){"MP4 exact extent index workspace unavailable"}
         val extents=ArrayList<Extent>();var cursor=0L;var rule=0;var chunk=1L;val buffer=ByteArray(128*1024)
-        field(packetDigest,if(spatial)"exact-avc-sample-side-data/1" else "exact-original-sample-payloads/1");number(packetDigest,sampleCount)
+        val domain=if(spatial)"exact-avc-sample-side-data/1" else "exact-original-sample-payloads/1"
+        field(packetDigest,domain);number(packetDigest,sampleCount)
+        require((segments==null)==(segmentResults==null))
+        val segmentHashes=segments?.map{n->require(n>0);digest().also{field(it,domain);number(it,n)}}
+        if(segments!=null)require(segments.fold(0L){sum,n->Math.addExact(sum,n)}==sampleCount)
+        var segmentIndex=0;var segmentEnd=segments?.firstOrNull()?:sampleCount
         while(chunk<=chunks){active(stop);while(rule+1<rules.size&&rules[rule+1].first<=chunk)rule++
             val n=rules[rule].samples;require(n<=sampleCount-cursor);f.seek(offsets.data+8+(chunk-1)*width)
             val start=if(width==4)uint()else f.readLong();require(start>=0&&start<=f.length())
@@ -134,17 +140,19 @@ internal object NexusDownloadV11MediaEvidence {
                 active(stop)
                 val extent=if(fixed!=0L)fixed else{f.seek(sizes.data+12+(cursor+k)*4L);uint()}
                 require(extent>0&&extent<=f.length()-at)
-                if(spatial)NexusAvcSpatialEvidence.sample(f,at,extent,packetDigest,buffer,stop) else{
-                number(packetDigest,extent);f.seek(at)
+                if(segments!=null&&cursor+k==segmentEnd){segmentIndex++;segmentEnd=Math.addExact(segmentEnd,segments[segmentIndex])}
+                val sampleHash=segmentHashes?.get(segmentIndex)?:packetDigest
+                if(spatial)NexusAvcSpatialEvidence.sample(f,at,extent,sampleHash,buffer,stop) else{
+                number(sampleHash,extent);f.seek(at)
                 // Compare exact raw compressed packet bytes as authored in
                 // the container, not solely a platform extractor's possibly
                 // normalized NAL/codec representation.
-                var left=extent;while(left>0){active(stop);val used=minOf(left,buffer.size.toLong()).toInt();f.readFully(buffer,0,used);packetDigest.update(buffer,0,used);left-=used}
+                var left=extent;while(left>0){active(stop);val used=minOf(left,buffer.size.toLong()).toInt();f.readFully(buffer,0,used);sampleHash.update(buffer,0,used);left-=used}
                 }
                 at+=extent;k++
             }
             extents+=Extent(start,at);cursor+=n;chunk++
-        };require(cursor==sampleCount);return sampleCount to extents
+        };require(cursor==sampleCount);segmentHashes?.forEach{checkNotNull(segmentResults).add(hex(it))};return sampleCount to extents
     }
     private fun verifyCoverage(f:RandomAccessFile,media:List<Box>,extents:List<Extent>,stop:()->Boolean){
         val vm=Runtime.getRuntime();require(extents.size.toLong()*16L<=(vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))/4){"MP4 coverage ordering workspace unavailable"}
@@ -191,6 +199,62 @@ internal object NexusDownloadV11MediaEvidence {
         };require(tracks.isNotEmpty()&&tracks.map{it.id}.distinct().size==tracks.size)
         verifyCoverage(f,top.filter{it.type=="mdat"},tracks.flatMap{it.extents},stop)
         Structure(hex(global),tracks)
+    }
+    /** Strict full-episode metadata subset: no edit lists, external media,
+     * unknown authored boxes, timed text, side tracks or changing sample
+     * descriptions. Compare all remaining non-clock header fields, the
+     * complete AVC side-data and exact raw audio payload per segment.
+     * Durations are independently compared by the native packet/decoder
+     * clock; sample and chunk table layout itself may change. */
+    data class AssemblyMetadata(val geometry:NexusAvcSpatialEvidence.Geometry,val global:String,
+        val videoMetadata:String,val audioMetadata:String?,val videoSides:List<String>,val audioPackets:List<String>)
+    private fun assemblyHeader(f:RandomAccessFile,b:Box,d:MessageDigest,stop:()->Boolean):ByteBuffer{
+        active(stop);require(b.size in 20..512);val bytes=ByteArray(b.size.toInt());f.seek(b.data);f.readFully(bytes)
+        val version=bytes[0].toInt() and 255;require(version in 0..1)
+        require(bytes.size==when(b.type){"mvhd"->if(version==0)100 else 112;"tkhd"->if(version==0)84 else 96;"mdhd"->if(version==0)24 else 36;else->error("Unknown assembly header")})
+        val normalized=bytes.clone();normalized.fill(0,4,if(version==0)12 else 20)
+        val at=when(b.type){"mvhd","mdhd"->if(version==0)16 else 24;else->if(version==0)20 else 28}
+        normalized.fill(0,at,at+if(version==0)4 else 8)
+        if(b.type=="mvhd")normalized.fill(0,normalized.size-4,normalized.size)
+        field(d,b.type);number(d,b.size);d.update(normalized);return ByteBuffer.wrap(bytes)
+    }
+    fun inspectAssemblyMetadata(file:File,videoCounts:List<Long>,audioCounts:List<Long>?,stop:()->Boolean):AssemblyMetadata=RandomAccessFile(file,"r").use{f->
+        require(videoCounts.isNotEmpty()&&(audioCounts==null||audioCounts.size==videoCounts.size))
+        fun permitted(list:List<Box>,types:Set<String>){require(list.all{it.type in types}){"Unverified authored container metadata or side track"}}
+        val top=boxes(f,0,f.length(),stop);permitted(top,setOf("ftyp","moov","mdat","free","skip","wide"))
+        require(top.count{it.type=="ftyp"}==1&&top.count{it.type=="moov"}==1&&top.any{it.type=="mdat"})
+        val movie=child(f,top.single{it.type=="moov"},stop);permitted(movie,setOf("mvhd","trak","free","skip"))
+        val global=digest();assemblyHeader(f,movie.single{it.type=="mvhd"},global,stop)
+        val tracks=movie.filter{it.type=="trak"};require(tracks.size==(if(audioCounts==null)1 else 2))
+        val allExtents=ArrayList<Extent>();val videoSides=ArrayList<String>();val audioPackets=ArrayList<String>()
+        var geometry:NexusAvcSpatialEvidence.Geometry?=null;var videoMetadata:String?=null;var audioMetadata:String?=null
+        for(box in tracks){
+            val parts=child(f,box,stop);permitted(parts,setOf("tkhd","mdia","free","skip"))
+            val media=child(f,parts.single{it.type=="mdia"},stop);permitted(media,setOf("mdhd","hdlr","minf","free","skip"))
+            val handler=media.single{it.type=="hdlr"};require(handler.size>=12);f.seek(handler.data+8)
+            val kind=String(ByteArray(4).also{f.readFully(it)},Charsets.ISO_8859_1);require(kind in setOf("vide","soun"))
+            val video=kind=="vide";val counts=if(video)videoCounts else checkNotNull(audioCounts)
+            val d=digest();val tk=assemblyHeader(f,parts.single{it.type=="tkhd"},d,stop)
+            assemblyHeader(f,media.single{it.type=="mdhd"},d,stop);raw(f,handler,d,stop)
+            val minf=child(f,media.single{it.type=="minf"},stop);permitted(minf,setOf(if(video)"vmhd" else "smhd","dinf","stbl","free","skip"))
+            raw(f,minf.single{it.type==(if(video)"vmhd" else "smhd")},d,stop)
+            val dinf=minf.single{it.type=="dinf"};val dref=child(f,dinf,stop).single();require(dref.type=="dref"&&dref.size>=8)
+            f.seek(dref.data);require(f.readInt()==0&&f.readInt()==1)
+            val reference=boxes(f,dref.data+8,dref.end,stop).single();require(reference.type=="url "&&reference.size==4L)
+            f.seek(reference.data);require(f.readInt()==1){"Nonlocal media reference"};raw(f,dinf,d,stop)
+            val table=child(f,minf.single{it.type=="stbl"},stop)
+            permitted(table,setOf("stsd","stts","ctts","stss","stsc","stsz","stco","co64","free","skip"))
+            val description=table.single{it.type=="stsd"}
+            if(video){require(geometry==null);val g=spatialDescription(f,description,d,stop);geometry=g
+                require((tk.getInt(tk.limit()-8).toLong() and 0xffffffffL)==g.width.toLong()*65536L&&
+                    (tk.getInt(tk.limit()-4).toLong() and 0xffffffffL)==g.height.toLong()*65536L)
+                videoMetadata=hex(d)
+            }else{require(audioMetadata==null);raw(f,description,d,stop);audioMetadata=hex(d)}
+            val packetHash=digest();val (_,extents)=sampleExtents(f,table,packetHash,stop,video,counts,if(video)videoSides else audioPackets)
+            allExtents.addAll(extents)
+        }
+        verifyCoverage(f,top.filter{it.type=="mdat"},allExtents,stop)
+        AssemblyMetadata(checkNotNull(geometry),hex(global),checkNotNull(videoMetadata),audioMetadata,videoSides,audioPackets)
     }
     private fun format(format:MediaFormat,geometry:NexusAvcSpatialEvidence.Geometry?=null):String{
         val d=digest()

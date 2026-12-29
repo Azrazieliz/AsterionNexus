@@ -562,8 +562,16 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
         }
     },confirmButton={TextButton(enabled=naming.isNotBlank()&&description.isNotBlank(),onClick={
         scope.launch{
-            try{withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{it.putModule(naming.trim(),description.trim(),customPolicy?:NexusDownloadModulePolicy.infer(description))}}
-                custom=false;folderModule=naming.trim();refreshData()
+            try{
+                val existing=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{store->
+                    store.putModule(naming.trim(),description.trim(),customPolicy?:NexusDownloadModulePolicy.infer(description))
+                    store.destination(naming.trim(),"default")
+                }.also{NexusDownloadV11Runtime.kick(app)}}
+                custom=false
+                // Editing acquisition policy does not reopen or replace an
+                // already owner-selected permanent receiving folder.
+                if(existing==null)folderModule=naming.trim()
+                refreshData()
             }catch(_:Exception){error="Could not save this module."}
         }
     }){Text("Create")}},dismissButton={TextButton(onClick={custom=false}){Text("Cancel")}})

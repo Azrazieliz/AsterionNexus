@@ -12,7 +12,7 @@ internal object NexusArtworkFinalRegionalStyle {
     private val p=NexusCorpusProtocol
     private val metrics=listOf("relativeLuminance","relativeLocalContrast","relativeRedGreen","relativeBlueGreen")
     private val keys=listOf("profile","namespace","revision","sha256","manifestChunk")
-    internal data class Law(val phase:String,val raster:String,val registration:String,val bounds:List<Double>,val row:JSONObject)
+    internal data class Law(val phase:String,val raster:String,val registration:String,val bounds:List<Double>,val row:JSONObject,val pairedBounds:List<Double>?=null)
     internal data class Plan(val style:JSONObject,val theme:JSONObject,val laws:List<Law>)
     private fun rows(a:JSONArray?)=(0 until (a?.length()?:0)).map{a!!.getJSONObject(it)}
     private fun binds(a:JSONObject,b:JSONObject)=keys.all{a.has(it)&&a.get(it)==b.opt(it)}
@@ -62,6 +62,27 @@ internal object NexusArtworkFinalRegionalStyle {
                 if(bounds.any{it !in 0.0..1.0}||bounds[0]>=bounds[2]||bounds[1]>=bounds[3])continue
                 laws[row.getString("region") to metric]=Law(phase.getString("phase"),winner.getString("rasterSha256"),p.digest(registration),bounds,p.copy(row))
             }
+            for(row in rows(registration.optJSONArray("pairedRelations"))){
+                fun region(role:JSONObject):JSONObject?=rows(projection.getJSONArray("regions")).singleOrNull{
+                    it.optString("scope")=="image-plane"&&!it.optBoolean("swatchInvariant")&&it.optJSONObject("styleRegion")?.let{r->p.same(r,role)}==true}
+                fun bounds(reg:JSONObject):List<Double>?=reg.optJSONArray("bounds")?.takeIf{it.length()==4}?.let{a->
+                    (0..3).map{a.optDouble(it)}.takeIf{v->v.all{it in 0.0..1.0}&&v[0]<v[2]&&v[1]<v[3]}}
+                val left=row.optJSONObject("leftRole")?:continue;val right=row.optJSONObject("rightRole")?:continue
+                val a=region(left)?:continue;val z=region(right)?:continue;val ab=bounds(a)?:continue;val zb=bounds(z)?:continue
+                if(!(ab[2]<=zb[0]||zb[2]<=ab[0]||ab[3]<=zb[1]||zb[3]<=ab[1]))continue
+                val law=rows(source.optJSONArray("pairedRoleRelativeAppearance")).singleOrNull{
+                    p.same(it.getJSONObject("leftRole"),left)&&p.same(it.getJSONObject("rightRole"),right)}?:continue
+                val metric=row.optString("metric");if(metric !in metrics)continue
+                val m=rows(law.optJSONArray("conditionalRelativeAppearance")).singleOrNull{it.optString("metric")==metric}?:continue
+                val range=row.getJSONArray("fitRange");val lo=range.optDouble(0);val hi=range.optDouble(1)
+                if(range.length()!=2||m.optDouble("heldMeasured") !in lo..hi||!m.optBoolean("heldDirectionAgrees")||
+                    p.canonical(range)!=p.canonical(m.getJSONArray("fitRange"))||p.canonical(row.getJSONArray("fitOriginals"))!=p.canonical(law.getJSONArray("fitOriginals"))||
+                    row.optString("heldOriginal")!=law.optString("withheldOriginal"))continue
+                val old=row.optDouble("beforeResidual");val after=row.optDouble("afterResidual")
+                if(!old.isFinite()||!after.isFinite()||old<0||after<0||after>old+1e-12)continue
+                laws["pair:"+a.getString("id")+":"+z.getString("id") to metric]=Law(phase.getString("phase"),winner.getString("rasterSha256"),
+                    p.digest(registration),ab,p.copy(row),zb)
+            }
         }
         return if(laws.isEmpty())null else Plan(style,theme,laws.values.toList())
     }
@@ -93,7 +114,8 @@ internal object NexusArtworkFinalRegionalStyle {
                     val r=cell(i);val a=doubleArrayOf(r[0].toDouble()/width,r[1].toDouble()/height,r[2].toDouble()/width,r[3].toDouble()/height)
                     val b=law.bounds
                     val inside=b[0]<=a[0]&&b[1]<=a[1]&&b[2]>=a[2]&&b[3]>=a[3]
-                    val exterior=a[2]<=b[0]||a[3]<=b[1]||a[0]>=b[2]||a[1]>=b[3]
+                    val exterior=law.pairedBounds?.let{z->z[0]<=a[0]&&z[1]<=a[1]&&z[2]>=a[2]&&z[3]>=a[3]}
+                        ?: (a[2]<=b[0]||a[3]<=b[1]||a[0]>=b[2]||a[1]>=b[3])
                     if(!inside&&!exterior)continue
                     val n=(r[2]-r[0]).toLong()*(r[3]-r[1]);if(n==0L)continue
                     val c=cells[i];if(c.n!=n){incomplete=true;break}
@@ -102,6 +124,7 @@ internal object NexusArtworkFinalRegionalStyle {
                 }
                 val row=p.copy(law.row).put("phase",law.phase).put("registeredCandidateRasterSha256",law.raster)
                     .put("registrationSha256",law.registration).put("bounds",JSONArray(law.bounds))
+                law.pairedBounds?.let{row.put("pairedBounds",JSONArray(it))}
                 if(incomplete||counts.any{it==0L})row.put("state","unresolved-opaque-support")
                 else{
                     val j=metrics.indexOf(row.getString("metric"));val v=sums[0][j]/counts[0]-sums[1][j]/counts[1]

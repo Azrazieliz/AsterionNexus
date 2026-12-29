@@ -286,10 +286,21 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
             }
             if(old!=null&&state.opt("fileWriteStarted")==false){
                 val current=destination(c,owner,cloud,work,output)
-                require(current.baseId==state.getLong("baseId")&&current.relative==state.getString("relative")){
-                    "Retained publication destination identity changed"
-                }
-                if(current.base!=state.getString("base")){
+                require(current.relative==state.getString("relative")){"Retained publication relative destination changed"}
+                if(current.baseId!=state.getLong("baseId")){
+                    // The explicit folder may be rebound only when the old
+                    // exact journal positively says no file mutation began.
+                    // Preserve old directories and the content manifest;
+                    // a possibly started upload must be reconciled instead.
+                    require(output.module !in NexusDownloadV11Contract.modules&&
+                        !state.has("finalName")&&!state.has("finalPath")&&!state.has("chosenFinalName")&&!state.has("chosenFinalPath")&&
+                        !state.has("verifiedStage")&&!state.has("stagePath")){
+                        "Retained publication destination identity changed"
+                    }
+                    state.remove("folderId")
+                    state.put("baseId",current.baseId).put("base",current.base).put("folder",current.folder)
+                    save(c,key,state)
+                }else if(current.base!=state.getString("base")){
                     // Exact same folder identity moved before the first
                     // possible file mutation. If a child was already pinned,
                     // preserve that child's identity as well.
@@ -323,6 +334,12 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
                     else originalName
                 val finalPath=NexusCloudOperations.target(folder,requested)
                 if(state.has("finalPath"))require(state.getString("finalPath")==finalPath)
+                if(stop()||Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Publication stopped")
+                if(output.module !in NexusDownloadV11Contract.modules){
+                    val binding=NexusDownloadV11Store(c).use{it.destination(output.module,"default")}
+                    require(binding!=null&&binding.account==owner.browserScope&&binding.remoteId==state.getLong("baseId")&&
+                        binding.path==state.getString("base")){"Current custom Library folder changed before publication"}
+                }
                 // Persist the precise collision-safe path and write boundary
                 // together. A retry never guesses a different final target.
                 state.put("finalName",requested).put("finalPath",finalPath).put("fileWriteStarted",true)

@@ -203,6 +203,56 @@ internal object NexusVideoSpatialEdition {
             runCatching{codec?.release()};ex.release()
         }
     }
+    /** Same native decoded Y/U/V proof at scale 1, partitioned by a
+     * completely covered exact source/output clock. No scaled snapshots,
+     * timestamp tolerance, dropped frame or color conversion accepted. */
+    data class AssemblyFrames(val decoder:String,val frames:List<String>)
+    fun assemblyFrames(file:File,track:Int,geometry:NexusAvcSpatialEvidence.Geometry,
+                       ranges:List<Pair<Long,Long>>,counts:List<Long>,stop:()->Boolean):AssemblyFrames{
+        require(ranges.isNotEmpty()&&ranges.size==counts.size&&ranges.first().first==0L)
+        var previous=0L;for((a,b) in ranges){require(a==previous&&b>a);previous=b}
+        val total=counts.fold(0L){sum,n->require(n>0);Math.addExact(sum,n)}
+        val ex=MediaExtractor();var codec:MediaCodec?=null;var started=false
+        try{
+            ex.setDataSource(file.absolutePath);val format=ex.getTrackFormat(track)
+            require(format.getString(MediaFormat.KEY_MIME)=="video/avc"&&format.getInteger(MediaFormat.KEY_WIDTH)==geometry.width&&format.getInteger(MediaFormat.KEY_HEIGHT)==geometry.height&&format.getLong(MediaFormat.KEY_DURATION)==previous)
+            ex.selectTrack(track);format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+            val decoder=MediaCodec.createDecoderByType("video/avc");codec=decoder
+            decoder.configure(format,null,null,0);decoder.start();started=true
+            val hashes=counts.map{count->MessageDigest.getInstance("SHA-256").also{field(it,"episode-native-exact-yuv420/1");number(it,count);number(it,geometry.width.toLong());number(it,geometry.height.toLong())}}
+            val observed=LongArray(counts.size);val info=MediaCodec.BufferInfo();var submitted=0L;var received=0L
+            var segment=0;var lastPts=-1L;var endIn=false;var endOut=false;var lastProgress=SystemClock.elapsedRealtime();var stableColor:IntArray?=null
+            while(!endOut){
+                active(stop);if(SystemClock.elapsedRealtime()-lastProgress>30_000L)throw IOException("Complete episode video decoder stopped progressing")
+                if(!endIn){val i=decoder.dequeueInputBuffer(5_000L)
+                    if(i>=0){val buffer=checkNotNull(decoder.getInputBuffer(i));buffer.clear();val size=ex.sampleSize
+                        if(size<0){require(submitted==total);decoder.queueInputBuffer(i,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);endIn=true}
+                        else{val pts=ex.sampleTime;require(size>0&&size<=buffer.remaining()&&pts>=0&&pts<previous&&
+                            ex.sampleFlags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME)==0)
+                            require(ex.readSampleData(buffer,0).toLong()==size);decoder.queueInputBuffer(i,0,size.toInt(),pts,0)
+                            submitted=Math.addExact(submitted,1);require(submitted<=total);ex.advance()}
+                        lastProgress=SystemClock.elapsedRealtime()
+                    }
+                }
+                val i=decoder.dequeueOutputBuffer(info,5_000L)
+                if(i==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){val actual=color(decoder.outputFormat);require(stableColor==null||stableColor!!.contentEquals(actual));stableColor=actual;lastProgress=SystemClock.elapsedRealtime();continue}
+                if(i<0){require(i==MediaCodec.INFO_TRY_AGAIN_LATER||i==MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED);continue}
+                try{
+                    if(info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM!=0)endOut=true
+                    if(info.size>0){val pts=info.presentationTimeUs;require(pts>lastPts&&pts<previous&&info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG==0)
+                        while(segment+1<ranges.size&&pts>=ranges[segment].second)segment++
+                        require(pts>=ranges[segment].first&&pts<ranges[segment].second)
+                        val actual=color(decoder.getOutputFormat(i));require(stableColor==null||stableColor!!.contentEquals(actual));stableColor=actual
+                        val hash=hashes[segment];number(hash,pts-ranges[segment].first);actual.forEach{number(hash,it.toLong())}
+                        checkNotNull(decoder.getOutputImage(i)).use{frame(it,geometry,1,hash,stop)}
+                        observed[segment]=Math.addExact(observed[segment],1);require(observed[segment]<=counts[segment]);received=Math.addExact(received,1);lastPts=pts
+                    };lastProgress=SystemClock.elapsedRealtime()
+                }finally{decoder.releaseOutputBuffer(i,false)}
+            }
+            require(endIn&&submitted==total&&received==total&&observed.toList()==counts&&stableColor!=null)
+            return AssemblyFrames(decoder.name,hashes.map(::hex))
+        }finally{if(started)runCatching{codec?.stop()};runCatching{codec?.release()};ex.release()}
+    }
     /** Cheap actual extractor geometry preflight only. Never a replacement
      * decision; it avoids a complete decode of an obviously equal/smaller
      * rendition or an unsupported video track. */

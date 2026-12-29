@@ -26,6 +26,7 @@ internal object NexusCreatorRegionalStyleUseCore {
             val row=rows.getJSONObject(i)
             if(row.optString("phase")!=law.phase||row.optString("registeredCandidateRasterSha256")!=law.raster||
                 row.optString("registrationSha256")!=law.registration||p.canonical(row.getJSONArray("bounds"))!=p.canonical(JSONArray(law.bounds))||
+                (law.pairedBounds?.let{p.canonical(row.optJSONArray("pairedBounds"))!=p.canonical(JSONArray(it))}?:row.has("pairedBounds"))||
                 law.row.keys().asSequence().any{p.canonical(row.opt(it))!=p.canonical(law.row.get(it))})return null
             val state=when(row.optString("state")){
                 "unresolved-opaque-support"->{unresolved++;"unresolved"}

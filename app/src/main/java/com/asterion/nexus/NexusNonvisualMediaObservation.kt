@@ -71,6 +71,30 @@ internal object NexusNonvisualMediaObservation {
         }catch(failure:Throwable){fd.close();throw failure}
     }
 
+    /** Reuse native E07 observations of this exact independently registered
+     * source, never title/author tags as semantic identity. Existing owner
+     * approved routing remains separate from this descriptive evidence. */
+    private fun withTextEvidence(c:Context,account:String,pin:FgCloudRevision.Selection,facts:JSONObject):Observation{
+        val value=NexusCorpusProtocol.copy(facts)
+        value.remove("nativeTextEvidence")
+        if(value.optString("container") in setOf("epub","pdf")||pin.path.endsWith(".txt",true)||pin.path.endsWith(".docx",true)){
+            try{
+                val sha=NexusCloudIdentity.verifiedRegistration(c,NexusCloudOperations.Remote(account,pin.objectId,pin.path,pin.size,checkNotNull(pin.md5)))?.sha256
+                if(sha!=null){
+                    NexusLiterarySemantics.requestOrdinary(c,sha)
+                    NexusLiterarySemantics.ordinaryObservation(c,sha)?.let{observed->
+                        value.put("nativeTextEvidence",observed)
+                        value.put("relatedNativeTextObservations",NexusLiterarySemantics.ordinaryRelated(c,sha,6))
+                    }
+                }
+            }catch(_:Exception){
+                // Optional native semantic study cannot invalidate genuine
+                // structural container evidence or force another Review.
+            }
+        }
+        return Observation(value)
+    }
+
     /** Must be called only after the actual source is inspected and the
      * existing destination route is admitted. On cache hit the live revision
      * is still checked; the native parser need not reread unchanged metadata. */
@@ -79,7 +103,7 @@ internal object NexusNonvisualMediaObservation {
         require(supported(kind,extension)&&pin.md5!=null&&pin.size>0)
         live(provider,account,pin,stop)
         Store(c).use{store->
-            store.read(account,pin)?.let{return it}
+            store.read(account,pin)?.let{return withTextEvidence(c,account,pin,it.body)}
             val facts=JSONObject().put("schema",SCHEMA).put("providerRevisionVerified",true)
                 .put("fullOriginalShaVerified",false).put("embeddedAttributionVerified",false)
             when {
@@ -111,7 +135,7 @@ internal object NexusNonvisualMediaObservation {
             }
             live(provider,account,pin,stop)
             store.write(account,pin,facts)
-            return Observation(facts)
+            return withTextEvidence(c,account,pin,facts)
         }
     }
 

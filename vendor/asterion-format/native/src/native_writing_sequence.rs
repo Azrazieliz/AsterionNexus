@@ -297,7 +297,7 @@ fn compact_narrative_observation(literal:&str,readback:&Value,b:&mut Budget<'_>)
 /// store, and a retained readback is not a new independent observation.
 fn narrative_carriage(q:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     use std::collections::BTreeMap;
-    let state_policy=q["characterStatePolicy"]==state_frontier::POLICY;
+    let state_policy=state_frontier::supports(&q["characterStatePolicy"]);
     if q.get("characterStateHistory").is_some()&&!state_policy{return Err("E_PERMISSION: state history policy required".into())}
     let rows=match q.get("manuscriptSemantic"){
         Some(rows)=>rows.as_array().ok_or("E_TYPE: earlier semantic observations")?.as_slice(),
@@ -309,7 +309,7 @@ fn narrative_carriage(q:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     if !matches!(q["mode"].as_str(),Some("continue"|"revise-context")){return Err("E_SCOPE: narrative carry is continuation-only".into());}
     let mut sources=BTreeMap::new();sources.insert(1,text(q,"opening")?);sources.insert(ordinal-1,text(q,"previous")?);
     for (number,source,_) in ordered_memory(q,b)?{sources.insert(number,source);}
-    let mut last=0;let mut output=Vec::new();
+    let mut last=0;let mut output=Vec::new();let mut anchor_bytes=0u64;
     for row in rows{
         let section=row["section"].as_u64().filter(|n|*n>last&&*n<ordinal).ok_or("E_SCOPE: ordered actual narrative source")?;last=section;
         let literal=sources.get(&section).ok_or("E_SCOPE: narrative source not in actual continuation")?;
@@ -333,7 +333,16 @@ fn narrative_carriage(q:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
                 (commitment=="quoted"&&!claim["speaker"].as_str().is_some_and(|s|!s.is_empty()))||
                 (commitment!="quoted"&&!claim["speaker"].is_null()){
                 return Err("E_SCOPE: narrative speaker scope changed".into());}
-            checked.push(json!({"atom":claim["atom"],"commitment":commitment,"speaker":claim["speaker"],"span":span,"spanSha256":claim["spanSha256"]}));
+            let mut retained=json!({"atom":claim["atom"],"commitment":commitment,"speaker":claim["speaker"],"span":span,"spanSha256":claim["spanSha256"]});
+            if q["characterStatePolicy"]==state_frontier::RELATIONAL_POLICY&&state_frontier::relational(claim){
+                // The optional literal state channel has a measured memory
+                // admission; normal semantic claims remain even if this
+                // anchor cannot fit, without asserting a missing state.
+                if let Some(n)=anchor_bytes.checked_add(part.len()as u64).filter(|n|*n<=b.limits.memory_bytes/8){
+                    anchor_bytes=n;retained["literalAnchor"]=json!(part);
+                }
+            }
+            checked.push(retained);
         }
         if !checked.is_empty(){output.push(json!({"section":section,"literalSha256":observation["literalSha256"],
             "parserProgramDigest":observation["parserProgramDigest"],"claims":checked}));}
@@ -352,7 +361,7 @@ fn narrative_carriage(q:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     let mut carriage=json!({"schema":"asterion.writing-narrative-carriage/1","currentSection":ordinal,"sources":output,
         "epistemic":"source-bound-retained-producer-readback","independentAcceptance":false,"canonicalWrite":false});
     if q["manuscriptTrajectoryPolicy"]=="source-state-trajectories/1"{carriage["trajectoryPolicy"]=q["manuscriptTrajectoryPolicy"].clone();}
-    if state_policy{carriage["characterStatePolicy"]=json!(state_frontier::POLICY);carriage["characterStateSources"]=json!(state_sources);}
+    if state_policy{carriage["characterStatePolicy"]=q["characterStatePolicy"].clone();carriage["characterStateSources"]=json!(state_sources);}
     Ok(Some(carriage))
 }
 
@@ -1143,7 +1152,7 @@ Complete draft:
         let free=b.limits.memory_bytes.checked_sub(reserve).ok_or("E_RESOURCE_EXHAUSTED: Writing context")?;
         let _held=self.reserve_external(reserve)?;
         b.with_memory_cap(free,|b|{
-            let state_policy=q["characterStatePolicy"]==state_frontier::POLICY&&q["mode"]=="continue";
+            let state_policy=state_frontier::supports(&q["characterStatePolicy"])&&state_frontier::mode(q);
             let early_carriage=if state_policy{narrative_carriage(q,b)?}else{None};
             // Reserve room for the first actual compact state group by
             // contracting optional prose excerpts. The signed tokenizer
@@ -1153,7 +1162,13 @@ Complete draft:
                 if q.get("characterStateReplay").is_some()&&q["characterStateReplay"]["reserveDigest"].is_null(){None}else{
                     let work=b.limits.work;b.limits.work=b.work.saturating_add(work.saturating_sub(b.work)/12);
                     let result=b.with_memory_cap(b.limits.memory_bytes/4,|b|
-                        state_frontier::condition(String::new(),carriage,true,None,b,|_,_|Ok(true)));
+                        state_frontier::condition(String::new(),carriage,true,None,b,|text,b|{
+                            if q["characterStatePolicy"]!=state_frontier::RELATIONAL_POLICY{return Ok(true)}
+                            let bound=self.probe_input_slots("produce/document","tokens",b)?;
+                            match self.probe_text("produce/document",&serde_json::to_string(text)?,bound,true,b){
+                                Ok(_)=>Ok(true),Err(e)if e.to_string().starts_with("E_BUDGET: actual native token sequence exceeds")=>Ok(false),Err(e)=>Err(e)
+                            }
+                        }));
                     b.limits.work=work;
                     match result{
                         Ok((text,_))if !text.is_empty()=>Some(text),Ok(_)=>None,
@@ -1199,7 +1214,7 @@ Complete draft:
             // Reserve a small independent portion of the actual graph
             // budget for compact character states BEFORE general relation
             // guidance uses the remaining learned context capacity.
-            let (capture,mut character_state_receipt)=if q["characterStatePolicy"]==state_frontier::POLICY&&q["mode"]=="continue"{
+            let (capture,mut character_state_receipt)=if state_policy{
                 if let Some(carriage)=&carriage{
                     let work=b.limits.work;b.limits.work=b.work.saturating_add(work.saturating_sub(b.work)/10);
                     let result=b.with_memory_cap(b.limits.memory_bytes/4,|b|{
@@ -1214,7 +1229,7 @@ Complete draft:
                     match result{
                         Ok(v)=>v,
                         Err(error)if ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|p|error.to_string().starts_with(p))=>{
-                            b.check()?;(capture,json!({"schema":"asterion.writing-character-state-context/1","state":"resource-pending","qualityAccepted":false,"canonicalWrite":false}))
+                            b.check()?;(capture,json!({"schema":state_frontier::schema(&q["characterStatePolicy"]),"state":"resource-pending","qualityAccepted":false,"canonicalWrite":false}))
                         },Err(error)=>return Err(error)
                     }
                 }else{(capture,Value::Null)}

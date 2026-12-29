@@ -483,12 +483,14 @@ internal object NexusWritingSequence {
         // because a newer engine became available.
         val stateHistoryPolicy=if(signed==null&&route==null&&plan.creative!=null){
             val file=AtomicFile(File(base,"$id.character-state-policy"))
-            val expected=JSONObject().put("schema","nexus.writing-character-state/1").put("policy",NexusWritingStateFrontier.POLICY)
+            fun expected(policy:String)=JSONObject().put("schema","nexus.writing-character-state/1").put("policy",policy)
                 .put("plan",id).put("producer",pin.sha).put("revision",pin.revision)
             val old=NexusPhoneReview.load(file)
-            if(old!=null){require(p.same(old,expected));true}
-            else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
-        }else false
+            if(old!=null){val policy=old.getString("policy")
+                require(policy in setOf(NexusWritingStateFrontier.POLICY,NexusWritingStateFrontier.RELATIONAL_POLICY)&&p.same(old,expected(policy)));policy}
+            else if(!olderPlan){current();val policy=NexusWritingStateFrontier.RELATIONAL_POLICY
+                NexusPhoneReview.save(file,expected(policy));policy}else null
+        }else null
         if(signed==null)remember(base,id,owner) else archive(base,id,owner)
         val original=JSONArray()
         val vm=Runtime.getRuntime()
@@ -718,8 +720,8 @@ internal object NexusWritingSequence {
                             }
                         }
                     }
-                if(stateHistoryPolicy&&mode=="continue"){
-                    request.put("characterStatePolicy",NexusWritingStateFrontier.POLICY)
+                if(stateHistoryPolicy!=null&&(mode=="continue"||mode=="revise-context"&&stateHistoryPolicy==NexusWritingStateFrontier.RELATIONAL_POLICY)){
+                    request.put("characterStatePolicy",stateHistoryPolicy)
                     if(stateHistory!=null&&stateHistory.length()>0)request.put("characterStateHistory",stateHistory).put("sectionOrdinal",index+1)
                 }
                 if(mode=="open"||mode=="continue"){
@@ -798,7 +800,8 @@ internal object NexusWritingSequence {
                 if(observed.has("characterStateContext")){
                     require(request.has("characterStatePolicy"))
                     val state=observed.getJSONObject("characterStateContext")
-                    require(state.getString("schema")=="asterion.writing-character-state-context/1"&&
+                    require(state.getString("schema")== (if(stateHistoryPolicy==NexusWritingStateFrontier.RELATIONAL_POLICY)
+                        "asterion.writing-character-state-context/2" else "asterion.writing-character-state-context/1")&&
                         !state.getBoolean("qualityAccepted")&&!state.getBoolean("canonicalWrite"))
                 }
                 if(existing!=null&&request.has("characterStatePolicy"))require(p.canonical(existing.optJSONObject("characterStateContext"))==p.canonical(observed.optJSONObject("characterStateContext")))
@@ -877,21 +880,26 @@ internal object NexusWritingSequence {
                     }
                 }
             }
-            val stateFrontier=NexusWritingStateFrontier{vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())}
+            val stateFrontier=NexusWritingStateFrontier(stateHistoryPolicy?:NexusWritingStateFrontier.POLICY){
+                vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())}
             fun stateHistory(index:Int,earlier:JSONArray?,resolved:(Int)->JSONObject):JSONArray{
-                if(!stateHistoryPolicy||index<=1)return JSONArray()
+                if(stateHistoryPolicy==null||index<=1)return JSONArray()
                 val included=(listOf(1,index)+(0 until (earlier?.length()?:0)).map{checkNotNull(earlier).getJSONObject(it).getInt("section")}).toSet()
                 val roster=MessageDigest.getInstance("SHA-256")
+                val pins=linkedMapOf<Int,String>()
                 for(number in 1..index){
                     signal.throwIfCanceled();val row=resolved(number)
-                    roster.update(p.utf8("$number:${row.getString("literalSha256")}:${row.optJSONObject("narrativeObservation")?.let{p.digest(it)}.orEmpty()}\n"))
+                    val pin=row.getString("literalSha256")+":"+row.optJSONObject("narrativeObservation")?.let{p.digest(it)}.orEmpty()
+                    pins[number]=pin;roster.update(p.utf8("$number:$pin\n"))
                 }
                 val key=p.digest(JSONObject().put("plan",id).put("section",index+1).put("roster",p.hex(roster.digest()))
-                    .put("alreadyIncluded",JSONArray(included.sorted())))
+                    .put("alreadyIncluded",JSONArray(included.sorted())).apply{
+                        if(stateHistoryPolicy==NexusWritingStateFrontier.RELATIONAL_POLICY)put("policy",stateHistoryPolicy)
+                    })
                 val file=AtomicFile(File(base,"$id.$index.$key.character-state-history"))
                 val frozen=NexusPhoneReview.load(file)
                 val numbers=if(frozen!=null){
-                    require(frozen.getString("schema")==NexusWritingStateFrontier.POLICY&&frozen.getString("key")==key)
+                    require(frozen.getString("schema")==stateHistoryPolicy&&frozen.getString("key")==key)
                     val rows=frozen.getJSONArray("sources")
                     (0 until rows.length()).map{i->val row=rows.getJSONObject(i);val section=row.getInt("section")
                         require(section in 1..index&&section !in included&&row.getString("sha256")==resolved(section).getString("literalSha256"));section}
@@ -899,8 +907,8 @@ internal object NexusWritingSequence {
                 }else{
                     val free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
                     val grant=minOf(max/8,free/24).coerceAtLeast(0L)
-                    stateFrontier.select(index,resolved,included,grant).also{chosen->
-                        current();NexusPhoneReview.save(file,JSONObject().put("schema",NexusWritingStateFrontier.POLICY).put("key",key)
+                    stateFrontier.select(index,resolved,included,grant,pins).also{chosen->
+                        current();NexusPhoneReview.save(file,JSONObject().put("schema",stateHistoryPolicy).put("key",key)
                             .put("sources",JSONArray(chosen.map{JSONObject().put("section",it).put("sha256",resolved(it).getString("literalSha256"))})))
                     }
                 }
@@ -962,7 +970,8 @@ internal object NexusWritingSequence {
                             val resolved:(Int)->JSONObject={effective[it]?:original.getJSONObject(it-1)}
                             val memory=earlier(number-1,direction,preceding,resolved,learnedRecall)
                             render("revise-context",number-1,direction,literal(opening),preceding,
-                                literal(before),literal(revision),earlier=memory,semantic=semantic(number-1,memory,resolved))
+                                literal(before),literal(revision),earlier=memory,semantic=semantic(number-1,memory,resolved),
+                                stateHistory=if(stateHistoryPolicy==NexusWritingStateFrontier.RELATIONAL_POLICY)stateHistory(number-1,memory,resolved)else null)
                         }
                         effective[number]=changed
                         changes.put(JSONObject().put("section",number).put("result",changed)

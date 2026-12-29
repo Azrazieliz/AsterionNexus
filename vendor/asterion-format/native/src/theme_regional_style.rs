@@ -54,11 +54,52 @@ fn cell_stats(raw:&[u8],w:usize,h:usize,b:&mut Budget<'_>)->Result<Vec<Cell>>{
 fn observe_role(region:&Region,cells:&[Cell],w:usize,h:usize)->Option<[f64;4]>{let mut sums=[[0.;4];2];let mut counts=[0u64;2];
     for(i,&c)in cells.iter().enumerate(){let r=cell_bounds(w,h,i);let(a,z)=aperture(region.bounds,r,w,h);if !a&&!z{continue}let count=(r[2]-r[0])*(r[3]-r[1]);if count==0{continue}if c.n!=count as u64{return None}let k=usize::from(z);counts[k]+=c.n;let x=c.stats();for j in 0..4{sums[k][j]+=x[j]*c.n as f64;}}
     if counts.contains(&0){return None}Some(std::array::from_fn(|j|sums[0][j]/counts[0]as f64-sums[1][j]/counts[1]as f64))}
+fn inside(region:&Region,cells:&[Cell],w:usize,h:usize)->Option<[f64;4]>{
+    let mut total=0u64;let mut sums=[0.;4];for(i,&c)in cells.iter().enumerate(){let r=cell_bounds(w,h,i);
+        if !aperture(region.bounds,r,w,h).0{continue}let n=(r[2]-r[0])*(r[3]-r[1]);if n==0{continue}
+        if c.n!=n as u64{return None}let stats=c.stats();total+=c.n;for j in 0..4{sums[j]+=stats[j]*c.n as f64;}}
+    (total>0).then(||sums.map(|x|x/total as f64))
+}
+struct PairLaw{a:usize,z:usize,ranges:[Option<[f64;2]>;4],before:[f64;4],fit:Value,held:Value}
+fn pairs(construction:&Value,plan:&Projection,laws:&[Law],offsets:&[Option<([f64;4],[f64;4])>],cells:&[Cell],w:usize,h:usize,b:&mut Budget<'_>)->Result<Vec<PairLaw>>{
+    // Existing unary laws have already verified exact signed K04 authority,
+    // independent held source, K03 roles, and actual visible ownership.
+    let source=&construction["styleReferenceAppearanceEvidence"];let held=&source["withheldOriginal"];
+    let mut out=Vec::new();let mut seen=BTreeSet::new();
+    for row in source["pairedRoleRelativeAppearance"].as_array().into_iter().flatten(){b.charge(32,0)?;
+        let find=|role:&Value|{let mut choices=laws.iter().enumerate().filter(|(i,l)|offsets[*i].is_some()&&l.role["rolePath"]==role["rolePath"]&&l.role["regionLabel"]==role["regionLabel"]);
+            let i=choices.next()?.0;if choices.next().is_some(){None}else{Some(i)}};
+        let(Some(a),Some(z))=(find(&row["leftRole"]),find(&row["rightRole"]))else{continue};if a==z||!seen.insert((a.min(z),a.max(z))){continue}
+        let ra=&plan.regions[laws[a].region];let rz=&plan.regions[laws[z].region];let x=ra.bounds;let y=rz.bounds;
+        if !(x[2]<=y[0]||y[2]<=x[0]||x[3]<=y[1]||y[3]<=x[1]){continue}
+        let Some(roots)=row["fitOriginals"].as_array()else{continue};
+        if roots.len()<2||roots.iter().any(|r|!valid_digest(r)||!source["fitOriginals"].as_array().is_some_and(|s|s.contains(r)))||
+            roots.iter().filter_map(Value::as_str).collect::<BTreeSet<_>>().len()!=roots.len()||row["withheldOriginal"]!=*held{continue}
+        let(Some(first),Some(second))=(inside(ra,cells,w,h),inside(rz,cells,w,h))else{continue};
+        let before=std::array::from_fn(|j|first[j]-second[j]);let mut ranges=[None;4];
+        for(j,metric)in METRICS.iter().enumerate(){let mut matches=row["conditionalRelativeAppearance"].as_array().into_iter().flatten().filter(|m|m["metric"]==*metric);
+            let Some(m)=matches.next()else{continue};if matches.next().is_some(){continue}
+            let Some(r)=m["fitRange"].as_array().filter(|v|v.len()==2)else{continue};
+            let(Some(lo),Some(hi),Some(mid),Some(hv))=(r[0].as_f64(),r[1].as_f64(),m["fitMedian"].as_f64(),m["heldMeasured"].as_f64())else{continue};
+            let scale=if j<2{1.}else{2.};if !(-scale..=scale).contains(&lo)||!(-scale..=scale).contains(&hi)||
+                !(lo..=hi).contains(&mid)||!(lo..=hi).contains(&hv)||!(lo>0.||hi<0.)||m["heldDirectionAgrees"]!=true{continue}
+            ranges[j]=Some([lo,hi]);}
+        if ranges.iter().any(Option::is_some){out.push(PairLaw{a,z,ranges,before,fit:row["fitOriginals"].clone(),held:held.clone()});}
+    }Ok(out)
+}
 fn deviation(v:f64,r:[f64;2])->f64{(r[0]-v).max(v-r[1]).max(0.)}
 fn sample_raster(crop:&[u8],w:usize,h:usize,b:&mut Budget<'_>)->Result<(Vec<Rgb>,Vec<f64>)>{let pixels=crop.chunks_exact(4).map(|r|[r[0]as f64/255.,r[1]as f64/255.,r[2]as f64/255.]).collect::<Vec<_>>();
     let mut edge=vec![0.;pixels.len()];for y in 0..h{b.charge(w as u64*24,0)?;for x in 0..w{let i=y*w+x;if crop[4*i+3]<128{continue}let l=luma(pixels[i]);let right=if x+1<w&&crop[4*(i+1)+3]>=128{(l-luma(pixels[i+1])).abs()}else{0.};let down=if y+1<h&&crop[4*(i+w)+3]>=128{(l-luma(pixels[i+w])).abs()}else{0.};edge[i]=right+down;}}
     Ok((pixels,edge))}
 pub(crate) fn correction(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,v:usize,fit:[usize;4],b:&mut Budget<'_>)->Result<Option<(Vec<u8>,Value)>>{
+    if construction["styleReferenceAppearanceEvidence"]["pairedRoleRelativeAppearance"].is_array(){
+        let limit=b.limits.work;b.limits.work=b.work.saturating_add(limit.saturating_sub(b.work)/2);
+        let attempt=correction_inner(construction,knowledge,raw,u,v,fit,true,b);b.limits.work=limit;
+        match attempt{Ok(Some(result))=>return Ok(Some(result)),Ok(None)=>{},Err(e)if e.to_string().starts_with("E_RESOURCE_EXHAUSTED")=>{b.check()?;},Err(e)=>return Err(e)}
+    }
+    correction_inner(construction,knowledge,raw,u,v,fit,false,b)
+}
+fn correction_inner(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,v:usize,fit:[usize;4],pairwise:bool,b:&mut Budget<'_>)->Result<Option<(Vec<u8>,Value)>>{
     admit(construction,b)?;let Some(plan)=projection(construction,knowledge)else{return Ok(None)};let laws=laws(construction,knowledge,&plan,b)?;if laws.is_empty(){return Ok(None)}
     let[left,top,w,h]=fit;let n=w.checked_mul(h).ok_or("E_LIMIT: acquired regional Style screen")?;
     if [u,v,w,h].contains(&0)||left.checked_add(w).is_none_or(|a|a>u)||top.checked_add(h).is_none_or(|a|a>v)||u.checked_mul(v).and_then(|a|a.checked_mul(4))!=Some(raw.len()){return Err("E_SHAPE: exact acquired regional Style support".into())}
@@ -75,6 +116,25 @@ pub(crate) fn correction(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,
         if active==0||conflict{offsets.push(None);continue}
         let desired=std::array::from_fn::<f64,4,_>(|j|law.ranges[j].map_or(0.,|[lo,hi]|before[j].clamp(lo,hi)-before[j]));
         offsets.push(Some((before,desired)));
+    }
+    let paired=if pairwise{pairs(construction,&plan,&laws,&offsets,&cells,w,h,b)?}else{vec![]};
+    if pairwise&&paired.is_empty(){return Ok(None)}
+    if pairwise{
+        // Solve simultaneous relative constraints before touching the raster.
+        // Anchor each region in its independent scene-relative law. Jacobi's
+        // strictly diagonally dominant regularized system converges; stop at
+        // sub-8-bit precision, otherwise ordinary operation budget applies.
+        let prior=offsets.clone();let mut next=offsets.clone();
+        loop{b.charge((paired.len() as u64).saturating_mul(32).saturating_add(laws.len()as u64*16),0)?;
+            let mut weight=vec![[1.;4];laws.len()];
+            for i in 0..laws.len(){next[i]=prior[i];}
+            for p in &paired{for(j,r)in p.ranges.iter().enumerate(){let Some([lo,hi])=r else{continue};
+                let delta=p.before[j].clamp(*lo,*hi)-p.before[j];let a=offsets[p.a].unwrap().1[j];let z=offsets[p.z].unwrap().1[j];
+                next[p.a].as_mut().unwrap().1[j]+=z+delta;next[p.z].as_mut().unwrap().1[j]+=a-delta;weight[p.a][j]+=1.;weight[p.z][j]+=1.;
+            }}
+            let mut change=0f64;for i in 0..laws.len(){if let Some((_,v))=next[i].as_mut(){for j in 0..4{v[j]/=weight[i][j];change=change.max((v[j]-offsets[i].unwrap().1[j]).abs());}}}
+            std::mem::swap(&mut offsets,&mut next);if change<0.5/255.{break}
+        }
     }
     let mut output=crop.clone();let mut changed=0u64;
     for i in 0..256{let r=cell_bounds(w,h,i);let c=cells[i];if c.n==0{continue}let mean=c.stats();
@@ -100,8 +160,13 @@ pub(crate) fn correction(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,
         for(j,range)in law.ranges.iter().enumerate(){let Some(range)=range else{continue};let old=deviation(before[j],*range);let new=deviation(after[j],*range);if new>old+1e-12{return Ok(None)}improved|=new<old-1e-12;
             evidence.push(json!({"region":plan.regions[law.region].id,"role":law.role,"metric":METRICS[j],"fitRange":range,"fitOriginals":law.fit,"heldOriginal":law.held,"before":before[j],"after":after[j],"beforeResidual":old,"afterResidual":new}));}
     }
-    if !improved{return Ok(None)}let mut raster=raw.to_vec();for y in 0..h{raster[((top+y)*u+left)*4..((top+y)*u+left+w)*4].copy_from_slice(&output[y*w*4..(y+1)*w*4]);}
-    Ok(Some((raster,json!({"schema":STYLE_FIELD,"source":construction["styleReferenceAuthority"],"themeSource":plan.authority,"relations":evidence,"changedProjectionPixels":changed,"actualRegionalMeasurements":true,"authoredThemeNoRegression":true,"visibleOwnershipUnchanged":true,"alphaUnchanged":true,"rawSourcePixelsPasted":false,"artisticAcceptance":"unreviewed"}))))
+    let mut pair_evidence=Vec::new();let mut pair_improved=false;
+    for p in &paired{let(Some(a),Some(z))=(inside(&plan.regions[laws[p.a].region],&actual,w,h),inside(&plan.regions[laws[p.z].region],&actual,w,h))else{return Ok(None)};
+        for(j,r)in p.ranges.iter().enumerate(){let Some(range)=r else{continue};let before=p.before[j];let after=a[j]-z[j];let old=deviation(before,*range);let new=deviation(after,*range);
+            if new>old+1e-12{return Ok(None)}pair_improved|=new<old-1e-12;
+            pair_evidence.push(json!({"leftRole":laws[p.a].role,"rightRole":laws[p.z].role,"metric":METRICS[j],"fitRange":range,"fitOriginals":p.fit,"heldOriginal":p.held,"before":before,"after":after,"beforeResidual":old,"afterResidual":new}));}}
+    if pairwise&&!pair_improved||!pairwise&&!improved{return Ok(None)}let mut raster=raw.to_vec();for y in 0..h{raster[((top+y)*u+left)*4..((top+y)*u+left+w)*4].copy_from_slice(&output[y*w*4..(y+1)*w*4]);}
+    let mut proof=json!({"schema":STYLE_FIELD,"source":construction["styleReferenceAuthority"],"themeSource":plan.authority,"relations":evidence,"changedProjectionPixels":changed,"actualRegionalMeasurements":true,"authoredThemeNoRegression":true,"visibleOwnershipUnchanged":true,"alphaUnchanged":true,"rawSourcePixelsPasted":false,"artisticAcceptance":"unreviewed"});if pairwise{proof["pairedRelations"]=json!(pair_evidence);}Ok(Some((raster,proof)))
 }
 #[cfg(test)]mod tests{use super::*;
 fn construction()->Value{
