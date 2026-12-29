@@ -27,6 +27,12 @@ fn domain(rig:&Rig,node:usize,subjects:Option<&subject_roots::Roots>)->usize{
 }
 impl Stage{
     pub(super) fn read(rig:&Rig,doc:&gltf::Document,bin:&[u8],subjects:Option<&subject_roots::Roots>,b:&mut Numeric,c:&AtomicBool)->Result<Option<Self>>{
+        Self::read_impl(rig,doc,bin,subjects,true,b,c)
+    }
+    pub(super) fn read_complete(rig:&Rig,doc:&gltf::Document,bin:&[u8],subjects:Option<&subject_roots::Roots>,b:&mut Numeric,c:&AtomicBool)->Result<Option<Self>>{
+        Self::read_impl(rig,doc,bin,subjects,false,b,c)
+    }
+    fn read_impl(rig:&Rig,doc:&gltf::Document,bin:&[u8],subjects:Option<&subject_roots::Roots>,require_multiple_domains:bool,b:&mut Numeric,c:&AtomicBool)->Result<Option<Self>>{
         let active=rig.order.iter().copied().collect::<BTreeSet<_>>();
         // Entire active source triangle roster; no arbitrary face subset.
         // The validated optional checker defers if a morph/nontriangle source
@@ -84,7 +90,7 @@ impl Stage{
                     out.parts.push(Part{node:node.index(),palette:palette.clone(),vertices,faces});
                 }
             }
-            if out.domains.iter().copied().collect::<BTreeSet<_>>().len()<2{return Ok(None);}
+            if out.faces.is_empty()||require_multiple_domains&&out.domains.iter().copied().collect::<BTreeSet<_>>().len()<2{return Ok(None);}
             Ok(Some(out))
         });
         match state{
@@ -110,6 +116,12 @@ impl Stage{
         }
         Ok(output)
     }
+    /// Complete posed source triangles, including actual all-influence skin
+    /// and independent or unskinned geometry. No selected-face subset.
+    pub(super) fn interpolation_geometry(&self,rig:&Rig,pose:&[Quat],b:&mut Numeric,c:&AtomicBool)->Result<Vec<Triangle>>{
+        self.triangles(&portable(rig,pose,b,c)?,b,c)
+    }
+    pub(super) fn face_roster(&self)->&[[usize;3]]{&self.faces}
     fn tree(&self,rig:&Rig,pose:&[Quat],b:&mut Numeric,c:&AtomicBool)->Result<Bvh>{
         let world=portable(rig,pose,b,c)?;
         let triangles=self.triangles(&world,b,c)?;

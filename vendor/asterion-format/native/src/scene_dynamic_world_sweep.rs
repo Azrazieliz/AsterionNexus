@@ -52,6 +52,9 @@ fn channel_range(track:&Channel,lane:usize,time:Range,b:&mut Budget,c:&AtomicBoo
             let u=round32(Range::interval(u.low.clamp(0.,1.),u.high.clamp(0.,1.)));
             let z=at(j,usize::from(slots==3));
             if slots==3{cubic(a,z,at(i,2),at(j,0),Range::exact(width),u)}
+            // Keep the directed bound aligned with the actual renderer's
+            // exact held scalar lane, including floor/ceil pose brackets.
+            else if a.low==z.low&&a.high==z.high{a}
             else{round32(round32(a.mul(round32(Range::exact(1.).sub(u)))).add(round32(z.mul(u))))}
         };
         result=Some(if let Some(old)=result{hull(old,next)?}else{next});

@@ -25,6 +25,10 @@ use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::
 #[path="scene_lambertian.rs"]mod lambertian;
 #[path="scene_geometry_corpus_views.rs"] mod geometry_corpus_views;
 pub(crate) use geometry_corpus_views::geometry_corpus_views;
+pub(crate) fn sample_portable_pose(times:&[f32],values:&[f32],width:usize,rotation:bool,linear:bool,time:f64)->Result<Vec<f32>>{
+    dynamic::sample_portable_pose(times,values,width,rotation,linear,time)
+}
+
 pub(crate) fn portable_native_texture_parameters(value:&Value)->Result<(Value,Value)>{
     native::Textures::portable_texture_parameters(value)
 }

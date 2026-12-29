@@ -16,6 +16,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_skin_quality.rs"]mod skin_quality;
 #[path="native_animation_subject_roots.rs"]mod subject_roots;
 #[path="native_animation_contact_stage.rs"]mod contact_stage;
+#[path="native_animation_interpolated_rig.rs"]mod interpolated_rig;
 #[path="native_animation_pose_bridges.rs"]mod pose_bridges;
 #[path="native_animation_terminal_motion.rs"]mod terminal_motion;
 #[path="native_animation_morph_motion.rs"]mod morph_motion;
@@ -973,9 +974,56 @@ fn produce_with_response(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bo
     let skin=skin_quality::SkinQuality::read(&rig,&doc,bin,b,c)?;
     let subjects=subject_roots::Roots::read(&rig,&doc,b,c)?;
     let contact=contact_stage::Stage::read(&rig,&doc,bin,subjects.as_ref(),b,c)?;
+    let permit_interpolation=responsive.is_none(); // the exact authored responsive route retains STEP
     let (tracks,_,mut witness)=motion_with_response(&rig,rules,frames,fps,closed,mirror,camera.as_ref(),visibility,responsive,skin.as_ref(),subjects.as_ref(),contact.as_ref(),terminal.as_ref(),morph.as_ref(),b,c)?;
     let converted=tracks.iter().filter(|t|t.path!="weights"&&t.node<rig.locals.len()&&!json["nodes"][t.node]["matrix"].is_null()).map(|t|t.node).collect::<BTreeSet<_>>();
-    let result=append_tracks(raw,&doc,&json,bin,&rig,tracks,b,c)?;
+    let interpolation=if permit_interpolation{
+        let limit=b.max_work;b.max_work=b.work.saturating_add(limit.saturating_sub(b.work)/2);
+        let result=b.with_live_scope(|b|->Result<Option<(Vec<u8>,Value)>>{
+            let Some(candidate)=interpolated_rig::attempt(&rig,&doc,bin,&tracks,frames,fps,subjects.as_ref(),contact.as_ref(),b,c)?else{return Ok(None)};
+            b.reserve(candidate.bytes)?;
+            let expected=candidate.tracks.clone();
+            let linear=expected.iter().map(|t|(if t.node==usize::MAX{rig.locals.len()}else{t.node},t.path)).collect::<BTreeSet<_>>();
+            let output=append_tracks_checked(raw,&doc,&json,bin,&rig,candidate.tracks,&linear,b,c,
+                |doc,bin,b,c|interpolated_rig::readback(doc,bin,&expected,rig.locals.len(),b,c))?;
+            let mut proof=candidate.report;proof["actualEmittedCurveReadback"]=Value::Bool(true);
+            // Where the source permits it, reuse the existing independent
+            // directed world-shell verifier over the actual reopened GLB.
+            // Unlike the probe admission above, this covers closed time
+            // cells with the renderer's interval-bounded rounded evaluator.
+            // An unsupported/overlapping shell must not erase the ordinary
+            // sampled motion competence, or turn a probe into a theorem.
+            if let Some(node)=doc.nodes().find(|n|rig.order.contains(&n.index())&&n.mesh().is_some()){
+                let remaining=b.max_work.saturating_sub(b.work);
+                let maximum=usize::try_from(remaining/128).unwrap_or(usize::MAX);
+                if maximum>=2{
+                    use crate::operative::contracts::Rational;
+                    let verified=crate::scene_asset::original_world_guard::scoped_world_sweep(&output,rig.scene,doc.animations().len(),
+                        Rational{numerator:0,denominator:1},Rational{numerator:i64::try_from(frames)?,denominator:u64::try_from(fps)?},
+                        node.index(),maximum,b,c);
+                    match verified{
+                        Ok(receipt) if receipt["wholeActiveWorldBoundaryIntersectionFreeApartFromExplicitIncidence"]==true=>{
+                            proof["independentContinuousWorldBoundary"]=receipt;
+                            proof["continuousBoundaryClearanceEstablished"]=Value::Bool(true);
+                        }
+                        Ok(_)=>{},
+                        Err(e) if ["E_SCOPE","E_RESOURCE","E_LIMIT","E_BUDGET","E_BINDING","E_GEOMETRY","E_CAPABILITY","E_NUMERIC","E_CLOCK"].iter().any(|code|e.to_string().contains(code))=>{},
+                        Err(e)=>return Err(e)
+                    }
+                }
+            }
+            Ok(Some((output,proof)))
+        });
+        b.max_work=limit;
+        match result{
+            Ok(Some((output,proof))) if (output.len()as u64)<=b.max_bytes.saturating_sub(b.live_bytes)=>{b.reserve(output.len()as u64)?;Some((output,proof))},
+            Ok(_)=>None,
+            Err(e) if ["E_RESOURCE","E_LIMIT","E_BUDGET","E_GEOMETRY: degenerate"].iter().any(|code|e.to_string().contains(code))=>None,
+            Err(e)=>return Err(e)
+        }
+    }else{None};
+    let result=if let Some((result,proof))=interpolation{witness["qualifiedPortableInterpolation"]=proof;result}
+        else{append_tracks(raw,&doc,&json,bin,&rig,tracks,b,c)?};
     if !converted.is_empty(){witness["editableOriginalMatrixJoints"]=json!({"schema":"asterion.e04-original-matrix-joint-trs/1","actualConvertedNodes":converted,
         "originalGeometryAndSkinBytesUnchanged":true,"sameRestWorldAndInverseBindClosureVerified":true,"nonTransformNodeMetadataPreserved":true,"arbitraryShearApproximated":false});}
     Ok((result,json!({"rig":description,"motion":witness})))

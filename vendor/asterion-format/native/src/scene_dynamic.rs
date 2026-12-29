@@ -855,9 +855,12 @@ fn sample(channel:&Channel,time:f64)->Result<Vec<f32>>{
         let values=(0..components).map(|k|((2.*u3-3.*u2+1.)as f64*a[k]as f64+(u3-2.*u2+u)as f64*span*out[k]as f64+(-2.*u3+3.*u2)as f64*b[k]as f64+(u3-u2)as f64*span*incoming[k]as f64)as f32).collect::<Vec<_>>();
         if values.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: cubic animation overflow".into());}return Ok(values);
     }
-    if channel.property==Property::Rotation{
+    let phase=if span>0.{((time-channel.times[lower])/span).clamp(0.,1.)}else{0.};
+    sample_linear_pose(a,b,phase,channel.property==Property::Rotation)
+}
+fn sample_linear_pose(a:&[f32],b:&[f32],phase:f64,rotation:bool)->Result<Vec<f32>>{
+    if rotation{
         let arc=linear_rotation_basis(a,b)?;
-        let phase=if span>0.{((time-channel.times[lower])/span).clamp(0.,1.)}else{0.};
         let value=if let Some((angle,norm))=arc.angle{
             let [sine,first]=arc_sine_cosine(phase*angle);
             let second=sine/norm;
@@ -867,7 +870,28 @@ fn sample(channel:&Channel,time:f64)->Result<Vec<f32>>{
         };
         return Ok(quaternion(value)?.to_vec());
     }
-    Ok((0..components).map(|k|a[k]*(1.-u)+b[k]*u).collect())
+    // A mathematically exact held key is not a new binary32 coordinate.
+    // Avoid a rounding perturbation when opening/closing a portable hold.
+    let u=phase as f32;
+    Ok(a.iter().zip(b).map(|(&a,&b)|if a==b{a}else{a*(1.-u)+b*u}).collect())
+}
+
+/// The native interpolation admission uses the same numerical sampler as
+/// the actual retained GLB renderer. No independent approximate slerp.
+pub(super) fn sample_portable_pose(times:&[f32],values:&[f32],width:usize,rotation:bool,linear:bool,time:f64)->Result<Vec<f32>>{
+    let n=times.len();
+    if n==0||!matches!((rotation,width),(true,4)|(false,3))||n.checked_mul(width)!=Some(values.len()){
+        return Err("E_SHAPE: actual portable pose projection".into());
+    }
+    let lower=times.partition_point(|t|f64::from(*t)<=time).saturating_sub(1).min(n-1);
+    let upper=(lower+1).min(n-1);
+    let a=&values[lower*width..(lower+1)*width];
+    if upper==lower||!linear{return Ok(a.to_vec());}
+    let z=&values[upper*width..(upper+1)*width];
+    let span=f64::from(times[upper])-f64::from(times[lower]);
+    if !span.is_finite()||span<=0.{return Err("E_CLOCK: distinct actual portable keys".into());}
+    sample_linear_pose(a,z,((time-f64::from(times[lower]))/span).clamp(0.,1.),rotation)
+
 }
 
 #[cfg(test)]

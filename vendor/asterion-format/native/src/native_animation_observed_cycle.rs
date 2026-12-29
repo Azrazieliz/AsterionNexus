@@ -29,6 +29,25 @@ impl Curve{
         }
     }
     fn kind(&self)->&'static str{match &self.keys{Keys::Rotation(_)=>"rotation",Keys::Travel(_)=>"translation"}}
+    fn same_key(&self,a:usize,z:usize)->bool{
+        match &self.keys{
+            Keys::Rotation(v)=>v[a]==v[z]||v[a].iter().zip(v[z]).all(|(a,z)|*a== -z),
+            Keys::Travel(v)=>v[a]==v[z],
+        }
+    }
+    /// Exact binary32 floor/ceil bracketing is one presentation sample,
+    /// not two independent observations. A redundant terminal duration
+    /// hold is outside the repeated observation and must equal the final
+    /// actual presented value. Never merge conflicting source keys.
+    fn complete_clock(&self,count:usize)->bool{
+        let final_frame=count-1;
+        if self.frames.first()!=Some(&0)||!self.frames.contains(&final_frame)||
+            self.frames.last().is_none_or(|&f|f>count)||self.times.windows(2).any(|p|p[0]>=p[1])||
+            self.frames.windows(2).enumerate().any(|(i,p)|p[0]>p[1]||((p[0]==p[1]||p[1]==count)&&!self.same_key(i,i+1))){
+            return false;
+        }
+        true
+    }
 }
 /// Key clocks must actually be portable E04 frame clock values, not a rounded
 /// inferred clock or a stretched source. Sparse original keys are retained,
@@ -36,7 +55,7 @@ impl Curve{
 fn frame_of(t:f32,fps:usize,frames:usize)->Option<usize>{
     if !t.is_finite()||t<0.{return None;}
     let x=f64::from(t)*fps as f64;let f=x.round() as usize;
-    if f>=frames{return None;}
+    if f>frames{return None;}
     let exact=f as f64/fps as f64;
     let floor=retarget::clock_portable(exact,false);
     let ceil=retarget::clock_portable(exact,true);
@@ -52,7 +71,7 @@ fn assess(curves:&[Curve],frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->
     let mut moving=false;
     for curve in curves{
         let first=curve.at(0.,fps)?;
-        for &f in &curve.frames{b.charge(96,c)?;moving|=curve.error(&first,&curve.at(f as f64,fps)?)>4.*EPS;}
+        for &f in curve.frames.iter().filter(|&&f|f<frames){b.charge(96,c)?;moving|=curve.error(&first,&curve.at(f as f64,fps)?)>4.*EPS;}
     }
     if !moving{return Ok(None);}
     // Full source extent must consist of at least two entire repetitions.
@@ -62,7 +81,7 @@ fn assess(curves:&[Curve],frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->
         let cycles=intervals/period;let mut proof=Vec::new();let mut passed=true;let mut changed=false;
         for curve in curves{
             let mut phases=BTreeSet::new();phases.insert(0usize);phases.insert(period);
-            for &f in &curve.frames{b.charge(8,c)?;phases.insert(f%period);}
+            for &f in curve.frames.iter().filter(|&&f|f<frames){b.charge(8,c)?;phases.insert(f%period);}
             let phases=phases.into_iter().collect::<Vec<_>>();
             let origin=curve.at(0.,fps)?;
             changed|=phases.iter().try_fold(false,|seen,&phase|->Result<bool>{
@@ -87,7 +106,7 @@ fn assess(curves:&[Curve],frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->
                 "keyPhaseComparisons":key_checks,"interKnotPhaseComparisons":inter_checks,
                 "maximumKeyPhaseError":key_max,"maximumInterKnotPhaseError":inter_max,
                 "errorMetric":if curve.kind()=="rotation"{"sign-invariant-unit-quaternion-max-coordinate"}else{"max-local-coordinate-error-relative-to-retained-extent"},
-                "localExtent":curve.extent}));
+                "localExtent":curve.extent,"trailingDurationHoldExcluded":curve.frames.last()==Some(&frames),"binary32BracketHoldsAreOneObservation":true}));
         }
         if passed&&changed{return Ok(Some(json!({"periodFrames":period,"periodSeconds":[period,fps],
             "observedCompleteCycles":cycles,"sourceIntervals":intervals,"tolerance":EPS,"channels":proof,
@@ -124,7 +143,12 @@ fn law(curves:&[Curve],rig:&Rig,contexts:&Value,period:usize,fps:usize,proof:&Va
         // seam, allowing only equivalent quaternion sign representation.
         if first!=end&&(!rotation_track||first.iter().zip(&end).any(|(a,z)|*a!= -*z)){return Ok(None);}
         let mut keys=vec![json!({"frame":0,"value":first})];let mut phases=BTreeSet::new();phases.insert(0);phases.insert(period);
-        for &f in &curve.frames{b.charge(96,c)?;phases.insert(f%period);if f>0&&f<period{keys.push(json!({"frame":f,"value":value(f as f64)?}));}}
+        let observed_end=(proof["observedCompleteCycles"].as_u64().unwrap()as usize).checked_mul(period).ok_or("E_LIMIT: actual repeated observation extent")?;
+        let mut previous=None;
+        for &f in curve.frames.iter().filter(|&&f|f<=observed_end){
+            b.charge(96,c)?;if previous==Some(f){continue;}previous=Some(f);
+            phases.insert(f%period);if f>0&&f<period{keys.push(json!({"frame":f,"value":value(f as f64)?}));}
+        }
         keys.push(json!({"frame":period,"value":end}));
         let mut domain=joint.clone();domain["restQuaternion"]=joint["restRotation"].clone();
         domain["quantity"]=json!(if rotation_track{"joint-local-quaternion"}else{"translation-displacement"});
@@ -185,9 +209,6 @@ pub(super) fn observe(doc:&gltf::Document,bin:&[u8],rig:&Rig,query:&Value,b:&mut
         b.reserve((inputs.len()as u64).checked_mul(64).ok_or("E_LIMIT: actual rig cycle clock")?)?;
         let times=inputs.collect::<Vec<_>>();
         let Some(clock)=times.iter().map(|&t|frame_of(t,fps,frames)).collect::<Option<Vec<_>>>()else{return Ok(unsupported("original-key-clock-not-on-retained-frame-clock"));};
-        if clock.first()!=Some(&0)||clock.last()!=Some(&(frames-1))||clock.windows(2).any(|p|p[0]>=p[1]){
-            return Ok(unsupported("incomplete-original-channel-clock"));
-        }
         b.reserve((ch.sampler().output().count()as u64).checked_mul(16).ok_or("E_LIMIT: actual rig cycle channel samples")?)?;
         let (keys,extent,path)=match reader.read_outputs(){
             Some(ReadOutputs::Rotations(v))if ch.target().property()==Property::Rotation=>{
@@ -206,7 +227,9 @@ pub(super) fn observe(doc:&gltf::Document,bin:&[u8],rig:&Rig,query:&Value,b:&mut
             _=>return Ok(unsupported("missing-actual-local-channel-values"))
         };
         if !seen.insert((node,path)){return Ok(unsupported("duplicate-local-channel"));}
-        curves.push(Curve{node,times,frames:clock,keys,extent});
+        let curve=Curve{node,times,frames:clock,keys,extent};
+        if !curve.complete_clock(frames){return Ok(unsupported("incomplete-or-conflicting-original-channel-clock"));}
+        curves.push(curve);
     }
     let mut result=base;
     if let Some(proof)=assess(&curves,frames,fps,b,c)?{
@@ -221,6 +244,18 @@ pub(super) fn observe(doc:&gltf::Document,bin:&[u8],rig:&Rig,query:&Value,b:&mut
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn portable_bracket_and_tail_hold_do_not_become_new_observations()->Result<()>{
+        let a=retarget::clock_portable(1./3.,false);let z=retarget::clock_portable(1./3.,true);
+        let mut curve=Curve{node:0,times:vec![0.,a,z,retarget::clock_portable(2./3.,false),1.],
+            frames:vec![0,1,1,2,3],keys:Keys::Travel(vec![[0.;3],[1.,0.,0.],[1.,0.,0.],[0.;3],[0.;3]]),extent:1.};
+        assert_eq!(frame_of(1.,3,3),Some(3));
+        assert!(curve.complete_clock(3));
+        let Keys::Travel(keys)=&mut curve.keys else{unreachable!()};
+        keys[2][0]=2.;assert!(!curve.complete_clock(3));
+        let Keys::Travel(keys)=&mut curve.keys else{unreachable!()};
+        keys[2][0]=1.;keys[4][0]=1.;assert!(!curve.complete_clock(3));
+        Ok(())
+    }
     #[test]fn complete_repeat_is_not_just_endpoint_closure()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Numeric::new(1<<20,1<<25);
         let mut v=vec![[0.,0.,0.],[1.,0.,0.],[2.,0.,0.],[1.,0.,0.],[0.,0.,0.],[1.,0.,0.],[2.,0.,0.],[1.,0.,0.],[0.,0.,0.]];
