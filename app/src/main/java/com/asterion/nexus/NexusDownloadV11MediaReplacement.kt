@@ -104,15 +104,23 @@ internal object NexusDownloadV11MediaReplacement {
                 save(c,w.module,key,row);return bound()
             }
             val next=NexusDownloadV11MediaEvidence.inspect(output.file,stop)
-            if(next.tracks.none{it.validEnglishText}&&output.file.length()>=old.receipt.bytes)return prepared.copy(metadata=meta.put("mediaEditionHold","No evidenced additional timed text or storage improvement").toString())
+            val exactCanonical=oldWork==w.id&&oldMember==member.id&&pm.optBoolean("mediaEditionCandidate")&&pm.optBoolean("mediaSingleWork")&&
+                pm.optString("mediaWork")==w.id&&pm.optString("mediaIdentity")==w.identity&&
+                pm.optString("mediaEdition")==w.edition&&pm.optString("mediaSource")==w.sourceId
+            if(next.tracks.none{it.validEnglishText}&&output.file.length()>=old.receipt.bytes&&!exactCanonical)
+                return prepared.copy(metadata=meta.put("mediaEditionHold","No evidenced additional timed text or storage improvement").toString())
             NexusDownloadV11Publication.restore(c,old.receipt,file,stop)
             val previous=NexusDownloadV11MediaEvidence.inspect(file,stop)
-            val method=NexusDownloadV11MediaEvidence.improvementKind(previous,next,old.receipt.bytes,output.file.length())
-                ?:return prepared.copy(metadata=meta.put("mediaEditionHold","Not an exact audiovisual and metadata-preserving improvement").toString())
+            var method=NexusDownloadV11MediaEvidence.improvementKind(previous,next,old.receipt.bytes,output.file.length())
+            val spatial=if(method==null&&exactCanonical&&NexusVideoSpatialEdition.mayImprove(file,output.file))
+                NexusVideoSpatialEdition.improvement(file,output.file,old.receipt.sha256,sha,stop) else null
+            if(spatial!=null)method="same-member-exact-complete-decoded-avc-spatial-superset/1"
+            if(method==null)return prepared.copy(metadata=meta.put("mediaEditionHold","Not an exact audiovisual and metadata-preserving improvement").toString())
             val duration=previous.tracks.filter{it.handler in setOf("vide","soun")}.maxOf{it.clockUs}
             val row=JSONObject().put("state","prepared").put("module",w.module).put("work",w.id).put("member",member.id).put("source",w.sourceId)
                 .put("identity",w.identity).put("edition",w.edition).put("oldWork",oldWork).put("oldMember",oldMember).put("old",receipt(old.receipt)).put("newSha",sha).put("newBytes",output.file.length())
                 .put("method",method).put("durationUs",duration).put("priorEvidence",previous.json()).put("nextEvidence",next.json())
+            if(spatial!=null)row.put("spatialVideo",spatial.json())
             save(c,w.module,key,row);return bound()
         }catch(e:InterruptedIOException){throw e}
         catch(e:OutOfMemoryError){active(stop);return prepared.copy(metadata=meta.put("mediaEditionHold","Not enough current decoder workspace for exact rendition proof").toString())}
@@ -147,6 +155,15 @@ internal object NexusDownloadV11MediaReplacement {
         val recovery=NexusDownloadV11RetirementRecovery
         if(recovery.terminal(j.optString("state")))return
         val old=receipt(j.getJSONObject("old"));val next=receipt(j.getJSONObject("new"));val work=j.getString("work");val member=j.getString("member");val module=j.getString("module")
+        if(j.optString("method")=="same-member-exact-complete-decoded-avc-spatial-superset/1"){
+            val proof=j.optJSONObject("spatialVideo")?:return
+            if(j.optString("oldWork")!=work||j.optString("oldMember")!=member||proof.optLong("frames")<=0L||
+                proof.optLong("detailFrames")<minOf(2L,proof.optLong("frames"))||!proof.optString("digest").matches(Regex("[0-9a-f]{64}"))||
+                proof.optLong("durationUs")!=j.getLong("durationUs")||proof.optInt("priorWidth")<=0||proof.optInt("priorHeight")<=0||
+                proof.optInt("nextWidth")<=proof.optInt("priorWidth")||proof.optInt("nextHeight")<=proof.optInt("priorHeight")||
+                proof.optInt("nextWidth")%proof.optInt("priorWidth")!=0||proof.optInt("nextHeight")%proof.optInt("priorHeight")!=0||
+                proof.optInt("nextWidth")/proof.optInt("priorWidth")!=proof.optInt("nextHeight")/proof.optInt("priorHeight"))return
+        }
         val owner=FgPermanentStorage.current(c)?.takeUnless{it.paused||it.expired}?:return
         require(owner.browser==old.account&&next.account==old.account&&old.remoteId!=next.remoteId)
         val cloud=FgTeraboxClient.forScope(c,old.account);val reg=NexusRegistry(c)

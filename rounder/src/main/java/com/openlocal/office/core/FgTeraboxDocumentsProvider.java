@@ -353,7 +353,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             throw new IOException("Retained preview owner unavailable");
         if(signal!=null)signal.throwIfCanceled();
         FgCloudRevision.Selection selected=revisionForDocument(documentId,cloud);
-        long size=hintedLength(documentId),modified=selected==null?0L:selected.modified;
+        long size=selected==null?hintedLength(documentId):selected.size,modified=selected==null?0L:selected.modified;
         String id=selected==null?"":Long.toString(selected.objectId),md5=selected==null?null:selected.md5;
         if(selected==null){
             FgTeraboxSearchIndex.PreviewMetadata indexed=FgTeraboxSearchIndex.cachedPreviewMetadata(getContext(),scope,cloud,size);
@@ -362,9 +362,9 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         }
         if(FgTextPagePreview.supported(cloud)){
             FgTeraboxSearchIndex.PreviewMetadata current=FgTeraboxSearchIndex.cachedPreviewMetadata(getContext(),scope,cloud,size);
-            if(current==null||current.modified!=modified||!current.objectId.equals(id)||current.checksum==null||(md5!=null&&!md5.equals(current.checksum)))
-                throw new IOException("Document preview revision unavailable");
-            md5=current.checksum;
+            boolean matching=current!=null&&current.modified==modified&&current.objectId.equals(id);
+            md5=FgTextPagePreview.retainedChecksum(md5,current==null?null:current.checksum,matching);
+            if(md5==null)throw new IOException("Document preview revision unavailable");
         }
         if(size<0||modified<=0||id.isEmpty()||"0".equals(id))throw new IOException("Exact preview revision unavailable");
         String kind=renderedModelThumbnail(cloud)?"filament-rest-preview-v1":geometryThumbnail(cloud)?"native-mesh-geometry-v1":FgEmbeddedPackagePreview.supported(cloud)?FgEmbeddedPackagePreview.CACHE_KIND:FgTextPagePreview.supported(cloud)?FgTextPagePreview.KIND:
@@ -376,7 +376,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         String linked=renderedModelThumbnail(cloud)?FgModelPreviewDependencies.cached(getContext(),scope,cloud,id,size,modified,md5):null;
         InputStream source=linked==null?null:FgDerivedPreviewCache.openCached(getContext(),linked);
         if(source==null)source=FgDerivedPreviewCache.openCached(getContext(),prepared);
-        if(source==null&&!legacy.equals(prepared))source=FgDerivedPreviewCache.openCached(getContext(),legacy);
+        if(source==null&&!FgTextPagePreview.supported(cloud)&&!legacy.equals(prepared))source=FgDerivedPreviewCache.openCached(getContext(),legacy);
         if(source==null&&FgTextPagePreview.supported(cloud))source=FgDerivedPreviewCache.openCached(getContext(),FgDerivedPreviewCache.cloudPreparedIdentity(scope,cloud,id,size,modified,FgTextPagePreview.KIND,md5));
         if(source==null)throw new IOException("Persistent preview not prepared yet");
         try(InputStream retained=source){

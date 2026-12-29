@@ -165,19 +165,17 @@ pub(crate) fn fit(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
 // Whole-original explicit owner Junk labels are never copied to individual
 // frames. This is a source-held experiment over authenticated *visual
 // studies*, not an audio/semantic whole-video classifier.
-pub(crate) fn junk_fit(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    use std::collections::{BTreeMap,BTreeSet};
-    const N:usize=8;
-    let edition=digest(&q["edition"])?;
-    let rows=q["sources"].as_array().ok_or("E_EVIDENCE: video Junk source studies")?;
-    let mut sha_counts=BTreeMap::new();let mut rasters:BTreeMap<String,BTreeSet<String>>=BTreeMap::new();
-    let mut data=Vec::new();
-    for row in rows{
-        b.charge(128,c)?;
-        let sha=digest(&row["originalSha256"])?;digest(&row["study"])?;
-        let event=row["event"].as_str().filter(|s|!s.is_empty()).ok_or("E_EVIDENCE: explicit owner judgement")?;
-        let y=match row["judgement"].as_str(){Some("junk")=>1.,Some("not-junk")=>0.,_=>return Err("E_EVIDENCE: explicit current owner Junk judgement".into())};
+const JUNK_N:usize=8;
+const JUNK_AUDIO_N:usize=26;
+fn junk_features<const N:usize>(row:&Value,edition:&str,b:&mut Budget,c:&AtomicBool)->Result<([f64;N],Vec<String>)>{
+    let sha=digest(&row["originalSha256"])?;
         let summary=&row["summary"];let identity=&summary["identity"];let physical=&summary["physicalObservations"];
+        let scope=&identity["trackScope"];
+        if scope["schema"]!="nexus.exact-video-track-census/1"||scope["originalSha256"]!=sha||
+            scope["audioTracks"]!=(if N==JUNK_AUDIO_N{1}else{0})||scope["videoTracks"]!=1||scope["otherTracks"]!=0||scope["selectedTrack"]!=identity["track"]||
+            identity["samplingPolicy"]!="adaptive-presentation-clock-latent-change/2"{
+            return Err("E_EVIDENCE: exact compatible video/audio track scope required".into());
+        }
         if identity["producer"]!=edition||identity["originalSha256"]!=sha||summary["completeSamplePolicy"]!=true||
             summary["wholeVideoClassification"]!=false||physical["audioObserved"]!=false||physical["junkClassification"]!=false{
             return Err("E_EVIDENCE: compatible completed visual study only".into());
@@ -194,16 +192,64 @@ pub(crate) fn junk_fit(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         b.charge((av.len()as u64).checked_mul(16).ok_or("E_LIMIT: endpoint work")?,c)?;
         let(mut d,mut norm)=(0.,0.);for (u,v) in av.iter().zip(zv){relative(number(u)?,number(v)?,&mut d,&mut norm);}
         let span=(seconds(&zw["presentationTime"])?-seconds(&aw["presentationTime"])?).max(0.).ln_1p();
-        let gap=number(&summary["largestObservedEndpointGapSeconds"])?;if gap<0.{return Err("E_CLOCK: endpoint gap".into());}
+        let gap=number(&summary["largestObservedEndpointGapSeconds"])?;if gap<0.||gap>12.0{return Err("E_CLOCK: endpoint gap".into());}
         let span_gap=gap.ln_1p();
-        let x=[1.,fraction("uniformObservedFrameCount")?,fraction("nearBlackObservedFrameCount")?,
-            fraction("distinctObservedRasterCount")?,distance(d,norm),span/(1.+span),n as f64/count as f64,span_gap/(1.+span_gap)];
+        let mut x=[0.;N];
+        x[..JUNK_N].copy_from_slice(&[1.,fraction("uniformObservedFrameCount")?,fraction("nearBlackObservedFrameCount")?,
+            fraction("distinctObservedRasterCount")?,distance(d,norm),span/(1.+span),n as f64/count as f64,span_gap/(1.+span_gap)]);
+        if N==JUNK_AUDIO_N{
+            let audio=&identity["audioStudy"];
+            if audio["schema"]!="nexus.exact-video-acoustic-study/1"||audio["originalSha256"]!=sha||
+                audio["originalBytes"]!=identity["originalBytes"]||audio["track"]!=scope["selectedAudioTrack"]||
+                audio["continuousDecodedClock"]!=true||audio["inputAndOutputEos"]!=true||
+                audio["declaredDurationAgreement"]!=true||audio["coversObservedVideoClock"]!=true||
+                audio["waveformRetained"]!=false||audio["semanticSpeechClaim"]!=false||audio["junkClassification"]!=false{
+                return Err("E_EVIDENCE: complete compatible audio clock and physical aggregate required".into());
+            }
+            if audio["frames"].as_u64().is_none_or(|n|n==0)||audio["sampleRate"].as_u64().is_none_or(|n|n==0)||
+                audio["decodedEndPtsUs"].as_i64().zip(audio["decodedStartPtsUs"].as_i64()).is_none_or(|(z,a)|z<=a){
+                return Err("E_CLOCK: nonempty exact decoded sound extent".into());
+            }
+            for (i,key) in ["rms","peak","zeroCrossingFraction"].iter().enumerate(){x[JUNK_N+i]=number(&audio[*key])?;}
+            let texture:[f64;15]=array(&audio["texture"])?;
+            x[JUNK_N+3..].copy_from_slice(&texture);
+            if x[JUNK_N..].iter().any(|v|!v.is_finite()||*v<0.||*v>1.){
+                return Err("E_NUMERIC: compact acoustic summary".into());
+            }
+        }
+    let mut anchors=Vec::new();
+    for w in [aw,zw]{if w["physicalObservations"]["uniformRgba"]==false{anchors.push(digest(&w["frameRasterSha256"])?.to_owned());}}
+    Ok((x,anchors))
+}
+fn wilson_lower(success:usize,total:usize)->f64{
+    if total==0{return 0.;}
+    let n=total as f64;let p=success as f64/n;let z=1.96;let z2=z*z;
+    (p+z2/(2.*n)-z*((p*(1.-p)+z2/(4.*n))/n).sqrt())/(1.+z2/n)
+}
+pub(crate) fn junk_fit(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    match q["profile"].as_str(){
+        Some("audio-visual")=>junk_fit_profile::<JUNK_AUDIO_N>(q,b,c),
+        Some("silent")|None=>junk_fit_profile::<JUNK_N>(q,b,c),
+        _=>Err("E_TYPE: separate video Junk study profile".into())
+    }
+}
+fn junk_fit_profile<const N:usize>(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    use std::collections::{BTreeMap,BTreeSet};
+    let profile=if N==JUNK_AUDIO_N{"audio-visual"}else{"silent"};
+    let edition=digest(&q["edition"])?;
+    let rows=q["sources"].as_array().ok_or("E_EVIDENCE: video Junk source studies")?;
+    let mut sha_counts=BTreeMap::new();let mut rasters:BTreeMap<String,BTreeSet<String>>=BTreeMap::new();
+    let mut data=Vec::new();
+    for row in rows{
+        b.charge(128,c)?;
+        let sha=digest(&row["originalSha256"])?;digest(&row["study"])?;
+        let event=row["event"].as_str().filter(|s|!s.is_empty()).ok_or("E_EVIDENCE: explicit owner judgement")?;
+        let y=match row["judgement"].as_str(){Some("junk")=>1.,Some("not-junk")=>0.,_=>return Err("E_EVIDENCE: explicit current owner Junk judgement".into())};
+        let (x,anchors)=junk_features::<N>(row,edition,b,c)?;
         *sha_counts.entry(sha.to_owned()).or_insert(0usize)+=1;
         // Exact visible endpoint overlap is a conservative alias warning,
         // not proof of near-copy independence. Uniform frames are common.
-        for w in [aw,zw]{if w["physicalObservations"]["uniformRgba"]==false{
-            rasters.entry(digest(&w["frameRasterSha256"])?.to_owned()).or_default().insert(sha.to_owned());
-        }}
+        for raster in anchors{rasters.entry(raster).or_default().insert(sha.to_owned());}
         data.push((sha.to_owned(),event.to_owned(),x,y));
     }
     let overlap:BTreeSet<_>=rasters.values().filter(|g|g.len()>1).flat_map(|g|g.iter().cloned()).collect();
@@ -218,13 +264,13 @@ pub(crate) fn junk_fit(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let classes=|xs:&Vec<(String,String,[f64;N],f64)>|[xs.iter().filter(|r|r.3==0.).count(),xs.iter().filter(|r|r.3==1.).count()];
     let fc=classes(&fit);let hc=classes(&held);
     let mut result=json!({"schema":"asterion.e08-video-junk-visual-study/1","edition":edition,
-        "state":"insufficient-independent-label-cohorts","fitClassCounts":fc,"heldClassCounts":hc,
+        "profile":profile,"state":"insufficient-independent-label-cohorts","fitClassCounts":fc,"heldClassCounts":hc,
         "exactAliasExcludedSources":sha_counts.values().filter(|n|**n>1).count()+overlap.len(),
-        "audioObserved":false,"nearAliasIndependenceEstablished":false,"wholeVideoCalibration":false,
+        "audioObserved":N==JUNK_AUDIO_N,"nearAliasIndependenceEstablished":false,"wholeVideoCalibration":false,
         "suggestedJunk":false,"deletionAuthority":false,"canonicalWrite":false});
     if fc.iter().chain(hc.iter()).any(|n|*n<2){return Ok(result);}
     // Class-balanced ridge regression, trained only on fit sources.
-    let mut a=[[0.;N+1];N];
+    let mut a=vec![vec![0.;N+1];N];
     for (_,_,x,y) in &fit{
         b.charge((N*N)as u64,c)?;let w=0.5/fc[*y as usize]as f64;
         for i in 0..N{for j in 0..N{a[i][j]+=w*x[i]*x[j];}a[i][N]+=w*x[i]*(*y);}
@@ -239,16 +285,68 @@ pub(crate) fn junk_fit(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     }
     let beta:[f64;N]=std::array::from_fn(|i|a[i][N]);if beta.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: Junk experiment coefficients".into());}
     let(mut errors,mut correct)=([0.;2],[0usize;2]);
+    let mut lower:[f64;N]=[f64::INFINITY;N];let mut upper:[f64;N]=[f64::NEG_INFINITY;N];
+    for (_,_,x,_) in &fit{for i in 0..N{lower[i]=lower[i].min(x[i]);upper[i]=upper[i].max(x[i]);}}
+    let(mut true_positive,mut false_positive)=(0usize,0usize);
     for (_,_,x,y) in &held{
         b.charge(N as u64,c)?;
         let estimate=beta.iter().zip(x).map(|(a,z)|(*a)*(*z)).sum::<f64>().clamp(0.,1.);
         errors[*y as usize]+=(estimate-*y).powi(2);if (estimate>=0.5)==(*y==1.){correct[*y as usize]+=1;}
+        if estimate>=0.85&&x.iter().enumerate().all(|(i,v)|*v>=lower[i]&&*v<=upper[i]){
+            if *y==1.{true_positive+=1;}else{false_positive+=1;}
+        }
     }
     let mse=(errors[0]/hc[0]as f64+errors[1]/hc[1]as f64)/2.;
     result["state"]=json!(if mse<0.25&&correct.iter().zip(hc).all(|(yes,n)|*yes*2>n){"held-visual-study-improvement"}else{"held-visual-study-no-improvement"});
     result["balancedHeldMse"]=json!(mse);result["neutralBaselineMse"]=json!(0.25);result["heldCorrectClassCounts"]=json!(correct);
-    result["fitCoefficients"]=json!(beta);
+    let precision_lower=wilson_lower(true_positive,true_positive+false_positive);
+    let qualified=mse<0.25&&correct.iter().zip(hc).all(|(yes,n)|*yes*2>n)&&precision_lower>=0.70;
+    result["qualifiedSilentSampleSuggestion"]=json!(qualified&&N==JUNK_N);
+    result["qualifiedScopedSampleSuggestion"]=json!(qualified);
+    result["heldSuggestionTruePositive"]=json!(true_positive);result["heldSuggestionFalsePositive"]=json!(false_positive);
+    result["heldSuggestionPrecisionLower95"]=json!(precision_lower);
+    result["fitLower"]=json!(lower.to_vec());result["fitUpper"]=json!(upper.to_vec());
+    result["excludedSourceDigests"]=json!(sha_counts.keys().collect::<Vec<_>>());
+    result["excludedVisibleEndpointDigests"]=json!(rasters.keys().collect::<Vec<_>>());
+    result["fitCoefficients"]=json!(beta.to_vec());
     result["fitSourceEvents"]=json!(fit.iter().map(|(sha,event,_,_)|json!({"source":sha,"event":event})).collect::<Vec<_>>());
     result["heldSourceEvents"]=json!(held.iter().map(|(sha,event,_,_)|json!({"source":sha,"event":event})).collect::<Vec<_>>());
+    Ok(result)
+}
+
+/// A conservative suggestion about an independent silent source, never
+/// a semantic acceptance or authority to delete. Same policy/support and
+/// fixed held-qualified score threshold; no threshold tuning on held data.
+pub(crate) fn junk_suggest(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    match q["profile"].as_str(){
+        Some("audio-visual")=>junk_suggest_profile::<JUNK_AUDIO_N>(q,b,c),
+        Some("silent")|None=>junk_suggest_profile::<JUNK_N>(q,b,c),
+        _=>Err("E_TYPE: separate video Junk suggestion profile".into())
+    }
+}
+fn junk_suggest_profile<const N:usize>(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let edition=digest(&q["edition"])?;let model=&q["model"];let row=&q["source"];
+    let profile=if N==JUNK_AUDIO_N{"audio-visual"}else{"silent"};
+    let mut result=json!({"schema":"asterion.e08-silent-video-junk-suggestion/1","edition":edition,
+        "profile":profile,"suggestedJunk":false,"deletionAuthority":false,"semanticAcceptance":false,"wholeVideoClassification":false});
+    if model["schema"]!="asterion.e08-video-junk-visual-study/1"||model["edition"]!=edition||
+        model["profile"]!=profile||model["qualifiedScopedSampleSuggestion"]!=true||number(&model["heldSuggestionPrecisionLower95"])?<0.70{return Ok(result);}
+    let sha=digest(&row["originalSha256"])?;
+    let (x,anchors)=junk_features::<N>(row,edition,b,c)?;
+    let excluded=model["excludedSourceDigests"].as_array().ok_or("E_EVIDENCE: fitted source lineage")?;
+    let raster=model["excludedVisibleEndpointDigests"].as_array().ok_or("E_EVIDENCE: fitted visible endpoint lineage")?;
+    b.charge((excluded.len()as u64).saturating_add(raster.len()as u64),c)?;
+    if excluded.iter().any(|d|d==sha)||anchors.iter().any(|a|raster.iter().any(|d|d==a.as_str())){return Ok(result);}
+    let lower:[f64;N]=array(&model["fitLower"])?;let upper:[f64;N]=array(&model["fitUpper"])?;
+    if x.iter().enumerate().any(|(i,v)|*v<lower[i]||*v>upper[i]){return Ok(result);}
+    let beta:[f64;N]=array(&model["fitCoefficients"])?;
+    let score=beta.iter().zip(x).map(|(a,z)|*a*z).sum::<f64>().clamp(0.,1.);
+    if score>=0.85{
+        result["suggestedJunk"]=json!(true);result["originalSha256"]=json!(sha);
+        result["study"]=row["study"].clone();result["studyScore"]=json!(score);
+        result["heldPrecisionLower95"]=model["heldSuggestionPrecisionLower95"].clone();
+        result["observedFraction"]=row["summary"]["observedFraction"].clone();
+        result["silentSingleTrackScope"]=json!(N==JUNK_N);result["audioVisualScope"]=json!(N==JUNK_AUDIO_N);result["nearAliasIndependenceEstablished"]=json!(false);
+    }
     Ok(result)
 }

@@ -8,6 +8,9 @@ pub(super) const POLICY:&str="asterion.sound-original-ensemble-context/1";
 impl<'a> Companion<'a>{
  pub(super) fn open(q:&'a Value,section:usize)->Result<Option<Self>>{
     let Some(row)=q.get("ensembleCompanion")else{return Ok(None)};
+    Self::from_row(row,section).map(Some)
+ }
+ pub(super) fn from_row(row:&'a Value,section:usize)->Result<Self>{
     let sha=|s:&Value|s.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)));
     let energy=row["occupiedEnergy"].as_f64().filter(|v|v.is_finite()&&*v>=0.).ok_or("E_NUMERIC: ensemble energy")?;
     let direction=row["relativeDynamics"].as_f64().filter(|v|v.is_finite()&&v.abs()<=1.).ok_or("E_NUMERIC: ensemble dynamics")?;
@@ -17,7 +20,7 @@ impl<'a> Companion<'a>{
         let mut bands=[0.;3];for(i,v)in a.iter().enumerate(){bands[i]=v.as_f64().filter(|v|v.is_finite()&&(0.0..=1.).contains(v)).ok_or("E_NUMERIC: actual occupied Sound band")?;}
         if (bands.iter().sum::<f64>()-1.).abs()>1e-8{return Err("E_NUMERIC: normalized ensemble band occupancy".into())}Some(bands)
     }else{None};
-    Ok(Some(Self{row,energy,direction,bands}))
+    Ok(Self{row,energy,direction,bands})
  }
  pub(super) fn has_bands(&self)->bool{self.bands.is_some()}
  pub(super) fn adjust(&self,options:&[&str],candidates:&[(usize,f64)])->Result<(Vec<(usize,f64)>,Option<Value>)>{

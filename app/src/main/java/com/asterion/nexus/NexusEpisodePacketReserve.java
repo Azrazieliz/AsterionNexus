@@ -3,10 +3,11 @@ package com.asterion.nexus;
 import java.io.IOException;
 import java.util.function.LongSupplier;
 
-/** Storage accounting for the existing lossless AVC/AAC remux. The
+/** Storage accounting for the existing lossless AVC/HEVC and AAC remux. The
  * packet window is a polling interval, not a file or sample-size limit.
  * The caller still verifies muxed tracks, packet clocks and readback. */
 final class NexusEpisodePacketReserve {
+    private static final long TIMING_WITNESS_BYTES=9L;
     private static final long PLAYER_US=Integer.MAX_VALUE*1000L;
     private final LongSupplier available,extent,elapsed;
     private final long receipt;
@@ -35,8 +36,10 @@ final class NexusEpisodePacketReserve {
     }
     static long required(long payload,long packets,long receipt){
         if(payload<0||packets<0||receipt<0)throw new IllegalArgumentException();
+        // Reserve sample table and full per-packet clock witness. Their
+        // actual files still reduce measured remaining free space.
         long index=Math.addExact(NexusTrackMapping.INDEX_PREFIX,
-            Math.multiplyExact(packets,NexusTrackMapping.PACKET_INDEX_BYTES));
+            Math.multiplyExact(packets,Math.addExact(NexusTrackMapping.PACKET_INDEX_BYTES,TIMING_WITNESS_BYTES)));
         return Math.addExact(Math.addExact(payload,index),receipt);
     }
     private static void room(long need,long available)throws IOException{
@@ -60,7 +63,7 @@ final class NexusEpisodePacketReserve {
         clock(pts);
         if(bytes<=0||trackIndex<0||trackIndex>=Integer.MAX_VALUE)
             throw new IOException("Packet exceeds the phone's sample index.");
-        long debit=Math.addExact(bytes,NexusTrackMapping.PACKET_INDEX_BYTES);
+        long debit=Math.addExact(bytes,Math.addExact(NexusTrackMapping.PACKET_INDEX_BYTES,TIMING_WITNESS_BYTES));
         payload=Math.addExact(payload,bytes);
         packets=Math.addExact(packets,1L);
         long now=elapsed.getAsLong();

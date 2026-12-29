@@ -367,6 +367,8 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
     var scopes by remember{mutableStateOf<Set<String>?>(null)}
     var rows by remember{mutableStateOf<List<NexusRegistry.OrganizationReview>>(emptyList())}
     var junkTarget by remember{mutableStateOf<NexusVideoFrameAutomation.JunkTarget?>(null)}
+    var junkSuggestions by remember{mutableStateOf<List<NexusVideoFrameAutomation.JunkSuggestion>>(emptyList())}
+    var junkOffset by rememberSaveable{mutableIntStateOf(0)}
     fun saveJunk(target:NexusVideoFrameAutomation.JunkTarget,judgement:String){
         scope.launch{
             busy=true
@@ -376,6 +378,7 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
                         java.util.UUID.randomUUID().toString(),android.os.CancellationSignal())
                 }
                 junkTarget=null
+                refresh++
                 problem="Junk judgement saved. No deletion, rating or filing change was performed."
             }catch(e:CancellationException){throw e}
             catch(e:Exception){problem=e.message.orEmpty().ifBlank{"Could not save the exact video judgement"}}
@@ -395,6 +398,13 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
                     TextButton(enabled=!busy,onClick={saveJunk(target,"withdrawn")}){Text("Withdraw")}
             }},
             dismissButton={TextButton(enabled=!busy,onClick={junkTarget=null}){Text("Cancel")}})
+    }
+    LaunchedEffect(files,refresh,junkOffset,scopes){
+        if(!files)return@LaunchedEffect
+        val accounts=scopes?:return@LaunchedEffect
+        junkSuggestions=try{withContext(Dispatchers.IO){
+            NexusVideoFrameAutomation.reviewSuggestions(activity.applicationContext,accounts,junkOffset,50,android.os.CancellationSignal())
+        }}catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
     }
     LaunchedEffect(files,refresh,offset){
         if(!files)return@LaunchedEffect
@@ -464,8 +474,61 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
             if(scopes?.isEmpty()==true&&!busy&&problem.isBlank())item{
                 Text("Connect TeraBox to review cloud files",color=C_MUTED)
                 TextButton(onClick={onCoreRoute("CloudConnect")}){Text("Connect")}
-            }else if(!scopes.isNullOrEmpty()&&rows.isEmpty()&&!busy&&problem.isBlank())item{
+            }else if(!scopes.isNullOrEmpty()&&rows.isEmpty()&&junkSuggestions.isEmpty()&&!busy&&problem.isBlank())item{
                 Text("Cloud file review is clear",color=C_MUTED)
+            }
+            if(junkSuggestions.isNotEmpty())item{Text("Suggested Junk · scoped video studies",color=C_TEXT,fontWeight=FontWeight.Medium)}
+            items(junkSuggestions,key={"junk:"+it.account+":"+it.fsId}){row->
+                Card(colors=CardDefaults.cardColors(containerColor=C_CARD)){
+                    Column(Modifier.fillMaxWidth().padding(12.dp)){
+                        Text(row.path.substringAfterLast('/'),fontWeight=FontWeight.Medium,color=C_TEXT)
+                        Text((if(row.profile=="audio-visual")"Complete decoded audio coverage plus sampled visual evidence. " else "Silent single-track video study. ")+"Independent held owner judgements support a suggestion. "+((row.observedFraction*100).toInt())+
+                            "% of presented frames observed; held precision lower bound "+((row.heldPrecisionLower*100).toInt())+
+                            "%. Not a confirmed classification or deletion decision.",color=C_MUTED,fontSize=12.sp)
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            TextButton(enabled=!busy,onClick={
+                                scope.launch{
+                                    busy=true
+                                    try{
+                                        val target=withContext(Dispatchers.IO){NexusVideoFrameAutomation.prepareSuggestedJunkJudgement(activity.applicationContext,row,android.os.CancellationSignal())}
+                                        if(target==null){problem="The exact video changed or is unavailable";refresh++}
+                                        else {
+                                            val name=row.path.substringAfterLast('/')
+                                            NexusFileDetails.show(activity,FgTeraboxDocumentsProvider.uriForAccount(row.account,row.path,row.bytes),FgTeraboxClient.mime(name),name)
+                                        }
+                                    }catch(e:CancellationException){throw e}catch(e:Exception){problem=e.message.orEmpty()}
+                                    finally{busy=false}
+                                }
+                            }){Text("Open file")}
+                            TextButton(enabled=!busy,onClick={
+                                scope.launch{
+                                    busy=true
+                                    try{
+                                        junkTarget=withContext(Dispatchers.IO){NexusVideoFrameAutomation.prepareSuggestedJunkJudgement(activity.applicationContext,row,android.os.CancellationSignal())}
+                                        if(junkTarget==null){problem="The exact video changed or is unavailable";refresh++}
+                                    }catch(e:CancellationException){throw e}catch(e:Exception){problem=e.message.orEmpty()}
+                                    finally{busy=false}
+                                }
+                            }){Text("Junk judgement")}
+                            TextButton(enabled=!busy,onClick={
+                                scope.launch{
+                                    busy=true
+                                    try{
+                                        withContext(Dispatchers.IO){NexusVideoFrameAutomation.dismissJunkSuggestion(activity.applicationContext,row,android.os.CancellationSignal())}
+                                        refresh++
+                                    }catch(e:CancellationException){throw e}catch(e:Exception){problem=e.message.orEmpty()}
+                                    finally{busy=false}
+                                }
+                            }){Text("Dismiss")}
+                        }
+                    }
+                }
+            }
+            if(junkOffset>0||junkSuggestions.size==50)item{
+                Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    TextButton(enabled=junkOffset>0,onClick={junkOffset=(junkOffset-50).coerceAtLeast(0)}){Text("Previous suggestions")}
+                    TextButton(enabled=junkSuggestions.size==50,onClick={junkOffset+=50}){Text("Next suggestions")}
+                }
             }
             items(rows,key={it.account()+":"+it.path()}){row->
                 Card(colors=CardDefaults.cardColors(containerColor=C_CARD)){

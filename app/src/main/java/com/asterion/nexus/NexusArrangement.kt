@@ -156,7 +156,14 @@ internal object NexusArrangement {
         val formerTimbreBasis=if(timbreGoal&&harmonicVocabulary&&globalForm&&seededGoals)NexusSoundWorkIdentity.lookup(p.copy(record),project,search) else null
         val timbreVocabulary=formerTimbreBasis!=null&&!NexusSoundGoalPin.has(c,formerTimbreBasis)&&NexusSoundArrangementLookup.read(c,formerTimbreBasis)==null
         if(timbreVocabulary){vocabulary=TIMBRE_GOAL;record.put("automaticGoalVocabularyPolicy",vocabulary)}
-
+        val phrasePolicy="asterion.sound-acquired-phrase-lookahead/1"
+        val priorPhrase=if(globalForm&&seededGoals&&autoGoal&&autoPartition&&route==null&&approvedTask==null){p.copy(record)}else null
+        val priorPhraseBasis=priorPhrase?.let{NexusSoundWorkIdentity.lookup(it,project,search)}
+        val phraseLookahead=priorPhraseBasis!=null&&!NexusSoundGoalPin.has(c,priorPhraseBasis)&&
+            NexusSoundArrangementLookup.read(c,priorPhraseBasis)==null&&
+            listOf(maximumWave,NexusSoundWorkIdentity.DEFAULT_MAX_WAVE).none{maximum->NexusSoundArrangementLookup.read(c,
+                NexusSoundWorkIdentity.legacyLookup(checkNotNull(priorPhrase),project,search,maximum))!=null}
+        if(phraseLookahead)record.put("automaticPhraseLookaheadPolicy",phrasePolicy)
 
         require(maximumWave in (1L shl 20)..(1L shl 32))
         val inputs=p.copy(record)
@@ -345,6 +352,15 @@ internal object NexusArrangement {
                         originalRoleContexts?.let{put("originalRoleContext",it.getJSONObject(previous.size))}
                         if(globalForm)put("wholeForm",wholeClock(end(previous.size)))
                         if(seededGoals)put("goalSampling",JSONObject().put("policy",samplingPolicy).put("seed",p.digest(seed)).put("section",previous.size))
+                        if(phraseLookahead&&previous.size+1<renderCount){
+                            // The next authored section boundary and actual
+                            // already retained companion roles are context,
+                            // not a target recording or future current-role PCM.
+                            put("phraseLookahead",JSONObject().put("policy",phrasePolicy).put("nextPosition",end(previous.size+1)).also{row->
+                                originalRoleContexts?.let{row.put("nextRole",it.getJSONObject(previous.size+1))}
+                                ensembleCompanions?.let{row.put("nextCompanion",it.getJSONObject(previous.size+1))}
+                            })
+                        }
                         if(learnedReturn){
                             val eligible=if(end(previous.size+1)-end(previous.size)>=macroSpan)
                                 previous.indices.filter{end(it+1)-end(it)>=macroSpan}else emptyList()
@@ -359,6 +375,22 @@ internal object NexusArrangement {
                     ensembleCompanions?.let{require(p.same(row.getJSONObject("ensembleCompanion"),it.getJSONObject(i)))}
                     wholeClockReceipt(row.optJSONObject("wholeFormClock"),end(i))
                     roleReceipt(row.optJSONObject("originalRoleContext"),i,end(i))
+                    if(phraseLookahead&&i+1<renderCount){
+                        val proof=row.getJSONObject("phraseLookahead")
+                        require(proof.getString("policy")==phrasePolicy&&proof.getLong("nextPosition")==end(i+1)&&
+                            !proof.getBoolean("claimsObservedFuture")&&!proof.getBoolean("nextGoalCommitted")&&!proof.getBoolean("sourceMusicUsed")&&!proof.getBoolean("sourceEventsTransferred")&&!proof.getBoolean("independentMusicalQualityAccepted"))
+                        val selected=proof.getString("selectedGoal")
+                        require(proof.getBoolean("finalGoalSurvived")== (selected==row.getString("goal")))
+                        if(proof.optBoolean("alternateSelected")){
+                            val base=proof.getJSONObject("originalPath");val challenger=proof.getJSONObject("alternatePath")
+                            fun loss(v:JSONObject,k:String)=v.getDouble(k).also{require(it.isFinite()&&it>=0.0)}
+                            require(selected==proof.getString("alternateGoal")&&loss(challenger,"nextNll")+1e-9<loss(base,"nextNll")&&
+                                loss(challenger,"currentNll")+loss(challenger,"nextNll")+1e-9<loss(base,"currentNll")+loss(base,"nextNll"))
+                            // If ordinary learned recurrence superseded the
+                            // proposal, its own exact receipt must consume it.
+                            if(!proof.getBoolean("finalGoalSurvived"))require(row.optJSONObject("originalReturn")?.optString("originalGoal")==selected)
+                        }
+                    }else require(!row.has("phraseLookahead"))
                     if(learnedReturn){
                         val source=NexusSoundOriginalReturn.selected(row,planned)
                         require(source<0||end(source+1)-end(source)>=macroSpan&&end(i+1)-end(i)>=macroSpan)

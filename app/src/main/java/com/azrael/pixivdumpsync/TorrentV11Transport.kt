@@ -26,6 +26,50 @@ import kotlin.concurrent.thread
 internal object TorrentV11Transport {
     private val hash=Regex("[0-9a-f]{40,64}")
     private val tokenPattern=Regex("[0-9a-f-]{36}")
+    private fun magnetHashes(magnet:String):Set<String>?=runCatching{
+        require(magnet.length in 30..4096&&magnet.none{it.code<32})
+        val uri=java.net.URI(magnet);require(uri.scheme.equals("magnet",true)&&uri.rawFragment==null&&uri.rawAuthority==null)
+        val raw=uri.rawSchemeSpecificPart;require(raw.startsWith("?"))
+        val hashes=linkedMapOf<Int,String>()
+        for(parameter in raw.drop(1).split('&')){
+            val p=parameter.split('=',limit=2);if(!p[0].equals("xt",true))continue
+            require(p.size==2);val type=java.net.URLDecoder.decode(p[1],"UTF-8")
+            val value=when{
+                type.startsWith("urn:btih:",true)->checkNotNull(TorrentMetadataBridge.normalizedHexInfoHash("magnet:?xt="+type))
+                type.startsWith("urn:btmh:1220",true)->type.substring(13).lowercase(java.util.Locale.ROOT).also{require(it.matches(Regex("[0-9a-f]{64}")))}
+                else->error("Unknown magnet exact-topic authority")
+            }
+            require(hashes.put(value.length,value)==null){"Repeated magnet authority"}
+        };require(hashes.isNotEmpty());hashes.values.toSet()
+    }.getOrNull()
+    fun magnetIdentity(magnet:String):String?=magnetHashes(magnet)?.maxByOrNull{it.length}
+    private fun requireMagnet(manifest:BencodedTorrentManifest.Manifest,magnet:String){
+        require(checkNotNull(magnetHashes(magnet)).all(manifest::matches)){"Peer metadata does not match every selected magnet authority"}
+    }
+    private fun nativeAuthority(native:TorrentInfo,manifest:BencodedTorrentManifest.Manifest){
+        require(native.isValid()&&native.hasV1()==(manifest.v1!=null)&&native.hasV2()==(manifest.v2!=null))
+        val hashes=native.swig().info_hashes()
+        require(manifest.v1==null||hashes.getV1().to_hex()==manifest.v1){"Native v1 info hash differs"}
+        require(manifest.v2==null||hashes.getV2().to_hex()==manifest.v2){"Native full BEP52 info hash differs"}
+    }
+    private data class NativeMember(val index:Int,val path:String)
+    /** Native BEP52 may expose alignment pad rows, and rootless storage
+     * may prepend the single advisory torrent name. Neither changes the
+     * selected logical file identity. Require a consistent exact roster
+     * before allowing the library's native piece scheduler to start. */
+    private fun nativeMember(native:TorrentInfo,manifest:BencodedTorrentManifest.Manifest,selected:Int):NativeMember{
+        nativeAuthority(native,manifest);val files=native.files()
+        if(manifest.v2==null){
+            require(native.numFiles()==manifest.files.size&&manifest.files.indices.all{i->manifest.files[i].path==files.filePath(i)&&manifest.files[i].size==files.fileSize(i)&&manifest.files[i].padding==files.padFileAt(i)})
+            return NativeMember(selected,files.filePath(selected))
+        }
+        val real=manifest.files.indices.filter{!manifest.files[it].padding}
+        val nativeRows=(0 until native.numFiles()).filterNot{files.padFileAt(it)}
+        require(real.size==nativeRows.size&&selected in real)
+        fun matches(prefix:String)=real.zip(nativeRows).all{(i,j)->files.filePath(j)==prefix+manifest.files[i].path&&files.fileSize(j)==manifest.files[i].size}
+        require(matches("")||manifest.v1==null&&matches(manifest.name+"/")){"Native BEP52 member roster differs"}
+        val index=nativeRows[real.indexOf(selected)];return NativeMember(index,files.filePath(index))
+    }
     fun root(c:Context)=File(c.noBackupFilesDir,"nexus-download-v11-torrents").also{
         require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
     }
@@ -51,9 +95,11 @@ internal object TorrentV11Transport {
             require(TorrentRelease.digest(file.readBytes())==sha)
         }
         if(updateIndex){
-            val index=File(root(c),"metadata-"+parsed.infoHashHex+".json")
-            com.asterion.nexus.NexusPublicationLock.withObjectLock(c.filesDir,"torrent-metadata",parsed.infoHashHex,{Thread.currentThread().isInterrupted}){
-                write(index,JSONObject().put("descriptor",sha).put("infoDigest",parsed.infoSha256))
+            for(identity in listOfNotNull(parsed.v1,parsed.v2)){
+                val index=File(root(c),"metadata-"+identity+".json")
+                com.asterion.nexus.NexusPublicationLock.withObjectLock(c.filesDir,"torrent-metadata",identity,{Thread.currentThread().isInterrupted}){
+                    write(index,JSONObject().put("descriptor",sha).put("infoDigest",parsed.infoSha256))
+                }
             }
         }
         return sha to parsed
@@ -103,7 +149,7 @@ internal object TorrentV11Transport {
         }
     }
     fun resolveMagnet(c:Context,magnet:String,stop:()->Boolean):Pair<String,BencodedTorrentManifest.Manifest>{
-        val info=TorrentMetadataBridge.normalizedHexInfoHash(magnet)?:error("Unsupported magnet identity")
+        val info=magnetIdentity(magnet)?:error("Unsupported magnet identity")
         // A digest-bound locator avoids rescanning every flat descriptor.
         val known=read(File(root(c),"metadata-"+info+".json"))
         if(known!=null){
@@ -111,36 +157,40 @@ internal object TorrentV11Transport {
             val sha=known.getString("descriptor");val file=descriptor(c,sha)
             if(file.isFile){
                 val bytes=file.readBytes();val parsed=BencodedTorrentManifest.parse(bytes)
-                require(TorrentRelease.digest(bytes)==sha&&parsed.infoHashHex==info&&parsed.infoSha256==known.getString("infoDigest"))
+                require(TorrentRelease.digest(bytes)==sha&&parsed.infoSha256==known.getString("infoDigest"));requireMagnet(parsed,magnet)
                 return sha to parsed
             }
         }
         val row=request(c,JSONObject().put("operation","metadata").put("magnet",magnet).put("infohash",info),stop)
         val sha=row.getString("descriptor")
         val bytes=descriptor(c,sha).readBytes();val parsed=BencodedTorrentManifest.parse(bytes)
-        require(TorrentRelease.digest(bytes)==sha&&parsed.infoHashHex==info)
+        require(TorrentRelease.digest(bytes)==sha);requireMagnet(parsed,magnet)
         return sha to parsed
     }
 
-    private fun verified(c:Context,info:String,digest:String,index:Int,member:BencodedTorrentManifest.Entry,stop:()->Boolean):File?{
+    private fun verified(c:Context,manifest:BencodedTorrentManifest.Manifest,index:Int,member:BencodedTorrentManifest.Entry,stop:()->Boolean):File?{
+        val info=manifest.infoHashHex;val digest=manifest.infoSha256
         val row=read(proof(c,digest,index))?:return null
         if(row.optString("infohash")!=info||row.optString("infoDigest")!=digest||row.optInt("index")!=index||row.optString("path")!=member.path||row.optLong("bytes")!=member.size||
             !row.optBoolean("pieceVerified")||!row.optBoolean("seedingStopped"))return null
-        val directory=data(c,digest);val file=File(directory,member.path).canonicalFile
-        if(!file.path.startsWith(directory.path+File.separator)||!file.isFile||file.length()!=member.size)return null
+        if(member.piecesRoot!=null&&row.optString("bep52Root")!=member.piecesRoot)return null
+        val nativePath=row.optString("nativePath",member.path)
+        if(nativePath!=member.path&&(manifest.v1!=null||nativePath!=manifest.name+"/"+member.path))return null
+        val directory=data(c,digest);val declared=File(directory,nativePath);val file=declared.canonicalFile
+        if(file!=declared||!file.path.startsWith(directory.path+File.separator)||!file.isFile||file.length()!=member.size)return null
         return file.takeIf{TorrentRelease.digest(it){active(stop)}==row.getString("sha256")}
     }
     fun retrieve(c:Context,sha:String,info:String,index:Int,stop:()->Boolean,legacyJob:String?=null):File{
         val descriptor=descriptor(c,sha);val bytes=descriptor.readBytes()
         require(TorrentRelease.digest(bytes)==sha);val manifest=BencodedTorrentManifest.parse(bytes)
-        require(manifest.infoHashHex==info&&index in manifest.files.indices&&manifest.files[index].size>0L)
+        require(manifest.infoHashHex==info&&index in manifest.files.indices&&manifest.files[index].size>0L&&!manifest.files[index].padding)
         val member=manifest.files[index]
-        verified(c,info,manifest.infoSha256,index,member,stop)?.let{return it}
+        verified(c,manifest,index,member,stop)?.let{return it}
         // No unrelated selected or already owned member is downloaded.
         val body=JSONObject().put("operation","transfer").put("descriptor",sha).put("infohash",info).put("infoDigest",manifest.infoSha256).put("index",index)
         if(legacyJob!=null)body.put("legacyTorrentJob",legacyJob)
         request(c,body,stop)
-        return verified(c,info,manifest.infoSha256,index,member,stop)?:throw IOException("Native selected member proof unavailable")
+        return verified(c,manifest,index,member,stop)?:throw IOException("Native selected member proof unavailable")
     }
 
     /** Copy only the previously selected exact member into an empty V11
@@ -190,7 +240,7 @@ internal object TorrentV11Transport {
     }
 
     fun progress(c:Context,info:String):List<JSONObject>{
-        if(!hash.matches(info)||info.length!=40)return emptyList()
+        if(!hash.matches(info)||info.length !in setOf(40,64))return emptyList()
         return File(root(c),"requests").listFiles().orEmpty().filter{it.name.endsWith(".state")}.mapNotNull{runCatching{read(it)}.getOrNull()}
             .filter{it.optString("infohash")==info}
     }
@@ -198,11 +248,12 @@ internal object TorrentV11Transport {
     /** Caller owns a durable all-output completion decision. The data
      * lease excludes any concurrent reader or native transfer while
      * deleting this descriptor's temporary originals. */
-    fun publishedDigest(c:Context,digest:String,index:Int,path:String,bytes:Long):String?{
+    fun publishedDigest(c:Context,digest:String,index:Int,path:String,bytes:Long,bep52Root:String?=null):String?{
         val proof=read(proof(c,digest,index))?:return null
         return proof.optString("sha256").takeIf{it.matches(Regex("[0-9a-f]{64}"))&&proof.optBoolean("published")&&
             proof.optBoolean("pieceVerified")&&proof.optBoolean("seedingStopped")&&proof.optString("infoDigest")==digest&&
-            proof.optInt("index")==index&&proof.optString("path")==path&&proof.optLong("bytes")==bytes}
+            proof.optInt("index")==index&&proof.optString("path")==path&&proof.optLong("bytes")==bytes&&
+            (bep52Root==null||proof.optString("bep52Root")==bep52Root)}
     }
     fun cleanup(c:Context,sha:String,digest:String,publishedIndices:Set<Int>,removeDescriptor:Boolean){
         require(sha.length==64&&digest.length==64&&hash.matches(sha)&&hash.matches(digest))
@@ -227,7 +278,7 @@ internal object TorrentV11Transport {
 
     fun perform(c:Context,token:String,serviceStop:()->Boolean):JSONObject{
         val body=checkNotNull(read(control(c,token,".json")));require(body.getString("token")==token)
-        val info=body.getString("infohash");require(info.length==40&&hash.matches(info))
+        val info=body.getString("infohash");require(info.length in setOf(40,64)&&hash.matches(info))
         val state=control(c,token,".state");val cancelled=control(c,token,".cancelled")
         fun stop()=serviceStop()||cancelled.exists()||Thread.currentThread().isInterrupted
         fun beat(stage:String,bytes:Long=0,wanted:Long=0,peers:Int=0,rate:Long=0){
@@ -252,12 +303,12 @@ internal object TorrentV11Transport {
             val session=TorrentTransfers.session(c)
             return if(body.getString("operation")=="metadata"){
                 beat("metadata");active(::stop)
-                val magnet=body.getString("magnet");require(TorrentMetadataBridge.normalizedHexInfoHash(magnet)==info)
+                val magnet=body.getString("magnet");require(magnetIdentity(magnet)==info)
                 val bytes=session.fetchMagnet(magnet,100,c.cacheDir)?:throw IOException("No reachable peers supplied exact magnet metadata")
                 TorrentTransfers.checkRoute(c);active(::stop)
-                require(BencodedTorrentManifest.parse(bytes).infoHashHex==info)
+                requireMagnet(BencodedTorrentManifest.parse(bytes),magnet)
                 val (sha,manifest)=retainDescriptor(c,bytes)
-                require(manifest.infoHashHex==info){"Peer metadata did not match selected magnet"}
+                requireMagnet(manifest,magnet)
                 JSONObject().put("descriptor",sha)
             }else{
                 require(body.getString("operation")=="transfer")
@@ -266,7 +317,7 @@ internal object TorrentV11Transport {
                 require(manifest.infoHashHex==info&&manifest.infoSha256==body.getString("infoDigest"))
                 val infoDigest=manifest.infoSha256
                 val selected=body.getInt("index");val member=manifest.files[selected]
-                require(member.size>0L)
+                require(member.size>0L&&!member.padding)
                 RandomAccessFile(File(root(c),infoDigest+".worker"),"rw").use{lease->
                     var lock=tryLease(lease)
                     while(lock==null){active(::stop);beat("waiting-shared-pieces",wanted=member.size);Thread.sleep(500);lock=tryLease(lease)}
@@ -275,23 +326,29 @@ internal object TorrentV11Transport {
                         // Another lane may have verified this exact member
                         // while waiting. Reuse it rather than starting JNI
                         // traffic again.
-                        verified(c,info,infoDigest,selected,member,::stop)?.let{return@use JSONObject()}
-                        val native=TorrentInfo(bytes);require(native.isValid()&&native.numFiles()==manifest.files.size)
-                        val files=native.files()
-                        require(manifest.files.indices.all{i->manifest.files[i].path==files.filePath(i)&&manifest.files[i].size==files.fileSize(i)})
+                        verified(c,manifest,selected,member,::stop)?.let{return@use JSONObject()}
+                        val native=TorrentInfo(bytes);val mapped=nativeMember(native,manifest,selected)
                         val folder=data(c,infoDigest);require(folder.isDirectory||folder.mkdirs()||folder.isDirectory)
-                        val file=File(folder,member.path).canonicalFile
-                        require(file.path.startsWith(folder.path+File.separator))
-                        body.optString("legacyTorrentJob").takeIf{it.isNotBlank()}?.let{
+                        val nativeFiles=native.files()
+                        for(i in 0 until native.numFiles())if(!nativeFiles.padFileAt(i)){
+                            val declared=File(folder,nativeFiles.filePath(i));require(declared.canonicalFile==declared&&declared.path.startsWith(folder.path+File.separator)){"Native torrent destination has an unresolved path alias"}
+                        }
+                        val file=File(folder,mapped.path)
+                        body.optString("legacyTorrentJob").takeIf{it.isNotBlank()&&manifest.v1!=null}?.let{
                             seedRetainedMember(c,it,sha,selected,member,file,folder,::stop)
                         }
                         val allocated=if(file.isFile)runCatching{android.system.Os.stat(file.path).st_blocks*512L}.getOrDefault(0L)else 0L
                         require(folder.usableSpace>=member.size-allocated.coerceIn(0L,member.size)){"Insufficient private working space; existing pieces preserved"}
-                        val priorities=Array(native.numFiles()){if(it==selected)Priority.DEFAULT else Priority.IGNORE}
+                        val priorities=Array(native.numFiles()){if(it==mapped.index)Priority.DEFAULT else Priority.IGNORE}
                         session.download(native,folder,null,priorities,null,torrent_flags_t())
-                        var found=session.find(native.infoHash());var attempts=0
-                        while(found==null&&attempts++<100){active(::stop);TorrentTransfers.checkRoute(c);Thread.sleep(300);found=session.find(native.infoHash())}
+                        // This API's lookup uses a short protocol key. It is
+                        // only a locator: recheck the complete native hash
+                        // pair and actual selected-file mapping on the handle.
+                        val lookup=native.infoHashes().getBest()
+                        var found=session.find(lookup);var attempts=0
+                        while(found==null&&attempts++<100){active(::stop);TorrentTransfers.checkRoute(c);Thread.sleep(300);found=session.find(lookup)}
                         val torrent=checkNotNull(found);require(torrent.isValid());handle=torrent
+                        require(nativeMember(checkNotNull(torrent.torrentFile()),manifest,selected)==mapped)
                         if(session.isPaused)session.resume();torrent.resume()
                         var clock=TorrentPeerDiagnostics.ProgressClock(0L,android.os.SystemClock.elapsedRealtime())
                         while(true){
@@ -313,13 +370,13 @@ internal object TorrentV11Transport {
                         beat("verifying",wanted=member.size)
                         val review=TorrentQuarantineGate.preliminaryReview(file,member.path)
                         var last=android.os.SystemClock.elapsedRealtime()
-                        val digest=TorrentRelease.digest(file){
-                            active(::stop);val now=android.os.SystemClock.elapsedRealtime()
-                            if(now-last>=2000){beat("verifying",wanted=member.size);last=now}
-                        }
+                        val heartbeat={active(::stop);val now=android.os.SystemClock.elapsedRealtime()
+                            if(now-last>=2000){beat("verifying",wanted=member.size);last=now}}
+                        val digest=if(member.piecesRoot!=null)BencodedTorrentManifest.verifyFile(file,member,heartbeat)
+                            else TorrentRelease.digest(file,heartbeat)
                         require(file.length()==member.size)
                         write(proof(c,infoDigest,selected),JSONObject().put("infohash",info).put("infoDigest",infoDigest).put("descriptor",sha).put("index",selected)
-                            .put("path",member.path).put("bytes",member.size).put("sha256",digest).put("pieceVerified",true).put("seedingStopped",true)
+                            .put("path",member.path).put("nativePath",mapped.path).put("bep52Root",member.piecesRoot?:JSONObject.NULL).put("bytes",member.size).put("sha256",digest).put("pieceVerified",true).put("seedingStopped",true)
                             .put("review",review).put("malwareCleared",false))
                         JSONObject()
                         }finally{shutdown()}

@@ -788,6 +788,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             id.matches(Regex("pixiv:artwork:[1-9][0-9]*"))&&json(w.metadata).optString("site").equals("Pixiv",true)->id
             id.matches(Regex("x:post:[1-9][0-9]*"))&&w.members.all{it.id.startsWith("x:")}->id
             id.matches(Regex("torrent-v1:[0-9a-f]{40}:[0-9a-f]{64}"))&&json(w.metadata).optString("infoDigest")==id.substringAfterLast(':')->id
+            id.matches(Regex("torrent-v2:[0-9a-f]{64}:[0-9a-f]{64}"))&&id.split(':')[1]==id.substringAfterLast(':')&&
+                json(w.metadata).optString("infoDigest")==id.substringAfterLast(':')&&json(w.metadata).optString("infohash")==id.substringAfterLast(':')->id
             id.matches(Regex("bepis:[A-Za-z0-9_-]+"))&&json(w.metadata).optString("format")=="koikatsu-card"->id
             id.startsWith("sha256:")&&sha(id.substringAfter(':'))!=null&&w.members.size==1&&
                 sha(w.members.single().sha256)==id.substringAfter(':')->id

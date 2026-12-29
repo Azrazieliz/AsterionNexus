@@ -12,6 +12,7 @@ use super::*;
 #[path="sound_role_context.rs"]pub(crate) mod role_context;
 #[path="sound_goal_return.rs"]mod goal_return;
 #[path="sound_goal_reconsider.rs"]mod goal_reconsider;
+#[path="sound_phrase_lookahead.rs"]mod phrase_lookahead;
 #[path="sound_transition_draw.rs"]mod transition_draw;
 #[path="sound_harmonic_join.rs"]mod harmonic_join;
 #[path="sound_harmonic_continuity.rs"]mod harmonic_continuity;
@@ -135,6 +136,37 @@ impl NativeSession{
         if ids.len()>capacity{return Err("E_CAPACITY: complete phrase exceeds admitted Sound lexical head".into())}
         ids.resize(capacity,pad);
         Ok(Encoded{input:json!({"shape":[1,capacity],"dtype":"int32","values":ids}),targets})
+    }
+    /// Conditional lexical loss on the complete independently proposed
+    /// abstract section. Never score a target supplied by a source song.
+    fn original_phrase_loss(&self,layout:&Layout,ctx:&Value,prefix:&str,phrase:&str,b:&mut Budget<'_>,
+        call:&mut dyn FnMut(&str,Value,&mut Budget<'_>)->Result<Value>)->Result<f64>{
+        let full=self.sound_sequence_tokens(layout,&phrase_lookahead::join(prefix,phrase),layout.form,false,b)?;
+        let skip=if prefix.is_empty(){0}else{let prior=self.sound_sequence_tokens(layout,prefix,layout.form,false,b)?;
+            let n=prior.targets.len().saturating_sub(1);if full.targets.get(..n)!=Some(&prior.targets[..n]){return Err("E_CAPACITY: exact original phrase tokenizer prefix".into())}n};
+        let end=full.targets.len().checked_sub(1).filter(|n|*n>skip).ok_or("E_CAPACITY: complete original phrase suffix")?;
+        let mut input=ctx.clone();input["tokens"]=full.input;
+        let output=call("long-form",input,b)?;
+        evidence(&output["outputs"]["logits"],&full.targets[..end],layout.form,skip,b)
+    }
+    fn original_phrase_branch(&self,layout:&Layout,ctx:&Value,prefix:&str,options:&[&str],companion:Option<&ensemble_goal::Companion<'_>>,b:&mut Budget<'_>,
+        call:&mut dyn FnMut(&str,Value,&mut Budget<'_>)->Result<Value>)->Result<usize>{
+        let encoded=self.sound_sequence_tokens(layout,prefix,layout.form,false,b)?;
+        let row=encoded.targets.len().checked_sub(1).ok_or("E_MODEL: original next phrase prefix")?;
+        let mut inputs=ctx.clone();inputs["tokens"]=encoded.input;
+        let output=call("long-form",inputs,b)?;let logits=&output["outputs"]["logits"];let classes=dimension(&logits["shape"][2])?;
+        let start=row.checked_mul(classes).ok_or("E_LIMIT: original phrase logits")?;let end=start.checked_add(classes).ok_or("E_LIMIT: original phrase logits")?;
+        let values=logits["values"].as_array().and_then(|v|v.get(start..end)).filter(|_|logits["shape"]==json!([1,layout.form,classes])).ok_or("E_SHAPE: acquired next phrase logits")?;
+        let mut alternatives=Vec::new();let mut unique=std::collections::BTreeSet::new();
+        for (i,option) in options.iter().enumerate(){
+            let first=option.chars().next().ok_or("E_MODEL: abstract next phrase option")?;
+            let next=self.sound_sequence_tokens(layout,&format!("{prefix}{first}"),layout.form,false,b)?;
+            if next.targets.len()!=encoded.targets.len()+1||next.targets[..row]!=encoded.targets[..row]{return Err("E_CAPACITY: exact next phrase token branch".into())}
+            let id=next.targets[row];if !unique.insert(id){return Err("E_MODEL: next phrase branches share token".into())}
+            alternatives.push((i,values.get(id).and_then(Value::as_f64).filter(|v|v.is_finite()).ok_or("E_NUMERIC: original next branch score")?));
+        }
+        if let Some(companion)=companion{alternatives=companion.adjust(options,&alternatives)?.0;}
+        Ok(alternatives.iter().max_by(|a,z|a.1.total_cmp(&z.1).then(z.0.cmp(&a.0))).ok_or("E_MODEL: acquired next phrase possibilities")?.0)
     }
     fn sound_sequence_layout(&self,b:&mut Budget<'_>)->Result<Layout>{
         let manifest=&self.source.reader.manifest().manifest;
@@ -446,6 +478,8 @@ impl NativeSession{
             if q.get("goalVocabularyPolicy").is_some()&&!expressive{return Err("E_SCOPE: exact acquired expressive Sound goal vocabulary".into())}
             let original_draw=goal_draw::Draw::open(q,previous.len())?;
             let companion=ensemble_goal::Companion::open(q,previous.len())?;
+            let lookahead=phrase_lookahead::Request::open(q,rate as u64,previous.len())?;
+            if lookahead.is_some()&&(!harmonic||original_draw.is_none()){return Err("E_SCOPE: acquired whole-form original phrase lookahead".into());}
             if companion.is_some()&&(!expressive||original_draw.is_none()){return Err("E_SCOPE: ensemble companion requires seeded acquired expressive goals".into())}
             if original_draw.is_some()&&!expressive{return Err("E_SCOPE: seeded original Sound goals require expressive vocabulary".into())}
             let mut branch_calls=0usize;let mut observed_branch_work=0u64;let mut observed_branch_wire=0u64;
@@ -530,12 +564,64 @@ impl NativeSession{
             drop(choice);
             if let Some(draw)=&original_draw{result["goalSampling"]=draw.receipt();}
             if let Some(companion)=&companion{result["ensembleCompanion"]=companion.receipt();}
+            let mut lookahead_measured=false;
+            if let Some(request)=&lookahead{
+                let proposal=operative::field(&result,"goal")?.to_owned();
+                let seed=operative::field(&q["goalSampling"],"seed")?;
+                if whole_applied&&self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/complete-original-direction-likelihood",layout.label)){
+                    if let Some(alternate)=phrase_lookahead::alternative(&previous,&proposal,seed,layout.score.saturating_sub(35),companion.is_some()){
+                        if let Some(suffix)=phrase_lookahead::common(&previous,&proposal,&alternate,layout.form){
+                            let reserve=if q.get("goalReturn").is_some()&&previous.len()>=2{3u64}else{1u64};
+                            // Two current complete losses, four next-level
+                            // and dynamics branches, two complete future
+                            // losses and one acquired next-period encoder.
+                            // Do not sacrifice the mandatory final score.
+                            let required=9u64.saturating_add(reserve);
+                            if observed_branch_work>0&&observed_branch_work.saturating_mul(required)<=b.limits.work.saturating_sub(b.work)&&
+                                observed_branch_wire.saturating_mul(required).saturating_add(8192)<=b.limits.output_bytes.saturating_sub(b.output_bytes){
+                                let limits=b.limits.clone();b.limits.work=limits.work.saturating_sub(observed_branch_work.saturating_mul(reserve));
+                                b.limits.output_bytes=limits.output_bytes.saturating_sub(observed_branch_wire.saturating_mul(reserve).saturating_add(8192));
+                                let attempt=(||->Result<((phrase_lookahead::Measure,String),(phrase_lookahead::Measure,String))>{
+                                    let next_role=request.role.map(|row|role_context::Context::lesson(row,rate as u64)).transpose()?;
+                                    let authored=next_role.as_ref().map(|role|role.apply(prompt));
+                                    let text=request.clock.context(authored.as_deref().unwrap_or(prompt));
+                                    let program=self.sound_sequence_program(&format!("owned/{}/whole-form-context",layout.label),b)?;
+                                    let (floor,merges)=brief_room(&program,layout.context)?;
+                                    if text.len()>floor{
+                                        if !merges{return Err("E_CAPACITY: complete original next phrase context".into());}
+                                        let mut numeric=crate::owned_inference::Budget::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
+                                        let ids=crate::owned_decode::literal_observed_tokens(text.as_bytes(),&program["tokenizer"],&mut numeric,b.cancellation())?;
+                                        b.record_observed(numeric.work,0,false)?;if ids.len()>floor+2{return Err("E_CAPACITY: complete original next phrase context".into());}
+                                    }
+                                    let next_ctx=context(call("whole-form-context",json!({"text":text}),b)?,layout)?;
+                                    let mut arm=|goal:&str|->Result<(phrase_lookahead::Measure,String)>{
+                                        let current=self.original_phrase_loss(layout,&ctx,&suffix,goal,b,&mut call)?;
+                                        let prefix=phrase_lookahead::join(&suffix,goal);let opening=phrase_lookahead::join(&prefix,"Sound, ");
+                                        let level=self.original_phrase_branch(layout,&next_ctx,&opening,phrase_lookahead::LEVELS,request.companion.as_ref(),b,&mut call)?;
+                                        let dynamics_prefix=format!("{opening}{}, ",phrase_lookahead::LEVELS[level]);
+                                        let dynamic=self.original_phrase_branch(layout,&next_ctx,&dynamics_prefix,phrase_lookahead::DYNAMICS,request.companion.as_ref(),b,&mut call)?;
+                                        let next=phrase_lookahead::next_phrase(goal,level,dynamic)?;
+                                        let future=self.original_phrase_loss(layout,&next_ctx,&prefix,&next,b,&mut call)?;
+                                        Ok((phrase_lookahead::Measure{current,future},next))
+                                    };
+                                    let base=arm(&proposal)?;let candidate=arm(&alternate)?;Ok((base,candidate))
+                                })();b.limits=limits;
+                                let (base,challenger)=match attempt{Ok((a,z))=>{lookahead_measured=true;(Some(a),Some(z))},
+                                    Err(e) if ["E_RESOURCE","E_BUDGET","E_CAPACITY"].iter().any(|v|e.to_string().contains(v))=>{b.check()?;(None,None)},Err(e)=>return Err(e)};
+                                let (goal,proof)=phrase_lookahead::decision(&proposal,&alternate,base,challenger,request.next)?;
+                                result["goal"]=json!(goal);result["phraseLookahead"]=proof;
+                            }
+                        }
+                    }
+                }
+                if result.get("phraseLookahead").is_none(){result["phraseLookahead"]=json!({"policy":phrase_lookahead::POLICY,"nextPosition":request.next,"state":"not-admitted","selectedGoal":proposal,"claimsObservedFuture":false,"nextGoalCommitted":false,"sourceMusicUsed":false,"sourceEventsTransferred":false,"independentMusicalQualityAccepted":false});}
+            }
             // First-token branching proposes a whole native acoustic goal.
             // For an independently invented v11 direction, compare one
             // complete alternate clause under the same signed context when
             // the actual measured phone budget can support both forwards.
             // Multi-role companion decisions retain their own live costs.
-            if original_draw.is_some()&&companion.is_none()&&original_role.is_none()&&
+            if !lookahead_measured&&original_draw.is_some()&&companion.is_none()&&original_role.is_none()&&
                 self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/complete-original-direction-likelihood",layout.label)){
                 let proposal=operative::field(&result,"goal")?.to_owned();
                 let seed=operative::field(&q["goalSampling"],"seed")?;
@@ -634,6 +720,10 @@ impl NativeSession{
                 };
                 let (goal,receipt)=goal_return::choose(&previous,&proposal,&request["eligibleSections"],layout.score.saturating_sub(35),layout.form,&mut evaluate)?;
                 drop(evaluate);result["goal"]=json!(goal);result["originalReturn"]=receipt;
+            }
+            if let Some(proof)=result.get("phraseLookahead"){
+                let survived=proof["selectedGoal"]==result["goal"];
+                result["phraseLookahead"]["finalGoalSurvived"]=json!(survived);
             }
             let tokens=self.sound_sequence_tokens(layout,operative::field(&result,"goal")?,layout.score,false,b)?;
             ctx["tokens"]=tokens.input;

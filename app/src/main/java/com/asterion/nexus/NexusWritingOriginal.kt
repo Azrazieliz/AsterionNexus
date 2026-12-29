@@ -21,7 +21,7 @@ import java.util.zip.ZipFile
  * Original bytes, exact chapter membership and projected offsets stay bound. */
 internal object NexusWritingOriginal {
     private val p=NexusCorpusProtocol
-    data class Projection(val file:File,val sha:String,val bytes:Long)
+    data class Projection(val file:File,val sha:String,val bytes:Long,val languageReceipt:JSONObject?=null)
     private data class Stamp(val device:Long,val inode:Long,val length:Long,val modified:Long,val changed:Long,val mNs:Long,val cNs:Long)
     private val checked=java.util.concurrent.ConcurrentHashMap<String,Pair<String,Stamp>>()
     private fun stamp(file:File):Stamp{
@@ -42,7 +42,7 @@ internal object NexusWritingOriginal {
     fun retained(c:Context,sha:String,extent:Long,mime:String,signal:CancellationSignal):Projection?{
         val base=folder(c,sha);val index=NexusPhoneReview.load(AtomicFile(File(base,"projection.json")))?:return null
         require(index.getString("originalSha256")==sha&&index.getLong("originalBytes")==extent&&index.getString("mime")==mime)
-        val projection=Projection(File(base,"ordered.txt"),index.getString("sha256"),index.getLong("bytes"))
+        val projection=Projection(File(base,"ordered.txt"),index.getString("sha256"),index.getLong("bytes"),index.optJSONObject("latinLanguageReceipt"))
         verify(projection,signal)
         return projection
     }
@@ -53,10 +53,13 @@ internal object NexusWritingOriginal {
             require(extent<=NexusPhoneBudget.spendable(base)){"Free storage to read this exact written original."}
             receive(original);require(NexusOriginalStore.matches(original,extent,sha){signal.throwIfCanceled()})
             val segments=JSONArray();val hash=MessageDigest.getInstance("SHA-256");var bytes=0L
+            var language:NexusLatinLanguageLearning.Collector?=null
             FileOutputStream(scratch).use{out->
                 fun emit(raw:ByteArray){signal.throwIfCanceled();require(raw.size.toLong()<=NexusPhoneBudget.spendable(base));out.write(raw);hash.update(raw);bytes+=raw.size}
                 if(mime=="application/epub+zip"){
-                    ZipFile(original).use{zip->BookArchive(c,Uri.fromFile(original),true,null,BookArchive.DescriptorSource{ParcelFileDescriptor.open(original,ParcelFileDescriptor.MODE_READ_ONLY)}).use{book->
+                    ZipFile(original).use{zip->
+                        language=NexusLatinLanguageLearning.witness(c,zip,sha,signal)?.let{NexusLatinLanguageLearning.Collector(sha,it)}
+                        BookArchive(c,Uri.fromFile(original),true,null,BookArchive.DescriptorSource{ParcelFileDescriptor.open(original,ParcelFileDescriptor.MODE_READ_ONLY)}).use{book->
                         for(i in 0 until book.chapterCount()){
                             signal.throwIfCanceled();val member=book.chapterMember(i);val entry=checkNotNull(zip.getEntry(member))
                             val raw=zip.getInputStream(entry).use{NexusEpubSourceSlices.markup(entry,member,entry.size,entry.crc,null,it,{signal.isCanceled})}
@@ -64,7 +67,8 @@ internal object NexusWritingOriginal {
                             val doc=Jsoup.parse(String(raw,Charsets.UTF_8));doc.select("script,style,svg,noscript").remove()
                             val text=doc.body().wholeText();val literal=p.utf8(text)
                             if(literal.isNotEmpty()){
-                                if(bytes>0)emit(p.utf8("\n\n"))
+                                if(bytes>0){emit(p.utf8("\n\n"));language?.consume("\n\n",signal::throwIfCanceled)}
+                                language?.consume(text,signal::throwIfCanceled)
                                 val start=bytes;emit(literal);segments.put(JSONObject().put("chapter",i).put("member",member).put("memberSha256",sourceHash).put("offset",start).put("bytes",literal.size).put("literalSha256",p.digest(text)))
                             }
                         }
@@ -83,7 +87,9 @@ internal object NexusWritingOriginal {
             require(bytes>1){"This written original contains no usable text continuation."}
             val projection=p.hex(hash.digest());val final=File(base,"ordered.txt")
             java.nio.file.Files.move(scratch.toPath(),final.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-            NexusPhoneReview.save(AtomicFile(File(base,"projection.json")),JSONObject().put("originalSha256",sha).put("originalBytes",extent).put("mime",mime).put("sha256",projection).put("bytes",bytes).put("chapters",segments))
+            NexusPhoneReview.save(AtomicFile(File(base,"projection.json")),JSONObject().put("originalSha256",sha).put("originalBytes",extent).put("mime",mime).put("sha256",projection).put("bytes",bytes).put("chapters",segments).apply{
+                language?.receipt(projection)?.let{put("latinLanguageReceipt",it)}
+            })
             return checkNotNull(retained(c,sha,extent,mime,signal))
         }finally{original.delete();scratch.delete()}
     }

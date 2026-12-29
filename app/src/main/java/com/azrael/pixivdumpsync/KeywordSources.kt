@@ -77,9 +77,10 @@ internal class PublicWebFailure(val problem: PublicWebProblem) : IllegalStateExc
 
 object KeywordSources {
     private const val PREFS="asterion_keyword_sources"
-    // The owner explicitly rejected these publishers. Discovery across the
-    // open web must not add them back, even if a search index finds them.
-    // Historical download records and unrelated video adapters are unchanged.
+    // Retired dedicated entry discovery remains separate from the generic
+    // public search. A result in public search is not registration or an
+    // automatic acquisition obligation. Historical dedicated routes retain
+    // their previous deliberate removal policy.
     private val rejectedDiscoveryHosts=setOf(
         "spankbang.com","thisvid.com","manyvids.com")
     internal fun eligibleDiscoveryUrl(value:String):Boolean {
@@ -554,7 +555,11 @@ object KeywordSources {
             domain.endsWith(".internal")||domain.endsWith(".home.arpa")||
             domain.matches(Regex("[0-9.]+"))||
             domain in setOf("bing.com","google.com","duckduckgo.com","yahoo.com","brave.com")||
-            (domain.endsWith(".bing.com")||domain.endsWith(".brave.com"))||!eligibleDiscoveryUrl(candidate))return null
+            (domain.endsWith(".bing.com")||domain.endsWith(".brave.com"))||!SearchRanking.validUrl(candidate))return null
+        // The general index discovers public publisher pages, not enabled
+        // entries. Legacy provider retirement remains authoritative for
+        // automatic registration and retired dedicated workers; it cannot
+        // erase a valid public search result or an explicitly chosen work.
         return candidate
     }
 

@@ -232,6 +232,17 @@ internal object NexusDownloadV11Web : Adapter {
             return rendered
         }
         require(AdaptiveProviderUrl.sameSelection(address,static.location())){"Publisher did not return this catalogue or work"}
+        if(NexusDownloadV11BrowserBlob.hasDeclaration(static)){
+            val exact=NexusDownloadV11BrowserBlob.observe(static).map{it.spec}.toSet()
+            val normal=selectedMembers(static,source,recipe(source)).map{it.key}.toSet()
+            if(exact.isNotEmpty()){
+                val live=try{NexusDownloadV11Rendered.page(context,source.url,address,stop){doc->
+                    NexusDownloadV11BrowserBlob.observe(doc).map{it.spec}.toSet().containsAll(exact)&&
+                        selectedMembers(doc,source,recipe(source)).map{it.key}.toSet().containsAll(normal)
+                }}catch(e:Exception){active(stop);null}
+                if(live!=null)return live
+            }
+        }
         if(ready!=null&&!ready(static)){
             val rendered=try{NexusDownloadV11Rendered.page(context,source.url,address,stop,ready)}
             catch(e:Exception){active(stop);throw e}
@@ -374,7 +385,7 @@ internal object NexusDownloadV11Web : Adapter {
 
     internal data class Candidate(val locator:String,val key:String,val mime:String,val sourcePage:String,val bytes:Long?,val sha:String?,
                                  val label:String?,val role:String?,val language:String?,val duration:Double?,val relativePath:String?=null,val volumeOrdinal:Int?=null,val version:String?=null,val resourceIdentity:String?=null,val requiredRelativePath:Boolean=true,
-                                 val width:Int?=null,val height:Int?=null,val observedTag:String?=null,val audioFacts:String?=null,val languageAttested:Boolean=false,val languageConflict:Boolean=false)
+                                 val width:Int?=null,val height:Int?=null,val observedTag:String?=null,val audioFacts:String?=null,val languageAttested:Boolean=false,val languageConflict:Boolean=false,val browserBlob:String?=null)
     /** HTML source children are alternative encodings of one media
      * element, not additional works. Prefer actual declared dimensions,
      * bitrate and the browser's original order when those are unavailable.
@@ -511,6 +522,14 @@ internal object NexusDownloadV11Web : Adapter {
                     element.attr("rel").split(Regex("\\s+")).any{it.equals("original",true)}||element.hasAttr("data-original-url")||
                     element.hasAttr("data-download-url")||element.hasAttr("data-file-url"),
                 languageAttested=captureBookLanguage&&tag=="a"&&element.attr("hreflang").isNotBlank())
+        }
+        if(NexusDownloadV11Rendered.liveEvidence(doc))for(actual in NexusDownloadV11BrowserBlob.observe(doc)){
+            val spec=actual.spec
+            if(result.containsKey(spec.key)||actual.href in locators)continue
+            result[spec.key]=Candidate(actual.href,spec.key,spec.mime,spec.page,spec.bytes,spec.sha,spec.name,"original",
+                actual.language,null,version=spec.revision.takeIf{it.isNotBlank()},languageAttested=captureBookLanguage&&actual.language!=null,
+                browserBlob=spec.wire().toString())
+            locators.add(actual.href)
         }
         return result.values.toList()
     }
@@ -652,9 +671,10 @@ internal object NexusDownloadV11Web : Adapter {
         c.width?.let{metadata.put("width",it)}
         c.height?.let{metadata.put("height",it)}
         c.observedTag?.let{metadata.put("observedTag",it)}
+        c.browserBlob?.let{metadata.put("explicitBrowserBlob",JSONObject(it))}
         if(source.module=="Books"&&(c.languageAttested||c.languageConflict))NexusDownloadV11BookLanguage.memberEvidence(identity,if(transient)c.sourcePage else c.locator,c.key,c.sourcePage,c.language,c.languageConflict)?.let{metadata.put("sourceLanguageEvidence",it)}
         return Member(identity,if(transient)c.sourcePage else c.locator,name,if(manifest(c.mime))"video/mp4" else c.mime,c.bytes.takeUnless{manifest(c.mime)},c.sha.takeUnless{manifest(c.mime)},
-            if(manifest(c.mime))"segment-video" else if(transient)"web-refresh" else "direct",metadata.toString(),relative)
+            if(c.browserBlob!=null)"browser-blob" else if(manifest(c.mime))"segment-video" else if(transient)"web-refresh" else "direct",metadata.toString(),relative)
     }
     private fun matchQuery(work:Work,query:String?):Boolean{
         if(query.isNullOrBlank())return true
@@ -664,9 +684,17 @@ internal object NexusDownloadV11Web : Adapter {
         return query.lowercase(Locale.ROOT).replace(Regex("\\s+\\+\\s+")," ").split(Regex("\\s+")).filter(String::isNotBlank).all{text.contains(it)}
     }
     private fun inspect(context:Context,source:Source,card:Card,r:JSONObject,recipes:NexusDownloadV11RecipeMemory.Session,stop:()->Boolean):Work{
-        val firstObserved=page(context,source,card.url,stop){doc->
+        var firstObserved=page(context,source,card.url,stop){doc->
             selectedMembers(doc,source,r).isNotEmpty()||subjects(doc).isNotEmpty()||
                 NexusDownloadV11Rendered.positiveEvidence(doc)
+        }
+        if(!NexusDownloadV11Rendered.liveEvidence(firstObserved)&&selectedMembers(firstObserved,source,r).isEmpty()&&
+            !(source.module=="Books"&&NexusDownloadV11AdaptiveBook.hasRoster(firstObserved,subjects(firstObserved)))&&
+            SiteSession.bound(context,card.url)){
+            val live=try{NexusDownloadV11Rendered.page(context,source.url,card.url,stop){doc->
+                NexusDownloadV11BrowserBlob.observe(doc).isNotEmpty()&&selectedMembers(doc,source,r).isNotEmpty()
+            }}catch(e:Exception){active(stop);null}
+            if(live!=null)firstObserved=live
         }
         val observedBook=source.module=="Books"&&NexusDownloadV11AdaptiveBook.hasRoster(firstObserved,subjects(firstObserved))
         val first=if(!observedBook&&opt(r,"memberNextSelector")==null)improvePagination(context,source,firstObserved,r,false,stop) else firstObserved
@@ -701,12 +729,13 @@ internal object NexusDownloadV11Web : Adapter {
         val observed=linkedMapOf<String,Candidate>();val visited=hashSetOf<String>();val locators=hashSetOf<String>()
         val pageMembership=hashSetOf<String>()
         var current:Document?=first
-        var blocked=false
+        var blocked=false;var unresolvedBlob=false
         while(current!=null){
             active(stop)
             val doc=checkNotNull(current)
             if(!visited.add(doc.location())){blocked=true;break}
             val actual=selectedMembers(doc,source,r)
+            if(NexusDownloadV11BrowserBlob.unresolved(doc)){blocked=true;unresolvedBlob=true}
             val signature=digest(actual.joinToString("\n"){it.key})
             if(actual.isEmpty()||!pageMembership.add(signature)){blocked=true;break}
             for(item in actual){
@@ -765,7 +794,7 @@ internal object NexusDownloadV11Web : Adapter {
                 }
                 visited.addAll(native.pages)
                 adaptiveAuthority=observed.size==native.originals.size&&observed.isNotEmpty()
-                if(adaptiveAuthority){active(stop);recipes.album(native.recipe,native.promoteRecipe);blocked=false}
+                if(adaptiveAuthority){active(stop);recipes.album(native.recipe,native.promoteRecipe);if(!unresolvedBlob)blocked=false}
             }
         }
         val candidates=observed.values.toList()
@@ -780,7 +809,10 @@ internal object NexusDownloadV11Web : Adapter {
             .put("publisherPages",JSONArray(visited.toList()))
         // A declared selected roster, exact explicit count or trusted site
         // recipe may establish completeness. A thumbnail-only page never can.
-        val selectedRoster=entities.any{objects(it.opt("hasPart")).isNotEmpty()||objects(it.opt("associatedMedia")).isNotEmpty()||types(it).any{type->type in mediaTypes}&&opt(it,"contentUrl")!=null}
+        val blobSpecs=candidates.mapNotNull{item->item.browserBlob?.let{NexusDownloadV11BrowserBlob.from(JSONObject(it))}}
+        val declaredBlobRoster=NexusDownloadV11Rendered.liveEvidence(first)&&visited.size==1&&blobSpecs.size==candidates.size&&
+            NexusDownloadV11BrowserBlob.declaredComplete(first,blobSpecs)
+        val selectedRoster=declaredBlobRoster||entities.any{objects(it.opt("hasPart")).isNotEmpty()||objects(it.opt("associatedMedia")).isNotEmpty()||types(it).any{type->type in mediaTypes}&&opt(it,"contentUrl")!=null}
         val authority=r.optBoolean("completeInventory")||selectedRoster||
             (adaptiveAuthority&&(source.module!="Cosplays"||first.select("video,source[type^=video],[data-video-count]").isEmpty()))||expectedTotal!=null||
             (source.module=="Cosplays"&&expectedPhotos!=null&&expectedVideos!=null)
@@ -1442,6 +1474,30 @@ internal object NexusDownloadV11Web : Adapter {
         require(member.id in work.members.map(Member::id)&&destination.canonicalFile==destination.absoluteFile&&destination.parentFile?.isDirectory==true)
         if(SiteSession.explicitlyDisconnected(context,source.url))throw IOException("Website session has been disconnected")
         val allowRetiredOriginal=retiredSelection(context,source,work)
+        if(member.method=="browser-blob"){
+            val details=JSONObject(member.metadata)
+            val spec=details.optJSONObject("explicitBrowserBlob")?.let(NexusDownloadV11BrowserBlob::from)
+                ?:throw IOException("Selected explicit browser attachment has no stable source proof")
+            require(work.members.singleOrNull{it.id==member.id}==member&&spec.page==member.url&&spec.page==opt(details,"sourcePage")&&
+                spec.key==opt(details,"memberKey")&&spec.mime==member.mime&&spec.bytes==member.bytes&&spec.sha==member.sha256&&
+                AdaptiveProviderUrl.samePublisher(source.url,spec.page)){"Explicit browser attachment identity changed"}
+            if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(spec.page)||com.azrael.pixivdumpsync.ProviderRetirement.isRetired(source.url))
+                require(allowRetiredOriginal(spec.page)){"Historical website entry is not an authorized registered or explicitly selected source"}
+            return NexusDownloadV11BrowserBlob.read(context,source.url,spec,destination,stop){file->
+                when{
+                    member.mime=="text/plain"->NexusDownloadV11WrittenText.verify(file,stop)
+                    member.mime in NexusDownloadV11WrittenProse.mimes->{
+                        require(work.module=="Books"&&JSONObject(work.metadata).optString("bookFormat")=="written"&&NexusDownloadV11WrittenProse.matches(member.name,member.mime))
+                        NexusDownloadV11WrittenProse.verify(file,member.mime,stop)
+                    }
+                    else->{
+                        val media=MediaRef(SourceId.ADAPTIVE,member.id,work.id,details.optInt("index"),spec.page,spec.page,spec.page,
+                            member.mime,kind(member.mime),expectedOriginalBytes=spec.bytes)
+                        verifyPayload(file,media,member.mime,stop)
+                    }
+                }
+            }
+        }
         val landing=currentLocator(context,source,member,stop)
         val details=JSONObject(member.metadata)
         val publisherReferer=opt(details,"referer")?:opt(JSONObject(work.metadata),"workUrl")?:source.url

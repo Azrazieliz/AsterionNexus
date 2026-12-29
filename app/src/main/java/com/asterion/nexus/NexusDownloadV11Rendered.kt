@@ -32,6 +32,8 @@ import java.util.concurrent.atomic.AtomicReference
  * enters the same catalogue adapter. */
 internal object NexusDownloadV11Rendered {
     private const val CHUNK_CHARS=32*1024
+    private val observed=java.util.WeakHashMap<Document,Boolean>()
+    internal fun liveEvidence(doc:Document)=synchronized(observed){observed.containsKey(doc)}
     private const val TIMEOUT=40_000L
     data class Viewport(val top:Long,val extent:Long,val height:Long)
     private const val SCROLL_EXCLUDED="aside,.related,.recommended,.recommendations,.preview,.trailer,.ads,.advertisement,[data-ad],.carousel,.slider,[hidden]"
@@ -132,8 +134,17 @@ internal object NexusDownloadV11Rendered {
     fun scrollPage(context:Context,publisher:String,address:String,stop:()->Boolean,ready:(Document)->Boolean,
                    observeViewport:(Document,Viewport?)->Boolean):Document?=
         observePage(context,publisher,address,stop,ready,observeViewport)
+    /** Only the explicit Blob receiver consumes this exact live browser.
+     * Its bounded evaluator is not exposed as a general automation tool. */
+    internal fun explicitBlob(context:Context,publisher:String,spec:NexusDownloadV11BrowserBlob.Spec,part:File,stop:()->Boolean){
+        val result=observePage(context,publisher,spec.page,stop,{doc->NexusDownloadV11BrowserBlob.observe(doc).count{it.spec==spec}==1},null){
+            doc,evaluate,live->NexusDownloadV11BrowserBlob.consumeLive(spec,doc,part,stop,evaluate,live)
+        }
+        if(result==null)throw IOException("Selected browser attachment has no connected publisher session")
+    }
     private fun observePage(context:Context,publisher:String,address:String,stop:()->Boolean,ready:(Document)->Boolean,
-                            observeViewport:((Document,Viewport?)->Boolean)?):Document?{
+                            observeViewport:((Document,Viewport?)->Boolean)?,
+                            consumeBlob:((Document,(String)->Any?,()->Unit)->Unit)?=null):Document?{
         active(stop)
         val app=context.applicationContext
         if(!AdaptiveProviderUrl.samePublisher(publisher,address)||!SiteSession.bound(app,address)||
@@ -313,6 +324,15 @@ internal object NexusDownloadV11Rendered {
                         requireLive();route.checkCurrent()
                         if(!SiteSession.bound(app,address)||SiteSession.explicitlyDisconnected(app,address))
                             throw IOException("Publisher session was disconnected during catalogue observation")
+                        if(consumeBlob!=null){
+                            fun bound(){
+                                requireLive();route.checkCurrent();route.requireSameRoute(address)
+                                if(!SiteSession.bound(app,address)||SiteSession.explicitlyDisconnected(app,address))
+                                    throw IOException("Selected publisher session was disconnected during original transfer")
+                            }
+                            consumeBlob(checkNotNull(previous),::evaluate,::bound)
+                            bound();return previous
+                        }
                         if(observeViewport==null)return previous
                         val rawViewport=evaluate("""(function(){const s=document.scrollingElement;if(!s)return null;
                             return {top:Math.max(0,Math.floor(s.scrollTop)),extent:Math.floor(s.scrollHeight),height:Math.floor(s.clientHeight)};})()""") as? JSONObject
@@ -335,6 +355,7 @@ internal object NexusDownloadV11Rendered {
                     val doc=AdaptiveCatalogueResources.withAdmission(maxOf(stage.length(),Math.multiplyExact(length,2L)),tags){Jsoup.parse(stage,"UTF-8",address)}
                     if(com.asterion.videoflow.WebDiscovery.accessChallenge(doc))
                         throw IOException("Publisher browser requires verification; reconnect only through its authorized interface")
+                    synchronized(observed){observed[doc]=true}
                     if(ready(doc)){previousDigest=seal;previous=doc}else{previousDigest=null;previous=null}
                     if((hadPrevious||previous==null)&&android.os.SystemClock.elapsedRealtime()>=stableDeadline)
                         throw IOException("Publisher rendered catalogue did not expose a stable selected page")

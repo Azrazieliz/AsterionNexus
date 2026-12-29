@@ -10,18 +10,23 @@ import org.json.JSONObject
  * and must not be discarded solely for that missing independent capability.
  */
 internal object NexusEnglishAuthority {
-    const val POLICY="source-attested-or-native-english-target/1"
+    const val POLICY="source-attested-or-native-english-target/2"
 
-    data class Counts(val attested:Long=0,val ownerTargets:Long=0,val labels:Long=0) {
+    data class Counts(val attested:Long=0,val ownerTargets:Long=0,val labels:Long=0,val nativeLatin:Long=0,
+                      val nativeLatinWindows:Long=0) {
         operator fun plus(other:Counts)=Counts(Math.addExact(attested,other.attested),
-            Math.addExact(ownerTargets,other.ownerTargets),Math.addExact(labels,other.labels))
-        operator fun minus(other:Counts)=Counts(attested-other.attested,ownerTargets-other.ownerTargets,labels-other.labels)
+            Math.addExact(ownerTargets,other.ownerTargets),Math.addExact(labels,other.labels),
+            Math.addExact(nativeLatin,other.nativeLatin),Math.addExact(nativeLatinWindows,other.nativeLatinWindows))
+        operator fun minus(other:Counts)=Counts(attested-other.attested,ownerTargets-other.ownerTargets,labels-other.labels,
+            nativeLatin-other.nativeLatin,nativeLatinWindows-other.nativeLatinWindows)
         fun json()=JSONObject().put("sourceAttestedOccurrences",attested)
             .put("exactApprovedTargetOccurrences",ownerTargets).put("languageIndeterminateLabels",labels)
+            .put("nativeQualifiedLatinEnglishOccurrences",nativeLatin).put("nativeQualifiedLatinEnglishWindows",nativeLatinWindows)
         companion object{
             fun read(row:JSONObject)=Counts(row.getLong("sourceAttestedOccurrences"),
-                row.getLong("exactApprovedTargetOccurrences"),row.getLong("languageIndeterminateLabels")).also{
-                require(it.attested>=0&&it.ownerTargets>=0&&it.labels>=0)
+                row.getLong("exactApprovedTargetOccurrences"),row.getLong("languageIndeterminateLabels"),
+                row.optLong("nativeQualifiedLatinEnglishOccurrences"),row.optLong("nativeQualifiedLatinEnglishWindows")).also{
+                require(it.attested>=0&&it.ownerTargets>=0&&it.labels>=0&&it.nativeLatin>=0&&it.nativeLatinWindows>=0)
             }
         }
     }
@@ -38,7 +43,7 @@ internal object NexusEnglishAuthority {
         return value.none{it.isWhitespace()||it in ".!?;:…。！？"}
     }
 
-    class Ledger(val approved:Set<String> = emptySet()){
+    class Ledger(val approved:Set<String> = emptySet(),val verifier:NexusLatinLanguageLearning.Verifier?=null){
         var counts=Counts();private set
         fun merge(other:Counts){counts+=other}
         fun observe(text:String,inline:String?,edition:String?,structuralLabel:Boolean=false,isolatedAtom:Boolean=false){
@@ -47,6 +52,17 @@ internal object NexusEnglishAuthority {
             val explicit=NexusBookEnglishStaging.language(inline.orEmpty())
             val authority=explicit?:edition
             if(literal in approved){counts+=Counts(ownerTargets=1);return}
+            // A qualified locally acquired classifier may contradict an
+            // attestation only on actual supported-length passage windows.
+            // Short names, labels and unknown/ambiguous windows abstain.
+            val inferred=if(structuralLabel||isolatedAtom&&label(literal,false))null else verifier?.identify(literal)
+            if(inferred!=null&&inferred.observedLanguages.any{it!="en"})
+                throw NexusBookEnglishStaging.Incomplete("Independently held-out qualified native language evidence contradicts English in this readable passage")
+            if(inferred?.language=="en"&&(authority==null||authority=="en")){
+                counts+=Counts(nativeLatin=1,nativeLatinWindows=inferred.qualified.toLong())
+                if(authority=="en")counts+=Counts(attested=1)
+                return
+            }
             if(authority=="en"){counts+=Counts(attested=1);return}
             // A genuinely typed name/title/heading is not automatically
             // foreign prose. An explicitly foreign-language body utterance,
@@ -58,12 +74,23 @@ internal object NexusEnglishAuthority {
                 "Readable Latin-script wording is attested as '$authority', not English; no compatible Latin-language translation verifier is available"
                 else "Readable Latin-script wording has no exact English language attestation or supported native translation")
         }
+        fun nativeTarget(text:String,retain:Boolean){
+            val result=verifier?.identify(text)?:return
+            if(result.observedLanguages.any{it!="en"})
+                throw NexusBookEnglishStaging.Incomplete("Native English-target wording contradicts an independently qualified local language representation")
+            if(retain&&result.language=="en")
+                counts+=Counts(nativeLatin=1,nativeLatinWindows=result.qualified.toLong())
+        }
         fun receipt(nativeTargets:Long=0,approvedTranslations:Long=0)=counts.json()
             .put("policy",POLICY).put("nativeEnglishTargetOccurrences",nativeTargets)
             .put("approvedTranslationOccurrences",approvedTranslations)
             .put("independentLatinLanguageVerification",false)
-            .put("qualifiedSourceOrTargetAuthority",counts.attested>0||nativeTargets>0||counts.ownerTargets>0||approvedTranslations>0)
+            .put("nativeQualifiedLatinInferenceUsed",counts.nativeLatin>0)
+            .put("nativeLatinModelRevision",verifier?.revision?:JSONObject.NULL)
+            .put("nativeLatinInferenceScope","complete-passage-window-consensus-when-qualified")
+            .put("qualifiedSourceOrTargetAuthority",counts.attested>0||nativeTargets>0||counts.ownerTargets>0||approvedTranslations>0||counts.nativeLatin>0)
             .put("languageConclusion",when{
+                counts.nativeLatin>0->"heldout-qualified-native-Latin-English-evidence-with-scoped-source-or-target-authority"
                 counts.attested>0&&nativeTargets>0->"source-attested-English-and-native-English-target"
                 nativeTargets>0->"native-English-target"
                 counts.attested>0->"source-attested-English"

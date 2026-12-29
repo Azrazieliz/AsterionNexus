@@ -28,6 +28,12 @@ fn clauses(goal:&str)->Option<Vec<&str>>{
 /// to the preceding section if the level changes. This is a new candidate,
 /// not an assertion that the changed direction is artistic improvement.
 pub(super) fn rival(goal:&str,previous:&[String],seed:&str,capacity:usize)->Option<String>{
+    rival_mode(goal,previous,seed,capacity,false)
+}
+pub(super) fn rival_preserving_ensemble(goal:&str,previous:&[String],seed:&str,capacity:usize)->Option<String>{
+    rival_mode(goal,previous,seed,capacity,true)
+}
+fn rival_mode(goal:&str,previous:&[String],seed:&str,capacity:usize,ensemble:bool)->Option<String>{
     let rows=clauses(goal)?;
     let prior=previous.last().and_then(|s|clauses(s)).and_then(|r|LEVEL.iter().position(|v|*v==r[1]));
     let mut candidates=Vec::new();
@@ -35,7 +41,7 @@ pub(super) fn rival(goal:&str,previous:&[String],seed:&str,capacity:usize)->Opti
         let text=parts.join(", ");
         if text!=goal&&text.len()+2<=capacity&&!candidates.contains(&text){candidates.push(text);}
     };
-    for (i,&level) in LEVEL.iter().enumerate(){
+    for (i,&level) in LEVEL.iter().enumerate().filter(|_|!ensemble){
         let mut next=rows.clone();next[1]=level;
         if let Some(prior)=prior{
             let at=next.iter().position(|v|RELATION.contains(v))?;
@@ -43,9 +49,9 @@ pub(super) fn rival(goal:&str,previous:&[String],seed:&str,capacity:usize)->Opti
         }
         consider(next);
     }
-    for &d in &DYNAMIC{let mut next=rows.clone();next[2]=d;consider(next);}
+    for &d in DYNAMIC.iter().filter(|_|!ensemble){let mut next=rows.clone();next[2]=d;consider(next);}
     for i in 3..rows.len(){
-        if let Some(group)=OPTIONAL.iter().find(|group|group.contains(&rows[i])){
+        if let Some(group)=OPTIONAL.iter().find(|group|group.contains(&rows[i])&&(!ensemble||!group.iter().any(|v|crate::owned_sound_corpus::timbre_language::BANDS.contains(v)))){
             for &clause in *group{let mut next=rows.clone();next[i]=clause;consider(next);}
         }
     }

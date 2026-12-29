@@ -103,13 +103,13 @@ internal object NexusMediaPreviews {
         if(size<0||modified<=0||objectId.isBlank()||objectId=="0")return null
         return try{
             if(!FgTeraboxClient.scopeActive(context,scope))return null
-            if(NexusTextPagePreview.supports(path)&&checksum==null)return null
+            if(NexusTextPagePreview.supports(path)&&checksum?.matches(Regex("[0-9a-f]{32}"))!=true)return null
             val identity=com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(
                 scope,path,objectId,size,modified,cacheKind(path,book))
             val prepared=com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,
                 cacheKind(path,book),checksum)
             val image=com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,prepared)
-                ?: com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,identity)
+                ?: (if(NexusTextPagePreview.supports(path))null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,identity))
                 ?: (if(NexusTextPagePreview.supports(path))com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,com.openlocal.office.core.FgTextPagePreview.KIND,checksum))else null)
                 ?: if(cacheKind(path,book)!="visible")null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
                     com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"server-only"))
@@ -132,19 +132,20 @@ internal object NexusMediaPreviews {
             val textPage=NexusTextPagePreview.supports(file.path)
             val indexed=if(exact==null||textPage)com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(
                 context,file.scope,file.path,requested.size)?.takeIf{requested.accepts(it.size,it.modified,it.objectId)} else null
-            if(textPage&&(indexed==null||indexed.checksum==null||exact?.md5!=null&&exact.md5!=indexed.checksum))return null
+            val checksum=if(textPage)com.openlocal.office.core.FgTextPagePreview.retainedChecksum(exact?.md5,indexed?.checksum,indexed!=null)
+                ?:return null else exact?.md5?:indexed?.checksum
             val selected=if(indexed!=null)NexusCloudPreviewKey(indexed.size,indexed.modified,indexed.objectId) else requested
             if(selected.size<0||selected.modified<=0||selected.objectId.isEmpty())return null
             val cache=com.openlocal.office.core.FgDerivedPreviewCache
                 .cloudIdentity(file.scope,file.path,selected.objectId,selected.size,selected.modified,
                     cacheKind(file.path,book))
             val identity=com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,
-                selected.objectId,selected.size,selected.modified,cacheKind(file.path,book),exact?.md5?:indexed?.checksum)
+                selected.objectId,selected.size,selected.modified,cacheKind(file.path,book),checksum)
             val linked=if(NexusFilamentPreview.supports(file.path))com.openlocal.office.core.FgModelPreviewDependencies.cached(context,file.scope,file.path,selected.objectId,selected.size,selected.modified,exact?.md5?:indexed?.checksum)else null
             val image=linked?.let{token->com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,token)?.takeIf{com.openlocal.office.core.FgModelPreviewDependencies.cached(context,file.scope,file.path,selected.objectId,selected.size,selected.modified,exact?.md5?:indexed?.checksum)==token}}
                 ?: com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,identity)
-                ?: com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,cache)
-                ?: (if(NexusTextPagePreview.supports(file.path))com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,selected.objectId,selected.size,selected.modified,com.openlocal.office.core.FgTextPagePreview.KIND,exact?.md5?:indexed?.checksum))else null)
+                ?: (if(textPage)null else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,cache))
+                ?: (if(NexusTextPagePreview.supports(file.path))com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,selected.objectId,selected.size,selected.modified,com.openlocal.office.core.FgTextPagePreview.KIND,checksum))else null)
                 ?: if(cacheKind(file.path,book)!="visible")null else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
                     com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(file.scope,file.path,
                         selected.objectId,selected.size,selected.modified,"server-only"))

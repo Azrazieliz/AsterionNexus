@@ -64,7 +64,10 @@ public final class NexusEpisodeAssembly {
     }
     private static int kind(MediaFormat format)throws IOException{
         String mime=format.getString(MediaFormat.KEY_MIME);
-        if("video/avc".equals(mime))return 0;
+        // Android MP4 muxing supports HEVC as well as AVC; identical
+        // codec configuration and full independent packet readback are
+        // still mandatory. Mixed AVC/HEVC cannot use this route.
+        if("video/avc".equals(mime)||"video/hevc".equals(mime))return 0;
         if("audio/mp4a-latm".equals(mime))return 1;
         throw new RemuxIncompatible("Unsupported exact-packet track "+mime+"; no source tracks will be discarded");
     }
@@ -122,11 +125,63 @@ public final class NexusEpisodeAssembly {
                 "Codec configuration differs; transcoding is required");
         }
     }
+    /** Complete per-packet PTS/flags witness, disk-backed rather than a
+     * heap table. The output readback independently compares each ordinal,
+     * while Evidence verifies every original compressed payload byte. */
+    private static final class PacketTiming implements Closeable {
+        final File[] files=new File[2];
+        final DataOutputStream[] writes=new DataOutputStream[2];
+        final DataInputStream[] reads=new DataInputStream[2];
+        final long[] counts={0L,0L},compared={0L,0L},maximum={0L,0L};
+        PacketTiming(File directory,String projectId)throws IOException{
+            try{for(int k=0;k<2;k++){
+                files[k]=File.createTempFile(projectId+".episode-clock-", ".tmp",directory);
+                writes[k]=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(files[k])));
+            }}catch(IOException failure){try{close();}catch(IOException suppressed){failure.addSuppressed(suppressed);}throw failure;}
+        }
+        void record(int k,long pts,boolean sync)throws IOException{
+            writes[k].writeLong(pts);writes[k].writeBoolean(sync);counts[k]++;
+        }
+        void rewind()throws IOException{
+            for(int k=0;k<2;k++){
+                writes[k].close();writes[k]=null;
+                require(files[k].length()==Math.multiplyExact(counts[k],9L),"Incomplete source timing witness");
+                reads[k]=new DataInputStream(new BufferedInputStream(new FileInputStream(files[k])));
+            }
+        }
+        void compare(int k,long pts,boolean sync)throws IOException{
+            require(compared[k]<counts[k],"Reopened output has an unexpected packet");
+            long expected=reads[k].readLong();boolean flag=reads[k].readBoolean();
+            long difference=Math.abs(Math.subtractExact(pts,expected));
+            require(difference<=1000L&&(k!=0||flag==sync),"Reopened output interior packet timestamp or keyframe differs");
+            compared[k]++;maximum[k]=Math.max(maximum[k],difference);
+        }
+        JSONObject complete()throws Exception{
+            for(int k=0;k<2;k++)require(compared[k]==counts[k]&&reads[k].read()==-1,"Reopened output did not preserve all packet clocks");
+            return new JSONObject().put("method","all-packet-pts-and-video-sync/1")
+                .put("video_packets",counts[0]).put("audio_packets",counts[1])
+                .put("video_max_pts_delta_us",maximum[0]).put("audio_max_pts_delta_us",maximum[1]);
+        }
+        @Override public void close()throws IOException{
+            IOException error=null;
+            for(int k=0;k<2;k++){
+                try{if(writes[k]!=null)writes[k].close();}catch(IOException e){error=e;}
+                try{if(reads[k]!=null)reads[k].close();}catch(IOException e){if(error==null)error=e;else error.addSuppressed(e);}
+                if(files[k]!=null&&files[k].exists()&&!files[k].delete()){
+                    IOException e=new IOException("Cannot release temporary packet timing witness");
+                    if(error==null)error=e;else error.addSuppressed(e);
+                }
+            }
+            if(error!=null)throw error;
+        }
+    }
     private static final class Evidence {
         final MessageDigest[] hashes;
         final long[] counts={0,0};
         final NexusEpisodePacketClock clock;
         final NexusEpisodePacketReserve reserve;
+        PacketTiming timing;
+        boolean timingReadback;
         long payload;
         private final byte[] sizeBytes=new byte[4];
         Evidence()throws Exception{this(null);}
@@ -140,6 +195,7 @@ public final class NexusEpisodeAssembly {
             if(reserve!=null)reserve.packet(size,pts,counts[k]);
             payload=Math.addExact(payload,size);
             clock.observe(k,counts[k],pts,sync,first);
+            if(timing!=null){if(timingReadback)timing.compare(k,pts,sync);else timing.record(k,pts,sync);}
             sizeBytes[0]=(byte)(size>>>24);sizeBytes[1]=(byte)(size>>>16);
             sizeBytes[2]=(byte)(size>>>8);sizeBytes[3]=(byte)size;
             hashes[k].update(sizeBytes);
@@ -644,6 +700,10 @@ public final class NexusEpisodeAssembly {
         final JSONArray pins=sourcePins(app,registry,ids,locations);
         String identity=identity(name,ids,pins);
         String projectId=NexusOriginalStore.sourceKey(identity);
+        // The serialized assembly owns only its derived timing witnesses.
+        // Recover abandoned temporary files from an interrupted same project.
+        File[] abandoned=projects.listFiles((dir,file)->file.startsWith(projectId+".episode-clock-")&&file.endsWith(".tmp"));
+        if(abandoned!=null)for(File stale:abandoned)require(stale.delete(),"Previous temporary timing witness could not be cleared");
         File manifest=new File(projects,projectId+".json");
         File preparedFile=new File(projects,projectId+".complete.mp4");
         JSONObject previous=null;
@@ -678,7 +738,7 @@ public final class NexusEpisodeAssembly {
             .put("policy","exact_repeated_edges_only").put("state","QUEUED").put("sources",sources);
         if(!locations.isEmpty())project.put("source_locations",pins);
         journal(manifest,project);registry.job(identity,"QUEUED",0,null);
-        File output=null;MediaMuxer muxer=null;boolean started=false,prepared=false;
+        File output=null;MediaMuxer muxer=null;PacketTiming timing=null;boolean started=false,prepared=false;
         NexusVideoInputs.begin(app);
         try{
             Layout expected=null;
@@ -799,7 +859,8 @@ public final class NexusEpisodeAssembly {
             if(expected.formats[0].containsKey(MediaFormat.KEY_ROTATION))
                 muxer.setOrientationHint(expected.formats[0].getInteger(MediaFormat.KEY_ROTATION));
             muxer.start();started=true;
-            Evidence evidence=new Evidence(null,budget);long offset=0;
+            timing=new PacketTiming(projects,projectId);
+            Evidence evidence=new Evidence(null,budget);evidence.timing=timing;long offset=0;
             registry.job(identity,"RECEIVING",0,null);
             project.put("state","ASSEMBLING");journal(manifest,project);
             for(int i=0;i<inputs.size();i++){
@@ -831,14 +892,17 @@ public final class NexusEpisodeAssembly {
             muxer.stop();started=false;muxer.release();muxer=null;
             registry.job(identity,"BYTES_COMPLETE",output.length(),null);
             progress.report("verifying",ids.size(),ids.size(),0);
+            timing.rewind();
             MediaExtractor check=open(output);
             try{
                 Layout l=layout(check);compatible(expected,l);
-                Evidence actual=new Evidence(evidence);
+                Evidence actual=new Evidence(evidence);actual.timing=timing;actual.timingReadback=true;
                 long duration=transfer(check,l,null,null,0,actual,0,Long.MAX_VALUE,
                     time->progress.report("verifying",ids.size(),ids.size(),time));
                 evidence.verify(actual);require(Math.abs(duration-offset)<=1000000,"Output duration verification failed");
             }finally{check.release();}
+            project.put("packet_clock_validation",timing.complete());
+            timing.close();timing=null;
             playbackCheck(output,offset);
             // The input bytes were independently admitted and are checked
             // again after the packet transfer before recording a recoverable
@@ -869,6 +933,7 @@ public final class NexusEpisodeAssembly {
             throw e;
         }finally{
             if(muxer!=null){if(started)try{muxer.stop();}catch(Exception ignored){}try{muxer.release();}catch(Exception ignored){}}
+            if(timing!=null)try{timing.close();}catch(IOException ignored){}
             if(output!=null&&!prepared)output.delete();
             NexusVideoInputs.end(app);
         }

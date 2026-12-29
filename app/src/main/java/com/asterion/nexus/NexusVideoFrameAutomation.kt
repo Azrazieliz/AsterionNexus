@@ -34,6 +34,7 @@ internal object NexusVideoFrameAutomation {
     private const val CHANGE_SECONDS=0.5
     private const val CHANGE_DISTANCE=0.15
     private const val SLICE_MS=90_000L
+    private val JUNK_PROFILES=listOf("silent","audio-visual")
     data class Slice(val more:Boolean,val retryAt:Long=0)
     private data class Observer(val pin:NexusPrivateReviewSource.Binding,val operation:String,val manifest:String){
         val key get()=p.digest(listOf(pin.namespace,pin.revision,pin.sha,manifest,operation,PRODUCER_KEY_POLICY).joinToString("\u0000"))
@@ -50,12 +51,12 @@ internal object NexusVideoFrameAutomation {
             fun from(row:JSONObject)=Member(row.getString("path"),row.getLong("id"),row.getLong("bytes"),row.getLong("modified"),row.getString("md5"))
         }
     }
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_e08_video_frame_automation.sqlite",null,5){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_e08_video_frame_automation.sqlite",null,7){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE frontier(account TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL,policy TEXT NOT NULL,producer TEXT NOT NULL)")
             db.execSQL("CREATE TABLE work(account TEXT NOT NULL,fs_id INTEGER NOT NULL,member TEXT NOT NULL,source_key TEXT NOT NULL,producer TEXT NOT NULL,state TEXT NOT NULL,retry INTEGER NOT NULL DEFAULT 0,evidence TEXT,PRIMARY KEY(account,fs_id))")
             db.execSQL("CREATE INDEX work_ready ON work(account,producer,state,retry,fs_id)")
-            studySchema(db);calibrationSchema(db);physicalSchema(db);junkStudySchema(db)
+            studySchema(db);calibrationSchema(db);physicalSchema(db);junkStudySchema(db);junkSuggestionSchema(db);junkProfileSchema(db)
         }
         private fun studySchema(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE sample(study TEXT NOT NULL,ordinal INTEGER NOT NULL,pts REAL NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(study,ordinal))")
@@ -89,18 +90,26 @@ internal object NexusVideoFrameAutomation {
             db.execSQL("CREATE TABLE video_junk_study(account TEXT PRIMARY KEY,epoch INTEGER NOT NULL,producer TEXT,generation INTEGER,policy TEXT,basis TEXT,evaluation TEXT,completed_epoch INTEGER)")
             db.execSQL("INSERT OR IGNORE INTO video_junk_study(account,epoch) SELECT DISTINCT account,1 FROM video_junk_current")
         }
-        private fun invalidateJunkStudy(db:SQLiteDatabase,account:String){
-            db.execSQL("INSERT OR IGNORE INTO video_junk_study(account,epoch) VALUES(?,0)",arrayOf(account))
-            db.execSQL("UPDATE video_junk_study SET epoch=epoch+1,evaluation=NULL,basis=NULL WHERE account=?",arrayOf(account))
+        private fun invalidateJunkStudy(db:SQLiteDatabase,account:String,profile:String?=null){
+            for(p in if(profile in JUNK_PROFILES)listOf(checkNotNull(profile))else JUNK_PROFILES){
+                db.execSQL("INSERT OR IGNORE INTO video_junk_profile_state(account,profile,epoch) VALUES(?,?,0)",arrayOf(account,p))
+                db.execSQL("UPDATE video_junk_profile_state SET epoch=epoch+1,evaluation=NULL,basis=NULL WHERE account=? AND profile=?",arrayOf(account,p))
+            }
         }
-        private fun invalidateJunkStudyIfLabelled(db:SQLiteDatabase,account:String,fsId:Long){
+        private fun profileForEvidence(evidence:JSONObject?):String?{
+            val identity=evidence?.optJSONObject("identity")
+            val scope=identity?.optJSONObject("trackScope")
+            if(scope==null||scope.optInt("videoTracks",-1)!=1||scope.optInt("otherTracks",-1)!=0)return null
+            return when(scope.optInt("audioTracks",-1)){0->"silent";1->"audio-visual";else->null}
+        }
+        private fun invalidateJunkStudyIfLabelled(db:SQLiteDatabase,account:String,fsId:Long,profile:String?=null){
             if(db.rawQuery("SELECT 1 FROM video_junk_event WHERE account=? AND fs_id=? LIMIT 1",arrayOf(account,fsId.toString())).use{it.moveToFirst()})
-                invalidateJunkStudy(db,account)
+                invalidateJunkStudy(db,account,profile)
         }
         data class JunkCohort(val member:Member,val sourceKey:String,val event:String,val sha:String,val judgement:String,val summary:JSONObject,val study:String)
-        fun junkStudyEpoch(account:String,producer:String,generation:Int,policy:String):Long?=readableDatabase.rawQuery(
-            "SELECT epoch FROM video_junk_study WHERE account=? AND (completed_epoch IS NULL OR completed_epoch<>epoch OR producer<>? OR generation<>? OR policy<>?)",
-            arrayOf(account,producer,generation.toString(),policy)).use{if(it.moveToFirst())it.getLong(0)else null}
+        fun junkStudyEpoch(account:String,profile:String,producer:String,generation:Int,policy:String):Long?=readableDatabase.rawQuery(
+            "SELECT epoch FROM video_junk_profile_state WHERE account=? AND profile=? AND (completed_epoch IS NULL OR completed_epoch<>epoch OR producer<>? OR generation<>? OR policy<>?)",
+            arrayOf(account,profile,producer,generation.toString(),policy)).use{if(it.moveToFirst())it.getLong(0)else null}
         fun junkCohortPage(account:String,producer:String,after:String):List<JunkCohort> = readableDatabase.rawQuery(
             """SELECT w.member,e.source_key,e.event_id,e.original_sha,e.judgement,w.evidence FROM video_junk_current j
                 JOIN video_junk_event e ON e.event_id=j.event_id JOIN work w ON w.account=e.account AND w.fs_id=e.fs_id
@@ -111,27 +120,102 @@ internal object NexusVideoFrameAutomation {
                     add(JunkCohort(member,r.getString(1),r.getString(2),r.getString(3),r.getString(4),JSONObject(r.getString(5)),studyKey(account,member,producer)))
                 }}
             }
-        fun junkCohortSample(row:JunkCohort):JSONObject?{
+        fun junkCohortSample(row:JunkCohort,profile:String):JSONObject?{
             val summary=row.summary;val identity=summary.getJSONObject("identity");val physical=summary.optJSONObject("physicalObservations")?:return null
             val n=summary.optLong("observedFrameCount",-1);val count=identity.getLong("frameCount")
+            val scope=identity.optJSONObject("trackScope")?:return null
+            if(scope.optString("schema")!="nexus.exact-video-track-census/1"||scope.optString("originalSha256")!=row.sha||
+                scope.optInt("audioTracks",-1)!=(if(profile=="silent")0 else 1)||scope.optInt("videoTracks",-1)!=1||scope.optInt("otherTracks",-1)!=0||
+                scope.optInt("selectedTrack",-1)!=identity.getInt("track")||summary.optDouble("largestObservedEndpointGapSeconds",Double.POSITIVE_INFINITY)>12.0)return null
+            if(profile=="audio-visual"){
+                val audio=identity.optJSONObject("audioStudy")?:return null
+                if(audio.optString("schema")!=NexusVideoAudioStudy.SCHEMA||audio.optString("originalSha256")!=row.sha||
+                    audio.optLong("originalBytes")!=row.member.bytes||audio.optInt("track",-1)!=scope.optInt("selectedAudioTrack",-2)||
+                    !audio.optBoolean("continuousDecodedClock")||!audio.optBoolean("inputAndOutputEos")||
+                    !audio.optBoolean("declaredDurationAgreement")||!audio.optBoolean("coversObservedVideoClock"))return null
+            }
             if(!summary.optBoolean("completeSamplePolicy")||n<minOf(count,3L)||physical.optLong("physicallyMeasuredFrameCount",-2)!=n||
                 identity.getString("originalSha256")!=row.sha||!p.same(identity.getJSONObject("source"),row.member.json()))return null
             val db=readableDatabase;val first=sample(db,row.study,0)?:return null;val last=sample(db,row.study,count-1)?:return null
             return JSONObject().put("originalSha256",row.sha).put("event",row.event).put("judgement",row.judgement)
                 .put("study",row.study).put("summary",summary).put("first",first).put("last",last)
         }
-        fun finishJunkStudy(account:String,producer:String,generation:Int,policy:String,epoch:Long,basis:String,evaluation:JSONObject,current:()->Boolean){
+        fun finishJunkStudy(account:String,profile:String,producer:String,generation:Int,policy:String,epoch:Long,basis:String,evaluation:JSONObject,current:()->Boolean){
             val db=writableDatabase;db.beginTransaction()
             try{
                 check(current())
                 val row=ContentValues().apply{put("producer",producer);put("generation",generation);put("policy",policy);put("basis",basis)
                     put("evaluation",evaluation.toString());put("completed_epoch",epoch)}
-                check(db.update("video_junk_study",row,"account=? AND epoch=?",arrayOf(account,epoch.toString()))==1)
+                check(db.update("video_junk_profile_state",row,"account=? AND profile=? AND epoch=?",arrayOf(account,profile,epoch.toString()))==1)
                 check(current());db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
+        private fun junkSuggestionSchema(db:SQLiteDatabase){
+            db.execSQL("CREATE INDEX work_observed_by_id ON work(account,producer,state,fs_id)")
+            db.execSQL("CREATE TABLE video_junk_suggestion(account TEXT NOT NULL,producer TEXT NOT NULL,source_key TEXT NOT NULL,member TEXT NOT NULL,fs_id INTEGER NOT NULL,basis TEXT NOT NULL,original_sha TEXT NOT NULL,study TEXT NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(account,producer,source_key))")
+            db.execSQL("CREATE INDEX video_junk_suggestion_page ON video_junk_suggestion(account,producer,basis,fs_id)")
+            db.execSQL("CREATE TABLE video_junk_suggestion_cursor(account TEXT PRIMARY KEY,producer TEXT NOT NULL,basis TEXT NOT NULL,after_id INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE video_junk_suggestion_dirty(account TEXT NOT NULL,producer TEXT NOT NULL,fs_id INTEGER NOT NULL,PRIMARY KEY(account,producer,fs_id)) WITHOUT ROWID")
+            db.execSQL("CREATE TABLE video_junk_suggestion_dismissal(account TEXT NOT NULL,source_key TEXT NOT NULL,PRIMARY KEY(account,source_key)) WITHOUT ROWID")
+        }
+        data class JunkModel(val profile:String,val basis:String,val evaluation:JSONObject)
+        fun junkModel(account:String,profile:String,producer:String,generation:Int,policy:String):JunkModel?=readableDatabase.rawQuery(
+            "SELECT basis,evaluation FROM video_junk_profile_state WHERE account=? AND profile=? AND producer=? AND generation=? AND policy=? AND completed_epoch=epoch AND evaluation IS NOT NULL",
+            arrayOf(account,profile,producer,generation.toString(),policy)).use{r->
+                if(r.moveToFirst())JunkModel(profile,r.getString(0),JSONObject(r.getString(1))).takeIf{it.evaluation.optBoolean("qualifiedScopedSampleSuggestion")}else null
+            }
+        fun candidateCursor(account:String,profile:String,producer:String,basis:String):Long=readableDatabase.rawQuery(
+            "SELECT after_id FROM video_junk_profile_cursor WHERE account=? AND profile=? AND producer=? AND basis=?",arrayOf(account,profile,producer,basis)).use{if(it.moveToFirst())it.getLong(0)else 0L}
+        fun candidatePage(account:String,producer:String,after:Long):List<Pair<Member,JSONObject>> = readableDatabase.rawQuery(
+            "SELECT member,evidence FROM work WHERE account=? AND producer=? AND state='observed' AND evidence IS NOT NULL AND fs_id>? ORDER BY fs_id LIMIT 32",
+            arrayOf(account,producer,after.toString())).use{r->buildList{while(r.moveToNext())add(Member.from(JSONObject(r.getString(0))) to JSONObject(r.getString(1)))}}
+        fun dirtyCandidates(account:String,profile:String,producer:String):List<Pair<Member,JSONObject>> = readableDatabase.rawQuery(
+            "SELECT w.member,w.evidence FROM video_junk_profile_dirty d JOIN work w ON w.account=d.account AND w.fs_id=d.fs_id AND w.producer=d.producer WHERE d.account=? AND d.profile=? AND d.producer=? AND w.state='observed' ORDER BY w.fs_id LIMIT 32",
+            arrayOf(account,profile,producer)).use{r->buildList{while(r.moveToNext())add(Member.from(JSONObject(r.getString(0))) to JSONObject(r.getString(1)))}}
+        fun storeSuggestion(account:String,producer:String,model:JunkModel,member:Member,key:String,sha:String,study:String,result:JSONObject?,advance:Boolean){
+            val db=writableDatabase;db.beginTransaction()
+            try{
+                if(result!=null&&result.getBoolean("suggestedJunk")&&junkCurrent(account,key)==null){
+                    val v=ContentValues().apply{put("account",account);put("producer",producer);put("source_key",key);put("member",member.json().toString());put("fs_id",member.id)
+                        put("basis",model.basis);put("original_sha",sha);put("study",study);put("evidence",result.toString())}
+                    db.insertWithOnConflict("video_junk_suggestion",null,v,SQLiteDatabase.CONFLICT_REPLACE)
+                }
+                db.delete("video_junk_profile_dirty","account=? AND profile=? AND producer=? AND fs_id=?",arrayOf(account,model.profile,producer,member.id.toString()))
+                if(advance){
+                    val cursor=ContentValues().apply{put("account",account);put("profile",model.profile);put("producer",producer);put("basis",model.basis);put("after_id",member.id)}
+                    db.insertWithOnConflict("video_junk_profile_cursor",null,cursor,SQLiteDatabase.CONFLICT_REPLACE)
+                }
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        fun dismissSuggestion(account:String,sourceKey:String){
+            writableDatabase.execSQL("INSERT OR IGNORE INTO video_junk_suggestion_dismissal(account,source_key) VALUES(?,?)",arrayOf(account,sourceKey))
+        }
+        fun isJunkBasisCurrent(account:String,profile:String,producer:String,basis:String):Boolean=readableDatabase.rawQuery(
+            "SELECT 1 FROM video_junk_profile_state WHERE account=? AND profile=? AND producer=? AND basis=? AND completed_epoch=epoch",
+            arrayOf(account,profile,producer,basis)).use{it.moveToFirst()}
+        data class Candidate(val member:Member,val key:String,val study:String,val sha:String,val evidence:JSONObject)
+        fun suggestions(account:String,producer:String,model:JunkModel,after:Long,limit:Int):List<Candidate> = readableDatabase.rawQuery(
+            """SELECT s.member,s.source_key,s.study,s.original_sha,s.evidence FROM video_junk_suggestion s JOIN work w
+                ON w.account=s.account AND w.fs_id=s.fs_id AND w.member=s.member AND w.producer=s.producer AND w.state='observed'
+                WHERE s.account=? AND s.producer=? AND s.basis=? AND s.fs_id>? AND NOT EXISTS
+                (SELECT 1 FROM video_junk_current j WHERE j.account=s.account AND j.source_key=s.source_key)
+                AND NOT EXISTS(SELECT 1 FROM video_junk_suggestion_dismissal d WHERE d.account=s.account AND d.source_key=s.source_key)
+                ORDER BY s.fs_id LIMIT ?""",arrayOf(account,producer,model.basis,after.toString(),limit.toString())).use{r->
+                buildList{while(r.moveToNext())add(Candidate(Member.from(JSONObject(r.getString(0))),r.getString(1),r.getString(2),r.getString(3),JSONObject(r.getString(4))))}
+            }
+        private fun junkProfileSchema(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE video_junk_profile_state(account TEXT NOT NULL,profile TEXT NOT NULL,epoch INTEGER NOT NULL,producer TEXT,generation INTEGER,policy TEXT,basis TEXT,evaluation TEXT,completed_epoch INTEGER,PRIMARY KEY(account,profile))")
+            for(profile in JUNK_PROFILES)db.execSQL("INSERT OR IGNORE INTO video_junk_profile_state(account,profile,epoch) SELECT account,?,epoch+1 FROM video_junk_study",arrayOf(profile))
+            db.execSQL("CREATE TABLE video_junk_profile_cursor(account TEXT NOT NULL,profile TEXT NOT NULL,producer TEXT NOT NULL,basis TEXT NOT NULL,after_id INTEGER NOT NULL,PRIMARY KEY(account,profile))")
+            db.execSQL("DROP TABLE video_junk_suggestion_cursor")
+            db.execSQL("DROP TABLE video_junk_suggestion_dirty")
+            db.execSQL("CREATE TABLE video_junk_profile_dirty(account TEXT NOT NULL,profile TEXT NOT NULL,producer TEXT NOT NULL,fs_id INTEGER NOT NULL,PRIMARY KEY(account,profile,producer,fs_id)) WITHOUT ROWID")
+            db.execSQL("DROP TABLE video_junk_study")
+            db.execSQL("DELETE FROM video_junk_suggestion")
+        }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion in 1..4&&newVersion==5)
+            require(oldVersion in 1..6&&newVersion==7)
             if(oldVersion==1){
                 studySchema(db)
                 // V1 completed sets are anchors for deeper study, not discarded.
@@ -139,7 +223,9 @@ internal object NexusVideoFrameAutomation {
             }
             if(oldVersion<3)calibrationSchema(db)
             if(oldVersion<4)physicalSchema(db)
-            junkStudySchema(db)
+            if(oldVersion<5)junkStudySchema(db)
+            if(oldVersion<6)junkSuggestionSchema(db)
+            junkProfileSchema(db)
         }
         fun memberForReview(account:String,id:Long,producer:String):Member?=readableDatabase.rawQuery(
             "SELECT member FROM work WHERE account=? AND fs_id=? AND producer=? AND state IN ('observed','partial')",
@@ -166,7 +252,10 @@ internal object NexusVideoFrameAutomation {
                     put("observed_at",System.currentTimeMillis())}
                 db.insertOrThrow("video_junk_event",null,row)
                 check(db.insertWithOnConflict("video_junk_current",null,ContentValues().apply{put("account",account);put("source_key",key);put("event_id",event)},SQLiteDatabase.CONFLICT_REPLACE)>=0)
-                invalidateJunkStudy(db,account)
+                val evidence=db.rawQuery("SELECT evidence FROM work WHERE account=? AND fs_id=? AND evidence IS NOT NULL",arrayOf(account,fsId.toString())).use{
+                    if(it.moveToFirst())JSONObject(it.getString(0)).takeIf{v->v.optJSONObject("identity")?.optString("originalSha256")==sha}else null
+                }
+                invalidateJunkStudy(db,account,profileForEvidence(evidence))
                 current();db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
@@ -256,6 +345,13 @@ internal object NexusVideoFrameAutomation {
             "SELECT study,member,original_sha,moments FROM temporal_moments WHERE account=? AND producer=? AND study>? ORDER BY study LIMIT ?",
             arrayOf(account,producer,after,limit.toString())).use{
             buildList{while(it.moveToNext())add(Cohort(it.getString(0),Member.from(JSONObject(it.getString(1))),it.getString(2),JSONObject(it.getString(3))))}
+        }
+        fun candidateSample(account:String,profile:String,producer:String,member:Member,summary:JSONObject):Pair<JunkCohort,JSONObject>?{
+            val sha=summary.getJSONObject("identity").getString("originalSha256")
+            val key=junkSourceKey(NexusCloudOperations.Remote(account,member.id,member.path,member.bytes,member.md5),sha)
+            if(junkCurrent(account,key)!=null)return null
+            val source=JunkCohort(member,key,"",sha,"",summary,studyKey(account,member,producer))
+            return source to (junkCohortSample(source,profile)?:return null)
         }
         private fun putMoments(db:SQLiteDatabase,study:String,account:String,member:Member,producer:String,moments:JSONObject){
             val sha=moments.getString("originalSha256")
@@ -406,6 +502,8 @@ internal object NexusVideoFrameAutomation {
             val key=studyKey(account,member,producer)
             db.delete("sample","study=?",arrayOf(key));db.delete("gap","study=?",arrayOf(key));db.delete("temporal_moments","study=?",arrayOf(key));db.delete("temporal_lesson","study=?",arrayOf(key))
             db.delete("physical_frame_aggregate","study=?",arrayOf(key));db.delete("physical_frame_raster","study=?",arrayOf(key))
+            db.delete("video_junk_suggestion","account=? AND fs_id=?",arrayOf(account,member.id.toString()))
+            db.delete("video_junk_profile_dirty","account=? AND fs_id=?",arrayOf(account,member.id.toString()))
             invalidateJunkStudyIfLabelled(db,account,member.id)
         }
         fun edge(account:String,generation:Int,policy:String,producer:String)=readableDatabase.rawQuery(
@@ -449,7 +547,16 @@ internal object NexusVideoFrameAutomation {
             if(state!="retired"){
                 check(db.update("work",row,"account=? AND fs_id=? AND source_key=? AND producer=?",
                     arrayOf(account,member.id.toString(),p.digest(member.json()),producer))==1)
-                if(state=="observed"&&evidence!=null)invalidateJunkStudyIfLabelled(db,account,member.id)
+                if(state=="observed"&&evidence!=null){
+                    invalidateJunkStudyIfLabelled(db,account,member.id,profileForEvidence(evidence))
+                    val scope=evidence.optJSONObject("identity")?.optJSONObject("trackScope")
+                    val profile=when(scope?.optInt("audioTracks",-1)){
+                        0->"silent"
+                        1->if(evidence.optJSONObject("identity")?.optJSONObject("audioStudy")!=null)"audio-visual" else null
+                        else->null
+                    }
+                    if(profile!=null)db.execSQL("INSERT OR IGNORE INTO video_junk_profile_dirty(account,profile,producer,fs_id) VALUES(?,?,?,?)",arrayOf(account,profile,producer,member.id))
+                }
             }else{
                 db.beginTransaction();try{
                     check(db.update("work",row,"account=? AND fs_id=? AND source_key=? AND producer=?",
@@ -630,6 +737,28 @@ internal object NexusVideoFrameAutomation {
                         .put("sourceExtent",extent).put("samplingPolicy",POLICY)
                         .put("explorationIntervalSeconds",EXPLORATION_SECONDS).put("minimumChangeIntervalSeconds",CHANGE_SECONDS)
                         .put("wholeVideoClassification",false).put("independentlyCalibrated",false)
+                    val trackScope=try{
+                        val extractor=android.media.MediaExtractor()
+                        try{
+                            extractor.setDataSource(source.path)
+                            var audio=0;var video=0;var other=0;var audioTrack=-1
+                            for(i in 0 until extractor.trackCount){
+                                signal.throwIfCanceled()
+                                val mime=extractor.getTrackFormat(i).getString("mime").orEmpty()
+                                when{mime.startsWith("audio/")->{audio++;audioTrack=i};mime.startsWith("video/")->video++;else->other++}
+                            }
+                            require(track in 0 until extractor.trackCount&&extractor.getTrackFormat(track).getString("mime").orEmpty().startsWith("video/"))
+                            JSONObject().put("schema","nexus.exact-video-track-census/1").put("originalSha256",sha).put("selectedTrack",track)
+                                .put("audioTracks",audio).put("videoTracks",video).put("otherTracks",other).put("selectedAudioTrack",if(audio==1)audioTrack else JSONObject.NULL)
+                        }finally{extractor.release()}
+                    }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();null}
+                    if(trackScope!=null)identity.put("trackScope",trackScope)
+                    // Retain exact prior compact observation on the same
+                    // authenticated source/track. No audio bytes are retained.
+                    prior?.optJSONObject("identity")?.optJSONObject("audioStudy")?.takeIf{audio->
+                        audio.optString("schema")==NexusVideoAudioStudy.SCHEMA&&audio.optString("originalSha256")==sha&&
+                            audio.optLong("originalBytes")==member.bytes&&audio.optInt("track",-1)==trackScope?.optInt("selectedAudioTrack",-2)
+                    }?.let{identity.put("audioStudy",it)}
                     verifyCurrent()
                     fun residual(mode:String,fields:JSONObject):JSONObject=JSONObject(native.request(fields
                         .put("method","nativeRecognitionConcepts").put("mode",mode).put("expected",pin.revision)
@@ -721,6 +850,30 @@ internal object NexusVideoFrameAutomation {
                         store.recordSample(account,member,observer.key,identity,sample,moments,exactModel)
                         progressed=true
                     }
+                    // Measure the actual single audio track only while the
+                    // exact original is already admitted in this session.
+                    // Finishing visual study first preserves all evidence if
+                    // audio decoding is interrupted or unsupported.
+                    if(active()&&trackScope!=null&&trackScope.optInt("audioTracks")==1&&trackScope.optInt("videoTracks")==1&&
+                        trackScope.optInt("otherTracks")==0&&!identity.has("audioStudy")&&
+                        store.previous(account,member,observer.key)?.optBoolean("completeSamplePolicy")==true){
+                        val audio=try{NexusVideoAudioStudy.observe(source,sha,trackScope.getInt("selectedAudioTrack"),signal)}
+                        catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();null}
+                        if(audio!=null){
+                            // Original and selected video PTS remain the
+                            // authoritative comparison domain; a differing
+                            // track clock must not mean missing audio.
+                            val first=seconds(positions.getJSONObject(0))
+                            val last=seconds(positions.getJSONObject(count.toInt()-1))
+                            val end=seconds(graph.getJSONObject("source").getJSONObject("declaredEnd"))
+                            require(end>last)
+                            audio.put("videoClockFirstSeconds",first).put("videoClockLastSeconds",last).put("videoClockEndSeconds",end)
+                            audio.put("coversObservedVideoClock",audio.getLong("decodedStartPtsUs")/1e6<=first+0.05&&
+                                audio.getLong("decodedEndPtsUs")/1e6>=end-0.05)
+                            verifyCurrent();identity.put("audioStudy",audio)
+                            store.prepareStudy(account,member,observer.key,identity,store.previous(account,member,observer.key),model)
+                        }
+                    }
                 }finally{
                     val released=JSONObject(native.request(JSONObject().put("method","nativeReleaseInput")
                         .put("namespace",imported.getString("namespace")).put("revision",imported.getString("revision")).toString()))
@@ -785,31 +938,33 @@ internal object NexusVideoFrameAutomation {
     private fun junkSourceKey(remote:NexusCloudOperations.Remote,sha:String)=p.digest(JSONObject()
         .put("account",remote.account).put("path",remote.path).put("fsId",remote.fsId).put("bytes",remote.bytes)
         .put("md5",remote.md5).put("verifiedOriginalSha256",sha))
-    fun prepareOwnerJunkJudgement(c:Context,row:NexusRegistry.OrganizationReview,signal:CancellationSignal):JunkTarget?{
+    fun prepareOwnerJunkJudgement(c:Context,row:NexusRegistry.OrganizationReview,signal:CancellationSignal):JunkTarget?=
+        prepareOwnerJunkJudgement(c,row.account(),row.path(),row.fsId(),row.bytes(),signal)
+    private fun prepareOwnerJunkJudgement(c:Context,account:String,path:String,fsId:Long,bytes:Long,signal:CancellationSignal):JunkTarget?{
         signal.throwIfCanceled()
-        val remote=NexusCloudOperations.inspect(c,row.account(),row.path())
-        if(remote.fsId!=row.fsId()||remote.bytes!=row.bytes()||!remote.md5.matches(Regex("[a-f0-9]{32}")))return null
+        val remote=NexusCloudOperations.inspect(c,account,path)
+        if(remote.fsId!=fsId||remote.bytes!=bytes||!remote.md5.matches(Regex("[a-f0-9]{32}")))return null
         // Explicit owner assessment is independent of model availability.
         // An existing exact verified registration is an admissible source
         // pin even before the first compatible native video observation.
         val registered=NexusCloudIdentity.verifiedRegistration(c,remote)?.sha256
         val observer=try{retained(c,signal)}catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();null}
         return Store(c).use{store->
-            val member=observer?.let{store.memberForReview(row.account(),row.fsId(),it.key)}?.takeIf{it.matches(remote)}
-            val evidence=if(member!=null&&observer!=null)store.previous(row.account(),member,observer.key) else null
+            val member=observer?.let{store.memberForReview(account,fsId,it.key)}?.takeIf{it.matches(remote)}
+            val evidence=if(member!=null&&observer!=null)store.previous(account,member,observer.key) else null
             val identity=evidence?.takeIf{it.optLong("observedFrameCount",(it.optJSONArray("samples")?.length()?:0).toLong())>0}?.getJSONObject("identity")
             val studied=if(identity!=null&&member!=null&&observer!=null){
-                val selected=NexusCloudIdentity.selected(c,member.uri(row.account()))
-                check(member.matches(selected)&&selected.account==row.account())
+                val selected=NexusCloudIdentity.selected(c,member.uri(account))
+                check(member.matches(selected)&&selected.account==account)
                 current(c,observer,signal)
                 require(identity.getLong("originalBytes")==member.bytes&&identity.getString("producer")==observer.key&&
-                    identity.getString("account")==row.account()&&p.same(identity.getJSONObject("source"),member.json()))
+                    identity.getString("account")==account&&p.same(identity.getJSONObject("source"),member.json()))
                 identity.getString("originalSha256")
             }else null
             if(registered!=null&&studied!=null)check(registered==studied){"Verified original and native video study disagree"}
             val sha=(registered?:studied)?.takeIf(p.sha::matches)?:return@use null
             val sourceKey=junkSourceKey(remote,sha)
-            val previous=store.junkCurrent(row.account(),sourceKey)
+            val previous=store.junkCurrent(account,sourceKey)
             JunkTarget(remote,if(studied!=null)member?.json()?.toString()else null,sha,if(studied!=null)observer?.key else null,
                 identity?.let(p::digest).takeIf{studied!=null},sourceKey,previous?.first,previous?.second,remote.path.substringAfterLast('/'))
         }
@@ -838,9 +993,9 @@ internal object NexusVideoFrameAutomation {
     /** Fit only after real owner labels and compatible completed visual studies.
      * No media re-opening, no auto-created judgement, no score or deletion.
      * Audio and unobserved temporal interiors are not calibrated by this path. */
-    private fun evaluateJunkStudy(c:Context,account:String,observer:Observer,store:Store,index:FgTeraboxSearchIndex,
+    private fun evaluateJunkStudy(c:Context,account:String,profile:String,observer:Observer,store:Store,index:FgTeraboxSearchIndex,
                                   generation:Int,policy:String,signal:CancellationSignal,active:()->Boolean,allowed:(Member)->Boolean):Boolean{
-        val epoch=store.junkStudyEpoch(account,observer.key,generation,policy)?:return true
+        val epoch=store.junkStudyEpoch(account,profile,observer.key,generation,policy)?:return true
         val admission=NexusIntegratedExecutables.retained(c,observer.pin).admission
         val allowance=admission.resources.getLong("memory_bytes")/64
         val population=JSONArray();val basis=JSONArray();val cohort=mutableListOf<Store.JunkCohort>()
@@ -853,11 +1008,12 @@ internal object NexusVideoFrameAutomation {
                 if(!allowed(row.member)||!index.duplicateMemberCurrent(generation,row.member.path,row.member.id,row.member.bytes,row.member.modified,row.member.md5))continue
                 val remote=NexusCloudOperations.Remote(account,row.member.id,row.member.path,row.member.bytes,row.member.md5)
                 if(junkSourceKey(remote,row.sha)!=row.sourceKey)continue
-                val sample=store.junkCohortSample(row)?:continue
+                val sample=store.junkCohortSample(row,profile)?:continue
                 val size=p.utf8(sample.toString()).size.toLong()
                 if(size>allowance-bytes)return false // current memory grant, not a population ceiling
                 bytes+=size;population.put(sample);cohort.add(row)
-                basis.put(JSONObject().put("event",row.event).put("source",row.sourceKey).put("study",row.study).put("evidence",p.digest(sample)))
+                basis.put(JSONObject().put("event",row.event).put("source",row.sourceKey).put("study",row.study).put("evidence",p.digest(sample))
+                    .put("judgement",row.judgement).put("member",row.member.json()))
             }
         }
         if(!active())return false
@@ -870,7 +1026,7 @@ internal object NexusVideoFrameAutomation {
         else NexusPhoneBudget.exclusive(c,signal){
             current(c,observer,signal)
             NexusVisualKnowledge.read(c,observer.pin,signal){native->
-                JSONObject(native.request(JSONObject().put("method","nativeRecognitionConcepts").put("mode","videoJunkVisualFit")
+                JSONObject(native.request(JSONObject().put("method","nativeRecognitionConcepts").put("mode","videoJunkVisualFit").put("profile",profile)
                     .put("expected",observer.pin.revision).put("edition",observer.key).put("sources",population).toString()))
             }
         }
@@ -878,8 +1034,121 @@ internal object NexusVideoFrameAutomation {
             !evaluation.getBoolean("wholeVideoCalibration")&&!evaluation.getBoolean("suggestedJunk")&&!evaluation.getBoolean("deletionAuthority")&&!evaluation.getBoolean("canonicalWrite"))
         current(c,observer,signal)
         if(!valid())return false
-        store.finishJunkStudy(account,observer.key,generation,policy,epoch,p.digest(basis.toString()),evaluation,::valid)
+        evaluation.put("currentSourceBasis",basis)
+        store.finishJunkStudy(account,profile,observer.key,generation,policy,epoch,p.digest(profile+"\u0000"+basis.toString()),evaluation,::valid)
         return true
+    }
+    private fun allowedJunk(member:Member,roots:List<String>)=roots.none{root->
+        root=="/"||member.path==root||member.path.startsWith(root.trimEnd('/')+"/")
+    }&&!member.path.startsWith("/Asterion Learning/")&&member.path.split('/').none{it=="Nexus publishing"}
+    private fun currentJunkModel(store:Store,account:String,profile:String,observer:Observer,index:FgTeraboxSearchIndex,generation:Int,
+                                 roots:List<String>):Store.JunkModel?{
+        val model=store.junkModel(account,profile,observer.key,generation,JSONArray(roots).toString())?:return null
+        val basis=model.evaluation.getJSONArray("currentSourceBasis")
+        if(p.digest(profile+"\u0000"+basis.toString())!=model.basis)return null
+        val members=mutableListOf<Array<String>>()
+        for(i in 0 until basis.length()){
+            val row=basis.getJSONObject(i);val member=Member.from(row.getJSONObject("member"))
+            if(!allowedJunk(member,roots)||store.junkCurrent(account,row.getString("source"))!=(row.getString("event") to row.getString("judgement")))return null
+            members.add(arrayOf(member.path,member.id.toString(),member.bytes.toString(),member.modified.toString(),member.md5))
+        }
+        return model.takeIf{index.exactVideoStudyCohortCurrent(generation,members)}
+    }
+    private fun suggestJunkSlice(c:Context,account:String,profile:String,observer:Observer,store:Store,index:FgTeraboxSearchIndex,generation:Int,
+                                 roots:()->List<String>,signal:CancellationSignal,active:()->Boolean):Boolean{
+        val model=currentJunkModel(store,account,profile,observer,index,generation,roots())?:return false
+        val next=store.candidatePage(account,observer.key,store.candidateCursor(account,profile,observer.key,model.basis))
+        val dirty=store.dirtyCandidates(account,profile,observer.key).filter{d->next.none{it.first.id==d.first.id}}
+        if(next.isEmpty()&&dirty.isEmpty())return false
+        val start=android.os.SystemClock.elapsedRealtime()
+        var processed=0
+        NexusPhoneBudget.exclusive(c,signal){
+            current(c,observer,signal)
+            NexusVisualKnowledge.read(c,observer.pin,signal){native->
+                for((advance,page) in listOf(true to next,false to dirty)){
+                    for((member,summary) in page){
+                        if(!active()||processed>0&&android.os.SystemClock.elapsedRealtime()-start>=2_000L)return@read
+                        val allowed=allowedJunk(member,roots())&&index.duplicateMemberCurrent(generation,member.path,member.id,member.bytes,member.modified,member.md5)
+                        val candidate=if(allowed)store.candidateSample(account,profile,observer.key,member,summary)else null
+                        val result=if(candidate==null)null else JSONObject(native.request(JSONObject().put("method","nativeRecognitionConcepts")
+                            .put("mode","videoJunkVisualSuggest").put("profile",profile).put("expected",observer.pin.revision).put("edition",observer.key)
+                            .put("model",model.evaluation).put("source",candidate.second).toString())).also{
+                                require(it.getString("schema")=="asterion.e08-silent-video-junk-suggestion/1"&&it.getString("edition")==observer.key&&
+                                    !it.getBoolean("deletionAuthority")&&!it.getBoolean("semanticAcceptance")&&!it.getBoolean("wholeVideoClassification"))
+                                if(it.getBoolean("suggestedJunk"))require(it.getString("originalSha256")==candidate.first.sha&&it.getString("study")==candidate.first.study)
+                            }
+                        if(!active()||!store.isJunkBasisCurrent(account,profile,observer.key,model.basis))return@read
+                        store.storeSuggestion(account,observer.key,model,member,candidate?.first?.sourceKey.orEmpty(),candidate?.first?.sha.orEmpty(),
+                            candidate?.first?.study.orEmpty(),result,advance)
+                        processed++
+                    }
+                }
+            }
+        }
+        // Whole cohort was authenticated once before this batch; serving
+        // checks it again, including rights changes during the batch.
+        if(currentJunkModel(store,account,profile,observer,index,generation,roots())?.basis!=model.basis)return false
+        return processed>0&&(processed<next.size+dirty.size||next.size==32||dirty.size==32)
+    }
+
+    /** Independent evidence in the existing Review workspace, not a file
+     * organization case. Exact current owner correction/rights/model/source
+     * checking occurs before any retained suggestion is shown. */
+    data class JunkSuggestion(val account:String,val path:String,val fsId:Long,val bytes:Long,val md5:String,val sha:String,val basis:String,
+                              val observedFraction:Double,val heldPrecisionLower:Double,val profile:String)
+    fun reviewSuggestions(c:Context,accounts:Set<String>,offset:Int,limit:Int,signal:CancellationSignal):List<JunkSuggestion>{
+        if(accounts.isEmpty())return emptyList()
+        val observer=retained(c,signal)?:return emptyList()
+        val result=mutableListOf<JunkSuggestion>();var skipped=0
+        Store(c).use{store->
+            for(account in accounts.sorted()){
+                val roots=com.ailm.android.runtime.StandaloneRuntime.nexusArtworkCatalogStore().duplicateExcludedPaths(account)
+                for(profile in JUNK_PROFILES){
+                val firstResult=result.size;val firstSkipped=skipped
+                try{
+                    val provider=FgTeraboxClient.forScope(c,account)
+                    FgTeraboxSearchIndex(c,provider,account,null).use{index->
+                        val generation=index.artworkIntakeFrontier().generation
+                        val model=currentJunkModel(store,account,profile,observer,index,generation,roots)?:return@use
+                        var after=0L
+                        while(result.size<limit){
+                            signal.throwIfCanceled()
+                            val page=store.suggestions(account,observer.key,model,after,32)
+                            if(page.isEmpty())break
+                            for(row in page){
+                                val m=row.member;after=m.id
+                                if(!allowedJunk(m,roots)||!index.duplicateMemberCurrent(generation,m.path,m.id,m.bytes,m.modified,m.md5))continue
+                                val value=row.evidence
+                                if(!value.optBoolean("suggestedJunk")||value.optString("originalSha256")!=row.sha||value.optString("study")!=row.study)continue
+                                if(skipped<offset){skipped++;continue}
+                                result.add(JunkSuggestion(account,m.path,m.id,m.bytes,m.md5,row.sha,model.basis,value.getDouble("observedFraction"),value.getDouble("heldPrecisionLower95"),profile))
+                                if(result.size>=limit)break
+                            }
+                        }
+                        current(c,observer,signal)
+                        if(currentJunkModel(store,account,profile,observer,index,generation,
+                                com.ailm.android.runtime.StandaloneRuntime.nexusArtworkCatalogStore().duplicateExcludedPaths(account))?.basis!=model.basis)
+                            error("Junk study revision changed during review")
+                    }
+                }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){
+                    signal.throwIfCanceled()
+                    while(result.size>firstResult)result.removeAt(result.lastIndex)
+                    skipped=firstSkipped
+                }
+                if(result.size>=limit)break
+                }
+                if(result.size>=limit)break
+            }
+        }
+        return result
+    }
+    fun dismissJunkSuggestion(c:Context,row:JunkSuggestion,signal:CancellationSignal){
+        val target=prepareSuggestedJunkJudgement(c,row,signal)?:error("Exact suggestion source unavailable")
+        Store(c).use{it.dismissSuggestion(row.account,target.sourceKey)}
+    }
+    fun prepareSuggestedJunkJudgement(c:Context,row:JunkSuggestion,signal:CancellationSignal):JunkTarget?{
+        val target=prepareOwnerJunkJudgement(c,row.account,row.path,row.fsId,row.bytes,signal)?:return null
+        return target.takeIf{it.remote.md5==row.md5&&it.sha==row.sha}
     }
     @Synchronized fun run(c:Context,accounts:List<String>,keepGoing:()->Boolean,excluded:(String)->List<String>):Slice{
         val owner=Thread.currentThread()
@@ -944,13 +1213,21 @@ internal object NexusVideoFrameAutomation {
                             }
                             // Experimental calibration must not interrupt
                             // unrelated ordinary video observation.
+                            for(profile in JUNK_PROFILES){
                             val junkStudyDone=try {
-                                evaluateJunkStudy(c,account,observer,store,index,frontier.generation,policy,signal,::active){allowed(it,excluded(account))}
+                                evaluateJunkStudy(c,account,profile,observer,store,index,frontier.generation,policy,signal,::active){allowed(it,excluded(account))}
                             }catch(failure:Exception){
                                 if(!active()||failure is OperationCanceledException||failure is InterruptedException)throw failure
                                 false
                             }
                             if(!junkStudyDone)retry(System.currentTimeMillis()+15*60_000L)
+                            else try{
+                                if(suggestJunkSlice(c,account,profile,observer,store,index,frontier.generation,{excluded(account)},signal,::active))more=true
+                            }catch(failure:Exception){
+                                if(!active()||failure is OperationCanceledException||failure is InterruptedException)throw failure
+                                retry(System.currentTimeMillis()+15*60_000L)
+                            }
+                            }
                             store.lessonRetry(account,observer.key)?.let{next->if(next<=System.currentTimeMillis())more=true else retry(next)}
                             var work=store.next(account,observer.key,System.currentTimeMillis())
                             if(work==null){

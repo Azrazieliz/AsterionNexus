@@ -23,16 +23,32 @@ import java.util.UUID
 internal object NexusLocalVoiceCurriculum {
     private val p=NexusCorpusProtocol
     const val SCHEMA="nexus.e06-local-acoustic-course/1"
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-local-voice-courses.db",null,1){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-local-voice-courses.db",null,2){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE course(id TEXT PRIMARY KEY, phase TEXT NOT NULL, created INTEGER NOT NULL, scope TEXT, message TEXT NOT NULL)")
             db.execSQL("CREATE TABLE original(course TEXT NOT NULL, ordinal INTEGER NOT NULL, uri TEXT NOT NULL, sha TEXT, bytes INTEGER, stamp TEXT, role TEXT, state TEXT NOT NULL, tier TEXT, job TEXT, binding TEXT, maximum INTEGER, parent TEXT, terminal TEXT, comparison TEXT, PRIMARY KEY(course,ordinal), UNIQUE(course,uri))")
             db.execSQL("CREATE INDEX original_cursor ON original(course,state,ordinal)")
             db.execSQL("CREATE INDEX original_digest ON original(course,sha)")
-            db.execSQL("CREATE TABLE role(sha TEXT PRIMARY KEY, role TEXT NOT NULL, attempted INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL("CREATE TABLE role(sha TEXT PRIMARY KEY, role TEXT NOT NULL, attempted INTEGER NOT NULL DEFAULT 0, held_checks INTEGER NOT NULL DEFAULT 0)")
             db.execSQL("CREATE TABLE head(tier TEXT PRIMARY KEY, pin TEXT NOT NULL, comparison TEXT NOT NULL)")
+            evaluations(db)
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unexpected local acoustic course migration")
+        private fun evaluations(db:SQLiteDatabase){db.execSQL("CREATE TABLE IF NOT EXISTS held_evaluation(course TEXT NOT NULL, ordinal INTEGER NOT NULL, checkpoint TEXT NOT NULL, root TEXT NOT NULL, comparison TEXT NOT NULL, PRIMARY KEY(course,ordinal,root))")}
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+            require(oldVersion==1&&newVersion==2);db.execSQL("ALTER TABLE role ADD COLUMN held_checks INTEGER NOT NULL DEFAULT 0");evaluations(db)
+            // Recover only actual prior independent native evaluation
+            // receipts. Missing/unqualified old rows remain unknown.
+            db.rawQuery("SELECT terminal,comparison FROM original WHERE state IN ('accepted','rejected') AND terminal IS NOT NULL AND comparison IS NOT NULL",null).use{r->
+                while(r.moveToNext()){
+                    val original=runCatching{JSONObject(r.getString(0))}.getOrNull()?:continue
+                    val comparison=runCatching{JSONObject(r.getString(1))}.getOrNull()?:continue
+                    val root=comparison.optString("heldOriginal");val after=comparison.optJSONObject("after")?:continue
+                    if(p.sha.matches(root)&&p.sha.matches(after.optString("holdoutSha256"))&&p.sha.matches(original.optString("checkpointSha256"))&&
+                        after.optString("checkpointSha256")==original.optString("checkpointSha256")&&after.optBoolean("heldoutConsumedByOptimizer",true)==false)
+                        db.execSQL("UPDATE role SET held_checks=held_checks+1 WHERE sha=? AND role='held'",arrayOf(root))
+                }
+            }
+        }
     }
     private fun <T> db(c:Context,block:(SQLiteDatabase)->T)=Store(c).use{block(it.writableDatabase)}
     private fun <T> transaction(db:SQLiteDatabase,block:()->T):T{db.beginTransaction();try{return block().also{db.setTransactionSuccessful()}}finally{db.endTransaction()}}
@@ -139,9 +155,15 @@ internal object NexusLocalVoiceCurriculum {
         // course. It never becomes construction evidence. Current source
         // permission and stable exact stat must still match on each reuse.
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-local-voice-holdouts").also{if(!it.exists())require(it.mkdir());require(it.isDirectory&&it.canonicalFile==it.absoluteFile)}
-        var cursor=-1L
+        // Least-evaluated global held identity first, with stable ordinal
+        // ties. Each measured root is charged transactionally after its
+        // exact candidate comparison. Resume never selects it twice.
+        var cursorCount=-1L;var cursorOrdinal=-1L
         while(true){
-            val held=db(c){next(it,id,"held",cursor)}?:return null;cursor=held.ordinal
+            val selected=db(c){db->db.rawQuery("SELECT o.ordinal,o.uri,o.sha,o.bytes,o.stamp,o.state,o.tier,o.job,o.binding,o.maximum,o.parent,r.held_checks FROM original o JOIN role r ON r.sha=o.sha WHERE o.course=? AND o.state='held' AND (r.held_checks>? OR (r.held_checks=? AND o.ordinal>?)) AND NOT EXISTS(SELECT 1 FROM held_evaluation e WHERE e.course=o.course AND e.ordinal=? AND e.root=o.sha) ORDER BY r.held_checks,o.ordinal LIMIT 1",arrayOf(id,cursorCount.toString(),cursorCount.toString(),cursorOrdinal.toString(),row.ordinal.toString())).use{r->
+                if(!r.moveToFirst())null else Original(r.getLong(0),Uri.parse(r.getString(1)),r.getString(2),r.getLong(3),r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),if(r.isNull(9))null else r.getLong(9),r.getString(10)?.let(::JSONObject)) to r.getLong(11)
+            }}?:return null
+            val held=selected.first;cursorCount=selected.second;cursorOrdinal=held.ordinal
             live();try{recheck(c,held,signal)}catch(_:OriginalUnavailable){continue}
             val key=p.digest(JSONObject().put("course",id).put("held",held.pin()).put("tier",row.tier));val saved=AtomicFile(File(dir,"$key.signed"))
             val previous=NexusPhoneReview.load(saved)
@@ -189,32 +211,56 @@ internal object NexusLocalVoiceCurriculum {
                 boundary();val stored=NexusCreatorTraining.committedLibraryComponent(c,job,signal,::enrollment)
                 if(stored?.progress?.getBoolean("complete")==true){
                     val terminal=NexusCreatorTraining.acousticTerminal(c,job,signal)
-                    val hold=holdout(c,id,row,template,signal,::live)
-                    val comparison=if(hold!=null){
-                        val held=hold.getJSONObject("authority").getJSONArray("originals").getString(0);require(held!=root)
-                        NexusLessonCustody.enroll(c,signal){NexusVisualLessonVault.enforceBoundaries(c,setOf(root),setOf(held),signal);NexusCreatorPersonalVault.enforceBoundaries(c,setOf(root),setOf(held),signal)}
-                        val after=NexusCreatorTraining.evaluateLaboratory(c,job,hold,signal)
-                        val before=row.parent?.let{parent->NexusCreatorDrafts(c,parent.getString("job")).exclusive{NexusCreatorTraining.evaluateLaboratory(c,parent.getString("job"),hold,signal)}}
-                        require(before==null||before.getString("holdoutSha256")==after.getString("holdoutSha256"))
-                        val prior=before?.getJSONArray("after")?:after.getJSONArray("before")
-                        var improved=NexusSelfTraining.beneficial(prior,after.getJSONArray("after"))
-                        if(template!=null){
-                            val old=(before?:after).getJSONObject("objectiveReadback").getJSONObject(if(before==null)"before" else "after")
-                            val next=after.getJSONObject("objectiveReadback").getJSONObject("after");val names=old.keys().asSequence().sorted().toList()
-                            require(names.size==13&&names.toSet()==next.keys().asSequence().toSet())
-                            fun totals(data:JSONObject)=JSONArray(names.map{name->val values=data.getJSONArray(name);(0 until values.length()).map(values::getDouble).also{require(it.all{v->v.isFinite()&&v>=0.0})}.sum()})
-                            improved=improved&&NexusSelfTraining.beneficial(totals(old),totals(next))
+                    val checkpoint=terminal.getString("checkpointSha256")
+                    fun observations()=db(c){db->db.rawQuery("SELECT checkpoint,comparison FROM held_evaluation WHERE course=? AND ordinal=? ORDER BY root",arrayOf(id,row.ordinal.toString())).use{r->
+                        val list=mutableListOf<JSONObject>();while(r.moveToNext()){require(r.getString(0)==checkpoint){"The exact local acoustic evaluation checkpoint changed."};list.add(JSONObject(r.getString(1)))};list}}
+                    val available=db(c){db->db.rawQuery("SELECT COUNT(*) FROM original WHERE course=? AND state='held'",arrayOf(id)).use{r->r.moveToFirst();r.getLong(0)}}
+                    // A long roster rotates at least two distinct observed
+                    // roots per accepted candidate. One-root selections
+                    // explicitly retain their smaller evidence population.
+                    val required=minOf(2L,available).toInt()
+                    var comparisons=observations()
+                    var exhausted=false
+                    if(comparisons.size<required&&comparisons.none{!it.getBoolean("improved")}){
+                        val hold=holdout(c,id,row,template,signal,::live)
+                        if(hold==null)exhausted=true else{
+                            val held=hold.getJSONObject("authority").getJSONArray("originals").getString(0);require(held!=root)
+                            NexusLessonCustody.enroll(c,signal){NexusVisualLessonVault.enforceBoundaries(c,setOf(root),setOf(held),signal);NexusCreatorPersonalVault.enforceBoundaries(c,setOf(root),setOf(held),signal)}
+                            val after=NexusCreatorTraining.evaluateLaboratory(c,job,hold,signal)
+                            val before=row.parent?.let{parent->NexusCreatorDrafts(c,parent.getString("job")).exclusive{NexusCreatorTraining.evaluateLaboratory(c,parent.getString("job"),hold,signal)}}
+                            require(before==null||before.getString("holdoutSha256")==after.getString("holdoutSha256"))
+                            val prior=before?.getJSONArray("after")?:after.getJSONArray("before")
+                            var improved=NexusSelfTraining.beneficial(prior,after.getJSONArray("after"))
+                            if(template!=null){
+                                val old=(before?:after).getJSONObject("objectiveReadback").getJSONObject(if(before==null)"before" else "after")
+                                val next=after.getJSONObject("objectiveReadback").getJSONObject("after");val names=old.keys().asSequence().sorted().toList()
+                                require(names.size==13&&names.toSet()==next.keys().asSequence().toSet())
+                                fun totals(data:JSONObject)=JSONArray(names.map{name->val values=data.getJSONArray(name);(0 until values.length()).map(values::getDouble).also{require(it.all{v->v.isFinite()&&v>=0.0})}.sum()})
+                                improved=improved&&NexusSelfTraining.beneficial(totals(old),totals(next))
+                            }
+                            val result=JSONObject().put("heldOriginal",held).put("before",before).put("after",after).put("improved",improved).put("firstObservedHead",before==null)
+                            boundary();db(c){db->transaction(db){
+                                db.execSQL("INSERT INTO held_evaluation(course,ordinal,checkpoint,root,comparison) VALUES(?,?,?,?,?)",arrayOf(id,row.ordinal,checkpoint,held,result.toString()))
+                                db.execSQL("UPDATE role SET held_checks=held_checks+1 WHERE sha=? AND role='held'",arrayOf(held))
+                            }}
+                            comparisons=observations()
+                            if(comparisons.size<required&&comparisons.all{it.getBoolean("improved")})return@draft NexusVoiceTraining.Status("One independent local heldout comparison retained; evaluating a distinct recording before adopting this checkpoint…",pending=true)
                         }
-                        JSONObject().put("heldOriginal",held).put("before",before).put("after",after).put("improved",improved).put("firstObservedHead",before==null)
-                    }else null
+                    }
+                    val measuredRegression=comparisons.any{!it.getBoolean("improved")}
+                    val cohortComplete=required>0&&comparisons.size>=required
+                    val comparison=JSONObject().put("schema","nexus.e06-local-rotating-held-cohort/1").put("checkpointSha256",checkpoint)
+                        .put("requiredDistinctRoots",required).put("availableHeldRoots",available).put("comparisons",JSONArray(comparisons))
+                        .put("completeIndependentCohort",cohortComplete).put("compatibleSourcesExhausted",exhausted).put("measuredRegression",measuredRegression)
+                        .put("improved",cohortComplete&&!measuredRegression).put("claimsProfessionalVocalQuality",false)
                     boundary();db(c){db->transaction(db){
-                        val accepted=comparison?.getBoolean("improved")==true
+                        val accepted=comparison.getBoolean("improved")
                         if(accepted){require(p.canonical(head(db,checkNotNull(row.tier)))==p.canonical(row.parent));val pin=NexusVoiceIntake.Parent.read(terminal).wire()
                             db.execSQL("INSERT OR REPLACE INTO head(tier,pin,comparison) VALUES(?,?,?)",arrayOf(row.tier,pin.toString(),comparison.toString()))}
-                        db.execSQL("UPDATE original SET state=?,terminal=?,comparison=? WHERE course=? AND ordinal=? AND job=?",arrayOf(if(accepted)"accepted" else if(comparison==null)"unqualified" else "rejected",terminal.toString(),comparison?.toString(),id,row.ordinal,job))
+                        db.execSQL("UPDATE original SET state=?,terminal=?,comparison=? WHERE course=? AND ordinal=? AND job=?",arrayOf(if(accepted)"accepted" else if(!measuredRegression)"unqualified" else "rejected",terminal.toString(),comparison.toString(),id,row.ordinal,job))
                         db.execSQL("UPDATE role SET attempted=1 WHERE sha=? AND role='train'",arrayOf(root))
                     }}
-                    return@draft NexusVoiceTraining.Status("Exact local acoustic checkpoint retained${if(comparison?.getBoolean("improved")==true)" with independent observation" else "; previous usable head preserved"}. Continuing…",pending=true)
+                    return@draft NexusVoiceTraining.Status("Exact local acoustic checkpoint retained${if(comparison.getBoolean("improved"))" with independent observation" else "; previous usable head preserved"}. Continuing…",pending=true)
                 }
                 val request=if(stored==null){
                     val course=NexusCreatorCurriculum(job,"E06",binding,1,template,diverseAcoustic=template!=null)

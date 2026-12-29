@@ -6,64 +6,153 @@ import java.nio.charset.StandardCharsets
  * Bounded, pure-JVM metadata inspection. Showing files in an existing .torrent
  * MUST NOT initialize libtorrent JNI on the owner's phone.
  *
- * This decodes v1 descriptors only. Unsupported v2-only descriptors fail
- * explicitly rather than pretending that a file tree was verified.
+ * V1 identity uses the exact raw info SHA-1; BEP52 uses its full
+ * SHA-256, with independently reconciled file tree and piece layers.
  */
 internal object BencodedTorrentManifest {
-    data class Entry(val path:String,val size:Long)
-    data class Manifest(val name:String,val files:List<Entry>,val infoHashHex:String,val infoSha256:String)
-
+    data class Entry(val path:String,val size:Long,val padding:Boolean=false,val piecesRoot:String?=null)
+    data class Manifest(val name:String,val files:List<Entry>,val infoHashHex:String,val infoSha256:String,
+        val v1:String?,val v2:String?){
+        fun matches(hash:String)=hash==v1||hash==v2
+    }
+    private fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it)}
+    private fun dictionary(value:Any?,reason:String)=value as? Map<*,*>?:throw IllegalArgumentException(reason)
+    private fun length(row:Map<*,*>):Long=(row["length"] as? Long?:error("Missing torrent file size")).also{require(it>=0)}
+    private fun attrs(row:Map<*,*>):String=partOrEmpty(row["attr"]).also{require('l' !in it&&row["symlink path"]==null){"Symbolic link torrent entries are not supported"}}
+    private fun v1Files(info:Map<*,*>,name:String):List<Entry>{
+        val multi=info["files"] as? List<*>
+        if(multi==null)return listOf(Entry(name,length(info), 'p' in attrs(info)))
+        require(info["length"]==null&&multi.size in 1..20_000){"Invalid v1 file roster"}
+        return multi.map{item->
+            val row=dictionary(item,"Invalid torrent file entry")
+            val path=(row["path.utf-8"]?:row["path"]) as? List<*>?:error("Missing torrent path")
+            require(path.isNotEmpty()&&path.size<=48)
+            Entry((listOf(name)+path.map(::part)).joinToString("/"),length(row),'p' in attrs(row))
+        }
+    }
+    private fun v2Files(info:Map<*,*>):List<Entry>{
+        val tree=dictionary(info["file tree"],"Missing BEP52 file tree")
+        val entries=ArrayList<Entry>()
+        fun visit(node:Map<*,*>,path:List<String>){
+            require(path.size<=48&&node.isNotEmpty()){"Empty or excessively deep BEP52 file tree"}
+            if(node.containsKey("")){
+                require(path.isNotEmpty()&&node.size==1){"File/directory path collision"}
+                val row=dictionary(node[""],"Invalid BEP52 file properties")
+                require('p' !in attrs(row)){"Unexpected padding in BEP52 file tree"}
+                val size=length(row);val hash=row["pieces root"] as? ByteArray
+                require(if(size==0L)hash==null else hash?.size==32){"Missing or invalid BEP52 file root"}
+                require(entries.size<20_000){"Torrent file count is unsafe"}
+                entries+=Entry(path.joinToString("/"),size,false,hash?.let(::hex));return
+            }
+            for((key,value) in node){
+                val component=part((key as String).toByteArray(StandardCharsets.ISO_8859_1))
+                visit(dictionary(value,"Invalid BEP52 file-tree node"),path+component)
+            }
+        }
+        visit(tree,emptyList());return entries
+    }
+    private fun validatePaths(entries:List<Entry>){
+        val files=HashMap<String,Entry>();val dirs=HashSet<String>();var total=0L
+        for(entry in entries){
+            val path=entry.path;val prior=files.putIfAbsent(path,entry)
+            // BEP47 alignment pads may reuse a virtual path/extent. No
+            // real member can share that path or be selected as padding.
+            require((prior==null||prior.padding&&entry.padding&&prior.size==entry.size)&&path !in dirs){"Duplicate or conflicting file path"}
+            var parent=path.substringBeforeLast('/',"")
+            while(parent.isNotEmpty()){require(parent !in files){"File/directory path collision"};dirs.add(parent);parent=parent.substringBeforeLast('/',"")}
+            total=Math.addExact(total,entry.size)
+        }
+        require(entries.isNotEmpty())
+    }
     fun parse(bytes:ByteArray):Manifest {
         require(bytes.size in 33..8_388_608){"Torrent descriptor exceeds safe limits"}
         val decoder=Decoder(bytes)
-        val root=decoder.value(0) as? Map<*,*>
-            ?:throw IllegalArgumentException("Torrent root is not a dictionary")
+        val root=dictionary(decoder.value(0),"Torrent root is not a dictionary")
         require(decoder.complete()){"Torrent has trailing data"}
-        val info=root["info"] as? Map<*,*>
-            ?:throw IllegalArgumentException("Torrent contains no info dictionary")
+        val info=dictionary(root["info"],"Torrent contains no info dictionary")
+        val version=info["meta version"]
+        require(version==null||version==2L){"Unsupported torrent metadata version"}
         val name=part(info["name.utf-8"]?:info["name"])
-        val entries=ArrayList<Entry>()
-        val multi=info["files"] as? List<*>
-        if(multi!=null){
-            require(multi.size in 1..20_000){"Torrent file count is unsafe"}
-            for(item in multi){
-                val row=item as? Map<*,*>
-                    ?:throw IllegalArgumentException("Invalid torrent file entry")
-                require(!partOrEmpty(row["attr"]).contains('l')){
-                    "Symbolic link entries are not supported"
-                }
-                val length=row["length"] as? Long
-                    ?:throw IllegalArgumentException("Missing torrent file size")
-                require(length>=0){"Invalid torrent file size"}
-                val path=(row["path.utf-8"]?:row["path"]) as? List<*>
-                    ?:throw IllegalArgumentException("Missing torrent file path")
-                require(path.isNotEmpty() && path.size<=48){"Unsafe torrent path depth"}
-                val components=path.map(::part)
-                entries.add(Entry((listOf(name)+components).joinToString("/"),length))
-            }
-        }else{
-            val length=info["length"] as? Long
-                ?:throw IllegalArgumentException(
-                    "Unsupported torrent metadata (v2-only or no v1 files)")
-            require(length>=0){"Invalid torrent file size"}
-            entries.add(Entry(name,length))
+        val digest=decoder.infoSha256()
+        if(version==null){
+            require(info["file tree"]==null){"Unexpected file tree without BEP52 version"}
+            val files=v1Files(info,name);validatePaths(files)
+            val v1=decoder.infoHashHex();return Manifest(name,files,v1,digest,v1,null)
         }
-        val paths=HashSet<String>()
-        var total=0L
-        for(file in entries){
-            require(paths.add(file.path)){"Duplicate torrent file path"}
-            require(file.size<=Long.MAX_VALUE-total){"Torrent size overflow"}
-            total+=file.size
+        // BEP52 canonical bencoding is required for raw-info authority.
+        require(decoder.canonical){"Noncanonical BEP52 descriptor"}
+        val piece=info["piece length"] as? Long?:error("Missing BEP52 piece length")
+        require(piece>=16384L&&piece<=Int.MAX_VALUE&&piece and (piece-1L)==0L){"Invalid BEP52 piece length"}
+        val tree=v2Files(info);validatePaths(tree)
+        verifyLayers(root["piece layers"],tree,piece)
+        val hasV1=info["pieces"]!=null||info["files"]!=null||info["length"]!=null
+        if(!hasV1)return Manifest(name,tree,digest,digest,null,digest)
+        val pieces=info["pieces"] as? ByteArray?:error("Incomplete hybrid v1 authority")
+        require(pieces.size%20==0)
+        val legacy=v1Files(info,name);validatePaths(legacy)
+        val extent=legacy.fold(0L){sum,item->Math.addExact(sum,item.size)}
+        require(extent/piece+(if(extent%piece!=0L)1L else 0L)==pieces.size/20L){"Hybrid piece roster differs from file extent"}
+        val real=legacy.filterNot{it.padding}
+        // Reconcile exactly in file-tree order; name is only an optional
+        // common storage root, not an alternative file identity.
+        fun same(prefix:String)=real.size==tree.size&&real.zip(tree).all{(a,b)->a.path==prefix+b.path&&a.size==b.size}
+        require(same("")||same("$name/")){"Hybrid v1 and v2 file rosters disagree"}
+        val keys=real.zip(tree).associate{(a,b)->a.path to b.piecesRoot}
+        var cursor=0L
+        for(entry in legacy){if(!entry.padding&&entry.size>0)require(cursor%piece==0L){"Hybrid file is not piece aligned"};cursor=Math.addExact(cursor,entry.size)}
+        val files=legacy.map{if(it.padding)it else it.copy(piecesRoot=keys[it.path])}
+        val v1=decoder.infoHashHex();return Manifest(name,files,v1,digest,v1,digest)
+    }
+    private fun hashPair(left:ByteArray,right:ByteArray)=java.security.MessageDigest.getInstance("SHA-256").let{it.update(left);it.digest(right)}
+    /** O(log n) retained digests, including BEP52 zero leaf padding. */
+    private class Merkle(private val zero:ByteArray){
+        private val nodes=arrayOfNulls<ByteArray>(64);private var count=0L
+        private fun append(hash:ByteArray,level:Int){var h=hash;var i=level;var n=count ushr level
+            require(count and ((1L shl level)-1L)==0L)
+            while(n and 1L!=0L){h=hashPair(checkNotNull(nodes[i]),h);nodes[i]=null;i++;n=n ushr 1}
+            nodes[i]=h;count=Math.addExact(count,1L shl level)}
+        fun add(hash:ByteArray)=append(hash,0)
+        fun finish():ByteArray{require(count>0L);var target=1L;while(target<count)target=Math.multiplyExact(target,2L)
+            val zeros=ArrayList<ByteArray>();zeros.add(zero)
+            while(count<target){val level=java.lang.Long.numberOfTrailingZeros(count)
+                while(zeros.size<=level)zeros.add(hashPair(zeros.last(),zeros.last()))
+                append(zeros[level],level)
+            };return checkNotNull(nodes[java.lang.Long.numberOfTrailingZeros(target)])}
+    }
+    private fun verifyLayers(raw:Any?,files:List<Entry>,piece:Long){
+        val layers=dictionary(raw,"Missing BEP52 piece layers");val expected=HashSet<String>()
+        var zero=ByteArray(32);var block=16384L
+        while(block<piece){zero=hashPair(zero,zero);block*=2L}
+        for(file in files.filter{it.size>piece}){
+            val root=checkNotNull(file.piecesRoot);expected.add(root)
+            val key=root.chunked(2).map{it.toInt(16).toByte()}.toByteArray().toString(StandardCharsets.ISO_8859_1)
+            val bytes=layers[key] as? ByteArray?:error("Missing BEP52 piece layer")
+            val n=file.size/piece+(if(file.size%piece!=0L)1L else 0L)
+            require(n==bytes.size/32L&&bytes.size%32==0){"BEP52 piece layer extent differs"}
+            val merkle=Merkle(zero);for(i in bytes.indices step 32)merkle.add(bytes.copyOfRange(i,i+32))
+            require(hex(merkle.finish())==root){"BEP52 piece layer root mismatch"}
         }
-        require(entries.isNotEmpty()){"No selectable torrent files"}
-        return Manifest(name,entries,decoder.infoHashHex(),decoder.infoSha256())
+        require(layers.keys.all{key->hex((key as String).toByteArray(StandardCharsets.ISO_8859_1)) in expected}){"Unrelated BEP52 piece layer"}
+    }
+    /** Independently prove every byte of a selected BEP52 member using its
+     * actual file-root Merkle tree, while computing the ordinary custody SHA. */
+    fun verifyFile(file:java.io.File,member:Entry,progress:()->Unit):String{
+        val expected=checkNotNull(member.piecesRoot);require(file.length()==member.size&&member.size>0L)
+        val digest=java.security.MessageDigest.getInstance("SHA-256");val leaf=java.security.MessageDigest.getInstance("SHA-256")
+        val merkle=Merkle(ByteArray(32));var remaining=member.size;val buffer=ByteArray(16384)
+        file.inputStream().buffered().use{input->while(remaining>0){progress();val wanted=minOf(remaining,buffer.size.toLong()).toInt();var at=0
+            while(at<wanted){val n=input.read(buffer,at,wanted-at);require(n>0){"BEP52 member truncated"};at+=n}
+            digest.update(buffer,0,wanted);leaf.update(buffer,0,wanted);merkle.add(leaf.digest());remaining-=wanted
+        };require(input.read()==-1){"BEP52 member exceeds authorized extent"}}
+        require(hex(merkle.finish())==expected){"BEP52 selected member Merkle root mismatch"}
+        return hex(digest.digest())
     }
 
     private fun part(value:Any?):String {
         val bytes=value as? ByteArray
             ?:throw IllegalArgumentException("Invalid torrent name/path")
         require(bytes.size in 1..1024){"Unsafe torrent name length"}
-        val text=String(bytes,StandardCharsets.UTF_8)
+        val text=StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
         require(text.isNotBlank() && text!="." && text!=".." &&
             text.length<=255 &&
             text.none{it=='/' || it=='\\' || it==':' || it.code<32 ||
@@ -79,6 +168,7 @@ internal object BencodedTorrentManifest {
         private var index=0
         private var nodes=0
         private var rawInfo:ByteArray?=null
+        var canonical=true;private set
         fun infoHashHex():String {
             val bytes=rawInfo?:error("No captured info dictionary")
             return java.security.MessageDigest.getInstance("SHA-1")
@@ -93,10 +183,12 @@ internal object BencodedTorrentManifest {
             return when(val tag=data[index].toInt().toChar()){
                 'd'->{
                     index++
-                    val result=LinkedHashMap<String,Any>()
+                    val result=LinkedHashMap<String,Any>();var previous:String?=null
                     while(current()!='e'){
                         val key=String(bytes(),StandardCharsets.ISO_8859_1)
                         require(!result.containsKey(key)){"Duplicate metadata key"}
+                        if(previous!=null&&previous>=key)canonical=false
+                        previous=key
                         if(depth==0 && key=="info"){
                             val from=index
                             result[key]=value(depth+1)
@@ -126,8 +218,9 @@ internal object BencodedTorrentManifest {
                         index++
                         require(index-start<=21){"Torrent integer overflow"}
                     }
-                    val number=String(data,start,index-start,StandardCharsets.US_ASCII)
-                        .toLongOrNull()?:throw IllegalArgumentException("Bad torrent integer")
+                    val integer=String(data,start,index-start,StandardCharsets.US_ASCII)
+                    if(integer=="-0"||integer.startsWith("00")||integer.startsWith("-0")||integer.length>1&&integer[0]=='0')canonical=false
+                    val number=integer.toLongOrNull()?:throw IllegalArgumentException("Bad torrent integer")
                     index++
                     number
                 }
@@ -147,8 +240,9 @@ internal object BencodedTorrentManifest {
                 }
                 index++
             }
-            val count=String(data,start,index-start,StandardCharsets.US_ASCII)
-                .toIntOrNull()?:throw IllegalArgumentException("Bad metadata size")
+            val numeral=String(data,start,index-start,StandardCharsets.US_ASCII)
+            if(numeral.length>1&&numeral[0]=='0')canonical=false
+            val count=numeral.toIntOrNull()?:throw IllegalArgumentException("Bad metadata size")
             index++
             require(count>=0 && count<=8_388_608 &&
                 count<=data.size-index){"Bencoded string out of bounds"}

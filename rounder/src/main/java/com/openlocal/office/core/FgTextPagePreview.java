@@ -16,6 +16,17 @@ public final class FgTextPagePreview {
     public static final String KIND="native-text-page-v1";
     public static final int PAGE_CHARS=32768;
     private FgTextPagePreview(){}
+    /** A checksum-bearing selected revision is independent of the lagging
+     * folder index. Accept only its durable content key; legacy selections
+     * still need a matching indexed checksum. A genuinely matching current
+     * revision with contradictory bytes is not reusable. */
+    public static String retainedChecksum(String exact,String indexed,boolean sameRevision){
+        boolean exactValid=exact!=null&&exact.matches("[0-9a-f]{32}");
+        boolean indexedValid=indexed!=null&&indexed.matches("[0-9a-f]{32}");
+        if(exactValid)return sameRevision&&indexedValid&&!exact.equals(indexed)?null:exact;
+        return exact==null&&sameRevision&&indexedValid?indexed:null;
+    }
+
     public static boolean supported(String name){
         return name!=null&&name.toLowerCase(java.util.Locale.ROOT).matches(".*\\.(txt|md|docx|doc|rtf|html|htm|pptx|odt|ods|odp|sdocx|csv|xlsx)$");
     }

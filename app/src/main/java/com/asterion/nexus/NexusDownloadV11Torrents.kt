@@ -6,7 +6,6 @@ import android.webkit.MimeTypeMap
 import com.azrael.pixivdumpsync.BencodedTorrentManifest
 import com.azrael.pixivdumpsync.TorrentDeferredSelection
 import com.azrael.pixivdumpsync.TorrentFeedParser
-import com.azrael.pixivdumpsync.TorrentMetadataBridge
 import com.azrael.pixivdumpsync.TorrentV11Transport
 import com.azrael.pixivdumpsync.TorrentRelease
 import org.json.JSONObject
@@ -64,17 +63,17 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
     private fun work(c:Context,source:NexusDownloadV11Contract.Source,sha:String,manifest:BencodedTorrentManifest.Manifest,
                      intended:String?,title:String=manifest.name,descriptorOrigin:String=source.url,
                      descriptorReferer:String=source.url):NexusDownloadV11Contract.Work{
-        val identity="torrent-v1:"+manifest.infoHashHex+":"+manifest.infoSha256
+        val identity=(if(manifest.v1!=null)"torrent-v1:" else "torrent-v2:")+manifest.infoHashHex+":"+manifest.infoSha256
         val members=manifest.files.mapIndexedNotNull{index,item->
-            if(item.size<=0)return@mapIndexedNotNull null
+            if(item.size<=0||item.padding)return@mapIndexedNotNull null
             val module=receivingModule(item.path,intended)
             val name=item.path.substringAfterLast('/')
             val relative=if(module in setOf("Games","3D Assets"))item.path else name
             val metadata=JSONObject().put("descriptorSha256",sha).put("infohash",manifest.infoHashHex).put("infoDigest",manifest.infoSha256)
                 .put("index",index).put("path",item.path).put("bytes",item.size).put("receiverResolved",module!=null).put("descriptorOrigin",descriptorOrigin).put("descriptorReferer",descriptorReferer)
-                .put("pieceVerificationRequired",true).put("malwareClearanceClaimed",false)
+                .put("bep52Root",item.piecesRoot?:JSONObject.NULL).put("pieceVerificationRequired",true).put("malwareClearanceClaimed",false)
             NexusDownloadV11Contract.Member(key(identity+"\n"+index),"torrent://"+manifest.infoHashHex+"/"+index,name,mime(name),
-                item.size,TorrentV11Transport.publishedDigest(c,manifest.infoSha256,index,item.path,item.size),METHOD,metadata.toString(),relative,module)
+                item.size,TorrentV11Transport.publishedDigest(c,manifest.infoSha256,index,item.path,item.size,item.piecesRoot),METHOD,metadata.toString(),relative,module)
         }
         val metadata=JSONObject().put("descriptorSha256",sha).put("infohash",manifest.infoHashHex).put("infoDigest",manifest.infoSha256)
             .put("intendedModule",intended?:JSONObject.NULL).put("workUrl",descriptorOrigin).put("descriptorOnly",true)
@@ -89,7 +88,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
             members,true,metadata.toString(),"torrent",explicit=false)
     }
     private fun pending(source:NexusDownloadV11Contract.Source,title:String,link:String,intended:String?):NexusDownloadV11Contract.Work{
-        val info=TorrentMetadataBridge.normalizedHexInfoHash(link)
+        val info=TorrentV11Transport.magnetIdentity(link)
         val identity=if(info!=null)"torrent-magnet:"+info else "torrent-link:"+key(link)
         return NexusDownloadV11Contract.Work(key(source.id+"\n"+identity),source.id,source.module,title,identity,"descriptor-pending",
             emptyList(),false,JSONObject().put("descriptorOnly",true).put("searchCandidate",true).put("workUrl",link)
@@ -130,7 +129,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
         return s to NexusDownloadV11Contract.Page(listOf(w),null,true)
     }
     fun importMagnet(context:Context,magnet:String,module:String?):Pair<NexusDownloadV11Contract.Source,NexusDownloadV11Contract.Page>{
-        val info=TorrentMetadataBridge.normalizedHexInfoHash(magnet)?:error("Invalid selected magnet")
+        val info=TorrentV11Transport.magnetIdentity(magnet)?:error("Invalid selected magnet")
         val intended=explicitModule(module);val source=source(magnet,"Torrent "+info.take(12),intended)
         val resolved=try{TorrentV11Transport.resolveMagnet(context,magnet){Thread.currentThread().isInterrupted}}
             catch(cancel:InterruptedIOException){throw cancel}
@@ -169,7 +168,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
     }
 
     private data class Card(val title:String,val detail:String,val descriptor:String?){
-        val id get()=if(descriptor==null)key("detail\n"+detail)else key("descriptor\n"+(TorrentMetadataBridge.normalizedHexInfoHash(descriptor)?:descriptor))
+        val id get()=if(descriptor==null)key("detail\n"+detail)else key("descriptor\n"+(TorrentV11Transport.magnetIdentity(descriptor)?:descriptor))
         fun wire()=JSONObject().put("id",id).put("title",title).put("detail",detail).put("descriptor",descriptor?:JSONObject.NULL)
     }
     private fun card(row:JSONObject)=Card(row.getString("title"),row.getString("detail"),row.optString("descriptor").takeIf{it.isNotBlank()&&it!="null"})
@@ -178,7 +177,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
     private fun actualTransfer(doc:Document,anchor:Element):String?{
         if(anchor.closest(excluded)!=null)return null
         val raw=anchor.attr("data-torrent-url").ifBlank{anchor.attr("href")}
-        if(raw.startsWith("magnet:",true))return raw.takeIf{TorrentMetadataBridge.normalizedHexInfoHash(it)!=null}
+        if(raw.startsWith("magnet:",true))return raw.takeIf{TorrentV11Transport.magnetIdentity(it)!=null}
         if('#' in raw)return null
         val url=AdaptiveProviderUrl.resolve(doc.location(),raw)?.takeIf(GalleryListing::retainable)?:return null
         val typed=anchor.attr("type").substringBefore(';').equals("application/x-bittorrent",true)||
@@ -198,11 +197,11 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
         if(known!=null){
             if(details){
                 for(row in TorrentFeedParser.entries(doc,known)){
-                    val transfer=row.download?.takeIf{it.startsWith("magnet:",true)&&TorrentMetadataBridge.normalizedHexInfoHash(it)!=null||GalleryListing.retainable(it)}
+                    val transfer=row.download?.takeIf{it.startsWith("magnet:",true)&&TorrentV11Transport.magnetIdentity(it)!=null||GalleryListing.retainable(it)}
                     if(GalleryListing.retainable(row.page)&&AdaptiveProviderUrl.samePublisher(source.url,row.page))remember(Card(row.title,row.page,transfer))
                 }
             }else{
-                TorrentFeedParser.detail(doc,known)?.takeIf{it.startsWith("magnet:",true)&&TorrentMetadataBridge.normalizedHexInfoHash(it)!=null||GalleryListing.retainable(it)}
+                TorrentFeedParser.detail(doc,known)?.takeIf{it.startsWith("magnet:",true)&&TorrentV11Transport.magnetIdentity(it)!=null||GalleryListing.retainable(it)}
                     ?.let{remember(Card(doc.title().ifBlank{"Torrent descriptor"},doc.location(),it))}
             }
         }
@@ -219,7 +218,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
                 row.optString("additionalType").substringAfterLast('/').equals("Torrent",true)
             if(typed){
                 val raw=row.optString("contentUrl",row.optString("downloadUrl"))
-                val descriptor=if(raw.startsWith("magnet:",true))raw.takeIf{TorrentMetadataBridge.normalizedHexInfoHash(it)!=null}
+                val descriptor=if(raw.startsWith("magnet:",true))raw.takeIf{TorrentV11Transport.magnetIdentity(it)!=null}
                     else AdaptiveProviderUrl.resolve(doc.location(),raw)?.takeIf(GalleryListing::retainable)
                 if(descriptor!=null)remember(Card(row.optString("name").ifBlank{"Torrent descriptor"},doc.location(),descriptor))
                 else if(details){
@@ -403,6 +402,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
         require(data.length()==member.bytes&&data.canonicalFile==data)
         val proof=TorrentV11Transport.read(TorrentV11Transport.proof(context,metadata.getString("infoDigest"),metadata.getInt("index")))?:error("Native selected member proof unavailable")
         require(proof.getString("path")==metadata.getString("path")&&proof.getString("infohash")==info&&proof.getBoolean("pieceVerified")&&proof.getBoolean("seedingStopped"))
+        if(metadata.has("bep52Root")&&!metadata.isNull("bep52Root"))require(proof.optString("bep52Root")==metadata.getString("bep52Root"))
         require(destination.canonicalFile==destination)
         val parent=checkNotNull(destination.parentFile);require(parent.isDirectory||parent.mkdirs()||parent.isDirectory)
         val stage=File(parent,destination.name+".torrent-copy")

@@ -63,6 +63,15 @@ internal object NexusWritingCloudTraining {
                         }
                     }}
                 }
+                // Reuse the complete authorized original projection that
+                // already exists for this Train, not a new Library transfer
+                // or an inferred preference. Failed language qualification
+                // never blocks the independent native E07 component.
+                try{NexusLatinLanguageLearning.admit(c,account,scope.connectionEpoch,consent,sha,projection.sha,
+                    projection.languageReceipt,signal,::live)}
+                catch(e:android.os.OperationCanceledException){throw e}
+                catch(e:InterruptedException){throw e}
+                catch(_:Exception){live()}
                 val cursor=NexusArtworkPartitions.writingCursor(c,account,sha)
                 require(cursor==null||cursor.projection==projection.sha&&!cursor.complete)
                 val from=cursor?.offset?:0L

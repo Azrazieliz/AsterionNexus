@@ -270,6 +270,11 @@ class GeneralPublicWebSearchTest {
             assertNull(url,KeywordSources.generalPublisherUrl(url))
         }
         assertEquals("https://www.nasa.gov/",KeywordSources.generalPublisherUrl("https://www.nasa.gov/"))
+        // A retired dedicated publisher entry is not a public-index URL
+        // prohibition. Generic results alone do not enable its old worker.
+        val retired="https://spankbang.com/abc/video/example"
+        assertFalse(KeywordSources.eligibleDiscoveryUrl(retired))
+        assertEquals(retired,KeywordSources.generalPublisherUrl(retired))
     }
     @Test fun firstOrganicResultMayHaveThePublisherLinkWrappingItsHeading(){
         val selected="https://www.publisher.example/guide/?edition=1&edition=2#observations"
