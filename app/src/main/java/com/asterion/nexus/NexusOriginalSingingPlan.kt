@@ -209,21 +209,29 @@ internal object NexusOriginalSingingPlan{
             .put("rows",JSONArray(rows)))
         return source.copy(rows=rows,evidence=evidence,digest=digest)
     }
-    fun compose(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,signal:CancellationSignal,progress:(String)->Unit):String = NexusVisualKnowledge.read(c,pin,signal){native->
+    fun compose(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,signal:CancellationSignal,progress:(String)->Unit):String =
+        composeInternal(c,pin,script,signal,null,progress)
+    fun composeDuet(c:Context,pin:NexusPrivateReviewSource.Binding,duet:JSONObject,signal:CancellationSignal,progress:(String)->Unit):String {
+        NexusOriginalDuet.validate(duet)
+        return composeInternal(c,pin,duet.getString("lyrics"),signal,duet,progress)
+    }
+    private fun composeInternal(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,signal:CancellationSignal,duet:JSONObject?,progress:(String)->Unit):String = NexusVisualKnowledge.read(c,pin,signal){native->
         val inspect=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("expected",pin.revision).put("mode","inspect").toString()))
         val inventory=NexusVoiceInventory.read(inspect,pin.revision);require(inventory.automaticSinging){"The current Voice edition has no acquired original singing planner."}
-        val accepted=ArrayList<JSONObject>();var attempted=0
+        val accepted=ArrayList<JSONObject>();val bindings=JSONArray();var attempted=0
         val formPolicy=inspect.optString("originalFormPolicy").takeIf{it in setOf(FORM_POLICY,CUMULATIVE_FORM_POLICY)}
-        NexusVoicePhrasePlan.measuredDraft(script,signal::throwIfCanceled){text->
+        if(duet!=null)require(formPolicy!=null){"No acquired joint original vocal form continuity"}
+        NexusVoicePhrasePlan.measuredDraftByLine(script,signal::throwIfCanceled){line,text->
             progress("Planning original sung phrases · ${++attempted} measured segments")
             try{
                 val request=JSONObject().put("method","nativeVoicePhrase").put("expected",pin.revision).put("mode","plan-singing").put("text",text)
-                    .put("instruction","Construct a new original vocal performance")
+                    .put("instruction",if(duet==null)"Construct a new original vocal performance"else NexusOriginalDuet.instruction(duet,line))
                 if(formPolicy!=null)request.put("originalForm",JSONObject().put("policy",formPolicy).put("ordinal",accepted.size)
                     .put("previous",accepted.lastOrNull()?.getJSONObject("originalForm")?.getJSONObject("next")?:JSONObject.NULL))
                 val plan=JSONObject(native.request(request.toString())).put("text",text)
                 require(plan.getString("revision")==pin.revision&&plan.getString("policy")==POLICY&&plan.getInt("sampleRate")==inventory.rate&&plan.getInt("frames") in 1..inventory.samples&&
                     plan.getJSONArray("phones").length() in 1..inventory.capacity)
+                if(duet!=null)bindings.put(NexusOriginalDuet.binding(duet,line,request,plan))
                 accepted+=plan;true
             }catch(e:Exception){
                 signal.throwIfCanceled()
@@ -232,7 +240,8 @@ internal object NexusOriginalSingingPlan{
         }
         val plan=JSONObject().put("schema",SCHEMA).put("policy",POLICY).put("producer",pin.sha).put("revision",pin.revision).put("scriptDigest",p.digest(script)).put("phrases",JSONArray(accepted))
         if(formPolicy!=null)plan.put("originalFormPolicy",formPolicy)
+        if(duet!=null)plan.put("duetPolicy",NexusOriginalDuet.SCORE).put("duetSource",p.digest(duet)).put("duetRoleBindings",bindings)
         val wire=p.canonical(plan);require(NexusJournalWire.admitLocal(p.utf8(wire).size.toLong())){"Insufficient memory for the exact planned vocal work."}
-        read(wire,script,pin.sha,pin.revision);wire
+        read(wire,script,pin.sha,pin.revision);if(duet!=null)NexusOriginalDuet.score(duet,wire,pin);wire
     }
 }

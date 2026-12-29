@@ -33,7 +33,8 @@ internal object NexusRetainedSoundMix {
         require(frames in 1L..minOf(Int.MAX_VALUE.toLong(),(0xffff_ffffL-36)/6)){"This mix exceeds one standard WAV container."}
         return Timeline(rate,frames,placed)
     }
-    fun publish(c:Context,layers:List<Layer>,project:String?,signal:CancellationSignal,voiceBalance:Boolean=false,automaticMaster:Boolean=false,verifyOriginalMaster:Boolean=false):Saved{
+    fun publish(c:Context,layers:List<Layer>,project:String?,signal:CancellationSignal,voiceBalance:Boolean=false,automaticMaster:Boolean=false,verifyOriginalMaster:Boolean=false,requireCleanOriginal:Boolean=false):Saved{
+        require(!requireCleanOriginal||verifyOriginalMaster)
         require(!voiceBalance||layers.any{it.sound.profile=="E05"}&&layers.any{it.sound.profile=="E06"}&&layers.all{it.sound.profile in setOf("E05","E06")})
         val clock=timeline(layers)
         signal.throwIfCanceled()
@@ -59,6 +60,7 @@ internal object NexusRetainedSoundMix {
         val mastered=automaticMaster&&priorMaster==null&&!priorMasterJournal.exists()&&!File(priorMasterJournal.path+".bak").exists()
         if(mastered)spec.put("masterPolicy",NexusSoundMasterGain.POLICY)
         if(verifyOriginalMaster)spec.put("masterCorrectionPolicy","actual-pcm-boundary-trim/1")
+        if(requireCleanOriginal)spec.put("cleanOriginalMasterRequired",true)
         val key=NexusCorpusProtocol.digest(spec)
         val identity="sound-mix/1/$key"
         val journal=AtomicFile(File(folder,"$key.json"))
@@ -87,6 +89,8 @@ internal object NexusRetainedSoundMix {
                         correction.getDouble("correctiveGain")<correction.getDouble("initialGain"))
                 }
             }else require(correction==null)
+            if(requireCleanOriginal){val clean=checkNotNull(correction);val selected=clean.getJSONObject(if(clean.getBoolean("selected"))"after"else "before")
+                require(selected.getLong("nonzero")>0&&selected.getLong("clipped")==0L)}
             require(NexusCorpusProtocol.digest(exact)==key&&receipt.getString("outputSha256")==previous.sha256&&
                 receipt.getLong("outputBytes")==extent&&previous.length==extent&&previous.mime=="audio/wav"){
                 "The saved mix receipt differs from this exact layer plan."
@@ -162,6 +166,8 @@ internal object NexusRetainedSoundMix {
                 }else if(before.clipped>0L)report.put("correctionDeferred","actual working storage unavailable")
                 correction=report.put("selectedSha256",sha)
             }
+            if(requireCleanOriginal){val clean=checkNotNull(correction);val selected=clean.getJSONObject(if(clean.getBoolean("selected"))"after"else "before")
+                require(selected.getLong("nonzero")>0&&selected.getLong("clipped")==0L){"Exact original duet master retained source parts but did not qualify"}}
             layers.forEach{it.sound.source(c,signal,project)}
             signal.throwIfCanceled()
             val item=dest.inputStream().use{stream->

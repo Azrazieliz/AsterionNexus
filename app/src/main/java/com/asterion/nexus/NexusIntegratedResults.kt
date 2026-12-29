@@ -719,6 +719,7 @@ internal object NexusIntegratedResults {
         require(pin.profile=="E06"&&pin.kind=="integrated"&&record.getString("schema")==NexusVoiceDialoguePlan.POLICY&&
             record.getString("revision")==pin.revision&&record.getString("executable")==pin.sha)
         record.optJSONObject("originalScene")?.let{NexusOriginalSceneDialogue.verified(record,it)}
+        record.optJSONObject("originalDuet")?.let{NexusOriginalDuet.verified(record,it)}
         val work=record.getString("dialogueWork");val hash=record.getString("waveSha256")
         require(p.sha.matches(work)&&p.sha.matches(hash))
         val id=UUID.nameUUIDFromBytes(p.utf8("E06/dialogue/${pin.sha}/$work/$hash")).toString()

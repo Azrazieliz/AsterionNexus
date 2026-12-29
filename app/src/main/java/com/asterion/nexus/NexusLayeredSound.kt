@@ -86,7 +86,7 @@ internal object NexusLayeredSound {
         require(limit<=1L shl 32){"This layer exceeds the supported WAV container."}
         return Prepared(layer,brief,lines,bpm,beats,bars,time,limit,space.frames)
     }
-    data class Result(val stems:List<NexusIntegratedResults.Saved>,val mix:NexusRetainedSoundMix.Saved,val originalMusicalObservation:JSONObject?=null,val authoredSingerUse:JSONObject?=null)
+    data class Result(val stems:List<NexusIntegratedResults.Saved>,val mix:NexusRetainedSoundMix.Saved,val originalMusicalObservation:JSONObject?=null,val authoredSingerUse:JSONObject?=null,val authoredDuetUse:JSONObject?=null)
 
     private fun prefs(c:Context,project:String)=c.getSharedPreferences(
         "nexus-layered-sound-"+NexusCorpusProtocol.digest(project),Context.MODE_PRIVATE)

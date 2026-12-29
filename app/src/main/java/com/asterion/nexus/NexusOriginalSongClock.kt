@@ -47,12 +47,29 @@ internal object NexusOriginalSongClock {
     class UnresolvedDelivery(val retained:NexusIntegratedResults.Saved,val evidence:JSONObject):IllegalStateException(
         "E_EVIDENCE: exact original singing retains silent authored notes after same-score corrective performance")
     data class Performance(val saved:NexusIntegratedResults.Saved,val sound:E04Sound,val clock:Clock,
-                           val sections:JSONArray,val trajectory:JSONObject,val authoredSingerUse:JSONObject?=null)
+                           val sections:JSONArray,val trajectory:JSONObject,val authoredSingerUse:JSONObject?=null,val authoredDuetUse:JSONObject?=null)
     fun produce(c:Context,voice:NexusPrivateReviewSource.Binding,lyrics:String,artist:JSONObject?,owned:Boolean,
-                seed:String,project:String,targetRate:Int,harmonic:Boolean,signal:CancellationSignal,authoredSinger:JSONObject?=null,correctOriginalPerformance:Boolean=false,progress:(String)->Unit):Performance{
+                seed:String,project:String,targetRate:Int,harmonic:Boolean,signal:CancellationSignal,authoredSinger:JSONObject?=null,correctOriginalPerformance:Boolean=false,authoredDuet:JSONObject?=null,originalInitiative:String?=null,progress:(String)->Unit):Performance{
         require(voice.profile=="E06"&&voice.kind=="integrated"&&lyrics.isNotBlank())
         fun current(){signal.throwIfCanceled();require(NexusControlAssetWork.general(c,"E06")==voice){"The selected Voice edition changed."}}
         current()
+        if(authoredDuet!=null){
+            require(authoredSinger==null&&artist==null&&!owned&&p.uuid.matches(checkNotNull(originalInitiative))&&lyrics==authoredDuet.getString("lyrics")&&project==authoredDuet.getString("project"))
+            val work=p.digest(JSONObject().put("policy",NexusOriginalDuet.SCORE).put("voice",voice.sha).put("revision",voice.revision).put("duet",p.digest(authoredDuet)).put("seed",p.digest(seed)).put("initiative",originalInitiative))
+            val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-original-song/$work");require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()))
+            val file=AtomicFile(File(dir,"duet-score.signed"));val old=NexusPhoneReview.load(file,Int.MAX_VALUE.toLong(),true)
+            val composition=if(old==null){
+                val proposed=NexusOriginalSingingPlan.composeDuet(c,voice,authoredDuet,signal,progress)
+                val row=JSONObject().put("work",work).put("composition",JSONObject(proposed));val size=p.utf8(row.toString()).size
+                require(NexusJournalWire.admitLocal(size.toLong(),3));current();NexusPhoneReview.save(file,row,Math.addExact(Math.multiplyExact(size,2),4096));proposed
+            }else{require(old.getString("work")==work);p.canonical(old.getJSONObject("composition"))}
+            val score=NexusOriginalDuet.score(authoredDuet,composition,voice)
+            val voices=NexusOriginalDuet.voices(c,authoredDuet,signal)
+            val performed=NexusVoiceDialogue.produce(c,voice,authoredDuet.getString("script"),voices,seed,0,1L shl 32,project,signal,
+                originalInitiative=originalInitiative,originalDuet=authoredDuet,jointScore=composition,progress=progress)
+            current()
+            return analyze(c,voice,performed,score.plan,project,targetRate,harmonic,signal,dir,null,false,null,null,p.digest(lyrics),authoredDuet,::current)
+        }
         val selection=JSONObject().put("policy",POLICY).put("voice",voice.sha).put("revision",voice.revision)
             .put("lyricsDigest",p.digest(lyrics)).put("seed",p.digest(seed)).put("project",project)
             .put("artist",artist?.optString("sha256")?:JSONObject.NULL).put("ownedArtist",owned)
@@ -168,6 +185,11 @@ internal object NexusOriginalSongClock {
             catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(e:Exception){signal.throwIfCanceled();decision.put("pairedEvidenceUnavailable",e.javaClass.simpleName)}
         }
+        return analyze(c,voice,saved,plan,project,targetRate,harmonic,signal,dir,singerUse,correctionEnabled,baselineDelivery,deliveryRepair,lyricsSha,null,::current)
+    }
+    private fun analyze(c:Context,voice:NexusPrivateReviewSource.Binding,saved:NexusIntegratedResults.Saved,plan:NexusOriginalSingingPlan.Plan,
+                        project:String,targetRate:Int,harmonic:Boolean,signal:CancellationSignal,dir:File,singerUse:JSONObject?,correctionEnabled:Boolean,
+                        baselineDelivery:NexusSingingDeliverySelection.Evidence?,deliveryRepair:JSONObject?,lyricsSha:String,duet:JSONObject?,current:()->Unit):Performance{
         val sound=E04Sound.approve(c,saved,signal,project)
         val wave=sound.source(c,signal,project)
         val receipt=File(wave.parentFile,"receipt.json")
@@ -175,7 +197,11 @@ internal object NexusOriginalSongClock {
         val native=JSONObject(receipt.readText()).getJSONObject("nativeResult")
         require(native.getString("originalSingingPlanDigest")==plan.digest&&native.getString("waveSha256")==saved.sha&&
             native.getString("revision")==voice.revision&&native.getInt("sampleRate")==sound.rate&&native.getLong("frames")==sound.samples.toLong())
-        val timeline=NexusVoiceTimeline.open(c,native,signal::throwIfCanceled)
+        val duetUse=duet?.let{NexusOriginalDuet.verified(native,it)}
+        val timeline=if(duet==null)NexusVoiceTimeline.open(c,native,signal::throwIfCanceled)else{
+            val work=native.getString("dialogueWork");val original=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-dialogue/$work")
+            NexusVoiceTimeline.openDirectory(original,JSONObject().put("audioWork",work).put("chain",native.getString("chain")).put("phraseTimeline",native.getJSONObject("dialogueTimeline")),signal::throwIfCanceled)
+        }
         require(timeline.size==plan.rows.size)
         val originalEnds=ArrayList<Long>();val performed=ArrayList<HarmonicNote>();var cursor=0L
         for(i in 0 until timeline.size){
@@ -224,8 +250,9 @@ internal object NexusOriginalSongClock {
         // durations; collapsed sub-sample boundaries are merged.
         val ends=originalEnds.map{NexusOriginalSongClock.project(it,sound.rate,targetRate)}.distinct().toLongArray()
         val evidence=JSONObject().put("source",sound.json()).put("sourcePlanDigest",plan.digest)
-            .put("timeline",native.getJSONObject("phraseTimeline")).put("sourcePhraseEnds",JSONArray(originalEnds))
+            .put("timeline",native.getJSONObject(if(duet==null)"phraseTimeline"else "dialogueTimeline")).put("sourcePhraseEnds",JSONArray(originalEnds))
             .put("sourceFrames",cursor).put("claimsMusicalQuality",false)
+        duetUse?.let{evidence.put("originalDuetQualification",it)}
         if(correctionEnabled){
             val measured=checkNotNull(baselineDelivery)
             val delivery=JSONObject().put("schema",NexusSingingDeliverySelection.SCHEMA).put("selectedSha256",saved.sha)
@@ -253,7 +280,7 @@ internal object NexusOriginalSongClock {
         NexusPhoneReview.load(observations,Int.MAX_VALUE.toLong(),true)?.let{cached->
             require(p.same(cached.getJSONObject("clock"),clock.wire())&&cached.getString("waveSha256")==saved.sha)
             current()
-            return Performance(saved,sound,clock,cached.getJSONArray("sections"),cached.getJSONObject("trajectory"),singerUse)
+            return Performance(saved,sound,clock,cached.getJSONArray("sections"),cached.getJSONObject("trajectory"),singerUse,duetUse)
         }
         // The ordinary section companion and macro contexts need coarse
         // measured vocal activity aligned to the actual generated phrases.
@@ -300,7 +327,7 @@ internal object NexusOriginalSongClock {
         require(NexusJournalWire.admitLocal(extent.toLong(),3))
         current()
         NexusPhoneReview.save(observations,retainedActivity,Math.addExact(Math.multiplyExact(extent,2),4096))
-        return Performance(saved,sound,clock,sections,measured,singerUse)
+        return Performance(saved,sound,clock,sections,measured,singerUse,duetUse)
     }
     fun verifyHarmony(row:JSONObject,witness:JSONObject,position:Long,frames:Int,sha:String):Boolean{
         require(row.getString("policy")==HARMONY&&row.getString("sourceDigest")==witness.getString("sourceDigest")&&

@@ -104,6 +104,11 @@ internal object NexusOriginalInitiative {
                     it.moveToFirst()&&it.getString(0)==id}){"This retained original rig already has an Animation adaptation"}
             }
         }
+        work.optJSONObject("projectDuetSeed")?.let{source->
+            val id=work.getString("id");require(work.getString("profile")=="E05"&&p.sha.matches(source.getString("key")))
+            db.execSQL("INSERT OR IGNORE INTO visual_reference_uses(source,profile,initiative) VALUES(?,'E05',?)",arrayOf(source.getString("key"),id))
+            require(db.rawQuery("SELECT initiative FROM visual_reference_uses WHERE source=? AND profile='E05'",arrayOf(source.getString("key"))).use{it.moveToFirst()&&it.getString(0)==id})
+        }
         work.optJSONObject("projectSceneDialogue")?.let{scene->
             NexusOriginalSceneDialogue.validate(scene)
             val id=work.getString("id");require(work.getString("profile")=="E06"&&!work.has("source")&&!work.has("explicitBrief")&&!work.has("projectNarrativeSpeaker"))
@@ -231,6 +236,7 @@ internal object NexusOriginalInitiative {
     }
     private fun chosen(w:JSONObject)=w.getJSONArray("ideas").getJSONObject(w.getInt("selected"))
     private fun authoredBrief(w:JSONObject):String{
+        w.optJSONObject("projectDuetSeed")?.let{source->return "Develop one independently composed original alternating vocal work for this established project cast, preserving each fictional performer's own voice."}
         val idea=w.optString("explicitBrief").takeIf{it.isNotBlank()}?:w.optString("derivedBrief").takeIf{it.isNotBlank()}?:chosen(w).getString("text")
         val design=w.optJSONObject("characterDesign")?:return idea
         return design.getString("designInstruction")+"\n"+idea
@@ -960,7 +966,7 @@ internal object NexusOriginalInitiative {
     }
     private fun workspace(c:Context,w:JSONObject):Boolean{
         val space=DurableWorkspace(File(c.filesDir,"art-reconstruction-v1"))
-        val parent=w.optString("requestedProject").takeIf{it.isNotBlank()}?:w.optJSONObject("projectVisualSource")?.getString("project")?:w.optJSONObject("projectRigSource")?.getString("project")?:w.optJSONObject("projectDialogueSource")?.getString("project")?:w.optJSONObject("projectNarrativeSpeaker")?.getString("project")?:w.optJSONObject("projectSceneDialogue")?.getString("project")?:w.optJSONObject("projectCompositionSource")?.getString("project")?:w.optJSONObject("source")?.getString("project")
+        val parent=w.optString("requestedProject").takeIf{it.isNotBlank()}?:w.optJSONObject("projectVisualSource")?.getString("project")?:w.optJSONObject("projectRigSource")?.getString("project")?:w.optJSONObject("projectDialogueSource")?.getString("project")?:w.optJSONObject("projectNarrativeSpeaker")?.getString("project")?:w.optJSONObject("projectSceneDialogue")?.getString("project")?:w.optJSONObject("projectDuetSeed")?.getString("project")?:w.optJSONObject("projectCompositionSource")?.getString("project")?:w.optJSONObject("source")?.getString("project")
         val name=w.getString("workspaceName")
         val project=if(parent!=null)checkNotNull(space.projects().singleOrNull{it.id==parent})
             else space.projects().singleOrNull{it.name==name}?:space.createProject(name)
@@ -1496,6 +1502,55 @@ internal object NexusOriginalInitiative {
             .put("manifest",row.getString("manifestChunk")).put("sha",pin.sha);put(c,w)
         return NexusOriginalArtistVoice.selection(c,definition,row,signal)
     }
+    private fun duetSource(c:Context,source:JSONObject,signal:CancellationSignal):JSONObject{
+        val prior=checkNotNull(load(c,source.getString("work")));val scene=source.getJSONObject("scene")
+        require(source.getString("schema")=="nexus.original-duet-seed/1"&&prior.getString("phase")=="finished"&&prior.getString("profile")=="E06"&&prior.getString("project")==source.getString("project")&&
+            p.same(prior.getJSONObject("projectSceneDialogue"),scene)&&p.same(prior.getJSONObject("result"),source.getJSONObject("result"))&&
+            p.digest(prior.getJSONObject("originalSceneQualification"))==source.getString("qualification"))
+        NexusOriginalDuet.cast(scene)
+        val exact=source.getJSONObject("result");val d=prior.getJSONObject("delivery");val registry=NexusRegistry(c)
+        val registered=checkNotNull(registry.findLocation(d.getLong("location"),d.getString("sha")))
+        require(registry.retainedOutput(registered)&&registered.sha256==exact.getString("sha")&&registered.length==exact.getLong("bytes"))
+        val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content").appendPath("E06").appendPath(exact.getString("id")).appendPath(exact.getString("file")).build()
+        val (saved,file)=NexusIntegratedResults.resolve(c,uri)
+        require(saved.sha==registered.sha256&&saved.project==source.getString("project")&&saved.bytes==registered.length)
+        NexusIntegratedResults.verify(file,saved,signal)
+        val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,saved.id));val digest=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))
+        val native=NexusIntegratedResults.evolutionReceipt(c,saved.id,digest,signal).getJSONObject("nativeResult")
+        require(p.digest(NexusOriginalSceneDialogue.verified(native,scene))==source.getString("qualification")&&source.getString("key")==p.digest("original-duet/"+saved.sha+"/"+p.digest(scene)))
+        return scene
+    }
+    private fun duetSound(c:Context,w:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal){
+        val project=w.getString("project");val id=w.getString("id");val source=w.getJSONObject("projectDuetSeed")
+        require(source.getString("project")==project&&!w.has("explicitBrief")&&!w.has("derivedBrief"))
+        try{
+            val scene=duetSource(c,source,signal);val ideator=binding(c,w,"ideation")
+            val authored=w.optJSONObject("duetAuthorshipReceipt")?:nativeIdea(c,ideator,NexusOriginalDuet.request(scene),signal).also{
+                w.put("duetAuthorshipReceipt",it);put(c,w)
+            }
+            val duet=NexusOriginalDuet.proof(scene,authored,ideator)
+            val arrangement=checkNotNull(NexusOriginalMusicDirection.parse(authored.getString("text")))
+            val idea=authoredBrief(w)
+            val identity=NexusOriginalMusicDirection.context(NexusOriginalMusicDirection.definition(project,id,idea,arrangement,authored.getString("text")))
+            val plan=NexusOriginalEnsemble.Plan(idea,arrangement.roles,arrangement.bpm,arrangement.beats,arrangement.bars,id,null,
+                lyrics=duet.getString("lyrics"),musicalContext=identity,authoredDuet=duet)
+            w.optJSONObject("soundPlan")?.let{require(p.same(it,plan.wire()))}
+            w.put("soundPlan",plan.wire());put(c,w);checkInitiative(c,id,signal)
+            val result=NexusOriginalEnsemble.run(c,pin,project,plan,signal,verifyOriginalMaster=true){}
+            val proof=checkNotNull(result.authoredDuetUse)
+            require(proof.getString("mixSha256")==result.mix.item.sha256&&proof.getString("duet")==p.digest(duet)&&!proof.getBoolean("simultaneousHarmony"))
+            result.originalMusicalObservation?.let{observation->NexusOriginalMusicDirection.validateObservation(observation)
+                require(observation.getString("mixSha256")==result.mix.item.sha256&&observation.getString("planSha256")==p.digest(plan.wire()))
+                w.put("originalMusicalIdentity",JSONObject().put("definition",identity.getJSONObject("definition")).put("observation",observation))}
+            w.put("originalDuetUse",proof).put("actualMasterCorrection",checkNotNull(result.mix.correction));put(c,w)
+            checkInitiative(c,id,signal)
+            finish(c,w,JSONObject().put("stems",JSONArray(result.stems.map(::output))).put("mix",delivery(result.mix.item)),result.mix.item)
+        }catch(e:OperationCanceledException){throw e}catch(e:Exception){
+            if(NexusResidentBudget.retryablePressure(e))throw e
+            signal.throwIfCanceled();failure(c,w,"native-original-alternating-duet-unqualified",JSONObject().put("source",source.getString("key")).put("failureType",e.javaClass.simpleName))
+            phase(c,w,"unfinished","Exact acquired joint role-score or measured performer/master delivery could not qualify; earlier works and actual private parts preserved")
+        }
+    }
     private fun sound(c:Context,w:JSONObject,signal:CancellationSignal){
         val pin=binding(c,w,"producer");val project=w.getString("project");val idea=authoredBrief(w)
         if(w.getString("profile")=="E06"){
@@ -1636,6 +1691,7 @@ internal object NexusOriginalInitiative {
             w.put("audioCandidate",corrected.saved.sha);put(c,w)
             finish(c,w,output(corrected.saved),NexusSoundLibrary.publish(c,corrected.saved,signal).item)
         }else{
+            if(w.has("projectDuetSeed")){duetSound(c,w,pin,signal);return}
             // Original independent composition. No protected source melody,
             // recording or performer reference is used.
             val originalLyrics=if(w.optBoolean("song")){
@@ -2355,6 +2411,29 @@ internal object NexusOriginalInitiative {
             }catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled()}
         }
         return null
+    }
+    private fun duetContinuation(c:Context,signal:CancellationSignal):JSONObject?{
+        var after=0L;var afterId=""
+        while(true){
+            val page=read(c){db->rows(db,"profile='E06' AND phase='finished' AND (updated>? OR (updated=? AND id>?)) " +
+                "AND NOT EXISTS(SELECT 1 FROM work active WHERE active.project=work.project AND active.phase NOT IN ('finished','unfinished','withdrawn'))",
+                arrayOf(after.toString(),after.toString(),afterId),"updated,id","24")}
+            if(page.isEmpty())return null
+            for(prior in page){
+                signal.throwIfCanceled();val scene=prior.optJSONObject("projectSceneDialogue")?:continue
+                if(scene.getJSONArray("actors").length()!=2)continue
+                val proof=prior.optJSONObject("originalSceneQualification")?:continue;val result=prior.getJSONObject("result")
+                val key=p.digest("original-duet/"+result.getString("sha")+"/"+p.digest(scene))
+                if(read(c){db->db.rawQuery("SELECT 1 FROM visual_reference_uses WHERE source=? AND profile='E05'",arrayOf(key)).use{it.moveToFirst()}})continue
+                try{
+                    val source=JSONObject().put("schema","nexus.original-duet-seed/1").put("project",prior.getString("project")).put("work",prior.getString("id"))
+                        .put("scene",scene).put("result",result).put("qualification",p.digest(proof)).put("key",key)
+                    duetSource(c,source,signal);NexusOriginalSceneDialogue.currentVoices(c,scene,signal)
+                    return source
+                }catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled()}
+            }
+            after=page.last().getLong("updated");afterId=page.last().getString("id")
+        }
     }
     private fun originalSingerProject(c:Context,producer:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject?{
         var after=0L;var afterId=""
@@ -3117,6 +3196,13 @@ internal object NexusOriginalInitiative {
                         validateDerivedSource(app,new,signal);put(app,new);return true
                     }
                     if(profile=="E04"&&!dialogueFirst&&admitDialogue())return true
+                }
+                if(profile=="E05"&&new.optBoolean("song")&&ideation!=null){
+                    val lastSong=read(app){rows(it,"profile='E05' AND phase IN ('finished','unfinished')",emptyArray(),"updated DESC","24")}.firstOrNull{it.optBoolean("song")}
+                    if(lastSong?.has("projectDuetSeed")!=true)duetContinuation(app,signal)?.let{source->
+                        new.put("projectDuetSeed",source).put("title","Original alternating duet").put("workspaceName","Original alternating duet · "+new.getString("id").take(8)).put("phase","workspace")
+                        put(app,new);return true
+                    }
                 }
                 val singerProject=if(profile=="E05"&&new.optBoolean("song")&&ideation!=null)originalSingerProject(app,pin,signal)else null
                 val shouldContinue=ideation==null||history>0&&!explore
