@@ -134,6 +134,9 @@ internal object NexusUnknownSubjectDiscovery {
     @Synchronized fun runSlice(c:Context,s:CancellationSignal):Boolean=LocalDatabase(c).use{local->
         val db=local.writableDatabase;install(db);NexusUnknownSubjectGroups.install(db);val seeded=seed(db) or NexusUnknownSubjectGroups.seed(db)
         val selection=(NexusCoreRecognitionNative(c).selection() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref?:return@use seeded
+        val reconsidered=try{NexusUnknownSubjectReconsideration.runSlice(c,db,selection,s)}
+            catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){s.throwIfCanceled();false}
+        if(reconsidered)return@use true
         val id=db.rawQuery("SELECT image FROM nx_unknown_pending WHERE due<=? ORDER BY due,image LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getInt(0) else null}?:return@use seeded
         try{
             s.throwIfCanceled();val v=live(c,db,id,selection,s)

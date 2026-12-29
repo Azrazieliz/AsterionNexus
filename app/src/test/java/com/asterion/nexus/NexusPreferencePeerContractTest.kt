@@ -49,6 +49,21 @@ class NexusPreferencePeerContractTest{
             JSONObject(row.toString()).apply{remove("expectedAuthority")},JSONObject(row.toString()).put("preferredSha256","/private"))
         for(bad in invalid)assertTrue(runCatching{p.workComparison(bad,300L)}.isFailure)
     }
+    @Test fun exactWorkFeatureFeedbackSeparatesZeroUnknownAndTechnicalAssessment(){
+        val authority="123e4567-e89b-12d3-a456-426614174000"
+        val row=statement().put("domain","Audio").put("judgement","personal-appreciation").put("sha256","b".repeat(64))
+            .put("facet",JSONObject().put("role","acoustic").put("key","dynamics").put("value","quiet"))
+            .put("featureSource","owner-described").put("expectedAuthority",authority).put("context",JSONObject().put("situation","evening"))
+        val zero=p.workFeatureRating(row,300L)
+        assertEquals(0,zero.score);assertEquals("evening",zero.scope.context["situation"]);assertEquals("b".repeat(64),zero.sha)
+        assertNull(p.workFeatureRating(JSONObject(row.toString()).put("score",JSONObject.NULL),300L).score)
+        for(bad in listOf(JSONObject(row.toString()).apply{remove("score")},JSONObject(row.toString()).put("score","0"),
+            JSONObject(row.toString()).put("ownerConfirmed",false),JSONObject(row.toString()).put("judgement","technical-quality"),
+            JSONObject(row.toString()).put("featureSource","automatic"),JSONObject(row.toString()).put("sha256","/private"),
+            JSONObject(row.toString()).apply{remove("expectedAuthority")},
+            JSONObject(row.toString()).put("facet",JSONObject().put("role","owner-quality-dimension").put("key","fidelity").put("value","quality"))))
+            assertTrue(runCatching{p.workFeatureRating(bad,300L)}.isFailure)
+    }
     @Test fun onlyActualExplicitVoluntaryRequestReopensCalibration(){
         val row=JSONObject().put("schema",p.SCHEMA).put("domain","artistic")
         assertFalse(p.calibration(row).voluntary)

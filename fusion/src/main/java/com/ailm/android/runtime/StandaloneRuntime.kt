@@ -1893,6 +1893,80 @@ object StandaloneRuntime {
             return bytes
         }finally{file.delete()}
     }
+    data class UnknownReconsideration(val state:String,val proof:String?=null)
+    /** Re-observe a selected archived exact unknown through normal acquired
+     * E08, distinct from training and filing. No requeue of completed storage
+     * work, no promotion of a cohort, no preference feedback. A new accepted
+     * inferred Series membership requires the actual calibrated K01 winner. */
+    fun reconsiderArchivedUnknown(source:E08SemanticOriginal,priorProof:String,sourceRevision:String,
+                                  ref:CoreOwnerArtworkAnalysis.Ref,fullRoster:String,characterRoster:String,
+                                  signal:android.os.CancellationSignal,independent:(CoreOwnerArtworkAnalysis.KnowledgePin)->Boolean,
+                                  beforeAccepted:(SQLiteDatabase,String)->Unit):UnknownReconsideration{
+        ensureInitialized();signal.throwIfCanceled()
+        if(automationPauseRequested())return UnknownReconsideration("deferred")
+        require(listOf(priorProof,sourceRevision,fullRoster,characterRoster).all{it.matches(Regex("[a-f0-9]{64}"))})
+        val port=ownerArtworkAnalysis?:return UnknownReconsideration("deferred")
+        if(!autonomousImageGate.tryLock())return UnknownReconsideration("deferred")
+        try{
+            val pin=nexusRatingSource(source.imageId)?:return UnknownReconsideration("obsolete")
+            fun eligible(db:SQLiteDatabase)=CoreUnknownReconsideration.eligible(db,source.imageId,sourceRevision,ref,priorProof,source.sha)
+            if(pin.sha256!=source.sha||pin.bytes!=source.bytes||ReviewProcessing.revision(source.imageId,pin)!=sourceRevision||
+                !e08SemanticOriginalCurrent(source)||!eligible(database.readableDatabase))return UnknownReconsideration("obsolete")
+            if(!ownerArtworkAnalysisCurrent(ref,null)||!port.usesNativeRecognition(ref)||port.recognitionRoster(ref)!=fullRoster)
+                return UnknownReconsideration("deferred")
+            val request=OwnerAnalysisCall(ref,null,signal)
+            if(!activeOwnerArtworkAnalysis.compareAndSet(null,request))return UnknownReconsideration("deferred")
+            var stage:File?=null
+            try{
+                fun current(){
+                    signal.throwIfCanceled()
+                    if(Thread.currentThread().isInterrupted||automationPauseRequested()||!ownerArtworkAnalysisCurrent(ref,null)||
+                        nexusRatingSource(source.imageId)!=pin||nexusArtworkCatalogStore().hasSourceConflict(source.imageId))
+                        throw android.os.OperationCanceledException()
+                }
+                current()
+                val maximum=port.verify(ref,signal,::current)
+                if(source.bytes>maximum)return UnknownReconsideration("deferred")
+                val record=repository.getImageRecordsByIds(listOf(source.imageId)).singleOrNull()?:return UnknownReconsideration("obsolete")
+                val exact=stageAiImageSource(source.imageId,pin.uri,record.filename,source.bytes,exactReview=true,
+                    maximumBytes=maximum,cancellation=signal)
+                val file=exact.file?:return UnknownReconsideration("deferred")
+                stage=file
+                current()
+                require(exact.sha256==source.sha&&file.length()==source.bytes)
+                val mime=android.graphics.BitmapFactory.Options().also{it.inJustDecodeBounds=true;android.graphics.BitmapFactory.decodeFile(file.path,it)}.outMimeType.orEmpty()
+                if(mime !in setOf("image/png","image/jpeg","image/webp"))return UnknownReconsideration("obsolete")
+                val concepts=CoreOwnerArtworkEvidence.conceptSnapshot(database.readableDatabase,ref)
+                val output=port.analyze(ref,CoreOwnerArtworkAnalysis.Original(file,source.sha,source.bytes,mime,reviewedConceptSnapshot=concepts),signal,::current)
+                current()
+                if(port.recognitionRoster(ref)!=fullRoster)return UnknownReconsideration("deferred")
+                val actual=output.nativeRecognition?.let(::JSONObject)
+                if(output.edition!=ref.edition||output.sourceSha!=source.sha||!output.receiptSha.matches(Regex("[a-f0-9]{64}"))||
+                    actual==null||actual.optString("recognitionRosterDigest")!=fullRoster||actual.optString("recognitionCharacterRosterDigest")!=characterRoster)
+                    return UnknownReconsideration("deferred")
+                val winner=CoreUnknownReconsideration.winner(output,ref,source.sha,fullRoster,characterRoster)
+                    ?:return UnknownReconsideration("attempted",output.receiptSha)
+                if(!port.routeCurrent(ref,checkNotNull(output.nativeRoute))||!independent(winner.knowledge))
+                    return UnknownReconsideration("attempted",output.receiptSha)
+                val saved=withOwnerArtworkAnalysis(ref,null){
+                    database.writableDatabase.transaction(exclusive=false){
+                        current()
+                        if(!eligible(this)||!port.routeCurrent(ref,checkNotNull(output.nativeRoute)))return@transaction false
+                        // Capture other exact cohort observations before the
+                        // normal evidence projection dissolves its old anchor.
+                        beforeAccepted(this,output.receiptSha)
+                        CoreOwnerArtworkEvidence.save(this,source.imageId,sourceRevision,ref,output,
+                            CoreOwnerArtworkEvidence.nativeSuggestions(checkNotNull(output.nativeRecognition)),null,null)
+                        true
+                    }
+                }==true
+                return if(saved)UnknownReconsideration("accepted",output.receiptSha)else UnknownReconsideration("obsolete")
+            }finally{
+                activeOwnerArtworkAnalysis.compareAndSet(request,null)
+                stage?.delete()
+            }
+        }finally{autonomousImageGate.unlock()}
+    }
     /** Explicit owner decisions with their retained original aperture
      * support; no previously computed producer embedding is transferred. */
     fun e08RawReviewedApertures():List<JSONObject>{

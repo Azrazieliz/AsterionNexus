@@ -26,6 +26,7 @@ internal object NexusPhoneBudget {
         versions.value=versions.value+(profile to ((versions.value[profile]?:0L)+1L))
     }
     @Composable fun version(profile:String):Long=versions.collectAsState().value[profile]?:0L
+    internal fun generation(profile:String):Long=versions.value[profile]?:0L
 
     // Fail without waiting while a caller holds a profile or draft lease.
     // The local guard also prevents closing a competing descriptor for

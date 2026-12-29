@@ -579,6 +579,43 @@ internal object NexusPersonalUnderstanding {
             if(effective)merge(db,w,r,observedAt,true)
         }
     }
+    /** A source owns only its declared factual fields. This is shared by
+     * the committed correction and read-only consultation; a raw publisher
+     * alias must not become a second character after canonical correction. */
+    internal fun replaceRetainedFields(prior:Work,incoming:Work,ownedFields:Set<Pair<String,String>>):Work {
+        val w=canonical(incoming.copy(representations=emptyList()))
+        val previous=canonical(prior.copy(representations=emptyList()))
+        require(workKey(w)==workKey(previous)&&w.identity.startsWith("sha:"))
+        if(w.domain=="library")return previous
+        val fields=ownedFields.map{norm(it.first) to norm(it.second)}.toSet()
+        val retainedFields=previous.facets.map{it.role to it.key}.toSet()
+        val supported=w.facets.filter{(it.role to it.key) in fields||(it.role to it.key) !in retainedFields}
+        return canonical(w.copy(facets=(previous.facets.filter{(it.role to it.key) !in fields}+supported),
+            cohort=preserveCohort(w.identity,previous.cohort,w.cohort),context=previous.context+w.context))
+    }
+    internal data class RetainedDescriptorView(val work:Work,val correctionPending:Boolean)
+    internal fun retainedDescriptorView(c:Context,work:Work,ownedFields:Set<Pair<String,String>>,
+                                        hasCurrentAuthority:Boolean):RetainedDescriptorView {
+        val w=canonical(work.copy(representations=emptyList()));val id=workKey(w)
+        require(id.startsWith("sha:"))
+        return read(c){db->
+            val old=db.rawQuery("SELECT base_descriptor FROM works WHERE id=?",arrayOf(id)).use{r->
+                if(r.moveToFirst())work(JSONObject(r.getString(0)))else null
+            }
+            if(old==null)return@read RetainedDescriptorView(w,false)
+            // An unagreed individual image or unavailable source supplies
+            // no new authoritative fact for an already corrected exact work.
+            // The retained effective descriptor includes independent
+            // observation authorities. They are never promoted to the base
+            // replacement, but must remain visible for exact comparisons.
+            val effective=checkNotNull(last(db,id)).copy(representations=emptyList())
+            if(!hasCurrentAuthority)return@read RetainedDescriptorView(effective,false)
+            val candidate=replaceRetainedFields(old,w,ownedFields)
+            if(candidate==old)RetainedDescriptorView(effective,false)
+            else RetainedDescriptorView(candidate,true)
+        }
+    }
+
     /** Reconcile only an already retained exact work when a current
      * factual source replaces its own descriptor fields. A projection does
      * not create a new work/evidence population or revive an owner rating.
@@ -593,21 +630,17 @@ internal object NexusPersonalUnderstanding {
         fun previous(db:SQLiteDatabase)=db.rawQuery("SELECT base_descriptor,changed,stamp FROM works WHERE id=?",arrayOf(id)).use{r->
             if(r.moveToFirst())Triple(work(JSONObject(r.getString(0))),r.getLong(1),r.getLong(2))else null
         }
-        fun replacement(prior:Work):Work {
-            val fields=ownedFields.map{norm(it.first) to norm(it.second)}.toSet()
-            val retainedFields=prior.facets.map{it.role to it.key}.toSet()
-            // An unreviewed publisher's visual identity may fill a missing
-            // field but cannot displace a previously retained canonical one.
-            val supported=w.facets.filter{(it.role to it.key) in fields||(it.role to it.key) !in retainedFields}
-            return canonical(w.copy(facets=(prior.facets.filter{(it.role to it.key) !in fields}+supported),
-                cohort=preserveCohort(id,prior.cohort,w.cohort),context=prior.context+w.context))
-        }
+        fun replacement(prior:Work)=replaceRetainedFields(prior,w,ownedFields)
         val checked=read(c,::previous)?:return null
         if(replacement(checked.first)==checked.first)return checked.first
         return write(c){db->
             val old=previous(db)?:return@write null
             val next=replacement(old.first)
             if(next==old.first)return@write old.first
+            // A source observation made before another correction must be
+            // reconsidered from actual current custody, not replayed with
+            // a new wall-clock stamp on top of a newer retained base.
+            check(old.first==checked.first){"PREFERENCE_DESCRIPTOR_RACE"}
             val slot="descriptor:"+id
             val descriptorStamp=db.rawQuery("SELECT stamp FROM slot_state WHERE slot=?",arrayOf(slot)).use{q->
                 if(q.moveToFirst())q.getLong(0)else 0L
@@ -685,6 +718,77 @@ internal object NexusPersonalUnderstanding {
             JSONObject().put("work",workJson(w)).put("facet",facetJson(f))){db,r,effective->
             if(effective){val next=merge(db,w,r,observedAt,true);changedFacet(db,next.domain,f,r)}
             else changedFacet(db,last(db,id)?.domain?:w.domain,f,r)
+        }
+    }
+    /** Signed, confirmed subjective judgement about one feature of an
+     * already retained exact Library original. Unknown is an explicit
+     * withdrawal of that same feature slot; zero is a genuine judgement.
+     * An owner-described feature is evidence of the response, not a new
+     * factual classifier result. A verified facet retains its source context. */
+    fun recordExactLibraryFeatureRating(c:Context,domain:String,context:Map<String,String>,sourceSha:String,feature:Facet,
+        featureSource:String,score:Int?,eventId:String,observedAt:Long,expectedRevision:Long,authority:String,resolve:(String)->Work?):Long {
+        require(eventId.startsWith("control:")&&rawSha.matches(sourceSha)&&observedAt>0&&(score==null||score in 0..100))
+        val f=canonical(feature);val d=norm(domain);val scope=canonicalContext(context);val id="sha:$sourceSha"
+        require(featureSource in setOf("verified-facet","owner-described")&&d!="library")
+        require(f.role in setOf("observed","subject","narrative","treatment","composition","material","motion","acoustic")&&
+            f.key !in setOf("rating","score","technical-quality","classification","content-rating","identification-confidence","reference-usefulness","methodology-compliance"))
+        val slot="exact-feature:"+id+":"+term(f)+":"+sha(JSONObject(scope).toString())
+        fun sameEvent(db:SQLiteDatabase):Long?=db.rawQuery("SELECT revision,stamp,kind,domain,score,payload,slot FROM events WHERE id=?",arrayOf(eventId)).use{q->
+            if(!q.moveToFirst())null else {
+                val p=JSONObject(q.getString(5))
+                require(q.getLong(1)==observedAt&&q.getString(2)=="feature"&&q.getString(3)==d&&
+                    (if(q.isNull(4))null else q.getInt(4))==score&&q.getString(6)==slot&&p.optBoolean("directExactLibraryFeature")&&
+                    workKey(work(p.getJSONObject("work")))==id&&facet(p.getJSONObject("facet"))==f&&
+                    p.getJSONObject("context").toString()==JSONObject(scope).toString()&&p.getString("featureSource")==featureSource){"Preference event ID collision"}
+                q.getLong(0)
+            }
+        }
+        // A replay of the actual same confirmed event must not need a
+        // new source selection or resurrect a withdrawn observation.
+        read(c){db->verifyAuthority(db,authority);sameEvent(db)}?.let{return it}
+        val w=canonical(checkNotNull(resolve(sourceSha)){"Exact Library work unavailable"}.copy(representations=emptyList()))
+        require(w.identity==id&&w.domain==d&&contextApplies(w.context,scope)){"Exact Library feature outside confirmed scope"}
+        return write(c){db->
+            verifyAuthority(db,authority);sameEvent(db)?.let{return@write it}
+            val priorStamp=db.rawQuery("SELECT stamp FROM slot_state WHERE slot=?",arrayOf(slot)).use{q->
+                if(q.moveToFirst())q.getLong(0)else 0L
+            }
+            check(observedAt>=priorStamp){"PREFERENCE_REVISION_CONFLICT"}
+            val prior=db.rawQuery("SELECT payload,score FROM events WHERE slot=? AND kind='feature' AND active=1",
+                arrayOf(slot)).use{q->if(q.moveToFirst())JSONObject(q.getString(0)) to (if(q.isNull(1))null else q.getInt(1))else null}
+            val receipt=when{
+                score==null->{
+                    require(prior!=null&&prior.second!=null&&prior.first.optBoolean("directExactLibraryFeature")&&
+                        prior.first.getString("featureSource")==featureSource){"No active exact feature judgement to withdraw"}
+                    // Withdraw the active scope even after factual correction;
+                    // a previously recognized feature needn't be recognized now.
+                    prior.first.getString("featureReceipt")
+                }
+                featureSource=="owner-described"->"owner-confirmed-control"
+                f in w.facets->"exact-current-descriptor:"+sha(workJson(w).toString())
+                else->db.rawQuery("SELECT facets,receipt FROM observed_facets WHERE work=? AND domain=?",arrayOf(id,d)).use{q->
+                    var proof:String?=null
+                    while(q.moveToNext()&&proof==null){
+                        val a=JSONArray(q.getString(0))
+                        if((0 until a.length()).any{facet(a.getJSONObject(it))==f})proof=sha(q.getString(1))
+                    }
+                    proof?.let{"exact-observed-facet:"+it}?:throw IllegalArgumentException("Feature not established on this exact original")
+                }
+            }
+            // The evidence payload retains whether this was a recognized
+            // fact. If it is later corrected away, the historical judgement
+            // remains inspectable but ceases to teach the wrong fact.
+            val original=if(featureSource=="verified-facet"&&score!=null)w.copy(facets=(w.facets+f).distinct())else w
+            val payload=JSONObject().put("work",workJson(original)).put("facet",facetJson(f)).put("context",JSONObject(scope))
+                .put("directExactLibraryFeature",true).put("featureSource",featureSource).put("featureReceipt",receipt)
+                .put("judgement","personal-appreciation")
+            submit(c,eventId,observedAt,"feature",slot,d,id,score,payload,expectedRevision,expectedAuthority=authority){current,r,effective->
+                if(effective){
+                    val old=last(current,id)
+                    val next=merge(current,w,r,observedAt,replace=old==null||old.domain=="library")
+                    changedFacet(current,next.domain,f,r)
+                }else changedFacet(current,last(current,id)?.domain?:d,f,r)
+            }
         }
     }
     fun recordComparison(c:Context,preferred:Work,other:Work,eventId:String,observedAt:Long,
@@ -881,6 +985,25 @@ internal object NexusPersonalUnderstanding {
                 if(id !in members||members.distinct().size!=2||members.any{!it.startsWith("sha:")||!rawSha.matches(it.substring(4))})continue
                 if(!contextApplies(current.context,scope))continue
                 if(members.all{source->last(db,source)?.let{it.domain==current.domain&&contextApplies(it.context,scope)}==true})return@read true
+            }
+            false
+        }
+    }
+    /** A confirmed direct feature judgement can justify studying this
+     * exact original even if no whole-work rating exists. This admits
+     * factual work only; never a synthetic rating or calibration outcome. */
+    fun hasActiveExactFeature(c:Context,candidate:Work):Boolean=read(c){db->
+        val w=canonical(candidate);val id=workKey(w)
+        if(!id.startsWith("sha:")||!rawSha.matches(id.substring(4)))return@read false
+        val current=last(db,id)?.takeIf{it.domain==w.domain}?:return@read false
+        db.rawQuery("""SELECT payload FROM events WHERE work=? AND domain=? AND kind='feature' AND active=1 AND score IS NOT NULL""",
+            arrayOf(id,w.domain)).use{q->
+            while(q.moveToNext()){
+                val p=JSONObject(q.getString(0))
+                if(!p.optBoolean("directExactLibraryFeature")||featureEventScope(p,current)==null)continue
+                val f=facet(p.getJSONObject("facet"));val observed=work(p.getJSONObject("work"))
+                if(f in observed.facets&&f !in current.facets)continue
+                return@read true
             }
             false
         }
@@ -1527,6 +1650,18 @@ internal object NexusPersonalUnderstanding {
             else OrdinalExample(a,b,id,scope)
         }.sortedBy{it.event}
     }
+    private fun featureEventScope(p:JSONObject,source:Work):Map<String,String>?{
+        if(!p.optBoolean("directExactLibraryFeature"))return source.context
+        val original=work(p.getJSONObject("work"))
+        val scope=p.getJSONObject("context").let{a->canonicalContext(a.keys().asSequence().associateWith{a.getString(it)})}
+        // A corrected media domain or changed scoped fact is not authority
+        // to transfer this explicit response to another domain/context.
+        // The owner can describe the context of their response even if it
+        // is not a factual characteristic of the work. Preserve that scope;
+        // reject only a conflicting corrected source context or media domain.
+        return (source.context+scope).takeIf{source.domain==original.domain&&
+            source.context.none{(key,value)->scope.containsKey(key)&&scope[key]!=value}}
+    }
     private fun featureConstraints(db:SQLiteDatabase,w:Work):List<FeatureConstraint> {
         if(!db.rawQuery("SELECT 1 FROM events WHERE kind IN ('statement','feature') AND active=1 AND score IS NOT NULL LIMIT 1",null).use{it.moveToFirst()})
             return emptyList()
@@ -1548,7 +1683,8 @@ internal object NexusPersonalUnderstanding {
                     }else if(!q.isNull(5)){
                         val source=work(JSONObject(q.getString(5)));val original=work(p.getJSONObject("work"))
                         if(f in original.facets&&f !in source.facets)continue
-                        if(contextApplies(source.context,w.context))out+=FeatureConstraint(f,q.getInt(2),q.getString(1),source.context,
+                        val ctx=featureEventScope(p,source)?:continue
+                        if(contextApplies(ctx,w.context))out+=FeatureConstraint(f,q.getInt(2),q.getString(1),ctx,
                             source.cohort,source.identity,q.getLong(3))
                     }
                 }
@@ -1556,17 +1692,26 @@ internal object NexusPersonalUnderstanding {
         }
         return out.sortedBy{it.event}
     }
-    private fun currentWork(db:SQLiteDatabase,w:Work):Work {
-        val stored=last(db,workKey(w))
-        // Corrected exact identity owns its descriptor. Scope supplied by the
-        // actual current task is distinct from media attributes.
+    internal fun currentDescriptor(stored:Work?,incoming:Work):Work {
+        val w=canonical(incoming)
+        // The already retained exact work owns source facts and native
+        // representation custody. A stale Download alias, pre-correction
+        // snapshot or previously revoked representation must not re-enter
+        // through a prediction query. Actual current source changes are
+        // committed by the descriptor/observation reconciliation routes.
+        // An unresolved Library-domain row can still be studied from its
+        // newly established domain. Context is a separate current question.
+        val exact=stored!=null&&w.identity.startsWith("sha:")&&stored.domain!="library"
         val domain=stored?.domain?.takeUnless{it=="library"}?:w.domain
         return w.copy(domain=domain,
-            facets=(stored?.facets.orEmpty()+if(w.domain==domain)w.facets else emptyList()).distinct(),
-            representations=(stored?.representations.orEmpty()+w.representations).distinctByLatest{it.space to it.revision},
+            facets=if(exact)checkNotNull(stored).facets else
+                (stored?.facets.orEmpty()+if(w.domain==domain)w.facets else emptyList()).distinct(),
+            representations=if(exact)checkNotNull(stored).representations else
+                (stored?.representations.orEmpty()+w.representations).distinctByLatest{it.space to it.revision},
             cohort=preserveCohort(w.identity,stored?.cohort,w.cohort),
             context=stored?.context.orEmpty()+w.context)
     }
+    private fun currentWork(db:SQLiteDatabase,w:Work):Work=currentDescriptor(last(db,workKey(w)),w)
     private fun familiar(db:SQLiteDatabase,w:Work,terms:List<Facet>):Boolean? {
         if(terms.isEmpty())return null
         return terms.any{f->
@@ -1627,7 +1772,8 @@ internal object NexusPersonalUnderstanding {
             val scope=p.optJSONObject("context")?.let{q->q.keys().asSequence().associateWith{q.getString(it)}}.orEmpty()
             return a.domain==domain&&b.domain==domain&&contextApplies(a.context,ctx)&&contextApplies(b.context,ctx)&&contextApplies(scope,ctx)
         }
-        val scope=if(kind in setOf("statement","proposition"))p.getJSONObject("context").let{a->a.keys().asSequence().associateWith{a.getString(it)}}
+        val scope=if(kind in setOf("statement","proposition")||kind=="feature"&&p.optBoolean("directExactLibraryFeature"))
+            p.getJSONObject("context").let{a->a.keys().asSequence().associateWith{a.getString(it)}}
             else w?.context.orEmpty()
         return contextApplies(scope,ctx)
     }
@@ -1650,6 +1796,8 @@ internal object NexusPersonalUnderstanding {
         .put("affirmed",if(e.kind=="proposition")e.payload.getBoolean("affirmed")else JSONObject.NULL)
         .put("provenance",if(e.kind=="proposition")e.payload.getString("provenance")else JSONObject.NULL)
         .put("facet",e.payload.optJSONObject("facet")?:JSONObject.NULL).put("context",e.payload.optJSONObject("context")?:JSONObject(e.work?.context.orEmpty()))
+        .put("featureSource",e.payload.optString("featureSource").takeIf{it.isNotBlank()}?:JSONObject.NULL)
+        .put("featureReceipt",e.payload.optString("featureReceipt").takeIf{it.isNotBlank()}?:JSONObject.NULL)
         .put("cohort",e.work?.cohort?:JSONObject.NULL)
         .put("preferred",e.payload.optJSONObject("preferred")?.optString("identity")?:JSONObject.NULL)
         .put("other",e.payload.optJSONObject("other")?.optString("identity")?:JSONObject.NULL)
@@ -1887,9 +2035,11 @@ internal object NexusPersonalUnderstanding {
             ORDER BY e.stamp DESC,e.revision DESC""",arrayOf(k,d)).use{q->
             buildList{while(q.moveToNext()){
                 val w=work(JSONObject(q.getString(5)))
-                val original=work(JSONObject(q.getString(6)).getJSONObject("work"));val f=parseTerm(k)
+                val payload=JSONObject(q.getString(6))
+                val original=work(payload.getJSONObject("work"));val f=parseTerm(k)
                 if(f in original.facets&&f !in w.facets)continue
-                if(contextApplies(w.context,ctx))add(Judgment(q.getString(0),q.getString(1),q.getLong(2),q.getInt(3),q.getInt(4)!=0))
+                val applicable=featureEventScope(payload,w)?:continue
+                if(contextApplies(applicable,ctx))add(Judgment(q.getString(0),q.getString(1),q.getLong(2),q.getInt(3),q.getInt(4)!=0))
             }}
         }
         return JSONArray(rows.groupBy{it.slot}.values.mapNotNull{history->
@@ -1964,7 +2114,8 @@ internal object NexusPersonalUnderstanding {
                 JOIN works w ON w.id=e.work WHERE ef.term=? AND w.domain=? AND e.kind='feature' AND e.active=1 AND e.score IS NOT NULL""",arrayOf(k,d)).use{q->
                 buildList{while(q.moveToNext()){
                     val p=JSONObject(q.getString(3));if(facet(p.getJSONObject("facet"))!=f)continue
-                    val w=work(JSONObject(q.getString(4)));if(!contextApplies(w.context,ctx))continue
+                    val w=work(JSONObject(q.getString(4)));val applicable=featureEventScope(p,w)?:continue
+                    if(!contextApplies(applicable,ctx))continue
                     val original=work(p.getJSONObject("work"))
                     // If the original rating named an observed factual facet
                     // that is now corrected away, don't continue attributing

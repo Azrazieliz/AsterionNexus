@@ -59,6 +59,20 @@ JSON request. Methods have prefix `asterion.control.preference.v1.`.
   Nexus resolves the exact source descriptors itself and stores ordinal evidence,
   never a fabricated score. It rejects automatic choices and technical-suitability
   comparisons; replay preserves the event even after descriptor corrections.
+- `work_feature_rating`: `domain`, optional scoped `context`, `eventId`,
+  exact registered original `sha256`, `facet: {role,key,value}`,
+  `featureSource` (`verified-facet` or `owner-described`),
+  `judgement: "personal-appreciation"`, `ownerConfirmed: true`,
+  `score` (integer 0–100 or explicit null to withdraw that scoped judgement),
+  original `observedAt`, `expectedAuthority`, and `expectedRevision`.
+  Nexus resolves the current exact source descriptor and requires a genuine
+  owner judgement. An owner-described feature is evidence of appreciation
+  in the stated scope, not an independently verified classifier attribute.
+  Zero is not withdrawal; neither this operation nor its replay changes the
+  whole-work rating, supplies a calibration answer, or authorizes acquisition.
+  A changed or withdrawn verified attribution cannot continue teaching the
+  obsolete feature. Successful reply includes `kind: "exact-work-feature-rating"`,
+  `eventId`, `revision`, `knowledgeAuthority`, and the submitted `score`.
 - `retract`: `eventId`, `ownerConfirmed: true`, `expectedRevision`. Refers to a
   prior Control-origin explicit correction, never an arbitrary Nexus-local
   rating. Successful reply contains `revision` and `eventId`.

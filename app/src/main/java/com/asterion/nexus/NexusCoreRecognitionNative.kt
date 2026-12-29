@@ -164,15 +164,21 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
     }
     private fun rosterDigest(rows:List<NexusPrivateReviewSource.Binding>)=
         p.digest(JSONArray(rows.map{listOf(it.profile,it.namespace,it.revision,it.sha)}).toString())
-    fun recognitionRoster(expected:CoreOwnerArtworkAnalysis.Ref):String?=runCatching{
+    data class RecognitionRoster(val full:String,val characters:String,val characterCount:Int)
+    fun recognitionRosterSnapshot(expected:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal):RecognitionRoster?=try{
+        signal.throwIfCanceled()
         val selected=checkNotNull(store.coreRecognitionPin(c))
         val edition=store.retained(c,selected)
         require(!edition.candidate&&ref(edition.binding)==expected)
-        val signal=CancellationSignal()
         store.ordinaryOpening(c,edition.binding,signal)
-        rosterDigest(recognitionRows(edition.admission.trust.getJSONObject("trustedKeys"),signal))
+        val rows=recognitionRows(edition.admission.trust.getJSONObject("trustedKeys"),signal)
+        val characters=rows.filter{it.profile=="K01"}
+        RecognitionRoster(rosterDigest(rows),rosterDigest(characters),characters.size)
             .takeIf{selection()==CoreOwnerArtworkAnalysis.Selection.Selected(expected)}
-    }.getOrNull()
+    }catch(cancel:android.os.OperationCanceledException){throw cancel}
+    catch(_:Exception){signal.throwIfCanceled();null}
+    fun recognitionRoster(expected:CoreOwnerArtworkAnalysis.Ref):String?=
+        recognitionRosterSnapshot(expected,CancellationSignal())?.full
 
     fun reviewedRating(expected:CoreOwnerArtworkAnalysis.Ref,term:String):String?=runCatching{
         require(term.matches(Regex("RT[0-9]+")))
@@ -548,6 +554,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 .put("spec",task.spec).put("checkpoint",checkpoint).put("object",id).put("original",observed)
                 .put("taxonomy",taxonomy).put("interpretation",state).put("subjects",subjects)
                 .put("recognitionRosterDigest",roster)
+                .put("recognitionCharacterRosterDigest",rosterDigest(rows.filter{it.profile=="K01"}))
                 .put("recognitionReviewDigest",original.reviewedConceptSnapshot?.reviewDigest.orEmpty())
                 .put("scene",scene?:JSONObject.NULL)
             consensusHold?.let{evidence.put("partitionConsensusHold",it)}

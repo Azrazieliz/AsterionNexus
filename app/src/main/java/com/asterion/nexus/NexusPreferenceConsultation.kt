@@ -19,7 +19,7 @@ internal object NexusPreferenceConsultation {
         // Historical Download bindings can supply descriptors for genuine
         // old ratings, but cannot independently make a removed work a
         // currently registered consultation candidate.
-        return if(present)NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha)else null
+        return if(present)NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha,requireCurrent=true)else null
     }
     internal fun row(sha:String,assessment:NexusPersonalUnderstanding.ExactAssessment?,
                      adjustment:NexusPreferenceCalibration.Adjustment?=null):JSONObject {

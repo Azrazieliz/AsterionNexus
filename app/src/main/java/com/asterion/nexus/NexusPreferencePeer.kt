@@ -77,7 +77,7 @@ internal object NexusPreferencePeer {
                 val command=p.workComparison(request,System.currentTimeMillis())
                 val revision=model.recordExactLibraryComparison(c,command.scope.domain,command.scope.context,
                     command.preferredSha,command.otherSha,"control:"+command.eventId,command.observedAt,command.expected,command.expectedAuthority){sha->
-                    NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha)
+                    NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha,requireCurrent=true)
                 }
                 // Submitted ordinal choice is genuine owner evidence. Study
                 // both existing sources, including when neither has a score.
@@ -86,6 +86,19 @@ internal object NexusPreferencePeer {
                     if(w!=null&&model.hasActiveExactComparison(c,w))NexusPreferenceEvidence.markLibraryChanged(c,sha)
                 }
                 JSONObject().put("revision",revision).put("eventId",command.eventId).put("kind","ordinal-work-comparison")
+            }
+            p.WORK_FEATURE_RATING->{
+                val command=p.workFeatureRating(request,System.currentTimeMillis())
+                val revision=model.recordExactLibraryFeatureRating(c,command.scope.domain,command.scope.context,command.sha,
+                    NexusPersonalUnderstanding.Facet(command.role,command.key,command.value),command.featureSource,command.score,
+                    "control:"+command.eventId,command.observedAt,command.expected,command.expectedAuthority){sha->
+                    NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha,requireCurrent=true)
+                }
+                // Owner feature feedback updates factual dependencies and
+                // suggested-rating projection, never the overall owner score.
+                NexusPreferenceEvidence.markLibraryChanged(c,command.sha)
+                JSONObject().put("revision",revision).put("knowledgeAuthority",command.expectedAuthority)
+                    .put("eventId",command.eventId).put("kind","exact-work-feature-rating").put("score",command.score?:JSONObject.NULL)
             }
             p.UNKNOWN_SUBJECT_QUERY->NexusUnknownSubjectDiscovery.candidates(c,p.unknownSubjects(request))
             p.MAINTENANCE_QUERY->NexusIntentContract.maintenance(request).let{(series,character)->

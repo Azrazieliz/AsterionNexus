@@ -23,9 +23,10 @@ internal object NexusPreferencePeerContract {
     const val COMPARISON="asterion.control.preference.v1.comparison"
     const val WORK_ASSESSMENT="asterion.control.preference.v1.work_assessment"
     const val WORK_COMPARISON="asterion.control.preference.v1.work_comparison"
+    const val WORK_FEATURE_RATING="asterion.control.preference.v1.work_feature_rating"
     const val PROPOSITION="asterion.control.preference.v1.proposition"
     const val IMPROVEMENT_RECEIPT="asterion.control.preference.v1.improvement_receipt"
-    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY,UNKNOWN_SUBJECT_QUERY,IMPROVEMENT_QUERY,COMPARISON,WORK_COMPARISON,WORK_ASSESSMENT,PROPOSITION,IMPROVEMENT_RECEIPT)
+    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY,UNKNOWN_SUBJECT_QUERY,IMPROVEMENT_QUERY,COMPARISON,WORK_COMPARISON,WORK_ASSESSMENT,WORK_FEATURE_RATING,PROPOSITION,IMPROVEMENT_RECEIPT)
     private const val REQUEST_BYTES=32*1024
     const val RESPONSE_BYTES=96*1024
     private fun keys(row:JSONObject)=row.keys().asSequence().toSet()
@@ -53,6 +54,8 @@ internal object NexusPreferencePeerContract {
     data class Comparison(val eventId:String,val scope:Scope,val preferred:String,val other:String,val observedAt:Long,val expected:Long,val expectedAuthority:String?=null)
     data class WorkAssessment(val scope:Scope,val shas:List<String>)
     data class WorkComparison(val eventId:String,val scope:Scope,val preferredSha:String,val otherSha:String,val observedAt:Long,val expected:Long,val expectedAuthority:String)
+    data class WorkFeatureRating(val eventId:String,val scope:Scope,val sha:String,val role:String,val key:String,val value:String,
+        val featureSource:String,val score:Int?,val observedAt:Long,val expected:Long,val expectedAuthority:String)
     data class ImprovementQuery(val profile:String,val offset:Int,val limit:Int)
     data class ImprovementReceipt(val profile:String,val reportId:String,val disposition:String)
     data class Receipt(val candidateId:String,val scope:Scope,val disposition:String,val revision:Long)
@@ -157,6 +160,22 @@ internal object NexusPreferencePeerContract {
         fun exact(key:String)=text(row,key,64).also{require(it.matches(Regex("[0-9a-f]{64}")))}
         val first=exact("preferredSha256");val other=exact("otherSha256");require(first!=other)
         return WorkComparison(id(row),scope(row,false),first,other,
+            integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),checkNotNull(authority(row)))
+    }
+    /** Exact subjective feature response, not a whole-work rating. The
+     * companion confirms the owner's actual judgement, including whether
+     * the feature was explicitly described by the owner rather than inferred. */
+    fun workFeatureRating(row:JSONObject,now:Long):WorkFeatureRating{
+        expect(row,setOf("schema","domain","eventId","ownerConfirmed","judgement","sha256","facet","featureSource","score","observedAt","expectedRevision","expectedAuthority"),setOf("context"))
+        owner(row);require(row.getString("judgement")=="personal-appreciation")
+        val sha=text(row,"sha256",64).also{require(it.matches(Regex("[0-9a-f]{64}")))}
+        val f=row.getJSONObject("facet");expect(f,setOf("role","key","value"))
+        val role=text(f,"role",100);val key=text(f,"key",150);val value=text(f,"value",512)
+        val featureSource=text(row,"featureSource",32).also{require(it in setOf("verified-facet","owner-described"))}
+        require(role.trim().lowercase(java.util.Locale.ROOT) in setOf("observed","subject","narrative","treatment","composition","material","motion","acoustic"))
+        require(key.trim().lowercase(java.util.Locale.ROOT) !in setOf("rating","score","technical-quality","classification","content-rating","identification-confidence","reference-usefulness","methodology-compliance"))
+        val score=if(row.isNull("score"))null else integer(row,"score",0,100).toInt()
+        return WorkFeatureRating(id(row),scope(row,false),sha,role,key,value,featureSource,score,
             integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),checkNotNull(authority(row)))
     }
     /** Bounded consultation of source-bound unresolved recurrence only;

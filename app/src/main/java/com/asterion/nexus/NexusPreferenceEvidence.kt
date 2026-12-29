@@ -112,8 +112,11 @@ internal object NexusPreferenceEvidence {
         // Use the actually reconciled base for this projection as well;
         // otherwise its raw per-image alias could re-introduce the same
         // unsupported identity through currentWork's union.
-        return observation.authority?.let{NexusPersonalUnderstanding.reconcileRetainedDescriptor(c,observation.authorityWork,observation.fields,it)}
-            ?:observation.work
+        val current=observation.authority
+        if(current!=null)
+            return NexusPersonalUnderstanding.reconcileRetainedDescriptor(c,observation.authorityWork,observation.fields,current)
+                ?:observation.authorityWork
+        return NexusPersonalUnderstanding.retainedDescriptorView(c,observation.work,emptySet(),false).work
     }
     /** The ordinary dirty-index projection uses a fresh source observation.
      * Never import a stale candidate's retained metadata as a new authority. */
@@ -124,8 +127,19 @@ internal object NexusPreferenceEvidence {
     }
     internal fun reconcileProjectedDescriptor(c:Context,sha:String):NexusPersonalUnderstanding.Work? =
         verifiedDescriptorObservation(c,sha)?.let{reconcile(c,it)}
-    fun verifiedLibraryDescriptor(c:Context,sha:String):NexusPersonalUnderstanding.Work? =
-        verifiedDescriptorObservation(c,sha)?.work
+    /** Do not reintroduce a stale raw alias into a corrected descriptor
+     * through read-only currentWork union or an owner comparison payload.
+     * Signed authority-fenced callers must wait for an outstanding current
+     * factual correction; background study can use its observed domain. */
+    fun verifiedLibraryDescriptor(c:Context,sha:String,requireCurrent:Boolean=false):NexusPersonalUnderstanding.Work? {
+        val observation=verifiedDescriptorObservation(c,sha)?:return null
+        val current=observation.authority!=null
+        if(requireCurrent&&!current&&observation.work.domain=="Library")return null
+        val view=NexusPersonalUnderstanding.retainedDescriptorView(c,
+            if(current)observation.authorityWork else observation.work,observation.fields,current)
+        if(requireCurrent)check(!view.correctionPending){"PREFERENCE_REVISION_CONFLICT"}
+        return view.work
+    }
     @JvmStatic fun markLibraryChanged(c:Context,sha:String){
         runCatching{NexusLibraryPreferenceProjection.mark(c,sha);nudge(c)}
     }
@@ -368,7 +382,7 @@ internal object NexusPreferenceEvidence {
      * rating or enlarging the independent numerical calibration population. */
     fun studyAllowed(c:Context,work:NexusPersonalUnderstanding.Work,space:String?=null,revision:String?=null):Boolean =
         NexusPersonalUnderstanding.ownerRating(c,work)!=null||NexusPersonalUnderstanding.hasActiveExactComparison(c,work)||
-            NexusPersonalUnderstanding.ratedSupport(c,work.domain,space,revision)>=8
+            NexusPersonalUnderstanding.hasActiveExactFeature(c,work)||NexusPersonalUnderstanding.ratedSupport(c,work.domain,space,revision)>=8
 
     fun literaryStudyAllowed(c:Context,sha:String):Boolean{
         val current=verifiedLibraryDescriptor(c,sha)?:return false

@@ -64,6 +64,45 @@ internal object NexusLocalMediaAvailabilityFixture {
             bytes.inputStream().use{registry.recoverSelectedLocalOriginal(item,it){true}}
             check(NexusPreferenceEvidence.advanceOriginalAvailability(c){false})
             check(pending()==1&&NexusPersonalUnderstanding.ownerRating(c,work)==0)
+            // The real signed-preference handler accepts a contextual,
+            // explicitly owner-described nonvisual feature response without
+            // changing the registered work's zero whole-work score.
+            val peer=NexusPreferencePeerContract
+            val state=NexusPersonalUnderstanding.authorityState(c)
+            val authority=state.getString("knowledgeAuthority")
+            val scope=org.json.JSONObject().put("situation","evening")
+            val feature=org.json.JSONObject().put("role","composition").put("key","shape").put("value","triangular")
+            var stamp=System.currentTimeMillis()-1000
+            fun command(f:org.json.JSONObject,source:String,score:Int?)=org.json.JSONObject()
+                .put("schema",peer.SCHEMA).put("domain",work.domain).put("context",scope)
+                .put("sha256",sha).put("facet",f).put("featureSource",source).put("judgement","personal-appreciation")
+                .put("eventId",java.util.UUID.randomUUID().toString()).put("ownerConfirmed",true)
+                .put("observedAt",++stamp).put("expectedRevision",NexusPersonalUnderstanding.revision(c)).put("expectedAuthority",authority)
+                .put("score",score?:org.json.JSONObject.NULL)
+            fun respond(row:org.json.JSONObject)=NexusPreferencePeer.apply(c,peer.WORK_FEATURE_RATING,row.toString())
+            val first=command(feature,"owner-described",0);check(respond(first).getInt("score")==0)
+            check(NexusPersonalUnderstanding.hasActiveExactFeature(c,work)&&NexusPersonalUnderstanding.ownerRating(c,work)==0)
+            val edited=command(feature,"owner-described",83);check(respond(edited).getInt("score")==83)
+            val withdrawal=command(feature,"owner-described",null);check(respond(withdrawal).isNull("score"))
+            check(!NexusPersonalUnderstanding.hasActiveExactFeature(c,work))
+            val withdrawnRevision=NexusPersonalUnderstanding.revision(c)
+            respond(first);check(!NexusPersonalUnderstanding.hasActiveExactFeature(c,work)&&NexusPersonalUnderstanding.revision(c)==withdrawnRevision)
+            // Separately recognize an actual factual GLB feature only via
+            // independent readback of the neutral source. It is not a
+            // numerical quality estimate or a whole-work judgement.
+            val observed=NexusGeometryTrialObservation.inspect(ByteBuffer.wrap(bytes),{})
+            check(observed.getLong("triangles")==1L)
+            val countFacet=NexusPersonalUnderstanding.Facet("observed","triangle-count","one")
+            val recognized=org.json.JSONObject().put("role",countFacet.role).put("key",countFacet.key).put("value",countFacet.value)
+            check(runCatching{respond(command(recognized,"verified-facet",95))}.isFailure)
+            NexusPersonalUnderstanding.recordObservedFacets(c,work.identity,work.domain,listOf(countFacet),
+                "fixture-glb-readback",NexusCorpusProtocol.digest(observed),"fixture-neutral-triangle-readback",++stamp)
+            check(respond(command(recognized,"verified-facet",95)).getInt("score")==95)
+            check(NexusPersonalUnderstanding.hasActiveExactFeature(c,work))
+            NexusPersonalUnderstanding.recordObservedFacets(c,work.identity,work.domain,emptyList(),
+                "fixture-glb-readback","fixture-corrected-readback","fixture-neutral-triangle-withdrawal",++stamp)
+            check(!NexusPersonalUnderstanding.hasActiveExactFeature(c,work)&&NexusPersonalUnderstanding.ownerRating(c,work)==0)
+
             val signal=CancellationSignal()
             try{NexusPhoneBudget.ready(c,signal)}catch(_:NexusPhoneBudget.NotReady){return false}
             check(NexusLocalMediaPreference.advance(c,signal))
