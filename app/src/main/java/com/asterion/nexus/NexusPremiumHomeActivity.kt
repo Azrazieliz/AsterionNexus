@@ -2417,7 +2417,7 @@ internal object NexusContentThumbnail {
     /** Return null for absent artwork. A failed authorization or decode is not an empty cover. */
     internal fun loadChecked(context:android.content.Context,item:NexusRegistry.Item,regenerate:Boolean=false,retainedPin:Boolean=false,cachedOnly:Boolean=false):Bitmap?{
         if(!item.mime.startsWith("image/")&&!item.mime.startsWith("video/")&&!item.mime.startsWith("audio/")&&
-            !item.mime.contains("pdf")&&!item.mime.contains("comic")&&!item.mime.contains("epub")&&!NexusRarBook.supported(item.mime))return null
+            !item.mime.contains("pdf")&&!item.mime.contains("comic")&&!item.mime.contains("epub")&&!NexusRarBook.supported(item.mime)&&!com.openlocal.office.core.FgEmbeddedPackagePreview.supported(item.displayName))return null
         return try{
             val selected=NexusRegistry(context).findLocation(item.locationId,item.sha256)
                 ?:throw java.io.IOException("Selected catalogue location no longer exists")
@@ -2435,7 +2435,9 @@ internal object NexusContentThumbnail {
             remote?.let{client!!.requireScope(it.account)}
             var duration=-1L
             val generator=com.openlocal.office.core.FgDerivedPreviewCache.Generator{
-            val image=if(item.mime.startsWith("image/")){
+            val image=if(com.openlocal.office.core.FgEmbeddedPackagePreview.supported(item.displayName)){
+                com.openlocal.office.core.FgEmbeddedPackagePreview.extract(context,uri,item.displayName,item.length)
+            }else if(item.mime.startsWith("image/")){
                 com.openlocal.office.core.FgRounderOriginalPreviews.decodePreviewSource(android.graphics.ImageDecoder.createSource(context.contentResolver,uri))
             }else if(item.mime.startsWith("video/")){
                 MediaMetadataRetriever().use{retriever->

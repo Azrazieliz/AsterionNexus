@@ -82,6 +82,15 @@ internal object NexusMediaPreviews {
         finally { decoders.release() }
     }
 
+    internal fun embeddedPackage(path:String)=com.openlocal.office.core.FgEmbeddedPackagePreview.supported(path)
+    private fun cacheKind(path:String,book:Boolean):String=when{
+        embeddedPackage(path)->com.openlocal.office.core.FgEmbeddedPackagePreview.CACHE_KIND
+        com.openlocal.office.core.FgRounderSources.classify(path)=="audio"->"audio-cover"
+        book->"book-cover"
+        FgTeraboxClient.image(path)->"original-still"
+        else->"visible"
+    }
+
     /** No disk or network decode in composition. Only an already authorized,
      * fully identified revision may reuse warm pixels synchronously. */
     fun cachedCloud(context:Context,scope:String,path:String,size:Long,modified:Long,
@@ -89,14 +98,13 @@ internal object NexusMediaPreviews {
         if(size<0||modified<=0||objectId.isBlank()||objectId=="0")return null
         return try{
             if(!FgTeraboxClient.scopeActive(context,scope))return null
-            val still=!book&&FgTeraboxClient.image(path)
             val identity=com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(
-                scope,path,objectId,size,modified,if(book)"book-cover" else if(still)"original-still" else "visible")
+                scope,path,objectId,size,modified,cacheKind(path,book))
             val prepared=com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,
-                if(book)"book-cover" else if(still)"original-still" else "visible",checksum)
+                cacheKind(path,book),checksum)
             val image=com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,prepared)
                 ?: com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,identity)
-                ?: if(book||still)null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
+                ?: if(cacheKind(path,book)!="visible")null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
                     com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"server-only"))
             if(!FgTeraboxClient.scopeActive(context,scope))return null
             image?.takeIf{!com.openlocal.office.core.FgRounderVideoPreviews.isVideo(path)||
@@ -118,15 +126,14 @@ internal object NexusMediaPreviews {
                 context,file.scope,file.path,requested.size)?.takeIf{requested.accepts(it.size,it.modified,it.objectId)} else null
             val selected=if(indexed!=null)NexusCloudPreviewKey(indexed.size,indexed.modified,indexed.objectId) else requested
             if(selected.size<0||selected.modified<=0||selected.objectId.isEmpty())return null
-            val still=!book&&FgTeraboxClient.image(file.path)
             val cache=com.openlocal.office.core.FgDerivedPreviewCache
                 .cloudIdentity(file.scope,file.path,selected.objectId,selected.size,selected.modified,
-                    if(book)"book-cover" else if(still)"original-still" else "visible")
+                    cacheKind(file.path,book))
             val identity=com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,
-                selected.objectId,selected.size,selected.modified,if(book)"book-cover" else if(still)"original-still" else "visible",exact?.md5?:indexed?.checksum)
+                selected.objectId,selected.size,selected.modified,cacheKind(file.path,book),exact?.md5?:indexed?.checksum)
             val image=com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,identity)
                 ?: com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,cache)
-                ?: if(book||still)null else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
+                ?: if(cacheKind(file.path,book)!="visible")null else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
                     com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(file.scope,file.path,
                         selected.objectId,selected.size,selected.modified,"server-only"))
             image?.takeIf{FgTeraboxClient.scopeActive(context,file.scope)&&

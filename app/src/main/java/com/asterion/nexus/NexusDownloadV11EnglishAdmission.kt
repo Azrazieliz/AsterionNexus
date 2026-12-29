@@ -25,35 +25,75 @@ internal object NexusDownloadV11EnglishAdmission {
         require(output.module=="Books")
         val suffix=output.name.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT)
         val inputMeta=JSONObject(output.metadata)
+        // PDF is not itself a reading-format decision: a precise written
+        // or illustrated publisher/owner classification must already exist.
+        val pdfFormat=inputMeta.optString("bookFormat").takeIf{it in setOf("written","illustrated")}
         val inputMime=when{
-            output.mime=="application/pdf"&&suffix=="pdf"&&inputMeta.optString("bookFormat")=="illustrated"->"application/pdf"
+            output.mime=="application/pdf"&&suffix=="pdf"&&pdfFormat!=null&&output.memberIds.size==1->"application/pdf"
             output.mime=="text/plain"&&suffix=="txt"->"text/plain"
             output.mime=="application/epub+zip"||suffix=="epub"->"application/epub+zip"
             output.mime in setOf("application/zip","application/x-cbz","application/vnd.comicbook+zip")||suffix in setOf("zip","cbz")->"application/zip"
             else->throw java.io.IOException("New book acquisition requires a complete English EPUB or illustrated ZIP; source format needs verified conversion")
         }
-        val mime=when(inputMime){"text/plain"->"application/epub+zip";"application/pdf"->"application/zip";else->inputMime}
-        val stage=File(dir,"english-"+sourceSha).canonicalFile
+        val mime=when(inputMime){
+            "text/plain"->"application/epub+zip"
+            "application/pdf"->if(pdfFormat=="written")"application/epub+zip" else "application/zip"
+            else->inputMime
+        }
+        val pdfMapping=if(pdfFormat=="written")"rendered-written-pdf-pages" else "rendered-pdf-pages"
+        require(hash.matches(sourceSha)&&output.file.isFile&&output.file.length()>0)
+        // A reclassified source PDF must never reopen the other route's
+        // work journal or mistake its certified result for the new route.
+        val stage=File(dir,"english-"+sourceSha+(if(inputMime=="application/pdf"&&pdfFormat=="written")"-written" else "")).canonicalFile
         require(stage.parentFile==dir.canonicalFile&&(stage.isDirectory||stage.mkdirs()||stage.isDirectory))
-        val certified=if(inputMime=="application/pdf")NexusBookEnglishStaging.prepareIllustratedPdf(c,output.file,declaredLanguage,stage,stop)
-            else NexusBookEnglishStaging.prepare(c,output.file,inputMime,declaredLanguage,stage,stop)
+        val certified=when{
+            inputMime=="application/pdf"&&pdfFormat=="written"->NexusBookEnglishStaging.prepareWrittenPdf(c,output.file,declaredLanguage,stage,stop)
+            inputMime=="application/pdf"->NexusBookEnglishStaging.prepareIllustratedPdf(c,output.file,declaredLanguage,stage,stop)
+            else->NexusBookEnglishStaging.prepare(c,output.file,inputMime,declaredLanguage,stage,stop)
+        }
         require(certified.sourceSha256==sourceSha&&certified.mime==mime&&certified.file.isFile&&
             certified.bytes==certified.file.length()&&hash.matches(certified.sha256)&&
             (certified.file.canonicalFile==output.file.canonicalFile||certified.file.canonicalFile.toPath().startsWith(stage.toPath())))
         val provenance=certified.provenance
         require(provenance.optString("schema")=="nexus.english-reading-edition/1"&&
             provenance.optBoolean("completeReadingCoverage")&&provenance.optBoolean("independentTechnicalReadiness")&&
+            provenance.has("ownerAccepted")&&!provenance.optBoolean("ownerAccepted",true)&&
+            provenance.optString("mime")==mime&&provenance.optLong("sourceBytes")==output.file.length()&&
             provenance.optString("language")=="en"&&provenance.optString("sourceSha256")==sourceSha&&
             provenance.optString("outputSha256")==certified.sha256&&provenance.optLong("outputBytes")==certified.bytes&&
             (inputMime!="text/plain"||certified.changed&&provenance.optString("sourceMappingKind")=="decoded-text-sections")&&
-            (inputMime!="application/pdf"||certified.changed&&provenance.optString("sourceMappingKind")=="rendered-pdf-pages"))
+            (inputMime!="application/pdf"||certified.changed&&provenance.optString("sourceMappingKind")==pdfMapping&&
+                certified.file.canonicalFile!=output.file.canonicalFile&&provenance.optInt("readerUnits")>0))
+        if(inputMime=="application/pdf"&&pdfFormat=="written"){
+            val pages=provenance.getJSONArray("memberMap")
+            require(provenance.optBoolean("pdfWrittenVisualCoverage")&&provenance.optBoolean("pdfWrittenReadingOrderVerified")&&
+                pages.length()==provenance.optInt("readerUnits"))
+            for(i in 0 until pages.length()){
+                val row=pages.getJSONObject(i)
+                require(row.optInt("pdfPage")==i+1&&row.optJSONObject("readingEvidence")?.optBoolean("actualReadingCompared")==true&&
+                    row.optString("renderedOutputPath").isNotBlank()&&hash.matches(row.optString("renderedOutputSha256"))&&
+                    row.optLong("renderedOutputBytes")>0)
+            }
+        }
         val metadata=JSONObject(output.metadata)
-        metadata.optJSONObject("archiveMembers")?.let{original->
+        // Whole PDF provenance is the exact incoming original, not an
+        // archive member or a hash of any individual rendered page. Some
+        // receiving streams have no preassembled archive roster; preserve
+        // their exact single member as well before private source cleanup.
+        val rawMembers=metadata.optJSONObject("archiveMembers")?:if(inputMime=="application/pdf")
+            JSONObject().put(output.memberIds.single(),JSONObject().put("kind","whole-archive-v1")
+                .put("sha256",sourceSha).put("bytes",output.file.length())) else null
+        rawMembers?.let{original->
+            if(inputMime=="application/pdf"){
+                val id=output.memberIds.single();val raw=original.getJSONObject(id)
+                require(original.length()==1&&raw.optString("kind")=="whole-archive-v1"&&
+                    !raw.optBoolean("englishDerived")&&sourceProof(raw)==SourceProof(sourceSha,output.file.length()))
+            }
             metadata.put("sourceArchiveMembers",JSONObject(original.toString()))
             metadata.put("archiveMembers",mappedMembers(original,provenance,certified.file,certified.sha256,certified.bytes,certified.changed))
         }
         metadata.put("englishReading",provenance).put("language","en").put("sourcePackageSha256",sourceSha)
-        if(inputMime=="application/pdf")metadata.put("destinationCategory","comics")
+        if(inputMime=="application/pdf")metadata.put("destinationCategory",if(pdfFormat=="written")"books" else "comics")
         val name=output.name.substringBeforeLast('.')+(if(mime=="application/epub+zip")".epub" else ".zip")
         val relative=output.relativePath.substringBeforeLast('/',"").let{if(it.isEmpty())name else "$it/$name"}
         return output.copy(file=certified.file.canonicalFile,name=name,mime=mime,relativePath=relative,metadata=metadata.toString()) to certified.sha256

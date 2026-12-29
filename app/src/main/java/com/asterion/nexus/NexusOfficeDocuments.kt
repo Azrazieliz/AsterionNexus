@@ -22,9 +22,10 @@ internal object NexusOfficeDocuments {
         "application/rtf" to "rtf",
         "text/rtf" to "rtf",
         "text/html" to "html",
+        "text/markdown" to "md",
         "text/csv" to "csv"
     )
-    private val textKinds = setOf("doc", "xls", "pptx", "odt", "ods", "odp", "sdocx", "rtf", "html", "htm", "md", "txt")
+    private val textKinds = setOf("doc", "xls", "pptx", "odt", "ods", "odp", "sdocx", "rtf", "html", "htm", "md", "markdown", "txt")
     private val editableKinds = setOf("docx", "xlsx", "sdocx", "csv")
 
     fun kind(mime: String?, name: String?) = kindsByMime[mime]

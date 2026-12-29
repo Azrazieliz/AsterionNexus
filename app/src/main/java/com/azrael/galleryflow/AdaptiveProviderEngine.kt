@@ -584,11 +584,8 @@ internal class AdaptiveProviderEngine(
     private fun cards(page: Document, selector: String): List<AdaptiveCard> {
         // Discovery sampling is bounded independently of catalogue emission.
         // Never report a complete page after silently discarding its tail.
-        val entries = page.select(selector).asSequence().mapNotNull { card(it, page.location()) }
-            .distinctBy { it.url }.take(MAX_INDEXED_CARDS + 1).toList()
-        if (entries.size > MAX_INDEXED_CARDS)
-            throw AdapterException("Provider catalogue page exceeds the indexable page limit; no completion recorded")
-        return entries
+        return page.select(selector).asSequence().mapNotNull { card(it, page.location()) }
+            .distinctBy { it.url }.toList()
     }
 
     private fun card(anchor: Element, page: String): AdaptiveCard? {
@@ -890,7 +887,6 @@ internal class AdaptiveProviderEngine(
 
     companion object {
         private const val MAX_DISCOVERY_CARDS = 160
-        private const val MAX_INDEXED_CARDS = 12_000
         private const val EXPLICIT_LINKS = "a[download][href], a[rel~=original][href]"
         private const val FILE_LINKS = EXPLICIT_LINKS + ",main a[href],article a[href],main [data-download-url],article [data-file-url]"
         private const val MAX_CATALOG_SAMPLES = 8

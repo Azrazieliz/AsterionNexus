@@ -101,10 +101,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         new java.util.concurrent.atomic.AtomicReference<>();
     private String plainText;
     private final java.util.concurrent.atomic.AtomicReference<NexusOfficeTextStream> officeTextFlow=new java.util.concurrent.atomic.AtomicReference<>();
+    private TextOpening textOpening;
     private boolean indexedPlain;
     private long indexedPlainLocation;
     private NexusRegistry.RemoteLocation indexedPlainRemote;
-    private TextOpening textOpening;
     private final java.util.concurrent.atomic.AtomicReference<NexusSpreadsheetStream> spreadsheet=new java.util.concurrent.atomic.AtomicReference<>();
     private JSONArray archiveEntries;
      private int layoutMode=0;
@@ -803,12 +803,12 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             // Review may require the paired remote edition. An explicitly
             // offline pin must first go through the registered-original choice.
             if(canonicalSha!=null&&!NexusLibraryProvider.retainedPin(this,source)&&current>=0&&(mode==0||mode==1||mode==3||
-                (mode==4&&officeTextFlow.get()==null&&"text/plain".equals(getIntent().getType()))))
+                (mode==4&&plainTextReview())))
                 menu.getMenu().add("Review translation").setOnMenuItemClickListener(item->{
                     NexusProseReviewDialog review=new NexusProseReviewDialog(this,source);
                     if(mode==3)review.showWord(current,wordBlocks);
                     else if(mode==4){
-                        try{review.showText(current,count,indexedPlain?null:NexusBookIndex.plainBounds(plainText,current),
+                        try{review.showText(current,count,indexedPlain?null:directPlainBounds(current),
                             indexedPlainLocation);}
                         catch(IOException changed){android.widget.Toast.makeText(this,"Reopen this text page to review its wording.",android.widget.Toast.LENGTH_SHORT).show();}
                     }else{
@@ -908,7 +908,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             }
             return found;
         }
-        if(mode==4&&officeTextFlow.get()==null&&"text/plain".equals(getIntent().getType())){
+        if(mode==4&&plainTextReview()){
             long offset=getIntent().getLongExtra("review_text_start",-1L);
             if(offset<0||offset/NexusBookIndex.PLAIN_PAGE>=count)return -1;
             int estimated=(int)(offset/NexusBookIndex.PLAIN_PAGE);
@@ -916,7 +916,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             // next page. Confirm actual bounds; never clamp to a nearby page.
             for(int i=estimated;i<count&&i<=estimated+1;i++){
                 long[] range=indexedPlain?new NexusBookIndex(this).completedPlainBounds(canonicalSha,indexedPlainLocation,count,i):
-                    NexusBookIndex.plainBounds(plainText,i);
+                    directPlainBounds(i);
                 if(offset>=range[0]&&offset<range[1])return i;
             }
         }
@@ -1016,8 +1016,11 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             } else if(mode==4){
                 indexedPlain=false;indexedPlainLocation=0;indexedPlainRemote=null;
                 final int memoryLimit=24*1024*1024;
-                boolean plain="text/plain".equalsIgnoreCase(getIntent().getType());
                 String officeKind=NexusOfficeDocuments.INSTANCE.kind(getIntent().getType(),getIntent().getStringExtra("title"));
+                boolean rawKind=java.util.Set.of("txt","md","markdown").contains(officeKind);
+                boolean richText="rtf".equals(officeKind);
+                boolean plain="text/plain".equalsIgnoreCase(getIntent().getType())&&
+                    (rawKind||!NexusOfficeDocuments.readable(getIntent().getType(),getIntent().getStringExtra("title")));
                 if(NexusOfficeTextStream.supported(officeKind)){
                     long expected=selectedDocumentLength();
                     NexusOfficeTextStream opened=NexusOfficeTextStream.open(this,selectedDocumentDescriptor(),expected,this::selectedDocumentStream,officeKind);
@@ -1040,14 +1043,56 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                             indexedPlainLocation=location;indexedPlainRemote=cloud;
                         }
                     }
-                    if(!indexedPlain&&item.length>memoryLimit)throw new PrepareText(item.length,item,local,cloud);
-                }else if(plain&&(deviceRevision!=null||cloudRevision!=null)){
-                    long bytes=deviceRevision!=null?deviceRevision.size():
-                        com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(source).size;
-                    if(bytes>memoryLimit)throw new PrepareText(bytes,null,false,null);
+                }
+                if(!indexedPlain&&officeTextFlow.get()==null&&(plain||rawKind||richText)){
+                    // Open the actual selected original directly. A private
+                    // text index is reusable but not required; ordinary read
+                    // must not force a Library import, translation or pin.
+                    long expected=selectedDocumentLength();
+                    String sha=canonicalSha;
+                    if(scopedGeneratedWriting){
+                        NexusGeneratedWritingBinding selectedOutput=generatedWriting;
+                        if(selectedOutput==null)throw new IOException("Retained Writing output unavailable");
+                        expected=selectedOutput.bytes();sha=selectedOutput.sha();
+                    }
+                    NexusOfficeTextStream opened=null;
+                    try{opened=NexusOfficeTextStream.raw(this,this::selectedDocumentStream,expected,sha,richText);}
+                    catch(IOException unavailable){
+                        String reason=unavailable.getMessage()==null?"":unavailable.getMessage();
+                        boolean resource=reason.contains("temporary phone space")||reason.contains("private reader workspace")||reason.contains("reader lease");
+                        // Existing in-memory path remains available only for
+                        // a genuinely small original when scratch is unavailable.
+                        if(!resource||Thread.currentThread().isInterrupted())throw unavailable;
+                        if(expected<0||expected>memoryLimit){
+                            if(plain&&!scopedGeneratedWriting){
+                                if(canonicalSha!=null){
+                                    var selectedItem=NexusLibraryProvider.selectedOriginal(this,source);
+                                    var registry=new NexusRegistry(this);
+                                    boolean local=registry.localPresent(selectedItem)&&(!"cloud-verified".equals(selectedItem.sourceKind)||
+                                        NexusLibraryProvider.localOnly(this,source));
+                                    var remote=!local&&!NexusLibraryProvider.localOnly(this,source)?
+                                        NexusCloudRetention.plainReaderCloudSource(this,selectedItem):null;
+                                    throw new PrepareText(expected,selectedItem,local,remote);
+                                }else if(cloudRevision!=null||deviceRevision!=null)throw new PrepareText(expected,null,false,null);
+                            }
+                            throw unavailable;
+                        }
+                    }
+                    if(opened!=null){
+                        if(readerClosed||Thread.currentThread().isInterrupted()){opened.close();return;}
+                        NexusOfficeTextStream previous=officeTextFlow.getAndSet(opened);if(previous!=null)previous.close();
+                        if(readerClosed||Thread.currentThread().isInterrupted()){closeOfficeText();return;}
+                        verifyOriginalRevision();verifyPageScope();count=opened.count();plainText=null;
+                    }
                 }
                 if(!indexedPlain&&officeTextFlow.get()==null){
                     byte[] raw=readBounded(source,memoryLimit);
+                    if((plain||rawKind||richText)&&canonicalSha!=null){
+                        long expected=selectedDocumentLength();
+                        if(raw.length!=expected||!canonicalSha.equalsIgnoreCase(
+                            digestHex(MessageDigest.getInstance("SHA-256").digest(raw))))
+                            throw new IOException("Selected original digest or extent changed");
+                    }
                     plainText=NexusOfficeDocuments.text(raw,getIntent().getType(),getIntent().getStringExtra("title"));
                     count=(plainText.length()+NexusBookIndex.PLAIN_PAGE-1)/NexusBookIndex.PLAIN_PAGE;
                 }
@@ -1189,7 +1234,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     position.setText(revisionGate.replaced()?"Original changed · Reopen the document":
                         passwordRequired?"Protected PDF · Reader menu to retry":
                         scopedCloud&&cloudRevision==null?"Can’t verify this TeraBox copy. Refresh its folder or retry.":
-                        mode==7&&e.getMessage()!=null&&e.getMessage().contains("temporary phone space")?"Not enough temporary space · Close other work and retry":
+                        (mode==7||mode==4||mode==3)&&e.getMessage()!=null&&e.getMessage().contains("temporary phone space")?"Not enough temporary space · Close other work and retry":
                         "Original unavailable · Reader menu to retry");
                     setReaderChrome(true);
                     if(passwordRequired)requestPdfPassword(password!=null);
@@ -1321,6 +1366,21 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 }
             });
         }
+    }
+    private boolean plainTextReview(){
+        if(!"text/plain".equals(getIntent().getType()))return false;
+        String kind=NexusOfficeDocuments.INSTANCE.kind(getIntent().getType(),getIntent().getStringExtra("title"));
+        return java.util.Set.of("txt","md","markdown").contains(kind)||
+            !NexusOfficeDocuments.readable(getIntent().getType(),getIntent().getStringExtra("title"));
+    }
+    private static String digestHex(byte[] bytes){
+        StringBuilder text=new StringBuilder(bytes.length*2);
+        for(byte b:bytes){int n=b&255;text.append(Character.forDigit(n>>>4,16)).append(Character.forDigit(n&15,16));}
+        return text.toString();
+    }
+    private long[] directPlainBounds(int page)throws IOException{
+        NexusOfficeTextStream projection=officeTextFlow.get();
+        return projection==null?NexusBookIndex.plainBounds(plainText,page):projection.bounds(page);
     }
     private static boolean samePlainCloud(NexusRegistry.RemoteLocation expected,NexusRegistry.RemoteLocation actual){
         return actual!=null&&actual.fsId==expected.fsId&&actual.length==expected.length&&

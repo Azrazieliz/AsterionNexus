@@ -46,6 +46,8 @@ class AdaptiveMetadataTest {
         }
         assertThrows(AdapterException::class.java){document(raw,status=206)}
         assertThrows(AdapterException::class.java){document(ByteArray(0))}
-        assertThrows(AdapterException::class.java){document(ByteArray(2*1024*1024+1))}
+        // The entire large page, not an arbitrary two-MiB prefix, is read.
+        val large=("<main><p>"+"a".repeat(2*1024*1024)+"</p><a href='?page=2'>End</a></main>").toByteArray()
+        assertEquals("End",document(large).selectFirst("a")?.text())
     }
 }

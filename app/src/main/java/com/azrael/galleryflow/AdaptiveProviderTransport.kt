@@ -127,7 +127,7 @@ internal class AdaptiveProviderTransport(
 
     override fun page(address: String): Document =
         request(address, address, page = true).read { response ->
-            val doc = checkedDocument(response)
+            val doc = checkedDocument(response,context.cacheDir,checkpoint)
             if(!checkpoint())throw SyncCancelledException()
             if (com.asterion.videoflow.WebDiscovery.accessChallenge(doc))
                 throw AdapterException("The website requires verification in its own browser session")
@@ -332,7 +332,7 @@ internal class AdaptiveProviderTransport(
                 binding.checkCurrent()
                 if(current!=initial)binding.requireSameRoute(current.toString())
                 if(!checkpoint())throw SyncCancelledException()
-                val call=routedClient(pinnedNetwork,transfer)
+                val call=routedClient(pinnedNetwork,transfer||readOnlyCatalogue&&page)
                     .newCall(request.build())
                 val lease=watch?.invoke{call.cancel()}
                 try{
@@ -393,16 +393,50 @@ internal class AdaptiveProviderTransport(
             return body
         }
 
-        internal fun checkedDocument(response:Response):Document {
+        internal fun checkedDocument(response:Response,privateDirectory:File?=null,checkpoint:()->Boolean={true}):Document {
             val type=response.header("Content-Type").orEmpty().lowercase()
             if(type.isNotEmpty()&&!type.contains("html"))
                 throw AdapterException("Expected a complete HTML page at ${response.request.url.host}")
-            val body=boundedBody(response,MAX_HTML)
-            // Preserve a header charset. Without one Jsoup can now use a
-            // BOM or the publisher's meta charset instead of interpreting
-            // e.g. Shift-JIS titles and next-link controls as broken UTF-8.
-            return Jsoup.parse(body.byteStream(),body.contentType()?.charset()?.name(),
-                response.request.url.toString())
+            val body=response.body?:throw AdapterException("Provider returned an empty page")
+            if(response.code!=200||response.header("Content-Range")!=null||
+                response.headers("Content-Length").size>1||response.headers("Content-Encoding").any{!identityEncoding(it)})
+                throw AdapterException("Incomplete publisher page")
+            val lengthHeader=response.header("Content-Length")
+            val declared=lengthHeader?.trim()?.toLongOrNull()
+            val extent=body.contentLength()
+            if(lengthHeader!=null&&(declared==null||declared<=0L)||extent==0L||declared!=null&&extent>=0L&&declared!=extent)
+                throw AdapterException("Incomplete publisher extent")
+            // Acquire the exact response incrementally into private staging,
+            // without a giant Okio body buffer, declared-size allocation,
+            // or a fixed metadata page-size ceiling. A complete DOM still
+            // needs actual working memory; admit conservatively from
+            // observed bytes/tag density and current heap resources.
+            val stage=File.createTempFile("publisher-page-",".html",privateDirectory)
+            try{
+                var received=0L;var tags=0L
+                val buffer=ByteArray(64*1024)
+                body.byteStream().use{input->stage.outputStream().buffered().use{out->
+                    while(true){
+                        if(!checkpoint()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
+                        val n=input.read(buffer);if(n<0)break;if(n==0)continue
+                        received=Math.addExact(received,n.toLong())
+                        if(extent>=0L&&received>extent||declared!=null&&received>declared)
+                            throw AdapterException("Publisher extent changed")
+                        for(i in 0 until n)if(buffer[i]==60.toByte())tags++
+                        AdaptiveCatalogueResources.check(received,tags)
+                        if(n.toLong()>stage.parentFile!!.usableSpace)throw AdapterException("Not enough temporary storage for publisher metadata")
+                        out.write(buffer,0,n)
+                    }
+                }}
+                if(received<=0L||extent>=0L&&received!=extent||declared!=null&&received!=declared||stage.length()!=received)
+                    throw AdapterException("Incomplete publisher page")
+                if(!checkpoint())throw SyncCancelledException()
+                return AdaptiveCatalogueResources.withAdmission(received,tags){
+                    // Keep the header charset or allow BOM/meta detection.
+                    // Parse only after the actual source reaches exact EOF.
+                    Jsoup.parse(stage,body.contentType()?.charset()?.name(),response.request.url.toString())
+                }.also{if(!checkpoint())throw SyncCancelledException()}
+            }finally{stage.delete()}
         }
 
         internal fun identityEncoding(value: String?): Boolean =

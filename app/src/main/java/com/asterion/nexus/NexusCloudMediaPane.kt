@@ -1164,7 +1164,8 @@ internal fun NexusCloudMediaPane(
                     animationCandidate={NexusAnimatedTile.isGif(it.mime,it.name)},
                     allowAnimation=gallerySelection==null&&!selectionState.active){item,cellSize,onRatio->
                         val book=NexusFolderPolicy.visible("Books",item.path,item.mime,false)
-                        val visual=book||item.mime.startsWith("image/")||item.mime.startsWith("video/")
+                        val optionalPreview=NexusMediaPreviews.embeddedPackage(item.name)||item.mime.startsWith("audio/")
+                        val visual=book||item.mime.startsWith("image/")||item.mime.startsWith("video/")||optionalPreview
                         val animate=LocalNexusAnimatedTile.current&&NexusAnimatedTile.isGif(item.mime,item.name)
                         val state=if(visual&&!animate)cloudPreviewState(item,previewDispatcher,book) else null
                         val bitmap=state?.image
@@ -1178,7 +1179,7 @@ internal fun NexusCloudMediaPane(
                                 NexusAnimatedTile.Render(item.uri,item.name,Modifier.fillMaxSize(),onRatio)
                             }else if(bitmap!=null){
                                 Image(bitmap.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-                            }else if(state!=null&&rowControls){
+                            }else if(state!=null&&rowControls&&!optionalPreview){
                                 NexusPreviewRecovery(item.name,guardedRetry(item,state))
                             }else{
                                 Column(Modifier.padding(9.dp),horizontalAlignment=Alignment.CenterHorizontally){

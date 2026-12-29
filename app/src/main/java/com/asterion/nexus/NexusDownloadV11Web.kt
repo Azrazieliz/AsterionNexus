@@ -817,13 +817,16 @@ internal object NexusDownloadV11Web : Adapter {
         fun retain(row:GalleryRef)=JSONObject().put("url",row.canonicalUrl).put("id",row.stableId)
             .put("title",row.title).put("publishedAt",row.publishedAt)
         NexusDownloadV11CatalogueLedger(context,state){it.getString("id")}.use{ledger->
-        val detailTurns=state.optJSONArray("detailTurns")?.let{a->
-            (0 until a.length()).map(a::getString).toMutableList()
-        }?:mutableListOf()
+        // Every pending detail is already ordered in the relational ledger.
+        // Do not duplicate a giant finite catalogue page into a second
+        // cursor array. Older arrays migrate by retaining their actual
+        // pending rows and resuming a detail turn from ledger order.
+        var detailTurn=state.optBoolean("detailTurn")||(state.optJSONArray("detailTurns")?.length()?:0)>0
+        state.remove("detailTurns")
         val address=opt(state,"next")
         var blocked=false
-        var selectedDetail:JSONObject?=null
-        while(detailTurns.isNotEmpty()&&selectedDetail==null)selectedDetail=ledger.pendingDue(detailTurns.removeAt(0))
+        val selectedDetail=if(detailTurn)ledger.firstPending() else null
+        detailTurn=false
         val batch=if(selectedDetail!=null){
             listOf(restore(selectedDetail))
         }else if(address!=null){
@@ -843,11 +846,12 @@ internal object NexusDownloadV11Web : Adapter {
                 // conflicts or unresolved continuation block coverage.
                 blocked=blocked||listing.blocked||listing.next?.let{ledger.has("visitedPages",digest(it))||it==address}==true
                 if(!blocked){ledger.remember("seen",signature);ledger.remember("visitedPages",pageKey);state.put("next",listing.next?:JSONObject.NULL)}
-                val preferred=listing.rows.map(GalleryRef::stableId).toSet()
-                val found=preferred.mapNotNull{ledger.pendingDue(it)?.let(::restore)}+
-                    listOfNotNull(ledger.firstPending(preferred)?.let(::restore))
                 val registered=scope!=Scope.SEARCH&&NexusDownloadV11Store(context).use{it.source(source.id,source.module)?.enabled==true}
-                if(registered){detailTurns.addAll(found.map(GalleryRef::stableId).distinct());emptyList()}else found
+                if(registered){detailTurn=ledger.pendingCount>0;emptyList()}else{
+                    val preferred=listing.rows.map(GalleryRef::stableId).toSet()
+                    preferred.mapNotNull{ledger.pendingDue(it)?.let(::restore)}+
+                        listOfNotNull(ledger.firstPending(preferred)?.let(::restore))
+                }
             }
         }else listOfNotNull(ledger.firstPending()?.let(::restore))
         val works=batch.map{row->
@@ -857,7 +861,7 @@ internal object NexusDownloadV11Web : Adapter {
             else{ledger.removePending(row.stableId);ledger.remember("resolvedCards",digest(row.stableId+"\n"+row.canonicalUrl))}
             work
         }
-        state.put("detailTurns",JSONArray(detailTurns))
+        state.put("detailTurn",detailTurn)
         val delta=ledger.finish()
         val complete=opt(state,"next")==null&&ledger.pendingCount==0L&&!blocked
         return Page(works.filter{scope!=Scope.SEARCH||matchQuery(it,query)},if(complete)null else state.toString(),complete,listOf(delta),if(complete)state.toString()else null)
@@ -941,9 +945,12 @@ internal object NexusDownloadV11Web : Adapter {
         // discovery page; detail verification is a subsequent independent
         // cursor turn. A large history no longer has to resolve every card
         // before any of the publisher's pagination progress can be saved.
-        val detailTurns=state.optJSONArray("detailTurns")?.let{a->
-            (0 until a.length()).map(a::getString).toMutableList()
-        }?:mutableListOf()
+        // Every pending detail is already ordered in the relational ledger.
+        // Do not duplicate a giant finite catalogue page into a second
+        // cursor array. Older arrays migrate by retaining their actual
+        // pending rows and resuming a detail turn from ledger order.
+        var detailTurn=state.optBoolean("detailTurn")||(state.optJSONArray("detailTurns")?.length()?:0)>0
+        state.remove("detailTurns")
         fun inspectCard(card:Card){
             active(stop)
             val work=try{inspect(context,source,card,r,recipes,stop)}catch(e:Exception){active(stop);incomplete(source,card)}
@@ -952,8 +959,8 @@ internal object NexusDownloadV11Web : Adapter {
             else ledger.enqueue(card.url,cardJson(card),moveToTail=true,availableAt=System.currentTimeMillis()+60_000L)
         }
         val address=opt(state,"next")
-        var selectedDetail:JSONObject?=null
-        while(detailTurns.isNotEmpty()&&selectedDetail==null)selectedDetail=ledger.pendingDue(detailTurns.removeAt(0))
+        val selectedDetail=if(detailTurn)ledger.firstPending() else null
+        detailTurn=false
         if(selectedDetail!=null){
             inspectCard(restoreCard(selectedDetail))
         }else if(address!=null){
@@ -1065,21 +1072,20 @@ internal object NexusDownloadV11Web : Adapter {
             // A finite observed page can be consumed concurrently with other
             // websites. Detail failures stay pending rather than preventing
             // subsequent listing pages from being recorded.
-            val preferred=found.map{it.url}.toSet()
-            val assess=preferred.mapNotNull{ledger.pendingDue(it)?.let(::restoreCard)}
-            val older=ledger.firstPending(preferred)?.let(::restoreCard)
-            val batch=assess+listOfNotNull(older)
             val registered=exactSelection==null&&source.module!="Unassigned"&&scope!=Scope.SEARCH&&
                 NexusDownloadV11Store(context).use{it.source(source.id,source.module)?.enabled==true}
             if(registered){
-                // First commit exact listing evidence. The module discovery
-                // pump immediately advances one detail at a time; each
-                // finished card survives genuine Android interruption.
-                detailTurns.addAll(batch.map(Card::url))
+                // Commit all actual listing rows before any slow detail
+                // reads. Alternate bounded detail turns and publisher pages
+                // without storing or walking the complete pending array.
+                detailTurn=ledger.pendingCount>0
             }else{
                 // A paste/one-off/probe or interactive search requires an
                 // immediate result window; preserve its existing semantics.
-                batch.forEach(::inspectCard)
+                val preferred=found.map{it.url}.toSet()
+                val assess=preferred.mapNotNull{ledger.pendingDue(it)?.let(::restoreCard)}
+                val older=ledger.firstPending(preferred)?.let(::restoreCard)
+                (assess+listOfNotNull(older)).forEach(::inspectCard)
             }
         }else{
             // After a complete listing pass, reattempt a retained unresolved
@@ -1087,7 +1093,7 @@ internal object NexusDownloadV11Web : Adapter {
             // another work on that registered site.
             ledger.firstPending()?.let(::restoreCard)?.let(::inspectCard)
         }
-        state.put("detailTurns",JSONArray(detailTurns))
+        state.put("detailTurn",detailTurn)
             .put("declaredTotal",declaredTotal?:JSONObject.NULL).put("totalConflict",totalConflict)
         val delta=ledger.finish()
         val complete=opt(state,"next")==null&&ledger.pendingCount==0L&&!listingBlocked

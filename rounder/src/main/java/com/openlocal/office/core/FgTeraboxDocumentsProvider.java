@@ -346,8 +346,12 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             size=indexed.size;modified=indexed.modified;id=indexed.objectId;md5=indexed.checksum;
         }
         if(size<0||modified<=0||id.isEmpty()||"0".equals(id))throw new IOException("Exact preview revision unavailable");
-        String prepared=FgDerivedPreviewCache.cloudPreparedIdentity(scope,cloud,id,size,modified,"original-still",md5);
-        String legacy=FgDerivedPreviewCache.cloudIdentity(scope,cloud,id,size,modified,"original-still");
+        String kind=FgEmbeddedPackagePreview.supported(cloud)?FgEmbeddedPackagePreview.CACHE_KIND:
+            FgRounderSources.classify(cloud).equals("audio")?"audio-cover":
+            FgRounderSources.classify(cloud).equals("video")?"visible":
+            FgRounderSources.classify(cloud).matches("book|comic|pdf")?"book-cover":"original-still";
+        String prepared=FgDerivedPreviewCache.cloudPreparedIdentity(scope,cloud,id,size,modified,kind,md5);
+        String legacy=FgDerivedPreviewCache.cloudIdentity(scope,cloud,id,size,modified,kind);
         InputStream source=FgDerivedPreviewCache.openCached(getContext(),prepared);
         if(source==null&&!legacy.equals(prepared))source=FgDerivedPreviewCache.openCached(getContext(),legacy);
         if(source==null)throw new IOException("Persistent preview not prepared yet");
@@ -362,6 +366,14 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         }
     }
 
+    private boolean supportsThumbnail(String name){
+        if(FgTeraboxClient.image(name))return true;
+        if(!getContext().getPackageName().startsWith("com.asterion.nexus"))return false;
+        String lower=name.toLowerCase(java.util.Locale.ROOT);
+        return FgEmbeddedPackagePreview.supported(name)||FgRounderSources.classify(name).matches("audio|video|pdf")||
+            lower.endsWith(".epub")||lower.endsWith(".cbz")||lower.endsWith(".cbr");
+    }
+
     /** Standard Android SAF thumbnail API. AsterionCore can request a
      * small cached preview without streaming an entire remote original.
      * This returns a duplicate FD of Rounder's persistent thumbnail cache.
@@ -374,8 +386,8 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             if(isContinuation(documentId))
                 throw new IOException("Pagination folders have no preview");
             String cloud=path(documentId);
-            if(!FgTeraboxClient.image(cloud))
-                throw new IOException("Not an image with a cloud thumbnail");
+            if(!supportsThumbnail(cloud))
+                throw new IOException("No supported cloud thumbnail format");
             if(getContext().getPackageName().startsWith("com.asterion.nexus"))
                 return retainedThumbnail(documentId,cloud,signal);
             FgTeraboxClient selected=clientForDocument(documentId);
@@ -470,7 +482,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         add(row, rows, DocumentsContract.Document.COLUMN_LAST_MODIFIED,
             item.optLong("server_mtime", 0) * 1000L);
         add(row, rows, DocumentsContract.Document.COLUMN_FLAGS,
-            !dir&&FgTeraboxClient.image(name)?
+            !dir&&supportsThumbnail(name)?
                 DocumentsContract.Document.FLAG_SUPPORTS_THUMBNAIL:0);
     }
     private void addContinuation(MatrixCursor rows,String folder,int page,String scope){
@@ -502,7 +514,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                 add(row,rows,DocumentsContract.Document.COLUMN_DISPLAY_NAME,"/".equals(p)?"TeraBox":p.substring(p.lastIndexOf('/')+1));
                 add(row,rows,DocumentsContract.Document.COLUMN_MIME_TYPE,dir?DocumentsContract.Document.MIME_TYPE_DIR:FgTeraboxClient.mime(p));
                 if(!dir)add(row,rows,DocumentsContract.Document.COLUMN_SIZE,hintedLength(documentId));
-                add(row,rows,DocumentsContract.Document.COLUMN_FLAGS,!dir&&!FgIndexedDocument.isExact(documentId)&&FgTeraboxClient.image(p)?DocumentsContract.Document.FLAG_SUPPORTS_THUMBNAIL:0);
+                add(row,rows,DocumentsContract.Document.COLUMN_FLAGS,!dir&&!FgIndexedDocument.isExact(documentId)&&supportsThumbnail(p)?DocumentsContract.Document.FLAG_SUPPORTS_THUMBNAIL:0);
                 return rows;
             }
             if ("/".equals(p)) {

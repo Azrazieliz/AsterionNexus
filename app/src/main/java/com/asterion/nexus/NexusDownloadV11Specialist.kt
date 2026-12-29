@@ -914,7 +914,8 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         }
         // A genuine selected source PDF remains a private PDF until the
         // independent B04 converter has verified and certified every page.
-        // Unclassified/written PDF is not silently projected into text.
+        // A written PDF uses the verified text+page route, not a bare
+        // text projection; unclassified PDF stays private and pending.
         if(extensions==setOf("pdf")){
             require(members.size==1);val member=members.single();val file=files.getValue(member.id)
             require(file.inputStream().use{String(it.readNBytes(5),Charsets.US_ASCII)}=="%PDF-")

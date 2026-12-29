@@ -6,6 +6,8 @@ import com.openlocal.office.core.SeekableZip;
 import org.xmlpull.v1.XmlPullParser;
 import java.io.*;
 import java.util.*;
+import java.nio.charset.*;
+import java.security.*;
 
 /** Read-only text projection for packaged Office formats already supported by
  * Rounder. Actual ordered slide/office-body XML is streamed into a private
@@ -42,11 +44,71 @@ public final class NexusOfficeTextStream implements Closeable {
                     out.flush();file.getFD().sync();
                 }
             });
-            if(result.chars<=0)throw new IOException("No readable text in this document");
-            long pages=(result.chars-1)/NexusBookIndex.PLAIN_PAGE+1;
-            if(pages>Integer.MAX_VALUE||projection.length()!=Math.multiplyExact(result.chars,2L))throw new IOException("Document projection exceeds reader address space or is incomplete");
-            result.pages=new RandomAccessFile(projection,"r");result.count=(int)pages;ok=true;return result;
+            result.openProjection(projection);ok=true;return result;
         }finally{if(!ok)result.close();}
+    }
+    /** Plain UTF-8 has the same UTF-16 offsets as the previous strict String
+     * decoder (including BOM and newline characters). RTF is instead a
+     * passive body-text projection, not a byte-offset or layout claim.
+     * Never require a Library import or translation merely to read a selected
+     * original; prefer its exact completed index when already available. */
+    public static NexusOfficeTextStream raw(Context c,NexusSpreadsheetStream.StreamSource source,
+            long expected,String expectedSha,boolean rtf)throws Exception{
+        NexusOfficeTextStream result=new NexusOfficeTextStream(c);
+        boolean ok=false;
+        try{
+            File projection=new File(result.scratch.directory,"text.utf16");
+            MessageDigest digest=MessageDigest.getInstance("SHA-256");
+            try(InputStream original=source.open()){
+                if(original==null)throw new IOException("Cannot open selected text");
+                CountedInput verified=new CountedInput(original,digest,expected);
+                try(FileOutputStream file=new FileOutputStream(projection);
+                    DataOutputStream out=new DataOutputStream(new BufferedOutputStream(file,64*1024))){
+                    if(rtf)NexusRtfTextStream.project(verified,value->result.append(out,value));
+                    else {
+                        // Closing the outer original handles both paths.
+                        Reader text=new InputStreamReader(verified,StandardCharsets.UTF_8.newDecoder()
+                            .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT));
+                        char[] buf=new char[8192];
+                        int n;while((n=text.read(buf))!=-1){
+                            NexusSpreadsheetStream.active();if(n==0)throw new IOException("Incomplete text read");
+                            result.append(out,new String(buf,0,n));
+                        }
+                    }
+                    verified.verify(expectedSha);
+                    out.flush();file.getFD().sync();
+                }
+            }
+            result.openProjection(projection);ok=true;return result;
+        }finally{if(!ok)result.close();}
+    }
+    private void openProjection(File projection)throws IOException{
+        if(chars<=0)throw new IOException("No readable text in this document");
+        long countLong=(chars-1)/NexusBookIndex.PLAIN_PAGE+1;
+        if(countLong>Integer.MAX_VALUE||projection.length()!=Math.multiplyExact(chars,2L))
+            throw new IOException("Text projection exceeds reader address space or is incomplete");
+        pages=new RandomAccessFile(projection,"r");count=(int)countLong;
+    }
+    private static final class CountedInput extends FilterInputStream{
+        private final MessageDigest digest;private final long expected;private long bytes;
+        CountedInput(InputStream original,MessageDigest digest,long expected){super(original);this.digest=digest;this.expected=expected;}
+        private void record(int n)throws IOException{bytes=Math.addExact(bytes,n);if(expected>=0&&bytes>expected)throw new IOException("Selected original extent changed");}
+        @Override public int read()throws IOException{NexusSpreadsheetStream.active();int b=in.read();if(b!=-1){record(1);digest.update((byte)b);}return b;}
+        @Override public int read(byte[] b,int off,int len)throws IOException{NexusSpreadsheetStream.active();int n=in.read(b,off,len);if(n==0&&len>0)throw new IOException("Incomplete selected original");if(n>0){record(n);digest.update(b,off,n);}return n;}
+        void verify(String sha)throws IOException{
+            if(expected>=0&&bytes!=expected)throw new IOException("Selected original extent changed");
+            byte[] actual=digest.digest();
+            if(sha!=null){
+                if(sha.length()!=actual.length*2)throw new IOException("Invalid selected original digest");
+                byte[] wanted=new byte[actual.length];
+                for(int i=0;i<wanted.length;i++){
+                    int hi=Character.digit(sha.charAt(i*2),16),lo=Character.digit(sha.charAt(i*2+1),16);
+                    if(hi<0||lo<0)throw new IOException("Invalid selected original digest");
+                    wanted[i]=(byte)(hi*16+lo);
+                }
+                if(!MessageDigest.isEqual(wanted,actual))throw new IOException("Selected original digest changed");
+            }
+        }
     }
     private void append(DataOutputStream out,String value)throws IOException{
         if(value==null||value.isEmpty())return;
@@ -149,10 +211,13 @@ public final class NexusOfficeTextStream implements Closeable {
         if(index>0&&index<chars&&Character.isLowSurrogate(at(index))&&Character.isHighSurrogate(at(index-1)))return index-1;
         return index;
     }
-    public synchronized String page(int index)throws IOException{
+    public synchronized long[] bounds(int index)throws IOException{
         if(closed||pages==null||index<0||index>=count)throw new IOException("Document page unavailable");NexusSpreadsheetStream.active();
-        long start=safe(Math.multiplyExact((long)index,NexusBookIndex.PLAIN_PAGE));
-        long end=safe(Math.min(chars,Math.multiplyExact(index+1L,NexusBookIndex.PLAIN_PAGE)));
+        return new long[]{safe(Math.multiplyExact((long)index,NexusBookIndex.PLAIN_PAGE)),
+            safe(Math.min(chars,Math.multiplyExact(index+1L,NexusBookIndex.PLAIN_PAGE)))};
+    }
+    public synchronized String page(int index)throws IOException{
+        long[] range=bounds(index);long start=range[0],end=range[1];
         int length=Math.toIntExact(end-start);byte[] bytes=new byte[Math.multiplyExact(length,2)];pages.seek(Math.multiplyExact(start,2L));pages.readFully(bytes);
         return new String(bytes,java.nio.charset.StandardCharsets.UTF_16BE);
     }

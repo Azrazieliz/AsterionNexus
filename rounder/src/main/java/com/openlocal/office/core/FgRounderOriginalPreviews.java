@@ -10,6 +10,7 @@ import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.EOFException;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -199,6 +200,39 @@ public final class FgRounderOriginalPreviews {
                 try{cloud.requireScope(scope);return result;}catch(Exception changed){result.recycle();throw changed;}
             }catch(InterruptedIOException interrupted){throw interrupted;}
             catch(Exception unavailable){cloud.requireScope(scope);}
+            // Some PNG decoders reject an appended Koikatsu character payload.
+            // If the actual donor marker and PNG IEND are positively identified,
+            // decode only the selected original's PNG prefix, never its rig data.
+            if(path.toLowerCase(Locale.ROOT).endsWith(".png")){
+                KoikatsuCards.Evidence detected=null;
+                try{detected=KoikatsuCards.inspect(size,(offset,count)->
+                    cloud.readRange(path,offset,count,size,selected));}
+                catch(InterruptedIOException interrupted){throw interrupted;}
+                catch(IOException uncertain){cloud.requireScope(scope);}
+                final KoikatsuCards.Evidence card=detected;
+                if(card!=null&&card.pngBytes<=MAX_ORIGINAL_PREVIEW_BYTES){
+                    try(InputStream prefix=new InputStream(){
+                        private long position;
+                        @Override public int read(byte[] b,int off,int count)throws IOException{
+                            if(count==0)return 0;
+                            if(position>=card.pngBytes)return -1;
+                            int take=(int)Math.min(Math.min(count,128*1024),card.pngBytes-position);
+                            try{
+                                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Card preview cancelled");
+                                byte[] range=cloud.readRange(path,position,take,size,selected);
+                                if(range.length!=take)throw new EOFException("Incomplete card PNG prefix");
+                                System.arraycopy(range,0,b,off,take);position+=take;return take;
+                            }catch(IOException e){throw e;}catch(Exception e){throw new IOException("Card prefix unavailable",e);}
+                        }
+                        @Override public int read()throws IOException{
+                            byte[] one=new byte[1];return read(one,0,1)<0?-1:one[0]&255;
+                        }
+                    }){
+                        Bitmap result=decodeOriginalPreview(context,prefix,card.pngBytes);
+                        try{cloud.requireScope(scope);return result;}catch(Exception changed){result.recycle();throw changed;}
+                    }
+                }
+            }
         }
         try(InputStream source=cloud.openVerificationStream(path,size,selected)){
             Bitmap result=decodeOriginalPreview(context,source,size);

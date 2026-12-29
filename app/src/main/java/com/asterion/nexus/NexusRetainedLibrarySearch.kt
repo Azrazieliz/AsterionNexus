@@ -334,7 +334,7 @@ import kotlinx.coroutines.runInterruptible
                 // thumbnail. Show only an already cached exact revision.
                 val account=cloudScopes[row.source.collection]
                 val warm=remember(account,row.source.inventory,e.ordinal){
-                    if(account==null||row.source.kind!="terabox"||e.fsId<=0||kind !in setOf("Image","Video","Book"))null
+                    if(account==null||row.source.kind!="terabox"||e.fsId<=0||kind !in setOf("Image","Video","Book")&&!NexusMediaPreviews.embeddedPackage(title)&&!e.mime.startsWith("audio/"))null
                     else NexusMediaPreviews.cachedCloud(c,account,e.path,e.bytes,modified,e.fsId.toString(),book)
                 }
                 NexusSearchOriginal(title,kind,label(row.source),e.path,e.mime,e.bytes,modified,warm,false,

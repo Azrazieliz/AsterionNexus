@@ -28,4 +28,23 @@ class NexusDownloadV11EnglishAdmissionTest {
             assertTrue(page.getBoolean("englishDerived"))
         }finally{zip.delete()}
     }
+    @Test fun writtenPdfMappedPagesNeverBecomeTheOriginalPdfProof(){
+        val sourceSha="a".repeat(64);val renderedSha="b".repeat(64);val outputSha="c".repeat(64)
+        val epub=File.createTempFile("written-pdf-admission-", ".epub")
+        try{
+            ZipOutputStream(epub.outputStream()).use{out->
+                out.putNextEntry(ZipEntry("page-00001.xhtml"));out.write(byteArrayOf(1,2,3,4));out.closeEntry()
+            }
+            val raw=JSONObject().put("original-pdf",JSONObject().put("kind","whole-archive-v1").put("sha256",sourceSha).put("bytes",900L))
+            val mapping=JSONObject().put("sourceMappingKind","rendered-written-pdf-pages").put("memberMap",JSONArray().put(JSONObject()
+                .put("sourcePath","page-00001.png").put("sourceSha256",renderedSha).put("sourceBytes",12L)
+                .put("outputPath","page-00001.xhtml").put("changed",true)))
+            val binding=NexusDownloadV11EnglishAdmission.mappedMembers(raw,mapping,epub,outputSha,epub.length(),true).getJSONObject("original-pdf")
+            assertEquals("english-whole-archive-v1",binding.getString("kind"))
+            assertEquals(outputSha,binding.getString("sha256"))
+            assertEquals(epub.length(),binding.getLong("bytes"))
+            assertEquals(NexusDownloadV11EnglishAdmission.SourceProof(sourceSha,900),NexusDownloadV11EnglishAdmission.sourceProof(binding))
+            assertNotEquals(renderedSha,binding.getString("sourceSha256"))
+        }finally{epub.delete()}
+    }
 }
