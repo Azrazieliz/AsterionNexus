@@ -157,7 +157,9 @@ impl NativeSession{
                     if let Some(value)=knowledge.pointer(&pointer){
                         let mut measurement=field["measurementLearning"].clone();
                         if measurement["productionWitness"]["schema"]==crate::knowledge_methodology_alternatives::SCHEMA&&
-                            crate::knowledge_methodology_alternatives::validate_enrollment(knowledge,&row["payload"]["data"]["authoredProcedureIntent"],&measurement["productionWitness"]).is_err(){
+                            crate::knowledge_methodology_alternatives::validate_enrollment(knowledge,&row["payload"]["data"]["authoredProcedureIntent"],&measurement["productionWitness"]).is_err()||
+                            measurement["productionWitness"]["schema"]==crate::knowledge_causal_retake_trials::SCHEMA&&
+                            crate::knowledge_causal_retake_trials::validate_enrollment(knowledge,&measurement["productionWitness"]).is_err(){
                             // An invalid optional trial cannot become a
                             // production control or disable ordinary editing.
                             measurement=Value::Null;
@@ -192,6 +194,15 @@ impl NativeSession{
                 if domain!="methodology"||name!="measured-domain"||input["trialModel"]!=export.closure.to_string()||input["conditionModel"]!=condition.closure.to_string(){
                     return Err("E_STALE: independent Methodology trials must use the exact signed transfer closure".into());
                 }
+            }
+            if input["schema"]==crate::knowledge_causal_retake_trials::SCHEMA{
+                if domain!="methodology"||name!="measured-domain"||declaration["observationRole"]!="retained-production-receipt"||
+                    !declaration["sourceProfiles"].as_array().is_some_and(|rows|rows.iter().any(|r|r=="E07")){
+                    return Err("E_SCOPE: independently enrolled causal retake is not declared by this Knowledge".into());
+                }
+                let field=operative::field(input,"field")?;
+                let policy=&knowledge["editableFields"][field]["measurementLearning"]["productionWitness"];
+                crate::knowledge_causal_retake_trials::validate_enrollment(knowledge,policy)?;
             }
             if input["schema"]==crate::knowledge_methodology_alternatives::SCHEMA{
                 if domain!="methodology"||name!="measured-domain"||declaration["observationRole"]!="retained-production-receipt"||
@@ -243,8 +254,9 @@ impl NativeSession{
             let id=operative::field(change,"field")?;
             let field=fields.and_then(|rows|rows.get(id)).ok_or("E_SCOPE: no owner-declared editable field")?;
             if field["authority"]!=namespace{return Err("E_AUTHORITY: direct evolution field belongs to another file".into());}
-            if field["measurementLearning"]["productionWitness"]["schema"]==crate::knowledge_methodology_alternatives::SCHEMA&&
-                !(request["operation"]=="learn"&&request["observations"]["schema"]==crate::knowledge_methodology_alternatives::SCHEMA){
+            let policy_schema=&field["measurementLearning"]["productionWitness"]["schema"];
+            if (policy_schema==crate::knowledge_methodology_alternatives::SCHEMA||policy_schema==crate::knowledge_causal_retake_trials::SCHEMA)&&
+                !(request["operation"]=="learn"&&request["observations"]["schema"]==*policy_schema){
                 return Err("E_EVIDENCE: this owner-enrolled procedure setting evolves only through actual matched independent trials".into());
             }
             let pointer=field_pointer(field,domain)?;

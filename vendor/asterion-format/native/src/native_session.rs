@@ -1688,7 +1688,7 @@ impl NativeSession {
                     !matches!(manifest.profile,Some(Profile::Executable(1..=7))){
                     return Err("E_PERMISSION: current signed production task required".into())
                 }
-                let result=if q["mode"]=="execute-bound-step"{self.methodology_bound_execution(&q,&mut b,&cancel)?}else if q["mode"]=="describe-bound-alternative"{self.methodology_alternative_contract(&q,&mut b)?}else if q["mode"]=="compare-bound-alternative"{self.methodology_alternative_trial(&q,&mut b,&cancel)?}else{
+                let result=if q["mode"]=="execute-bound-step"{self.methodology_bound_execution(&q,&mut b,&cancel)?}else if q["mode"]=="describe-causal-alternative"{self.causal_alternative_contract(&mut b)?}else if q["mode"]=="compare-causal-alternative"{self.causal_alternative_trial(&q,&mut b,&cancel)?}else if q["mode"]=="describe-bound-alternative"{self.methodology_alternative_contract(&q,&mut b)?}else if q["mode"]=="compare-bound-alternative"{self.methodology_alternative_trial(&q,&mut b,&cancel)?}else{
                     let source=q["source"].as_str().ok_or("E_TYPE: exact Methodology source")?;
                     crate::native_program::methodology_procedure::plan(source,&q["intent"],&q["facts"],&q["completed"],&mut b)?
                 };

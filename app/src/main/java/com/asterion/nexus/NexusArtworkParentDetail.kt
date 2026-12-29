@@ -31,6 +31,31 @@ internal object NexusArtworkParentDetail {
         }}
     }
     private fun hash(bytes:ByteArray)=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+    private fun hashFile(file:File,signal:CancellationSignal):String{
+        require(file.isFile&&file.canonicalFile==file.absoluteFile)
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered(131072).use{input->
+            val block=ByteArray(131072)
+            while(true){signal.throwIfCanceled();val n=input.read(block);if(n<0)break;if(n>0)digest.update(block,0,n)}
+        }
+        return p.hex(digest.digest())
+    }
+    private const val FINE_PREFIX="artwork-fine-shared-"
+    fun fineDirectory(dir:File,seed:String):File{
+        require(p.sha.matches(seed))
+        val root=File(dir,FINE_PREFIX+seed)
+        if(!root.exists())require(root.mkdir())
+        require(root.isDirectory&&root.canonicalFile==root.absoluteFile)
+        return root
+    }
+    fun clearFine(dir:File){
+        dir.listFiles().orEmpty().filter{it.name.matches(Regex("$FINE_PREFIX[0-9a-f]{64}"))}.forEach{root->
+            if(root.canonicalFile==root.absoluteFile&&root.isDirectory){
+                root.listFiles().orEmpty().forEach{if(it.canonicalFile==it.absoluteFile&&it.isFile)it.delete()}
+                root.delete()
+            }
+        }
+    }
     private fun readFloats(bytes:ByteArray,count:Int):FloatArray{
         require(bytes.size==Math.multiplyExact(count,4))
         val data=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -107,6 +132,7 @@ internal object NexusArtworkParentDetail {
         if(base.tiles.size<2||base.px!=base.py||field.getInt("pixelCell")!=base.px)return null
         val detail=try{base.copy(channels=shape.getInt(1))}catch(_:ArithmeticException){return null}
         require(steps>0&&p.sha.matches(parentSha)&&parent.length()==width.toLong()*height*4)
+        require(hashFile(parent,signal)==parentSha){"Exact detail parent raster changed"}
         val scope=JSONObject().put("schema",SCHEMA).put("work",workId).put("producer",pin.revision).put("head",spec.getString("artworkHead"))
             .put("parent",parentSha).put("construction",p.digest(construction)).put("seed",seed).put("steps",steps)
             .put("visibleFrame",JSONArray(listOf(width,height))).put("frame",JSONArray(listOf(base.frameW,base.frameH)))
@@ -242,8 +268,10 @@ internal object NexusArtworkParentDetail {
                     }
                     out.fd.sync()
                 }
+                require(hashFile(parent,signal)==parentSha){"Exact detail parent raster changed during execution"}
+                val candidateSha=hashFile(target,signal)
                 if(previous==null)saveRoute("shared")
-                return JSONObject().put("schema",SCHEMA).put("parentRasterSha256",parentSha).put("baseLatticeSha256",baseDigest)
+                return JSONObject().put("schema",SCHEMA).put("parentRasterSha256",parentSha).put("candidateSha256",candidateSha).put("sourceParentVerified",true).put("baseLatticeSha256",baseDigest)
                     .put("fieldLatticeSha256",fieldDigest).put("visibleFrame",scope.getJSONArray("visibleFrame")).put("frame",scope.getJSONArray("frame"))
                     .put("originalSourceWindows",base.tiles.size).put("newEncodedWindowsThisRun",encoded).put("sharedVelocityCallsThisRun",velocityCalls)
                     .put("semanticCellObservationsThisRun",semanticCells).put("identicalOverlapSamples",compared).put("changedColorSamplesIncludingOverlap",changed)

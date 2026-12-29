@@ -23,13 +23,14 @@ internal object NexusArtworkAudit {
         }
         return result
     }
-    fun inspect(file:File,w:Int,h:Int,tw:Int,th:Int,signal:CancellationSignal,includeTexture:Boolean=false,includeStyleRank:Boolean=false):JSONObject{
+    fun inspect(file:File,w:Int,h:Int,tw:Int,th:Int,signal:CancellationSignal,includeTexture:Boolean=false,includeStyleRank:Boolean=false,regions:List<NexusArtworkRegionalTexture.Scope> = emptyList()):JSONObject{
         val n=NexusCanvasCapacity.pixels(w,h)
         check(file.isFile&&file.canonicalFile==file.absoluteFile&&file.length()==n*4)
         val hash=MessageDigest.getInstance("SHA-256")
         val row=ByteArray(w*4);val previous=ByteArray(w*4)
         val vertical=boundaries(w,tw);val horizontal=boundaries(h,th)
         val texture=if(includeTexture)NexusArtworkTextureEvidence(w,h,vertical,horizontal)else null
+        val regional=if(includeTexture&&regions.isNotEmpty())NexusArtworkRegionalTexture.Collector(regions,w,h,vertical,horizontal)else null
         val style=if(includeStyleRank)NexusArtworkStyleRank.Collector()else null
         var visible=0L;var translucent=0L;var opaque=0L
         var clipped=0L;var anyRgb=0L;var edge=0L;var seams=0L;var seamEdges=0L;var interior=0L;var interiorEdges=0L
@@ -40,7 +41,7 @@ internal object NexusArtworkAudit {
         java.io.DataInputStream(file.inputStream().buffered(131072)).use{input->
             for(y in 0 until h){
                 signal.throwIfCanceled();input.readFully(row);hash.update(row)
-                texture?.append(row)
+                texture?.append(row);regional?.append(row)
                 for(x in 0 until w){
                     val at=x*4;style?.pixel(row,at);val alpha=row[at+3].toInt() and 255
                     if(alpha>0){
@@ -66,9 +67,9 @@ internal object NexusArtworkAudit {
             .put("clippedVisibleFraction",if(visible==0L)0.0 else clipped.toDouble()/visible)
             .put("boundaryEdges",seamEdges).put("boundaryMean",seamMean).put("interiorEdges",interiorEdges)
             .put("interiorMean",interiorMean).put("boundaryExcess",if(seamEdges>0&&interiorEdges>0)max(0.0,seamMean-interiorMean) else JSONObject.NULL)
-            .put("artisticAcceptance","unreviewed").also{result->texture?.let{result.put("textureEvidence",it.receipt())};style?.observation(w,h,digest)?.let{result.put("styleRankObservation",it.wire())}}
+            .put("artisticAcceptance","unreviewed").also{result->texture?.let{result.put("textureEvidence",it.receipt())};regional?.let{result.put("regionalTextureEvidence",it.receipt())};style?.observation(w,h,digest)?.let{result.put("styleRankObservation",it.wire())}}
     }
-    /** Compare coherent fine detail only in the enhancement stage. Ordinary
+    /** Compare coherent fine detail in the fine/coherence and enhancement stages. Ordinary
      * foundation/material ranking must not favor sharper edges for their own
      * sake. Existing alpha, seam, clipping and overlap evidence remains an
      * independent constraint on this technical preference. */
@@ -79,7 +80,14 @@ internal object NexusArtworkAudit {
         if(a.isFinite()&&b.isFinite()&&b>a+1.0/255)return false
         if(after.getDouble("clippedVisibleFraction")>before.getDouble("clippedVisibleFraction")+1.0/255)return false
         if(NexusArtworkOverlapEvidence.lessDisagreement(before.optJSONObject("nativeWindowOverlap"),after.optJSONObject("nativeWindowOverlap"))==false)return false
-        return NexusArtworkTextureEvidence.compare(before.optJSONObject("textureEvidence"),after.optJSONObject("textureEvidence"))!=false
+        return NexusArtworkTextureEvidence.compare(before.optJSONObject("textureEvidence"),after.optJSONObject("textureEvidence"))!=false&&
+            NexusArtworkRegionalTexture.compare(before.optJSONObject("regionalTextureEvidence"),after.optJSONObject("regionalTextureEvidence"))!=false
+    }
+    /** Actual technical fine detail gain, not a seam-only improvement. */
+    fun measurableFineGain(before:JSONObject,after:JSONObject):Boolean{
+        if(!textureNonRegression(before,after))return false
+        return NexusArtworkTextureEvidence.compare(before.optJSONObject("textureEvidence"),after.optJSONObject("textureEvidence"))==true||
+            NexusArtworkRegionalTexture.compare(before.optJSONObject("regionalTextureEvidence"),after.optJSONObject("regionalTextureEvidence"))==true
     }
     fun preferableTexture(before:JSONObject,after:JSONObject):Boolean{
         require(before.getLong("pixels")==after.getLong("pixels"))
@@ -89,10 +97,12 @@ internal object NexusArtworkAudit {
         if(after.getDouble("clippedVisibleFraction")>before.getDouble("clippedVisibleFraction")+1.0/255)return false
         val agreement=NexusArtworkOverlapEvidence.lessDisagreement(before.optJSONObject("nativeWindowOverlap"),after.optJSONObject("nativeWindowOverlap"))
         if(agreement==false)return false
+        val regional=NexusArtworkRegionalTexture.compare(before.optJSONObject("regionalTextureEvidence"),after.optJSONObject("regionalTextureEvidence"))
+        if(regional==false)return false
         return when(NexusArtworkTextureEvidence.compare(before.optJSONObject("textureEvidence"),after.optJSONObject("textureEvidence"))){
             true->true
             false->false
-            null->preferable(before,after)
+            null->regional==true||preferable(before,after)
         }
     }
     fun preferable(before:JSONObject,after:JSONObject):Boolean{

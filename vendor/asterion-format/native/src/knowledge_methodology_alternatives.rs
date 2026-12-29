@@ -76,6 +76,10 @@ pub(crate) fn validate(p:&Value)->Result<Policy<'_>>{
     }
     if !baseline{return Err("E_SCOPE: authored baseline absent".into())}
     let minimum=p["minimumAbsoluteImprovement"].as_f64().filter(|v|v.is_finite()&&*v>0.).ok_or("E_TYPE: authored measurable improvement")?;
+    let cases=case_roster(p)?;
+    Ok(Policy{values,cases,minimum})
+}
+pub(crate) fn case_roster(p:&Value)->Result<BTreeMap<&str,(&str,&str,&str)>>{
     let teaching=p["teachingRoots"].as_array().filter(|a|!a.is_empty()).ok_or("E_EVIDENCE: actual teaching roots")?.iter().map(hash).collect::<Result<BTreeSet<_>>>()?;
     let roots=p["cases"].as_array().filter(|a|a.len()>=2).ok_or("E_EVIDENCE: independent held-out work pairs")?;
     let(mut cases,mut all,mut works)=(BTreeMap::new(),BTreeSet::new(),BTreeSet::new());
@@ -83,7 +87,7 @@ pub(crate) fn validate(p:&Value)->Result<Policy<'_>>{
         if teaching.contains(a)||teaching.contains(z)||teaching.contains(lineage)||!all.insert(a)||!all.insert(z)||!all.insert(lineage)||!works.insert(work){return Err("E_EVIDENCE: disjoint typed held-out originals and work identities".into())}
         cases.insert(a,(z,work,lineage));
     }
-    Ok(Policy{values,cases,minimum})
+    Ok(cases)
 }
 /// Admission ties an owner-authored policy to the actual exact signed written
 /// source and a unique binding. The production receiver further checks the

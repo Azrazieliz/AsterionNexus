@@ -560,20 +560,68 @@ Complete draft to revise:
         Ok((observed,captured,selected_evidence,Some(receipt)))
     }
 
+    fn causal_trial_receiver(&self,b:&mut Budget<'_>)->Result<Value>{
+        use crate::knowledge_causal_retake_trials as trial;
+        let manifest=&self.source.reader.manifest().manifest;
+        if manifest.profile!=Some(Profile::Executable(7))||!manifest.dependencies.is_empty(){
+            return Err("E_SCOPE: exact self-contained Writing receiver".into())
+        }
+        let export=manifest.exports.get("produce/document").ok_or("E_SCOPE: actual signed Writing producer")?;
+        let record=self.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_SCOPE: actual retained Writing mechanism")?;
+        let contract:operative::contracts::Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
+        if !contract.effects.is_empty()||!matches!(contract.owner_revision.as_str(),"self")&&contract.owner_revision!=self.source.revision(){
+            return Err("E_PERMISSION: current pure acquired Writing only".into())
+        }
+        let sha=self.source.reader.preserved_sha256().ok_or("E_INTEGRITY: exact preserved Writing package")?;
+        Ok(json!({"profile":"E07","operation":"produce/document","namespace":self.source.namespace(),"revision":self.source.revision(),
+            "sha256":sha.to_string(),"contractFingerprint":contract.fingerprint()?,"closure":export.closure.to_string(),
+            "implementation":trial::implementation_digest()}))
+    }
+    pub(crate) fn causal_alternative_contract(&self,b:&mut Budget<'_>)->Result<Value>{
+        use crate::knowledge_causal_retake_trials as trial;
+        Ok(json!({"receiver":self.causal_trial_receiver(b)?,"candidates":[trial::BASE,trial::FOCUSED],
+            "comparison":"fixed-v3-exact-causal-and-control-invariants/1","qualityAccepted":false}))
+    }
+    /// Only the exact signed K02 selection attached to this ordinary
+    /// Writing plan can choose the alternate causal repair procedure.
+    fn ordinary_causal_strategy(&self,q:&Value,b:&mut Budget<'_>)->Result<Option<String>>{
+        use crate::{knowledge_causal_retake_trials as trial,knowledge_methodology_alternatives as common};
+        let selected=&q["causalRetakeSelection"];
+        if !selected.is_object(){return Ok(None)}
+        let pin=&selected["authority"];
+        let mut rows=q["knowledge"].as_array().into_iter().flatten().filter(|r|r["profile"]=="K02"&&
+            ["namespace","revision","sha256","manifestChunk"].iter().all(|k|r[*k]==pin[*k]));
+        let Some(row)=rows.next()else{return Ok(None)};
+        if rows.next().is_some(){return Ok(None)}
+        let mut options=row["procedureAlternatives"].as_array().into_iter().flatten().filter(|r|r["field"]==selected["field"]&&r["policy"]["schema"]==trial::SCHEMA);
+        let Some(entry)=options.next()else{return Ok(None)};
+        if options.next().is_some()||entry["policy"]!=selected["policy"]||entry["estimate"]!=selected["estimate"]{return Ok(None)}
+        let policy=&entry["policy"];
+        if trial::validate_enrollment(row,policy).is_err(){return Ok(None)}
+        let receiver=self.causal_trial_receiver(b)?;
+        if !trial::selected(policy,&entry["estimate"],&receiver).unwrap_or(false){return Ok(None)}
+        Ok(Some(common::policy_digest(policy)?))
+    }
+
     /// Correct a genuine retained multi-section causal or temporal
     /// discrepancy using the same signed acquired Writer, not a rule-
     /// written replacement. Each accepted actual re-decode makes strictly
     /// fewer opposing claims while preserving unrelated narrative evidence.
     fn causal_retake(&self,q:&Value,request:&Value,base_capture:&str,mut observed:Value,mut captured:String,
-        guidance:&Value,mut method_evidence:Option<Value>,carriage:Option<&Value>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)
+        guidance:&Value,mut method_evidence:Option<Value>,carriage:Option<&Value>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>,trial_strategy:Option<&str>)
         ->Result<(Value,String,Option<Value>,Option<Value>)>{
+        use crate::knowledge_causal_retake_trials as method_trials;
         let policy=q["causalRetakePolicy"].as_str().unwrap_or("");
-        let access=policy=="scoped-causal-temporal-repair/3";
+        let enrolled=policy=="scoped-causal-temporal-repair/4";
+        let selected_policy=if enrolled&&trial_strategy.is_none(){self.ordinary_causal_strategy(q,b)?}else{None};
+        let strategy=if enrolled{trial_strategy.unwrap_or(if selected_policy.is_some(){method_trials::FOCUSED}else{method_trials::BASE})}else{method_trials::BASE};
+        if !matches!(strategy,method_trials::BASE|method_trials::FOCUSED){return Err("E_SCOPE: actual supported causal repair procedure".into())}
+        let access=enrolled||policy=="scoped-causal-temporal-repair/3";
         let joint=access||policy=="scoped-causal-temporal-repair/2";
         if (!joint&&policy!="scoped-causal-temporal-repair/1")||q["mode"]!="continue"{
             return Ok((observed,captured,method_evidence,None))
         }
-        let schema=if access{"asterion.writing-causal-retake/3"}else if joint{"asterion.writing-causal-retake/2"}else{"asterion.writing-causal-retake/1"};
+        let schema=if enrolled{"asterion.writing-causal-retake/4"}else if access{"asterion.writing-causal-retake/3"}else if joint{"asterion.writing-causal-retake/2"}else{"asterion.writing-causal-retake/1"};
         let base_digest=captured.clone();
         let base_operation=operative::digest_metered("production-probe",&observed["result"],&mut|n|b.charge(n,0))?;
         let first=observed["result"]["values"].as_array().and_then(|r|r.first()).ok_or("E_INCOMPLETE: actual Writing candidate")?;
@@ -581,10 +629,12 @@ Complete draft to revise:
         let replay=q.get("causalRetakeReplay");
         if let Some(r)=replay{
             if r["schema"]!=schema||r["baseCaptureSha256"]!=base_digest||r["baseOperationDigest"]!=base_operation||
-                r["baseLiteralSha256"]!=base_literal||r["attempts"].as_array().is_none(){return Err("E_INTEGRITY: causal retake replay base changed".into())}
+                r["baseLiteralSha256"]!=base_literal||r["attempts"].as_array().is_none()||
+                enrolled&&r["procedureStrategy"]!=strategy{return Err("E_INTEGRITY: causal retake replay base changed".into())}
         }
         let expected=replay.and_then(|r|r["attempts"].as_array());
         let resource=|error:&str|["E_RESOURCE","E_BUDGET","E_LIMIT","E_CAPACITY"].iter().any(|p|error.starts_with(p));
+        let mut active_strategy=strategy;
         let mut attempts=Vec::new();let mut stop=if access{"no-measured-opposing-event-or-unexplained-character-access-change"}else{"no-measured-opposing-causal-or-temporal-relation"};
         loop{
             b.check()?;
@@ -605,16 +655,18 @@ Complete draft to revise:
                     Err(e)if resource(&e.to_string())&&replay.is_none()=>{stop="methodology-observation-pending";break},Err(e)=>return Err(e)
                 }
             }
-            let wire=serde_json::to_string(&diagnosis.feedback)?;
+            let feedback=if active_strategy==method_trials::FOCUSED{causal_retake::focused_feedback(&diagnosis)}else{diagnosis.feedback.clone()};
+            let wire=serde_json::to_string(&feedback)?;
             let extent=base_capture.len().checked_add(literal.len()).and_then(|n|n.checked_add(wire.len())).and_then(|n|n.checked_add(1024))
                 .ok_or("E_LIMIT: actual causal revision context extent")?;
             if extent as u64>b.limits.memory_bytes{
                 if replay.is_some(){return Err("E_RESOURCE_EXHAUSTED: exact causal retake context replay".into())}
                 stop="actual-context-capacity-pending";break
             }
+            let focus=if active_strategy==method_trials::FOCUSED{"Take the displayed exact relation as the first corrective objective. Preserve the remaining draft; any change must still satisfy the complete independent causal comparator. "}else{""};
             let correction=if access{
                 format!("{base_capture}
-Review only actual scoped narrative discrepancies below. Where an unexplained same-character, same-matter access change is observed in successive passages, preserve the current asserted knowledge state and explicate its acquisition, discovery or forgetting if consistent with the owner's plot. A quote, promise, communication or someone else's knowledge does not itself establish a recipient's knowledge. Do not invent a different story state, remove a change, or equate belief with knowledge. Repair implicated event-order paths only as appropriate, preserving unrelated current claims, quotations, voice and Methodology. Intentional time loops, non-linear narration and unreliable speakers remain possible. Do not infer direct transitive cause.
+{focus}Review only actual scoped narrative discrepancies below. Where an unexplained same-character, same-matter access change is observed in successive passages, preserve the current asserted knowledge state and explicate its acquisition, discovery or forgetting if consistent with the owner's plot. A quote, promise, communication or someone else's knowledge does not itself establish a recipient's knowledge. Do not invent a different story state, remove a change, or equate belief with knowledge. Repair implicated event-order paths only as appropriate, preserving unrelated current claims, quotations, voice and Methodology. Intentional time loops, non-linear narration and unreliable speakers remain possible. Do not infer direct transitive cause.
 Actual acquired source and current draft evidence:
 {wire}
 Complete draft:
@@ -700,6 +752,11 @@ Complete draft:
                     "actualCandidateFrontierDigest":original_digest,"selectedOperationDigest":selected_digest,
                     "actualDiagnosisDigest":operative::digest_metered("writing-causal-retake-diagnosis/1",&diagnosis.feedback,&mut|n|b.charge(n,0))?,
                     "candidates":candidates,"selectedOrdinal":ordinal,"selected":eligible});
+                let mut receipt=receipt;
+                if enrolled{
+                    receipt["actualFeedbackDigest"]=json!(operative::digest_metered("writing-causal-retake-feedback/1",&feedback,&mut|n|b.charge(n,0))?);
+                    receipt["actualProcedureStrategy"]=json!(active_strategy);
+                }
                 Ok((alternative,method,receipt))
             });
             b.limits.output_bytes=old_output;b.limits.work=old_work;
@@ -717,14 +774,152 @@ Complete draft:
             }
             if expected.is_some_and(|rows|rows.get(attempts.len())!=Some(&receipt)){return Err("E_INTEGRITY: retained causal retake outcome changed".into())}
             let accepted=receipt["selected"]==true;attempts.push(receipt);
-            if !accepted{stop="no-verified-explicit-narrative-repair";break}
+            if !accepted{
+                // The tested alternative is focused repair with actual full
+                // v3 fallback, not a weaker comparator or a fixed attempt
+                // quota. A failed focused candidate never displaces the
+                // incumbent; remaining work must admit the original route.
+                if enrolled&&active_strategy==method_trials::FOCUSED{active_strategy=method_trials::BASE;continue;}
+                stop="no-verified-explicit-narrative-repair";break
+            }
             observed=alternative;captured=correction_digest;
             if !guidance.is_null(){method_evidence=next_method;}
         }
-        let receipt=json!({"schema":schema,"baseOperationDigest":base_operation,"baseLiteralSha256":base_literal,"baseCaptureSha256":base_digest,
+        let mut receipt=json!({"schema":schema,"baseOperationDigest":base_operation,"baseLiteralSha256":base_literal,"baseCaptureSha256":base_digest,
             "selectedCaptureSha256":captured,"attempts":attempts,"stop":stop,"qualityAccepted":false,"canonicalWrite":false});
+        if enrolled{
+            receipt["procedureStrategy"]=json!(strategy);
+            receipt["enrolledProcedurePolicyDigest"]=json!(selected_policy);
+            receipt["fixedComparator"]=json!("fixed-v3-exact-causal-and-control-invariants/1");
+        }
         if replay.is_some_and(|r|r!=&receipt){return Err("E_INTEGRITY: exact retained causal retake receipt changed".into())}
         Ok((observed,captured,method_evidence,Some(receipt)))
+    }
+
+    /// Reobserve an evaluator-owned complete original through the very
+    /// same acquired E07 parser. No supplied claims or alternate parser.
+    fn causal_trial_readback(&self,literal:&str,b:&mut Budget<'_>)->Result<(Value,Value)>{
+        let export=self.source.reader.manifest().manifest.exports.get("produce/document").ok_or("E_SCOPE: actual Writing observer")?;
+        let mechanism_id=export.object.to_string();
+        let mechanism=self.source.record("mechanisms",&mechanism_id,b)?.ok_or("E_SCOPE: acquired Writing observer")?;
+        let program=operative::field(&mechanism["payload"],"program")?;
+        let request=json!({"kernel":"sequence.decode","program":program,"ownerLiteraryObservation":true,
+            "inputs":{"literal":literal,"literalSha256":sha_text(literal)}});
+        let readback=crate::native_kernels::request(&request,&self.source,&mechanism_id,b,false,None,None,None,
+            &self.acceleration_qualifications,self.inference_scratch.as_deref(),&self.trust,self.now)?;
+        let observed=compact_narrative_observation(literal,&readback,b)?.ok_or("E_EVIDENCE: exact complete acquired causal reading")?;
+        if observed["crossWindowSemanticContinuityUnverified"]==true{
+            return Err("E_EVIDENCE: full literal semantic readback required; segmented claims cannot prove complete retake preservation".into())
+        }
+        Ok((readback,observed))
+    }
+
+    /// Perform one actual, complete causal procedure on an independently
+    /// enrolled exact draft plus prior originals. The independent repaired
+    /// original is independently parsed, but never passed to the Writer.
+    /// No produced literal is returned or retained as an autonomous work.
+    pub(crate) fn causal_alternative_trial(&self,request:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let bytes=crate::native_program::value_bytes(request,b.limits.memory_bytes,0)?;
+        let reserve=bytes.checked_mul(4).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: decoded independent causal case")?;
+        let free=b.limits.memory_bytes.checked_sub(reserve).ok_or("E_RESOURCE_EXHAUSTED: exact causal case originals")?;
+        let _held=self.reserve_external(reserve)?;
+        b.with_memory_cap(free,|b|self.causal_alternative_trial_inner(request,b,cancel))
+    }
+    fn causal_alternative_trial_inner(&self,request:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        use crate::{knowledge_causal_retake_trials as trial,knowledge_methodology_alternatives as common};
+        let policy=&request["policy"];let cases=trial::validate(policy)?;
+        let receiver=self.causal_trial_receiver(b)?;
+        if receiver["contractFingerprint"]!=policy["contractFingerprint"]{return Err("E_STALE: exact Writing producer contract".into())}
+        let strategy=operative::field(request,"parameter")?;
+        if !matches!(strategy,trial::BASE|trial::FOCUSED){return Err("E_SCOPE: signed causal trial strategy".into())}
+        let authority=&request["methodology"];
+        if authority["profile"]!="K02"{return Err("E_SCOPE: actual written K02 authority".into())}
+        trial::validate_enrollment(authority,policy)?;
+        let a=common::hash(&request["inputSha256"])?;let(z,work,lineage)=cases.get(a).ok_or("E_SCOPE: exact signed causal case")?;
+        let input=common::case_doc(operative::field(request,"inputOriginal")?,a,trial::CASE,work,lineage)?;
+        let control=common::case_doc(operative::field(request,"controlOriginal")?,z,trial::CONTROL,work,lineage)?;
+        let case=&input["writing"];
+        for key in ["brief","direction","opening","previous"]{text(case,key)?;}
+        let current=case["sectionOrdinal"].as_u64().filter(|n|*n>1).ok_or("E_SCOPE: exact current continuation ordinal")?;
+        let mut q=json!({"mode":"continue","brief":case["brief"],"direction":case["direction"],"opening":case["opening"],
+            "previous":case["previous"],"sectionOrdinal":current,"causalRetakePolicy":"scoped-causal-temporal-repair/4",
+            "retainNarrativeSemantic":true,"manuscriptTrajectoryPolicy":"source-state-trajectories/1","methodologyAdaptiveRevision":"native-verified/7",
+            "knowledge":[{"profile":"K02","namespace":authority["namespace"],"revision":authority["revision"],
+                "sha256":authority["sha256"],"manifestChunk":authority["manifestChunk"],
+                "writtenPolicy":authority["writtenPolicy"],"writtenSourceSha256":authority["writtenSourceSha256"]}]});
+        let context=&case["writingContext"];
+        if context["phase"]!="production"||context["sectionOrdinal"]!=current||!context.is_object(){
+            return Err("E_EVIDENCE: exact owner-enrolled ordinary section context".into())
+        }
+        q["writingContext"]=context.clone();
+        if let Some(value)=case.get("earlierContinuity"){q["earlierContinuity"]=value.clone();q["retrievalContinuity"]=json!(true);}
+        let opening=text(&q,"opening")?;let previous=text(&q,"previous")?;
+        if current==2&&opening!=previous{return Err("E_EVIDENCE: contradictory original first passage".into())}
+        let mut originals=BTreeMap::<u64,&str>::from([(1,opening),(current-1,previous)]);
+        for (ordinal,source,_) in ordered_memory(&q,b)?{if originals.insert(ordinal,source).is_some(){return Err("E_EVIDENCE: duplicate earlier passage".into())}}
+        let mut observations=Vec::new();
+        for(section,literal)in originals{
+            b.check()?;let(_,observation)=self.causal_trial_readback(literal,b)?;
+            observations.push(json!({"section":section,"observation":observation}));
+        }
+        q["manuscriptSemantic"]=json!(observations);
+        let carriage=narrative_carriage(&q,b)?.ok_or("E_EVIDENCE: actual acquired prior narrative carriage")?;
+        let draft=text(&input,"draft")?;let desired=text(&control,"repairedLiteral")?;
+        if draft==desired{return Err("E_EVIDENCE: independent control did not contain a separate repaired literal".into())}
+        let(draft_readback,observed_draft)=self.causal_trial_readback(draft,b)?;
+        let(control_readback,observed_control)=self.causal_trial_readback(desired,b)?;
+        let baseline_row=json!({"value":{"text":draft},"semanticReadback":draft_readback});
+        let control_row=json!({"value":{"text":desired},"semanticReadback":control_readback});
+        let diagnosis=causal_retake::diagnose(&baseline_row,&carriage,true,true,b)?.ok_or("E_EVIDENCE: independent draft has no actual V3 repairable conflict")?;
+        // Validate the repaired control separately. It may never influence
+        // capture, prompt, source facts or the actual candidate decoder.
+        causal_retake::compare_control(&diagnosis,&baseline_row,&control_row,b)?;
+        let(base,_,_)=self.writing_capture(&q,b)?;
+        let bound=self.probe_input_slots("produce/document","tokens",b)?;
+        let(capture,guidance)=methodology::condition_capture(&q,base,b,|text,b|{
+            match self.probe_text("produce/document",&serde_json::to_string(text)?,bound,true,b){
+                Ok(_)=>Ok(true),Err(e)if e.to_string().starts_with("E_BUDGET: actual native token sequence exceeds")=>Ok(false),Err(e)=>Err(e)
+            }
+        })?;
+        let initial_method=if guidance.is_null(){None}else{Some(methodology::evaluate_candidate(&q,draft,&baseline_row["semanticReadback"],guidance.clone(),b)?)};
+        // The independent authored control must itself preserve the exact
+        // selected Methodology, rather than reward a repair that drops it.
+        if let Some(old)=&initial_method{
+            let target=methodology::evaluate_candidate(&q,desired,&control_row["semanticReadback"],guidance.clone(),b)?;
+            let comparison=methodology::compare_revision_version(old,&target,true,b)?;
+            if !comparison["lostOrObscuredRules"].as_array().is_some_and(Vec::is_empty)||
+                !comparison["newlyExemptExactConstraints"].as_array().is_some_and(Vec::is_empty){
+                return Err("E_EVIDENCE: independently repaired control regresses the authored Methodology".into())
+            }
+        }
+        let actual_request=json!({"operation":"produce/document","seed":vec![0u8;32],"inputs":{"captured_context":capture,
+            "controls":{"retainManuscriptSemantics":true,"manuscriptSemanticCarry":carriage}}});
+        // The baseline is the exact independently supplied original, not a
+        // fabricated native production receipt. All retake alternatives are
+        // produced by the actual acquired native Writer invocation.
+        let observed=json!({"result":{"complete":true,"values":[baseline_row]}});
+        let(selected,_,method_evidence,receipt)=self.causal_retake(&q,&actual_request,&capture,observed,sha_text(&capture),
+            &guidance,initial_method.clone(),Some(&carriage),b,cancel,Some(strategy))?;
+        let receipt=receipt.ok_or("E_EVIDENCE: actual complete causal trial receipt")?;
+        if receipt["procedureStrategy"]!=strategy||!matches!(receipt["stop"].as_str(),Some("no-measured-opposing-event-or-unexplained-character-access-change"|"no-verified-explicit-narrative-repair"))||
+            receipt["attempts"].as_array().is_none_or(|rows|rows.iter().any(|r|r["deliveryGrantInsufficient"]==true||r["candidates"].as_array().is_none_or(Vec::is_empty))){
+            return Err("E_RESOURCE: actual causal procedure comparison did not finish under the current grant".into())
+        }
+        let row=selected["result"]["values"].as_array().and_then(|r|r.first()).ok_or("E_EVIDENCE: selected exact causal literal")?;
+        let comparison=causal_retake::compare_control(&diagnosis,row,&control_row,b)?;
+        let preserves_method=if let Some(old)=initial_method{
+            let next=method_evidence.ok_or("E_EVIDENCE: actual readback of authored Methodology")?;
+            let result=methodology::compare_revision_version(&old,&next,true,b)?;
+            result["lostOrObscuredRules"].as_array().is_some_and(Vec::is_empty)&&result["newlyExemptExactConstraints"].as_array().is_some_and(Vec::is_empty)
+        }else{true};
+        let literal=text(&row["value"],"text")?;
+        Ok(json!({"inputSha256":a,"controlSha256":z,"work":work,"independentWorkRoot":lineage,"parameter":strategy,
+            "receiver":receiver,"policyDigest":common::policy_digest(policy)?,"methodologyNamespace":authority["namespace"],"methodologyRevision":authority["revision"],"methodologySourceSha256":authority["writtenSourceSha256"],"baseDraftSha256":sha_text(draft),
+            "priorCarriageDigest":operative::digest("writing-causal-trial-carriage/1",&carriage)?,"priorSourceDigest":trial::prior_source_digest(case)?,"controlLiteralSha256":sha_text(desired),"parserProgramDigest":observed_draft["parserProgramDigest"],
+            "controlReadbackDigest":operative::digest("writing-causal-trial-control/1",&observed_control)?,
+            "selectedLiteralSha256":sha_text(literal),"actualRetakeReceiptDigest":operative::digest("writing-causal-trial-receipt/1",&receipt)?,
+            "comparison":comparison,"fixedComparator":true,"controlVerifiedByFixedComparator":true,"actualComplete":true,
+            "methodologyNoVerifiedRegression":preserves_method,"baseSource":"exact-independent-original-readback","qualityAccepted":false}))
     }
 
     /// Independent K02 read-only invocation over the actual downstream
@@ -933,7 +1128,7 @@ Complete draft:
                 let mut associations=Vec::new();
                 for row in rules.as_array().ok_or("E_TYPE: actual Writing Knowledge roster")?{
                     if row["relations"].is_object(){
-                        let mut row=row.clone();row.as_object_mut().unwrap().remove("writtenPolicy");row.as_object_mut().unwrap().remove("writtenSourceSha256");row.as_object_mut().unwrap().remove("authoredProcedureIntent");
+                        let mut row=row.clone();row.as_object_mut().unwrap().remove("writtenPolicy");row.as_object_mut().unwrap().remove("writtenSourceSha256");row.as_object_mut().unwrap().remove("authoredProcedureIntent");row.as_object_mut().unwrap().remove("procedureAlternatives");
                         associations.push(row);
                     }else if row["writtenPolicy"].is_null(){return Err("E_TYPE: writing Knowledge has neither observed relations nor authored policy".into());}
                 }
@@ -1013,7 +1208,7 @@ Complete draft:
             let base_capture=request["inputs"]["captured_context"].as_str().ok_or("E_INTEGRITY: actual Writing capture")?;
             let (observed,input_digest,retake_evidence,retake_receipt)=self.methodology_retake(q,&request,base_capture,observed,&methodology_guidance,b,&cancel)?;
             let (observed,input_digest,retake_evidence,causal_receipt)=self.causal_retake(q,&request,base_capture,observed,input_digest,&methodology_guidance,
-                retake_evidence,carriage.as_ref(),b,&cancel)?;
+                retake_evidence,carriage.as_ref(),b,&cancel,None)?;
             let result=&observed["result"];
             if !specialist_route.is_null(){crate::native_session::text_specialists::writing_receipt(specialist_route,&result["textSpecialistRouting"])?;}
             let first=result["values"].as_array().and_then(|a|a.first()).ok_or("E_INCOMPLETE: no finished Writing literal")?;

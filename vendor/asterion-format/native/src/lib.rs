@@ -41,6 +41,7 @@ mod knowledge_relations;
 mod knowledge_grounding;
 mod knowledge_appearance;
 mod knowledge_methodology_alternatives;
+mod knowledge_causal_retake_trials;
 pub(crate) mod native_independent_metrics;
 pub mod owned_inference;
 pub(crate) mod owned_backward;

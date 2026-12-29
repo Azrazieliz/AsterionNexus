@@ -189,7 +189,7 @@ pub(super) fn revision()->String{
         include_bytes!("native_phone_animation_export.rs").as_slice(),include_bytes!("owned_codec_apng.rs").as_slice(),
         include_bytes!("native_animation_camera.rs").as_slice(),include_bytes!("native_phone_apng.rs").as_slice(),include_bytes!("owned_video_animation_window.rs").as_slice(),
         include_bytes!("native_phone_writing.rs").as_slice(),include_bytes!("native_writing_sequence.rs").as_slice(),
-        include_bytes!("native_writing_procedure_execution.rs").as_slice(),include_bytes!("native_methodology_procedure.rs").as_slice(),include_bytes!("native_methodology_bound_execution.rs").as_slice(),include_bytes!("knowledge_methodology_alternatives.rs").as_slice(),
+        include_bytes!("native_writing_procedure_execution.rs").as_slice(),include_bytes!("native_methodology_procedure.rs").as_slice(),include_bytes!("native_methodology_bound_execution.rs").as_slice(),include_bytes!("knowledge_methodology_alternatives.rs").as_slice(),include_bytes!("knowledge_causal_retake_trials.rs").as_slice(),include_bytes!("native_writing_causal_retake.rs").as_slice(),
         include_bytes!("native_phone_consequences.rs").as_slice(),
         include_bytes!("native_phone_composition.rs").as_slice(),include_bytes!("native_phone_creator.rs").as_slice(),include_bytes!("native_phone_monitor.rs").as_slice(),
         include_bytes!("native_raster_survey.rs").as_slice(),include_bytes!("bootstrap_visual_study.rs").as_slice(),

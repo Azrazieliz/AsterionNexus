@@ -362,6 +362,25 @@ internal object NexusWritingSequence {
         }
         val previous=signedParent?:plan.parent?.let{openParent(c,pin,project,it,plan,closure,signal)}
         val olderPlan=planFile(base,id).baseFile.exists()
+        // Alternative controls were not a member of older exact section
+        // requests. Freeze their authority before starting a fresh plan;
+        // never alter an existing plan's native grant merely on upgrade.
+        val procedureAlternativeFile=AtomicFile(File(base,"$id.procedure-alternatives-policy"))
+        val alternativeRoster=JSONArray()
+        for(i in 0 until knowledge.length()){
+            val row=knowledge.getJSONObject(i)
+            row.optJSONArray("procedureAlternatives")?.takeIf{it.length()>0}?.let{entries->
+                alternativeRoster.put(JSONObject().put("namespace",row.getString("namespace")).put("revision",row.getString("revision"))
+                    .put("sha256",row.getString("sha256")).put("digest",p.digest(JSONObject().put("alternatives",entries))))
+            }
+        }
+        val alternativePolicy=JSONObject().put("schema","nexus.writing-procedure-alternatives/1").put("plan",id)
+            .put("executable",pin.sha).put("revision",pin.revision).put("selections",alternativeRoster)
+        val priorAlternatives=NexusPhoneReview.load(procedureAlternativeFile)
+        if(priorAlternatives!=null)require(p.same(priorAlternatives,alternativePolicy))
+        else if(!olderPlan&&alternativeRoster.length()>0){current();NexusPhoneReview.save(procedureAlternativeFile,alternativePolicy)}
+        else if(olderPlan)for(i in 0 until knowledge.length())knowledge.getJSONObject(i).remove("procedureAlternatives")
+
         // Never recalculate protected earlier-section requests under a new
         // recall algorithm. Fresh creative manuscripts freeze their policy
         // before any section starts; pre-existing plans keep lexical recall.
@@ -428,14 +447,23 @@ internal object NexusWritingSequence {
                 require(p.same(retained,expected(version)));if(version=="1")"scoped-transitive-repair/1" else "scoped-relational-frontier/2"
             }else if(!olderPlan){current();NexusPhoneReview.save(file,expected("2"));"scoped-relational-frontier/2"}else null
         }else null
+        var causalSelection:JSONObject?=null
         val causalRetake=if(signed==null&&route==null&&plan.creative!=null){
             val file=AtomicFile(File(base,"$id.causal-retake-policy"))
             fun expected(version:String)=JSONObject().put("schema","nexus.writing-causal-retake/$version").put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
             val retained=NexusPhoneReview.load(file)
             if(retained!=null){
-                val version=retained.getString("schema").substringAfterLast("/").also{require(it in setOf("1","2","3"))}
-                require(p.same(retained,expected(version)));"scoped-causal-temporal-repair/$version"
-            }else if(!olderPlan){current();NexusPhoneReview.save(file,expected("3"));"scoped-causal-temporal-repair/3"}else null
+                val version=retained.getString("schema").substringAfterLast("/").also{require(it in setOf("1","2","3","4"))}
+                if(version=="4"){
+                    causalSelection=checkNotNull(NexusNonvisualMethodologyTrials.causalSelection(knowledge,pin))
+                    require(p.same(retained,expected(version).put("selection",causalSelection)))
+                }else require(p.same(retained,expected(version)))
+                "scoped-causal-temporal-repair/$version"
+            }else if(!olderPlan){
+                current();causalSelection=NexusNonvisualMethodologyTrials.causalSelection(knowledge,pin)
+                if(causalSelection!=null){NexusPhoneReview.save(file,expected("4").put("selection",causalSelection));"scoped-causal-temporal-repair/4"}
+                else{NexusPhoneReview.save(file,expected("3"));"scoped-causal-temporal-repair/3"}
+            }else null
         }else null
         if(signed==null)remember(base,id,owner) else archive(base,id,owner)
         val original=JSONArray()
@@ -653,7 +681,10 @@ internal object NexusWritingSequence {
                 if(narrativeTrajectories)request.put("manuscriptTrajectoryPolicy","source-state-trajectories/1")
                 if(narrativeAgenda!=null)request.put("manuscriptAgendaPolicy",narrativeAgenda)
                 if(temporalFrontier!=null&&mode=="continue")request.put("temporalFrontierPolicy",temporalFrontier)
-                if(causalRetake!=null&&mode=="continue")request.put("causalRetakePolicy",causalRetake)
+                if(causalRetake!=null&&mode=="continue"){
+                    request.put("causalRetakePolicy",causalRetake)
+                    causalSelection?.let{request.put("causalRetakeSelection",it)}
+                }
                 fun grantKey()=p.digest(JSONObject().put("schema",SCHEMA).put("section",index).put("request",request)
                     .apply{if(provenance!=null)put("signedTask",provenance)})
                 var key=grantKey()

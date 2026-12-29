@@ -180,6 +180,53 @@ pub(super) fn diagnose(row:&Value,carriage:&Value,joint:bool,access_enabled:bool
     }
     Ok(Some(Diagnosis{parser,prior,current,feedback,joint,access}))
 }
+/// Keep the *complete* diagnosed invariants as the actual comparator; only
+/// the acquired Writer's corrective context is focused on one exact witness.
+pub(super) fn focused_feedback(d:&Diagnosis)->Value{
+    let mut feedback=d.feedback.clone();
+    let mut selected=false;
+    // The existing v3 diagnosis order is deterministic. A focused procedure
+    // addresses an exact access discrepancy before event order, then repeats
+    // diagnosis on the selected actual draft. This is a strategy, not an
+    // additional artistic or narrative score.
+    for key in ["unexplainedCharacterAccessChanges","opposingEarlierScopedRelations","jointTemporalConflicts"]{
+        if let Some(rows)=feedback[key].as_array_mut(){
+            if selected{rows.clear();}
+            else if !rows.is_empty(){rows.truncate(1);selected=true;}
+        }
+    }
+    feedback["contextSelection"]=json!("single-exact-conflict/1");
+    feedback["completeComparatorRetained"]=json!(true);
+    feedback
+}
+/// Measure actual full final literal against the complete original v3
+/// diagnosis and independently authored repaired control. The control's
+/// new, acquired literal-backed claims are obligations only for this
+/// enrolled case, not a generic story style or aesthetic evaluation.
+pub(super) fn compare_control(d:&Diagnosis,row:&Value,control:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let literal=text(&row["value"],"text")?;
+    let Some(obs)=compact_narrative_observation(literal,&row["semanticReadback"],b)?else{return Err("E_EVIDENCE: complete acquired retake reading unavailable".into())};
+    let control_literal=text(&control["value"],"text")?;
+    let Some(target)=compact_narrative_observation(control_literal,&control["semanticReadback"],b)?else{return Err("E_EVIDENCE: complete independent control reading unavailable".into())};
+    if obs["parserProgramDigest"]!=d.parser||target["parserProgramDigest"]!=d.parser||obs["crossWindowSemanticContinuityUnverified"]==true||
+        target["crossWindowSemanticContinuityUnverified"]==true{return Err("E_EVIDENCE: same full-literal acquired parser required".into())}
+    let control_measurement=compare_observation(d,&target,b)?;
+    if control_measurement["improved"]!=true{return Err("E_EVIDENCE: independent control does not retain the fixed causal/access invariants".into())}
+    let actual=reading_policy(&obs,&d.prior,true,b)?;let desired=reading_policy(&target,&d.prior,true,b)?;
+    let mut missing=Vec::new();
+    for(key,claim) in desired.claims{
+        b.branch()?;
+        if d.current.claims.contains_key(&key){continue}
+        let present=if let Some(e)=edge(&claim){
+            if e.1=="temporal"{path(&actual.graph,&e,false,b)?.is_some()}else{actual.edges.contains(&e)}
+        }else{actual.claims.get(&key)==Some(&claim)};
+        if !present{missing.push(key);}
+    }
+    let mut report=compare_observation(d,&obs,b)?;
+    report["missingControlClaims"]=json!(missing.len());
+    report["controlObligationDigests"]=json!(missing);
+    Ok(report)
+}
 pub(super) fn compare(d:&Diagnosis,row:&Value,b:&mut Budget<'_>)->Result<Value>{
     let unchanged=||json!({"improved":false,"state":"no-comparable-exact-acquired-reading"});
     let literal=text(&row["value"],"text")?;

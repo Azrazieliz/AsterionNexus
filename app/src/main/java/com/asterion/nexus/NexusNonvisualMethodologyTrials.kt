@@ -15,13 +15,18 @@ import org.json.JSONObject
  */
 internal object NexusNonvisualMethodologyTrials {
     const val SCHEMA="asterion.k02-independent-procedure-trials/1"
+    const val CAUSAL="asterion.k02-causal-retake-trials/1"
+    const val CAUSAL_COMPARISON="complete-causal-held-out-no-regression/1"
     private val p=NexusCorpusProtocol
     internal fun policy(def:JSONObject):JSONObject?{
         val learning=def.optJSONObject("measurementLearning")?:return null
-        return learning.optJSONObject("productionWitness")?.takeIf{it.optString("schema")==SCHEMA&&
-            learning.optString("kind")=="methodology-outcome"&&learning.optString("units")=="native-contract-output"&&
-            it.optString("application")=="native-bound-procedure/literal"&&it.optString("controlRole")=="independent-held-out"&&
-            it.optString("consumer") in setOf("E03","E04","E05","E06","E07")}
+        return learning.optJSONObject("productionWitness")?.takeIf{
+            learning.optString("kind")=="methodology-outcome"&&it.optString("controlRole")=="independent-held-out"&&
+                (it.optString("schema")==SCHEMA&&learning.optString("units")=="native-contract-output"&&
+                    it.optString("application")=="native-bound-procedure/literal"&&it.optString("consumer") in setOf("E03","E04","E05","E06","E07")||
+                 it.optString("schema")==CAUSAL&&learning.optString("units")=="native-causal-repair-observations"&&
+                    it.optString("application")=="native-writing-causal-retake/procedure"&&it.optString("consumer")=="E07")
+        }
     }
     private fun pointer(root:JSONObject,path:String):JSONObject?{
         if(!path.startsWith('/'))return null
@@ -44,10 +49,29 @@ internal object NexusNonvisualMethodologyTrials {
             if(def.optString("authority")!=namespace||declared.optString("sourceSha256")!=p.digest(source))continue
             val path=def.getString("pointer");if(!path.startsWith('/'))continue
             val estimate=estimateAt(path)?:continue
-            if(estimate.optString("comparisonPolicy")!="complete-typed-held-out-no-regression/1"||estimate.optBoolean("qualityAccepted",true))continue
+            if(estimate.optString("comparisonPolicy") !in setOf("complete-typed-held-out-no-regression/1",CAUSAL_COMPARISON)||estimate.optBoolean("qualityAccepted",true))continue
             result.put(JSONObject().put("field",key).put("policy",declared).put("estimate",estimate))
         }
         return result
+    }
+    fun causalSelection(knowledge:JSONArray,producer:NexusPrivateReviewSource.Binding):JSONObject?{
+        val selected=mutableListOf<JSONObject>()
+        for(i in 0 until knowledge.length()){
+            val row=knowledge.getJSONObject(i);if(row.optString("profile")!="K02")continue
+            val entries=row.optJSONArray("procedureAlternatives")?:continue
+            for(j in 0 until entries.length()){
+                val entry=entries.getJSONObject(j);val policy=entry.getJSONObject("policy");val estimate=entry.getJSONObject("estimate")
+                val receiver=estimate.optJSONObject("receiver")?:continue
+                if(policy.optString("schema")!=CAUSAL||estimate.optString("comparisonPolicy")!=CAUSAL_COMPARISON||
+                    estimate.optString("parameter")!="single-exact-conflict-with-full-fallback/1"||!estimate.optBoolean("allCasesNonRegressing")||
+                    !estimate.optBoolean("atLeastOneStrictImprovement")||receiver.optString("sha256")!=producer.sha||
+                    receiver.optString("namespace")!=producer.namespace||receiver.optString("revision")!=producer.revision)continue
+                selected.add(p.copy(entry).put("authority",JSONObject().apply{
+                    for(key in listOf("profile","namespace","revision","sha256","manifestChunk"))put(key,row.get(key))
+                }))
+            }
+        }
+        return selected.singleOrNull()
     }
     /** Owner chooses an independent original corresponding to a slot already
      * enrolled in the signed Methodology. No speculative acquisition, no
@@ -93,7 +117,7 @@ internal object NexusNonvisualMethodologyTrials {
         require(producer.namespace==receipt.getString("namespace")&&producer.revision==receipt.getString("revision"))
         val source=NexusWritingMethodologyCooperation.source(c,row,signal)
         val written=source.getJSONObject("writtenPolicy").getString("source")
-        val intent=source.getJSONObject("authoredProcedureIntent")
+        val intent=source.optJSONObject("authoredProcedureIntent")
         // Check the retained current receiver, not whichever edition may
         // happen to be selected after this ordinary work was produced.
         val packet=NexusPhoneBudget.exclusive(c,signal){NexusVisualKnowledge.read(c,producer,signal){native->
@@ -104,10 +128,12 @@ internal object NexusNonvisualMethodologyTrials {
             for((field,def,rule) in enrolled){
                 signal.throwIfCanceled()
                 require(rule.getString("sourceSha256")==p.digest(written))
-                val export=exports.optJSONObject(rule.getString("operation"))?:continue
+                val causal=rule.getString("schema")==CAUSAL
+                val operation=if(causal)"produce/document" else rule.getString("operation")
+                val export=exports.optJSONObject(operation)?:continue
                 val closure=export.getString("closureHash")
-                val actualContract=JSONObject(native.request(JSONObject().put("method","nativeMethodologyTask").put("mode","describe-bound-alternative")
-                    .put("expected",producer.revision).put("operation",rule.getString("operation")).toString()))
+                val actualContract=JSONObject(native.request(JSONObject().put("method","nativeMethodologyTask").put("mode",if(causal)"describe-causal-alternative" else "describe-bound-alternative")
+                    .put("expected",producer.revision).put("operation",operation).toString()))
                 val actualReceiver=actualContract.getJSONObject("receiver")
                 require(actualReceiver.getString("sha256")==producer.sha&&actualReceiver.getString("namespace")==producer.namespace&&
                     actualReceiver.getString("revision")==producer.revision&&actualReceiver.getString("closure")==closure&&
@@ -115,37 +141,40 @@ internal object NexusNonvisualMethodologyTrials {
 
                 val prior=def.optJSONObject("value")?.optJSONObject("estimate")
                 val identity=prior?.optJSONObject("receiver")
-                if(prior?.optString("comparisonPolicy")=="complete-typed-held-out-no-regression/1"&&identity!=null&&
+                if(prior?.optString("comparisonPolicy")== (if(causal)CAUSAL_COMPARISON else "complete-typed-held-out-no-regression/1")&&identity!=null&&
                     p.same(identity,actualReceiver)&&
                     prior.optString("hostPolicyKey")==p.digest(rule))continue
                 val cases=rule.getJSONArray("cases");val values=rule.getJSONArray("candidates")
-                val roots=mutableListOf<String>();val traces=JSONArray();val exactControls=JSONObject();var receiver:JSONObject?=null
+                val roots=mutableListOf<String>();val traces=JSONArray();val exactControls=JSONObject();val exactInputs=JSONObject();var receiver:JSONObject?=null
                 for(i in 0 until cases.length()){
                     val case=cases.getJSONObject(i);val a=case.getString("inputSha256");val z=case.getString("controlSha256")
                     if(a in roots||z in roots||a==z)error("Independent typed controls overlap")
                     roots.add(a);roots.add(z)
                     val input=exactOriginal(c,a,signal)?:return@read JSONObject().put("waiting",true)
                     val control=exactOriginal(c,z,signal)?:return@read JSONObject().put("waiting",true)
-                    exactControls.put(z,control)
+                    exactControls.put(z,control);if(causal)exactInputs.put(a,input)
                     for(j in 0 until values.length()){
                         signal.throwIfCanceled()
-                        val wire=JSONObject().put("method","nativeMethodologyTask").put("mode","compare-bound-alternative")
-                            .put("expected",producer.revision).put("source",written).put("intent",intent)
+                        val wire=JSONObject().put("method","nativeMethodologyTask").put("mode",if(causal)"compare-causal-alternative" else "compare-bound-alternative")
+                            .put("expected",producer.revision)
+                            .apply{if(causal)put("methodology",source)else put("source",written).put("intent",checkNotNull(intent))}
                             .put("policy",rule).put("inputSha256",a).put("inputOriginal",input).put("controlOriginal",control)
                             .put("parameter",values.get(j))
                         val response=JSONObject(native.request(wire.toString()))
                         val actual=response.getJSONObject("receiver")
                         require(p.same(actual,actualReceiver)&&
                             response.getString("inputSha256")==a&&response.getString("controlSha256")==z&&
-                            p.canonical(response.get("parameter"))==p.canonical(values.get(j))&&response.get("observedCompletion") is Boolean&&
-                            response.getBoolean("validatedPure")&&!response.getBoolean("qualityAccepted"))
+                            p.canonical(response.get("parameter"))==p.canonical(values.get(j))&&!response.getBoolean("qualityAccepted"))
+                        if(causal)require(response.getBoolean("actualComplete")&&response.getBoolean("controlVerifiedByFixedComparator")&&response.getBoolean("fixedComparator"))
+                        else require(response.get("observedCompletion") is Boolean&&response.getBoolean("validatedPure"))
                         require(receiver==null||p.same(checkNotNull(receiver),actual));receiver=actual
                         traces.put(response)
                     }
                 }
-                return@read JSONObject().put("schema",SCHEMA).put("knowledgeNamespace",pin.namespace).put("knowledgeRevision",pin.revision)
+                return@read JSONObject().put("schema",rule.getString("schema")).put("knowledgeNamespace",pin.namespace).put("knowledgeRevision",pin.revision)
                     .put("field",field).put("receiptSha256",receiptSha).put("receiver",checkNotNull(receiver)).put("hostPolicyKey",p.digest(rule))
-                    .put("trials",traces).put("controlOriginals",exactControls).put("evidence",JSONArray(roots+receiptSha)).put("qualityAccepted",false)
+                    .put("trials",traces).put("controlOriginals",exactControls).apply{if(causal)put("inputOriginals",exactInputs)}
+                    .put("evidence",JSONArray(roots+receiptSha)).put("qualityAccepted",false)
             }
             JSONObject().put("alreadyMeasured",true)
         }}

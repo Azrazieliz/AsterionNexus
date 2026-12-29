@@ -78,3 +78,53 @@ domain-specific scalar ports such as the E04 animation producer's
 port, the exported operation is pure and its observed comparator and
 independent controls are available. An application/native implementation
 revision change invalidates the previously selected comparison as well.
+
+## Whole E07 causal-retake procedure comparison
+
+A distinct signed K02 field uses `measurementLearning.kind=methodology-outcome`,
+`units=native-causal-repair-observations`. Its `productionWitness` declares:
+
+- `schema=asterion.k02-causal-retake-trials/1`,
+  `application=native-writing-causal-retake/procedure`,
+  `consumer=E07`, `controlRole=independent-held-out`;
+- `sourceSha256`, byte `sourceSpan` and exact `sourceText` of the
+  author's actual retained written Methodology authorizing this trial;
+- `contractFingerprint` of the actual retained `produce/document`
+  native export, readable through authorized `nativeMethodologyTask`
+  mode `describe-causal-alternative` (no generation);
+- `baseline=all-observed-conflicts/3`,
+  `candidates=["all-observed-conflicts/3","single-exact-conflict-with-full-fallback/1"]`;
+- `comparison=fixed-v3-exact-causal-and-control-invariants/1`;
+- the same disjoint teaching roots, independent work-root and original
+  case/control hashes as above.
+
+The input original (`schema=asterion.k02-causal-retake-input/1`) contains
+the exact owner-enrolled work and root, `draft` (the full independently
+held original requiring genuine causal repair), and `writing`: the
+actual brief, direction, opening, previous passage, current section
+ordinal, production writing context and any actual ordered earlier
+passages. The control original (`asterion.k02-causal-retake-control/1`)
+contains the same work and root and the exact separate `repairedLiteral`.
+These are independent authored originals; the native trial re-observes
+every original through the same actual acquired E07 parser and checks
+complete literal coverage. The separate repaired literal never enters
+the Writer's corrective capture or the narrative's supposed facts.
+
+The existing full V3 diagnosis is always the comparator, including causal
+and temporal paths, newly unexplained character access changes, unsupported
+removals, unrelated commitments, and exact written Methodology
+non-regression. The alternative focuses the actual corrective capture on
+one exact source-witnessed discrepancy while preserving the full comparator,
+then falls back to the original full-diagnosis route if that focused
+candidate cannot be verified. Both are actual acquired native re-decodes
+under the same immutable producer and resource grant. A comparison also
+requires the independent repair itself to satisfy the same fixed comparator
+and Methodology. Its newly witnessed semantic claims provide case-specific
+control obligations, not an aesthetic score.
+
+Selection requires every independent case to preserve each measured
+invariant and at least one to strictly improve a genuine repair coordinate.
+A resource-pending or incomplete trial establishes no comparison.
+New ordinary E07 plans freeze the selected signed K02, exact producer and
+actual procedure policy before section production. Prior V1–V3 journals
+and receipts remain on their exact historic procedure and request.

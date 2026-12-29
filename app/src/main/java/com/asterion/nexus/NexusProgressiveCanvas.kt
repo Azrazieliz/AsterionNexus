@@ -530,6 +530,7 @@ internal object NexusProgressiveCanvas {
             if(artwork.parentSharedDetail&&artwork.sharedIndependentDetail&&artwork.independentDetailFlow&&artwork.renderingProtocol=="coverage-native/2")
                 record.put("artworkParentDetailProtocol",NexusArtworkParentDetail.SCHEMA)
             if(artwork.sharedStructuralRefinement&&artwork.renderingProtocol=="coverage-native/2")record.put("artworkParentStructureProtocol",NexusArtworkStructuralLattice.SCHEMA)
+            if(artwork.regionalFineEvidence&&artwork.renderingProtocol=="coverage-native/2")record.put("artworkRegionalFineProtocol",NexusArtworkRegionalTexture.SCHEMA)
             if(artwork.completeDirection&&artwork.renderingProtocol=="coverage-native/2")record.put("artworkCompleteDirectionProtocol",NexusArtworkDirection.SCHEMA)
             if(artwork.globalContextFusion&&artwork.globalBandVelocity&&artwork.renderingProtocol=="coverage-native/2")
                 record.put("artworkGlobalBandProtocol",NexusArtworkGlobalField.BAND)
@@ -599,7 +600,7 @@ internal object NexusProgressiveCanvas {
                 fun releaseCompletedDraft(){
                     if(windows.exists()&&windows.canonicalFile==windows&&windows.isFile)
                         RandomAccessFile(windows,"rw").use{it.setLength(0)}
-                    NexusArtworkStructuralLattice.clear(dir)
+                    NexusArtworkStructuralLattice.clear(dir);NexusArtworkParentDetail.clearFine(dir)
                     for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-packed-texture.rgba","artwork-texture-anchored.rgba","artwork-packed-texture-anchored.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-detail-lattice-state.bin","artwork-detail-lattice-state.bin.new","artwork-detail-lattice-state.bin.bak","artwork-detail-lattice-plan.signed","artwork-detail-lattice-plan.signed.new","artwork-detail-lattice-plan.signed.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak","artwork-physical-foundation.rgba","artwork-physical-foundation.signed","artwork-physical-foundation.signed.new","artwork-physical-foundation.signed.bak")){
                         if(privateReview!=null&&name=="output.png")continue
                         val file=File(dir,name)
@@ -867,8 +868,9 @@ internal object NexusProgressiveCanvas {
                         }
                         return audit
                     }
-                    fun auditArtwork(layer:Layer,forRanking:Boolean,captureStyle:Boolean=false):JSONObject{
-                        val result=NexusArtworkAudit.inspect(layer.file,layer.w,layer.h,tw,th,signal,includeTexture=!forRanking,includeStyleRank=captureStyle)
+                    val detailRegions=if(record.has("artworkRegionalFineProtocol"))NexusArtworkRegionalTexture.scopes(checkNotNull(nativeArtwork).construction)else emptyList()
+                    fun auditArtwork(layer:Layer,forRanking:Boolean,captureStyle:Boolean=false,forceTexture:Boolean=false):JSONObject{
+                        val result=NexusArtworkAudit.inspect(layer.file,layer.w,layer.h,tw,th,signal,includeTexture=!forRanking||forceTexture,includeStyleRank=captureStyle,regions=detailRegions)
                         return if(forRanking&&NexusArtworkPreference.wantsLatent(artwork?.preference,pin.revision,spec.optString("artworkHead")))preferenceObservation(layer,result) else result
                     }
                     var layoutSeed=record.getString("seed")
@@ -2232,8 +2234,9 @@ internal object NexusProgressiveCanvas {
                                 val parentSha=styleScan?.rasterSha256?:rasterDigest(parent,signal)
                                 styleFrame=globalStyleRule?.let{styleScan?.observation?.frame(it)}
                                 val parentObservation=observation
-                                val parentRasterAudit=if(originalParentAdmission){
-                                    retainedPhaseRaster?.takeIf{it.getString("rgbaSha256")==parentSha}?:auditArtwork(parent,true)
+                                val detailRanking=record.has("artworkRegionalFineProtocol")&&phase in setOf(NexusArtworkPlan.Phase.FINE_CONSTRUCTION,NexusArtworkPlan.Phase.FINAL_COHERENCE)
+                                val parentRasterAudit=if(originalParentAdmission||detailRanking){
+                                    retainedPhaseRaster?.takeIf{it.getString("rgbaSha256")==parentSha&&(!detailRanking||it.has("textureEvidence"))}?:auditArtwork(parent,true,forceTexture=detailRanking)
                                 }else null
                                 val materialPhysical=if(phase==NexusArtworkPlan.Phase.MATERIAL_LIGHT&&record.has("artworkPhysicalFeedbackProtocol"))physicalReference(parentSha)else null
                                 if(materialPhysical?.whole!=null)physicalAppearanceSource=materialPhysical.whole
@@ -2256,6 +2259,8 @@ internal object NexusProgressiveCanvas {
                                 var bestReferenceFeedback:JSONArray?=null
                                 var bestPhysicalFeedback:JSONObject?=null
                                 var parentPhysicalMeasured=false
+                                var bestSharedFine=false
+                                fun technicalPrefer(before:JSONObject,after:JSONObject)=if(detailRanking)NexusArtworkAudit.preferableTexture(before,after)else NexusArtworkAudit.preferable(before,after)
                                 for(attempt in 0 until artwork.candidates){
                                     signal.throwIfCanceled()
                                     // Candidate zero always preserves the normal unscoped path.
@@ -2327,25 +2332,36 @@ internal object NexusProgressiveCanvas {
                                             record.has("artworkCompleteDirectionProtocol")&&spec.optString("artworkCompleteDirection")==NexusArtworkDirection.SCHEMA,activeArtworkRoute,
                                             signal,{request("refine")},::requireSpecialistRoute){message->progress("${phase.label} · $message")}
                                     }else null
-                                    val overlap=if(structure==null&&artwork.overlapEvidence&&artwork.renderingProtocol=="coverage-native/2")NexusArtworkOverlapEvidence()else null
-                                    if(structure==null)refine(parent,trial,tw,th,journal,null,signal,{message->progress("${phase.label} · $message")},artwork.renderingProtocol=="coverage-native/2",contextScale,overlap,packingPhase=independentPacking,wholeParent=whole){x,y,data,view->
+                                    // The common highband is an independent acquired field. Keep
+                                    // candidate zero's ordinary specialist route, the late global
+                                    // alternative and every explicit owner-selected specialist arm.
+                                    // Only the otherwise available second arm can use this field.
+                                    val fineShared=if(detailRanking&&phase==NexusArtworkPlan.Phase.FINE_CONSTRUCTION&&attempt==1&&identityPlans==null&&
+                                        physicalFine==null&&tentativeSupport==null&&physical==null&&artwork.activeSpecialists==null&&
+                                        record.optString("artworkParentDetailProtocol")==NexusArtworkParentDetail.SCHEMA){
+                                        NexusArtworkParentDetail.render(native,NexusArtworkParentDetail.fineDirectory(dir,layoutSeed),parent.file,trial.file,width,height,pin,spec,
+                                            checkNotNull(nativeArtwork).construction,layoutSeed,parentSha,artwork.steps?:spec.getInt("artworkDefaultSteps"),workId,JNI_REQUEST_BYTES,signal,{request("refine")}){message->progress("${phase.label} · $message")}
+                                    }else null
+                                    val overlap=if(structure==null&&fineShared==null&&artwork.overlapEvidence&&artwork.renderingProtocol=="coverage-native/2")NexusArtworkOverlapEvidence()else null
+                                    if(structure==null&&fineShared==null)refine(parent,trial,tw,th,journal,null,signal,{message->progress("${phase.label} · $message")},artwork.renderingProtocol=="coverage-native/2",contextScale,overlap,packingPhase=independentPacking,wholeParent=whole){x,y,data,view->
                                         generate(journal,"refine",width,height,x,y,data,view)
                                     }
                                     val measured=observe(trial,parentObservation)
-                                    val audit=auditArtwork(trial,true)
+                                    val audit=auditArtwork(trial,true,forceTexture=detailRanking)
+                                    fineShared?.let{require(it.getString("candidateSha256")==audit.getString("rgbaSha256"))}
                                     overlap?.let{audit.put("nativeWindowOverlap",it.receipt())}
                                     structure?.let{proof->require(proof.getString("candidateSha256")==audit.getString("rgbaSha256"));audit.put("nativeWindowOverlap",proof.getJSONObject("nativeWindowOverlap"))}
                                     val trialSha=audit.getString("rgbaSha256")
-                                    val specialist=finishSpecialistCandidate(layoutSeed,trialSha)
+                                    val specialist=finishSpecialistCandidate(layoutSeed,trialSha,flow=fineShared==null)
                                     val referenceFeedback=referenceAssessment(trial,trialSha,acquiredIdentityEvidence)
                                     candidates.put(JSONObject().put("seed",layoutSeed).put("rasterSha256",trialSha)
                                         .put("observation",measured).put("fullRaster",audit).put("changes",NexusSceneGoals.changes(parentObservation,measured))
-                                        .also{row->structure?.let{row.put("sharedParentStructure",it)}
-                                            if(structure==null)contextScale?.let{row.put("actualFusedWindows",contextWindows);if(whole==null)row.put("widerParentScale",it)}
-                                            if(structure==null)whole?.whole?.let{view->row.put(if(view.getString("schema")==NexusArtworkPhysicalReference.VIEW)"authoredPhysicalField" else "globalParentField",p.copy(view).apply{remove("rgba");put("requestBoundWindows",wholeRequests)
+                                        .also{row->structure?.let{row.put("sharedParentStructure",it)};fineShared?.let{row.put("sharedFineDetail",it)}
+                                            if(structure==null&&fineShared==null)contextScale?.let{row.put("actualFusedWindows",contextWindows);if(whole==null)row.put("widerParentScale",it)}
+                                            if(structure==null&&fineShared==null)whole?.whole?.let{view->row.put(if(view.getString("schema")==NexusArtworkPhysicalReference.VIEW)"authoredPhysicalField" else "globalParentField",p.copy(view).apply{remove("rgba");put("requestBoundWindows",wholeRequests)
                                                 put("nativeObservedWindowsThisRun",wholeObserved);put("reusedEncoderWindowsThisRun",wholeReused);wholeKey?.let{put("encoderKey",it)};wholeLatent?.let{put("latentSha256",it)}
                                                 wholeRegistration?.let{put("actualSceneRegistration",it)};wholeLightRegistration?.let{put("actualLightRegistration",it)};wholeStyleRegistration?.let{put("actualStyleRegistration",it)}})}
-                                            specialist?.let{row.put("specialistMaterialization",it.receipt())};latentDetailUse()?.let{row.put("acquiredLatentDetail",it)};independentDetailUse()?.let{row.put("acquiredIndependentDetail",it)};styleUse()?.let{row.put("globalStyleRank",it)};styleDetailUse()?.let{row.put("matchedStyleDetail",it)};identityUse()?.let{row.put("k01ReferenceConditioning",it)}
+                                            specialist?.let{row.put("specialistMaterialization",it.receipt())};if(fineShared==null){latentDetailUse()?.let{row.put("acquiredLatentDetail",it)};independentDetailUse()?.let{row.put("acquiredIndependentDetail",it)}};styleUse()?.let{row.put("globalStyleRank",it)};styleDetailUse()?.let{row.put("matchedStyleDetail",it)};identityUse()?.let{row.put("k01ReferenceConditioning",it)}
                                             referenceFeedback?.let{row.put("k01ObservedAppearance",it)}
                                             tentativeSupport?.let{support->row.put("tentativeSubjectLocalization",JSONObject()
                                                 .put("supportDigest",support.getString("digest")).put("parentSha256",parentSha)
@@ -2395,6 +2411,13 @@ internal object NexusProgressiveCanvas {
                                         }
                                         if(!gate.allowed)continue
                                     }
+                                    if(detailRanking){
+                                        val parentTech=checkNotNull(parentRasterAudit)
+                                        val allowed=NexusArtworkAudit.textureNonRegression(parentTech,audit)
+                                        val measuredGain=NexusArtworkAudit.measurableFineGain(parentTech,audit)
+                                        candidates.getJSONObject(candidates.length()-1).put("detailParentEvidence",JSONObject().put("nonRegression",allowed).put("measurableGain",measuredGain))
+                                        if(!allowed||fineShared!=null&&!measuredGain)continue
+                                    }
                                     val currentBest=best
                                     val referenceComparison=NexusArtworkIdentityReference.compareFeedback(referenceFeedback,bestReferenceFeedback)
                                     val sceneTie=currentBest!=null&&!artwork.compare(phase,currentBest,measured)&&!artwork.compare(phase,measured,currentBest)
@@ -2412,16 +2435,16 @@ internal object NexusProgressiveCanvas {
                                     }
                                     if(currentBest==null||artwork.compare(phase,currentBest,measured)||
                                         (!artwork.compare(phase,measured,currentBest)&&(referenceComparison==-1||referenceComparison!=1&&
-                                            (physicalComparison==-1||physicalComparison!=1&&(NexusArtworkAudit.preferable(checkNotNull(bestAudit),audit)||
-                                            (!NexusArtworkAudit.preferable(audit,checkNotNull(bestAudit))&&
+                                            (physicalComparison==-1||physicalComparison!=1&&(technicalPrefer(checkNotNull(bestAudit),audit)||
+                                            (!technicalPrefer(audit,checkNotNull(bestAudit))&&
                                                 NexusArtworkPreference.prefer(artwork.preference,currentBest,checkNotNull(bestAudit),measured,audit))))))){
                                         trial.file.copyTo(winner.file,overwrite=true)
-                                        best=measured;bestAudit=audit;bestSeed=layoutSeed;bestSpecialist=specialist;bestReferenceFeedback=referenceFeedback;bestPhysicalFeedback=physicalFeedback
+                                        best=measured;bestAudit=audit;bestSeed=layoutSeed;bestSpecialist=specialist;bestReferenceFeedback=referenceFeedback;bestPhysicalFeedback=physicalFeedback;bestSharedFine=fineShared!=null
                                     }
                                 }
                                 identityPlans=null;identityParent=null;beginFineReference(false);beginPhysicalDetail(null)
                                 trial.file.delete()
-                                val candidate=if(originalParentAdmission)best?:parentObservation else checkNotNull(best)
+                                val candidate=if(originalParentAdmission||detailRanking)best?:parentObservation else checkNotNull(best)
                                 val regression=NexusSceneGoals.changes(parentObservation,candidate).getJSONArray("losses")
                                 // Retain attempted evidence. Do not silently call a degraded candidate
                                 // an improvement or branch from multiple supposed survivors.
@@ -2440,9 +2463,9 @@ internal object NexusProgressiveCanvas {
                                     for(i in 0 until candidates.length())if(candidates.getJSONObject(i).getString("seed")==bestSeed)bestPhysicalFeedback?.let{candidates.getJSONObject(i).put("physicalObservedAppearance",it)}
                                 }
                                 val use=otherwiseAcceptable&&!physicalRegression
-                                if(use){layer=winner;observation=candidate;layoutSeed=bestSeed;retainedSpecialistWinner=bestSpecialist;retainedIdentityFeedback=bestReferenceFeedback;retainedPhysicalFeedback=bestPhysicalFeedback}
-                                else{winner.file.delete();layer=parent;observation=parentObservation;if(originalParentAdmission)layoutSeed=parentSeed}
-                                if(originalParentAdmission)retainedPhaseRaster=if(use)checkNotNull(bestAudit)else parentRasterAudit
+                                if(use){layer=winner;observation=candidate;layoutSeed=bestSeed;if(!bestSharedFine)retainedSpecialistWinner=bestSpecialist;retainedIdentityFeedback=bestReferenceFeedback;retainedPhysicalFeedback=bestPhysicalFeedback}
+                                else{winner.file.delete();layer=parent;observation=parentObservation;if(originalParentAdmission||detailRanking)layoutSeed=parentSeed}
+                                if(originalParentAdmission||detailRanking)retainedPhaseRaster=if(use)checkNotNull(bestAudit)else parentRasterAudit
                                 currentSpecialistCandidate=null
                                 activeArtworkRoute=artwork.activeSpecialists?:retainedSpecialistWinner?.active?:specialistPlan(phase.ordinal)?.active(0)
                                 // The previous layer remains available until the new winner is secured.
@@ -2451,7 +2474,8 @@ internal object NexusProgressiveCanvas {
                                     .put("candidates",candidates).put("selection",if(use)"candidate" else "retained-parent")
                                     .put("winnerSeed",if(use)bestSeed else JSONObject.NULL).put("winnerRasterSha256",rasterDigest(layer,signal))
                                     .also{row->if(originalParentAdmission)row.put("parentAdmissibleCandidates",(0 until candidates.length()).count{candidates.getJSONObject(it).getJSONObject("parentAdmission").getBoolean("admissible")})
-                                        .put("parentFullRaster",checkNotNull(parentRasterAudit))}
+                                        .put("parentFullRaster",checkNotNull(parentRasterAudit))
+                                        else if(detailRanking)row.put("parentFullRaster",checkNotNull(parentRasterAudit))}
                                     .also{row->row.put("retainedObservedAppearanceRegression",referenceTieRegression).put("retainedPhysicalAppearanceRegression",physicalRegression);retainedPhysicalFeedback?.let{row.put("winnerPhysicalObservedAppearance",it)};retainedIdentityFeedback?.let{row.put("winnerK01ObservedAppearance",it)};retainedSpecialistWinner?.takeIf{it.rasterSha256==row.getString("winnerRasterSha256")}?.let{row.put("specialistWinner",it.receipt())}})
                                 procedurePhase(phase.wire,layer,artworkPhases.getJSONObject(artworkPhases.length()-1).getString("winnerRasterSha256"))
                             }
@@ -2496,6 +2520,7 @@ internal object NexusProgressiveCanvas {
                             }
                             val refined=observe(enhanced,rawObservation)
                             val enhancedAudit=auditArtwork(enhanced,false)
+                            coherentDetail?.let{require(it.getString("candidateSha256")==enhancedAudit.getString("rgbaSha256"))}
                             val enhancedFeedback=referenceAssessment(enhanced,enhancedAudit.getString("rgbaSha256"),acquiredIdentityEvidence)
                             val enhancedAppearanceImprovement=NexusArtworkIdentityReference.compareFeedback(enhancedFeedback,retainedIdentityFeedback)
                             val enhancedOtherwiseAcceptable=artwork.defects(refined).isEmpty()&&enhancedAppearanceImprovement!=1&&originalIdentityPreserved(enhancedFeedback,retainedIdentityFeedback)&&
@@ -2710,7 +2735,7 @@ internal object NexusProgressiveCanvas {
                         }
                         // Keep incomplete journals for recovery. A retained PNG is independent.
                         f.setLength(0)
-                        NexusArtworkStructuralLattice.clear(dir)
+                        NexusArtworkStructuralLattice.clear(dir);NexusArtworkParentDetail.clearFine(dir)
                         for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-packed-texture.rgba","artwork-texture-anchored.rgba","artwork-packed-texture-anchored.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-detail-lattice-state.bin","artwork-detail-lattice-state.bin.new","artwork-detail-lattice-state.bin.bak","artwork-detail-lattice-plan.signed","artwork-detail-lattice-plan.signed.new","artwork-detail-lattice-plan.signed.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak"))if(privateReview==null||name!="output.png")File(dir,name).delete()
                     }
                 }
