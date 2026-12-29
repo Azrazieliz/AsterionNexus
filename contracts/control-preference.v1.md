@@ -37,6 +37,14 @@ JSON request. Methods have prefix `asterion.control.preference.v1.`.
   admitted here. Successful reply has `revision` and `eventId`. Stable replay
   returns without counting another observation; conflict requires resolving the
   actual overlapping scope, not retrying with a guessed newer revision.
+- `work_comparison`: `domain`, optional scoped `context`, `eventId`,
+  `preferredSha256`, `otherSha256`, `judgement: "personal-appreciation"`,
+  `ownerConfirmed: true`, original `observedAt`, `expectedAuthority`, and
+  `expectedRevision`. This is a genuine explicitly chosen comparison of two
+  independently verified existing Library originals, including unrated works.
+  Nexus resolves the exact source descriptors itself and stores ordinal evidence,
+  never a fabricated score. It rejects automatic choices and technical-suitability
+  comparisons; replay preserves the event even after descriptor corrections.
 - `retract`: `eventId`, `ownerConfirmed: true`, `expectedRevision`. Refers to a
   prior Control-origin explicit correction, never an arbitrary Nexus-local
   rating. Successful reply contains `revision` and `eventId`.
@@ -65,6 +73,12 @@ or external-action permissions:
   UUID, `offset`, `limit`. Returns `nexus.semantic-objectives/1` with owner
   revision, producer generation, origin, mode, desired state, phase and exact
   observed receipts. A specific objective also exposes bounded outcome history.
+- `unknown_subject_query`: optional `limit` (default 10, max 50). Returns
+  bounded local hypotheses of recurring unresolved subjects with exact source
+  receipts, measured similarities and incomplete-search status. Neither a
+  canonical identity, owner acceptance nor authorization to acquire new media
+  follows from this read-only result. Elysium can use relevant source evidence
+  for a targeted clarification without interrupting unrelated maintenance.
 - `maintenance_query`: exact canonical `series`, `character`; reads the
   existing autonomous Knowledge task directly with `origin: maintenance`.
   This is the ordinary independent maintenance objective, not another queue or

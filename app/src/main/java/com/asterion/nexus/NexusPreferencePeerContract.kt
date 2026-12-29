@@ -18,11 +18,13 @@ internal object NexusPreferencePeerContract {
     const val OBJECTIVE_QUERY="asterion.control.preference.v1.objective_query"
     const val OBJECTIVE_MUTATE="asterion.control.preference.v1.objective_mutate"
     const val MAINTENANCE_QUERY="asterion.control.preference.v1.maintenance_query"
+    const val UNKNOWN_SUBJECT_QUERY="asterion.control.preference.v1.unknown_subject_query"
     const val IMPROVEMENT_QUERY="asterion.control.preference.v1.improvement_query"
     const val COMPARISON="asterion.control.preference.v1.comparison"
+    const val WORK_COMPARISON="asterion.control.preference.v1.work_comparison"
     const val PROPOSITION="asterion.control.preference.v1.proposition"
     const val IMPROVEMENT_RECEIPT="asterion.control.preference.v1.improvement_receipt"
-    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY,IMPROVEMENT_QUERY,COMPARISON,PROPOSITION,IMPROVEMENT_RECEIPT)
+    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY,UNKNOWN_SUBJECT_QUERY,IMPROVEMENT_QUERY,COMPARISON,WORK_COMPARISON,PROPOSITION,IMPROVEMENT_RECEIPT)
     private const val REQUEST_BYTES=32*1024
     const val RESPONSE_BYTES=96*1024
     private fun keys(row:JSONObject)=row.keys().asSequence().toSet()
@@ -48,6 +50,7 @@ internal object NexusPreferencePeerContract {
     data class Proposition(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val affirmed:Boolean,val observedAt:Long,val expected:Long,val expectedAuthority:String)
     data class Retraction(val eventId:String,val expected:Long,val expectedAuthority:String?=null)
     data class Comparison(val eventId:String,val scope:Scope,val preferred:String,val other:String,val observedAt:Long,val expected:Long,val expectedAuthority:String?=null)
+    data class WorkComparison(val eventId:String,val scope:Scope,val preferredSha:String,val otherSha:String,val observedAt:Long,val expected:Long,val expectedAuthority:String)
     data class ImprovementQuery(val profile:String,val offset:Int,val limit:Int)
     data class ImprovementReceipt(val profile:String,val reportId:String,val disposition:String)
     data class Receipt(val candidateId:String,val scope:Scope,val disposition:String,val revision:Long)
@@ -129,6 +132,23 @@ internal object NexusPreferencePeerContract {
         owner(row)
         val first=text(row,"preferredEventId",256);val second=text(row,"otherEventId",256);require(first!=second)
         return Comparison(id(row),scope(row,false),first,second,integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),authority(row))
+    }
+    /** Exact, deliberate personal comparison of two already-owned originals.
+     * Technical suitability, automatic selections and mere viewing do not
+     * qualify. Neither original requires a prior numeric rating. */
+    fun workComparison(row:JSONObject,now:Long):WorkComparison{
+        expect(row,setOf("schema","domain","eventId","ownerConfirmed","judgement","preferredSha256","otherSha256","observedAt","expectedRevision","expectedAuthority"),setOf("context"))
+        owner(row);require(row.getString("judgement")=="personal-appreciation")
+        fun exact(key:String)=text(row,key,64).also{require(it.matches(Regex("[0-9a-f]{64}")))}
+        val first=exact("preferredSha256");val other=exact("otherSha256");require(first!=other)
+        return WorkComparison(id(row),scope(row,false),first,other,
+            integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),checkNotNull(authority(row)))
+    }
+    /** Bounded consultation of source-bound unresolved recurrence only;
+     * neither identity assignment nor a request to acquire a reference. */
+    fun unknownSubjectLimit(row:JSONObject):Int{
+        expect(row,setOf("schema"),setOf("limit"))
+        return if(row.has("limit"))integer(row,"limit",1,50).toInt()else 10
     }
     fun improvement(row:JSONObject):ImprovementQuery{
         expect(row,setOf("schema","profile"),setOf("offset","limit"))

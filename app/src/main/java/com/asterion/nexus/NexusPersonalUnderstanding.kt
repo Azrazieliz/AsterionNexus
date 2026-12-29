@@ -632,13 +632,45 @@ internal object NexusPersonalUnderstanding {
         return submitComparison(c,pair.first,pair.second,eventId,observedAt,expectedRevision,ctx,
             preferredEventId to otherEventId,expectedAuthority)
     }
+    /** Direct exact-source comparisons need not be bootstrapped by prior
+     * owner ratings. The signed peer resolves only existing independently
+     * verified Library originals, and supplies no arbitrary facets or scores.
+     * Replay keeps the original event even when its descriptor later changes. */
+    fun recordExactLibraryComparison(c:Context,domain:String,context:Map<String,String>,preferredSha:String,otherSha:String,
+        eventId:String,observedAt:Long,expectedRevision:Long,authority:String,resolve:(String)->Work?):Long {
+        require(eventId.startsWith("control:")&&preferredSha!=otherSha&&rawSha.matches(preferredSha)&&rawSha.matches(otherSha))
+        val d=norm(domain);val ctx=canonicalContext(context)
+        val first="sha:$preferredSha";val other="sha:$otherSha"
+        val replay=read(c){db->
+            verifyAuthority(db,authority)
+            db.rawQuery("SELECT revision,stamp,kind,domain,payload FROM events WHERE id=?",arrayOf(eventId)).use{q->
+                if(!q.moveToFirst())null else {
+                    val payload=JSONObject(q.getString(4))
+                    require(q.getLong(1)==observedAt&&q.getString(2)=="comparison"&&q.getString(3)==d&&
+                        payload.optBoolean("directExactLibraryPair")&&
+                        workKey(work(payload.getJSONObject("preferred")))==first&&workKey(work(payload.getJSONObject("other")))==other&&
+                        payload.getJSONObject("context").toString()==JSONObject(ctx).toString()){"Preference event ID collision"}
+                    q.getLong(0)
+                }
+            }
+        }
+        if(replay!=null)return replay
+        fun admitted(sha:String,id:String):Work {
+            val row=canonical(checkNotNull(resolve(sha)){"Exact Library work unavailable"})
+            require(row.identity==id&&row.domain==d&&contextApplies(row.context,ctx)){"Exact Library work outside confirmed comparison scope"}
+            return row
+        }
+        return submitComparison(c,admitted(preferredSha,first),admitted(otherSha,other),eventId,observedAt,
+            expectedRevision,ctx,null,authority,true)
+    }
     private fun submitComparison(c:Context,preferred:Work,other:Work,eventId:String,observedAt:Long,
-        expectedRevision:Long?,scope:Map<String,String>,source:Pair<String,String>?,expectedAuthority:String?=null):Long {
+        expectedRevision:Long?,scope:Map<String,String>,source:Pair<String,String>?,expectedAuthority:String?=null,directExact:Boolean=false):Long {
         val a=canonical(preferred.copy(representations=emptyList()));val b=canonical(other.copy(representations=emptyList()))
         require(a.domain==b.domain&&workKey(a)!=workKey(b)&&contextApplies(a.context,scope)&&contextApplies(b.context,scope))
         val slot="comparison:"+sha(listOf(workKey(a),workKey(b)).sorted().joinToString(":")+JSONObject(scope))
         val payload=JSONObject().put("preferred",workJson(a)).put("other",workJson(b)).put("context",JSONObject(scope))
         if(source!=null)payload.put("preferredEvidence",source.first).put("otherEvidence",source.second)
+        if(directExact)payload.put("directExactLibraryPair",true)
         return submit(c,eventId,observedAt,"comparison",slot,a.domain,workKey(a),null,payload,expectedRevision,expectedAuthority=expectedAuthority){db,r,effective->
             if(source!=null){
                 // Even if an unrelated authority revision advanced, current

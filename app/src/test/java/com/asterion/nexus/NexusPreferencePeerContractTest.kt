@@ -38,6 +38,17 @@ class NexusPreferencePeerContractTest{
         assertTrue(runCatching{p.comparison(row.put("score",100),300L)}.isFailure)
         row.remove("score");assertTrue(runCatching{p.comparison(row.put("otherEventId","source-A"),300L)}.isFailure)
     }
+    @Test fun exactWorkComparisonAcceptsUnratedPairButNotAutomaticOrNumericLabels(){
+        val authority="123e4567-e89b-12d3-a456-426614174000"
+        val row=JSONObject().put("schema",p.SCHEMA).put("domain","Books").put("eventId",authority)
+            .put("ownerConfirmed",true).put("judgement","personal-appreciation").put("preferredSha256","a".repeat(64))
+            .put("otherSha256","b".repeat(64)).put("observedAt",200L).put("expectedRevision",7L).put("expectedAuthority",authority)
+        val result=p.workComparison(row,300L);assertEquals("a".repeat(64),result.preferredSha);assertEquals(authority,result.expectedAuthority)
+        val invalid=listOf(JSONObject(row.toString()).put("score",100),JSONObject(row.toString()).put("ownerConfirmed",false),
+            JSONObject(row.toString()).put("judgement","technical-suitability"),JSONObject(row.toString()).put("otherSha256","a".repeat(64)),
+            JSONObject(row.toString()).apply{remove("expectedAuthority")},JSONObject(row.toString()).put("preferredSha256","/private"))
+        for(bad in invalid)assertTrue(runCatching{p.workComparison(bad,300L)}.isFailure)
+    }
     @Test fun onlyActualExplicitVoluntaryRequestReopensCalibration(){
         val row=JSONObject().put("schema",p.SCHEMA).put("domain","artistic")
         assertFalse(p.calibration(row).voluntary)
@@ -49,6 +60,12 @@ class NexusPreferencePeerContractTest{
         assertTrue(p.calibration(row).voluntary)
         assertTrue(runCatching{p.read(row)}.isFailure)
         assertTrue(runCatching{p.calibration(row.put("ownerConfirmed",false))}.isFailure)
+    }
+    @Test fun unresolvedSubjectConsultationIsBoundedAndReadOnly(){
+        val row=JSONObject().put("schema",p.SCHEMA)
+        assertEquals(10,p.unknownSubjectLimit(row));assertEquals(50,p.unknownSubjectLimit(row.put("limit",50)))
+        assertTrue(runCatching{p.unknownSubjectLimit(row.put("limit",51))}.isFailure)
+        assertTrue(runCatching{p.unknownSubjectLimit(row.put("limit",1).put("identityAccepted",true))}.isFailure)
     }
     @Test fun skippedCalibrationHasNoJudgement(){
         val row=JSONObject().put("schema",p.SCHEMA).put("domain","artistic").put("candidateId","test").put("disposition","skipped").put("revision",4L)

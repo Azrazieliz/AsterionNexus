@@ -70,6 +70,17 @@ internal object NexusPreferencePeer {
                     "control:"+command.eventId,command.observedAt,command.expected,command.expectedAuthority)
                 JSONObject().put("revision",revision).put("eventId",command.eventId)
             }
+            p.WORK_COMPARISON->{
+                val command=p.workComparison(request,System.currentTimeMillis())
+                val revision=model.recordExactLibraryComparison(c,command.scope.domain,command.scope.context,
+                    command.preferredSha,command.otherSha,"control:"+command.eventId,command.observedAt,command.expected,command.expectedAuthority){sha->
+                    NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha)
+                }
+                JSONObject().put("revision",revision).put("eventId",command.eventId).put("kind","ordinal-work-comparison")
+            }
+            p.UNKNOWN_SUBJECT_QUERY->JSONObject().put("schema","nexus.unknown-subject-consultation/1")
+                .put("candidates",NexusUnknownSubjectDiscovery.candidates(c,p.unknownSubjectLimit(request)))
+                .put("searchComplete",false).put("identityAccepted",false).put("canonicalWrite",false)
             p.MAINTENANCE_QUERY->NexusIntentContract.maintenance(request).let{(series,character)->
                 JSONObject().put("origin","maintenance").put("mode","maintenance")
                     .put("observed",NexusKnowledgeAutonomy.characterStatus(c,series,character))

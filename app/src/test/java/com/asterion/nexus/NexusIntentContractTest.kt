@@ -45,11 +45,14 @@ class NexusIntentContractTest {
         assertEquals(id,NexusIntentContract.query(q).id)
         assertTrue(runCatching{NexusIntentContract.query(q.put("kind","all"))}.isFailure)
     }
-    @Test fun exactOriginalIsOnlyPermittedForOwnerConfirmedOneOffE03(){
+    @Test fun exactOriginalIsOnlyPermittedForOwnerConfirmedOneOffNativeVisualReference(){
         val ref=JSONObject().put("work","a".repeat(64)).put("member","b".repeat(64)).put("sha256","c".repeat(64)).put("bytes",4194304L)
         val definition=creative().apply{getJSONObject("scope").put("profile","E03").put("requiredOriginal",ref)}
         val canonical=NexusIntentContract.mutation(mutation("create").put("definition",definition)).definition!!.scope.getJSONObject("requiredOriginal")
         assertEquals("b".repeat(64),canonical.getString("member"));assertEquals(4194304L,canonical.getLong("bytes"))
+        val animation=JSONObject(definition.toString()).apply{getJSONObject("scope").put("profile","E04")}
+        assertEquals("E04",NexusIntentContract.definition(animation).scope.getString("profile"))
+        assertTrue(runCatching{NexusIntentContract.definition(JSONObject(animation.toString()).put("mode","recurring").put("intervalMs",3600000L))}.isFailure)
         assertTrue(runCatching{NexusIntentContract.definition(JSONObject(definition.toString()).apply{getJSONObject("scope").put("profile","E01")})}.isFailure)
         assertTrue(runCatching{NexusIntentContract.definition(JSONObject(definition.toString()).put("mode","recurring").put("intervalMs",3600000L))}.isFailure)
         assertTrue(runCatching{NexusIntentContract.mutation(mutation("create").put("ownerConfirmed",false).put("definition",definition))}.isFailure)

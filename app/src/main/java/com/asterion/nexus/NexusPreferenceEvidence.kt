@@ -153,6 +153,7 @@ internal object NexusPreferenceEvidence {
     private fun bindRatedDescriptor(c:Context,db:android.database.sqlite.SQLiteDatabase,sha:String,score:Int,time:Long,work:NexusPersonalUnderstanding.Work){
         if(work.domain!="Library")correction(c,work,"registry-descriptor:$sha:$time:${hash(work.toString())}",time)
         if(work.domain=="Books"&&score>=0)NexusLiteraryStudy.request(c,sha)
+        if(score>=0)NexusLocalMediaPreference.queue(c,sha,work.domain)
         if(work.domain=="Audio"){
             if(score>=0)queueAcoustic(db,sha,time)
             else db.delete("preference_acoustic_pending","sha=? AND observed_at<=?",arrayOf(sha,time.toString()))
@@ -278,6 +279,7 @@ internal object NexusPreferenceEvidence {
                     correction(c,work,"registry-late-descriptor:${e.sha}:${e.retry}:${hash(work.toString())}",now)
                     if(work.domain=="Books")NexusLiteraryStudy.request(c,e.sha)
                     if(work.domain=="Audio")queueAcoustic(db,e.sha,e.time)
+                    NexusLocalMediaPreference.queue(c,e.sha,work.domain)
                     db.delete("preference_unresolved_ratings","sha256=? AND observed_at=?",arrayOf(e.sha,e.time.toString()))
                     progress=true
                 }else db.execSQL("UPDATE preference_unresolved_ratings SET retry_after=? WHERE sha256=? AND observed_at=?",
@@ -406,6 +408,7 @@ internal object NexusPreferenceEvidence {
         if(!stop())progressed=runCatching{NexusArtworkPreference.syncPersonal(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Artwork representation recovery deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{seedAcousticRevision(c,stop)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{advanceAcoustic(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Acoustic observation deferred",it)}.getOrDefault(false)||progressed
+        if(!stop())progressed=runCatching{idleWork(c,stop){NexusLocalMediaPreference.advance(c,it)}}.onFailure{Log.w("NexusPreferenceEvidence","Local media observation deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{idleWork(c,stop){NexusLiteraryStudy.advance(c,it)}}.onFailure{Log.w("NexusPreferenceEvidence","Literary study deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusPersonalUnderstanding.materializePending(c,8)}.onFailure{Log.w("NexusPreferenceEvidence","Preference Knowledge projection deferred",it)}.getOrDefault(false)||progressed
         progressed

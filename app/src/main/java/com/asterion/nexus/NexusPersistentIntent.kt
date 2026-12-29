@@ -148,9 +148,16 @@ internal object NexusPersistentIntent {
             "REQUIRED_ORIGINAL_NOT_CATALOGUED_OR_UNSUPPORTED"
         }
     }
-    private fun next(c:Context,kind:String):JSONObject?=read(c){db->db.rawQuery("""SELECT body FROM objective WHERE kind=? AND due<=?
-        AND desired='active' ORDER BY CASE origin WHEN 'explicit' THEN 0 ELSE 1 END,due,updated LIMIT 1""",
-        arrayOf(kind,System.currentTimeMillis().toString())).use{if(it.moveToFirst())JSONObject(it.getString(0))else null}}
+    /** Bound each ordinary tick by independent explicit/inferred queues. A
+     * blocked explicit objective may defer without starving unrelated genuine
+     * interests; an inferred objective never displaces the explicit first turn. */
+    private fun next(c:Context,kind:String,origin:String?=null):JSONObject?=read(c){db->
+        val where=if(origin==null)""else " AND origin=?"
+        val args=listOf(kind,System.currentTimeMillis().toString())+listOfNotNull(origin)
+        db.rawQuery("""SELECT body FROM objective WHERE kind=? AND due<=?
+            AND desired='active'$where ORDER BY CASE origin WHEN 'explicit' THEN 0 ELSE 1 END,due,updated,id LIMIT 1""",
+            args.toTypedArray()).use{if(it.moveToFirst())JSONObject(it.getString(0))else null}}
+
     /** The producer's deterministic enqueue is safe before the second
      * journal commits, but actual execution is not. A crash during enrollment
      * can leave a producer row visible before the owner objective binds it or
@@ -167,7 +174,7 @@ internal object NexusPersistentIntent {
         if(!executionBound(row,revision)||row.optString("origin")!="explicit"||row.optBoolean("ownerAdoptedInference")||
             row.optString("kind")!="creative"||row.optString("mode")!="once")return@read null
         val scope=row.getJSONObject("definition").getJSONObject("scope")
-        if(scope.optString("profile")!="E03")return@read null
+        if(scope.optString("profile") !in setOf("E03","E04"))return@read null
         scope.optJSONObject("requiredOriginal")?.let{contract.requiredOriginal(it).wire()}
     }
     fun mayExecute(c:Context,id:String,revision:String):Boolean{
@@ -222,10 +229,28 @@ internal object NexusPersistentIntent {
         if(live.getString("mode")=="maintenance"&&prior?.optString("sha256")==result.optString("sha256")&&prior?.optString("revision")==result.optString("revision")){
             live.put("due",System.currentTimeMillis()+900_000L);save(db,live);return@write false
         }
+        // Preserve the actual outcome of this retry as a scoped observation
+        // for Elysium: the same objective was completed by a different native
+        // producer pair. This is not a matched independent capability test,
+        // causal diagnosis, owner acceptance or permission to train.
+        val verified=JSONObject(result.toString())
+        if(live.optBoolean("automaticRetry")&&live.getString("kind")=="creative"){
+            val previous=db.rawQuery("SELECT generation,receipt FROM outcome WHERE objective=? AND generation=?",
+                arrayOf(live.getString("id"),(generation-1L).toString())).use{
+                if(it.moveToFirst())it.getLong(0) to JSONObject(it.getString(1))else null
+            }
+            previous?.let{(earlier,failed)->
+                val definition=NexusCorpusProtocol.digest(live.getJSONObject("definition"))
+                val producer=failed.optString("producerSha");val idea=failed.optString("ideationProducerSha")
+                val rejected=db.rawQuery("SELECT 1 FROM rejected_attempt WHERE objective=? AND definition=? AND producer=? AND ideation=?",
+                    arrayOf(live.getString("id"),definition,producer,idea)).use{it.moveToFirst()}
+                if(rejected)recoveryWitness(earlier,failed,generation,verified,definition)?.let{verified.put("recovery",it)}
+            }
+        }
         db.insertWithOnConflict("outcome",null,ContentValues().apply{
-            put("objective",live.getString("id"));put("generation",generation);put("receipt",result.toString())
+            put("objective",live.getString("id"));put("generation",generation);put("receipt",verified.toString())
         },SQLiteDatabase.CONFLICT_IGNORE)
-        live.put("receipt",result).put("phase","verified");live.remove("observed");live.remove("expectedReplacement");live.remove("automaticRetry")
+        live.put("receipt",verified).put("phase","verified");live.remove("observed");live.remove("expectedReplacement");live.remove("automaticRetry")
         when(live.getString("mode")){
             "once"->live.put("desired","complete").put("due",0L)
             "recurring"->{
@@ -236,6 +261,39 @@ internal object NexusPersistentIntent {
             else->live.put("generation",Math.addExact(generation,1L)).put("due",System.currentTimeMillis()+900_000L)
         }
         save(db,live);true
+    }
+    /** A changed acquired pair may complete the exact task it previously
+     * failed. This observed downstream consequence is distinct from a new
+     * edition's numerical qualification and from actual owner appreciation. */
+    internal fun recoveryWitness(priorGeneration:Long,prior:JSONObject,generation:Long,next:JSONObject,definition:String):JSONObject?{
+        val before=prior.optString("producerSha");val after=next.optString("producerSha")
+        val earlyIdea=prior.optString("ideationProducerSha");val lateIdea=next.optString("ideationProducerSha")
+        val outcome=next.optJSONObject("result")?:return null
+        val delivery=next.optJSONObject("delivery")?:return null
+        val original=delivery.optString("sha")
+        if(priorGeneration<1||generation<=priorGeneration||generation-priorGeneration!=1L||
+            !NexusCorpusProtocol.sha.matches(definition)||prior.optString("outcome")!="incomplete"||
+            prior.optString("phase")!="unfinished"||next.optString("phase")!="finished"||
+            !next.optBoolean("verifiedRetained")||!next.optBoolean("verifiedCloud")||
+            !NexusCorpusProtocol.sha.matches(before)||!NexusCorpusProtocol.sha.matches(after)||
+            !NexusCorpusProtocol.sha.matches(original)||delivery.optLong("bytes")<=0||
+            (earlyIdea.isNotEmpty()&&!NexusCorpusProtocol.sha.matches(earlyIdea))||
+            (lateIdea.isNotEmpty()&&!NexusCorpusProtocol.sha.matches(lateIdea))||
+            before==after&&earlyIdea==lateIdea||
+            !NexusCorpusProtocol.uuid.matches(prior.optString("id"))||
+            !NexusCorpusProtocol.uuid.matches(next.optString("id"))||prior.optString("id")==next.optString("id")||
+            !NexusCorpusProtocol.uuid.matches(prior.optString("objective"))||prior.optString("objective")!=next.optString("objective")||
+            prior.optString("objectiveRevision")!=priorGeneration.toString()||
+            next.optString("objectiveRevision")!=generation.toString())return null
+        return JSONObject().put("schema","nexus.objective-recovery/1").put("definitionDigest",definition)
+            .put("priorGeneration",priorGeneration).put("generation",generation)
+            .put("priorWork",prior.optString("id")).put("work",next.optString("id"))
+            .put("priorProducer",before).put("producer",after)
+            .put("priorIdeation",earlyIdea).put("ideation",lateIdea)
+            .put("failedOutcomeDigest",NexusCorpusProtocol.digest(prior))
+            .put("nativeResultDigest",NexusCorpusProtocol.digest(outcome)).put("verifiedOriginal",original)
+            .put("outcome","same-objective-completed").put("independentQualification",false)
+            .put("causalClaim",false).put("ownerAccepted",false)
     }
     /** A terminal failure is a real observation, not a successfully
      * completed objective. Revisit only when a genuinely different acquired
@@ -296,7 +354,25 @@ internal object NexusPersistentIntent {
      * enqueueObjective uses the same generation ID, never a new project.
      * A stale generation cannot commit a receipt after correction. */
     fun advanceCreative(c:Context,signal:CancellationSignal):Boolean{
-        val row=next(c,"creative")?:return discoverInferred(c,signal)
+        var changed=false
+        // Each stream has a turn even while the other has work pending. This
+        // does not change producer selection, owner scope or execution grants.
+        for(origin in listOf("explicit","inferred")){
+            signal.throwIfCanceled()
+            val row=next(c,"creative",origin)?:continue
+            val progressed=try{advanceCreativeObjective(c,row,signal)}
+            catch(cancel:OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();deferred(c,row,"producer-unavailable",15);false}
+            changed=progressed||changed
+        }
+        signal.throwIfCanceled()
+        // Opportunity discovery runs even when another objective remains
+        // active; the scanner already excludes each continuously busy profile.
+        val found=try{discoverInferred(c,signal)}
+        catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();false}
+        return changed||found||next(c,"creative")!=null
+    }
+    private fun advanceCreativeObjective(c:Context,row:JSONObject,signal:CancellationSignal):Boolean{
         signal.throwIfCanceled()
         val id=row.getString("id");val generation=row.getLong("generation").toString()
         val scope=row.getJSONObject("definition").getJSONObject("scope")
@@ -481,20 +557,34 @@ internal object NexusPersistentIntent {
         write(c){db->
             proposal?.let{row->if(load(db,row.getString("id"))==null){save(db,row);created=true}}
             db.insertWithOnConflict("interest_scan",null,ContentValues().apply{
-                val finished=snapshot.isNull("nextOffset")
-                put("profile",authority+":"+profile);put("revision",if(finished)actual else startRevision);put("offset",if(finished)0 else snapshot.getInt("nextOffset"))
+                // A proposal consumes only one eligible conclusion. The
+                // subsequent turn reopens this page after that profile is
+                // free and skips the deterministic existing objective, rather
+                // than losing the unexamined tail of the page indefinitely.
+                val finished=proposal==null&&snapshot.isNull("nextOffset")
+                put("profile",authority+":"+profile);put("revision",if(finished)actual else startRevision)
+                put("offset",if(proposal!=null)offset else if(finished)0 else snapshot.getInt("nextOffset"))
                 // A changing evidence set gets a later bounded pass; it
                 // never forces the current traversal back to the first page.
                 put("checked",System.currentTimeMillis());put("complete",if(finished&&startRevision==actual)1 else 0)
             },SQLiteDatabase.CONFLICT_REPLACE)
         }
-        return created
+        // Advancing the actual bounded preference frontier is progress even
+        // without a proposal. Drain eligible pages during the idle slice.
+        return created||proposal==null
     }
     /** Character requests enroll only exact current local observations in
      * ordinary Knowledge maintenance. Completion requires an actual matching
      * retained revision and independently observed downstream use. */
     fun advanceKnowledge(c:Context,signal:CancellationSignal):Boolean{
         val row=next(c,"character")?:return false
+        signal.throwIfCanceled()
+        val progressed=try{advanceCharacterObjective(c,row,signal)}
+        catch(cancel:OperationCanceledException){throw cancel}
+        catch(_:Exception){signal.throwIfCanceled();deferred(c,row,"source-unavailable",15);false}
+        return progressed||next(c,"character")!=null
+    }
+    private fun advanceCharacterObjective(c:Context,row:JSONObject,signal:CancellationSignal):Boolean{
         val scope=row.getJSONObject("definition").getJSONObject("scope")
         val series=scope.getString("series");val character=scope.getString("character")
         signal.throwIfCanceled()

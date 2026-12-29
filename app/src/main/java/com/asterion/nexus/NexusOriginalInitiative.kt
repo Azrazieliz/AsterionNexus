@@ -228,7 +228,7 @@ internal object NexusOriginalInitiative {
                          signal:CancellationSignal,writingKind:String?=null,requiredOriginal:JSONObject?=null):String{
         require(objectiveId.isNotBlank()&&revision.isNotBlank()&&profile in profiles&&brief.isNotBlank())
         if(writingKind!=null)require(profile=="E07"&&NexusWritingCreative.Kind.read(writingKind).wire==writingKind)
-        if(requiredOriginal!=null){require(profile=="E03");requireReferenceShape(requiredOriginal)}
+        if(requiredOriginal!=null){require(profile in setOf("E03","E04"));requireReferenceShape(requiredOriginal)}
         val id=UUID.nameUUIDFromBytes(p.utf8(p.canonical(JSONObject().put("objective",objectiveId).put("revision",revision)))).toString()
         load(c,id)?.let{work->
             require(work.getString("objective")==objectiveId&&work.getString("objectiveRevision")==revision&&work.getString("profile")==profile&&
@@ -396,7 +396,7 @@ internal object NexusOriginalInitiative {
     private fun sameReference(a:JSONObject?,b:JSONObject?)=if(a==null||b==null)a==null&&b==null else p.same(a,b)
     private fun referenceCurrent(c:Context,w:JSONObject):Boolean{
         val exact=w.optJSONObject("requiredOriginal")?:return false
-        if(w.optString("profile")!="E03"||!w.has("explicitBrief")||!w.has("objective")||!objectiveCurrent(c,w))return false
+        if(w.optString("profile") !in setOf("E03","E04")||!w.has("explicitBrief")||!w.has("objective")||!objectiveCurrent(c,w))return false
         return runCatching{
             requireReferenceShape(exact)
             sameReference(exact,NexusPersistentIntent.requiredOriginal(c,w.getString("objective"),w.getString("objectiveRevision")))
@@ -405,14 +405,15 @@ internal object NexusOriginalInitiative {
     /** An acquisition necessity is the still-current, exact owner-authorized
      * source requirement of a native job waiting for that original. */
     fun exactReferenceNeed(c:Context,project:String,revision:String,workId:String):JSONObject?{
-        val active=read(c){db->rows(db,"project=? AND profile='E03' AND phase='await-reference'",arrayOf(project))}
+        val active=read(c){db->rows(db,"project=? AND profile IN ('E03','E04') AND phase='await-reference'",arrayOf(project))}
         val w=active.singleOrNull{row->row.optString("objectiveRevision")==revision&&
             row.optJSONObject("requiredOriginal")?.optString("work")==workId&&referenceCurrent(c,row)}?:return null
         val required=w.getJSONObject("requiredOriginal")
         val verified=w.optJSONObject("referenceAdmission")?:return null
         val selected=binding(c,w,"producer")
+        val profile=w.getString("profile")
         if(verified.optString("producer")!=selected.sha||verified.optString("revision")!=selected.revision||
-            verified.optInt("views")<=0||!runCatching{NexusControlAssetWork.general(c,"E03")==selected}.getOrDefault(false))return null
+            verified.optInt("views")<=0||!runCatching{NexusControlAssetWork.general(c,profile)==selected}.getOrDefault(false))return null
         when(NexusRasterSurvey.originalStatus(c,required.getString("sha256"),required.getLong("bytes"),CancellationSignal())){
             NexusRasterSurvey.OriginalStatus.EXACT->return null
             // A pending reference must survive uncertainty. The existing
@@ -421,7 +422,7 @@ internal object NexusOriginalInitiative {
             NexusRasterSurvey.OriginalStatus.ABSENT,NexusRasterSurvey.OriginalStatus.DAMAGED->Unit
         }
         // Hashing a large damaged original may outlast an owner change.
-        if(!referenceCurrent(c,w)||!runCatching{NexusControlAssetWork.general(c,"E03")==selected}.getOrDefault(false))return null
+        if(!referenceCurrent(c,w)||!runCatching{NexusControlAssetWork.general(c,profile)==selected}.getOrDefault(false))return null
         return p.copy(required)
     }
     fun isExactReferenceNeed(c:Context,project:String,revision:String,workId:String):Boolean=exactReferenceNeed(c,project,revision,workId)!=null
@@ -440,15 +441,31 @@ internal object NexusOriginalInitiative {
         // An acquired ordinary reference-consuming native edition must
         // exist BEFORE a discretionary external source request is justified.
         val selected=binding(c,w,"producer")
-        if(producer(c,"E03",signal)!=selected){
-            phase(c,w,"unfinished","Selected Geometry edition changed before source acquisition");return true
+        val profile=w.getString("profile")
+        if(producer(c,profile,signal)!=selected){
+            phase(c,w,"unfinished","Selected visual edition changed before source acquisition");return true
         }
-        val edition=try{NexusVisualKnowledge.read(c,selected,signal){native->NexusGeometryProduction.edition(native,selected,1,true)}}
-        catch(e:OperationCanceledException){throw e}
-        catch(_:Exception){signal.throwIfCanceled();delay(c,w,"Current Geometry edition cannot prove an acquired reference input",30);return false}
-        val shape=checkNotNull(edition.referenceShape)
-        val admission=JSONObject().put("producer",selected.sha).put("revision",selected.revision).put("operation",edition.operation)
-            .put("views",shape.views).put("width",shape.width).put("height",shape.height)
+        val admission=try{NexusVisualKnowledge.read(c,selected,signal){native->
+            val result=JSONObject().put("producer",selected.sha).put("revision",selected.revision)
+            if(profile=="E03"){
+                val edition=NexusGeometryProduction.edition(native,selected,1,true)
+                val shape=checkNotNull(edition.referenceShape)
+                result.put("operation",edition.operation).put("views",shape.views).put("width",shape.width).put("height",shape.height)
+            }else{
+                require(profile=="E04")
+                val info=JSONObject(native.request(JSONObject().put("method","nativeAnimationSequence").put("mode","inspect")
+                    .put("studioControls",true).put("expected",selected.revision).toString()))
+                require(info.getString("schema")=="asterion.e04-window/1"&&info.getString("revision")==selected.revision&&
+                    info.getString("namespace")==selected.namespace&&!info.getBoolean("qualityAccepted")&&
+                    info.getInt("frames")>=4&&info.getInt("contextCapacity")>2&&info.getInt("width")>0&&info.getInt("height")>0)
+                // The ordinary learned Animation route samples exact original keys
+                // into its native opening window. Admission pins that actual
+                // acquired layout, not a purported result or quality guarantee.
+                result.put("operation","nativeAnimationSequence").put("views",1).put("width",info.getInt("width"))
+                    .put("height",info.getInt("height")).put("frames",info.getInt("frames"))
+            }
+        }}catch(e:OperationCanceledException){throw e}
+        catch(_:Exception){signal.throwIfCanceled();delay(c,w,"Current visual edition cannot prove an acquired reference input",30);return false}
         if(!sameReference(w.optJSONObject("referenceAdmission"),admission)){
             w.put("referenceAdmission",admission);put(c,w)
         }
@@ -513,7 +530,7 @@ internal object NexusOriginalInitiative {
                             NexusRasterSurvey.OriginalStatus.ABSENT,NexusRasterSurvey.OriginalStatus.DAMAGED->Unit
                         }
                         val requested=store.requestProjectReference(r.getString("work"),w.getString("project"),w.getString("objectiveRevision"),
-                            "Exact current Geometry owner-selected appearance source "+sha)
+                            "Exact current "+profile+" owner-selected appearance source "+sha)
                         if(requested)NexusDownloadV11Runtime.kick(c)
                         delay(c,w,if(requested)"Exact required original requested; awaiting verified Library publication"else "Exact reference acquisition not established",15)
                         return false
@@ -526,11 +543,13 @@ internal object NexusOriginalInitiative {
         w.put("referenceOriginal",acquired.json())
         val job=w.optString("job")
         if(job.isNotBlank()){
-            val admitted=checkNotNull(NexusGeometryJobs.read(c,job));val request=admitted.getJSONObject("request")
-            require(p.same(request.getJSONArray("originalReferences").getJSONObject(0),acquired.json())&&request.getJSONArray("originalReferences").length()==1)
+            val admitted=checkNotNull(if(profile=="E03")NexusGeometryJobs.read(c,job)else NexusAnimationStudioJobs.read(c,job))
+            requireReferenceJob(c,profile,selected,admitted,acquired)
             phase(c,w,"await-output","Exact reference recovered; continuing the same native request")
-            if(admitted.getString("state") in setOf("paused","blocked"))NexusGeometryJobs.resume(c,job)
-        }else phase(c,w,"dispatch","Exact required original verified and retained for native Geometry")
+            if(admitted.getString("state") in setOf("paused","blocked")){
+                if(profile=="E03")NexusGeometryJobs.resume(c,job)else NexusAnimationStudioJobs.resume(c,job)
+            }
+        }else phase(c,w,"dispatch","Exact required original verified and retained for native visual production")
         return true
     }
     fun completed(c:Context,after:Long,limit:Int):List<JSONObject>{
@@ -613,6 +632,41 @@ internal object NexusOriginalInitiative {
                 }
             }
         }
+    /** Compare autonomous concepts against previously retained exact native
+     * concepts in the same discipline. Owner instructions and external
+     * reference text are not used as originality history. */
+    private fun reusedConcept(c:Context,w:JSONObject,idea:JSONObject,signal:CancellationSignal):String?{
+        val literal=idea.getString("text");val digest=idea.getString("literalSha256")
+        val sample=NexusOriginalNovelty.signature(literal)
+        var after=""
+        while(true){
+            signal.throwIfCanceled()
+            val page=read(c){rows(it,"profile=? AND phase='finished' AND id>?",arrayOf(w.getString("profile"),after),"id","24")}
+            if(page.isEmpty())return null
+            for(prior in page){
+                signal.throwIfCanceled()
+                if(prior.has("explicitBrief")||prior.has("derivedBrief")||!prior.has("selected")||!prior.has("ideation"))continue
+                val old=runCatching{chosen(prior)}.getOrNull()?:continue
+                val text=old.optString("text");val oldDigest=old.optString("literalSha256")
+                if(!old.optBoolean("complete")||text.isBlank()||p.digest(text)!=oldDigest)continue
+                if(digest==oldDigest||NexusOriginalNovelty.substantiallyRepeated(sample,NexusOriginalNovelty.signature(text)))
+                    return prior.getString("id")
+            }
+            after=page.last().getString("id")
+        }
+    }
+    private fun priorDirection(c:Context,w:JSONObject):String? {
+        // Only recent authored proposals are supplied as a contrast to the
+        // actual native ideator; exact/full history is checked separately.
+        val prior=read(c){rows(it,"profile=? AND id<>? AND phase IN ('finished','unfinished')",
+            arrayOf(w.getString("profile"),w.getString("id")),"updated DESC","8")}
+            .firstOrNull{!it.has("explicitBrief")&&!it.has("derivedBrief")&&it.has("ideation")&&
+                (it.optJSONArray("ideas")?.length()?:0)>0}?:return null
+        val idea=if(prior.has("selected"))chosen(prior)else prior.optJSONArray("ideas")?.optJSONObject(0)?:return null
+        val literal=idea.optString("text")
+        if(literal.isBlank()||p.digest(literal)!=idea.optString("literalSha256"))return null
+        return literal
+    }
     private fun ideate(c:Context,w:JSONObject,signal:CancellationSignal):Boolean{
         val ideas=w.getJSONArray("ideas")
         if(ideas.length()<2){
@@ -644,14 +698,27 @@ internal object NexusOriginalInitiative {
                     if(learned!="[]")append("\nOptional supported preference directions. Conditional combinations apply only together; do not treat them as unrelated global preferences: ").append(learned)
                 }
                 append("\nCoherence and originality come first. Give the actual compact concept or literal monologue in English.")
+                if(continuity==null){
+                    val old=priorDirection(c,w)
+                    val hint="\nDo not repeat or merely rename this earlier original concept; originate a materially different premise, structure and effect: "
+                    if(old!=null&&p.utf8(toString()+hint+old).size<=NexusIntegratedExecutables.writingWindow(c).first/2)
+                        append(hint).append(old)
+                }
             }
             ideas.put(nativeIdea(c,binding(c,w,"ideation"),brief,signal));w.put("ideas",ideas);put(c,w);return true
         }
-        val candidates=(0 until ideas.length()).filter{ideas.getJSONObject(it).getBoolean("complete")}
+        val complete=(0 until ideas.length()).filter{ideas.getJSONObject(it).getBoolean("complete")}
             .distinctBy{ideas.getJSONObject(it).getString("literalSha256")}
+        val reused=complete.mapNotNull{i->reusedConcept(c,w,ideas.getJSONObject(i),signal)?.let{i to it}}.toMap()
+        val candidates=complete.filter{it !in reused}
+        if(reused.isNotEmpty())w.put("reusedConcepts",JSONArray(reused.map{(index,prior)->
+            JSONObject().put("index",index).put("priorWork",prior).put("test","exact-or-substantial-lexical-repetition")
+        }))
         if(candidates.isEmpty()){
-            failure(c,w,"native-idea-incomplete",JSONObject().put("ideas",ideas))
-            phase(c,w,"unfinished","Both native concept proposals incomplete; no completion asserted");return true
+            failure(c,w,if(reused.isEmpty())"native-idea-incomplete" else "native-idea-repetition",
+                JSONObject().put("ideas",ideas).put("reused",w.optJSONArray("reusedConcepts")))
+            phase(c,w,"unfinished",if(reused.isEmpty())"Both native concept proposals incomplete; no completion asserted"
+                else "No complete distinct native concept established; repetitive proposals retained");return true
         }
         // Independently observed structural suitability, not rating or
         // artistic acceptance. Native semantic evidence only participates
@@ -784,26 +851,46 @@ internal object NexusOriginalInitiative {
         // distinct planned directions is not independently established as a
         // finished novel. Attempt an exact corrective revision, preserving
         // all unrelated prose and any usable predecessor.
-        fun repeated(result:JSONObject,sourcePlan:NexusWritingSequence.Plan):List<Int>{
+        var assessedSha=""
+        var assessedIssues=emptyList<Int>()
+        fun repeated(result:JSONObject,sourcePlan:NexusWritingSequence.Plan,artifact:NexusIntegratedResults.Saved):List<Int>{
+            if(artifact.sha==assessedSha)return assessedIssues
             if(request.kind!=NexusWritingCreative.Kind.NOVEL)return emptyList()
             val sections=NexusWritingSequence.effectiveSections(result)
             if(sourcePlan.outline.size!=sections.size)return emptyList()
-            val prior=mutableMapOf<String,String>()
-            return sections.indices.filter{i->
+            val draft=NexusWritingEditorial.open(c,artifact,signal)
+            require(draft.sections.size==sections.size)
+            val priorDigests=mutableMapOf<String,String>()
+            val priorSamples=mutableListOf<Pair<String,Set<Long>>>()
+            val issues=mutableListOf<Int>()
+            for(i in sections.indices){
+                signal.throwIfCanceled()
                 val digest=sections[i].getString("literalSha256");val direction=sourcePlan.outline[i].digest
-                val first=prior.putIfAbsent(digest,direction)
-                first!=null&&first!=direction
+                val first=priorDigests.putIfAbsent(digest,direction)
+                val sketch=NexusOriginalNovelty.Sketch()
+                var part=0L
+                var parts:Long
+                do{
+                    val page=draft.page(i,part,signal)
+                    parts=page.parts;sketch.consume(page.text);part++
+                }while(part<parts)
+                val sample=sketch.finish()
+                if(first!=null&&first!=direction||priorSamples.any{(other,words)->other!=direction&&
+                        NexusOriginalNovelty.substantiallyRepeated(words,sample)})issues.add(i)
+                priorSamples.add(direction to sample)
             }
+            assessedSha=artifact.sha;assessedIssues=issues
+            return issues
         }
         while(plan.outline.all{it.complete}){
             signal.throwIfCanceled()
             val old=NexusWritingSequence.effectiveSections(record)
             val incomplete=old.indexOfFirst{!it.getBoolean("complete")}
-            val duplicates=repeated(record,plan)
+            val duplicates=repeated(record,plan,saved)
             val target=if(incomplete>=0)incomplete else duplicates.firstOrNull()?:break
             if(edits.length()>0&&!edits.getJSONObject(edits.length()-1).getBoolean("improved"))break
             val correction=if(incomplete>=0)"Finish this incomplete section and resolve its actual narrative development. Preserve prior events, character knowledge, continuity and originally planned conclusion."
-                else "This entire section duplicates another section planned for a different narrative purpose. Develop this section's own intended events and consequences instead. Preserve established facts, character information and unrelated prose."
+                else "This section repeats substantial wording from another section planned for a different narrative purpose. Develop this section's own intended events and consequences instead. Preserve established facts, character information and unrelated prose."
             val revised=NexusWritingSequence.ExactPassage(NexusWritingSequence.Parent.from(saved),plan,target+1).revision(correction,carry=true)
             val candidate=try{NexusWritingSequence.runOriginal(c,pin,project,revised,signal){}}
             catch(e:OperationCanceledException){throw e}
@@ -815,16 +902,17 @@ internal object NexusOriginalInitiative {
             val observed=exactWriting(c,pin,candidate,project,signal)
             val sections=NexusWritingSequence.effectiveSections(candidate)
             val noLoss=sections.size==old.size&&old.indices.none{old[it].getBoolean("complete")&&!sections[it].getBoolean("complete")}
-            val improved=noLoss&&candidate.optInt("unresolvedContinuity")<=record.optInt("unresolvedContinuity")&&
+            val revisedDuplicates=repeated(candidate,revised,observed)
+            val improved=noLoss&&revisedDuplicates.size<=duplicates.size&&candidate.optInt("unresolvedContinuity")<=record.optInt("unresolvedContinuity")&&
                 if(incomplete>=0)sections.count{it.getBoolean("complete")}>old.count{it.getBoolean("complete")}||candidate.getBoolean("complete")
-                else candidate.getBoolean("complete")&&repeated(candidate,revised).size<duplicates.size
+                else candidate.getBoolean("complete")&&revisedDuplicates.size<duplicates.size
             edits.put(JSONObject().put("parent",saved.sha).put("plan",candidate.getString("plan")).put("sha",observed.sha)
                 .put("improved",improved).put("reason",if(incomplete>=0)"incomplete"else "repeated-section"))
             w.put("edits",edits);put(c,w)
             if(!improved)break
             plan=revised;record=candidate;saved=observed
         }
-        val unresolvedRepeat=repeated(record,plan).isNotEmpty()
+        val unresolvedRepeat=repeated(record,plan,saved).isNotEmpty()
         if(!record.getBoolean("complete")||unresolvedRepeat){
             w.put("result",output(saved))
             failure(c,w,if(unresolvedRepeat)"writing-repeated-sections"else "writing-native-incomplete",
@@ -916,9 +1004,9 @@ internal object NexusOriginalInitiative {
         checkInitiative(c,id,signal)
         val selected=binding(c,w,"producer")
         val reference=if(w.has("requiredOriginal")){
-            require(profile=="E03"&&referenceCurrent(c,w))
+            require(profile in setOf("E03","E04")&&referenceCurrent(c,w))
             val exact=retainedReference(c,w,signal)
-            if(exact==null){phase(c,w,"await-reference","Exact required original needs recovery before native Geometry");return true}
+            if(exact==null){phase(c,w,"await-reference","Exact required original needs recovery before native visual production");return true}
             require(p.same(exact.json(),w.getJSONObject("referenceOriginal")));listOf(exact)
         }else emptyList()
         val existingJob=when(profile){
@@ -937,7 +1025,7 @@ internal object NexusOriginalInitiative {
                     originalInitiative=id,originalBrief=brief)
             "E03"->NexusGeometryJobs.enqueue(c,project,knowledge,signal,instruction=brief,originals=reference,originalInitiative=id,originalProducer=selected)
             "E04"->NexusAnimationStudioJobs.enqueue(c,project,NexusAnimationStudioPlan.Mode.PLANNED,brief,
-                    knowledge.filterNot(NexusResponsiveMotion::accepts),emptyList(),8,24,false,NexusAnimationStudioPlan.Format.VIDEO,emptyList(),signal,
+                    knowledge.filterNot(NexusResponsiveMotion::accepts),reference,8,24,false,NexusAnimationStudioPlan.Format.VIDEO,emptyList(),signal,
                     originalInitiative=id,originalProducer=selected)
             else->error("Unknown original profile")
         }
@@ -947,9 +1035,27 @@ internal object NexusOriginalInitiative {
         val request=admitted.getJSONObject("request")
         require(request.getString("originalInitiative")==id&&request.getString("project")==project)
         require(request.getString("producer")==w.getString("producer")){"The admitted original job producer differs from the frozen initiative edition"}
-        if(reference.isNotEmpty())require(request.getJSONArray("originalReferences").length()==1&&p.same(request.getJSONArray("originalReferences").getJSONObject(0),reference.single().json()))
+        if(reference.isNotEmpty())requireReferenceJob(c,profile,selected,admitted,reference.single())
         w.put("job",job);phase(c,w,"await-output","Ordinary resumable native job dispatched");return true
     }
+    private fun requireReferenceJob(c:Context,profile:String,selected:NexusPrivateReviewSource.Binding,job:JSONObject,source:E04Original){
+        val request=job.getJSONObject("request")
+        if(profile=="E03"){
+            val refs=request.getJSONArray("originalReferences")
+            require(refs.length()==1&&p.same(refs.getJSONObject(0),source.json()))
+        }else{
+            require(profile=="E04")
+            val take=NexusAnimationTakes.read(NexusAnimationTakes.base(c,selected),checkNotNull(NexusAnimationStudioJobs.takeKey(job)))
+            require(take.shots.flatMap{it.originalKeys}.map{it.original}.distinct()==listOf(source))
+        }
+    }
+    private fun animationReferenceConsumed(w:JSONObject,sequence:NexusAnimationResult):Boolean{
+        val exact=w.optJSONObject("requiredOriginal")?:return true
+        val source=E04Original.read(w.getJSONObject("referenceOriginal"))
+        if(source.sha!=exact.getString("sha256")||source.bytes!=exact.getLong("bytes"))return false
+        return NexusExactAnimationReference.consumed(source,sequence.take,sequence.record)
+    }
+
     private fun geometryReferenceConsumed(c:Context,w:JSONObject,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):Boolean{
         val exact=w.optJSONObject("requiredOriginal")?:return true
         val source=w.optJSONObject("referenceOriginal")?:return false
@@ -975,7 +1081,7 @@ internal object NexusOriginalInitiative {
             job.getJSONObject("request").optString("originalInitiative")==w.getString("id")&&
             job.getJSONObject("request").getString("producer")==w.getString("producer"))
         if(job.getString("state")!="complete"){
-            if(profile=="E03"&&w.has("requiredOriginal")&&job.getString("state")=="blocked"&&retainedReference(c,w,signal)==null){
+            if(profile in setOf("E03","E04")&&w.has("requiredOriginal")&&job.getString("state")=="blocked"&&retainedReference(c,w,signal)==null){
                 phase(c,w,"await-reference","Exact required native original unavailable; reopening source before resume");return true
             }
             if(profile in setOf("E01","E02")&&job.getString("state")=="blocked"&&job.has("technicalFailure")){
@@ -1087,6 +1193,11 @@ internal object NexusOriginalInitiative {
                 val target=checkNotNull(NexusAnimationStudioJobs.result(c,job,signal))
                 val sequence=NexusIntegratedResults.sequence(c,target.pin,target.plan)
                 require(sequence.saved==saved)
+                if(!animationReferenceConsumed(w,sequence)){
+                    failure(c,w,"animation-required-original-not-consumed",JSONObject().put("job",id).put("output",saved.sha))
+                    phase(c,w,"unfinished","Native Animation did not prove actual required original consumption; unqualified output retained privately")
+                    return true
+                }
                 val history=w.optJSONArray("animationCorrections")?:JSONArray()
                 val selected=if(w.has("explicitBrief"))sequence else NexusOriginalAnimationCorrection.correct(c,target.pin,sequence,
                     job.getJSONObject("request"),w.getString("id"),history,signal){

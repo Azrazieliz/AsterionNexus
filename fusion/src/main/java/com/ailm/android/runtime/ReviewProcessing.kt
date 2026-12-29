@@ -1,5 +1,9 @@
 package com.ailm.android.runtime
 
+/** Same exact source-revision witness used by native Review and read-only
+ * autonomous unresolved-subject retrieval. */
+fun exactReviewSourceRevision(image:Int,pin:StandaloneRuntime.NexusRatingSource?):String?=ReviewProcessing.revision(image,pin)
+
 /** A processing notice describes unfinished work. It is not a recognition
  * proposal, a filing permission or an instruction to learn owner preferences. */
 internal object ReviewProcessing {

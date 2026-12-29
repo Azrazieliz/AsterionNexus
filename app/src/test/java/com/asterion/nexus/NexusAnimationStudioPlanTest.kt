@@ -7,6 +7,18 @@ import org.junit.Test
 class NexusAnimationStudioPlanTest {
     private fun original(id:Char)=E04Original(id.toString().repeat(64),100,512,512,"image/png")
     private fun knowledge(id:Char,role:String,title:String)=JSONObject().put("namespace",java.util.UUID.randomUUID().toString()).put("sha256",id.toString().repeat(64)).put("profile",role).put("title",title)
+    @Test fun requiredOriginalMustHaveExactMeasuredOpeningKey(){
+        val source=original('a')
+        val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,"Begin.\n\nContinue.",emptyList(),listOf(source),8,24,false)
+        fun record(digest:String,plate:String)=JSONObject().put("shotEvidence",org.json.JSONArray(take.shots.map{shot->
+            JSONObject().put("id",shot.id).apply{if(shot.originalKeys.isNotEmpty())put("originalKeys",org.json.JSONArray(
+                shot.originalKeys.map{key->JSONObject().put("frame",key.frame).put("source",digest).put("plate",plate)}))}
+        }))
+        assertTrue(NexusExactAnimationReference.consumed(source,take,record(source.sha,"b".repeat(64))))
+        assertFalse(NexusExactAnimationReference.consumed(source,take,record("c".repeat(64),"b".repeat(64))))
+        assertFalse(NexusExactAnimationReference.consumed(source,take,record(source.sha,"missing")))
+        assertFalse(NexusExactAnimationReference.consumed(original('d'),take,record(source.sha,"b".repeat(64))))
+    }
     @Test fun exactLongFormClockAndAuthoredPlanAreRetained(){
         val plan="First scene: arrive in the city.\n\nSecond scene: meet a friend.\n\nFinal scene: depart."
         val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,plan,listOf(knowledge('a',"K01","Character")),listOf(original('b'),original('c')),1440,24,false)

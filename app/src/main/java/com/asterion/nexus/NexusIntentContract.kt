@@ -50,7 +50,7 @@ internal object NexusIntentContract {
                         // Specific current owner-requested work only. A
                         // recurring objective cannot become a standing
                         // authorization to acquire disliked references.
-                        require(profile=="E03"&&mode=="once")
+                        require(profile in setOf("E03","E04")&&mode=="once")
                         put("requiredOriginal",requiredOriginal(scope.getJSONObject("requiredOriginal")).wire())
                     }
                     if(scope.has("writingKind")){

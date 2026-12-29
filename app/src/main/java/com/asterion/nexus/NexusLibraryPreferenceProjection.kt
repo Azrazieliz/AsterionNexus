@@ -121,6 +121,7 @@ internal object NexusLibraryPreferenceProjection {
      * the existing held-out qualification feasible. This is acquisition of
      * factual descriptors, not training from an unrated work's prediction. */
     private fun studyDomains(c:Context):Set<String> = buildSet {
+        addAll(NexusLocalMediaPreference.supportedDomains(c))
         if(NexusPersonalUnderstanding.ratedSupport(c,"Books")>=8)add("books")
         if(NexusPersonalUnderstanding.ratedSupport(c,"Audio",NexusPersonalAcousticPreference.SPACE,
                 NexusPersonalAcousticPreference.REVISION)>=8)add("audio")
@@ -133,6 +134,7 @@ internal object NexusLibraryPreferenceProjection {
                 NexusLiteraryStudy.request(c,sha)
             }
             "audio"->if(NexusPersonalUnderstanding.ownerRating(c,work)==null)NexusPreferenceEvidence.queueUnratedAcoustic(c,sha)
+            else->NexusLocalMediaPreference.queue(c,sha,domain)
         }
     }
     /** Once a domain first has usable genuine support, visit only its
@@ -179,6 +181,23 @@ internal object NexusLibraryPreferenceProjection {
         return true
     }
 
+    /** One incremental replay of rated existing local video/GLB candidates;
+     * the dirty path independently rechecks source, current rating and domain. */
+    private fun seedLocalMedia(db:SQLiteDatabase):Boolean{
+        val name="local-media-observation-v1"
+        val cursor=db.rawQuery("SELECT cursor FROM preference_library_study_cursor WHERE domain=?",arrayOf(name)).use{r->if(r.moveToFirst())r.getString(0)else ""}
+        if(cursor=="DONE")return false
+        val rows=db.rawQuery("""SELECT DISTINCT r.sha256 FROM file_ratings r JOIN originals o ON o.sha256=r.sha256
+            WHERE r.sha256>? AND (o.mime LIKE 'video/%' OR o.mime='model/gltf-binary') ORDER BY r.sha256 LIMIT 32""",arrayOf(cursor)).use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
+        db.beginTransactionNonExclusive()
+        try{
+            for(sha in rows)db.execSQL("INSERT OR IGNORE INTO preference_library_dirty(sha) VALUES(?)",arrayOf(sha))
+            db.execSQL("INSERT OR REPLACE INTO preference_library_study_cursor(domain,cursor) VALUES(?,?)",arrayOf(name,rows.lastOrNull()?:"DONE"))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return true
+    }
+
     fun advance(c:Context,stop:()->Boolean):Boolean {
         if(stop())return false
         NexusRegistry(c).retainedResultIndex().use{h->
@@ -189,6 +208,7 @@ internal object NexusLibraryPreferenceProjection {
             if(!stop())progress=backfillStudy(c,db,study,stop)||progress
             if(!stop())progress=bootstrap(db)||progress
             if(!stop())progress=seedPlainBooks(db)||progress
+            if(!stop())progress=seedLocalMedia(db)||progress
             val rows=db.rawQuery("SELECT sha,revision FROM preference_library_dirty WHERE retry_after<=? ORDER BY revision LIMIT 24",
                 arrayOf(System.currentTimeMillis().toString())).use{r->buildList{while(r.moveToNext())add(r.getString(0) to r.getLong(1))}}
             for((sha,token) in rows){
@@ -212,6 +232,7 @@ internal object NexusLibraryPreferenceProjection {
                             if(NexusPersonalUnderstanding.ownerRating(c,checkNotNull(work))!=null||
                                 (uncertain&&domain in study))requestStudy(c,sha,domain)
                         }else if(uncertain&&domain in study)requestStudy(c,sha,domain)
+                        else if(domain!="audio"&&NexusPersonalUnderstanding.ownerRating(c,checkNotNull(work))!=null)requestStudy(c,sha,domain)
                     }
                     if(terms!=null&&NexusPersonalUnderstanding.dependencyRevision(c,checkNotNull(work))!=dep)continue
                     db.beginTransactionNonExclusive()

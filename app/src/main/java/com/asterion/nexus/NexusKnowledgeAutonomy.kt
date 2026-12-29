@@ -144,7 +144,7 @@ internal object NexusKnowledgeAutonomy {
                 catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){false}
             val turns=c.getSharedPreferences("nexus-knowledge-autonomy-turn",Context.MODE_PRIVATE)
             val domainTurn=turns.getInt("domain",0)
-            check(turns.edit().putInt("domain",(domainTurn+1)%5).commit())
+            check(turns.edit().putInt("domain",(domainTurn+1)%6).commit())
             if(domainTurn==1&&NexusObservedKnowledgeDiscovery.runSlice(c,signal))return true
             if(domainTurn==2){
                 val found=try{NexusObservedArtistDiscovery.discover(c,signal)}
@@ -153,6 +153,7 @@ internal object NexusKnowledgeAutonomy {
             }
             if(domainTurn==3&&NexusOriginalCharacterDesign.runSlice(c,signal))return true
             if(domainTurn==4&&NexusObservedTaxonomyDiscovery.runSlice(c,signal))return true
+            if(domainTurn==5&&NexusUnknownSubjectDiscovery.runSlice(c,signal))return true
             return LocalDatabase(c).use{db->
                 val needs=NexusCharacterNeeds(db);needs.install()
                 val scanned=needs.discover(128)||observations
@@ -224,7 +225,18 @@ internal object NexusKnowledgeAutonomy {
                         after=batch.maxOfOrNull{it.image}?:after
                     }while(batch.isNotEmpty()&&selected.size<2)
                     if(selected.isEmpty()){
-                        needs.finish(need,"awaiting-evidence",need.namespace,history,"No new exact usable original",null)
+                        // A roster-only need can already have an independently
+                        // maintained K01 link. Resolve it without requiring a
+                        // Library image merely to discover an existing file.
+                        val retained=saved?:NexusK07Transfer.characterLookup(c,need.character,need.series,signal,exactIds=true)
+                            .singleOrNull()?.getJSONObject("character")?.let(NexusKnowledgeQuestions::characterLink)
+                            ?.let{NexusKnowledgeFiles.resolveAssociatedCharacter(c,it,signal)}
+                            ?.let{NexusKnowledgeFiles.current(c,it.getString("namespace"))}
+                            ?.takeUnless{contradicted(c,it,signal)}
+                        if(retained!=null){
+                            needs.finish(need,"existing",retained.getString("namespace"),history,
+                                "Current signed Character retained; additional exact view evidence unavailable",null)
+                        }else needs.finish(need,"awaiting-evidence",need.namespace,history,"No new exact usable original or existing signed association",null)
                         return@use true
                     }
                     val first=selected.values.first()
