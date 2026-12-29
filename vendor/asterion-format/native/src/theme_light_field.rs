@@ -110,13 +110,17 @@ pub(crate) fn correction(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,
     for r in eligible{
         b.charge(64,0)?;let Some(a)=before[r.from].mean()else{continue};let Some(z)=before[r.to].mean()else{continue};
         let ratio=a/z;if !ratio.is_finite()||ratio<=0.{continue}
-        let high=libm::log(r.range[1]/ratio);if !high.is_finite(){continue}
+        // A calibrated target may guide actual solution inside the original
+        // authored interval. The latter remains the independent hard
+        // nonregression reference below, even when target == boundary.
+        let desired=r.preferred.map_or(r.range,|x|[x,x]);
+        let high=libm::log(desired[1]/ratio);if !high.is_finite(){continue}
         // The owner's strength softens only the violated boundary:
         // already satisfied relationships keep their actual authored interval.
         edges.push((r.to,r.from,if high<0.{high*r.strength}else{high}));
-        if r.range[0]>0.{let low=libm::log(r.range[0]/ratio);if !low.is_finite(){return Ok(None)}
+        if desired[0]>0.{let low=libm::log(desired[0]/ratio);if !low.is_finite(){return Ok(None)}
             edges.push((r.from,r.to,-if low>0.{low*r.strength}else{low}));}
-        let error=violation(ratio,r.range);wanted|=error>0.;relations.push((r,ratio,error));
+        let error=violation(ratio,r.range);let preference=violation(ratio,desired);wanted|=error>0.||preference>1e-12;relations.push((r,ratio,error,preference));
     }
     if !wanted{return Ok(None)}
     let unresolved=eligible_count-relations.len();
@@ -152,18 +156,50 @@ pub(crate) fn correction(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,
     }else{None};
     let after=measurements(&plan,&output,u,fit,&active,after_owner.as_deref(),b)?;
     let mut witnesses=Vec::new();let mut improved=false;
-    for (r,original,error) in relations{
+    for (r,original,error,preference) in relations{
         let Some(a)=after[r.from].mean()else{return Ok(None)};let Some(z)=after[r.to].mean()else{return Ok(None)};
         let ratio=a/z;if !ratio.is_finite()||ratio<=0.{return Ok(None)}
         let next=violation(ratio,r.range);
         // Real quantized source output, not predicted log potentials,
         // decides whether this optional source hypothesis is admissible.
         if next>error+1e-12{return Ok(None)}improved|=next<error-1e-12;
-        witnesses.push(json!({"id":r.id,"from":plan.regions[r.from].id,"to":plan.regions[r.to].id,"authoredRange":r.range,"strength":r.strength,
-            "beforeRatio":original,"afterRatio":ratio,"beforeResidual":error,"afterResidual":next}));
+        let mut witness=json!({"id":r.id,"from":plan.regions[r.from].id,"to":plan.regions[r.to].id,"authoredRange":r.range,"strength":r.strength,
+            "beforeRatio":original,"afterRatio":ratio,"beforeResidual":error,"afterResidual":next});
+        if let Some(target)=r.preferred{let measured=violation(ratio,[target,target]);
+            if measured>preference+1e-12{return Ok(None)}improved|=measured<preference-1e-12;
+            witness["learnedPreferredRatio"]=json!(target);witness["beforePreferenceResidual"]=json!(preference);witness["afterPreferenceResidual"]=json!(measured);
+        }
+        witnesses.push(witness);
     }
     if !improved{return Ok(None)}
+    let calibrated=witnesses.iter().any(|row|row.get("learnedPreferredRatio").is_some());
+    // Once a learned target is used, check every comparable authored Theme
+    // observation, including visible contact/focus, not just light residual.
+    // Missing/contradictory support rejects this optional candidate entirely.
+    if calibrated{
+        let optional=|raw:&[u8],b:&mut Budget<'_>|match complete_theme_errors(construction,knowledge,raw,u,fit,b){
+            Ok(value)=>Ok(Some(value)),Err(error) if ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>Ok(None),Err(error)=>Err(error)
+        };
+        let Some(original_errors)=optional(raw,b)?else{return Ok(None)};
+        let Some(actual_errors)=optional(&output,b)?else{return Ok(None)};
+        if original_errors.is_empty()||original_errors.keys().ne(actual_errors.keys())||original_errors.iter().any(|(key,value)|actual_errors[key]>*value+1e-12){return Ok(None);}
+    }
     Ok(Some((output,json!({"schema":LIGHT_FIELD,"source":plan.authority,"relations":witnesses,"unresolvedImagePlaneRelations":unresolved,"changedProjectionPixels":changed,
         "simultaneousDifferenceConstraints":true,"actualDisplayRatiosObserved":true,"independentlyAttributedVisibleSupport":after_owner.is_some(),"rawSourcePixelsPasted":false,
-        "physicalRadianceEstablished":false,"artisticAcceptance":"unreviewed"}))))
+        "physicalRadianceEstablished":false,"artisticAcceptance":"unreviewed","allObservedThemeInvariantsNonRegression":calibrated}))))
+}
+
+fn complete_theme_errors(construction:&Value,knowledge:&Value,raw:&[u8],width:usize,fit:[usize;4],b:&mut Budget<'_>)->Result<BTreeMap<String,f64>>{
+    let[left,top,w,h]=fit;let n=w.checked_mul(h).ok_or("E_LIMIT: calibrated Theme scene witness")?;
+    if (n as u64).checked_mul(192).is_none_or(|v|v>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: calibrated whole scene nonregression witness".into());}
+    let mut rgba=Vec::with_capacity(n*4);let mut rgb=Vec::<Rgb>::with_capacity(n);
+    for y in 0..h{b.charge(w as u64*24,0)?;for x in 0..w{
+        let at=((top+y)*width+left+x)*4;let c=&raw[at..at+4];let alpha=c[3]as f64/255.;
+        rgba.extend_from_slice(c);rgb.push(std::array::from_fn(|k|alpha*c[k]as f64/255.+(1.-alpha)*0.5));
+    }}
+    let mut edge=vec![0.;n];for y in 0..h{for x in 0..w{let i=y*w+x;if rgba[i*4+3]<128{continue;}
+        let distance=|z:Rgb|libm::sqrt((0..3).map(|k|(rgb[i][k]-z[k]).powi(2)).sum());
+        edge[i]=(distance(rgb[y*w+(x+1).min(w-1)])+distance(rgb[(y+1).min(h-1)*w+x]))*0.5;
+    }}
+    let mut errors=BTreeMap::new();let _=observe(construction,knowledge,&rgb,&edge,&rgba,w,h,&mut errors,b)?;Ok(errors)
 }

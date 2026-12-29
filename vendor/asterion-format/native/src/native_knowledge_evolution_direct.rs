@@ -186,6 +186,12 @@ impl NativeSession{
                     return Err("E_STALE: independent Methodology trials must use the exact signed transfer closure".into());
                 }
             }
+            if input["schema"]=="asterion.k03-independent-light-calibration/1"{
+                let export=self.source.reader.manifest().manifest.exports.get("theme.construct").ok_or("E_SCOPE: actual retained Theme construction")?;
+                if domain!="theme"||name!="measured-domain"||input["constructionClosure"]!=export.closure.to_string(){
+                    return Err("E_STALE: independent Theme calibration requires the exact signed construction closure".into());
+                }
+            }
             if input["schema"]=="nexus.knowledge-production-observation/1"{
                 let producer=operative::field(input,"sourceProfile")?;
                 if !declaration["sourceProfiles"].as_array().is_some_and(|rows|rows.iter().any(|r|r==producer))||

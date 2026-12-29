@@ -264,6 +264,15 @@ class NexusKnowledgeObservationWorker(c:Context,p:WorkerParameters):Worker(c,p){
                                         ledger.remember(ref.namespace,law,sha);continue
                                     }
                                 }
+                                if(ref.profile=="K03"&&NexusKnowledgeFiles.binding(current)==usedPin){
+                                    val calibration=NexusThemeLightCalibration.collect(c,current,descriptor,receipt,sha,signal)
+                                    if(calibration!=null){
+                                        if(!calibration.complete){unresolved=true;continue}
+                                        calibration.evidence?.let{packet->NexusKnowledgeEvolution.apply(c,current,JSONObject()
+                                            .put("operation","learn").put("law",law).put("observations",packet).put("evidence",packet.getJSONArray("evidence")),signal)}
+                                        ledger.remember(ref.namespace,law,sha);continue
+                                    }
+                                }
                                 val witnesses=NexusProductionKnowledgeWitness.collect(c,current,descriptor,receipt,sha,signal)
                                 if(witnesses!=null){
                                     // No independently available control is

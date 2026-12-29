@@ -117,6 +117,17 @@ internal object NexusPreferencePeer {
                     command.scope.context,"control:"+command.eventId,command.observedAt,command.expected,command.expectedAuthority)
                 JSONObject().put("revision",revision).put("eventId",command.eventId)
             }
+            p.CONSUMPTION->{
+                val command=p.consumption(request,System.currentTimeMillis())
+                val revision=model.recordExactConsumption(c,command.scope.domain,command.scope.context,command.sha,command.action,command.purpose,command.reason,
+                    "control:"+command.eventId,command.observedAt,command.expected,command.authority){sha->
+                    NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha,requireCurrent=true)
+                }
+                NexusPreferenceEvidence.markLibraryChanged(c,command.sha)
+                JSONObject().put("revision",revision).put("knowledgeAuthority",command.authority).put("eventId",command.eventId)
+                    .put("kind","consumption-purpose").put("purpose",command.purpose).put("score",JSONObject.NULL)
+                    .put("corroboration","owner-testimony-only")
+            }
             p.PROPOSITION->{
                 val command=p.proposition(request,System.currentTimeMillis())
                 val revision=model.recordProposition(c,command.scope.domain,NexusPersonalUnderstanding.Facet(command.role,command.key,command.value),command.affirmed,

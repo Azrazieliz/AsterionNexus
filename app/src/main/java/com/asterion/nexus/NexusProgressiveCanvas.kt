@@ -1545,6 +1545,13 @@ internal object NexusProgressiveCanvas {
                                                         actual.getJSONArray("ratio").length()==2&&row.getJSONArray("authoredRange").length()==2&&(0..1).all{actual.getJSONArray("ratio").getDouble(it)==row.getJSONArray("authoredRange").getDouble(it)}&&actual.optDouble("strength",1.0)==row.getDouble("strength")&&
                                                         old.isFinite()&&next.isFinite()&&old>=0.0&&next>=0.0&&next<=old+1e-12&&row.getDouble("beforeRatio").let{it.isFinite()&&it>0.0}&&row.getDouble("afterRatio").let{it.isFinite()&&it>0.0})
                                                     improved=improved||next<old-1e-12
+                                                    if(actual.has("learnedPreferredRatio")){
+                                                        val target=actual.getDouble("learnedPreferredRatio");val prior=row.getDouble("beforePreferenceResidual");val measured=row.getDouble("afterPreferenceResidual")
+                                                        require(registration.getBoolean("allObservedThemeInvariantsNonRegression")&&row.getDouble("learnedPreferredRatio")==target&&
+                                                            target.isFinite()&&target>0.0&&target in actual.getJSONArray("ratio").getDouble(0)..actual.getJSONArray("ratio").getDouble(1)&&
+                                                            prior.isFinite()&&measured.isFinite()&&prior>=0.0&&measured>=0.0&&measured<=prior+1e-12)
+                                                        improved=improved||measured<prior-1e-12
+                                                    }else require(!row.has("learnedPreferredRatio"))
                                                 }
                                                 require(improved)
                                             }

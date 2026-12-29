@@ -14,7 +14,7 @@ pub(super) use axis_layout::{correction as axis_correction,AXIS_LAYOUT};
 pub(super) use regional_style::{correction as style_correction,STYLE_FIELD};
 type Rgb=[f64;3];
 #[derive(Clone)]struct Region{id:String,identity:Option<String>,bounds:[f64;4],swatch:Option<Rgb>,tolerance:f64,geometry_tolerance:f64,plane:bool}
-#[derive(Clone)]struct Relation{id:String,kind:String,from:usize,to:usize,at:Option<usize>,range:[f64;2],strength:f64}
+#[derive(Clone)]struct Relation{id:String,kind:String,from:usize,to:usize,at:Option<usize>,range:[f64;2],strength:f64,preferred:Option<f64>}
 struct Projection{regions:Vec<Region>,relations:Vec<Relation>,authority:Value}
 fn bounds(value:&Value)->Option<[f64;4]>{
     let rows=value.as_array().filter(|v|v.len()==4)?;let mut result=[0.;4];
@@ -91,7 +91,11 @@ fn projection(construction:&Value,knowledge:&Value)->Option<Projection>{
             }else{0.};[offset,axis]
         }else{let default=if matches!(kind.as_str(),"focus"|"larger"|"larger-aperture"){1.}else{0.};let x=scalar(row,"minimum",default)?;if x<0.{return None;}[x,0.]};
         let strength=scalar(row,"strength",1.)?;if !(0.0..=1.).contains(&strength){return None;}
-        relations.push(Relation{id,kind,from,to,at,range,strength});
+        let preferred=if row.get("learnedPreferredRatio").is_some(){
+            if kind!="light-ratio"||!regions[from].plane||!regions[to].plane{return None;}
+            Some(row["learnedPreferredRatio"].as_f64().filter(|v|v.is_finite()&&*v>0.&&*v>=range[0]&&*v<=range[1])?)
+        }else{None};
+        relations.push(Relation{id,kind,from,to,at,range,strength,preferred});
     }
     Some(Projection{regions,relations,authority:authority.clone()})
 }
@@ -272,11 +276,11 @@ pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[
     let n=w.checked_mul(h).ok_or("E_LIMIT: Theme observation extent")?;
     if pixels.len()!=n||edge.len()!=n||rgba.len()!=n.checked_mul(4).ok_or("E_LIMIT: Theme RGBA extent")?{return Err("E_SHAPE: Theme original raster observation".into());}
     let unbound=plan.regions.len();let (owner,ambiguous,max_parts)=visible_ownership(&plan,pixels,rgba,w,h,b)?;
-    let mut moments=vec![Moment::default();unbound];let mut observations=Vec::new();
+    let mut moments=vec![Moment::default();unbound];let mut plane_luma=vec![0f64;unbound];let mut observations=Vec::new();
     for (index,region) in plan.regions.iter().enumerate(){
         if region.plane{
             let [x,y,z,t]=region.bounds;let [left,top,right,bottom]=[(x*w as f64).floor()as usize,(y*h as f64).floor()as usize,(z*w as f64).ceil()as usize,(t*h as f64).ceil()as usize];
-            for yy in top..bottom.min(h){b.charge((right-left)as u64*40,0)?;for xx in left..right.min(w){let i=yy*w+xx;if rgba[4*i+3]>=128{moments[index].add(i,pixels[i],edge[i],w);}}}
+            for yy in top..bottom.min(h){b.charge((right-left)as u64*40,0)?;for xx in left..right.min(w){let i=yy*w+xx;if rgba[4*i+3]>=128{moments[index].add(i,pixels[i],edge[i],w);plane_luma[index]+=(0.2126*rgba[4*i]as f64+0.7152*rgba[4*i+1]as f64+0.0722*rgba[4*i+2]as f64)/255.;}}}
         }else if region.swatch.is_some(){
             if !ambiguous[index]{for &i in &max_parts[index]{moments[index].add(i,pixels[i],edge[i],w);}}
             // Color attribution only when the actual visual anchor is
@@ -335,6 +339,13 @@ pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[
         if let Some(value)=residual{errors.insert(format!("relation/theme/{}",key(&relation.id)),value*relation.strength);}
         let mut witness=json!({"id":relation.id,"kind":relation.kind,"from":plan.regions[relation.from].id,"to":plan.regions[relation.to].id,
             "state":if residual.is_some(){"measured"}else{"unresolved"},"rasterResidual":residual});
+        if let Some(target)=relation.preferred{
+            let x=if a.n>0{plane_luma[relation.from]/a.n as f64}else{0.};let y=if z.n>0{plane_luma[relation.to]/z.n as f64}else{0.};
+            let measured=(x>0.&&y>0.).then(||libm::log((x/y)/target).abs());
+            errors.insert(format!("relation/theme/{}/learned-light-target/unresolved",key(&relation.id)),if measured.is_some(){0.}else{1.});
+            if let Some(residual)=measured{errors.insert(format!("relation/theme/{}/learned-light-target",key(&relation.id)),residual*relation.strength);}
+            witness["learnedPreferredRatio"]=json!(target);witness["learnedTargetResidual"]=json!(measured);
+        }
         if relation.kind=="larger-aperture"{
             witness["areaMetric"]=json!("projected-aperture-area");
             if residual.is_some(){witness["actualNormalizedApertureAreas"]=json!([a.aperture_area(n),z.aperture_area(n)]);}
@@ -550,6 +561,20 @@ pub(super) fn register_projection(construction:&Value,knowledge:&Value,raw:&[u8]
         source["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));source["themeRasterWire"]=json!(wire);
         assert!(light_correction(&source,&Value::Null,&raw,w,h,[0,0,w,h],&mut b)?.is_none());
         Ok(())
+    }
+    #[test]fn measured_light_preference_can_improve_inside_unmodified_authored_range()->Result<()>{
+        let c=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&c);
+        let mut source=construction();let(w,h)=(32,16);let mut raw=Vec::new();for _ in 0..w*h{raw.extend([80u8,80,80,255]);}
+        source["themeRasterSource"]=json!({"schema":SCHEMA,"regions":[
+            {"id":"lit","bounds":[0.,0.,0.5,1.],"scope":"image-plane"},{"id":"water","bounds":[0.5,0.,1.,1.],"scope":"image-plane"}],
+            "relations":[{"id":"light","kind":"light-ratio","from":"lit","to":"water","ratio":[0.5,4.0],"learnedPreferredRatio":2.0}]});
+        source["scene"]["artworkObservation"]=source["themeRasterSource"].clone();let wire=serde_json::to_string(&source["themeRasterSource"])?;
+        source["themeAuthority"]["projectionSha256"]=json!(format!("{:x}",Sha256::digest(wire.as_bytes())));source["themeRasterWire"]=json!(wire);
+        let (after,proof)=light_correction(&source,&Value::Null,&raw,w,h,[0,0,w,h],&mut b)?.unwrap();
+        assert_eq!(proof["allObservedThemeInvariantsNonRegression"],true);let row=&proof["relations"][0];
+        assert_eq!(row["authoredRange"],json!([0.5,4.0]));assert_eq!(row["beforeResidual"],0.0);assert_eq!(row["afterResidual"],0.0);
+        assert!(row["afterPreferenceResidual"].as_f64().unwrap()<row["beforePreferenceResidual"].as_f64().unwrap());
+        assert_ne!(after,raw);Ok(())
     }
     #[test]fn overlap_swatch_requires_exact_identity_binding_and_style_valid_anchor()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&cancel);let mut c=construction();

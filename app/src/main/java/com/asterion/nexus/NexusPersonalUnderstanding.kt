@@ -420,6 +420,7 @@ internal object NexusPersonalUnderstanding {
     }
     private fun changed(db:SQLiteDatabase,w:Work,r:Long,ownerEvidence:Boolean=true) {
         affectedTerms(w,ownerEvidence).forEach{readTermChanged(db,w.domain,it,r)}
+        if(ownerEvidence&&hasConsumption(db,workKey(w)))readTermChanged(db,w.domain,"consumption-calibration",r)
     }
     private fun changedFacet(db:SQLiteDatabase,domain:String,f:Facet,r:Long)=readTermChanged(db,domain,term(f),r)
     private fun readTermChanged(db:SQLiteDatabase,domain:String,k:String,r:Long) {
@@ -927,11 +928,59 @@ internal object NexusPersonalUnderstanding {
             changedFacet(db,d,f,r)
         }
     }
+    /** Owner report about deliberate consumption of an already retained,
+     * exact original. The reader's mutable offsets can be copied to revised
+     * editions, so they are not reliable intent or consumption receipts.
+     * Preserve testimony and separately verified original custody only. */
+    fun recordExactConsumption(c:Context,domain:String,context:Map<String,String>,sourceSha:String,action:String,purpose:String,
+        reason:String?,eventId:String,observedAt:Long,expectedRevision:Long,authority:String,resolve:(String)->Work?):Long {
+        require(eventId.startsWith("control:")&&rawSha.matches(sourceSha)&&observedAt>0&&action in NexusConsumptionPreference.actions&&purpose in NexusConsumptionPreference.purposes)
+        val d=norm(domain);val scope=canonicalContext(context);val id="sha:$sourceSha"
+        require(d!="library"&&d.isNotBlank()&&(reason==null||reason.length<=512&&reason.none{it.code<32}))
+        val slot="consumption-purpose:"+id+":"+sha(JSONObject(scope).toString())
+        fun replay(db:SQLiteDatabase):Long?=db.rawQuery("SELECT revision,stamp,kind,domain,slot,payload FROM events WHERE id=?",arrayOf(eventId)).use{q->
+            if(!q.moveToFirst())null else {
+                val p=JSONObject(q.getString(5))
+                require(q.getLong(1)==observedAt&&q.getString(2)=="consumption-purpose"&&q.getString(3)==d&&q.getString(4)==slot&&
+                    workKey(work(p.getJSONObject("work")))==id&&p.getJSONObject("context").toString()==JSONObject(scope).toString()&&
+                    p.getString("action")==action&&p.getString("purpose")==purpose&&p.optString("reason","")==reason.orEmpty()){"Preference event ID collision"}
+                q.getLong(0)
+            }
+        }
+        read(c){db->verifyAuthority(db,authority);replay(db)}?.let{return it}
+        val w=canonical(checkNotNull(resolve(sourceSha)){"Exact Library work unavailable"}.copy(representations=emptyList()))
+        require(w.identity==id&&w.domain==d&&contextApplies(w.context,scope)){"Exact work outside confirmed scope"}
+        val input=read(c){db->
+            verifyAuthority(db,authority);check(revision(db)==expectedRevision){"PREFERENCE_REVISION_CONFLICT"}
+            // No retrospective forecast after a rating or withdrawal. The
+            // immutable baseline is computed before this report is stored.
+            if(purpose!=NexusConsumptionPreference.APPRECIATION||hasRatingHistory(db,id))null
+            else predictionInput(db,currentWork(db,w.copy(context=scope)),expectedRevision,includeConsumption=false)
+        }
+        val base=input?.let{predict(it)}?.takeIf{it.family!=null}
+        val received=System.currentTimeMillis()
+        return write(c){db->
+            verifyAuthority(db,authority);replay(db)?.let{return@write it}
+            check(revision(db)==expectedRevision){"PREFERENCE_REVISION_CONFLICT"}
+            val payload=JSONObject().put("work",workJson(w)).put("context",JSONObject(scope)).put("action",action)
+                .put("purpose",purpose).put("reason",reason?:"").put("provenance","owner-confirmed-control")
+                .put("sourceReceipt","verified-library-descriptor:$sourceSha:"+sha(workJson(w).toString())).put("consumptionCorroboration","owner-testimony-only")
+                .put("receivedAt",received)
+            if(base!=null)payload.put("forecastReceipt",JSONObject().put("at",received).put("revision",base.revision)
+                .put("family",base.family).put("predicted",base.rating).put("confidence",base.confidence))
+            submit(c,eventId,observedAt,"consumption-purpose",slot,d,id,null,payload,expectedRevision,expectedAuthority=authority){current,r,effective->
+                if(effective){val prior=last(current,id);val next=merge(current,w,r,observedAt,replace=prior==null||prior.domain=="library")
+                    changed(current,next,r,false);readTermChanged(current,next.domain,"consumption-calibration",r)}
+            }
+        }
+    }
+    private fun hasRatingHistory(db:SQLiteDatabase,id:String)=db.rawQuery("SELECT 1 FROM events WHERE work=? AND kind='rating' LIMIT 1",arrayOf(id)).use{it.moveToFirst()}
+    private fun hasConsumption(db:SQLiteDatabase,id:String)=db.rawQuery("SELECT 1 FROM events WHERE work=? AND kind='consumption-purpose' AND active=1 LIMIT 1",arrayOf(id)).use{it.moveToFirst()}
     fun retract(c:Context,eventId:String,expectedRevision:Long?=null,expectedAuthority:String?=null):Long=write(c){db->
         verifyAuthority(db,expectedAuthority)
         db.rawQuery("SELECT revision,kind,active,slot,domain,work,payload FROM events WHERE id=?",arrayOf(eventId)).use{q->
             require(q.moveToFirst()){"Unknown owner evidence"}
-            require(q.getString(1) in setOf("rating","feature","comparison","statement","proposition")){"Not retractable owner evidence"}
+            require(q.getString(1) in setOf("rating","feature","comparison","statement","proposition","consumption-purpose")){"Not retractable owner evidence"}
             if(q.getInt(2)==0)return@write revision(db)
             val slot=q.getString(3)
             val slotRev=db.rawQuery("SELECT revision FROM slot_state WHERE slot=?",arrayOf(slot)).use{if(it.moveToFirst())it.getLong(0)else q.getLong(0)}
@@ -941,6 +990,7 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("UPDATE events SET active=0 WHERE id=?",arrayOf(eventId))
             db.execSQL("UPDATE slot_state SET revision=? WHERE slot=?",arrayOf<Any>(r,slot))
             val d=q.getString(4);val id=q.getString(5);last(db,id)?.let{changed(db,it,r)}
+            if(q.getString(1)=="consumption-purpose")readTermChanged(db,last(db,id)?.domain?:d,"consumption-calibration",r)
             if(q.getString(1) in setOf("statement","feature","proposition")){
                 val f=facet(JSONObject(q.getString(6)).getJSONObject("facet"))
                 changedFacet(db,last(db,id)?.domain?:d,if(q.getString(1)=="proposition")propositionFacet(f)else f,r)
@@ -1055,12 +1105,14 @@ internal object NexusPersonalUnderstanding {
     fun dependencyTerms(c:Context,work:Work,includeExploration:Boolean=false):Set<String> =read(c){db->
         val w=canonical(work);val stored=last(db,workKey(w))
         dependencyTerms(w)+stored?.let(::dependencyTerms).orEmpty()+
+            (if(hasConsumption(db,workKey(w)))setOf("consumption-calibration")else emptySet())+
             if(includeExploration)(explorationTerms(w)+stored?.let(::explorationTerms).orEmpty())else emptySet()
     }
     fun dependencyRevision(c:Context,work:Work,includeExploration:Boolean=false):Long=read(c){db->
         val w=canonical(work);val stored=last(db,workKey(w));var r=0L
         val all=(keys(w)+stored?.let(::keys).orEmpty()+modelTerms(w)+stored?.let(::modelTerms).orEmpty()+listOf("work:"+workKey(w),"cohort:"+w.cohort,
             "cohort:"+(stored?.cohort?:w.cohort))+
+            (if(hasConsumption(db,workKey(w)))setOf("consumption-calibration")else emptySet())+
             if(includeExploration)(explorationTerms(w)+stored?.let(::explorationTerms).orEmpty())else emptySet()).distinct()
         val domain=stored?.domain?:w.domain
         all.forEach{k->
@@ -1917,16 +1969,49 @@ internal object NexusPersonalUnderstanding {
         return Familiarity(familiar(db,w,subjects),familiar(db,w,creators),familiar(db,w,series))
     }
     fun familiarity(c:Context,work:Work):Familiarity=read(c){db->familiarity(db,currentWork(db,canonical(work)))}
-    private data class PredictionInput(val work:Work,val rows:List<Example>,val rev:Long,val familiarity:Familiarity,val comparisons:List<OrdinalExample>,val features:List<FeatureConstraint>,val crossMedia:List<Example>)
-    private fun predictionInput(db:SQLiteDatabase,query:Work,rev:Long):PredictionInput {
+    private data class ConsumptionStudy(val report:NexusConsumptionPreference.Report,val trials:List<NexusConsumptionPreference.Trial>)
+    private fun consumptionStudy(db:SQLiteDatabase,w:Work):ConsumptionStudy? {
+        val id=workKey(w)
+        if(!id.startsWith("sha:"))return null
+        val history=db.rawQuery("SELECT id,stamp,payload FROM events WHERE work=? AND kind='consumption-purpose' AND active=1",arrayOf(id)).use{q->
+            buildList{while(q.moveToNext()){val p=JSONObject(q.getString(2));val scope=p.getJSONObject("context").let{a->canonicalContext(a.keys().asSequence().associateWith{a.getString(it)})}
+                if(work(p.getJSONObject("work")).domain==w.domain)add(NexusConsumptionPreference.Report(q.getString(0),p.getString("purpose"),scope,q.getLong(1)))}}
+        }
+        val report=NexusConsumptionPreference.appreciation(history,w.context)?:return null
+        if(hasRatingHistory(db,id))return null
+        // Baseline must predate the first genuine later owner rating; a
+        // revised/cleared/retracted rating cannot be reconstructed as a
+        // successful blind result. One independent cohort per observation.
+        val trials=db.rawQuery("""SELECT e.id,e.payload,r.id,r.score,MAX(r.stamp),x.cohort FROM events e JOIN works x ON x.id=e.work
+            JOIN events r ON r.work=e.work AND r.kind='rating' AND r.active=1 AND r.score IS NOT NULL AND r.revision>e.revision AND r.stamp>e.stamp
+            WHERE e.kind='consumption-purpose' AND e.active=1 AND e.domain=? AND x.domain=? AND x.cohort<>? AND e.work<>? AND e.slot LIKE ?
+                AND NOT EXISTS(SELECT 1 FROM events past WHERE past.work=e.work AND past.kind='rating' AND past.id<>r.id)
+            GROUP BY x.cohort ORDER BY MAX(r.stamp) DESC,e.id LIMIT 256""",arrayOf(w.domain,w.domain,w.cohort,id,"consumption-purpose:%:"+sha(JSONObject(report.scope).toString()))).use{q->buildList{while(q.moveToNext()){
+                val p=JSONObject(q.getString(1));val receipt=p.optJSONObject("forecastReceipt")?:continue
+                if(p.getString("purpose")!=NexusConsumptionPreference.APPRECIATION||p.getJSONObject("context").toString()!=JSONObject(report.scope).toString()||
+                    receipt.getLong("at")>=q.getLong(4))continue
+                add(NexusConsumptionPreference.Trial(q.getString(5),q.getString(0),q.getString(2),receipt.getString("family"),receipt.getDouble("confidence"),receipt.getInt("predicted"),q.getInt(3)))
+            }}}
+        return ConsumptionStudy(report,trials)
+    }
+    private data class PredictionInput(val work:Work,val rows:List<Example>,val rev:Long,val familiarity:Familiarity,val comparisons:List<OrdinalExample>,val features:List<FeatureConstraint>,val crossMedia:List<Example>,val consumption:ConsumptionStudy?)
+    private fun predictionInput(db:SQLiteDatabase,query:Work,rev:Long,includeConsumption:Boolean=true):PredictionInput {
         val rows=examples(db,query)
         val useful=rows.map{it.work.cohort}.distinct().size>=8
         return PredictionInput(query,rows,rev,familiarity(db,query),
             if(useful)ordinalExamples(db,query)else emptyList(),if(useful)featureConstraints(db,query)else emptyList(),
-            if(useful)crossMediaExamples(db,query)else emptyList())
+            if(useful)crossMediaExamples(db,query)else emptyList(),if(includeConsumption&&useful)consumptionStudy(db,query)else null)
     }
-    private fun predict(data:PredictionInput)=Transfer.predict(data.work,data.rows,data.rev,data.comparisons,data.features,data.crossMedia)?.copy(
-        familiarSubject=data.familiarity.subject,familiarCreator=data.familiarity.creator,familiarSeries=data.familiarity.series)
+    private fun predict(data:PredictionInput):Estimate? {
+        val base=Transfer.predict(data.work,data.rows,data.rev,data.comparisons,data.features,data.crossMedia)?.copy(
+            familiarSubject=data.familiarity.subject,familiarCreator=data.familiarity.creator,familiarSeries=data.familiarity.series)?:return null
+        val study=data.consumption?:return base
+        val family=base.family?:return base
+        val fit=NexusConsumptionPreference.fit(study.trials,family,base.confidence)?:return base
+        return base.copy(rating=(base.rating+fit.offset).roundToInt().coerceIn(0,100),family=family+"+consumption-calibrated",
+            reason=base.reason+"; owner-confirmed deliberate appreciation qualified against ${fit.cohorts} independent later judgements",
+            evidenceReferences=(listOf(study.report.event)+fit.references+base.evidenceReferences).distinct().take(24))
+    }
     fun explorationContrast(c:Context,work:Work):NexusPreferenceExplorationEvidence.Contrast?=read(c){db->
         val query=currentWork(db,canonical(work))
         val axes=explorationFacets(query)
@@ -1970,7 +2055,7 @@ internal object NexusPersonalUnderstanding {
             val scope=p.optJSONObject("context")?.let{q->q.keys().asSequence().associateWith{q.getString(it)}}.orEmpty()
             return a.domain==domain&&b.domain==domain&&contextApplies(a.context,ctx)&&contextApplies(b.context,ctx)&&contextApplies(scope,ctx)
         }
-        val scope=if(kind in setOf("statement","proposition")||kind=="feature"&&p.optBoolean("directExactLibraryFeature"))
+        val scope=if(kind in setOf("statement","proposition","consumption-purpose")||kind=="feature"&&p.optBoolean("directExactLibraryFeature"))
             p.getJSONObject("context").let{a->a.keys().asSequence().associateWith{a.getString(it)}}
             else w?.context.orEmpty()
         return contextApplies(scope,ctx)
@@ -1978,7 +2063,7 @@ internal object NexusPersonalUnderstanding {
     private fun scopedEvidence(db:SQLiteDatabase,domain:String,ctx:Map<String,String>,offset:Int,limit:Int):List<Evidence> {
         val out=mutableListOf<Evidence>()
         db.rawQuery("""SELECT e.id,e.revision,e.stamp,e.kind,e.score,e.payload,w.descriptor,e.active
-            FROM events e LEFT JOIN works w ON e.work=w.id WHERE e.kind IN ('rating','feature','comparison','statement','proposition') AND COALESCE(w.domain,e.domain)=?
+            FROM events e LEFT JOIN works w ON e.work=w.id WHERE e.kind IN ('rating','feature','comparison','statement','proposition','consumption-purpose') AND COALESCE(w.domain,e.domain)=?
             ORDER BY e.revision DESC""",arrayOf(domain)).use{q->
             var skipped=0
             while(q.moveToNext()&&out.size<limit){
@@ -1992,7 +2077,10 @@ internal object NexusPersonalUnderstanding {
     private fun evidenceJson(e:Evidence)=JSONObject().put("id",e.id).put("revision",e.rev).put("observedAt",if(e.stamp>0)e.stamp else JSONObject.NULL).put("kind",e.kind)
         .put("active",e.active).put("score",e.score?:JSONObject.NULL).put("identity",e.work?.identity?:JSONObject.NULL)
         .put("affirmed",if(e.kind=="proposition")e.payload.getBoolean("affirmed")else JSONObject.NULL)
-        .put("provenance",if(e.kind=="proposition")e.payload.getString("provenance")else JSONObject.NULL)
+        .put("provenance",if(e.kind in setOf("proposition","consumption-purpose"))e.payload.getString("provenance")else JSONObject.NULL)
+        .put("consumption",if(e.kind=="consumption-purpose")JSONObject().put("action",e.payload.getString("action"))
+            .put("purpose",e.payload.getString("purpose")).put("reason",e.payload.optString("reason"))
+            .put("sourceReceipt",e.payload.getString("sourceReceipt")).put("corroboration",e.payload.getString("consumptionCorroboration"))else JSONObject.NULL)
         .put("facet",e.payload.optJSONObject("facet")?:JSONObject.NULL).put("context",e.payload.optJSONObject("context")?:JSONObject(e.work?.context.orEmpty()))
         .put("featureSource",e.payload.optString("featureSource").takeIf{it.isNotBlank()}?:JSONObject.NULL)
         .put("featureReceipt",e.payload.optString("featureReceipt").takeIf{it.isNotBlank()}?:JSONObject.NULL)
@@ -2012,7 +2100,7 @@ internal object NexusPersonalUnderstanding {
         val rows=ids.distinct().mapNotNull{id->
             db.rawQuery("""SELECT e.id,e.revision,e.stamp,e.kind,e.score,e.payload,w.descriptor,e.active
                 FROM events e LEFT JOIN works w ON e.work=w.id WHERE e.id=? AND e.kind IN
-                ('rating','feature','comparison','statement','proposition') AND COALESCE(w.domain,e.domain)=?""",arrayOf(id,d)).use{q->
+                ('rating','feature','comparison','statement','proposition','consumption-purpose') AND COALESCE(w.domain,e.domain)=?""",arrayOf(id,d)).use{q->
                 if(!q.moveToFirst())return@use null
                 val p=JSONObject(q.getString(5));val w=if(q.isNull(6))null else work(JSONObject(q.getString(6)))
                 if(!evidenceApplies(db,q.getString(3),p,w,d,ctx))return@use null

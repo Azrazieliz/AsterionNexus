@@ -638,6 +638,31 @@ pub(super) fn project(composition:&Value,native:&Value,b:&mut Budget<'_>)->Resul
             else{relations.push(row.clone());}
         }
     }
+    // A verified, locally owned light preference is supplemental to the
+    // original signed effect. Never narrow/rewrite its authored hard ratio or
+    // change original atoms/physical scene. Only the exact plane endpoints
+    // with an independently measured calibration can carry this target.
+    if let Some(calibration)=composition["lightCalibration"].as_object(){
+        for row in &mut relations{
+            if row["kind"]!="light-ratio"{continue;}
+            let Some(id)=row["id"].as_str()else{continue};
+            let Some(calibrated)=calibration.get(id)else{continue};let estimate=&calibrated["estimate"];
+            if estimate["schema"]!="asterion.k03-independent-light-calibration/1"||estimate["comparisonPolicy"]!="independent-display-ratio-nonregression/1"||
+                estimate["relationId"]!=id||estimate["from"]!=row["from"]||estimate["to"]!=row["to"]||estimate["observedIndependentNonRegression"]!=true||
+                estimate["sourceWorks"].as_u64().is_none_or(|v|v<2)||estimate["qualityAccepted"]!=false{continue;}
+            let Some(ratio)=estimate["preferredRatio"].as_f64().filter(|v|v.is_finite()&&*v>0.)else{continue};
+            let Some(witness)=calibrated["measurements"].as_array().and_then(|rows|rows.last())else{continue};
+            if witness["observedRatio"].as_f64()!=Some(ratio)||witness["policyDigest"]!=estimate["policyDigest"]||witness["qualityAccepted"]!=false||
+                witness["controls"].as_array().map(Vec::len)!=estimate["sourceWorks"].as_u64().map(|v|v as usize)||
+                ["outputSha256","receiptSha256","publicationProofSha256"].iter().any(|key|witness[*key].as_str().is_none_or(|v|v.parse::<crate::neutral::Digest>().is_err())){continue;}
+
+            let Some(range)=row["ratio"].as_array().filter(|v|v.len()==2)else{continue};
+            let (Some(lo),Some(hi))=(range[0].as_f64(),range[1].as_f64())else{continue};
+            if ratio<lo||ratio>hi||estimate["authoredRange"][0].as_f64()!=Some(lo)||estimate["authoredRange"][1].as_f64()!=Some(hi)||
+                !["from","to"].iter().all(|key|projected.iter().any(|region|region["id"]==row[*key]&&region["scope"]=="image-plane")){continue;}
+            row["learnedPreferredRatio"]=wire_number(ratio);
+        }
+    }
     let mut result=json!({"state":"actual-source-bound-theme-realization","artworkObservation":{"schema":"asterion.theme-raster-observation/1","regions":projected,"relations":relations},
         "effects":witnesses,"independentImagePlaneRegionsRestaged":moved,"independentImagePlaneRegionsUniformlyScaled":scaled,"physicalSceneUnchanged":true,
         "artisticQualityVerified":false,"qualityAccepted":false,"canonicalWrite":false});
