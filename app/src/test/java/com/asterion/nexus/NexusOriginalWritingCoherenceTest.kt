@@ -71,6 +71,77 @@ class NexusOriginalWritingCoherenceTest {
         assertFalse(NexusOriginalWritingCoherence.noNewIssues(before,noReadback))
         assertFalse(NexusOriginalWritingCoherence.noNewIssues(before,more))
     }
+    private fun access(predicate:String="knows",negative:Boolean=false,actor:String="Mira",matter:String="sealed map",
+                       scope:String="harbour",commitment:String="asserted")=
+        JSONObject().put("atom",JSONObject().put("predicate",predicate).put("scope",scope).put("negative",negative)
+            .put("arguments",JSONArray(listOf(JSONObject().put("type","character").put("entity",actor),
+                JSONObject().put("type","object").put("entity",matter)))))
+            .put("commitment",commitment).put("speaker",if(commitment=="quoted")"Tovan"else JSONObject.NULL)
+            .put("span",JSONArray(listOf(0,1))).put("spanSha256",h)
+    @Test fun wholeLineageDetectsUnexplainedKnowledgeChangeButNotInterveningLearning(){
+        fun assess(vararg middle:JSONObject):NexusOriginalWritingCoherence.Assessment{
+            val l=NexusOriginalWritingCoherence.Ledger()
+            l.prior(observed(4,access(negative=true),manuscript=other))
+            l.current(observed(1,claim("storm","departure"),*middle))
+            l.current(observed(2,claim("dawn","noon")))
+            l.current(observed(3,access()))
+            return l.finish()
+        }
+        val problem=assess()
+        val conflict=problem.accessConflicts.single()
+        assertEquals(other,conflict.earlier.source.manuscript)
+        assertEquals(3,conflict.current.source.section)
+        assertEquals(1,problem.accessWire().getInt("unexplainedTransitionCount"))
+        assertTrue(assess(access("learns")).accessConflicts.isEmpty())
+        assertTrue(assess(access("discovers")).accessConflicts.isEmpty())
+        assertEquals(1,assess(access("learns",actor="Rho"),access("learns",scope="dream"),access("learns",commitment="quoted"),access("learns",negative=true)).accessConflicts.size)
+    }
+    @Test fun gapParserScopeAndAmbiguousKnowledgeAreNotInventedContinuity(){
+        val l=NexusOriginalWritingCoherence.Ledger()
+        l.current(observed(1,access(negative=true)));l.gap();l.current(observed(3,access()))
+        l.current(observed(4,access(negative=true),access()));l.current(observed(5,access()))
+        l.current(observed(6,access(negative=true),parser=other))
+        l.current(observed(7,access(scope="dream"),parser=other))
+        assertTrue(l.finish().accessConflicts.isEmpty())
+        val partial=JSONObject().put("schema","asterion.writing-narrative-observation/1")
+            .put("literalSha256",h).put("parserProgramDigest",h).put("canonicalWrite",false).put("independentAcceptance",false)
+            .put("claims",JSONArray(listOf(access(negative=true)))).put("crossWindowSemanticContinuityUnverified",true)
+        val unknown=NexusOriginalWritingCoherence.section(h,1,partial)
+        assertNull(unknown.access)
+        val windows=NexusOriginalWritingCoherence.Ledger()
+        windows.current(unknown);windows.current(observed(2,access()))
+        assertTrue(windows.finish().accessConflicts.isEmpty())
+    }
+    @Test fun accessRepairExplainsCorrectActorScopeAndStateWithoutLosingOtherClaims(){
+        fun assess(vararg rows:JSONObject):NexusOriginalWritingCoherence.Assessment{
+            val l=NexusOriginalWritingCoherence.Ledger()
+            l.current(observed(1,access(negative=true)))
+            l.current(observed(2,*rows))
+            return l.finish()
+        }
+        val unrelated=claim("storm","departure")
+        val before=assess(access(),unrelated)
+        assertEquals(1,before.accessConflicts.size)
+        assertTrue(NexusOriginalWritingCoherence.explicitAccessRepair(before,assess(access(),access("learns"),unrelated),2))
+        assertFalse(NexusOriginalWritingCoherence.explicitAccessRepair(before,assess(access(),access("learns",actor="Tovan"),unrelated),2))
+        assertFalse(NexusOriginalWritingCoherence.explicitAccessRepair(before,assess(access("learns"),unrelated),2))
+        assertFalse(NexusOriginalWritingCoherence.explicitAccessRepair(before,assess(access(negative=true),unrelated),2))
+        assertFalse(NexusOriginalWritingCoherence.explicitAccessRepair(before,assess(access(),access("learns")),2))
+        assertFalse(NexusOriginalWritingCoherence.explicitAccessRepair(before,assess(access(),access(negative=true),access("learns"),unrelated),2))
+        val other=access(actor="Rho")
+        val different=assess(access(),other,unrelated)
+        assertFalse(NexusOriginalWritingCoherence.explicitAccessRepair(different,
+            assess(access(),access("learns"),other,access(actor="Rho",negative=true),unrelated),2))
+    }
+    @Test fun forgettingRequiresAffirmativeSameTypedMatterTransition(){
+        fun assess(vararg middle:JSONObject):NexusOriginalWritingCoherence.Assessment{
+            val l=NexusOriginalWritingCoherence.Ledger()
+            l.current(observed(1,access()))
+            l.current(observed(2,access(negative=true),*middle));return l.finish()
+        }
+        assertTrue(assess(access("forgets")).accessConflicts.isEmpty())
+        assertEquals(1,assess(access("forgets",negative=true),access("forgets",matter="other map")).accessConflicts.size)
+    }
     @Test fun verifiedNativeClaimNeedsWholeExactUtf8LiteralAndScalarOffsets(){
         val file=java.io.File.createTempFile("native-manuscript", ".txt")
         try{

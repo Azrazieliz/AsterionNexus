@@ -1527,17 +1527,104 @@ internal object NexusPersonalUnderstanding {
             synchronized(chronologyFits){chronologyFits[key]=accepted}
             return accepted
         }
+        private data class ObservedFit(val model:NexusObservedPreferenceRegressor.Model,val error:Double,
+                                       val neutral:Double,val incumbent:Double,val groups:Int)
+        private val observedFits=object:LinkedHashMap<String,ObservedFit?>(16,0.75f,true){
+            override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,ObservedFit?>?)=size>48
+        }
+        private fun representation(w:Work,key:Space)=w.representations.singleOrNull{space(it)==key}
+        private fun observedModel(rows:List<Example>,key:Space)=NexusObservedPreferenceRegressor.Model.fit(rows.mapNotNull{row->
+            representation(row.work,key)?.let{NexusObservedPreferenceRegressor.Observation(
+                row.work.cohort,row.event,row.score,it.values)}
+        })
+        private data class ObservedError(val learned:Double,val neutral:Double,val alternatives:List<Double>)
+        private fun observedErrors(training:List<Example>,testing:List<Example>,key:Space,modes:List<Int>):List<ObservedError>{
+            val model=observedModel(training,key)?:return emptyList()
+            val neutral=training.groupBy{it.work.cohort}.values.map{items->items.map{it.score}.average()}.average()
+            val metric=if(modes.any{it in 5..6})metrics(training)else emptyMap()
+            return testing.groupBy{it.work.cohort}.values.mapNotNull{group->
+                val errors=group.mapNotNull{item->
+                    val vector=representation(item.work,key)?:return@mapNotNull null
+                    val predicted=model.predict(vector.values)?:return@mapNotNull null
+                    ObservedError(abs(predicted.rating-item.score),abs(neutral-item.score),modes.map{mode->
+                        abs((predictionFit(item.work,training,mode,metric)?.rating?:neutral)-item.score)
+                    })
+                }
+                if(errors.isEmpty())null else ObservedError(errors.map{it.learned}.average(),errors.map{it.neutral}.average(),
+                    modes.indices.map{i->errors.map{it.alternatives[i]}.average()})
+            }
+        }
+        /** A competing signed continuous/nonlinear learner on a single exact
+         * native observation space. Calibration chooses the incumbent model
+         * using only the nonsealed cohorts; neither its choice, feature
+         * scaling, learned coefficients nor coverage uses sealed ratings.
+         * All comparisons are paired on the same supported held-out cohorts.
+         * No cross-edition/domain representation equivalence is assumed. */
+        private fun qualifyObserved(rows:List<Example>,key:Space):ObservedFit?{
+            val samples=rows.filter{representation(it.work,key)!=null}
+            val groups=samples.groupBy{it.work.cohort}
+            // Need at least eight independent training cohorts in each
+            // calibration fold, with additional separate sealed cohorts.
+            if(groups.size<18)return null
+            val cacheKey=sha("observed-kernel-ridge-v1:"+key.toString()+samples.joinToString("\u001e"){
+                it.event+":"+sha(workJson(it.work).toString())+":"+it.score
+            })
+            synchronized(observedFits){if(observedFits.containsKey(cacheKey))return observedFits[cacheKey]}
+            val order=groups.keys.sortedBy{sha("observed-regression-validation-v1:"+it)}
+            val held=order.filterIndexed{i,_->i%4==0}.toSet()
+            val calibration=order.filter{it !in held}
+            val training=samples.filter{it.work.cohort !in held}
+            // Three cohort-disjoint folds keep the cubic solve a small
+            // bounded task on the existing indexed sample, not the Library.
+            val modes=(0..CONDITIONAL_MODE).toList()
+            val trial=(0..2).flatMap{fold->
+                val withheld=calibration.filterIndexed{i,_->i%3==fold}.toSet()
+                observedErrors(training.filter{it.work.cohort !in withheld},training.filter{it.work.cohort in withheld},key,modes)
+            }
+            val winner=modes.indices.minByOrNull{i->trial.sumOf{it.alternatives[i]}}!!
+            fun beats(errors:List<ObservedError>,population:Int,minimum:Int,alternative:Int)=
+                errors.size>=minimum&&errors.size*2>=population&&
+                    errors.sumOf{it.learned}<0.95*errors.sumOf{it.neutral}&&
+                    errors.sumOf{it.learned}<0.95*errors.sumOf{it.alternatives[alternative]}
+            val fit=if(beats(trial,calibration.size,6,winner)){
+                val sealed=observedErrors(training,samples.filter{it.work.cohort in held},key,listOf(modes[winner]))
+                if(beats(sealed,held.size,3,0))observedModel(samples,key)?.let{model->
+                    ObservedFit(model,sealed.map{it.learned}.average(),sealed.map{it.neutral}.average(),
+                        sealed.map{it.alternatives[0]}.average(),sealed.size)
+                }else null
+            }else null
+            synchronized(observedFits){observedFits[cacheKey]=fit}
+            return fit
+        }
+        private fun observedEstimate(query:Work,rows:List<Example>,revision:Long):Estimate?{
+            // Prefer a space with the widest current independent owner
+            // evidence. Do not select among spaces by a sealed error score.
+            val spaces=query.representations.map{r->r to space(r)}.map{(r,key)->
+                Triple(r,key,rows.filter{representation(it.work,key)!=null}.map{it.work.cohort}.distinct().size)
+            }.sortedWith(compareByDescending<Triple<Representation,Space,Int>>{it.third}.thenBy{it.second.id}.thenBy{it.second.revision})
+            for((r,key,_) in spaces){
+                val qualified=qualifyObserved(rows,key)?:continue
+                val result=qualified.model.predict(r.values)?:continue
+                val confidence=(min(1.0,result.weight/4)*min(1.0,qualified.groups/12.0)*
+                    (1.0-qualified.error/50).coerceIn(0.0,1.0)).coerceIn(0.0,0.99)
+                return Estimate(result.rating.roundToInt().coerceIn(0,100),confidence,revision,result.support,
+                    "Independent held-out native representation regression: mean error %.1f (neutral %.1f; competing family %.1f); learned continuous effects and interactions".format(
+                        Locale.ROOT,qualified.error,qualified.neutral,qualified.incumbent),result.references,
+                    family="native-signed-interaction-regression")
+            }
+            return null
+        }
         fun predict(query:Work,rows:List<Example>,revision:Long,pairs:List<OrdinalExample> = emptyList(),
             features:List<FeatureConstraint> = emptyList(),crossMedia:List<Example> = emptyList()):Estimate? {
             val eligible=rows.filter{it.work.identity!=query.identity&&it.work.cohort!=query.cohort&&compatible(query,it.work)}.sortedBy{it.event}
-            val selected=qualify(eligible)?:return null
+            val selected=qualify(eligible)?:return observedEstimate(query,eligible,revision)
             // A qualified interaction still abstains if this particular
             // work has incomplete/ambiguous cells. Use the independently
             // qualified predecessor when available, not invented contrasts.
             val conditional=if(selected.mode==CONDITIONAL_MODE)conditionalFit(query,eligible)else null
-            val q=if(selected.mode==CONDITIONAL_MODE&&conditional==null)selected.fallback?:return null else selected
+            val q=if(selected.mode==CONDITIONAL_MODE&&conditional==null)selected.fallback?:return observedEstimate(query,eligible,revision) else selected
             val metric=if(q.mode in 5..6)metrics(eligible)else emptyMap()
-            val fit=conditional?:predictionFit(query,eligible,q.mode,metric)?:return null
+            val fit=conditional?:predictionFit(query,eligible,q.mode,metric)?:return observedEstimate(query,eligible,revision)
             val concordance=(1.0-sqrt(fit.variance)/50).coerceIn(0.0,1.0)
             val confidence=(min(1.0,fit.weight/4)*min(1.0,q.groups/12.0)*
                 (1.0-q.error/50).coerceIn(0.0,1.0)*(0.5+0.5*concordance)).coerceIn(0.0,0.99)
@@ -1568,6 +1655,10 @@ internal object NexusPersonalUnderstanding {
             val chronology=if(adjustment==null&&q.mode!=CONDITIONAL_MODE)fitChronology(eligible)else null
             val temporal=chronology?.let{weighted(eligible,temporalWeights(eligible,it.fraction,
                 DoubleArray(eligible.size){i->similarity(query,eligible[i].work,q.mode,metric)}))}
+            // Preserve independently qualified scoped explicit/ordinal,
+            // cross-medium and temporal adjustments. The regression is a
+            // competing base model, not an unvalidated stacked correction.
+            if(adjustment==null&&temporal==null)observedEstimate(query,eligible,revision)?.let{return it}
             val score=if(adjustment!=null&&signal!=null)fit.rating+adjustment.coefficient*signal.direction else temporal?.rating?:fit.rating
             val kind=if(selectedFeature)"scoped feature/statement judgments"else if(useOrdinal)"owner comparisons"else "cross-medium treatment contrasts"
             val reason="Independent held-out cohort validation: mean error %.1f (baseline %.1f); %s".format(Locale.ROOT,q.error,q.baseline,names[q.mode])+

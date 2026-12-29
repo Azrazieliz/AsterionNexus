@@ -54,6 +54,12 @@ internal object NexusAnimationGeneralRig {
             require(it.getString("schema")=="asterion.e04-general-rig/1"&&it.getString("sourceSha256")==source.sha)
         }
     }
+    /** Exact native rig eligibility, not a filename/triangle-count guess. */
+    fun inspectRetained(c:Context,pin:NexusPrivateReviewSource.Binding,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):JSONObject{
+        val source=E04ModelSource.Retained(saved)
+        val file=owner(c,source,checkNotNull(saved.project),signal)
+        return invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-inspect"))
+    }
     fun opening(c:Context,pin:NexusPrivateReviewSource.Binding,source:E04ModelSource,project:String,w:Int,h:Int,signal:CancellationSignal):Opening{
         val file=owner(c,source,project,signal)
         val rendered=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-render").put("rest",true).put("registerOpening",true)

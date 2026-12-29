@@ -12,7 +12,7 @@ internal object NexusImprovementEvidencePolicy {
         "native-idea-incomplete","native-idea-repetition","native-musical-arrangement-unresolved","writing-repeated-sections","writing-native-incomplete","voice-native-silent-phrase",
         "voice-native-boundary-unresolved","audio-master-boundary-unresolved","artwork-native-construction-defect",
         "geometry-native-local-defect-unresolved","animation-projection-gap-unresolved",
-        "geometry-required-original-not-consumed","artwork-required-composition-not-consumed","animation-required-original-not-consumed"->"native-output"
+        "geometry-required-original-not-consumed","artwork-required-composition-not-consumed","animation-required-original-not-consumed","animation-required-rig-not-consumed"->"native-output"
         "native-software-operation-unavailable"->if(operation.isNotBlank())"software-capability" else null
         "native-ordinary-job-blocked","native-worker-failure","geometry-native-correction-blocked","native-musical-arrangement-unavailable",
         "native-producer-replaced-before-dispatch","native-producer-replaced-before-completion"->"operational"

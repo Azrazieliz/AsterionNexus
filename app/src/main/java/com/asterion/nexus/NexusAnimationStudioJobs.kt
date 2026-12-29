@@ -40,14 +40,17 @@ internal object NexusAnimationStudioJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
     }
     @Synchronized fun enqueue(c:Context,project:String?,mode:NexusAnimationStudioPlan.Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null):String{
+                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null,authoredRigSource:String?=null):String{
         require((originalInitiative==null)==(originalProducer==null))
         if(authoredReferenceSource!=null)require(p.sha.matches(authoredReferenceSource)&&originalInitiative!=null&&references.size==1)
+        if(authoredRigSource!=null)require(p.sha.matches(authoredRigSource)&&originalInitiative!=null&&
+            mode==NexusAnimationStudioPlan.Mode.RIG&&rigModel!=null&&originalModel==null&&motionSource==null&&references.isEmpty()&&authoredReferenceSource==null)
         originalInitiative?.let{id->
-            require(p.uuid.matches(id)&&mode==NexusAnimationStudioPlan.Mode.PLANNED&&plan.isNotBlank())
+            require(p.uuid.matches(id)&&(mode==NexusAnimationStudioPlan.Mode.PLANNED||authoredRigSource!=null)&&plan.isNotBlank())
             read(c,id)?.let{row->val q=row.getJSONObject("request")
                 require(q.optString("originalInitiative")==id&&q.optString("originalBrief")==plan&&q.getString("project")==project.orEmpty()&&
-                    q.optString("authoredReferenceSource")==authoredReferenceSource.orEmpty()&&q.getString("producer")==NexusPrivateReviewSource.uri(c,checkNotNull(originalProducer)).toString())
+                    q.optString("authoredReferenceSource")==authoredReferenceSource.orEmpty()&&q.optString("authoredRigSource")==authoredRigSource.orEmpty()&&q.getString("producer")==NexusPrivateReviewSource.uri(c,checkNotNull(originalProducer)).toString())
+                if(authoredRigSource!=null){val pending=q.getJSONObject("pendingRig");require(pending.getString("modelSha256")==checkNotNull(rigModel).sha&&pending.getString("model")==NexusIntegratedResults.uri(c,rigModel).toString())}
                 return id
             }
         }
@@ -77,6 +80,7 @@ internal object NexusAnimationStudioJobs {
             .put("project",project.orEmpty()).put("knowledge",chosen).put("format",format.name)
         originalInitiative?.let{q.put("originalInitiative",it).put("originalBrief",plan)}
         authoredReferenceSource?.let{q.put("authoredReferenceSource",it)}
+        authoredRigSource?.let{q.put("authoredRigSource",it)}
         if(mode==NexusAnimationStudioPlan.Mode.RIG){
             // Do not generate any motion synchronously in Create. Bind the
             // exact selected rig and authored request before durable worker
@@ -191,7 +195,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 val layout=NexusVisualKnowledge.read(c,pin,signal){native->JSONObject(native.request(JSONObject().put("method","nativeAnimationSequence")
                     .put("mode","inspect").put("studioControls",true).put("expected",pin.revision).toString())).also{require(it.getString("revision")==pin.revision&&it.getString("namespace")==pin.namespace)}}
                 val retained=(model as? E04ModelSource.Retained)?.item
-                val legacy=retained?.let{item->val file=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,item)).second
+                val legacy=if(q.has("authoredRigSource"))false else retained?.let{item->val file=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,item)).second
                     runCatching{NexusCreativeRig.reopen(file,item)}.isSuccess}?:false;signal.throwIfCanceled()
                 val exactClock=request.optString("authoredRigClock")=="e04.authored-rig-clock/1"
                 fun recoverableDirect(e:Exception):Boolean{

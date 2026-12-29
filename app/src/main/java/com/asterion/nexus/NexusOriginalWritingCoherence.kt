@@ -24,8 +24,21 @@ internal object NexusOriginalWritingCoherence {
         val key get()=current.source.section to current.edge
         fun wire()=JSONObject().put("current",current.wire()).put("earlier",JSONArray(earlier.map{it.wire()}))
     }
-    data class Section(val source:Source,val claims:Set<String>,val temporal:List<Pair<Witness,String>>)
-    data class Assessment(val sections:Map<Int,Section>,val conflicts:List<Conflict>){
+    data class Section(val source:Source,val claims:Set<String>,val temporal:List<Pair<Witness,String>>,val access:NexusOriginalAccessContinuity.Reading?)
+    data class Assessment(val sections:Map<Int,Section>,val conflicts:List<Conflict>,
+                          val accessConflicts:List<NexusOriginalAccessContinuity.Conflict> = emptyList()){
+        fun accessWire():JSONObject{
+            val digest=java.security.MessageDigest.getInstance("SHA-256")
+            // Fixed-size hash of every exact witness, not only the first
+            // reported issue. Avoid a second manuscript-sized JSON payload.
+            for(conflict in accessConflicts)digest.update(p.utf8(p.digest(conflict.wire())))
+            return JSONObject().put("schema","nexus.original-manuscript-character-access/1")
+            .put("observedSections",sections.values.count{it.access!=null})
+            .put("unexplainedTransitionCount",accessConflicts.size)
+            .put("firstUnexplainedTransition",accessConflicts.firstOrNull()?.wire()?:JSONObject.NULL)
+            .put("transitionWitnessDigest",p.hex(digest.digest()))
+            .put("canonicalWrite",false).put("independentQualityAccepted",false)
+        }
         fun wire()=JSONObject().put("schema","nexus.original-manuscript-chronology/1")
             .put("observedSections",sections.size).put("opposingPathCount",conflicts.size)
             .put("firstOpposingPath",conflicts.firstOrNull()?.wire()?:JSONObject.NULL)
@@ -62,7 +75,7 @@ internal object NexusOriginalWritingCoherence {
             require(p.sha.matches(row.getString("spanSha256")))
             temporal.add(Witness(source,relation,row.getJSONArray("span"),row.getString("spanSha256")) to key)
         }
-        return Section(source,claims,temporal)
+        return Section(source,claims,temporal,NexusOriginalAccessContinuity.reading(source,observation))
     }
     private class Graph(private val check:()->Unit){
         private val links=hashMapOf<Pair<String,String>,MutableMap<String,MutableMap<String,Witness>>>()
@@ -94,7 +107,10 @@ internal object NexusOriginalWritingCoherence {
     class Ledger(private val check:()->Unit={}){
         private val graph=Graph(check)
         private val sections=linkedMapOf<Int,Section>();private val conflicts=mutableListOf<Conflict>()
-        fun prior(row:Section){check();row.temporal.forEach{graph.add(it.first)}}
+        private val access=NexusOriginalAccessContinuity.Ledger(check)
+        private val accessConflicts=mutableListOf<NexusOriginalAccessContinuity.Conflict>()
+        fun gap(){check();access.gap()}
+        fun prior(row:Section){check();row.temporal.forEach{graph.add(it.first)};access.accept(row.access,false)}
         fun current(row:Section){
             check();require(sections.put(row.source.section,row)==null)
             for((witness,_) in row.temporal.distinctBy{it.first.edge}){
@@ -102,18 +118,27 @@ internal object NexusOriginalWritingCoherence {
                 if(graph.path(witness.edge)!=null)continue
                 conflicts.add(Conflict(witness,reverse))
             }
-            prior(row)
+            accessConflicts.addAll(access.accept(row.access,true))
+            row.temporal.forEach{graph.add(it.first)}
         }
-        fun finish()=Assessment(sections.toMap(),conflicts.toList())
+        fun finish()=Assessment(sections.toMap(),conflicts.toList(),accessConflicts.toList())
     }
-    fun noNewIssues(before:Assessment,after:Assessment):Boolean=
+    fun noNewChronologyIssues(before:Assessment,after:Assessment):Boolean=
         before.sections.all{(n,s)->after.sections[n]?.source?.parser==s.source.parser}&&
             after.conflicts.all{n->before.conflicts.any{it.key==n.key}}
+    fun noNewIssues(before:Assessment,after:Assessment):Boolean=
+        noNewChronologyIssues(before,after)&&
+            before.sections.all{(n,s)->s.access==null||after.sections[n]?.access?.let{next->
+                // Introducing opposing assertions cannot hide the existing
+                // state and its downstream observed continuity.
+                s.access.ambiguous.containsAll(next.ambiguous)
+            }==true}&&
+            after.accessConflicts.all{n->before.accessConflicts.any{it.key==n.key}}
     /** Only an actual explicit repair can replace the prior draft. Merely
      * removing a conflicting claim (or failing to parse it) is not success.
      * Preserve every other observed proposition, including speaker scope. */
     fun explicitRepair(before:Assessment,after:Assessment,target:Int,check:()->Unit={}):Boolean{
-        if(!noNewIssues(before,after)||after.conflicts.size>=before.conflicts.size)return false
+        if(!noNewChronologyIssues(before,after)||after.conflicts.size>=before.conflicts.size)return false
         val old=before.sections[target]?:return false;val revised=after.sections[target]?:return false
         if(before.sections.any{(n,s)->n!=target&&after.sections[n]?.source?.literal!=s.source.literal})return false
         val lost=before.conflicts.filter{it.current.source.section==target&&after.conflicts.none{n->n.key==it.key}}
@@ -122,6 +147,14 @@ internal object NexusOriginalWritingCoherence {
         if(!revised.claims.containsAll(old.claims-excluded))return false
         val graph=Graph(check);revised.temporal.forEach{graph.add(it.first)}
         return lost.all{conflict->graph.path(conflict.current.edge.reverse())!=null}
+    }
+    fun explicitAccessRepair(before:Assessment,after:Assessment,target:Int):Boolean{
+        if(!noNewIssues(before,after)||after.accessConflicts.size>=before.accessConflicts.size)return false
+        val old=before.sections[target]?:return false;val revised=after.sections[target]?:return false
+        if(before.sections.any{(n,s)->n!=target&&after.sections[n]?.source?.literal!=s.source.literal})return false
+        if(!revised.claims.containsAll(old.claims))return false
+        val lost=before.accessConflicts.filter{it.current.source.section==target&&after.accessConflicts.none{n->n.key==it.key}}
+        return lost.isNotEmpty()&&lost.all{NexusOriginalAccessContinuity.explained(it,revised.access)}
     }
     /** Match actual native policy/rule authority before considering a retake
      * a nonregression. A missing readback cannot erase an established rule. */
