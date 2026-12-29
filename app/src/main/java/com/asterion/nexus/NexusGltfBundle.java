@@ -7,9 +7,8 @@ import java.util.zip.*;
 
 /** A bounded, in-memory 3D archive. No extraction to disk or external/network resolution. */
 final class NexusGltfBundle {
-    private static final int LIMIT=NexusMesh.MAX_BYTES;
-    private static String safePath(String name)throws IOException{
-        if(name.isEmpty()||name.length()>512||name.startsWith("/")||name.indexOf('\\')>=0||name.indexOf(':')>=0||name.chars().anyMatch(Character::isISOControl))
+    static String safePath(String name)throws IOException{
+        if(name.isEmpty()||name.length()>65535||name.startsWith("/")||name.indexOf('\\')>=0||name.indexOf(':')>=0||name.chars().anyMatch(Character::isISOControl))
             throw new IOException("Unsafe model resource path");
         for(String part:name.split("/",-1))if(part.isEmpty()||part.equals(".")||part.equals(".."))throw new IOException("Unsafe model resource path");
         return name;
@@ -39,7 +38,7 @@ final class NexusGltfBundle {
             return safePath(String.join("/",parts));
         }catch(java.net.URISyntaxException ex){throw new IOException("Invalid packaged resource URI",ex);}
     }
-    private static byte[] model(byte[] input,NexusGltfEmbedded.Resource resources,byte[] motion)throws IOException{
+    static byte[] model(byte[] input,NexusGltfEmbedded.Resource resources,byte[] motion)throws IOException{
         if(NexusMmdPreview.recognizes(input))return NexusMmdPreview.asGlb(input,resources,motion);
         if(motion!=null)throw new IOException("VMD motion can only be applied to an MMD model");
         return NexusGltfEmbedded.asGlb(input,resources);
@@ -51,20 +50,23 @@ final class NexusGltfBundle {
         if(input[0]!='P'||input[1]!='K'||input[2]!=3||input[3]!=4){
             // The self-contained and linked glTF paths use live workspace
             // in their own decoder. MMD conversion remains separately bounded.
-            if(motion!=null&&(long)input.length+motion.length>LIMIT)throw new IOException("MMD model and motion workspace exceeded");
+            if(motion!=null&&NexusGltfWorkspace.conversionLimit()<=0)throw new IOException("MMD model and motion workspace unavailable");
             return model(input,sibling,motion);
         }
-        // Packaged whole ZIP conversion still has a separate retained archive
-        // working limit until its selective native parser is connected.
-        if(input.length>LIMIT||(motion!=null&&(long)input.length+motion.length>LIMIT))throw new IOException("Packaged model and motion workspace exceeded");
+        // Streaming-only sources cannot use selected-entry random access.
+        // This legacy compatibility route retains bounded expanded members
+        // and admits against current capacity, not a fixed archive extent.
+        final long limit=NexusGltfWorkspace.conversionLimit();
+        if(limit<=(motion==null?0:motion.length))throw new IOException("Packaged model conversion workspace unavailable");
         // Packaged dependencies never fall back to the surrounding folder:
         // the archive's own manifest and root are the complete authority.
         Map<String,byte[]> files=new HashMap<>();
-        long total=motion==null?0:motion.length;int count=0;String model=null;
+        long total=motion==null?0:motion.length,metadata=0;String model=null;
         try(ZipInputStream zip=new ZipInputStream(new ByteArrayInputStream(input))){
             for(ZipEntry entry;(entry=zip.getNextEntry())!=null;){
-                if(++count>512)throw new IOException("Model archive has too many entries");
                 String raw=entry.getName();
+                metadata=Math.addExact(metadata,512L+2L*raw.length());
+                if(metadata>limit-total)throw new IOException("Model archive directory workspace exceeded");
                 if(entry.isDirectory()){safePath(raw.endsWith("/")?raw.substring(0,raw.length()-1):raw);if(zip.read()!=-1)throw new IOException("Nonempty directory entry");continue;}
                 String name=safePath(raw);
                 if(files.containsKey(name))throw new IOException("Duplicate model archive entry");
@@ -73,8 +75,8 @@ final class NexusGltfBundle {
                 for(int n;(n=zip.read(buffer))!=-1;){
                     if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Cancelled");
                     if(n==0)throw new IOException("Incomplete packaged resource read");
-                    total+=n;
-                    if(total>LIMIT)throw new IOException("Expanded model archive exceeds budget");
+                    total=Math.addExact(total,n);
+                    if(total>limit-metadata)throw new IOException("Expanded model archive workspace exceeded");
                     out.write(buffer,0,n);
                 }
                 files.put(name,out.toByteArray());

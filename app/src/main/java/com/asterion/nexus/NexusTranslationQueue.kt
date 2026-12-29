@@ -18,7 +18,7 @@ class NexusTranslationQueue(context:Context){
     private val app=context.applicationContext
     private val registry=NexusRegistry(app)
     private val lore=NexusLoreStore(app)
-    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,18){
+    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,19){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT,language_authority TEXT NOT NULL DEFAULT 'detected',declared_languages TEXT NOT NULL DEFAULT '[]')")
             db.execSQL("CREATE INDEX translation_pending ON jobs(state,updated)")
@@ -31,6 +31,7 @@ class NexusTranslationQueue(context:Context){
             NexusComicAcceptance.install(db)
             NexusComicPageIndex.install(db)
             NexusProseContext.install(db)
+            NexusProseContext.installEdition(db)
             NexusProseWording.install(db)
             addSource(db)
             NexusProseReview.installWordLocations(db)
@@ -66,7 +67,7 @@ class NexusTranslationQueue(context:Context){
             db.execSQL("CREATE TABLE comic_wording(source_sha TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,english TEXT NOT NULL,event_id INTEGER NOT NULL REFERENCES comic_review_events(id),PRIMARY KEY(source_sha,page,region_key))")
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(new in 16..18 && old in 1 until new){"Unsupported translation schema migration"}
+            require(new in 16..19 && old in 1 until new){"Unsupported translation schema migration"}
             if(old<2)db.execSQL("ALTER TABLE jobs ADD COLUMN run_token TEXT")
             if(old<3){
                 db.execSQL("ALTER TABLE jobs ADD COLUMN language_authority TEXT NOT NULL DEFAULT 'detected'")
@@ -87,6 +88,7 @@ class NexusTranslationQueue(context:Context){
             if(old<16)NexusProseReview.installWordLocations(db)
             if(old<17&&new>=17)addPauseGeneration(db)
             if(old<18&&new>=18)NexusTranslationReadingReadiness.install(db)
+            if(old<19&&new>=19)NexusProseContext.installEdition(db)
         }
     }
     internal data class Locations(val source:Long,val draft:Long)
@@ -654,13 +656,34 @@ class NexusTranslationQueue(context:Context){
         .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
         .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
     private fun translated(text:String,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean,
-            review:NexusProseReview.Recorder?=null):String{
+            review:NexusProseReview.Recorder?=null,nextSource:String?=null):String{
         val terms=if(review?.wholeTerms==true)memory.terms else emptyMap()
-        return NexusProseSpans.translate(text,terms,engine::fitsContext,stop) { passage ->
+        val contextual=review?.editionContext==true
+        val sourceContainer=if(contextual)NexusLorePolicy.digest(text) else ""
+        var cursor=0
+        val fits:(String)->Boolean=if(contextual)engine::fitsEditionSpan else engine::fitsContext
+        return NexusProseSpans.translate(text,terms,fits,stop) { passage ->
             checkStop(stop)
             fun infer()=lore.translate(memory,engine.identity+":paragraph-v2",passage){engine.translate(passage,stop)}
-            if(review==null)infer() else review.passage(passage){prior->
-                if(!review.paired)NexusProseContext.Pick(infer()) else {
+            val following=if(contextual){
+                val at=text.indexOf(passage,cursor)
+                // No guessed occurrence can provide source context.
+                check(at>=cursor){"Unable to bind exact following source occurrence"}
+                cursor=at+passage.length
+                NexusProseContext.following(text,cursor,sourceContainer,engine::fitsLookahead,stop)
+                    ?:nextSource?.let{NexusProseContext.following(it,0,NexusLorePolicy.digest(it),engine::fitsLookahead,stop)}
+            }else null
+            if(review==null)infer() else review.passage(passage,following){window->
+                val prior=window.prior
+                if(!review.paired)NexusProseContext.Pick(infer())
+                else if(review.editionContext){
+                    // The actual edition-conditioned model receives the
+                    // exact prior, following source and recurrent aligned
+                    // phrases. This evidence never enters shared series
+                    // sentence memory or an owner glossary.
+                    if(memory.terms.containsKey(passage))NexusProseContext.Pick(NexusLorePolicy.checked(passage,memory.terms.getValue(passage),memory.terms))
+                    else engine.translateWindow(app,passage,memory.terms,window,stop)
+                }else{
                     // Context-free terms remain owner-controlled. Keep a
                     // contextual answer out of unrelated sentence caches.
                     val memoryKey=engine.identity+NexusProseContext.MARKER+":"+(prior?.fingerprint?:"standalone")
@@ -703,11 +726,13 @@ class NexusTranslationQueue(context:Context){
                     var draft=before
                     val length=NexusTranslationCheckpoint.writeBlock(work,part){out->
                         var line=block.first
-                        for(paragraph in NexusTextBlocks.lines(text)){
+                        val paragraphs=NexusTextBlocks.lines(text).toList()
+                        for((paragraphIndex,paragraph) in paragraphs.withIndex()){
                             checkStop(stop)
                             val name=if(block.split)"Text paragraph at byte "+source.bytes else "Text paragraph"
                             review.begin(line,name)
-                            val changed=translated(paragraph,engine,memory,stop,review)
+                            val changed=translated(paragraph,engine,memory,stop,review,
+                                if(review.editionContext)paragraphs.getOrNull(paragraphIndex+1) else null)
                             check(Charsets.UTF_8.newEncoder().canEncode(changed) &&
                                 changed.filter{it=='\n'||it=='\r'}==paragraph.filter{it=='\n'||it=='\r'}) {
                                 "Translation changed a text delimiter or returned malformed text."
@@ -780,7 +805,7 @@ class NexusTranslationQueue(context:Context){
         review.begin(i,path)
         var changedReadable=false
         val languageOwners=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<org.jsoup.nodes.Node,Boolean>())
-        for(node in nodes){
+        for((nodeIndex,node) in nodes.withIndex()){
             checkStop(stop)
             val value=node.getWholeText()
             if(!hasCjk(value))continue
@@ -793,7 +818,8 @@ class NexusTranslationQueue(context:Context){
             if(declared!=null&&!NexusEpubLanguage.unspecified(declared)&&!NexusEpubLanguage.matches(declared,p.language))continue
             val detected=scriptEvidence(value)
             require(!detected.mixed&&(detected.language==null||detected.language==p.language)){"Conflicting readable source language in "+path+"; review the original language"}
-            node.text(translated(value,engine,memory,stop,review))
+            val nextSource=if(review.editionContext)nodes.getOrNull(nodeIndex+1)?.getWholeText() else null
+            node.text(translated(value,engine,memory,stop,review,nextSource))
             // Update after the pass. Changing an inherited declaration now
             // would cause a later sibling to be mistaken for an English quote.
             generateSequence(node.parent()){it.parent()}.filterTo(languageOwners) {
@@ -877,7 +903,20 @@ class NexusTranslationQueue(context:Context){
         // Do not touch signed/encrypted EPUBs, scripts or external entities.
         require(plan.files.none{it.path in setOf("META-INF/encryption.xml","META-INF/signatures.xml")}){"Protected EPUB cannot be translated"}
         ZipFile(source).use{zip->
-            val content=plan.files.filter{it.path.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT) in setOf("xhtml","html","htm","opf","ncx")}
+            val markup=plan.files.filter{it.path.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT) in setOf("xhtml","html","htm","opf","ncx")}
+            val content=if(checkNotNull(p.model).contains(NexusProseContext.EDITION_MARKER+":")){
+                val spine=com.openlocal.office.core.BookArchive(app,Uri.fromFile(source),true,null,
+                    com.openlocal.office.core.BookArchive.DescriptorSource{android.os.ParcelFileDescriptor.open(source,android.os.ParcelFileDescriptor.MODE_READ_ONLY)}).use{book->
+                    List(book.chapterCount()){checkNotNull(book.chapterMember(it))}
+                }
+                require(spine.isNotEmpty()&&spine.distinct().size==spine.size){"The actual source spine is ambiguous"}
+                val byExact=markup.associateBy{it.originalPath}
+                val ordered=spine.map{checkNotNull(byExact[it]){"Actual EPUB reader chapter is unsupported markup"}}
+                val run=NexusProseReview.run(p.sha,checkNotNull(p.model))
+                DB(app).use{h->NexusProseContext.bindSpine(h.writableDatabase,run,ordered.map{it.path})}
+                val spineNames=spine.toSet()
+                ordered+markup.filter{it.originalPath !in spineNames}
+            }else markup
             require(content.isNotEmpty()){"EPUB contains no supported markup"}
             val start=p.next.coerceIn(0,content.size)
             val limit=(start+1).coerceAtMost(content.size)
@@ -1149,7 +1188,11 @@ class NexusTranslationQueue(context:Context){
                 val legacy=NexusProseReview.revision(baseRevision,job.language,wordingEpoch)
                 // Preserve both previous segmentation contracts in flight.
                 // New jobs with approved terms pin their actual cut policy.
-                val paired=baseRevision+NexusProseContext.MARKER
+                val priorContext=job.model?.contains(NexusProseContext.EDITION_MARKER+":")==true
+                val historical=h.readableDatabase.rawQuery("SELECT 1 FROM prose_edits WHERE source_sha=? AND language=? UNION ALL SELECT 1 FROM prose_editions WHERE source_sha=? AND language=? LIMIT 1",
+                    arrayOf(job.sha,job.language,job.sha,job.language)).use{it.moveToFirst()}
+                val contextual=priorContext||job.model==null&&!historical
+                val paired=baseRevision+NexusProseContext.MARKER+(if(contextual)NexusProseContext.EDITION_MARKER else "")
                 val previous=NexusProseReview.revision(paired,job.language,wordingEpoch)
                 when {
                     job.model==legacy -> legacy

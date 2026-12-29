@@ -92,13 +92,33 @@ pub(crate) fn retain_adaptive_prefix(law:&mut Motion,previous:&Value,report:&mut
         if row.source_raster_sha256!=src||row.destination_raster_sha256!=dst{return Err("E_INTEGRITY: adaptive extended interval root".into());}
         retained.intervals.push(row);
     }
+    // A verified shorter cycle is still available in the prior revision,
+    // but extending the source clock does not extend its closure proof.
+    // Keep only paths actually measured over the entire new capture and
+    // whose opening witness belongs to the exact retained original prefix.
+    let old_cycle_paths=candidate.as_ref().map_or(0,|bank|bank.periodic_paths.len());
+    let verified_paths=candidate.as_ref().map(|bank|bank.periodic_paths.iter().filter(|path|{
+        retained.intervals.first().is_some_and(|row|row.anchors.iter().any(|a|a.origin_pixels==path.origin_pixels&&
+            (0..2).all(|axis|(a.displacement[axis]*2.*retained.extent[axis]as f64-path.controls_half_pixels[1][axis]as f64).abs()<=1e-8)))
+    }).cloned().collect::<Vec<_>>()).unwrap_or_default();
+    retained.periodic_paths=verified_paths;
+    retained.periodic_validation=if retained.periodic_paths.len()==old_cycle_paths{
+        candidate.as_ref().and_then(|bank|bank.periodic_validation.clone())
+    }else{None};
+    if let Some(drivers)=report["motion"]["drivers"].as_object_mut(){
+        drivers.retain(|name,_|!name.starts_with("screen/point/")||retained.periodic_paths.iter().any(|path|
+            name==&format!("screen/point/{}/{}",path.origin_pixels[0],path.origin_pixels[1])));
+        let count=drivers.values().filter(|row|row["basis"]=="observed-periodic-hermite").count();
+        report["motion"]["cycle"]["periodicDrivers"]=json!(count);
+    }
     retained.validate(law.tracks.len())?;
     report["motion"]["adaptiveOriginalAnchors"]=json!({"schema":retained.schema,"sourceExtent":retained.extent,
         "anchorsPerInterval":retained.intervals.iter().map(|row|row.anchors.len()).collect::<Vec<_>>(),
         "spatialValidation":retained.intervals.iter().map(|row|json!({"accepted":row.interpolation_accepted,"heldout":row.heldout_count,
             "regionalSquaredError":row.grid_squared_error,"adaptiveSquaredError":row.adaptive_squared_error})).collect::<Vec<_>>(),
         "retainedExactPredecessorPrefix":true,"originalResolution":true,"denseFlowEstablished":false,"sameCaptureHeldout":true,
-        "anatomicalIdentityEstablished":false});
+        "anatomicalIdentityEstablished":false,"verifiedPeriodicMaterialPaths":retained.periodic_paths.len(),
+        "periodicSpatialValidation":retained.periodic_validation,"wholeRasterClosureInferredFromAdaptivePaths":false});
     law.adaptive_anchors=Some(retained);law.validate()?;Ok(())
 }
 pub(crate) const MOTION_RASTER_TRANSPORT:&str=motion_raster::TRANSPORT;

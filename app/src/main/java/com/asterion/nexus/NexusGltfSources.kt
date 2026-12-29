@@ -10,28 +10,29 @@ import java.io.InterruptedIOException
  * cloud folder. No network URL from the model is ever opened. No new local
  * original or permanent resource directory is created. */
 internal object NexusGltfSources {
-    // VMD/MMD conversion retains its separate established parser constraints.
-    private const val MOTION_LIMIT=NexusMesh.MAX_BYTES
     fun direct(c:Context,uri:Uri,signal:CancellationSignal?)=NexusModelInput.directGlb(c,uri,signal)
     private fun checkCancelled(){
         if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Model opening cancelled")
     }
     private fun motionBytes(context:Context,uri:Uri,signal:CancellationSignal?):ByteArray{
         require(uri.scheme=="content"){"A granted VMD document is required"}
+        val motionLimit=NexusGltfWorkspace.conversionLimit(context)
+        require(motionLimit>0){"VMD source workspace unavailable"}
         if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
             val pin=NexusCloudOperations.inspectSelected(context,uri)
-            require(pin.bytes in 1..MOTION_LIMIT.toLong()&&pin.md5.matches(Regex("[0-9a-f]{32}"))){"VMD source has no stable cloud checksum"}
-            val raw=NexusModelInput.bytes(context,uri,MOTION_LIMIT,pin.bytes,pin.md5,signal)
+            require(pin.bytes in 1..motionLimit.toLong()&&pin.md5.matches(Regex("[0-9a-f]{32}"))){"VMD source has no stable cloud checksum"}
+            val raw=NexusModelInput.bytes(context,uri,motionLimit,pin.bytes,pin.md5,signal)
             require(NexusCloudOperations.inspect(context,pin.account,pin.path)==pin){"VMD source changed"}
             return raw
         }
         // Exact bytes selected by the owner; do not claim a provider-wide
         // revision when a SAF provider supplies no immutable version.
-        return NexusModelInput.bytes(context,uri,MOTION_LIMIT,-1L,"",signal)
+        return NexusModelInput.bytes(context,uri,motionLimit,-1L,"",signal)
     }
-    fun load(context:Context,uri:Uri,chosenTree:Uri?=null,motionUri:Uri?=null,signal:CancellationSignal?=null):ByteArray{
+    fun load(context:Context,uri:Uri,chosenTree:Uri?=null,motionUri:Uri?=null,signal:CancellationSignal?=null,title:String?=null):ByteArray{
         signal?.throwIfCanceled()
         val motion=motionUri?.let{motionBytes(context,it,signal)}
+        NexusGltfPackageSources.load(context,uri,title,motion,signal)?.let{return it}
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
             return NexusGltfLocalSources.load(context,uri,chosenTree,motion,signal){c,u,limit,expected,md5->
                 NexusModelInput.bytes(c,u,limit,expected,md5,signal)

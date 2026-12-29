@@ -1891,6 +1891,38 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         if(!readableArtworkGeneration(scope,generation,true))throw new java.io.IOException("Duplicate catalogue changed");
         return current;
     }
+    /** Revalidate a known compact study cohort in bounded SQL pages. No
+     * original read and no inferred absence/identity; exact current source
+     * metadata and suspect-location gate are required for every supplied row.
+     * Each row is [path, objectId, bytes, modified, md5]. */
+    public boolean exactVideoStudyCohortCurrent(int generation,java.util.List<String[]> members)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(!readableArtworkGeneration(scope,generation,true))throw new java.io.IOException("Video study catalogue changed");
+        // SQLite's variable budget is per page; the caller's cohort itself
+        // has no imposed file-count ceiling.
+        final int page=128;
+        for(int start=0;start<members.size();start+=page){
+            int end=Math.min(members.size(),start+page);
+            StringBuilder sql=new StringBuilder("WITH wanted(path,id,bytes,modified,checksum) AS (VALUES ");
+            java.util.ArrayList<String> args=new java.util.ArrayList<>();
+            for(int i=start;i<end;i++){
+                String[] row=members.get(i);
+                if(row.length!=5||row[0].isEmpty()||!row[4].matches("[0-9a-f]{32}"))return false;
+                if(i>start)sql.append(',');
+                sql.append("(?,CAST(? AS INTEGER),CAST(? AS INTEGER),CAST(? AS INTEGER),?)");
+                java.util.Collections.addAll(args,row);
+            }
+            sql.append(") SELECT COUNT(*) FROM wanted w JOIN objects o ON o.path=w.path AND o.fs_id=w.id AND o.size=w.bytes AND o.modified=w.modified AND o.checksum=w.checksum WHERE o.scope=? AND o.generation=? AND o.folder=0 AND o.kind='video' AND NOT EXISTS(SELECT 1 FROM suspect_locations s WHERE s.scope=o.scope AND s.generation=o.generation AND s.path=o.path)");
+            args.add(scope);args.add(Integer.toString(generation));
+            try(Cursor c=getReadableDatabase().rawQuery(sql.toString(),args.toArray(new String[0]))){
+                if(!c.moveToFirst()||c.getLong(0)!=end-start)return false;
+            }
+        }
+        cloud.requireScope(scope);
+        if(!readableArtworkGeneration(scope,generation,true))throw new java.io.IOException("Video study catalogue changed");
+        return true;
+    }
+
     /** Exact provider checksum + byte length candidates. This is not a
      * claim of SHA-256 equality or permission to delete either original. */
     public java.util.List<HomeMedia> exactImageCandidates(String path,String checksum,long size)throws java.io.IOException{

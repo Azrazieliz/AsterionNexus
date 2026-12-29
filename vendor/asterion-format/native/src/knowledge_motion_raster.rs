@@ -324,6 +324,91 @@ fn refine(a:&mut Raster,z:&mut Raster,regions:u16,coarse:&[Option<[f64;2]>],marg
         interpolation_accepted,heldout_count,grid_squared_error,adaptive_squared_error},expanded))
 }
 
+struct CycleTrace{
+    origin:[i32;2],opening:[[u8;4];25],controls:Vec<[i64;2]>,margins:Vec<f64>,alive:bool,
+}
+fn half_step(delta:[f64;2],extent:[i32;2])->Result<[i64;2]>{
+    let mut result=[0;2];
+    for axis in 0..2{
+        let exact=delta[axis]*2.*extent[axis]as f64;let rounded=exact.round();
+        if !exact.is_finite()||(exact-rounded).abs()>1e-8||rounded.abs()>extent[axis]as f64/2.{
+            return Err("E_INTEGRITY: actual reciprocal half-pixel material step".into());
+        }
+        result[axis]=rounded as i64;
+    }
+    Ok(result)
+}
+fn patch_sha(patch:&[[u8;4];25])->String{
+    let mut hash=Sha256::new();for pixel in patch{hash.update(pixel);}
+    format!("{:x}",hash.finalize())
+}
+/// Extra material tracking uses only available incremental work/read room;
+/// the primary complete regional capture remains authoritative if sparse
+/// refinement is interrupted or loses reversible local correspondence.
+fn cycle_window<T>(remaining:usize,b:&mut Budget<'_>,work:impl FnOnce(&mut Budget<'_>)->Result<T>)->Result<Option<T>>{
+    let old_work=b.limits.work;let old_read=b.limits.read_bytes;
+    let share=(remaining.max(1)as u64).saturating_mul(4);
+    b.limits.work=b.work.saturating_add(old_work.saturating_sub(b.work)/share);
+    b.limits.read_bytes=b.read_bytes.saturating_add(old_read.saturating_sub(b.read_bytes)/share);
+    let result=work(b);b.limits.work=old_work;b.limits.read_bytes=old_read;
+    match result{Ok(v)=>Ok(Some(v)),Err(e)if optional_resource(e.as_ref())=>{b.check()?;Ok(None)},Err(e)=>Err(e)}
+}
+fn start_cycles(a:&mut Raster,field:&motion_adaptive::RasterInterval,room:usize,remaining:usize,b:&mut Budget<'_>)->Result<Vec<CycleTrace>>{
+    let extent=a.extent;let mut traces=Vec::new();
+    cycle_window(remaining,b,|b|{
+        for anchor in &field.anchors{
+            b.check()?;
+            if traces.len()>=room{break;}
+            let origin=anchor.origin_pixels;
+            // Do not duplicate the original sixteen material trajectories.
+            if (0..16).any(|k|origin==[extent[0]*(2*(k%4)+1)/8,extent[1]*(2*(k/4)+1)/8]){continue;}
+            if let Some(first)=patch(a,origin,1,b)?{
+                traces.push(CycleTrace{origin,opening:first,controls:vec![[0,0],half_step(anchor.displacement,extent)?],
+                    margins:vec![anchor.reciprocal_margin],alive:true});
+            }
+        }
+        Ok(())
+    })?;
+    Ok(traces)
+}
+fn advance_cycles(a:&mut Raster,z:&mut Raster,traces:&mut Vec<CycleTrace>,interval:usize,remaining:usize,b:&mut Budget<'_>)->Result<()>{
+    let extent=a.extent;
+    cycle_window(remaining,b,|b|{
+        for path in traces.iter_mut(){
+            b.check()?;
+            if !path.alive{continue;}
+            let prior=*path.controls.last().ok_or("E_INTEGRITY: adaptive material path")?;
+            let point=std::array::from_fn(|axis|path.origin[axis]+(prior[axis]as f64/2.).round()as i32);
+            if let Some((movement,margin))=reciprocal(a,z,point,b)?{
+                let step=half_step(movement,extent)?;
+                let position=[prior[0].checked_add(step[0]).ok_or("E_LIMIT: adaptive material X")?,
+                    prior[1].checked_add(step[1]).ok_or("E_LIMIT: adaptive material Y")?];
+                path.controls.push(position);path.margins.push(margin);
+            }else{path.alive=false;}
+        }
+        Ok(())
+    })?;
+    // If optional admission stops part-way, any path without this actual
+    // interval is no longer complete. Never recover one by interpolation.
+    traces.retain(|path|path.alive&&path.margins.len()==interval);
+    Ok(())
+}
+fn finish_cycles(last:&mut Raster,traces:Vec<CycleTrace>,intervals:usize,b:&mut Budget<'_>)->Result<Vec<motion_adaptive::PeriodicPath>>{
+    let mut verified=Vec::new();
+    cycle_window(1,b,|b|{
+        for path in traces{
+            if !path.alive||path.margins.len()!=intervals||path.controls.last()!=Some(&[0,0]){continue;}
+            if let Some(closing)=patch(last,path.origin,1,b)?{
+                if closing!=path.opening{continue;}
+                let opening_patch_sha256=patch_sha(&path.opening);let closing_patch_sha256=patch_sha(&closing);
+                verified.push(motion_adaptive::PeriodicPath{origin_pixels:path.origin,controls_half_pixels:path.controls,
+                    reciprocal_margins:path.margins,opening_patch_sha256,closing_patch_sha256});
+            }
+        }
+        Ok(())
+    })?;
+    last.unchanged(b)?;Ok(verified)
+}
 /// A pair of rasters is enough. An interval keeps its normalized results and
 /// a complete driver's current material location, not the backing frames.
 pub(super) fn observe(input:&[Value],descriptors:&[Value],dir:&Path,fps:u32,regions:u16,b:&mut Budget<'_>)->Result<(Motion,Value)>{
@@ -360,6 +445,8 @@ pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fp
     // Owned JSON/record overhead is part of the actual retained model.
     let adaptive_room=b.limits.memory_bytes.min(b.limits.output_bytes.saturating_sub(b.output_bytes))/16;
     let per_interval=usize::try_from(adaptive_room/(input.len().max(1)as u64)/256).unwrap_or(usize::MAX);
+    let cycle_room=usize::try_from(adaptive_room/(input.len().max(1)as u64)/128).unwrap_or(usize::MAX);
+    let mut cycle_traces=Vec::new();
 
     let mut alive=[true;16];
     let mut position=[[0.;2];16];
@@ -440,6 +527,11 @@ pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fp
                 supported=supported.max(field.anchors.len());
                 if !summaries.is_empty(){adaptive_summary.push(json!({"interval":i-1,"summaries":summaries}));}
             }
+            if i==1&&expanded{
+                cycle_traces=start_cycles(&mut previous,&field,cycle_room,input.len()-i,b)?;
+            }else if i>1&&!cycle_traces.is_empty(){
+                advance_cycles(&mut previous,&mut current,&mut cycle_traces,i,input.len()-i,b)?;
+            }
             adaptive_intervals.push(field);
         }
         if supported<2||used==0{
@@ -496,8 +588,25 @@ pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fp
     let regional_only=regional_cycle&&!closed&&!raster_closed;
     let complete=!drivers.is_empty()&&periodic==drivers.len()&&(!regional_only||drivers.len()==regions.count_ones()as usize);
     let coupling=if adaptive_coordination&&adaptive_summary.is_empty(){coupled::fit(&tracks,b)?}else{None};
-    let adaptive_anchors=adaptive_expanded.then(||RasterAnchors{schema:"asterion.k06-adaptive-original-anchors/1".into(),extent,
-        intervals:adaptive_intervals});
+    let periodic_paths=if cycle_traces.is_empty(){Vec::new()}else{finish_cycles(&mut previous,cycle_traces,input.len()-1,b)?};
+    let mut adaptive_anchors=adaptive_expanded.then(||RasterAnchors{schema:"asterion.k06-adaptive-original-anchors/1".into(),extent,
+        intervals:adaptive_intervals,periodic_paths,periodic_validation:None});
+    if let Some(bank)=&mut adaptive_anchors{
+        if !bank.periodic_paths.is_empty(){
+            let validation=cycle_window(1,b,|b|bank.validate_periodic_spatial(&tracks,b))?;
+            bank.periodic_validation=validation;
+            // These are actual complete material paths and exact seams, not
+            // independently inferred identities or a forced regional cycle.
+            for path in &bank.periodic_paths{
+                b.charge((path.controls_half_pixels.len()as u64).checked_mul(64).ok_or("E_LIMIT: adaptive cyclic driver extent")?,0)?;
+                let name=format!("screen/point/{}/{}",path.origin_pixels[0],path.origin_pixels[1]);
+                let controls=path.controls_half_pixels.iter().map(|p|std::array::from_fn(|axis|p[axis]as f64/(2.*extent[axis]as f64))).collect::<Vec<_>>();
+                let driver=path_driver_extent(&name,path.origin_pixels,&controls,fps,true,extent);
+                if driver["basis"]!="observed-periodic-hermite"{return Err("E_INTEGRITY: verified adaptive cycle export".into());}
+                drivers.insert(name,driver);periodic+=1;
+            }
+        }
+    }
     let motion=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(2),cycle:complete.then_some(true),coupling,adaptive_anchors};
     motion.validate()?;
     let events=events::describe(&motion,b)?;
@@ -516,7 +625,10 @@ pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fp
             "anchorsPerInterval":adaptive.intervals.iter().map(|row|row.anchors.len()).collect::<Vec<_>>(),
             "spatialValidation":adaptive.intervals.iter().map(|row|json!({"accepted":row.interpolation_accepted,"heldout":row.heldout_count,
                 "regionalSquaredError":row.grid_squared_error,"adaptiveSquaredError":row.adaptive_squared_error})).collect::<Vec<_>>(),
-            "originalResolution":true,"denseFlowEstablished":false,"sameCaptureHeldout":true,"anatomicalIdentityEstablished":false,"regionalFallbacks":adaptive_summary});
+            "originalResolution":true,"denseFlowEstablished":false,"sameCaptureHeldout":true,"anatomicalIdentityEstablished":false,"regionalFallbacks":adaptive_summary,
+            "verifiedPeriodicMaterialPaths":adaptive.periodic_paths.len(),"periodicSpatialValidation":adaptive.periodic_validation,
+            "periodicPathEvidence":"complete reciprocal half-pixel path and byte-equal opening/closing original patch",
+            "wholeRasterClosureInferredFromAdaptivePaths":false});
     }
     if let Some(relations)=&motion.coupling{
         report["motion"]["adaptiveRegionalCoupling"]=json!({"schema":"asterion.k06-regional-vector-coupling/1","relations":relations,

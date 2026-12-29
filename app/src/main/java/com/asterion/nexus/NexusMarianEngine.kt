@@ -30,6 +30,10 @@ internal class NexusMarianEngine private constructor(
     private fun ids(text:String):LongArray=NexusSentencePiece.encode(source,text.toByteArray(Charsets.UTF_8))
         .map{vocabulary[String(it,Charsets.UTF_8)]?:unknown}.toLongArray()
     fun fitsContext(text: String): Boolean = ids(text).size in 1..224
+    // A contextual acquisition span is not a permanent source limit: leave
+    // room for the previous source/English and following exact source.
+    fun fitsEditionSpan(text:String):Boolean=ids(text).size in 1..96
+    fun fitsLookahead(text:String):Boolean=ids(text).size in 1..32
     fun translate(text:String,stop:()->Boolean):String{
         if(text.isBlank())return text
         val translated=completed(text,stop,all=false).first().english
@@ -134,21 +138,66 @@ internal class NexusMarianEngine private constructor(
         }
     }
 
+    /** Re-rank actual completed alternatives with a source lookahead
+     * only where the tokenizer admits exact concatenation. When following
+     * source is present, score the current wording prefix, not its EOS:
+     * the decoder is legitimately expected to continue beyond this span. */
+    fun translateWindow(app:Context,text:String,terms:Map<String,String>,window:NexusProseContext.Window,
+                        stop:()->Boolean,admissible:(String)->Boolean={true}):NexusProseContext.Pick{
+        val alternatives=completed(text,stop)
+        val eligible=alternatives.filter{choice->
+            choice.english.isNotBlank()&&choice.english!=text.trim()&&choice.english.none{it.isISOControl()}&&admissible(choice.english)&&
+                try{NexusLorePolicy.checked(text,choice.english,terms);true}catch(_:IllegalArgumentException){false}
+        }.distinctBy{it.english}
+        if(eligible.isEmpty())throw NexusProseWording.Missing(alternatives.first().english)
+        if(eligible.size==1)return NexusProseContext.Pick(eligible.first().english)
+        val prior=window.prior;val next=window.following?.original
+        var mode="standalone"
+        var scores:List<Double>?=null
+        if(prior!=null&&next!=null){
+            scores=compareWindow(app,text,prior,next,eligible,stop)
+            if(scores!=null)mode="preceding-and-following"
+        }
+        if(scores==null&&prior!=null){
+            scores=compareWindow(app,text,prior,null,eligible,stop)
+            if(scores!=null)mode="preceding"
+        }
+        if(scores==null&&next!=null){
+            scores=compareWindow(app,text,null,next,eligible,stop)
+            if(scores!=null)mode="following"
+        }
+        val context=scores
+        val learned=eligible.map{candidate->window.learned.count{hint->
+            try{NexusLorePolicy.targetPattern(hint.english).containsMatchIn(candidate.english)}catch(_:Exception){false}
+        }}
+        // Learned exact recurrent aligned phrases are weak evidence. They
+        // never override required owner terminology or prohibit alternatives.
+        val baseline=eligible.indices.maxBy{i->eligible[i].rank+(context?.get(i)?:0.0)}
+        val best=eligible.indices.maxBy{i->eligible[i].rank+(context?.get(i)?:0.0)+0.08*learned[i].coerceAtMost(4)}
+        val applied=if(best!=baseline&&learned[best]>0)learned[best] else 0
+        return NexusProseContext.Pick(eligible[best].english,if(context!=null)eligible.size else 0,mode,applied)
+    }
+
     private fun compare(app:Context,text:String,prior:NexusProseContext.Prior,
+                        choices:List<Candidate>,stop:()->Boolean):List<Double>? =
+        compareWindow(app,text,prior,null,choices,stop)
+    private fun compareWindow(app:Context,text:String,prior:NexusProseContext.Prior?,following:String?,
                         choices:List<Candidate>,stop:()->Boolean):List<Double>? {
         if(stop())throw InterruptedException()
-        val pair=ids(prior.original+" "+text)
-        if(pair.size !in 1..224 || pair.any{it==unknown} ||
-            !pair.contentEquals(ids(prior.original)+ids(text)))return null
-        val preceding=NexusSentencePiece.encode(target,prior.english.toByteArray(Charsets.UTF_8))
+        if(prior==null&&following==null)return null
+        val chunks=listOfNotNull(prior?.original,text,following)
+        val pair=ids(chunks.joinToString(" "))
+        val exact=chunks.fold(LongArray(0)){sum,part->sum+ids(part)}
+        if(pair.size !in 1..224 || pair.any{it==unknown} || !pair.contentEquals(exact))return null
+        val preceding=if(prior==null)emptyList() else NexusSentencePiece.encode(target,prior.english.toByteArray(Charsets.UTF_8))
             .map { vocabulary[String(it,Charsets.UTF_8)]?:unknown }
-        if(preceding.isEmpty() || preceding.any{it==eos || it in suppressed} ||
-            decode(preceding)!=prior.english)return null
+        if(prior!=null&&(preceding.isEmpty() || preceding.any{it==eos || it in suppressed} ||
+            decode(preceding)!=prior.english))return null
         val prefix=targetPrefix+preceding
         val tokens=sourcePrefix+pair+eos
         val rows=prefix.size+choices.maxOf{it.tokens.size}
         if(rows>(tokens.size*4+32).coerceIn(48,384) ||
-            choices.any{decode(preceding+it.tokens)!=prior.english+" "+it.english})return null
+            prior!=null&&choices.any{decode(preceding+it.tokens)!=prior.english+" "+it.english})return null
 
         // One decoder at a time. Budget the complete vocabulary-time matrix
         // and a copy plus working space; never increase the generation window.
@@ -176,7 +225,7 @@ internal class NexusMarianEngine private constructor(
                                 if(shape.size!=3 || shape[0]!=1L || shape[1]!=decoderIds.size.toLong() ||
                                     shape[2]!=vocabulary.size.toLong())return null
                                 NexusProseContext.score(tensor.floatBuffer,vocabulary.size,prefix.size,
-                                    choice.tokens+eos,stop)?:return null
+                                    if(following==null)choice.tokens+eos else choice.tokens,stop,followingSource=following!=null)?:return null
                             }
                         }
                     }

@@ -50,23 +50,37 @@ internal object NexusVideoFrameAutomation {
             fun from(row:JSONObject)=Member(row.getString("path"),row.getLong("id"),row.getLong("bytes"),row.getLong("modified"),row.getString("md5"))
         }
     }
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_e08_video_frame_automation.sqlite",null,2){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_e08_video_frame_automation.sqlite",null,3){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE frontier(account TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL,policy TEXT NOT NULL,producer TEXT NOT NULL)")
             db.execSQL("CREATE TABLE work(account TEXT NOT NULL,fs_id INTEGER NOT NULL,member TEXT NOT NULL,source_key TEXT NOT NULL,producer TEXT NOT NULL,state TEXT NOT NULL,retry INTEGER NOT NULL DEFAULT 0,evidence TEXT,PRIMARY KEY(account,fs_id))")
             db.execSQL("CREATE INDEX work_ready ON work(account,producer,state,retry,fs_id)")
-            studySchema(db)
+            studySchema(db);calibrationSchema(db)
         }
         private fun studySchema(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE sample(study TEXT NOT NULL,ordinal INTEGER NOT NULL,pts REAL NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(study,ordinal))")
             db.execSQL("CREATE TABLE gap(study TEXT NOT NULL,left_ordinal INTEGER NOT NULL,right_ordinal INTEGER NOT NULL,span REAL NOT NULL,priority REAL NOT NULL,PRIMARY KEY(study,left_ordinal))")
             db.execSQL("CREATE INDEX gap_ready ON gap(study,priority DESC,left_ordinal)")
         }
+        private fun calibrationSchema(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE temporal_moments(study TEXT PRIMARY KEY,account TEXT NOT NULL,producer TEXT NOT NULL,member TEXT NOT NULL,original_sha TEXT NOT NULL,moments TEXT NOT NULL)")
+            db.execSQL("CREATE INDEX temporal_moment_page ON temporal_moments(account,producer,study)")
+            db.execSQL("CREATE TABLE temporal_lesson(study TEXT NOT NULL,account TEXT NOT NULL,producer TEXT NOT NULL,member TEXT NOT NULL,middle INTEGER NOT NULL,left_ordinal INTEGER NOT NULL,right_ordinal INTEGER NOT NULL,retry INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(study,middle))")
+            db.execSQL("CREATE INDEX temporal_lesson_due ON temporal_lesson(account,producer,retry,study,middle)")
+            // Per gap features, not semantic confidence. V2 intervals retain
+            // their original priorities and recover features from exact anchors.
+            db.execSQL("ALTER TABLE gap ADD COLUMN base_priority REAL")
+            db.execSQL("ALTER TABLE gap ADD COLUMN endpoint REAL")
+            db.execSQL("ALTER TABLE gap ADD COLUMN duration_feature REAL")
+        }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion==1&&newVersion==2)
-            studySchema(db)
-            // v1 completed sets are anchors for the deeper study, not discarded.
-            db.execSQL("UPDATE work SET state='partial',retry=0 WHERE state='observed'")
+            require(oldVersion in 1..2&&newVersion==3)
+            if(oldVersion==1){
+                studySchema(db)
+                // V1 completed sets are anchors for deeper study, not discarded.
+                db.execSQL("UPDATE work SET state='partial',retry=0 WHERE state='observed'")
+            }
+            calibrationSchema(db)
         }
         private fun studyKey(account:String,member:Member,producer:String)=p.digest(
             listOf(account,member.id.toString(),p.digest(member.json()),producer).joinToString("\u0000"))
@@ -80,7 +94,7 @@ internal object NexusVideoFrameAutomation {
             arrayOf(study,ordinal.toString())).use{if(it.moveToFirst())JSONObject(it.getString(0))else null}
         private fun ordinal(sample:JSONObject)=sample.getJSONObject("frameWitness").getLong("ordinal")
         private fun pts(sample:JSONObject)=seconds(sample.getJSONObject("frameWitness").getJSONObject("presentationTime"))
-        private fun gap(db:SQLiteDatabase,study:String,left:JSONObject,right:JSONObject){
+        private fun gap(db:SQLiteDatabase,study:String,left:JSONObject,right:JSONObject,model:JSONObject?=null){
             val a=ordinal(left);val z=ordinal(right);val span=pts(right)-pts(left)
             require(z>a&&span>0.0&&span.isFinite())
             val distance=change(left,right)
@@ -88,22 +102,97 @@ internal object NexusVideoFrameAutomation {
             // low-change endpoint pairs still receive periodic exploration.
             // Neither endpoint similarity nor this heuristic proves the
             // unobserved interior is stable.
-            val target=EXPLORATION_SECONDS/(1.0+distance/CHANGE_DISTANCE*EXPLORATION_SECONDS/CHANGE_SECONDS)
-            val priority=if(z-a>1L)span/maxOf(CHANGE_SECONDS,target) else 0.0
+            val duration=kotlin.math.ln1p(span).let{it/(1.0+it)}
+            val baseline=priority(span,distance,z-a)
+            val predicted=prediction(model,duration,distance)
+            val priority=priority(span,maxOf(distance,predicted),z-a)
             val row=ContentValues().apply{put("study",study);put("left_ordinal",a);put("right_ordinal",z);put("span",span)
-                put("priority",if(priority>1.0)priority else 0.0)}
+                put("priority",priority);put("base_priority",baseline);put("endpoint",distance);put("duration_feature",duration)}
             db.insertWithOnConflict("gap",null,row,SQLiteDatabase.CONFLICT_REPLACE)
         }
-        private fun insertSample(db:SQLiteDatabase,study:String,value:JSONObject){
+        private fun insertSample(db:SQLiteDatabase,study:String,value:JSONObject,model:JSONObject?=null){
             val n=ordinal(value)
             if(sample(db,study,n)!=null)return
             val left=adjacent(db,study,n,true);val right=adjacent(db,study,n,false)
             val row=ContentValues().apply{put("study",study);put("ordinal",n);put("pts",pts(value));put("evidence",value.toString())}
             check(db.insertOrThrow("sample",null,row)!=-1L)
-            if(left!=null)gap(db,study,left,value)
-            if(right!=null)gap(db,study,value,right)
+            if(left!=null)gap(db,study,left,value,model)
+            if(right!=null)gap(db,study,value,right,model)
         }
-        fun prepareStudy(account:String,member:Member,producer:String,identity:JSONObject,prior:JSONObject?){
+        fun bracket(account:String,member:Member,producer:String,ordinal:Long):Pair<JSONObject,JSONObject>?{
+            val study=studyKey(account,member,producer);val db=readableDatabase
+            val left=adjacent(db,study,ordinal,true)?:return null
+            val right=adjacent(db,study,ordinal,false)?:return null
+            return left to right
+        }
+        fun temporalMoments(account:String,member:Member,producer:String):JSONObject?=readableDatabase.rawQuery(
+            "SELECT moments FROM temporal_moments WHERE study=?",arrayOf(studyKey(account,member,producer))).use{
+            if(it.moveToFirst())JSONObject(it.getString(0))else null
+        }
+        data class Cohort(val study:String,val member:Member,val sha:String,val moments:JSONObject)
+        fun calibrationPage(account:String,producer:String,after:String,limit:Int):List<Cohort> = readableDatabase.rawQuery(
+            "SELECT study,member,original_sha,moments FROM temporal_moments WHERE account=? AND producer=? AND study>? ORDER BY study LIMIT ?",
+            arrayOf(account,producer,after,limit.toString())).use{
+            buildList{while(it.moveToNext())add(Cohort(it.getString(0),Member.from(JSONObject(it.getString(1))),it.getString(2),JSONObject(it.getString(3))))}
+        }
+        private fun putMoments(db:SQLiteDatabase,study:String,account:String,member:Member,producer:String,moments:JSONObject){
+            val sha=moments.getString("originalSha256")
+            require(p.sha.matches(sha)&&moments.getString("edition")==producer&&moments.getLong("n")>0&&
+                !moments.getBoolean("semanticCalibration")&&!moments.getBoolean("canonicalWrite"))
+            val row=ContentValues().apply{put("study",study);put("account",account);put("producer",producer);put("member",member.json().toString())
+                put("original_sha",sha);put("moments",moments.toString())}
+            check(db.insertWithOnConflict("temporal_moments",null,row,SQLiteDatabase.CONFLICT_REPLACE)>=0)
+        }
+        data class Lesson(val study:String,val member:Member,val middle:Long,val left:Long,val right:Long)
+        fun dueLesson(account:String,producer:String,now:Long):Lesson?=readableDatabase.rawQuery(
+            "SELECT study,member,middle,left_ordinal,right_ordinal FROM temporal_lesson WHERE account=? AND producer=? AND retry<=? ORDER BY retry,study,middle LIMIT 1",
+            arrayOf(account,producer,now.toString())).use{
+            if(it.moveToFirst())Lesson(it.getString(0),Member.from(JSONObject(it.getString(1))),it.getLong(2),it.getLong(3),it.getLong(4))else null
+        }
+        fun lessonRetry(account:String,producer:String):Long?=readableDatabase.rawQuery(
+            "SELECT MIN(retry) FROM temporal_lesson WHERE account=? AND producer=?",arrayOf(account,producer)).use{
+            if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null
+        }
+        fun lessonFrames(lesson:Lesson):Triple<JSONObject,JSONObject,JSONObject>{
+            val db=readableDatabase
+            return Triple(checkNotNull(sample(db,lesson.study,lesson.left)),checkNotNull(sample(db,lesson.study,lesson.middle)),
+                checkNotNull(sample(db,lesson.study,lesson.right)))
+        }
+        fun finishLesson(account:String,producer:String,lesson:Lesson,moments:JSONObject?,retry:Long=0){
+            val db=writableDatabase;db.beginTransaction()
+            try{
+                if(moments!=null)putMoments(db,lesson.study,account,lesson.member,producer,moments)
+                if(moments!=null||retry==0L)db.delete("temporal_lesson","study=? AND middle=?",arrayOf(lesson.study,lesson.middle.toString()))
+                else db.update("temporal_lesson",ContentValues().apply{put("retry",retry)},"study=? AND middle=?",arrayOf(lesson.study,lesson.middle.toString()))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        private fun refreshPriorities(db:SQLiteDatabase,study:String,model:JSONObject?){
+            // Legacy compact anchors can recover missing numeric gap features
+            // without a media read. Each missing row is migrated only once.
+            while(true){
+                val missing=db.rawQuery("SELECT left_ordinal,right_ordinal FROM gap WHERE study=? AND base_priority IS NULL ORDER BY left_ordinal LIMIT 64",arrayOf(study)).use{
+                    buildList{while(it.moveToNext())add(it.getLong(0) to it.getLong(1))}
+                }
+                if(missing.isEmpty())break
+                for((a,z) in missing)gap(db,study,checkNotNull(sample(db,study,a)),checkNotNull(sample(db,study,z)),model)
+            }
+            val beta=model?.optJSONArray("coefficients")
+            if(beta==null){
+                db.execSQL("UPDATE gap SET priority=base_priority WHERE study=? AND priority<>base_priority",arrayOf(study))
+                return
+            }
+            require(beta.length()==3)
+            val coeff=(0..2).map{beta.getDouble(it).also{v->require(v.isFinite())}}
+            // The held-validated model can prioritize unseen interior
+            // residual even where the observed endpoints appear alike.
+            // Retain every existing exploration/change obligation.
+            val drive="MAX(endpoint,2.0*MAX(0.0,MIN(1.0,(?+?*duration_feature+?*endpoint/2.0))))"
+            val score="span/MAX($CHANGE_SECONDS,$EXPLORATION_SECONDS/(1.0+$drive/$CHANGE_DISTANCE*$EXPLORATION_SECONDS/$CHANGE_SECONDS))"
+            db.execSQL("UPDATE gap SET priority=CASE WHEN right_ordinal-left_ordinal<=1 THEN 0.0 ELSE MAX(base_priority,CASE WHEN $score>1.0 THEN $score ELSE 0.0 END) END WHERE study=?",
+                (coeff+coeff+study).toTypedArray())
+        }
+        fun prepareStudy(account:String,member:Member,producer:String,identity:JSONObject,prior:JSONObject?,model:JSONObject?){
             val study=studyKey(account,member,producer);val db=writableDatabase
             db.beginTransaction()
             try{
@@ -119,7 +208,8 @@ internal object NexusVideoFrameAutomation {
                         for(i in 0 until anchors.length())insertSample(db,study,anchors.getJSONObject(i))
                     }
                 }
-                val evidence=summary(db,study,identity)
+                refreshPriorities(db,study,model)
+                val evidence=summary(db,study,identity).put("temporalResidualCalibration",model?:JSONObject.NULL)
                 finish(account,member,producer,if(evidence.getBoolean("completeSamplePolicy"))"observed" else "partial",evidence=evidence)
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
@@ -153,11 +243,23 @@ internal object NexusVideoFrameAutomation {
                 .put("intervalCount",bounds.first).put("completeSamplePolicy",done).put("allFramesObserved",total==count)
                 .put("wholeVideoClassification",false).put("semanticSceneAcceptance",false)
         }
-        fun recordSample(account:String,member:Member,producer:String,identity:JSONObject,value:JSONObject):JSONObject{
+        fun recordSample(account:String,member:Member,producer:String,identity:JSONObject,value:JSONObject,moments:JSONObject?,model:JSONObject?):JSONObject{
             val study=studyKey(account,member,producer);val db=writableDatabase;db.beginTransaction()
             try{
-                insertSample(db,study,value)
-                val evidence=summary(db,study,identity)
+                val n=ordinal(value)
+                check(sample(db,study,n)==null)
+                val left=adjacent(db,study,n,true);val right=adjacent(db,study,n,false)
+                insertSample(db,study,value,model)
+                if(moments!=null)putMoments(db,study,account,member,producer,moments)
+                else if(left!=null&&right!=null){
+                    // Store the exact already observed triple's row addresses,
+                    // not another frame or re-acquisition job. A temporary
+                    // numerical failure does not discard the lesson.
+                    val row=ContentValues().apply{put("study",study);put("account",account);put("producer",producer);put("member",member.json().toString())
+                        put("middle",n);put("left_ordinal",ordinal(left));put("right_ordinal",ordinal(right));put("retry",System.currentTimeMillis()+60_000L)}
+                    db.insertWithOnConflict("temporal_lesson",null,row,SQLiteDatabase.CONFLICT_IGNORE)
+                }
+                val evidence=summary(db,study,identity).put("temporalResidualCalibration",model?:JSONObject.NULL)
                 finish(account,member,producer,if(evidence.getBoolean("completeSamplePolicy"))"observed" else "partial",evidence=evidence)
                 db.setTransactionSuccessful();return evidence
             }finally{db.endTransaction()}
@@ -171,7 +273,7 @@ internal object NexusVideoFrameAutomation {
         }
         private fun deleteStudy(db:SQLiteDatabase,account:String,member:Member,producer:String){
             val key=studyKey(account,member,producer)
-            db.delete("sample","study=?",arrayOf(key));db.delete("gap","study=?",arrayOf(key))
+            db.delete("sample","study=?",arrayOf(key));db.delete("gap","study=?",arrayOf(key));db.delete("temporal_moments","study=?",arrayOf(key));db.delete("temporal_lesson","study=?",arrayOf(key))
         }
         fun edge(account:String,generation:Int,policy:String,producer:String)=readableDatabase.rawQuery(
             "SELECT generation,revision,path,policy,producer FROM frontier WHERE account=?",arrayOf(account)).use{
@@ -246,6 +348,26 @@ internal object NexusVideoFrameAutomation {
         // Bounded numerical endpoint change, *not* semantic uncertainty.
         return kotlin.math.sqrt(diff/maxOf(norm,1e-12)).coerceIn(0.0,2.0)
     }
+    private fun checkedMoments(value:JSONObject,frame:JSONObject,previous:JSONObject?,producer:String):JSONObject{
+        val witness=frame.getJSONObject("frameWitness")
+        require(value.getString("schema")=="asterion.e08-temporal-residual-moments/1"&&value.getString("edition")==producer&&
+            value.getString("originalSha256")==witness.getString("originalSha256")&&
+            value.getString("frameClockDigest")==witness.getString("frameClockDigest")&&value.getInt("track")==witness.getInt("track")&&
+            value.getInt("dimension")==frame.getJSONArray("pooledFeatureMean").length()&&
+            value.getLong("n")==Math.addExact(previous?.getLong("n")?:0L,1L)&&
+            !value.getBoolean("semanticCalibration")&&!value.getBoolean("canonicalWrite"))
+        return value
+    }
+    private fun priority(span:Double,drive:Double,ordinalGap:Long):Double{
+        if(ordinalGap<=1)return 0.0
+        val target=EXPLORATION_SECONDS/(1.0+drive/CHANGE_DISTANCE*EXPLORATION_SECONDS/CHANGE_SECONDS)
+        return (span/maxOf(CHANGE_SECONDS,target)).let{if(it>1.0)it else 0.0}
+    }
+    private fun prediction(model:JSONObject?,duration:Double,endpoint:Double):Double{
+        val beta=model?.optJSONArray("coefficients")?:return 0.0
+        require(model.getBoolean("acceptedForSampling")&&beta.length()==3)
+        return 2.0*(beta.getDouble(0)+beta.getDouble(1)*duration+beta.getDouble(2)*endpoint/2.0).coerceIn(0.0,1.0)
+    }
     private fun suitable(contract:JSONObject):Boolean{
         val inputs=contract.optJSONObject("inputs")?:return false
         val outputs=contract.optJSONObject("outputs")?:return false
@@ -295,21 +417,11 @@ internal object NexusVideoFrameAutomation {
         NexusIntegratedExecutables.ordinaryOpening(c,observer.pin,signal)
     }
     private fun resourceLimits(admission:NexusNativeTaskOptions.Admission,bytes:Long):JSONObject{
-        val memory=admission.resources.getLong("memory_bytes")
-        val scratch=admission.maximumScratchStorageBytes
-        require(bytes>0&&bytes<=scratch&&bytes<=admission.resources.getLong("read_bytes"))
-        // These are actual current owner-memory and Android ABI
-        // admissions, not a permanent source length or resolution ceiling.
-        val frames=minOf(Int.MAX_VALUE.toLong(),memory/384L)
-        val framePixels=minOf(Int.MAX_VALUE.toLong()/4,memory/48L)
-        val metadata=minOf(Int.MAX_VALUE.toLong(),memory/8L)
-        require(frames>0&&framePixels>0&&metadata>0)
-        return JSONObject().put("maximumSourceBytes",bytes).put("maximumFrames",frames)
-            .put("maximumFramePixels",framePixels).put("maximumPixels",Math.multiplyExact(frames,framePixels))
-            .put("maximumMetadataBytes",metadata).put("maximumEncodedFrameBytes",metadata)
+        require(bytes>0&&bytes<=admission.maximumScratchStorageBytes)
+        return NexusVideoSourceLimits.forBudget(bytes,admission.resources)
     }
     private fun importRead(c:Context,observer:Observer,member:Member,account:String,source:File,sha:String,
-                           signal:CancellationSignal,active:()->Boolean,store:Store,prior:JSONObject?,verifyCurrent:()->Unit){
+                           signal:CancellationSignal,active:()->Boolean,store:Store,prior:JSONObject?,cohortCurrent:(Member)->Boolean,allCohortCurrent:(List<Member>)->Boolean,verifyCurrent:()->Unit){
         current(c,observer,signal)
         val edition=NexusIntegratedExecutables.retained(c,observer.pin);require(!edition.candidate)
         val pin=observer.pin
@@ -358,10 +470,58 @@ internal object NexusVideoFrameAutomation {
                         .put("explorationIntervalSeconds",EXPLORATION_SECONDS).put("minimumChangeIntervalSeconds",CHANGE_SECONDS)
                         .put("wholeVideoClassification",false).put("independentlyCalibrated",false)
                     verifyCurrent()
-                    store.prepareStudy(account,member,observer.key,identity,prior)
+                    fun residual(mode:String,fields:JSONObject):JSONObject=JSONObject(native.request(fields
+                        .put("method","nativeRecognitionConcepts").put("mode",mode).put("expected",pin.revision)
+                        .put("edition",observer.key).toString()))
+                    // Rotate the compact exact-source population window by
+                    // target original, with one time/work quantum rather than
+                    // a permanent population-size ceiling. No original media
+                    // is acquired or re-decoded for fitting.
+                    val population=JSONArray();val sourceMembers=mutableListOf<Member>();val seen=hashSetOf(sha)
+                    val basis=JSONArray()
+                    val admittedPopulationBytes=admission.resources.getLong("memory_bytes")/64
+                    var populationBytes=0L
+                    val fitStart=android.os.SystemClock.elapsedRealtime()
+                    var cursor=sha;var wrapped=false
+                    while(active()&&android.os.SystemClock.elapsedRealtime()-fitStart<2_000L){
+                        val page=store.calibrationPage(account,observer.key,cursor,64)
+                        if(page.isEmpty()){
+                            if(wrapped)break
+                            wrapped=true;cursor="";continue
+                        }
+                        var stop=false
+                        for(row in page){
+                            if(wrapped&&row.study>=sha){stop=true;break}
+                            cursor=row.study
+                            if(!active()||android.os.SystemClock.elapsedRealtime()-fitStart>=2_000L){stop=true;break}
+                            if(row.sha in seen||!cohortCurrent(row.member))continue
+                            val bytes=p.utf8(row.moments.toString()).size.toLong()
+                            if(bytes>admittedPopulationBytes-populationBytes){stop=true;break}
+                            populationBytes+=bytes
+                            seen.add(row.sha);population.put(row.moments);sourceMembers.add(row.member)
+                            basis.put(JSONObject().put("sourceSha256",row.sha).put("study",row.study).put("momentsSha256",p.digest(row.moments)))
+                        }
+                        if(stop)break
+                    }
+                    var model=if(population.length()<4)null else try{
+                        residual("temporalResidualFit",JSONObject().put("targetOriginalSha256",sha).put("sources",population))
+                            .takeIf{it.getString("schema")=="asterion.e08-temporal-residual-fit/1"&&it.getString("edition")==observer.key&&
+                                !it.getBoolean("semanticCalibration")&&!it.getBoolean("nearAliasIndependenceEstablished")&&!it.getBoolean("canonicalWrite")&&
+                                it.getBoolean("acceptedForSampling")&&it.getString("targetOriginalSha256")==sha}
+                            ?.put("exactObservedSourceBasisSha256",p.digest(basis.toString()))
+                            ?.put("exactObservedSourceBasisCount",basis.length())
+                    }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();null}
+                    if(model!=null&&!allCohortCurrent(sourceMembers))model=null
+                    store.prepareStudy(account,member,observer.key,identity,prior,model)
                     val start=android.os.SystemClock.elapsedRealtime()
                     var progressed=false
                     while(true){
+                        // A rights/revision correction invalidates transfer at
+                        // the next actual observation, not after a full pass.
+                        if(model!=null&&!allCohortCurrent(sourceMembers)){
+                            model=null
+                            store.prepareStudy(account,member,observer.key,identity,store.previous(account,member,observer.key),null)
+                        }
                         val ordinal=store.nextOrdinal(account,member,observer.key,count,positions)?:break
                         // A scheduling quantum, not a permanent sample ceiling.
                         // Always offer one progress step per visit. Pending
@@ -385,7 +545,19 @@ internal object NexusVideoFrameAutomation {
                         val selected=NexusCloudIdentity.selected(c,member.uri(account))
                         check(member.matches(selected)&&selected.account==account&&active())
                         verifyCurrent()
-                        store.recordSample(account,member,observer.key,identity,sample)
+                        val bracket=store.bracket(account,member,observer.key,ordinal)
+                        val moments=if(bracket==null)null else try{
+                            val previous=store.temporalMoments(account,member,observer.key)
+                            checkedMoments(residual("temporalResidualObserve",JSONObject().put("left",bracket.first).put("middle",sample)
+                                .put("right",bracket.second).put("prior",previous?:JSONObject.NULL)),sample,previous,observer.key)
+                        }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();null}
+                        verifyCurrent()
+                        val exactModel=model?.takeIf{allCohortCurrent(sourceMembers)}
+                        if(model!=null&&exactModel==null){
+                            model=null
+                            store.prepareStudy(account,member,observer.key,identity,store.previous(account,member,observer.key),null)
+                        }
+                        store.recordSample(account,member,observer.key,identity,sample,moments,exactModel)
                         progressed=true
                     }
                 }finally{
@@ -475,6 +647,35 @@ internal object NexusVideoFrameAutomation {
                         FgTeraboxSearchIndex(c,provider,account,null).use{index->
                             val frontier=index.artworkIntakeFrontier()
                             if(frontier.generation<=0)return@use
+                            store.dueLesson(account,observer.key,System.currentTimeMillis())?.let{lesson->
+                                fun lessonCurrent()=active()&&allowed(lesson.member,excluded(account))&&
+                                    index.duplicateMemberCurrent(frontier.generation,lesson.member.path,lesson.member.id,lesson.member.bytes,lesson.member.modified,lesson.member.md5)
+                                try{
+                                    if(!active())throw OperationCanceledException()
+                                    if(!lessonCurrent()){
+                                        if(!active())throw OperationCanceledException()
+                                        // Temporary incomplete catalogue state
+                                        // is not evidence that the lesson is invalid.
+                                        store.finishLesson(account,observer.key,lesson,null,System.currentTimeMillis()+15*60_000L)
+                                    }else NexusPhoneBudget.exclusive(c,signal){
+                                        current(c,observer,signal)
+                                        val frames=store.lessonFrames(lesson)
+                                        val previous=store.temporalMoments(account,lesson.member,observer.key)
+                                        val moments=NexusVisualKnowledge.read(c,observer.pin,signal){native->
+                                            checkedMoments(JSONObject(native.request(JSONObject().put("method","nativeRecognitionConcepts")
+                                                .put("mode","temporalResidualObserve").put("expected",observer.pin.revision)
+                                                .put("edition",observer.key).put("left",frames.first).put("middle",frames.second)
+                                                .put("right",frames.third).put("prior",previous?:JSONObject.NULL).toString())),frames.second,previous,observer.key)
+                                        }
+                                        current(c,observer,signal);check(lessonCurrent())
+                                        store.finishLesson(account,observer.key,lesson,moments)
+                                    }
+                                }catch(failure:Exception){
+                                    if(!active()||failure is OperationCanceledException||failure is InterruptedException)throw failure
+                                    store.finishLesson(account,observer.key,lesson,null,System.currentTimeMillis()+15*60_000L)
+                                }
+                            }
+                            store.lessonRetry(account,observer.key)?.let{next->if(next<=System.currentTimeMillis())more=true else retry(next)}
                             var work=store.next(account,observer.key,System.currentTimeMillis())
                             if(work==null){
                                 val edge=store.edge(account,frontier.generation,policy,observer.key)
@@ -502,7 +703,16 @@ internal object NexusVideoFrameAutomation {
                                         val existing=NexusCloudIdentity.verifiedRegistration(c,live)
                                         val prior=store.previous(account,member,observer.key)
                                         fun observe(file:File,sha:String){
-                                            importRead(c,observer,member,account,file,sha,signal,::active,store,prior){
+                                            importRead(c,observer,member,account,file,sha,signal,::active,store,prior,{candidate->
+                                                active()&&allowed(candidate,excluded(account))&&
+                                                    index.duplicateMemberCurrent(frontier.generation,candidate.path,candidate.id,candidate.bytes,candidate.modified,candidate.md5)
+                                            },{candidates->
+                                                val roots=excluded(account)
+                                                active()&&candidates.all{allowed(it,roots)}&&
+                                                    index.exactVideoStudyCohortCurrent(frontier.generation,candidates.map{candidate->
+                                                        arrayOf(candidate.path,candidate.id.toString(),candidate.bytes.toString(),candidate.modified.toString(),candidate.md5)
+                                                    })
+                                            }){
                                                 check(active()&&allowed(member,excluded(account)))
                                                 current(c,observer,signal)
                                                 check(index.duplicateMemberCurrent(frontier.generation,member.path,member.id,member.bytes,member.modified,member.md5))

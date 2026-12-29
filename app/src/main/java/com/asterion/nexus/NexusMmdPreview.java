@@ -15,8 +15,8 @@ import java.util.*;
  * shading are not approximated as complete MMD operation. VMD can drive
  * complete additive vertex/bone groups on the admitted linear skin. */
 final class NexusMmdPreview {
-    private static final int LIMIT=NexusMesh.MAX_BYTES;
-    private static final int MAX_VERTICES=500000,MAX_INDICES=900000;
+    private final long workspace;
+    private final long metadataWorkspace;
     private final ByteBuffer input;
     private final boolean pmx;
     private Charset charset;
@@ -58,7 +58,10 @@ final class NexusMmdPreview {
             b.length>=3&&b[0]=='P'&&b[1]=='m'&&b[2]=='d';
     }
     private NexusMmdPreview(byte[] b)throws IOException{
-        if(!recognizes(b)||b.length>LIMIT)throw new IOException("Invalid MMD source");
+        if(!recognizes(b))throw new IOException("Invalid MMD source");
+        workspace=NexusGltfWorkspace.conversionLimit();
+        metadataWorkspace=NexusGltfWorkspace.heapRoom()/6;
+        if(workspace<=0||metadataWorkspace<=0)throw new IOException("Insufficient MMD conversion workspace");
         input=ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
         pmx=b[1]=='M';
     }
@@ -69,12 +72,16 @@ final class NexusMmdPreview {
     private int count(int maximum,String field)throws IOException{
         int n=input.getInt();require(n>=0&&n<=maximum,"MMD "+field+" exceeds supported working extent");return n;
     }
+    private int memoryCount(long bytesPerRecord,long minimumEncodedBytes){
+        long room=Math.min(workspace,NexusGltfWorkspace.heapRoom()/2);
+        return (int)Math.min(Integer.MAX_VALUE-16L,Math.min(room/bytesPerRecord,input.remaining()/Math.max(1L,minimumEncodedBytes)));
+    }
     private float f()throws IOException{float v=input.getFloat();require(Float.isFinite(v)&&Math.abs(v)<=1e20f,"Invalid MMD scalar");return v;}
     private String text()throws IOException{
-        int n=count(1024*1024,"text");
+        int n=count(memoryCount(8,1),"text");
         require(n<=input.remaining(),"Truncated MMD text");
-        byte[] raw=new byte[n];input.get(raw);
-        try{return charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(raw)).toString();}
+        ByteBuffer raw=input.slice();raw.limit(n);input.position(input.position()+n);
+        try{return charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(raw).toString();}
         catch(CharacterCodingException e){throw new IOException("Invalid MMD text encoding",e);}
     }
     private String fixed(int size)throws IOException{
@@ -104,7 +111,7 @@ final class NexusMmdPreview {
         return color;
     }
     private void readIndices(int width)throws IOException{
-        int n=count(MAX_INDICES,"index count");require(n>0&&n%3==0&&(long)n*width<=input.remaining(),"Invalid MMD triangle index extent");
+        int n=count(memoryCount(16,width),"index count");require(n>0&&n%3==0&&(long)n*width<=input.remaining(),"Invalid MMD triangle index extent");
         indices=new int[n];
         for(int i=0;i<n;i+=3){
             cancelled();
@@ -127,7 +134,7 @@ final class NexusMmdPreview {
         vertexIndex=u8();textureIndex=u8();materialIndex=u8();boneIndex=u8();morphIndex=u8();bodyIndex=u8();
         for(int n:new int[]{vertexIndex,textureIndex,materialIndex,boneIndex,morphIndex,bodyIndex})require(n==1||n==2||n==4,"Invalid PMX index size");
         String nativeName=text(),englishName=text();name=englishName.isBlank()?nativeName:englishName;text();text();
-        int n=count(MAX_VERTICES,"vertices");require(n>0&&(long)n*(38+extraUv*16+boneIndex)<=input.remaining(),"Truncated PMX vertices");
+        int n=count(memoryCount(128,38L+extraUv*16+boneIndex),"vertices");require(n>0&&(long)n*(38+extraUv*16+boneIndex)<=input.remaining(),"Truncated PMX vertices");
         allocateVertices(n);
         for(int i=0;i<n;i++){
             cancelled();vertex(i);skip(extraUv*16L);
@@ -149,9 +156,9 @@ final class NexusMmdPreview {
             validateWeights(j);f(); // edge scale
         }
         readIndices(vertexIndex);
-        int tex=count(4096,"texture references");
+        int tex=count(memoryCount(128,4),"texture references");
         for(int i=0;i<tex;i++){cancelled();textures.add(text());}
-        int mats=count(16384,"materials");
+        int mats=count(memoryCount(256,4),"materials");
         for(int i=0;i<mats;i++){
             cancelled();String local=text(),english=text();float[] color=rgba();
             skip(12+4+12);int flags=u8();skip(16+4);
@@ -162,7 +169,7 @@ final class NexusMmdPreview {
             else if(shared==1)require(u8()<=9,"Invalid PMX shared toon index");
             else throw new IOException("Invalid PMX toon mode");
             text();
-            int faces=count(MAX_INDICES,"material index count");
+            int faces=count(indices.length,"material index count");
             materials.add(new Material(english.isBlank()?local:english,color,faces,base,(flags&1)!=0));
         }
         readPmxRig();
@@ -170,7 +177,7 @@ final class NexusMmdPreview {
     private void parsePmd()throws IOException{
         skip(3);version=f();require(Math.abs(version-1f)<.001f,"Unsupported PMD version");
         charset=Charset.forName("Shift_JIS");name=fixed(20);skip(256);
-        int n=count(Math.min(MAX_VERTICES,65536),"vertices");
+        int n=count(Math.min(memoryCount(128,38),65536),"vertices");
         require(n>0&&(long)n*38<=input.remaining(),"Truncated PMD vertices");
         allocateVertices(n);
         for(int i=0;i<n;i++){
@@ -180,12 +187,12 @@ final class NexusMmdPreview {
             weights[j]=weight/100f;weights[j+1]=1-weights[j];u8();validateWeights(j);
         }
         readIndices(2);
-        int mats=count(16384,"materials");
+        int mats=count(memoryCount(256,70),"materials");
         require((long)mats*70<=input.remaining(),"Truncated PMD materials");
         for(int i=0;i<mats;i++){
             cancelled();float[] color=rgba();
             skip(4+12+12);int toon=u8();require(toon<=9||toon==255,"Invalid PMD toon index");u8();
-            int faces=count(MAX_INDICES,"material index count");
+            int faces=count(indices.length,"material index count");
             String raw=fixed(20),base=null;
             for(String part:raw.split("\\*")){
                 if(part.isBlank())continue;
@@ -228,7 +235,7 @@ final class NexusMmdPreview {
         return q;
     }
     private void readPmxRig()throws IOException{
-        int boneCount=count(65535,"bones");
+        int boneCount=count(memoryCount(256,4),"bones");
         for(int i=0;i<boneCount;i++){
             cancelled();String local=text(),english=text();float[] position=vector();
             int parent=index(boneIndex,false);input.getInt();
@@ -240,7 +247,7 @@ final class NexusMmdPreview {
             if((flags&0x2000)!=0){constrainedRig=true;input.getInt();}
             if((flags&0x20)!=0){
                 constrainedRig=true;index(boneIndex,false);input.getInt();f();
-                int links=count(65535,"IK links");
+                int links=count(memoryCount(16,boneIndex+1L),"IK links");
                 for(int l=0;l<links;l++){
                     cancelled();index(boneIndex,false);int limit=u8();require(limit<=1,"Invalid PMX IK limit");
                     if(limit==1)scalars(6);
@@ -249,14 +256,14 @@ final class NexusMmdPreview {
             if((flags&0x1000)!=0)constrainedRig=true;
             bones.add(new Bone(local,english,parent,position));
         }
-        int morphCount=count(16384,"morphs");
+        int morphCount=count(memoryCount(256,10),"morphs");
         long records=0;
         ArrayList<PmxMorph> declared=new ArrayList<>(morphCount);
         Map<Integer,BoneMorph> boneLeaves=new HashMap<>();
         for(int i=0;i<morphCount;i++){
             cancelled();String local=text(),english=text();u8();int type=u8();
-            int n=count(MAX_VERTICES,"morph offsets");
-            require((records+=n)<=4_000_000L,"MMD morph working extent exceeded");
+            int n=count(memoryCount(160,2),"morph offsets");
+            require((records=Math.addExact(records,n))<=workspace/160L,"MMD morph working extent exceeded");
             SortedMap<Integer,float[]> offsets=type==1?new TreeMap<>():null;
             ArrayList<MorphLink> links=type==0||type==9?new ArrayList<>():null;
             SortedMap<Integer,BoneOffset> boneOffsets=type==2?new TreeMap<>():null;
@@ -335,70 +342,88 @@ final class NexusMmdPreview {
             }
         }
     }
+    private static final class MorphVisit{
+        final int index;int child;
+        MorphVisit(int index){this.index=index;}
+    }
     private SortedMap<Integer,Float> resolveMotionLeaves(List<PmxMorph> declared,int index,byte[] visit,
             List<SortedMap<Integer,Float>> resolved,Map<Integer,Integer> vertices,
-            Map<Integer,BoneMorph> bones,int depth)throws IOException{
-        cancelled();
-        require(depth<=128&&visit[index]!=1,"Invalid PMX motion group graph");
+            Map<Integer,BoneMorph> bones,int unusedDepth)throws IOException{
+        ArrayDeque<MorphVisit> stack=new ArrayDeque<>();
         if(visit[index]==2)return resolved.get(index);
-        visit[index]=1;PmxMorph row=declared.get(index);
-        SortedMap<Integer,Float> result=null;
-        if(vertices.containsKey(index)||bones.containsKey(index)){
-            result=new TreeMap<>();result.put(index,1f);
-        }else if(row.type==0){
-            result=new TreeMap<>();
-            for(MorphLink link:row.links){
-                var child=resolveMotionLeaves(declared,link.target,visit,resolved,vertices,bones,depth+1);
-                if(child==null){result=null;break;}
-                require((motionGroupWork+=child.size())<=1_000_000L,"PMX motion group expansion exceeds working extent");
-                for(var leaf:child.entrySet()){
-                    float coefficient=result.getOrDefault(leaf.getKey(),0f)+leaf.getValue()*link.weight;
-                    require(Float.isFinite(coefficient),"Invalid PMX group motion coefficient");
-                    result.put(leaf.getKey(),coefficient);
-                }
+        require(visit[index]!=1,"Cyclic PMX motion group");visit[index]=1;stack.push(new MorphVisit(index));
+        while(!stack.isEmpty()){
+            cancelled();
+            require(64L*stack.size()<=workspace,"PMX motion group traversal workspace exceeded");
+            MorphVisit frame=stack.peek();PmxMorph row=declared.get(frame.index);
+            boolean direct=vertices.containsKey(frame.index)||bones.containsKey(frame.index);
+            if(!direct&&row.type==0&&frame.child<row.links.size()){
+                int child=row.links.get(frame.child++).target;
+                require(visit[child]!=1,"Cyclic PMX motion group");
+                if(visit[child]==0){visit[child]=1;stack.push(new MorphVisit(child));}
+                continue;
             }
-        }
-        if(result!=null)result.values().removeIf(x->x==0);
-        resolved.set(index,result);visit[index]=2;return result;
-    }
-    /** Memoized, bounded graph traversal of additive PMX group weights.
-     * Flip morphs are not linear group morphs and are never flattened. */
-    private SortedMap<Integer,float[]> resolveVertexMorph(List<PmxMorph> declared,int index,byte[] visit,
-                List<SortedMap<Integer,float[]>> resolved,int depth)throws IOException{
-        cancelled();
-        require(depth<=128,"PMX group morph nesting exceeds working extent");
-        require(visit[index]!=1,"Cyclic PMX group morph");
-        if(visit[index]==2)return resolved.get(index);
-        visit[index]=1;
-        PmxMorph morph=declared.get(index);
-        SortedMap<Integer,float[]> result=null;
-        if(morph.type==1)result=morph.offsets;
-        else if(morph.type==0||morph.type==9){
-            // Visit even unsupported flip descendants so malformed group
-            // references/cycles cannot masquerade as an admissible model.
-            boolean supported=morph.type==0;
-            for(MorphLink link:morph.links){
-                if(resolveVertexMorph(declared,link.target,visit,resolved,depth+1)==null)supported=false;
-            }
-            if(supported){
+            SortedMap<Integer,Float> result=null;
+            if(direct){result=new TreeMap<>();result.put(frame.index,1f);}
+            else if(row.type==0){
                 result=new TreeMap<>();
-                for(MorphLink link:morph.links){
-                    SortedMap<Integer,float[]> child=resolved.get(link.target);
-                    require((groupExpansionWork+=child.size())<=4_000_000L,"PMX group expansion exceeds working extent");
-                    for(Map.Entry<Integer,float[]> row:child.entrySet()){
-                        if((groupExpansionWork&255)==0)cancelled();
-                        float[] delta=row.getValue().clone();
-                        for(int k=0;k<3;k++){
-                            delta[k]*=link.weight;
-                            require(Float.isFinite(delta[k]),"Invalid PMX weighted group offset");
-                        }
-                        addOffset(result,row.getKey(),delta);
+                for(MorphLink link:row.links){
+                    var child=resolved.get(link.target);
+                    if(child==null){result=null;break;}
+                    require((motionGroupWork=Math.addExact(motionGroupWork,child.size()))<=workspace/96L,"PMX motion group expansion exceeds working extent");
+                    for(var leaf:child.entrySet()){
+                        cancelled();
+                        float coefficient=result.getOrDefault(leaf.getKey(),0f)+leaf.getValue()*link.weight;
+                        require(Float.isFinite(coefficient),"Invalid PMX group motion coefficient");result.put(leaf.getKey(),coefficient);
                     }
                 }
-                result.values().removeIf(v->v[0]==0&&v[1]==0&&v[2]==0);
             }
+            if(result!=null)result.values().removeIf(x->x==0);
+            resolved.set(frame.index,result);visit[frame.index]=2;stack.pop();
         }
-        visit[index]=2;resolved.set(index,result);return result;
+        return resolved.get(index);
+    }
+    /** Memoized iterative graph traversal. Flip morphs remain explicitly
+     * unsupported, but every declared descendant is still checked for cycles. */
+    private SortedMap<Integer,float[]> resolveVertexMorph(List<PmxMorph> declared,int index,byte[] visit,
+                List<SortedMap<Integer,float[]>> resolved,int unusedDepth)throws IOException{
+        ArrayDeque<MorphVisit> stack=new ArrayDeque<>();
+        if(visit[index]==2)return resolved.get(index);
+        require(visit[index]!=1,"Cyclic PMX group morph");visit[index]=1;stack.push(new MorphVisit(index));
+        while(!stack.isEmpty()){
+            cancelled();
+            require(64L*stack.size()<=workspace,"PMX group traversal workspace exceeded");
+            MorphVisit frame=stack.peek();PmxMorph row=declared.get(frame.index);
+            if((row.type==0||row.type==9)&&frame.child<row.links.size()){
+                int child=row.links.get(frame.child++).target;
+                require(visit[child]!=1,"Cyclic PMX group morph");
+                if(visit[child]==0){visit[child]=1;stack.push(new MorphVisit(child));}
+                continue;
+            }
+            SortedMap<Integer,float[]> result=null;
+            if(row.type==1)result=row.offsets;
+            else if(row.type==0){
+                boolean supported=true;
+                for(MorphLink link:row.links)if(resolved.get(link.target)==null){supported=false;break;}
+                if(supported){
+                    result=new TreeMap<>();
+                    for(MorphLink link:row.links){
+                        var child=resolved.get(link.target);
+                        require((groupExpansionWork=Math.addExact(groupExpansionWork,child.size()))<=workspace/160L,"PMX group expansion exceeds working extent");
+                        for(var value:child.entrySet()){
+                            cancelled();float[] delta=value.getValue().clone();
+                            for(int k=0;k<3;k++){
+                                delta[k]*=link.weight;require(Float.isFinite(delta[k]),"Invalid PMX weighted group offset");
+                            }
+                            addOffset(result,value.getKey(),delta);
+                        }
+                    }
+                    result.values().removeIf(v->v[0]==0&&v[1]==0&&v[2]==0);
+                }
+            }
+            resolved.set(frame.index,result);visit[frame.index]=2;stack.pop();
+        }
+        return resolved.get(index);
     }
     private void readPmdRig()throws IOException{
         int boneCount=Short.toUnsignedInt(input.getShort());
@@ -413,11 +438,11 @@ final class NexusMmdPreview {
         for(int i=0;i<ikCount;i++){
             cancelled();input.getShort();input.getShort();int links=u8();input.getShort();f();skip(2L*links);
         }
-        int morphCount=Short.toUnsignedInt(input.getShort());require(morphCount<=16384,"PMD morph extent");
+        int morphCount=Short.toUnsignedInt(input.getShort());require(morphCount<=memoryCount(256,25),"PMD morph workspace exceeded");
         int[] base=null;long records=0;
         for(int i=0;i<morphCount;i++){
-            cancelled();String name=fixed(20);int n=count(MAX_VERTICES,"PMD morph offsets");int type=u8();
-            require((records+=n)<=4_000_000L,"PMD morph working extent exceeded");
+            cancelled();String name=fixed(20);int n=count(memoryCount(160,16),"PMD morph offsets");int type=u8();
+            require((records=Math.addExact(records,n))<=workspace/160L,"PMD morph working extent exceeded");
             if(type==0){
                 require(base==null,"Duplicate PMD base morph");base=new int[n];
                 for(int j=0;j<n;j++){
@@ -441,8 +466,8 @@ final class NexusMmdPreview {
         try{return new URI(null,null,path,null).toASCIIString();}
         catch(Exception e){throw new IOException("Invalid MMD texture path",e);}
     }
-    private static void pad(ByteArrayOutputStream out)throws IOException{
-        while((out.size()&3)!=0){require(out.size()<LIMIT,"MMD preview exceeds memory extent");out.write(0);}
+    private void pad(ByteArrayOutputStream out)throws IOException{
+        while((out.size()&3)!=0){require(out.size()<workspace,"MMD preview exceeds memory extent");out.write(0);}
     }
     private static JSONObject view(int offset,int length,int target)throws JSONException{
         JSONObject v=new JSONObject().put("buffer",0).put("byteOffset",offset).put("byteLength",length);
@@ -456,26 +481,37 @@ final class NexusMmdPreview {
         if(raw.length>=3&&raw[0]==(byte)255&&raw[1]==(byte)216&&raw[2]==(byte)255)return "image/jpeg";
         return null;
     }
-    private static byte[] texturePng(byte[] raw)throws IOException{
+    private byte[] texturePng(byte[] raw)throws IOException{
         // Non-PNG/JPEG textures use Android's real decoder. Preserve source
         // bytes; only the transient glTF texture gets a compatible encoding.
         android.graphics.BitmapFactory.Options options=new android.graphics.BitmapFactory.Options();
         options.inJustDecodeBounds=true;android.graphics.BitmapFactory.decodeByteArray(raw,0,raw.length,options);
         require(options.outWidth>0&&options.outHeight>0,"Unsupported or corrupt MMD diffuse texture");
-        double ratio=Math.min(1.0,Math.min(4096.0/Math.max(options.outWidth,options.outHeight),Math.sqrt(12_000_000.0/((double)options.outWidth*options.outHeight))));
+        long pixels=Math.multiplyExact((long)options.outWidth,options.outHeight);
+        require(pixels<=Math.min(workspace,NexusGltfWorkspace.heapRoom()/2)/8L,"Full-resolution MMD texture workspace unavailable");
         android.graphics.Bitmap b=android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(ByteBuffer.wrap(raw)),(decoder,info,source)->{
             decoder.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
-            if(ratio<1.0)decoder.setTargetSize(Math.max(1,(int)(options.outWidth*ratio)),Math.max(1,(int)(options.outHeight*ratio)));
             decoder.setOnPartialImageListener(error->false);
         });
         try{
             ByteArrayOutputStream out=new ByteArrayOutputStream();
-            require(b.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out)&&out.size()>0&&out.size()<=LIMIT,"MMD texture conversion failed");
+            final long limit=Math.min(workspace,NexusGltfWorkspace.heapRoom()/3);
+            OutputStream bounded=new OutputStream(){
+                @Override public void write(int value)throws IOException{
+                    if(out.size()>=limit)throw new IOException("MMD encoded texture workspace exceeded");
+                    out.write(value);
+                }
+                @Override public void write(byte[] bytes,int off,int n)throws IOException{
+                    if(n>limit-out.size())throw new IOException("MMD encoded texture workspace exceeded");
+                    out.write(bytes,off,n);
+                }
+            };
+            require(b.compress(android.graphics.Bitmap.CompressFormat.PNG,100,bounded)&&out.size()>0,"MMD texture conversion failed");
             return out.toByteArray();
         }finally{b.recycle();}
     }
-    private static int append(ByteArrayOutputStream binary,JSONArray views,byte[] bytes,int target)throws Exception{
-        require(bytes.length>0&&bytes.length<=LIMIT-binary.size(),"MMD preview exceeds memory extent");
+    private int append(ByteArrayOutputStream binary,JSONArray views,byte[] bytes,int target)throws Exception{
+        require(bytes.length>0&&bytes.length<=workspace-binary.size(),"MMD preview exceeds memory extent");
         int index=views.length();views.put(view(binary.size(),bytes.length,target));binary.write(bytes);pad(binary);return index;
     }
     private JSONObject buildSkin(ByteArrayOutputStream binary,JSONArray views,JSONArray accessors,JSONObject attributes,
@@ -541,8 +577,9 @@ final class NexusMmdPreview {
             cancelled();
             int count=m.offsets.size();
             require(count>0&&count<=vertices.length/8&&targets.length()<256,"MMD vertex morph preview extent");
-            ByteBuffer ix=ByteBuffer.allocate(count*4).order(ByteOrder.LITTLE_ENDIAN);
-            ByteBuffer value=ByteBuffer.allocate(count*12).order(ByteOrder.LITTLE_ENDIAN);
+            budget(binary,(long)count*16L);
+            ByteBuffer ix=ByteBuffer.allocate(Math.multiplyExact(count,4)).order(ByteOrder.LITTLE_ENDIAN);
+            ByteBuffer value=ByteBuffer.allocate(Math.multiplyExact(count,12)).order(ByteOrder.LITTLE_ENDIAN);
             for(Map.Entry<Integer,float[]> row:m.offsets.entrySet()){
                 ix.putInt(row.getKey());for(float v:row.getValue())value.putFloat(v);
             }
@@ -560,9 +597,9 @@ final class NexusMmdPreview {
     static JSONObject features(ByteBuffer buffer){
         try{
             ByteBuffer b=buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN);b.position(12);
-            int n=b.getInt();if(b.getInt()!=0x4e4f534a||n<=0||n>8*1024*1024||n>b.remaining())return null;
-            byte[] json=new byte[n];b.get(json);
-            JSONObject extras=new JSONObject(new String(json,StandardCharsets.UTF_8)).optJSONObject("extras");
+            int n=b.getInt();if(b.getInt()!=0x4e4f534a||n<=0||n>NexusGltfWorkspace.heapRoom()/6||n>b.remaining())return null;
+            ByteBuffer json=b.slice();json.limit(n);
+            JSONObject extras=new JSONObject(StandardCharsets.UTF_8.newDecoder().decode(json).toString()).optJSONObject("extras");
             return extras==null?null:extras.optJSONObject("nexusMmd");
         }catch(Exception e){return null;}
     }
@@ -570,7 +607,7 @@ final class NexusMmdPreview {
         byte[] hash=java.security.MessageDigest.getInstance("SHA-256").digest(raw);StringBuilder out=new StringBuilder(64);
         for(byte b:hash)out.append(String.format(Locale.ROOT,"%02x",b&255));return out.toString();
     }
-    private static int floatAccessor(ByteArrayOutputStream binary,JSONArray views,JSONArray accessors,ByteBuffer data,int count,String shape)throws Exception{
+    private int floatAccessor(ByteArrayOutputStream binary,JSONArray views,JSONArray accessors,ByteBuffer data,int count,String shape)throws Exception{
         int a=accessors.length();
         accessors.put(accessor(append(binary,views,data.array(),0),0,5126,count,shape));return a;
     }
@@ -578,8 +615,8 @@ final class NexusMmdPreview {
         int s=samplers.length();samplers.put(new JSONObject().put("input",input).put("output",output).put("interpolation","LINEAR"));
         channels.put(new JSONObject().put("sampler",s).put("target",new JSONObject().put("node",node).put("path",path)));
     }
-    private static void budget(ByteArrayOutputStream binary,long bytes)throws IOException{
-        require(bytes>0&&bytes<=LIMIT-binary.size(),"VMD animation exceeds bounded preview memory");
+    private void budget(ByteArrayOutputStream binary,long bytes)throws IOException{
+        require(bytes>0&&bytes<=workspace-binary.size(),"VMD animation exceeds bounded preview memory");
     }
     private float[] restTranslation(int index){
         Bone bone=bones.get(index);float[] rest=bone.position.clone();
@@ -593,17 +630,18 @@ final class NexusMmdPreview {
     private JSONObject buildManualPose(JSONArray names)throws Exception{
         if(boneMorphs.isEmpty())return null;
         long work=0;
+        long workLimit=NexusMmdManualPose.workLimit(),controlLimit=NexusMmdManualPose.controlLimit();
         TreeSet<Integer> affected=new TreeSet<>();
         for(BoneMorph leaf:boneMorphs){
             work+=leaf.offsets.size();
-            if(work>NexusMmdManualPose.MAX_WORK)return null;
+            if(work>workLimit)return null;
             affected.addAll(leaf.offsets.keySet());
         }
         for(NamedMotionGroup entry:manualGroups){
             work+=entry.group.vertices.size()+entry.group.bones.size();
-            if(work>NexusMmdManualPose.MAX_WORK)return null;
+            if(work>workLimit)return null;
         }
-        if((long)names.length()+boneMorphs.size()+manualGroups.size()>NexusMmdManualPose.MAX_CONTROLS)return null;
+        if((long)names.length()+boneMorphs.size()+manualGroups.size()>controlLimit)return null;
         JSONArray jointRows=new JSONArray(),leafRows=new JSONArray(),controls=new JSONArray();
         for(int index:affected){
             cancelled();
@@ -637,7 +675,7 @@ final class NexusMmdPreview {
         JSONObject pose=new JSONObject().put("schema","nexus-mmd-manual-pose/1").put("sourceSha256",digest(input.array()))
             .put("vertexCount",names.length()).put("joints",jointRows).put("boneLeaves",leafRows).put("controls",controls)
             .put("unappliedCount",Math.max(0,unsupportedMorphs-boneMorphs.size()-manualGroups.size()));
-        return pose.toString().length()<=2*1024*1024?pose:null;
+        return 2L*pose.toString().length()<=metadataWorkspace?pose:null;
     }
     /**
      * Actual individual direct bone-morph previews on the admitted linear skin.
@@ -650,13 +688,13 @@ final class NexusMmdPreview {
         JSONArray clips=new JSONArray();
         TreeSet<Integer> affected=new TreeSet<>();
         ArrayList<BoneMorph> admitted=new ArrayList<>();
-        long available=Math.max(0L,LIMIT-binary.size()-8L*1024*1024);
+        long available=Math.max(0L,Math.min(workspace-binary.size(),metadataWorkspace));
         for(BoneMorph morph:boneMorphs){
             cancelled();
             TreeSet<Integer> next=new TreeSet<>(affected);next.addAll(morph.offsets.keySet());
             long pairs=(long)(admitted.size()+1)*next.size();
             // Bound transient binary and JSON work; never truncate an individual morph.
-            if(pairs>4096||pairs*56L+8L>available)continue;
+            if(pairs>available/512L||pairs*56L+8L>available)continue;
             admitted.add(morph);affected=next;
         }
         if(admitted.isEmpty())return clips;
@@ -726,7 +764,7 @@ final class NexusMmdPreview {
             }else if(linear&&boneMorph!=null){
                 directBoneKeys.computeIfAbsent(boneMorph,k->new ArrayList<>()).add(new WeightedMorphTrack(entry.getValue(),1));boneMorphTracks++;
             }else if(linear&&group!=null){
-                require((groupTrackWork+=group.vertices.size()+group.bones.size())<=1_000_000L,"PMX group motion track extent");
+                require((groupTrackWork=Math.addExact(groupTrackWork,(long)group.vertices.size()+group.bones.size()))<=workspace/96L,"PMX group motion track extent");
                 for(var leaf:group.vertices.entrySet())
                     mapped.computeIfAbsent(leaf.getKey(),k->new ArrayList<>()).add(new WeightedMorphTrack(entry.getValue(),leaf.getValue()));
                 if(!group.vertices.isEmpty())frames.addAll(entry.getValue().keySet());
@@ -758,10 +796,11 @@ final class NexusMmdPreview {
             for(var offset:offsets)for(var track:offset.tracks){
                 first=Math.min(first,track.keys.firstKey());last=Math.max(last,track.keys.lastKey());contributions++;
             }
-            int n=last-first+1;
-            require(n>0,"Empty VMD joint track");
+            long countFrames=(long)last-first+1;
+            require(countFrames>0&&countFrames<=Integer.MAX_VALUE/32L,"VMD joint timeline exceeds addressable workspace");
+            int n=(int)countFrames;
             sampledOffsets=Math.addExact(sampledOffsets,Math.multiplyExact((long)n,contributions));
-            require(sampledOffsets<=16_000_000L,"VMD bone-morph composition exceeds working extent");
+            require(sampledOffsets<=workspace/4L,"VMD bone-morph composition exceeds working extent");
             budget(binary,(long)n*32);
             ByteBuffer time=ByteBuffer.allocate(n*4).order(ByteOrder.LITTLE_ENDIAN),
                 translation=ByteBuffer.allocate(n*12).order(ByteOrder.LITTLE_ENDIAN),
@@ -779,7 +818,9 @@ final class NexusMmdPreview {
                     // authored shortest-arc offset, composed in model order.
                     q=NexusMmdMotion.composeLocal(q,NexusMmdMotion.weightedRotation(offset.offset.rotation,weight));
                 }
-                time.putFloat(frame/30f);
+                float timestamp=frame/30f;
+                require(frame==first||timestamp>(frame-1)/30f,"VMD native float timeline cannot represent every authored frame");
+                time.putFloat(timestamp);
                 for(float value:t){require(Float.isFinite(value),"VMD joint translation overflow");translation.putFloat(value);}
                 double dot=0;
                 if(previous!=null){for(int j=0;j<4;j++)dot+=(double)q[j]*previous[j];if(dot<0)for(int j=0;j<4;j++)q[j]=-q[j];}
@@ -794,11 +835,14 @@ final class NexusMmdPreview {
             int n=frames.size(),count=names.length();
             long contributions=0;
             for(var tracks:mapped.values())contributions+=tracks.size();
-            require(Math.multiplyExact((long)n,contributions)<=16_000_000L,"VMD vertex group sampling exceeds working extent");
+            require(Math.multiplyExact((long)n,contributions)<=workspace/4L,"VMD vertex group sampling exceeds working extent");
             budget(binary,(long)n*(4+count*4L));
-            ByteBuffer time=ByteBuffer.allocate(n*4).order(ByteOrder.LITTLE_ENDIAN),weights=ByteBuffer.allocate(Math.multiplyExact(n,count)*4).order(ByteOrder.LITTLE_ENDIAN);
+            ByteBuffer time=ByteBuffer.allocate(n*4).order(ByteOrder.LITTLE_ENDIAN),weights=ByteBuffer.allocate(Math.multiplyExact(Math.multiplyExact(n,count),4)).order(ByteOrder.LITTLE_ENDIAN);
+            float priorTime=-1f;
             for(int frame:frames){
-                cancelled();time.putFloat(frame/30f);
+                cancelled();float timestamp=frame/30f;
+                require(timestamp>priorTime,"VMD native float timeline cannot represent every authored key");
+                time.putFloat(timestamp);priorTime=timestamp;
                 for(int j=0;j<count;j++)weights.putFloat(effectiveWeight(mapped.getOrDefault(j,Collections.emptyList()),frame));
             }
             int t=floatAccessor(binary,views,accessors,time,n,"SCALAR");
@@ -816,17 +860,23 @@ final class NexusMmdPreview {
         features.put("unsupportedMorphs",Math.max(0,unsupportedMorphs-boneMorphTracks-groupMorphTracks));
         return new JSONObject().put("name","VMD · "+motion.modelName).put("samplers",samplers).put("channels",channels);
     }
+    private static final class Binary extends ByteArrayOutputStream{
+        Binary(int size){super(size);}
+        void appendTo(ByteBuffer target){target.put(buf,0,count);}
+    }
     private byte[] glb(NexusGltfEmbedded.Resource resource,byte[] motion)throws Exception{
         long assigned=0;for(Material m:materials){require(m.count>=0&&m.count%3==0,"Invalid MMD material triangle span");assigned+=m.count;}
         require(assigned==indices.length,"MMD materials do not cover the actual index buffer");
         int n=vertices.length/8;
         float[] lo={Float.POSITIVE_INFINITY,Float.POSITIVE_INFINITY,Float.POSITIVE_INFINITY};
         float[] hi={Float.NEGATIVE_INFINITY,Float.NEGATIVE_INFINITY,Float.NEGATIVE_INFINITY};
-        ByteBuffer geometry=ByteBuffer.allocate(Math.addExact(vertices.length*4,indices.length*4)).order(ByteOrder.LITTLE_ENDIAN);
+        long geometryBytes=Math.addExact(4L*vertices.length,4L*indices.length);
+        require(geometryBytes<=Math.min(workspace,NexusGltfWorkspace.heapRoom()/4)&&geometryBytes<=Integer.MAX_VALUE-16L,"MMD geometry upload workspace exceeded");
+        ByteBuffer geometry=ByteBuffer.allocate((int)geometryBytes).order(ByteOrder.LITTLE_ENDIAN);
         for(int i=0;i<vertices.length;i++){float v=vertices[i];geometry.putFloat(v);if(i%8<3){int a=i%8;lo[a]=Math.min(lo[a],v);hi[a]=Math.max(hi[a],v);}}
         require(hi[0]>lo[0]||hi[1]>lo[1]||hi[2]>lo[2],"Degenerate MMD model bounds");
         for(int i:indices)geometry.putInt(i);
-        ByteArrayOutputStream binary=new ByteArrayOutputStream(geometry.capacity());binary.write(geometry.array());pad(binary);
+        Binary binary=new Binary(geometry.capacity());binary.write(geometry.array());pad(binary);
         JSONArray views=new JSONArray().put(view(0,vertices.length*4,34962).put("byteStride",32))
             .put(view(vertices.length*4,indices.length*4,34963));
         JSONArray accessors=new JSONArray().put(accessor(0,0,5126,n,"VEC3").put("min",array(lo)).put("max",array(hi)))
@@ -847,10 +897,10 @@ final class NexusMmdPreview {
                 String key=reference(mat.texture);Integer tid=loaded.get(key);
                 if(tid==null){
                     if(resource==null)throw new NexusGltfEmbedded.MissingResource();
-                    byte[] raw=resource.read(key);require(raw!=null&&raw.length>0&&raw.length<=LIMIT,"Empty MMD diffuse texture");
+                    byte[] raw=resource.read(key);require(raw!=null&&raw.length>0&&raw.length<=workspace,"MMD diffuse texture workspace unavailable");
                     String mime=textureMime(raw);
                     if(mime==null){raw=texturePng(raw);mime="image/png";}
-                    require(images.length()<128&&raw.length<=LIMIT-binary.size(),"MMD diffuse textures exceed preview extent");
+                    require(raw.length<=workspace-binary.size(),"MMD diffuse textures exceed measured workspace");
                     int v=views.length();views.put(view(binary.size(),raw.length,0));binary.write(raw);pad(binary);
                     int image=images.length();images.put(new JSONObject().put("bufferView",v).put("mimeType",mime));
                     tid=glTextures.length();glTextures.put(new JSONObject().put("source",image));loaded.put(key,tid);
@@ -896,16 +946,17 @@ final class NexusMmdPreview {
         if(animations.length()>0)root.put("animations",animations);
         if(images.length()>0)root.put("images",images).put("textures",glTextures);
         byte[] json=root.toString().getBytes(StandardCharsets.UTF_8);
-        if(json.length>8*1024*1024&&features.has("manualPose")){
+        if(json.length>metadataWorkspace&&features.has("manualPose")){
             features.remove("manualPose");features.put("manualPoseUnavailable","Exact manual pose exceeds GLB metadata extent");
             json=root.toString().getBytes(StandardCharsets.UTF_8);
         }
-        int aligned=(json.length+3)&~3;
-        require(aligned<=8*1024*1024&&28L+aligned+binary.size()<=LIMIT,"Normalized MMD preview exceeds working extent");
+        long alignedLong=(json.length+3L)&~3L;
+        require(alignedLong<=metadataWorkspace&&28L+alignedLong+binary.size()<=workspace,"Normalized MMD preview exceeds measured workspace");
+        int aligned=(int)alignedLong;
         ByteBuffer out=ByteBuffer.allocate(28+aligned+binary.size()).order(ByteOrder.LITTLE_ENDIAN);
         out.putInt(0x46546c67).putInt(2).putInt(out.capacity()).putInt(aligned).putInt(0x4e4f534a).put(json);
         for(int i=json.length;i<aligned;i++)out.put((byte)32);
-        out.putInt(binary.size()).putInt(0x004e4942).put(binary.toByteArray());
+        out.putInt(binary.size()).putInt(0x004e4942);binary.appendTo(out);
         return out.array();
     }
     private static JSONArray array(float[] values)throws JSONException{

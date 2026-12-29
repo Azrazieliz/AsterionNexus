@@ -12,7 +12,8 @@ import org.json.JSONObject;
  * at the current weight rather than interpolated between baked poses.
  * This is local FK on the admitted linear skin, not an IK/physics solver. */
 final class NexusMmdManualPose {
-    static final int MAX_WORK=65536, MAX_CONTROLS=16384;
+    static long workLimit(){return NexusGltfWorkspace.heapRoom()/256L;}
+    static long controlLimit(){return NexusGltfWorkspace.heapRoom()/1024L;}
     private record Joint(String name,float[] rest){}
     private record Offset(int joint,float[] translation,float[] rotation){}
     private record Weight(int index,float coefficient){}
@@ -36,8 +37,8 @@ final class NexusMmdManualPose {
         for(int i=0;i<extent;i++)value[i]=scalar(row.getDouble(i));
         return value;
     }
-    private static Weight[] weights(JSONArray rows,int count)throws Exception{
-        require(rows.length()<=MAX_WORK,"Manual morph map exceeds working extent");
+    private static Weight[] weights(JSONArray rows,int count,long workLimit)throws Exception{
+        require(rows.length()<=workLimit,"Manual morph map exceeds working extent");
         Weight[] result=new Weight[rows.length()];HashSet<Integer> seen=new HashSet<>();
         for(int i=0;i<result.length;i++){
             JSONArray row=rows.getJSONArray(i);require(row.length()==2,"Invalid manual morph link");
@@ -53,7 +54,8 @@ final class NexusMmdManualPose {
         vertexCount=value.getInt("vertexCount");unapplied=value.getInt("unappliedCount");
         require(vertexCount>=0&&vertexCount<=256&&unapplied>=0,"Invalid manual pose extent");
         JSONArray jr=value.getJSONArray("joints"),br=value.getJSONArray("boneLeaves"),cr=value.getJSONArray("controls");
-        require(jr.length()<=MAX_WORK&&br.length()<=MAX_CONTROLS&&cr.length()>0&&cr.length()<=MAX_CONTROLS,"Manual pose exceeds working extent");
+        long workLimit=workLimit(),controlLimit=controlLimit();
+        require(jr.length()<=workLimit&&br.length()<=controlLimit&&cr.length()>0&&cr.length()<=controlLimit,"Manual pose exceeds working extent");
         joints=new Joint[jr.length()];leaves=new Offset[br.length()][];controls=new Control[cr.length()];
         HashMap<Integer,Integer> indices=new HashMap<>();
         for(int i=0;i<joints.length;i++){
@@ -64,7 +66,7 @@ final class NexusMmdManualPose {
         long work=0;
         for(int i=0;i<leaves.length;i++){
             JSONArray rows=br.getJSONArray(i);work+=rows.length();
-            require(rows.length()>0&&work<=MAX_WORK,"Manual pose leaf extent");
+            require(rows.length()>0&&work<=workLimit,"Manual pose leaf extent");
             Offset[] offsets=new Offset[rows.length()];HashSet<Integer> seen=new HashSet<>();
             for(int j=0;j<offsets.length;j++){
                 JSONObject row=rows.getJSONObject(j);Integer joint=indices.get(row.getInt("joint"));
@@ -79,9 +81,9 @@ final class NexusMmdManualPose {
         for(int i=0;i<controls.length;i++){
             JSONObject row=cr.getJSONObject(i);String kind=row.getString("kind"),name=row.getString("name");
             require(kind.equals("vertex")||kind.equals("bone")||kind.equals("group"),"Invalid manual morph kind");
-            Weight[] vertices=weights(row.getJSONArray("vertices"),vertexCount),bones=weights(row.getJSONArray("bones"),leaves.length);
+            Weight[] vertices=weights(row.getJSONArray("vertices"),vertexCount,workLimit),bones=weights(row.getJSONArray("bones"),leaves.length,workLimit);
             work+=vertices.length+bones.length;
-            require(work<=MAX_WORK+MAX_CONTROLS,"Manual pose control extent");
+            require(work<=workLimit+controlLimit,"Manual pose control extent");
             require((kind.equals("vertex")&&vertices.length==1&&bones.length==0)||
                 (kind.equals("bone")&&vertices.length==0&&bones.length==1)||
                 (kind.equals("group")&&bones.length>0),"Invalid manual control mapping");

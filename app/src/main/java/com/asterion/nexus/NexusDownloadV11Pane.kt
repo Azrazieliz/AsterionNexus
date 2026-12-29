@@ -105,7 +105,7 @@ internal fun NexusDownloadV11PasteDialog(initialAddress:String="",initialModule:
                     val result=when{
                         register->{NexusDownloadV11Runtime.register(app,input,chosen,title.ifBlank{Uri.parse(input).host.orEmpty()});emptyList()}
                         isMagnet->NexusDownloadV11Runtime.importMagnet(app,input,chosen?.takeUnless{it=="Torrents"})
-                        else->NexusDownloadV11Runtime.acquire(app,input,checkNotNull(chosen),title.ifBlank{null}){Thread.currentThread().isInterrupted}
+                        else->NexusDownloadV11Runtime.acquireUser(app,input,checkNotNull(chosen),title.ifBlank{null}){Thread.currentThread().isInterrupted}
                     }
                     NexusDownloadV11Runtime.kick(app)
                     result
@@ -133,7 +133,7 @@ internal fun NexusDownloadV11PasteDialog(initialAddress:String="",initialModule:
                         TextButton(enabled=!busy,onClick={
                             busy=true;scope.launch{
                                 try{
-                                    runInterruptible(Dispatchers.IO){NexusDownloadV11Runtime.select(app,work){Thread.currentThread().isInterrupted}}
+                                    runInterruptible(Dispatchers.IO){NexusDownloadV11Runtime.selectUser(app,work){Thread.currentThread().isInterrupted}}
                                     done(module)
                                 }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
                                 catch(_:Exception){error="Could not resolve this work."}
@@ -650,8 +650,8 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                                 member.copy(destinationModule=destinations[member.id])
                             else member
                         })
-                        NexusDownloadV11Runtime.selectMembers(app,exact,selectedIds){Thread.currentThread().isInterrupted}
-                    }else NexusDownloadV11Runtime.select(app,work.copy(module=chosen)){Thread.currentThread().isInterrupted}
+                        NexusDownloadV11Runtime.selectUserMembers(app,exact,selectedIds){Thread.currentThread().isInterrupted}
+                    }else NexusDownloadV11Runtime.selectUser(app,work.copy(module=chosen)){Thread.currentThread().isInterrupted}
                     NexusDownloadV11Runtime.kick(app)
                 };refreshData()}
                 catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}

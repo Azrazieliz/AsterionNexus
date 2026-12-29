@@ -20,13 +20,16 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,15) {
+    context.applicationContext,"nexus-download-revision11.db",null,16) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
                       val retryAt:Long=0,val stagedBytes:Long=0,val inventoryComplete:Boolean=false,
                       val selectedTotal:Int=0,val selectedVerified:Int=0,val selectionComplete:Boolean=false)
-    data class Claim(val work:Work,val source:Source,val token:String,val expires:Long,val referenceOnly:Boolean=false,val controlOnly:Boolean=false)
+    data class Claim(val work:Work,val source:Source,val token:String,val expires:Long,val referenceOnly:Boolean=false,val controlOnly:Boolean=false,
+                     val userTransfer:String?=null)
+    data class UserTransfer(val workId:String,val nonce:String,val jobId:Int,val revision:String,val account:String,val module:String,val held:Boolean=false,val created:Long=0L)
+    enum class UserTransferState { READY, COMPLETE, HELD }
     data class Objective(val id:String,val module:String,val subject:String,val aliases:List<String>,
                          val scope:String,val action:String,val metadata:String="{}",val enabled:Boolean=true)
     data class Stage(val path:String,val bytes:Long,val sha256:String)
@@ -116,6 +119,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradePreferenceDependencies(db)
         upgradeExplorationChoices(db)
         upgradeCatalogueLedger(db)
+        upgradeUserTransfers(db)
     }
     private fun upgradeV2(db:SQLiteDatabase){
         db.execSQL("ALTER TABLE positions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
@@ -230,7 +234,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..14&&newVersion==15){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..15&&newVersion==16){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -244,7 +248,15 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(oldVersion<=11)upgradeEpisodeRetirements(db)
         if(oldVersion<=12)upgradePreferenceDependencies(db)
         if(oldVersion<=13)upgradeExplorationChoices(db)
-        upgradeCatalogueLedger(db)
+        if(oldVersion<=14)upgradeCatalogueLedger(db)
+        upgradeUserTransfers(db)
+    }
+    private fun upgradeUserTransfers(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE user_transfer_requests(work_id TEXT PRIMARY KEY,nonce TEXT NOT NULL UNIQUE,job_id INTEGER NOT NULL UNIQUE,
+            revision TEXT NOT NULL,account TEXT NOT NULL,module TEXT NOT NULL,held INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,
+            FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
+        db.execSQL("""CREATE TABLE user_transfer_members(nonce TEXT NOT NULL,member_id TEXT NOT NULL,version TEXT NOT NULL,
+            PRIMARY KEY(nonce,member_id),FOREIGN KEY(nonce) REFERENCES user_transfer_requests(nonce) ON DELETE CASCADE)""")
     }
     private fun upgradeCatalogueLedger(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE catalogue_cursor_rows(epoch TEXT NOT NULL,kind TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,
@@ -1167,7 +1179,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         }.distinctBy{it.source.digest to it.publication}
 
     fun work(workId:String):Work? = query(readableDatabase,"SELECT * FROM works WHERE id=?",listOf(workId)){work(readableDatabase,it)}.singleOrNull()
-    fun select(workId:String,memberIds:List<String>?=null)=tx{db->
+    fun select(workId:String,memberIds:List<String>?=null)=tx{db->selectInternal(db,workId,memberIds)}
+    private fun selectInternal(db:SQLiteDatabase,workId:String,memberIds:List<String>?){
         val w=query(db,"SELECT * FROM works WHERE id=?",listOf(workId)){work(db,it)}.single()
         if(memberIds==null){
             db.update("works",values("explicit" to true,"removed" to false,"retry_at" to 0L),"id=?",arrayOf(workId))
@@ -1187,8 +1200,93 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             memberIds.forEach{id->db.update("members",values("explicit" to true),"work_id=? AND id=?",arrayOf(workId,id))}
             db.update("works",values("removed" to false,"retry_at" to 0L),"id=?",arrayOf(workId))
         }
+    }
+    private fun userTransfer(row:Cursor)=UserTransfer(row.s("work_id"),row.s("nonce"),row.n("job_id").toInt(),
+        row.s("revision"),row.s("account"),row.s("module"),row.b("held"),row.n("created"))
+    private fun userTransfer(db:SQLiteDatabase,workId:String):UserTransfer?=query(db,
+        "SELECT * FROM user_transfer_requests WHERE work_id=?",listOf(workId),::userTransfer).singleOrNull()
+    fun userTransfer(workId:String):UserTransfer?=userTransfer(readableDatabase,workId)
+    fun selectUserTransfer(workId:String,memberIds:List<String>?=null):UserTransfer?=tx{db->
+        selectInternal(db,workId,memberIds)
+        val (w,revision)=query(db,"SELECT * FROM works WHERE id=?",listOf(workId)){work(db,it) to it.s("revision")}.single()
+        val actual=states(db,workId)
+        val asked=memberIds?:w.members.map(Member::id)
+        val selected=asked.filter{actual[it]?.let{s->!s.removed}==true}
+        val account=currentBrowser()
+        if(!w.completeInventory||w.module=="Torrents"||selected.isEmpty()||selected.size!=asked.size||account.isBlank()||selected.all{actual.getValue(it).verified})return@tx null
+        val prior=userTransfer(db,workId)
+        val pending=w.members.filter{it.id in selected&&!actual.getValue(it.id).verified}
+        if(pending.any{it.method=="torrent"&&it.destinationModule==null})return@tx null
+        // Ordinary short known-size requests do not need an extended OS
+        // job. Unknown length, resumability or a substantial selection uses
+        // the explicit long-transfer route; this only selects scheduling.
+        val known=pending.map{it.bytes};val extent=known.filterNotNull().fold(0L){sum,n->if(Long.MAX_VALUE-sum<n)Long.MAX_VALUE else sum+n}
+        if(prior==null&&known.none{it==null}&&extent<64L*1024L*1024L&&pending.size==1)return@tx null
+        // Re-selecting is a new explicit gesture. Existing ordinary claims
+        // finish or stop normally; only the previous exact UIDT claim is fenced.
+        if(prior!=null){
+            db.delete("claims","work_id=? AND worker=?",arrayOf(workId,"uidt:"+prior.nonce))
+            db.delete("user_transfer_requests","work_id=?",arrayOf(workId))
+        }
+        val nonce=UUID.randomUUID().toString()
+        var job=720_000_000+java.util.Random().nextInt(70_000_000)
+        while(query(db,"SELECT job_id FROM user_transfer_requests WHERE job_id=?",listOf(job.toString())){it.n("job_id")}.isNotEmpty())
+            job=720_000_000+java.util.Random().nextInt(70_000_000)
+        val created=System.currentTimeMillis()
+        db.insertOrThrow("user_transfer_requests",null,values("work_id" to workId,"nonce" to nonce,"job_id" to job,
+            "revision" to revision,"account" to account,"module" to w.module,"created" to created))
+        for(id in selected)db.insertOrThrow("user_transfer_members",null,values("nonce" to nonce,"member_id" to id,"version" to actual.getValue(id).version))
+        UserTransfer(workId,nonce,job,revision,account,w.module,created=created)
+    }
+    private fun userMembers(db:SQLiteDatabase,request:UserTransfer):Map<String,String> = query(db,
+        "SELECT member_id,version FROM user_transfer_members WHERE nonce=?",listOf(request.nonce)){it.s("member_id") to it.s("version")}.toMap()
+    private fun userTransferState(db:SQLiteDatabase,request:UserTransfer):UserTransferState{
+        val account=currentBrowser()
+        if(userTransfer(db,request.workId)!=request||request.held||account.isNotBlank()&&account!=request.account)return UserTransferState.HELD
+        val w=query(db,"SELECT revision,removed FROM works WHERE id=?",listOf(request.workId)){it.s("revision") to it.b("removed")}.singleOrNull()
+        if(w==null||w.second||w.first!=request.revision)return UserTransferState.HELD
+        val requested=userMembers(db,request);val current=states(db,request.workId)
+        if(requested.isEmpty()||requested.any{(id,version)->current[id]?.let{it.version==version&&!it.removed}!=true})return UserTransferState.HELD
+        return if(requested.keys.all{current.getValue(it).verified})UserTransferState.COMPLETE else UserTransferState.READY
+    }
+    fun userTransferState(request:UserTransfer)=userTransferState(readableDatabase,request)
+    fun userTransferNetworkEstimate(request:UserTransfer):Pair<Long,Long>?{
+        val db=readableDatabase
+        if(userTransfer(db,request.workId)!=request)return null
+        val requested=userMembers(db,request);val current=states(db,request.workId)
+        val work=work(request.workId)?:return null
+        val missing=work.members.filter{m->requested[m.id]!=null&&current[m.id]?.let{it.version==requested[m.id]&&!it.verified&&!it.removed}==true}
+        if(missing.isEmpty()||missing.any{it.bytes==null||it.bytes<=0L})return null
+        val exact=try{missing.fold(0L){sum,m->Math.addExact(sum,checkNotNull(m.bytes))}}catch(_:ArithmeticException){return null}
+        // Input source extent is known; transformed book/archives/stream
+        // output extent is not. Do not invent a final upload byte count.
+        val sameOutput=work.module !in setOf("Books","Cosplays","Games","3D Assets")&&missing.all{it.method=="direct"}
+        return exact to if(sameOutput)exact else -1L
+    }
+    fun userTransferProgress(request:UserTransfer):Pair<Int,Int>?{
+        val db=readableDatabase
+        if(userTransfer(db,request.workId)!=request)return null
+        val requested=userMembers(db,request);val current=states(db,request.workId)
+        return requested.values.size to requested.count{(id,version)->current[id]?.let{it.version==version&&it.verified&&!it.removed}==true}
+    }
+    fun completeUserTransfer(request:UserTransfer)=tx{db->
+        if(userTransferState(db,request)==UserTransferState.COMPLETE)db.delete("user_transfer_requests","work_id=? AND nonce=?",arrayOf(request.workId,request.nonce))
         Unit
     }
+    fun releaseUserTransferForOrdinary(request:UserTransfer)=tx{db->
+        // Only a failed initial platform scheduling request may use this
+        // path, never a stopped or retried UIDT.
+        db.delete("user_transfer_requests","work_id=? AND nonce=? AND held=0",arrayOf(request.workId,request.nonce));Unit
+    }
+    fun holdUserTransfer(request:UserTransfer)=tx{db->
+        if(db.update("user_transfer_requests",values("held" to true),"work_id=? AND nonce=?",arrayOf(request.workId,request.nonce))==1){
+            db.delete("claims","work_id=? AND worker=?",arrayOf(request.workId,"uidt:"+request.nonce))
+            db.update("works",values("error" to "Long transfer paused; select this work again to resume"),"id=?",arrayOf(request.workId))
+        };Unit
+    }
+    fun userTransfers():List<UserTransfer> = query(readableDatabase,"SELECT * FROM user_transfer_requests WHERE held=0",emptyList(),::userTransfer)
+    fun claimUserTransfer(request:UserTransfer,leaseMs:Long):Claim?=
+        tryClaim(request.module,"uidt:"+request.nonce,leaseMs,request.workId,false,false,request)
     /** Maintenance must be evidence-bound to the same exact previously
      * selected title and a verified compatible subsequent variant. */
     private fun maintained(db:SQLiteDatabase,w:Work):Boolean{
@@ -1636,6 +1734,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val sql="""SELECT w.id FROM works w JOIN sources s ON s.id=w.source_id AND s.module=w.module
             LEFT JOIN claims c ON c.work_id=w.id WHERE w.module=? AND w.removed=0 AND w.retry_at<=? AND c.token IS NULL
             AND NOT EXISTS(SELECT 1 FROM claims cc WHERE cc.identity=w.identity AND cc.edition=w.edition AND cc.module=w.module)
+            AND NOT EXISTS(SELECT 1 FROM user_transfer_requests u WHERE u.work_id=w.id)
             AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0
                 AND (w.explicit=1 OR m.explicit=1 OR EXISTS(SELECT 1 FROM objective_works ca JOIN objectives co ON co.id=ca.objective_id
                     AND co.revision=ca.objective_revision WHERE ca.work_id=w.id AND co.enabled=1 AND co.action='control-exact') OR (s.enabled=1 AND (
@@ -1688,7 +1787,9 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         else if(discretionary.size==w.members.size)
             NexusDownloadV11Preference.recordUsed(app,w)
     }
-    private fun tryClaim(module:String,worker:String,leaseMs:Long,id:String,preferenceCurrent:Boolean,referenceAllowed:Boolean):Claim?=tx{db->
+    private fun tryClaim(module:String,worker:String,leaseMs:Long,id:String,preferenceCurrent:Boolean,referenceAllowed:Boolean,
+                         user:UserTransfer?=null):Claim?=tx{db->
+            if(user==null&&userTransfer(db,id)!=null||user!=null&&userTransferState(db,user)!=UserTransferState.READY)return@tx null
             val now=System.currentTimeMillis()
             expire(db,now)
             val (w,revision)=query(db,"""SELECT w.* FROM works w LEFT JOIN claims c ON c.work_id=w.id
@@ -1702,8 +1803,10 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val objectiveActive=src.enabled&&hasActiveObjective(db,w.id,referenceAllowed)
             val control=controlAuthorized(db,w.id)
             val storageAllowed=auto&&storageDecision(db,w.sourceId,w.module)?.acceptable==true
+            val requested=user?.let{userMembers(db,it)}
             val allowed=w.members.filter{m->current[m.id]?.let{
-                (m.method!="torrent"||m.destinationModule!=null)&&!it.removed&&(it.explicit||w.explicit||
+                (m.method!="torrent"||m.destinationModule!=null)&&!it.removed&&(if(requested!=null)
+                    requested[m.id]==it.version&&(it.explicit||w.explicit) else it.explicit||w.explicit||
                     auto&&(eligible(db,w,m,false,preferenceCurrent)||storageAllowed&&(m.destinationModule?:w.module)==w.module)||
                     objectiveActive&&(m.destinationModule?:w.module)!="Games"||control&&(m.destinationModule?:w.module)==w.module)
             }==true}
@@ -1732,13 +1835,14 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 db.insertOrThrow("claim_members",null,values("token" to token,"member_id" to m.id,
                     "version" to current.getValue(m.id).version,"sha" to sha(m.sha256),"bytes" to m.bytes))
             }
-            val controlOnly=control&&!w.explicit&&claimable.any{!current.getValue(it.id).explicit}
-            Claim(w.copy(members=claimable,completeInventory=w.completeInventory&&claimable.size==w.members.size),src,token,expiry,referenceOnly,controlOnly)
+            val controlOnly=user==null&&control&&!w.explicit&&claimable.any{!current.getValue(it.id).explicit}
+            Claim(w.copy(members=claimable,completeInventory=w.completeInventory&&claimable.size==w.members.size),src,token,expiry,referenceOnly,controlOnly,user?.nonce)
     }
     private fun isCurrent(db:SQLiteDatabase,c:Claim):Boolean=
         query(db,"""SELECT c.token FROM claims c JOIN works w ON w.id=c.work_id
             WHERE c.work_id=? AND c.token=? AND c.expires>? AND c.revision=w.revision AND w.removed=0""",
             listOf(c.work.id,c.token,System.currentTimeMillis().toString())){it.s("token")}.isNotEmpty()&&
+            (c.userTransfer==null||userTransfer(db,c.work.id)?.let{it.nonce==c.userTransfer&&!it.held&&it.account==currentBrowser()}==true)&&
             (!c.controlOnly||controlObjective(db,c.work.id)?.let{NexusControlDownloadAuthority.facts(it).getString("account")==currentBrowser()}==true)
     fun isCurrent(claim:Claim)=isCurrent(readableDatabase,claim)
     fun refreshClaimAuthority(claim:Claim,recheckPreference:Boolean=true):Boolean {
@@ -1999,6 +2103,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         for(module in active){
             include(query(db,"""SELECT MIN(w.retry_at) AS due FROM works w JOIN sources s ON s.id=w.source_id AND s.module=w.module
                 WHERE w.module=? AND w.removed=0 AND w.retry_at>?
+                AND NOT EXISTS(SELECT 1 FROM user_transfer_requests u WHERE u.work_id=w.id)
                 AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0
                     AND (m.method<>'torrent' OR m.destination IS NOT NULL)
                     AND (w.explicit=1 OR m.explicit=1 OR EXISTS(SELECT 1 FROM objective_works ca JOIN objectives co ON co.id=ca.objective_id

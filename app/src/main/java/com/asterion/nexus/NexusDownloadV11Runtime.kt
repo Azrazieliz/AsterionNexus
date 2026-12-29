@@ -47,6 +47,10 @@ internal object NexusDownloadV11Runtime {
     private const val LEASE_MS=120_000L
     private const val RELEASE_POLL_MS=15*60_000L
     private val current=ConcurrentHashMap<String,AtomicBoolean>()
+    // Ordinary agent and exact owner-initiated network jobs share the same
+    // two physical permits for each module, never a new/global byte lane.
+    private val modulePermits=ConcurrentHashMap<String,Semaphore>()
+    private fun permits(module:String)=modulePermits.computeIfAbsent(module){Semaphore(2,true)}
     private val reservations=ConcurrentHashMap<String,Long>()
     private val wakeRunning=AtomicBoolean(false)
     private val nudge=AtomicBoolean(false)
@@ -339,7 +343,21 @@ internal object NexusDownloadV11Runtime {
     }
     fun acquire(context:Context,url:String,module:String,title:String?=null,stop:()->Boolean):List<Work> =
         acquireExact(context,url,module,title,null,stop)
-    private fun acquireExact(context:Context,url:String,module:String,title:String?,legacy:JSONObject?,stop:()->Boolean):List<Work>{
+    fun acquireUser(context:Context,url:String,module:String,title:String?=null,stop:()->Boolean):List<Work> =
+        acquireExact(context,url,module,title,null,stop,userInitiated=true)
+    private fun selectTransfer(c:Context,store:NexusDownloadV11Store,id:String,members:List<String>?=null,userInitiated:Boolean=false){
+        if(userInitiated&&NexusDownloadV11UserTransfers.available()){
+            val prior=store.userTransfer(id)
+            val request=store.selectUserTransfer(id,members)
+            if(request!=null){
+                // The exact selection and reservation already committed
+                // atomically before Android accepts or declines this job.
+                if(prior!=null)NexusDownloadV11UserTransfers.cancelPlatform(c,prior)
+                if(!NexusDownloadV11UserTransfers.schedule(c,request))store.releaseUserTransferForOrdinary(request)
+            }
+        }else store.select(id,members)
+    }
+    private fun acquireExact(context:Context,url:String,module:String,title:String?,legacy:JSONObject?,stop:()->Boolean,userInitiated:Boolean=false):List<Work>{
         require(SearchRanking.validUrl(url)){"Enter a specific original or work URL"};val c=context.applicationContext
         checkActive(stop)
         val raw=transient(url,module,title?:URI(url).host.orEmpty()).let{
@@ -369,20 +387,26 @@ internal object NexusDownloadV11Runtime {
         val chosen=when{exact.size==1->exact;exact.isEmpty()&&candidates.size==1->candidates;else->emptyList()}
         NexusDownloadV11Store(c).use{store->
             store.recordPage(s,Scope.SEARCH,url,page)
-            for(w in chosen)if(w.module!="Torrents"&&w.kind!="torrent")store.select(w.id)
+            for(w in chosen)if(w.module!="Torrents"&&w.kind!="torrent")selectTransfer(c,store,w.id,userInitiated=userInitiated)
         }
         if(chosen.isNotEmpty())kick(c)
         return if(chosen.isNotEmpty())chosen else candidates
     }
-    fun select(context:Context,work:Work,stop:()->Boolean):List<Work>{
+    fun selectUser(context:Context,work:Work,stop:()->Boolean):List<Work> = selectExact(context,work,stop,true)
+    fun select(context:Context,work:Work,stop:()->Boolean):List<Work> = selectExact(context,work,stop,false)
+    private fun selectExact(context:Context,work:Work,stop:()->Boolean,userInitiated:Boolean):List<Work>{
         val c=context.applicationContext;checkActive(stop)
         require(work.module!="Unassigned"){"Choose a destination module"}
         if(work.kind=="torrent"||work.module=="Torrents")return if(work.members.isEmpty())resolveTorrent(c,work,stop,ownerSelection=true) else listOf(work)
         if(work.members.isEmpty()||json(work.metadata).optBoolean("searchCandidate"))
-            return acquire(c,json(work.metadata).optString("workUrl",work.identity),work.module,work.title,stop)
-        NexusDownloadV11Store(c).use{it.select(work.id)};kick(c);return listOf(work)
+            return acquireExact(c,json(work.metadata).optString("workUrl",work.identity),work.module,work.title,null,stop,userInitiated)
+        NexusDownloadV11Store(c).use{selectTransfer(c,it,work.id,userInitiated=userInitiated)};kick(c);return listOf(work)
     }
-    fun selectMembers(context:Context,work:Work,memberIds:List<String>,stop:()->Boolean):List<Work>{
+    fun selectUserMembers(context:Context,work:Work,memberIds:List<String>,stop:()->Boolean):List<Work> =
+        selectExactMembers(context,work,memberIds,stop,true)
+    fun selectMembers(context:Context,work:Work,memberIds:List<String>,stop:()->Boolean):List<Work> =
+        selectExactMembers(context,work,memberIds,stop,false)
+    private fun selectExactMembers(context:Context,work:Work,memberIds:List<String>,stop:()->Boolean,userInitiated:Boolean):List<Work>{
         val c=context.applicationContext;checkActive(stop)
         require(work.module=="Torrents"&&memberIds.isNotEmpty()&&memberIds.distinct().size==memberIds.size)
         val updated=NexusDownloadV11Store(c).use{store->
@@ -399,7 +423,7 @@ internal object NexusDownloadV11Runtime {
                     json(original.metadata).optString("path",original.relativePath) else original.name
                 chosen.copy(relativePath=relative)
             }
-            exact.copy(members=members).also{store.putWork(it);store.select(it.id,memberIds)}
+            exact.copy(members=members).also{store.putWork(it);selectTransfer(c,store,it.id,memberIds,userInitiated)}
         };kick(c);return listOf(updated)
     }
     fun resolveTorrent(context:Context,work:Work,stop:()->Boolean,ownerSelection:Boolean=false):List<Work>{
@@ -1482,7 +1506,7 @@ internal object NexusDownloadV11Runtime {
         val cancelled=AtomicBoolean(false);if(current.putIfAbsent(module,cancelled)!=null){first.attempted(module);return false}
         val stop={overallStop()||cancelled.get()||paused(c,module)||Thread.currentThread().isInterrupted}
         val progress=AtomicBoolean(false);val discoveryDone=AtomicBoolean(false)
-        val permits=Semaphore(2,true)
+        val permits=permits(module)
         val recoveryTurns=NexusDownloadV11Concurrency.RecoveryTurns()
         try{
             NexusDownloadV11Concurrency.runAgent(module,discover={
@@ -1540,8 +1564,52 @@ internal object NexusDownloadV11Runtime {
         }finally{cancelled.set(true);current.remove(module,cancelled);first.attempted(module)}
         return progress.get()
     }
+    /** A user-initiated job transfers only its durably reserved exact
+     * selected members. It never runs catalogue/discretionary work. */
+    internal fun runUserTransfer(c:Context,request:NexusDownloadV11Store.UserTransfer,cancelled:AtomicBoolean):Boolean{
+        val ticket=AppPower.ticket(c)
+        val nextPower=AtomicLong(0);val powered=AtomicBoolean(true)
+        val stop={
+            val now=SystemClock.elapsedRealtime();val last=nextPower.get()
+            if(now>=last&&nextPower.compareAndSet(last,now+500L))powered.set(AppPower.current(c,ticket))
+            cancelled.get()||!powered.get()||paused(c,request.module)||Thread.currentThread().isInterrupted
+        }
+        val permits=permits(request.module)
+        val first=NexusDownloadV11Concurrency.FirstTurns(listOf(request.module)).also{it.attempted(request.module)}
+        // Waiting for a module permit is interruptible; another module's
+        // current acquisition never enters this condition.
+        while(!stop()){
+            val state=NexusDownloadV11Store(c).use{it.userTransferState(request)}
+            when(state){
+                NexusDownloadV11Store.UserTransferState.COMPLETE->{NexusDownloadV11Store(c).use{it.completeUserTransfer(request)};return false}
+                NexusDownloadV11Store.UserTransferState.HELD->{NexusDownloadV11Store(c).use{it.holdUserTransfer(request)};return false}
+                else->Unit
+            }
+            val owner=com.openlocal.office.core.FgPermanentStorage.current(c)
+            if(owner==null||owner.paused||owner.expired||owner.browser!=request.account)return true
+            val hold=NexusDownloadV11Store(c).use{it.deliveryHold(owner.browser)?.until?:0L}
+            if(hold>System.currentTimeMillis())return true
+            if(!permits.tryAcquire(500L,TimeUnit.MILLISECONDS))continue
+            try{
+                val claim=NexusDownloadV11Store(c).use{it.claimUserTransfer(request,LEASE_MS)}
+                if(claim!=null){
+                    runClaim(c,claim,stop,permits,first)
+                    val remaining=NexusDownloadV11Store(c).use{it.userTransferState(request)}
+                    if(remaining==NexusDownloadV11Store.UserTransferState.COMPLETE){NexusDownloadV11Store(c).use{it.completeUserTransfer(request)};return false}
+                    if(remaining==NexusDownloadV11Store.UserTransferState.HELD){NexusDownloadV11Store(c).use{it.holdUserTransfer(request)};return false}
+                    return true
+                }
+                // Existing ordinary claim may have been running before the
+                // explicit reservation. It cannot be transferred mid-socket;
+                // its exact progress is retained and the next claim is UIDT.
+                return true
+            }finally{permits.release()}
+        }
+        return true
+    }
     internal fun runAgents(c:Context,cancelled:AtomicBoolean):Boolean{
         NexusDownloadV11Migration.repairSearchWatchAuthority(c)
+        NexusDownloadV11UserTransfers.reconcilePlatform(c)
         // JobScheduler owns the physical lifetime. A private seven-minute
         // timer used to cancel even productive non-resumable originals and
         // publication, and idle unrelated modules while a long claim drained.

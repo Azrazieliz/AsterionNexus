@@ -10,6 +10,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- System confirmation of a single owner-authored visual lesson.
          Android device credentials are accepted. No biometric hardware is required. -->
@@ -142,6 +143,9 @@
         </receiver>
         <service android:name="com.asterion.nexus.NexusDownloadV11WakeJob"
             android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/>
+        <service android:name="com.asterion.nexus.NexusDownloadV11UserTransferJob"
+            android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/>
+        <receiver android:name="com.asterion.nexus.NexusDownloadV11UserTransferCancel" android:exported="false"/>
         <service android:name=".AsterionDownloadJob"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE"/>

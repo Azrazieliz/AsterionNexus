@@ -7,8 +7,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.net.Uri;
 import com.openlocal.office.core.BookArchive;
-import com.openlocal.office.core.RichDocxPreview;
-import com.openlocal.office.core.SeekableDocxPreview;
+import com.openlocal.office.core.PagedDocxPreview;
 import org.jsoup.Jsoup;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -24,7 +23,6 @@ public final class NexusBookIndex {
     static final int JOB_ID=28172;
     private static final long TURN_MS=45000L;
     private final long deadline;
-    private static final int MAX_TEXT_CHARS=2_000_000;
     static final int PLAIN_PAGE=32768;
     private final Context app;
     public static final class Hit {
@@ -58,7 +56,7 @@ public final class NexusBookIndex {
         db.execSQL("ALTER TABLE books ADD COLUMN plain_stamp BLOB");
     }
     static final class DB extends SQLiteOpenHelper {
-        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,13);setWriteAheadLoggingEnabled(true);}
+        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,14);setWriteAheadLoggingEnabled(true);}
         @Override public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT NOT NULL,mime TEXT NOT NULL,chapter_count INTEGER NOT NULL DEFAULT 0,next_chapter INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',error TEXT,updated INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL REFERENCES books(sha),chapter INTEGER NOT NULL,title TEXT NOT NULL,characters INTEGER NOT NULL,UNIQUE(sha,chapter))");
@@ -77,6 +75,14 @@ public final class NexusBookIndex {
             addPlainOffset(db);
             addEpubStreaming(db);
             NexusDocumentTextIndex.install(db);
+            addWordProjection(db);
+        }
+        private void addWordProjection(SQLiteDatabase db){
+            db.execSQL("CREATE TABLE word_index_projection(sha TEXT PRIMARY KEY,location INTEGER NOT NULL,bytes INTEGER NOT NULL,mime TEXT NOT NULL,kind TEXT NOT NULL,account TEXT NOT NULL,blocks INTEGER NOT NULL,first_page INTEGER NOT NULL,page_count INTEGER NOT NULL)");
+            db.execSQL("CREATE TABLE word_index_pages(sha TEXT NOT NULL,page INTEGER NOT NULL,pieces INTEGER NOT NULL,characters INTEGER NOT NULL,bytes INTEGER NOT NULL,PRIMARY KEY(sha,page))");
+            db.execSQL("CREATE TABLE word_index_text(sha TEXT NOT NULL,page INTEGER NOT NULL,ordinal INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(sha,page,ordinal))");
+            db.execSQL("CREATE TRIGGER word_index_removed AFTER DELETE ON books BEGIN DELETE FROM word_index_projection WHERE sha=old.sha; DELETE FROM word_index_pages WHERE sha=old.sha; DELETE FROM word_index_text WHERE sha=old.sha; END");
+            db.execSQL("CREATE TRIGGER word_index_failed AFTER UPDATE OF state ON books WHEN new.state IN ('failed','unsupported') BEGIN DELETE FROM word_index_projection WHERE sha=new.sha; DELETE FROM word_index_pages WHERE sha=new.sha; DELETE FROM word_index_text WHERE sha=new.sha; END");
         }
         private void addEpubStreaming(SQLiteDatabase db){
             db.execSQL("CREATE TABLE epub_index_parts(sha TEXT NOT NULL,chapter INTEGER NOT NULL,ordinal INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(sha,chapter,ordinal))");
@@ -141,6 +147,7 @@ public final class NexusBookIndex {
             if(before==10&&after>=11){addPlainOffset(db);before=11;}
             if(before==11&&after>=12){addEpubStreaming(db);before=12;}
             if(before==12&&after>=13){NexusDocumentTextIndex.install(db);before=13;}
+            if(before==13&&after>=14){addWordProjection(db);before=14;}
             if(before==after)return;
             throw new IllegalStateException("No destructive book-index migration");
         }
@@ -702,6 +709,85 @@ public final class NexusBookIndex {
             Character.isLowSurrogate(original.charAt(boundary)))return boundary-1;
         return boundary;
     }
+    @FunctionalInterface private interface TextPiece {void append(String text)throws IOException;}
+    @FunctionalInterface private interface PageFeed {void read(TextPiece consumer)throws Exception;}
+    /** A Reader's logical page remains one search anchor. Large native text
+     * is streamed through bounded private FTS staging fragments instead of
+     * imposing a character count on the page. A normal small page still has
+     * the existing single-write path. The destination FTS value's genuine
+     * SQLite limit and current storage/workspace remain authoritative. */
+    private boolean indexPageText(Pending pending,NexusRegistry.Item item,int page,String title,int total,
+                                  AtomicBoolean stop,String method,String model,String version,String coverage,
+                                  String language,boolean requireText,PageFeed feed)throws Exception{
+        String sha=pending.sha;
+        try(DB helper=new DB(app)){
+            SQLiteDatabase db=helper.getWritableDatabase();
+            String number=Integer.toString(page);
+            StringBuilder buffer=new StringBuilder(65536);
+            NexusCjkTerms.Builder terms=new NexusCjkTerms.Builder();
+            terms.append("\n"); // native page titles are structural, not authored title terms
+            class Parts implements TextPiece {
+                int ordinal,characters;long bytes;boolean nonblank;
+                @Override public void append(String body)throws IOException{
+                    if(body==null)throw new IOException("Native page text unavailable");
+                    for(int offset=0;offset<body.length();){
+                        if(interrupted(stop))throw new InterruptedIOException("Page indexing paused");
+                        int end=Math.min(body.length(),offset+Math.max(1,65536-buffer.length()));
+                        if(end<body.length()&&Character.isHighSurrogate(body.charAt(end-1))&&Character.isLowSurrogate(body.charAt(end)))end--;
+                        if(end==offset){flush();continue;}
+                        String part=body.substring(offset,end);
+                        if(!nonblank&&!part.isBlank())nonblank=true;
+                        buffer.append(part);offset=end;
+                        if(buffer.length()>=65535)flush();
+                    }
+                }
+                void flush()throws IOException{
+                    if(buffer.length()==0)return;
+                    if(interrupted(stop))throw new InterruptedIOException("Page indexing paused");
+                    String body=buffer.toString();buffer.setLength(0);
+                    long encoded=body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+                    if(NexusPhoneBudget.INSTANCE.spendable(app.getFilesDir())<indexHeadroom(encoded,0,0,db.getPageSize()))throw new TextIndexStorage();
+                    db.execSQL("INSERT OR REPLACE INTO epub_index_parts(sha,chapter,ordinal,body) VALUES(?,?,?,?)",
+                        new Object[]{sha,page,ordinal++,body});
+                    bytes=Math.addExact(bytes,encoded);characters=Math.addExact(characters,body.length());terms.append(body);
+                }
+            }
+            Parts parts=new Parts();feed.read(parts);
+            if(requireText&&!parts.nonblank){
+                db.execSQL("DELETE FROM epub_index_parts WHERE sha=? AND chapter=?",new Object[]{sha,page});
+                return false;
+            }
+            String effective=coverage==null?(parts.nonblank?"native_text":"empty"):coverage;
+            if(parts.ordinal==0){
+                db.execSQL("DELETE FROM epub_index_parts WHERE sha=? AND chapter=?",new Object[]{sha,page});
+                record(sha,page,title,buffer.toString(),total,method,model,version,effective,false,language);
+                return true;
+            }
+            parts.flush();NexusCjkTerms.Terms projected=terms.finish();
+            if(NexusPhoneBudget.INSTANCE.spendable(app.getFilesDir())<indexHeadroom(parts.bytes,title.length(),projected.text.length(),db.getPageSize()))throw new TextIndexStorage();
+            // No Java materialization of the full text or cursor-window read.
+            db.beginTransactionNonExclusive();
+            try{
+                if(interrupted(stop))throw new InterruptedIOException("Page indexing paused");
+                db.execSQL("DELETE FROM epub_index_parts WHERE sha=? AND chapter=? AND ordinal>=?",new Object[]{sha,page,parts.ordinal});
+                try(Cursor check=db.rawQuery("SELECT count(*),coalesce(sum(length(CAST(body AS BLOB))),0) FROM epub_index_parts WHERE sha=? AND chapter=?",new String[]{sha,number})){
+                    if(!check.moveToFirst()||check.getInt(0)!=parts.ordinal||check.getLong(1)!=parts.bytes)throw new IOException("Incomplete native page text fragments");
+                }
+                ContentValues row=new ContentValues();row.put("sha",sha);row.put("chapter",page);row.put("title",title);row.put("characters",parts.characters);
+                db.insertWithOnConflict("chapters",null,row,SQLiteDatabase.CONFLICT_IGNORE);
+                long id;try(Cursor cursor=db.rawQuery("SELECT rowid FROM chapters WHERE sha=? AND chapter=?",new String[]{sha,number})){
+                    if(!cursor.moveToFirst())throw new IOException("Page ledger insert failed");id=cursor.getLong(0);
+                }
+                db.execSQL("INSERT OR REPLACE INTO book_text(docid,chapter_id,title,body) SELECT ?,?,?,coalesce(group_concat(body,''),'') FROM (SELECT body FROM epub_index_parts WHERE sha=? AND chapter=? ORDER BY ordinal)",new Object[]{id,id,"",sha,page});
+                db.execSQL("UPDATE chapters SET title=?,characters=?,source_method=?,model_id=?,model_version=?,coverage=?,declared_title=0,ocr_language=? WHERE rowid=?",new Object[]{title,parts.characters,method,model,version,effective,language,id});
+                writeCjk(db,id,projected);
+                ContentValues progress=new ContentValues();progress.put("next_chapter",page+1);progress.put("chapter_count",total);progress.put("state","running");progress.putNull("error");progress.put("updated",System.currentTimeMillis());
+                if(db.update("books",progress,"sha=? AND next_chapter=? AND state='running' AND (source_location IS NULL OR source_location=?)",new String[]{sha,number,Long.toString(item.locationId)})!=1)throw new IOException("Native page source changed during index issue");
+                db.execSQL("DELETE FROM epub_index_parts WHERE sha=? AND chapter=?",new Object[]{sha,page});db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+            return true;
+        }
+    }
     private void indexPdf(Pending p,NexusRegistry.Item item,AtomicBoolean stop)throws Exception {
         android.os.ParcelFileDescriptor fd=NexusCloudRetention.openProcessingDescriptor(app,item);
         android.graphics.pdf.PdfRenderer renderer;
@@ -714,21 +800,15 @@ public final class NexusBookIndex {
             Turn turn=turn();
             for(int i=p.next;i<count;i++){
                 if(yieldPage(turn,p,i,count,stop))return;
-                StringBuilder body=new StringBuilder();
                 try(android.graphics.pdf.PdfRenderer.Page page=pdf.openPage(i)){
-                    if(android.os.Build.VERSION.SDK_INT>=35){
+                    boolean indexed=android.os.Build.VERSION.SDK_INT>=35&&indexPageText(p,item,i,"Page "+(i+1),count,stop,"native_text","","",null,null,true,consumer->{
                         for(android.graphics.pdf.content.PdfPageTextContent part:page.getTextContents()){
                             if(interrupted(stop))throw new InterruptedIOException("PDF indexing stopped");
-                            body.append(part.getText()).append('\n');
-                            if(body.length()>MAX_TEXT_CHARS)throw new IOException("PDF page text budget exceeded");
+                            consumer.append(part.getText());consumer.append("\n");
                         }
-                    }
-                    String text=body.toString().trim();
-                    if(!text.isEmpty())record(p.sha,i,"Page "+(i+1),text,count);
-                    else{
-                        recordOcr(p.sha,i,"Page "+(i+1),count,stop,language->
-                            NexusPdfTextEdition.scan(app,page,language,()->interrupted(stop)));
-                    }
+                    });
+                    if(!indexed)recordOcr(p,item,i,"Page "+(i+1),count,stop,language->
+                        NexusPdfTextEdition.scan(app,page,language,()->interrupted(stop)));
                 }
             }
             finishCoverage(item,count,stop);
@@ -750,9 +830,9 @@ public final class NexusBookIndex {
                 try(InputStream page=response.getData()){
                     if(certified!=null){
                         NexusCertifiedComicText.Page evidence=NexusCertifiedComicText.read(app,certified,i,archive.imageName(i),page,()->interrupted(stop));
-                        record(p.sha,i,"Page "+(i+1),evidence.getText(),count,"certified_comic_ocr",
-                            evidence.getModel(),evidence.getVersion(),"certified_rendered_text",false,"en");
-                    }else recordOcr(p.sha,i,"Page "+(i+1),count,stop,language->NexusBookOcr.recognize(app,page,language));
+                        indexPageText(p,item,i,"Page "+(i+1),count,stop,"certified_comic_ocr",
+                            evidence.getModel(),evidence.getVersion(),"certified_rendered_text","en",false,consumer->consumer.append(evidence.getText()));
+                    }else recordOcr(p,item,i,"Page "+(i+1),count,stop,language->NexusBookOcr.recognize(app,page,language));
                 }
             }
             finishCoverage(item,count,stop);
@@ -766,7 +846,7 @@ public final class NexusBookIndex {
             for(int i=p.next;i<count;i++){
                 if(yieldPage(turn,p,i,count,stop))return;
                 final int index=i;
-                recordOcr(p.sha,i,"Page "+(i+1),count,stop,language->{
+                recordOcr(p,item,i,"Page "+(i+1),count,stop,language->{
                     try(InputStream page=new ByteArrayInputStream(book.page(index))){
                         return NexusBookOcr.recognize(app,page,language);
                     }
@@ -776,7 +856,8 @@ public final class NexusBookIndex {
         }
     }
     private interface OcrCapture { NexusBookOcr.Result read(String language)throws Exception; }
-    private void recordOcr(String sha,int page,String title,int count,AtomicBoolean stop,OcrCapture input)throws Exception{
+    private void recordOcr(Pending p,NexusRegistry.Item item,int page,String title,int count,AtomicBoolean stop,OcrCapture input)throws Exception{
+        String sha=p.sha;
         if(interrupted(stop))throw new InterruptedIOException("OCR cancelled");
         NexusPhoneBudget.INSTANCE.ready(app,new android.os.CancellationSignal());
         NexusTranslationQueue queue=new NexusTranslationQueue(app);
@@ -788,8 +869,7 @@ public final class NexusBookIndex {
 
         String coverage=result.getText().isBlank()?"ocr_no_text":
             result.getLinesRecognized()<result.getBoxesDetected()?"ocr_partial_regions":"ocr_unvalidated";
-        if(result.getText().length()>MAX_TEXT_CHARS)throw new IllegalArgumentException("OCR text budget exceeded");
-        record(sha,page,title,result.getText(),count,"native_ocr",result.getModelId(),result.getModelVersion(),coverage,false,language);
+        indexPageText(p,item,page,title,count,stop,"native_ocr",result.getModelId(),result.getModelVersion(),coverage,language,false,consumer->consumer.append(result.getText()));
     }
     private void finishCoverage(NexusRegistry.Item item,int count,AtomicBoolean stop)throws IOException{
         if(interrupted(stop))throw new InterruptedIOException("Book index cancelled before coverage");
@@ -841,60 +921,119 @@ public final class NexusBookIndex {
         return new android.os.ParcelFileDescriptor.AutoCloseInputStream(
             NexusCloudRetention.openProcessingDescriptor(app,item));
     }
-    private byte[] readDocx(NexusRegistry.Item item,int limit,AtomicBoolean stop)throws IOException {
-        if(item.length<=0||item.length>limit)
-            throw new IOException("DOCX exceeds the text-index capacity");
-        try(InputStream in=openSource(item)){
-            ByteArrayOutputStream out=new ByteArrayOutputStream((int)item.length);
-            byte[] buf=new byte[32768];int n;
-            while((n=in.read(buf))!=-1){
-                if(interrupted(stop))throw new InterruptedIOException("Document indexing stopped");
-                if(n==0||n>item.length-out.size())throw new IOException("DOCX source expanded unexpectedly");
-                out.write(buf,0,n);
-            }
-            if(out.size()!=item.length)throw new IOException("DOCX source was incomplete");
-            return out.toByteArray();
+    private record WordPrepared(int blocks,int first,int count){}
+    private static void clearWord(SQLiteDatabase db,String sha){
+        db.delete("word_index_projection","sha=?",new String[]{sha});db.delete("word_index_pages","sha=?",new String[]{sha});db.delete("word_index_text","sha=?",new String[]{sha});
+    }
+    private WordPrepared retainedWord(SQLiteDatabase db,Pending p,NexusRegistry.Item item)throws IOException{
+        try(Cursor row=db.rawQuery("SELECT blocks,first_page,page_count FROM word_index_projection WHERE sha=? AND location=? AND bytes=? AND mime=? AND kind=? AND account=?",new String[]{p.sha,Long.toString(item.locationId),Long.toString(item.length),item.mime,item.sourceKind,item.accountKey})){
+            if(!row.moveToFirst())return null;
+            WordPrepared ready=new WordPrepared(row.getInt(0),row.getInt(1),row.getInt(2));
+            if(ready.blocks()<1||ready.count()!=Math.toIntExact(((long)ready.blocks()+35L)/36L)||p.next<ready.first()||p.next>ready.count())throw new IOException("Stored Word projection extent changed");
+            return ready;
         }
+    }
+    private WordPrepared prepareWord(Pending p,NexusRegistry.Item item,AtomicBoolean stop,SQLiteDatabase db)throws Exception{
+        // An unsealed projection is never promoted after a process stop.
+        // A sealed exact projection is separate from original custody and
+        // survives the ordinary bounded FTS issue windows.
+        clearWord(db,p.sha);
+        NexusSpreadsheetStream.Scratch scratch=new NexusSpreadsheetStream.Scratch(app,"word-index-sessions");
+        boolean handed=false;
+        try{
+            NexusSpreadsheetStream.SelectedArchive source=NexusSpreadsheetStream.seekableArchive(scratch,
+                NexusCloudRetention.openProcessingDescriptor(app,item),item.length,()->openSource(item));
+            handed=true;
+            try(PagedDocxPreview preview=PagedDocxPreview.open(source.descriptor(),source.expected(),scratch.directory,scratch,stop)){
+                int blocks=preview.blockCount(),count=Math.toIntExact(((long)blocks+35L)/36L);p.requireExtent(count);
+                if(blocks<1||p.next<0||p.next>count)throw new IOException("Invalid Word reading extent");
+                // No private 45-second admission check here: the actual
+                // one-time verified projection may take longer. Android or
+                // owner cancellation is still checked throughout every block.
+                for(int page=p.next;page<count;page++){
+                    if(interrupted(stop))throw new InterruptedIOException("Word projection paused");
+                    final int chapter=page,first=Math.multiplyExact(page,36),last=(int)Math.min((long)blocks,(long)first+36L);
+                    db.beginTransactionNonExclusive();
+                    try{
+                        StringBuilder buffer=new StringBuilder(65536);
+                        class Stage implements TextPiece{
+                            int pieces,characters;long bytes;
+                            @Override public void append(String body)throws IOException{
+                                for(int offset=0;offset<body.length();){
+                                    if(interrupted(stop))throw new InterruptedIOException("Word projection paused");
+                                    int end=Math.min(body.length(),offset+Math.max(1,65536-buffer.length()));
+                                    if(end<body.length()&&Character.isHighSurrogate(body.charAt(end-1))&&Character.isLowSurrogate(body.charAt(end)))end--;
+                                    if(end==offset){flush();continue;}
+                                    buffer.append(body,offset,end);offset=end;if(buffer.length()>=65535)flush();
+                                }
+                            }
+                            void flush()throws IOException{
+                                if(buffer.length()==0)return;String body=buffer.toString();buffer.setLength(0);
+                                long actual=body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+                                if(NexusPhoneBudget.INSTANCE.spendable(app.getFilesDir())<indexHeadroom(actual,0,0,db.getPageSize()))throw new TextIndexStorage();
+                                db.execSQL("INSERT INTO word_index_text VALUES(?,?,?,?)",new Object[]{p.sha,chapter,pieces++,body});
+                                bytes=Math.addExact(bytes,actual);characters=Math.addExact(characters,body.length());
+                            }
+                        }
+                        Stage stage=new Stage();
+                        for(int block=first;block<last;block++){
+                            if(interrupted(stop))throw new InterruptedIOException("Document indexing paused");
+                            JSONArray fragments=new JSONArray(preview.window(block,1));
+                            if(fragments.length()!=1)throw new IOException("Incomplete Word block");
+                            JSONArray row=fragments.getJSONArray(0);
+                            if(row.getInt(0)!=block)throw new IOException("Word block order changed");
+                            stage.append(Jsoup.parseBodyFragment(row.getString(1)).text());stage.append("\n");
+                        }
+                        stage.flush();db.execSQL("INSERT INTO word_index_pages VALUES(?,?,?,?,?)",new Object[]{p.sha,chapter,stage.pieces,stage.characters,stage.bytes});db.setTransactionSuccessful();
+                    }finally{db.endTransaction();}
+                }
+                if(interrupted(stop))throw new InterruptedIOException("Word projection paused before seal");
+                NexusRegistry.Item current=new NexusRegistry(app).findLocation(item.locationId,p.sha);
+                if(current==null||current.length!=item.length||!current.mime.equals(item.mime)||!current.sourceKind.equals(item.sourceKind)||!current.accountKey.equals(item.accountKey))throw new IOException("Word source changed while preparing index");
+                NexusCloudRetention.requireProcessingSource(app,current);
+                db.beginTransactionNonExclusive();
+                try{
+                    try(Cursor proof=db.rawQuery("SELECT count(*) FROM word_index_pages WHERE sha=? AND page>=? AND page<?",new String[]{p.sha,Integer.toString(p.next),Integer.toString(count)})){
+                        if(!proof.moveToFirst()||proof.getInt(0)!=count-p.next)throw new IOException("Incomplete staged Word page roster");
+                    }
+                    db.execSQL("INSERT INTO word_index_projection VALUES(?,?,?,?,?,?,?,?,?)",new Object[]{p.sha,item.locationId,item.length,item.mime,item.sourceKind,item.accountKey,blocks,p.next,count});
+                    db.setTransactionSuccessful();
+                }finally{db.endTransaction();}
+                return new WordPrepared(blocks,p.next,count);
+            }
+        }finally{if(!handed)scratch.close();}
     }
     private void indexDocx(Pending p,NexusRegistry.Item item,AtomicBoolean stop)throws Exception {
-        SeekableDocxPreview preview;
-        try{
-            preview=SeekableDocxPreview.open(NexusCloudRetention.openProcessingDescriptor(app,item),
-                item.length,false,stop);
-        }catch(IOException failure){
-            // Only a genuinely streaming source can fall back to the old
-            // small, complete package. Never retry around CRC/member errors.
-            if(!(failure.getCause() instanceof android.system.ErrnoException os)||
-                    os.errno!=android.system.OsConstants.ESPIPE)throw failure;
-            byte[] source=readDocx(item,24*1024*1024,stop);
-            indexDocxPages(p,item,stop,RichDocxPreview.blockCount(source),
-                page->RichDocxPreview.window(source,page*36,36));
-            return;
-        }
-        try(preview){
-            indexDocxPages(p,item,stop,preview.blockCount(),page->preview.window(page*36,36));
-        }
-    }
-    private interface WordPage { String load(int page)throws Exception; }
-    private void indexDocxPages(Pending p,NexusRegistry.Item item,AtomicBoolean stop,int blocks,WordPage page)throws Exception {
-        int chunks=(blocks+35)/36;
-        p.requireExtent(chunks);
-        Turn turn=turn();
-        for(int i=p.next;i<chunks;i++){
-            if(yieldPage(turn,p,i,chunks,stop))return;
-            JSONArray fragments=new JSONArray(page.load(i));
-            if(fragments.length()!=Math.min(36,blocks-i*36))throw new IOException("Incomplete document page");
-            StringBuilder plain=new StringBuilder();
-            for(int j=0;j<fragments.length();j++){
-                if(interrupted(stop))throw new InterruptedIOException("Document indexing stopped");
-                JSONArray row=fragments.getJSONArray(j);
-                if(row.getInt(0)!=i*36+j)throw new IOException("Word block order changed");
-                plain.append(Jsoup.parseBodyFragment(row.getString(1)).text()).append('\n');
-                if(plain.length()>MAX_TEXT_CHARS)throw new IOException("Document page exceeds index limit");
+        try(DB helper=new DB(app)){
+            SQLiteDatabase db=helper.getWritableDatabase();
+            WordPrepared ready=retainedWord(db,p,item);if(ready==null)ready=prepareWord(p,item,stop,db);
+            p.requireExtent(ready.count());
+            // A crash after FTS commit but before stage deletion keeps only
+            // redundant previous derived pieces; remove them by durable cursor.
+            db.execSQL("DELETE FROM word_index_text WHERE sha=? AND page<?",new Object[]{p.sha,p.next});db.execSQL("DELETE FROM word_index_pages WHERE sha=? AND page<?",new Object[]{p.sha,p.next});
+            Turn turn=turn();
+            for(int i=p.next;i<ready.count();i++){
+                if(yieldPage(turn,p,i,ready.count(),stop))return;
+                final int page=i,first=Math.multiplyExact(i,36),last=(int)Math.min((long)ready.blocks(),(long)first+36L);
+                final int count=ready.count();
+                indexPageText(p,item,page,"Blocks "+(first+1)+"–"+last,count,stop,"native_text","","",null,null,false,consumer->{
+                    int pieces,characters;long bytes;
+                    try(Cursor summary=db.rawQuery("SELECT pieces,characters,bytes FROM word_index_pages WHERE sha=? AND page=?",new String[]{p.sha,Integer.toString(page)})){
+                        if(!summary.moveToFirst())throw new IOException("Prepared Word page unavailable");pieces=summary.getInt(0);characters=summary.getInt(1);bytes=summary.getLong(2);
+                    }
+                    int observed=0,units=0;long encoded=0;
+                    try(Cursor rows=db.rawQuery("SELECT ordinal,body FROM word_index_text WHERE sha=? AND page=? ORDER BY ordinal",new String[]{p.sha,Integer.toString(page)})){
+                        while(rows.moveToNext()){
+                            if(rows.getInt(0)!=observed++)throw new IOException("Prepared Word fragment order changed");
+                            String body=rows.getString(1);units=Math.addExact(units,body.length());encoded=Math.addExact(encoded,body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);consumer.append(body);
+                        }
+                    }
+                    if(observed!=pieces||units!=characters||encoded!=bytes)throw new IOException("Prepared Word fragment coverage changed");
+                });
+                db.delete("word_index_text","sha=? AND page=?",new String[]{p.sha,Integer.toString(page)});db.delete("word_index_pages","sha=? AND page=?",new String[]{p.sha,Integer.toString(page)});
             }
-            record(p.sha,i,"Blocks "+(i*36+1)+"–"+Math.min(blocks,(i+1)*36),plain.toString(),chunks);
+            finishCoverage(item,ready.count(),stop);clearWord(db,p.sha);
         }
-        finishCoverage(item,chunks,stop);
     }
     private void record(String sha,int chapter,String title,String body,int total){
         record(sha,chapter,title,body,total,"native_text","","",body.isBlank()?"empty":"native_text",false);

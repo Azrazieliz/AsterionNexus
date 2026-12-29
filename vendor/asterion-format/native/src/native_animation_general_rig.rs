@@ -124,24 +124,33 @@ impl Law{
             value.validate(tracks.len())?;
             let held=value.intervals.iter().try_fold(0u64,|sum,row|sum.checked_add(row.anchors.len()as u64*128+256).ok_or("E_LIMIT: adaptive Motion field residency"))?;
             b.reserve(held)?;b.charge(held,c)?;
-            // Coarse periodic drivers certify their own closure, not every
-            // refined local path. Keep cyclic playback on its existing law
-            // until the adaptive paths themselves establish a seam.
-            if m["cycle"]==true{None}else{Some(value)}
+            // A closed regional law can use only separately verified local
+            // material seams; never wrap its per-interval sparse field.
+            if m["cycle"]==true&&value.periodic_paths.is_empty(){None}else{Some(value)}
         }else{None};
         Ok(Self{strength,fps,closed:m["cycle"]==true,tracks,measured,adaptive})
     }
     fn step_cost(&self,i:usize)->u64{
-        let adaptive=self.adaptive.as_ref().and_then(|value|value.intervals.get(i)).map_or(0,|row|row.anchors.len()as u64*32+512);
+        let adaptive=if self.closed{0}else{self.adaptive.as_ref().and_then(|value|value.intervals.get(i)).map_or(0,|row|row.anchors.len()as u64*32+512)};
         adaptive.saturating_add(if self.measured.get(i).is_some_and(|field|field.accepted){512}else{32})
     }
     fn step(&self,i:usize,p:[f64;2])->(Option<[f64;2]>,bool){
-        if let Some(v)=self.adaptive.as_ref().and_then(|field|field.step(i,p)){(Some(v),true)}
+        if let Some(v)=self.adaptive.as_ref().filter(|_|!self.closed).and_then(|field|field.step(i,p)){(Some(v),true)}
         else if let Some(v)=self.measured.get(i).and_then(|field|field.at(p)){(Some(v),true)}
         else{(motion_field::grid(&self.tracks[i],p,None),false)}
     }
     fn paths(&self,rest:&[[f64;2]],parents:&[Option<usize>],b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Vec<Option<[f64;2]>>>,usize)>{
-        let mut all=Vec::<Vec<Option<[f64;2]>>>::new();let mut fitted=0usize;for(i,&p)in rest.iter().enumerate(){let mut path=vec![Some(p)];let mut point=p;
+        let mut all=Vec::<Vec<Option<[f64;2]>>>::new();let mut fitted=0usize;for(i,&p)in rest.iter().enumerate(){
+            if self.closed{if let Some(bank)=&self.adaptive{
+                let cost=(bank.periodic_paths.len()as u64).checked_mul(64).and_then(|v|v.checked_add(self.tracks.len()as u64*128))
+                    .ok_or("E_LIMIT: adaptive cyclic joint trace")?;
+                b.charge(cost,c)?;
+                if let Some(trace)=bank.closed_trace(p,c)?{
+                    fitted=fitted.checked_add(self.tracks.len()).ok_or("E_LIMIT: actual closed adaptive joint intervals")?;
+                    all.push(trace);continue;
+                }
+            }}
+            let mut path=vec![Some(p)];let mut point=p;
             for frame in 0..self.tracks.len(){b.charge(self.step_cost(frame),c)?;let (step,actual)=self.step(frame,point);
                 if actual{fitted=fitted.checked_add(1).ok_or("E_LIMIT: actual fitted joint path samples")?;}
                 if let Some(v)=step{point=[point[0]+v[0],point[1]+v[1]];path.push(Some(point));}
@@ -577,7 +586,11 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
         witness["adaptiveOriginalRasterField"]=json!({"schema":"asterion.e04-adaptive-original-motion/1",
             "sourceLaws":adaptive.len(),"actualAnchorCounts":adaptive.iter().map(|bank|bank.intervals.iter().map(|row|row.anchors.len()).collect::<Vec<_>>()).collect::<Vec<_>>(),
             "spatiallyValidatedIntervals":adaptive.iter().flat_map(|bank|bank.intervals.iter()).filter(|row|row.interpolation_accepted).count(),
-            "actualJointPathIntervals":actual_joint_intervals,"adaptiveAppliedOnlyToFiniteLaws":true,
+            "actualJointPathIntervals":actual_joint_intervals,
+            "verifiedPeriodicMaterialPaths":adaptive.iter().map(|bank|bank.periodic_paths.len()).sum::<usize>(),
+            "cyclicInterpolationValidatedSameCapture":adaptive.iter().filter(|bank|bank.periodic_validation.as_ref().is_some_and(|v|v.accepted)).count(),
+            "cyclicFieldUsesFixedExactlyClosedMaterialPathWeights":true,
+            "perIntervalSparseFieldNotWrapped":true,
             "outsideObservedHullNotExtrapolatedByAdaptiveField":true,"anatomicalIdentityIndependentlyObserved":false});
     }
     if measured_intervals>0{witness["actualRasterAnchorFit"]=json!({"intervals":measured_intervals,"selectedIntervals":refined_intervals,"actualJointPathIntervals":actual_joint_intervals,

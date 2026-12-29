@@ -8,17 +8,108 @@ import java.nio.FloatBuffer
  * wording, or borrow a neighbour from a different book, edition or chapter. */
 internal object NexusProseContext {
     const val MARKER = ":passage-pair-v1"
+    const val EDITION_MARKER=":edition-context-v2"
+    data class Following(val sourceContainer:String,val offset:Int,val original:String){
+        val fingerprint get()=NexusLorePolicy.digest(sourceContainer+":"+offset+":"+NexusLorePolicy.digest(original))
+    }
+    data class Learned(val source:String,val english:String,val observations:Int)
+    data class Window(val prior:Prior?,val following:Following?,val learned:List<Learned> = emptyList()){
+        val fingerprint get()=NexusLorePolicy.digest((prior?.fingerprint?:"none")+":"+(following?.fingerprint?:"none")+":"+
+            learned.joinToString("\u0000"){NexusLorePolicy.digest(it.source)+":"+NexusLorePolicy.digest(it.english)+":"+it.observations})
+    }
     data class Prior(val key:String,val original:String,val english:String) {
         val fingerprint get()=NexusLorePolicy.digest(key+":"+NexusLorePolicy.digest(original)+":"+NexusLorePolicy.digest(english))
     }
     data class Candidate(val english:String,val tokens:List<Long>,val rank:Double)
-    data class Pick(val english:String,val compared:Int=0)
+    data class Pick(val english:String,val compared:Int=0,val contextMode:String="standalone",val learnedApplied:Int=0)
     data class Evidence(val prior:Prior,val compared:Int)
 
     fun install(db:SQLiteDatabase) {
         db.execSQL("""CREATE TABLE prose_context(run TEXT NOT NULL,address TEXT NOT NULL,
             preceding TEXT NOT NULL,fingerprint TEXT NOT NULL,compared INTEGER NOT NULL,
             PRIMARY KEY(run,address))""")
+    }
+
+    fun installEdition(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS prose_spine_context(run TEXT NOT NULL,part INTEGER NOT NULL,
+            member TEXT NOT NULL,PRIMARY KEY(run,part))""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS prose_context_windows(run TEXT NOT NULL,address TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,preceding TEXT,following_container TEXT,following_offset INTEGER,following_text TEXT,
+            learned TEXT NOT NULL,mode TEXT NOT NULL,compared INTEGER NOT NULL,learned_applied INTEGER NOT NULL,
+            PRIMARY KEY(run,address))""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS prose_recurrent_phrases(run TEXT NOT NULL,source TEXT NOT NULL,target TEXT NOT NULL,
+            observations INTEGER NOT NULL,PRIMARY KEY(run,source,target))""")
+    }
+    /** The actual BookArchive spine, not central directory order. Existing
+     * sealed source-part addresses are never silently moved. */
+    fun bindSpine(db:SQLiteDatabase,run:String,spine:List<String>){
+        db.beginTransactionNonExclusive()
+        try{
+            val old=db.rawQuery("SELECT part,member FROM prose_spine_context WHERE run=? ORDER BY part",arrayOf(run)).use{r->
+                buildList{var i=0;while(r.moveToNext()){check(r.getInt(0)==i++);add(r.getString(1))}}
+            }
+            if(old.isEmpty())for((i,name) in spine.withIndex())
+                db.execSQL("INSERT INTO prose_spine_context(run,part,member) VALUES(?,?,?)",arrayOf(run,i,name))
+            else check(old==spine){"The actual source reading spine changed"}
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    private fun adjacentSpine(db:SQLiteDatabase,run:String,part:Int,member:String)=db.rawQuery(
+        """SELECT 1 FROM prose_spine_context a JOIN prose_spine_context b ON b.run=a.run AND b.part=a.part-1
+            WHERE a.run=? AND a.part=? AND a.member=?""",arrayOf(run,part.toString(),member)).use{it.moveToFirst()}
+
+    /** Extract an exact following source fragment, bounded by the actual
+     * tokenizer working budget. It is not a guessed semantic summary. */
+    fun following(text:String,after:Int,container:String,fits:(String)->Boolean,stop:()->Boolean):Following?{
+        if(after !in 0..text.length)return null
+        var first=after
+        while(first<text.length&&text[first].isWhitespace())first++
+        if(first>=text.length)return null
+        // Find a local sentence endpoint and probe growing exact Unicode
+        // prefixes, not every character through the tokenizer. The window
+        // is only contextual input; the complete original is still translated.
+        var end=first;val positions=ArrayList<Int>(128);positions.add(first)
+        while(end<text.length){
+            if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException()
+            val cp=text.codePointAt(end);end+=Character.charCount(cp);positions.add(end)
+            if(cp==0x3002||cp==0xff01||cp==0xff1f||cp==33||cp==63||cp==10||cp==13)break
+            if(positions.size>1&&((positions.size-1) and (positions.size-2))==0&&
+                !fits(text.substring(first,end)))break
+        }
+        var lo=1;var hi=positions.lastIndex;var accepted=0
+        while(lo<=hi){
+            if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException()
+            val mid=lo+(hi-lo)/2
+            if(fits(text.substring(first,positions[mid]))){accepted=mid;lo=mid+1}else hi=mid-1
+        }
+        if(accepted<=0)return null
+        val source=text.substring(first,positions[accepted])
+        return Following(container,first,source).takeIf{it.original.isNotBlank()}
+    }
+    /** A recurrent short literal aligned phrase learned from genuine
+     * prior distinct source occurrences. It is a soft candidate preference,
+     * never an owner-approved glossary term or semantic name inference. */
+    fun learned(db:SQLiteDatabase,run:String,source:String):List<Learned> = db.rawQuery("""
+        SELECT a.source,a.target,a.observations FROM prose_recurrent_phrases a
+        WHERE a.run=? AND a.observations>=2 AND instr(?,a.source)>0 AND NOT EXISTS(
+          SELECT 1 FROM prose_recurrent_phrases b WHERE b.run=a.run AND b.source=a.source AND b.target<>a.target)
+        ORDER BY length(a.source) DESC,a.observations DESC,a.source LIMIT 16""",arrayOf(run,source)).use{r->
+        buildList{while(r.moveToNext())add(Learned(r.getString(0),r.getString(1),r.getInt(2)))}
+    }
+    fun observe(db:SQLiteDatabase,run:String,original:String,english:String){
+        // Only a whole, short actual aligned source occurrence; no
+        // unsupported phrase segmentation, lexical alignment or guessed names.
+        if(original.codePointCount(0,original.length) !in 2..64||english.length !in 1..160||
+            original.any{it in "。！？!?\n\r"}||!NexusTranslationQueue.hasCjk(original))return
+        db.execSQL("INSERT INTO prose_recurrent_phrases(run,source,target,observations) VALUES(?,?,?,1) ON CONFLICT(run,source,target) DO UPDATE SET observations=observations+1",
+            arrayOf(run,original,english))
+    }
+    fun retainWindow(db:SQLiteDatabase,run:String,address:String,window:Window,result:Pick){
+        val learned=org.json.JSONArray(window.learned.map{org.json.JSONObject().put("source",it.source).put("english",it.english).put("observations",it.observations)})
+        db.execSQL("""INSERT INTO prose_context_windows(run,address,fingerprint,preceding,following_container,following_offset,
+            following_text,learned,mode,compared,learned_applied) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            arrayOf(run,address,window.fingerprint,window.prior?.key,window.following?.sourceContainer,window.following?.offset,
+                window.following?.original,learned.toString(),result.contextMode,result.compared,result.learnedApplied))
     }
 
     /** The immediately preceding translated occurrence only. Plain-text parts
@@ -30,7 +121,10 @@ internal object NexusProseContext {
         if(revision.contains(":epub-reading-order-")&&
             member.substringAfterLast('.').lowercase() !in setOf("xhtml","html","htm"))return null
         val beforePart=if(sequence>0)part else {
-            if(part==0 || !revision.contains(":utf8-ranges-v5:"))return null
+            if(part==0)return null
+            val spine=revision.contains(EDITION_MARKER+":")&&revision.contains(":epub-reading-order-")&&adjacentSpine(db,run,part,member)
+            val pages=revision.contains(EDITION_MARKER+":")&&revision.contains(":pdf-reflow-v5:")
+            if(!revision.contains(":utf8-ranges-v5:")&&!spine&&!pages)return null
             part-1
         }
         val beforeSequence=if(sequence>0)sequence-1 else db.rawQuery(
@@ -63,9 +157,9 @@ internal object NexusProseContext {
      * prefix). Decoder row i predicts token i+1. Do not score the supplied
      * prefix, the decoder start marker, or a stale padded tail. */
     fun score(logits:FloatBuffer, vocabulary:Int, prefixLength:Int, next:List<Long>,
-              stop:()->Boolean):Double? {
-        if(prefixLength<1 || next.size<2 || vocabulary !in 1..500_000)return null
-        val rows=prefixLength.toLong()+next.size-1
+              stop:()->Boolean,followingSource:Boolean=false):Double? {
+        if(prefixLength<1 || next.size<(if(followingSource)1 else 2) || vocabulary !in 1..500_000)return null
+        val rows=prefixLength.toLong()+next.size-(if(followingSource)0 else 1)
         if(rows*vocabulary!=logits.limit().toLong())return null
         var sum=0.0
         for((index,id) in next.withIndex()){

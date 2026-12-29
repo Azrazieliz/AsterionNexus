@@ -306,7 +306,7 @@ class NexusGltfActivity : Activity() {
             val result=runCatching {
                 val direct=if(selectedMotion==null)NexusGltfSources.direct(applicationContext,uri,signal) else null
                 val budget=direct?.budget?:NexusGltfWorkspace.direct(applicationContext)
-                val bytes=if(direct==null)NexusGltfSources.load(applicationContext,uri,selectedTree,selectedMotion,signal) else null
+                val bytes=if(direct==null)NexusGltfSources.load(applicationContext,uri,selectedTree,selectedMotion,signal,intent.getStringExtra("title")) else null
                 val glb=direct?.buffer?:ByteBuffer.wrap(checkNotNull(bytes))
                 signal.throwIfCanceled()
                 val document=NexusGltfAdmission.inspectForViewer(glb,budget.sourceBytes,budget.metadataBytes,budget.renderBytes)

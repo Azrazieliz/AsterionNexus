@@ -17,6 +17,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_structural_correction.rs"]mod structural_correction;
 #[path="native_recognition_correction.rs"]mod recognition_correction;
 #[path="native_recognition_concepts.rs"]pub(crate) mod recognition_concepts;
+#[path="native_temporal_study.rs"]mod temporal_study;
 #[path="native_identification_route.rs"]mod identification_route;
 #[path="native_identification_sequence.rs"]mod identification_sequence;
 #[path="native_animation_interface.rs"]mod animation_interface;
@@ -1852,6 +1853,8 @@ impl NativeSession {
                     Some("ordinaryMotifFit")=>recognition_concepts::ordinary_motifs::fit(&q,&mut numerical,&cancel)?,
                     Some("ordinaryMotifObserve")=>recognition_concepts::ordinary_motifs::observe(&q,&mut numerical,&cancel)?,
                     Some("ordinaryMotifTopics")=>recognition_concepts::ordinary_motifs::associate(&q,&mut numerical,&cancel)?,
+                    Some("temporalResidualObserve")=>temporal_study::observe(&q,&mut numerical,&cancel)?,
+                    Some("temporalResidualFit")=>temporal_study::fit(&q,&mut numerical,&cancel)?,
                     Some("fit")=>{
                         let mut model=recognition_concepts::fit(&q,&mut numerical,&cancel)?;
                         model["producerNamespace"]=json!(self.source.namespace());

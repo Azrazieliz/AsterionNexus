@@ -134,7 +134,9 @@ internal object NexusProseReview {
 
         val paired=revision.contains(NexusProseContext.MARKER+":")
         val wholeTerms=paired && revision.contains(NexusProseSpans.MARKER+":")
-        fun passage(original:String,infer:(NexusProseContext.Prior?)->NexusProseContext.Pick):String {
+        val editionContext=paired && revision.contains(NexusProseContext.EDITION_MARKER+":")
+        fun passage(original:String,following:NexusProseContext.Following?=null,
+                    infer:(NexusProseContext.Window)->NexusProseContext.Pick):String {
             check(part>=0)
             val scripts=NexusTranslationQueue.scriptEvidence(original)
             require(!scripts.mixed && (scripts.language==null || scripts.language==language)) {
@@ -174,18 +176,27 @@ internal object NexusProseReview {
             // passage. Never hold the queue writer while running the engine.
             val prior=if(saved!=null || edit!=null || !paired)null else
                 NexusProseContext.prior(db,run,source,language,revision,part,member,sequence)
-            var compared=0
-            val english=saved ?: edit ?: try { infer(prior).also { compared=it.compared }.english }
+            val context=NexusProseContext.Window(prior,following.takeIf{editionContext},
+                if(editionContext&&saved==null&&edit==null)NexusProseContext.learned(db,run,original) else emptyList())
+            var result:NexusProseContext.Pick?=null
+            val english=saved ?: edit ?: try { infer(context).also { result=it }.english }
                 catch(e:NexusProseWording.Missing){request(e.suggestion)}
             NexusLorePolicy.checked(original,english,memory.terms)
             if(saved==null) write {
                 db.execSQL("""INSERT OR IGNORE INTO prose_segments(run,part,sequence,member,address,original,english,
                     word_block,word_extent) VALUES(?,?,?,?,?,?,?,?,?)""",
                     arrayOf(run,part,sequence,member,key,original,english,word?.index,word?.count))
-                if(compared>0){
-                    check(prior!=null && compared in 2..4)
+                val chosen=result
+                if(chosen!=null&&chosen.compared>0&&(!editionContext||chosen.contextMode in setOf("preceding","preceding-and-following"))){
+                    check(prior!=null && chosen.compared in 2..4)
                     db.execSQL("""INSERT INTO prose_context(run,address,preceding,fingerprint,compared)
-                        VALUES(?,?,?,?,?)""",arrayOf(run,key,prior.key,prior.fingerprint,compared))
+                        VALUES(?,?,?,?,?)""",arrayOf(run,key,prior.key,prior.fingerprint,chosen.compared))
+                }
+                if(editionContext){
+                    chosen?.let{NexusProseContext.retainWindow(db,run,key,context,it)}
+                    // Only a new exact source occurrence contributes.
+                    // Retry reads of retained paragraphs do not count twice.
+                    NexusProseContext.observe(db,run,original,english)
                 }
                 check(retained(db,run,part,member,sequence,key,original)==english) {
                     "Passage changed while saving. No mixed edition was created."

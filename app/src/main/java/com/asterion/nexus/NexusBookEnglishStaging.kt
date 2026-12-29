@@ -139,6 +139,7 @@ internal object NexusBookEnglishStaging {
     private class Passages(val c:Context,val work:File,val source:String,val terms:NexusLoreStore.Snapshot,val stop:()->Boolean):Closeable{
         private val db=SQLiteDatabase.openOrCreateDatabase(File(work,"passages.sqlite"),null).apply{
             execSQL("CREATE TABLE IF NOT EXISTS segments(key TEXT PRIMARY KEY, english TEXT NOT NULL, digest TEXT NOT NULL, compared INTEGER NOT NULL)")
+            NexusProseContext.installEdition(this)
         }
         private var engine:NexusMarianEngine?=null
         private var engineLanguage:String?=null
@@ -163,14 +164,21 @@ internal object NexusBookEnglishStaging {
             engine=actual;engineLanguage=lang;models+=actual.identity;languages+=lang
             return actual
         }
-        fun translate(text:String,lang:String,address:String):String{
-            val native=engine(lang);var sequence=0
-            return NexusProseSpans.translate(text,terms.terms,native::fitsContext,stop){part->
+        fun translate(text:String,lang:String,address:String,nextSource:String?=null):String{
+            val native=engine(lang);var sequence=0;var cursor=0
+            val container=p.digest(text)
+            return NexusProseSpans.translate(text,terms.terms,native::fitsEditionSpan,stop){part->
                 active(stop)
                 val adjacent=prior.takeIf{priorLanguage==lang}
+                val at=text.indexOf(part,cursor)
+                check(at>=cursor){"Exact source occurrence could not be rebound for context"}
+                cursor=at+part.length
+                val following=NexusProseContext.following(text,cursor,container,native::fitsLookahead,stop)
+                    ?:nextSource?.let{NexusProseContext.following(it,0,p.digest(it),native::fitsLookahead,stop)}
                 val key=p.digest(JSONObject().put("policy",POLICY).put("source",source).put("address",address)
                     .put("sequence",sequence++).put("language",lang).put("model",native.identity).put("terms",terms.policy)
-                    .put("literal",p.digest(part)).put("preceding",adjacent?.fingerprint.orEmpty()))
+                    .put("literal",p.digest(part)).put("preceding",adjacent?.fingerprint.orEmpty())
+                    .put("context","edition-v2").put("following",following?.fingerprint.orEmpty()))
                 val retained=db.rawQuery("SELECT english,digest,compared FROM segments WHERE key=?",arrayOf(key)).use{r->
                     if(r.moveToFirst()&&p.digest(r.getString(0))==r.getString(1))NexusProseContext.Pick(r.getString(0),r.getInt(2))else null
                 }
@@ -178,12 +186,19 @@ internal object NexusBookEnglishStaging {
                     if(SystemClock.elapsedRealtime()>=deadline)throw Pending("Translation checkpoint saved; the remaining passages will resume")
                     ready(c,stop)
                     val approved=terms.terms[part]
+                    val window=NexusProseContext.Window(adjacent,following,NexusProseContext.learned(db,source,part))
                     val result=if(approved!=null)NexusProseContext.Pick(approved)else
-                        native.translateCertifiedPassage(c,part,terms.terms,adjacent,stop){candidate->
+                        native.translateWindow(c,part,terms.terms,window,stop){candidate->
                             try{visibleTarget(part,candidate,terms.terms);true}catch(_:Incomplete){false}
                         }
                     val valid=visibleTarget(part,result.english,terms.terms)
-                    db.execSQL("INSERT OR REPLACE INTO segments VALUES(?,?,?,?)",arrayOf(key,valid,p.digest(valid),result.compared))
+                    db.beginTransactionNonExclusive()
+                    try{
+                        db.execSQL("INSERT OR REPLACE INTO segments VALUES(?,?,?,?)",arrayOf(key,valid,p.digest(valid),result.compared))
+                        NexusProseContext.retainWindow(db,source,key,window,result)
+                        NexusProseContext.observe(db,source,part,valid)
+                        db.setTransactionSuccessful()
+                    }finally{db.endTransaction()}
                     NexusProseContext.Pick(valid,result.compared)
                 }
                 val english=visibleTarget(part,choice.english,terms.terms)
@@ -250,7 +265,8 @@ internal object NexusBookEnglishStaging {
             }
             val lang=sourceLanguage(value,inline,memberLanguage)
             val translator=passages?:throw Incomplete("Readable untranslated text remains in the proposed English edition")
-            val result=translator.translate(value,lang,"epub:"+path+":"+i)
+            val nextSource=all.getOrNull(i+1)?.takeIf{next->generateSequence(next.parent()){it.parent()}.none(::excluded)}?.getWholeText()
+            val result=translator.translate(value,lang,"epub:"+path+":"+i,nextSource)
             if(NexusTranslationQueue.hasCjk(result)||unreadable(result)||!latin(result))throw Incomplete("A translated readable EPUB occurrence remains incomplete")
             node.text(result);translated++;changed=true
             if(body)bodyLatin++

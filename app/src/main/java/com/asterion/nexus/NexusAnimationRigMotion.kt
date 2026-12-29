@@ -46,8 +46,44 @@ internal object NexusAnimationRigMotion {
             return best
         }
     }
-    private fun adaptive(model:JSONObject,count:Int):List<AdaptiveInterval>{
-        val value=model.optJSONObject("adaptiveRasterAnchors")?:return emptyList()
+    private data class PeriodicPath(val origin:Point,val offsets:List<Point>)
+    private data class AdaptiveMotion(val intervals:List<AdaptiveInterval>,val paths:List<PeriodicPath>,val periodicFit:Boolean){
+        /** Fixed rest-space weights of actual, completely tracked material
+         * paths. Their exact closing offsets are zero, so a supported
+         * interpolation closes without integrating sparse interval fields. */
+        fun closedTrace(p:Point,check:()->Unit):List<Point?>?{
+            if(p.x !in 0.0..1.0||p.y !in 0.0..1.0)return null
+            val nearest=mutableListOf<Pair<Double,PeriodicPath>>()
+            for((i,path) in paths.withIndex()){
+                if(i%64==0)check()
+                val distance=(path.origin.x-p.x).pow(2)+(path.origin.y-p.y).pow(2)
+                if(distance<=Math.ulp(1.0)*Math.ulp(1.0))return path.offsets.mapIndexed{j,offset->if(j%64==0)check();p+offset}
+                if(!periodicFit)continue
+                val at=nearest.indexOfFirst{distance<it.first}
+                if(at<0){if(nearest.size<4)nearest.add(distance to path)}
+                else{nearest.add(at,distance to path);if(nearest.size>4)nearest.removeAt(4)}
+            }
+            fun cross(a:Point,b:Point)=a.x*b.y-a.y*b.x
+            var best:List<Pair<PeriodicPath,Double>>?=null;var bestScore=Double.POSITIVE_INFINITY
+            for(a in 0 until nearest.size)for(z in a+1 until nearest.size)for(k in z+1 until nearest.size){
+                val x=nearest[a].second;val y=nearest[z].second;val w=nearest[k].second
+                val e=y.origin-x.origin;val f=w.origin-x.origin;val d=p-x.origin;val den=cross(e,f)
+                if(abs(den)<=Math.ulp(1.0)*(e.x*e.x+e.y*e.y+f.x*f.x+f.y*f.y))continue
+                val v=cross(d,f)/den;val q=cross(e,d)/den;val u=1-v-q
+                if(u<0||v<0||q<0)continue
+                val score=nearest[a].first+nearest[z].first+nearest[k].first
+                if(score<bestScore){bestScore=score;best=listOf(x to u,y to v,w to q)}
+            }
+            val weights=best?:return null
+            return List(weights.first().first.offsets.size){i->
+                if(i%64==0)check()
+                var value=p;for((path,weight) in weights)value+=path.offsets[i]*weight
+                value
+            }
+        }
+    }
+    private fun adaptive(model:JSONObject,count:Int):AdaptiveMotion{
+        val value=model.optJSONObject("adaptiveRasterAnchors")?:return AdaptiveMotion(emptyList(),emptyList(),false)
         require(model.optInt("correspondence")==2&&value.getString("schema")=="asterion.k06-adaptive-original-anchors/1")
         val extent=value.getJSONArray("extent");require(extent.length()==2)
         val width=extent.getInt(0);val height=extent.getInt(1);require(width>0&&height>0)
@@ -74,14 +110,53 @@ internal object NexusAnimationRigMotion {
                 (!accepted||heldout>=3&&fitted<grid))
             AdaptiveInterval(samples,accepted)
         }
-        // Local reciprocal samples do not establish independently closed
-        // material paths; preserve the prior cyclic law until proven.
-        return if(model.optBoolean("cycle"))emptyList()else parsed
+        val cycles=value.optJSONArray("periodicPaths")?:org.json.JSONArray()
+        val pathOrigins=hashSetOf<Pair<Int,Int>>()
+        val paths=List(cycles.length()){index->
+            val row=cycles.getJSONObject(index)
+            val origin=row.getJSONArray("originPixels");require(origin.length()==2)
+            val x=origin.getInt(0);val y=origin.getInt(1)
+            require(x in 0 until width&&y in 0 until height&&pathOrigins.add(x to y))
+            val opening=row.getString("openingPatchSha256");val closing=row.getString("closingPatchSha256")
+            require(NexusCorpusProtocol.sha.matches(opening)&&opening==closing)
+            val controls=row.getJSONArray("controlsHalfPixels");val margins=row.getJSONArray("reciprocalMargins")
+            require(controls.length()==Math.incrementExact(count)&&margins.length()==count)
+            held=Math.addExact(held,Math.multiplyExact(controls.length().toLong(),96L))
+            require(NexusJournalWire.admitLocal(held,2))
+            val centre=Point(x.toDouble()/width,y.toDouble()/height)
+            val first=parsed.firstOrNull()?.anchors?.firstOrNull{it.origin==centre}
+                ?:error("Adaptive cyclic path has no exact opening anchor")
+            var priorX=0L;var priorY=0L
+            val offsets=List(controls.length()){i->
+                val p=controls.getJSONArray(i);require(p.length()==2&&(p.get(0) is Int||p.get(0) is Long)&&(p.get(1) is Int||p.get(1) is Long))
+                val halfX=p.getLong(0);val halfY=p.getLong(1)
+                require(Math.addExact(2L*x,halfX) in 0 until 2L*width&&Math.addExact(2L*y,halfY) in 0 until 2L*height)
+                if(i==0||i==count)require(halfX==0L&&halfY==0L)
+                if(i>0){
+                    val dx=Math.subtractExact(halfX,priorX);val dy=Math.subtractExact(halfY,priorY)
+                    val margin=margins.getDouble(i-1);require(dx in -width.toLong()/2..width.toLong()/2&&dy in -height.toLong()/2..height.toLong()/2&&margin.isFinite()&&margin>0)
+                    if(i==1)require(abs(first.delta.x*2*width-halfX)<1e-8&&abs(first.delta.y*2*height-halfY)<1e-8)
+                }
+                priorX=halfX;priorY=halfY;Point(halfX/(2.0*width),halfY/(2.0*height))
+            }
+            PeriodicPath(centre,offsets)
+        }
+        val fit=value.optJSONObject("periodicValidation")
+        val accepted=fit?.let{row->
+            val heldout=row.getInt("heldoutPaths");val baseline=row.getDouble("baselineSquaredError");val fitted=row.getDouble("adaptiveSquaredError")
+            val good=row.getBoolean("accepted");require(heldout in 0..paths.size&&baseline.isFinite()&&fitted.isFinite()&&baseline>=0&&fitted>=0&&
+                (!good||heldout>=3&&fitted<baseline));good
+        }?:false
+        // Sparse interval observations are never wrapped. A closed source
+        // can use individual exact material seams and independently checked
+        // fixed spatial interpolation of those paths, not a phase guess.
+        return AdaptiveMotion(if(model.optBoolean("cycle"))emptyList()else parsed,paths,accepted)
+
     }
-    private data class Law(val fps:Int,val cyclic:Boolean,val strength:Double,val tracks:List<List<Point?>>,val adaptive:List<AdaptiveInterval>){
+    private data class Law(val fps:Int,val cyclic:Boolean,val strength:Double,val tracks:List<List<Point?>>,val adaptive:AdaptiveMotion){
         fun vector(frame:Int,p:Point,check:()->Unit):Point?{
             if(p.x !in 0.0..1.0||p.y !in 0.0..1.0)return null
-            adaptive.getOrNull(frame)?.at(p,check)?.let{return it}
+            adaptive.intervals.getOrNull(frame)?.at(p,check)?.let{return it}
             val row=tracks[frame];val x=(p.x*4-0.5).coerceIn(0.0,3.0);val y=(p.y*4-0.5).coerceIn(0.0,3.0)
             val ix=floor(x).toInt();val iy=floor(y).toInt()
             var sum=Point(0.0,0.0);var support=0.0
@@ -98,6 +173,7 @@ internal object NexusAnimationRigMotion {
         // child is unobserved, never an invented observed child ray.
         data class Trace(val observed:List<Point?>)
         fun trajectory(p:Point,parent:Trace?,check:()->Unit):Trace{
+            if(cyclic)adaptive.closedTrace(p,check)?.let{return Trace(it)}
             val observed=ArrayList<Point?>(tracks.size+1);observed.add(p)
             var current=p
             for(i in tracks.indices){

@@ -24,7 +24,7 @@ final class NexusMmdMotion {
         require(n<=maximum&&n*minimumBytes<=b.remaining(),"Invalid VMD record extent");return (int)n;
     }
     private static int frame(ByteBuffer b)throws IOException{
-        long n=Integer.toUnsignedLong(b.getInt());require(n<=1_000_000,"VMD frame exceeds working extent");return (int)n;
+        long n=Integer.toUnsignedLong(b.getInt());require(n<Integer.MAX_VALUE,"VMD frame exceeds addressable native timeline");return (int)n;
     }
     private static float scalar(ByteBuffer b)throws IOException{
         float f=b.getFloat();require(Float.isFinite(f)&&Math.abs(f)<=1e12f,"Invalid VMD scalar");return f;
@@ -37,12 +37,14 @@ final class NexusMmdMotion {
     private static void skip(ByteBuffer b,long n)throws IOException{require(n>=0&&n<=b.remaining(),"Truncated VMD section");b.position(b.position()+(int)n);}
     static NexusMmdMotion read(byte[] raw)throws IOException{
         try{
-            require(raw!=null&&raw.length>=54&&raw.length<=NexusMesh.MAX_BYTES,"Invalid VMD extent");
+            require(raw!=null&&raw.length>=54,"Invalid VMD extent");
+            long workspace=NexusGltfWorkspace.heapRoom()/3;
+            require(workspace>0,"VMD track workspace unavailable");
             ByteBuffer b=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
             require(text(b,30,StandardCharsets.US_ASCII).equals("Vocaloid Motion Data 0002"),"Only VMD 0002 motion is admitted");
             Charset sjis=Charset.forName("Shift_JIS");
             NexusMmdMotion out=new NexusMmdMotion();out.modelName=text(b,20,sjis);
-            int n=count(b,400_000,111);
+            int n=count(b,(int)Math.min(Integer.MAX_VALUE,workspace/320L),111);
             for(int i=0;i<n;i++){
                 if((i&255)==0)cancelled();
                 String name=text(b,15,sjis);int frame=frame(b);
@@ -55,21 +57,21 @@ final class NexusMmdMotion {
                 BoneKey key=new BoneKey(frame,t,q,Arrays.copyOf(curve,16));
                 require(out.bones.computeIfAbsent(name,k->new TreeMap<>()).putIfAbsent(frame,key)==null,"Duplicate VMD bone key");
             }
-            int m=count(b,400_000,23);
+            int m=count(b,(int)Math.min(Integer.MAX_VALUE,Math.min(workspace-n*320L,NexusGltfWorkspace.heapRoom()/2)/192L),23);
             for(int i=0;i<m;i++){
                 if((i&255)==0)cancelled();
                 String name=text(b,15,sjis);int frame=frame(b);float weight=scalar(b);
                 require(!name.isEmpty()&&Math.abs(weight)<=100,"Invalid VMD morph key");
                 require(out.morphs.computeIfAbsent(name,k->new TreeMap<>()).putIfAbsent(frame,new MorphKey(frame,weight))==null,"Duplicate VMD morph key");
             }
-            if(b.hasRemaining()){out.cameras=count(b,400_000,61);skip(b,61L*out.cameras);}
-            if(b.hasRemaining()){out.lights=count(b,400_000,28);skip(b,28L*out.lights);}
-            if(b.hasRemaining()){out.shadows=count(b,400_000,9);skip(b,9L*out.shadows);}
+            if(b.hasRemaining()){out.cameras=count(b,Integer.MAX_VALUE,61);skip(b,61L*out.cameras);}
+            if(b.hasRemaining()){out.lights=count(b,Integer.MAX_VALUE,28);skip(b,28L*out.lights);}
+            if(b.hasRemaining()){out.shadows=count(b,Integer.MAX_VALUE,9);skip(b,9L*out.shadows);}
             if(b.hasRemaining()){
-                out.ik=count(b,400_000,9);
+                out.ik=count(b,Integer.MAX_VALUE,9);
                 for(int i=0;i<out.ik;i++){
                     if((i&255)==0)cancelled();frame(b);require(Byte.toUnsignedInt(b.get())<=1,"Invalid VMD visibility command");
-                    int links=count(b,65535,21);for(int j=0;j<links;j++){text(b,20,sjis);require(Byte.toUnsignedInt(b.get())<=1,"Invalid VMD IK command");}
+                    int links=count(b,Integer.MAX_VALUE,21);for(int j=0;j<links;j++){text(b,20,sjis);require(Byte.toUnsignedInt(b.get())<=1,"Invalid VMD IK command");}
                 }
             }
             require(!b.hasRemaining(),"Unexpected VMD trailing records");return out;
