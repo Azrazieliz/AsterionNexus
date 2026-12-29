@@ -133,6 +133,16 @@ JSON request. Methods have prefix `asterion.control.preference.v1.`.
   in the stated scope, not an independently verified classifier attribute.
   Zero is not withdrawal; neither this operation nor its replay changes the
   whole-work rating, supplies a calibration answer, or authorizes acquisition.
+  An explicit character-identity feature judgement remains distinct from
+  appreciation of a particular depiction. Current Core-reviewed exact
+  subject/series receipts can support same-subject observed depiction
+  contrasts or strictly matched relative comparisons. These are retained
+  under `contextualAlternatives` with independent original/owner evidence,
+  event-time scope and no causal or numeric identity claim. A poor overall
+  rating, unreviewed publisher alias, repeated copy or changed depiction
+  does not become a negative character feature score. Explicit owner
+  feature/statement judgement remains authoritative; whole-work prediction
+  and contextual relative observations are separate.
   A changed or withdrawn verified attribution cannot continue teaching the
   obsolete feature. Successful reply includes `kind: "exact-work-feature-rating"`,
   `eventId`, `revision`, `knowledgeAuthority`, and the submitted `score`.

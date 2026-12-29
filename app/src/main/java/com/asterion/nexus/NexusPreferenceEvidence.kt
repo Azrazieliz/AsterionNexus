@@ -113,9 +113,12 @@ internal object NexusPreferenceEvidence {
         // otherwise its raw per-image alias could re-introduce the same
         // unsupported identity through currentWork's union.
         val current=observation.authority
-        if(current!=null)
-            return NexusPersonalUnderstanding.reconcileRetainedDescriptor(c,observation.authorityWork,observation.fields,current)
+        if(current!=null){
+            val actual=NexusPersonalUnderstanding.reconcileRetainedDescriptor(c,observation.authorityWork,observation.fields,current)
                 ?:observation.authorityWork
+            NexusPersonalUnderstanding.reconcileReviewedSubject(c,observation.authorityWork,observation.fields,current)
+            return actual
+        }
         return NexusPersonalUnderstanding.retainedDescriptorView(c,observation.work,emptySet(),false).work
     }
     /** The ordinary dirty-index projection uses a fresh source observation.

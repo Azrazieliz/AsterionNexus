@@ -20,7 +20,7 @@ internal object NexusPersonalUnderstanding {
     // Not an owner evidence revision. A new qualifying implementation
     // changes derivative estimates even if the owner has not judged another
     // original; ordinary caches must recognize that change independently.
-    const val PREDICTION_GENERATION="preference-model-20261229-observed-ordinal-consumption-v1"
+    const val PREDICTION_GENERATION="preference-model-20261229-reviewed-character-attribution-v2"
     data class Facet(val role:String,val key:String,val value:String)
     data class Representation(val space:String,val revision:String,val sourceSha256:String,
         val values:List<Double>,val receipt:String)
@@ -683,6 +683,43 @@ internal object NexusPersonalUnderstanding {
                 if(effective)merge(current,next,r,stamp,true)
             }
             next
+        }
+    }
+    /** Reviewed identity is source evidence, not an owner feature vote.
+     * Preserve one exact receipt only for already retained judged originals;
+     * publisher-only aliases never establish it. A changed/lost current Core
+     * review invalidates the proof without assigning a negative preference. */
+    fun reconcileReviewedSubject(c:Context,work:Work,ownedFields:Set<Pair<String,String>>,receipt:String){
+        val w=canonical(work);val id=workKey(w)
+        if(!id.startsWith("sha:")||w.domain !in visualDomains||!receipt.startsWith("core-consensus"))return
+        val reviewing=("subject" to "character") in ownedFields
+        val subjects=if(reviewing)w.facets.filter{it.role=="subject"&&it.key in setOf("character","series")}else emptyList()
+        val slot="reviewed-subject-proof:"+id
+        fun previous(db:SQLiteDatabase)=db.rawQuery("SELECT payload FROM events WHERE slot=? AND kind='reviewed-subject-proof' AND active=1",arrayOf(slot)).use{q->
+            if(q.moveToFirst())JSONObject(q.getString(0)).getJSONArray("subjects").let{a->(0 until a.length()).map{facet(a.getJSONObject(it))}}else null}
+        val eligible=read(c){db->val old=previous(db);old!=subjects&&(old!=null||subjects.isNotEmpty()&&hasOwnerEvidence(db,id))&&last(db,id)!=null}
+        if(!eligible)return
+        write(c){db->
+            val current=last(db,id)?:return@write
+            val old=previous(db);if(old==subjects||old==null&&(subjects.isEmpty()||!hasOwnerEvidence(db,id)))return@write
+            if(subjects.isNotEmpty())check(current.facets.filter{it.role=="subject"&&it.key in setOf("character","series")}==subjects){"PREFERENCE_DESCRIPTOR_RACE"}
+            val stamp=maxOf(System.currentTimeMillis(),db.rawQuery("SELECT stamp FROM slot_state WHERE slot=?",arrayOf(slot)).use{q->if(q.moveToFirst())q.getLong(0)else 0L})
+            val payload=JSONObject().put("subjects",JSONArray(subjects.map(::facetJson))).put("sourceReceipt",receipt)
+            submit(c,"reviewed-subject:"+sha(id+":"+revision(db)+":"+payload),stamp,"reviewed-subject-proof",slot,current.domain,id,null,payload){source,r,effective->
+                if(effective)changed(source,current,r)
+            }
+        }
+    }
+    private fun reviewedSubject(db:SQLiteDatabase,w:Work):NexusCharacterDepictionContrast.Subject? {
+        if(!w.identity.startsWith("sha:")||w.domain !in visualDomains)return null
+        val actual=w.facets.filter{it.role=="subject"&&it.key in setOf("character","series")}
+        val character=actual.filter{it.key=="character"}.singleOrNull()?:return null
+        val series=actual.filter{it.key=="series"}.singleOrNull()?:return null
+        return db.rawQuery("SELECT id,payload FROM events WHERE slot=? AND kind='reviewed-subject-proof' AND active=1",arrayOf("reviewed-subject-proof:"+workKey(w))).use{q->
+            if(!q.moveToFirst())null else {
+                val p=JSONObject(q.getString(1));val recorded=p.getJSONArray("subjects").let{a->(0 until a.length()).map{facet(a.getJSONObject(it))}}
+                if(recorded!=actual)null else NexusCharacterDepictionContrast.Subject(character.value,series.value,q.getString(0))
+            }
         }
     }
     fun recordObservedFacets(c:Context,workIdentity:String,domain:String,facets:List<Facet>,
@@ -2264,7 +2301,11 @@ internal object NexusPersonalUnderstanding {
          catch(e:LinkageError){emptyMap<String,ProjectedConclusion>()}else emptyMap()
         return selectors.map{item->
             val old=if(mode.native)nativeRows[item.term]else storedConclusion(k,authority,d,scope,item.term,item.dependency,rev)
-            if(old!=null)old
+            // Older signed/cached character conclusions used looser mixed
+            // depiction matching. Do not select one as current merely because
+            // the owner's evidence revision is unchanged after this upgrade.
+            val character= d in visualDomains&&NexusCharacterDepictionContrast.identity(parseTerm(item.term))
+            if(old!=null&&(!character||old.row==null||old.row.optString("scopeKind")==CHARACTER_ATTRIBUTION))old
             else if(item.dependency==0L)item
             else item.copy(row=evaluateConclusion(db,d,ctx,item.term)?.put("dependencyRevision",item.dependency)?.put("issuedRevision",rev),fresh=true)
         }
@@ -2331,7 +2372,7 @@ internal object NexusPersonalUnderstanding {
             bindKnowledge(k,page.id)
             if(mode.native){k.execSQL("DELETE FROM conclusions");k.execSQL("DELETE FROM development_cursor")}
             fallback.forEach{item->
-                if(mode.native||storedConclusion(k,page.id,item.domain,item.scope,item.term,item.dependency,page.rev)==null){
+                if(mode.native||item.fresh||storedConclusion(k,page.id,item.domain,item.scope,item.term,item.dependency,page.rev)==null){
                     val cv=ContentValues().apply{put("domain",item.domain);put("scope",item.scope);put("term",item.term)
                         put("dependency",item.dependency);put("issued_revision",item.issuedRevision)
                         if(item.row==null)putNull("conclusion")else put("conclusion",item.row.toString())}
@@ -2557,23 +2598,88 @@ internal object NexusPersonalUnderstanding {
             }}}
         return resolveProposition(history,ctx)
     }
+    private const val CHARACTER_ATTRIBUTION="reviewed-character-attribution/1"
+    private fun characterDepictionStudy(db:SQLiteDatabase,d:String,ctx:Map<String,String>,f:Facet):JSONObject? {
+        if(!NexusCharacterDepictionContrast.identity(f)||d !in visualDomains||f.key!="character")return null
+        val rows=db.rawQuery("""SELECT e.id,e.score,MAX(e.stamp),w.descriptor FROM facts z JOIN works w ON z.work=w.id
+            JOIN events e ON w.id=e.work AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL AND e.stamp>0
+            WHERE z.domain=? AND z.term=? AND EXISTS(SELECT 1 FROM events proof WHERE proof.work=w.id AND proof.kind='reviewed-subject-proof' AND proof.active=1)
+            GROUP BY w.cohort ORDER BY MAX(e.stamp) DESC,w.cohort LIMIT 96""",arrayOf(d,term(f))).use{q->buildList{while(q.moveToNext()){
+            val w=work(JSONObject(q.getString(3)));if(!contextApplies(w.context,ctx))continue
+            val subject=reviewedSubject(db,w)?:continue
+            if(subject.character==f.value)add(NexusCharacterDepictionContrast.Observation(w,subject,q.getString(0),q.getInt(1),q.getLong(2)))
+        }}}
+        return NexusCharacterDepictionContrast.study(rows)
+    }
+    private fun strictSubjectComparison(db:SQLiteDatabase,a:Work,b:Work,f:Facet):Boolean {
+        if(!NexusCharacterDepictionContrast.identity(f)||a.domain !in visualDomains)return true
+        if(f.key!="character")return false
+        val x=reviewedSubject(db,a)?:return false;val y=reviewedSubject(db,b)?:return false
+        return NexusCharacterDepictionContrast.comparableIdentity(NexusCharacterDepictionContrast.Observation(a,x,"",0,0),
+            NexusCharacterDepictionContrast.Observation(b,y,"",0,0))
+    }
+    private fun independentContrasts(rows:List<Contrast>):List<Contrast>{
+        val used=mutableSetOf<String>();val refs=mutableSetOf<String>()
+        return rows.filter{row->if(row.cohorts.size<2||row.cohorts.any{it in used}||row.refs.any{it in refs})false else {
+            used.addAll(row.cohorts);refs.addAll(row.refs);true}}
+    }
+    private fun subjectCondition(w:Work):String=NexusCorpusProtocol.canonical(JSONObject()
+        .put("series",w.facets.singleOrNull{it.role=="subject"&&it.key=="series"}?.value.orEmpty())
+        .put("scope",JSONObject(w.context)).put("matchedObservedDepiction",JSONObject(NexusCharacterDepictionContrast.axes(w))))
+    private fun relativeIdentityEvidence(rows:List<Contrast>,ordinal:Boolean):JSONArray {
+        // Never pool unlike depiction/context conditions into one positive
+        // or negative character score. A direct ordinal choice remains a
+        // scoped choice; whole-work comparisons need repeated independent,
+        // interleaved owner observations in that specific condition.
+        val comparisons=rows.filter{it.condition!=null}.groupBy{it.condition!!}.mapNotNull{(condition,all)->
+            val scoped=independentContrasts(all)
+            if(scoped.isEmpty())return@mapNotNull null
+            val effect=scoped.map{it.effect}.average();val positive=scoped.count{it.effect>0};val negative=scoped.count{it.effect<0}
+            if(!ordinal&&(scoped.size<3||abs(effect)<5||max(positive,negative)*3<scoped.size*2||
+                !NexusCharacterDepictionContrast.temporalInterleaved(scoped.map{it.targetStamp},scoped.map{it.alternativeStamp})))return@mapNotNull null
+            JSONObject().put("kind",if(ordinal)"scoped-owner-relative-choice"else "matched-whole-work-relative-subject-contrast")
+                .put("condition",JSONObject(condition)).put("independentPairs",scoped.size).put("preferredTarget",positive).put("preferredAlternative",negative)
+                .put("meanWholeWorkContrast",if(ordinal)JSONObject.NULL else effect).put("causeEstablished",false).put("numericIdentityVote",false)
+                .put("evidenceReferences",JSONArray(scoped.flatMap{it.refs}.distinct().take(12))).put("lastObservedAt",scoped.maxOf{it.stamp})
+        }
+        return JSONArray(comparisons.sortedByDescending{it.getInt("independentPairs")}.take(4))
+    }
     private fun evaluateConclusion(db:SQLiteDatabase,d:String,ctx:Map<String,String>,k:String):JSONObject? {
             val f=parseTerm(k)
             if(isProposition(f))return qualitativeConclusion(db,d,k,ctx)
+            val characterIdentity=NexusCharacterDepictionContrast.identity(f)&&d in visualDomains
+            val depiction=if(characterIdentity)characterDepictionStudy(db,d,ctx,f)else null
+            fun annotate(row:JSONObject):JSONObject=row.apply{
+                if(characterIdentity)put("scopeKind",CHARACTER_ATTRIBUTION)
+                if(depiction!=null)put("contextualAlternatives",depiction)
+            }
+            fun variationOnly(relative:JSONArray=JSONArray()):JSONObject? {
+                if(depiction==null&&relative.length()==0)return null
+                val details=depiction?:JSONObject().put("numericIdentityVote",false).put("causeEstablished",false)
+                val relativeRows=(0 until relative.length()).map(relative::getJSONObject)
+                val refs=(depiction?.optJSONArray("evidenceReferences")?.let{a->(0 until a.length()).map(a::getString)}.orEmpty()+
+                    relativeRows.flatMap{q->val a=q.getJSONArray("evidenceReferences");(0 until a.length()).map(a::getString)}).distinct().take(12)
+                details.put("relativeIdentityComparisons",relative)
+                return facetJson(f).put("kind",if(relative.length()>0)"conditional-subject-comparison"else "subject-depiction-contrast").put("state","identity-preference-unresolved")
+                    .put("numericPreference",false).put("strength",JSONObject.NULL).put("confidence",JSONObject.NULL)
+                    .put("context",JSONObject(ctx)).put("evidenceReferences",JSONArray(refs))
+                    .put("lastConfirmation",max(depiction?.optLong("lastObservedAt")?:0L,relativeRows.maxOfOrNull{it.getLong("lastObservedAt")}?:0L))
+                    .put("contextualAlternatives",details).put("scopeKind",CHARACTER_ATTRIBUTION)
+            }
             val statementHistory=statements(db,d,k,ctx)
             val activeStatements=statementHistory.filter{it.active}
             val maximal=activeStatements.filter{candidate->activeStatements.none{other->
                 other.scope.size>candidate.scope.size&&contextApplies(candidate.scope,other.scope)
             }}
             if(maximal.map{it.score}.distinct().size>1&&maximal.map{it.scope}.distinct().size>1)
-                return facetJson(f).put("strength",JSONObject.NULL).put("confidence",0.0).put("kind","unresolved-owner-scope-conflict")
+                return annotate(facetJson(f).put("strength",JSONObject.NULL).put("confidence",0.0).put("kind","unresolved-owner-scope-conflict")
                     .put("context",JSONObject(ctx)).put("support",0).put("contradiction",maximal.size)
                     .put("evidenceReferences",JSONArray(maximal.map{it.id}.take(12)))
-                    .put("conflictingScopes",JSONArray(maximal.take(12).map{v->JSONObject().put("id",v.id).put("scope",JSONObject(v.scope)).put("score",v.score)}))
+                    .put("conflictingScopes",JSONArray(maximal.take(12).map{v->JSONObject().put("id",v.id).put("scope",JSONObject(v.scope)).put("score",v.score)})))
             val explicit=maximal.maxWithOrNull(compareBy({it.scope.size},{it.stamp}))
-            if(explicit!=null)return conclusion(f,(explicit.score-50)/50.0,1.0,
+            if(explicit!=null)return annotate(conclusion(f,(explicit.score-50)/50.0,1.0,
                 if(explicit.score>=50)1 else 0,if(explicit.score<50)1 else 0,listOf(explicit.id),
-                explicit.scope,explicit.stamp,"owner-statement").put("temporalEvolution",statementEvolution(explicit,statementHistory))
+                explicit.scope,explicit.stamp,"owner-statement").put("temporalEvolution",statementEvolution(explicit,statementHistory)))
             // Feature-specific judgements are not whole-work votes. Preserve
             // distinct work contexts and group copies. Never infer that a 94
             // whole-work rating means 94 for every feature.
@@ -2595,13 +2701,13 @@ internal object NexusPersonalUnderstanding {
             val groups=direct.groupBy{it.first}.values.map{a->a.map{it.second}.average() to a.maxBy{it.third.second}.third}
             if(groups.isNotEmpty()){
                 val mean=groups.map{it.first}.average();val positive=groups.count{it.first>=50};val negative=groups.count{it.first<50}
-                return conclusion(f,(mean-50)/50.0,min(0.95,groups.size/4.0),positive,negative,
+                return annotate(conclusion(f,(mean-50)/50.0,min(0.95,groups.size/4.0),positive,negative,
                     groups.map{it.second.first},ctx,groups.maxOf{it.second.second},
                     if(f.role=="owner-quality-dimension")"owner-quality-dimension" else "owner-feature")
                     .put("temporalEvolution",temporalTrend(direct.groupBy{it.first}.values.map{items->
                         val point=items.maxBy{it.third.second}
                         DatedEffect(point.second-50.0,point.third.second,point.third.second,listOf(point.third.first),setOf(point.first))
-                    },10.0).put("revisedJudgments",featureRevisions(db,d,k,ctx)))
+                    },10.0).put("revisedJudgments",featureRevisions(db,d,k,ctx))))
             }
             // Owner comparisons are ordinal, never converted into absolute
             // work ratings. A direct preference for one configuration over
@@ -2614,6 +2720,7 @@ internal object NexusPersonalUnderstanding {
                     val b=last(db,workKey(work(p.getJSONObject("other"))))?:continue
                     val scope=p.optJSONObject("context")?.let{j->j.keys().asSequence().associateWith{j.getString(it)}}.orEmpty()
                     if(a.domain!=d||b.domain!=d||!contextApplies(a.context,ctx)||!contextApplies(b.context,ctx)||!contextApplies(scope,ctx))continue
+                    if(characterIdentity&&!strictSubjectComparison(db,a,b,f))continue
                     val plus=f in a.facets;val minus=f in b.facets
                     if(plus==minus)continue
                     val alternative=(if(plus)b else a).facets.any{it.role==f.role&&it.key==f.key&&it.value!=f.value}
@@ -2622,32 +2729,36 @@ internal object NexusPersonalUnderstanding {
                     val bf=b.facets.filterNot{it.role==f.role&&it.key==f.key}.toSet()
                     if(af.union(bf).isEmpty()||af.intersect(bf).size*4<af.union(bf).size*3)continue
                     val pair=listOf(a.cohort,b.cohort).sorted().joinToString("\u001f")
-                    add(pair to Contrast(if(plus)1.0 else -1.0,listOf(q.getString(0)),q.getLong(1),af.intersect(bf).toList(),q.getLong(1),setOf(a.cohort,b.cohort)))
+                    add(pair to Contrast(if(plus)1.0 else -1.0,listOf(q.getString(0)),q.getLong(1),af.intersect(bf).toList(),q.getLong(1),setOf(a.cohort,b.cohort),condition=if(characterIdentity)subjectCondition(a)else null))
                 }}.distinctBy{it.first}.map{it.second}
             }
-            if(comparisons.isNotEmpty()){
-                val positive=comparisons.count{it.effect>0};val negative=comparisons.count{it.effect<0}
-                val agreement=abs(positive-negative).toDouble()/comparisons.size
-                if(agreement>0.0)return conclusion(f,(positive-negative).toDouble()/comparisons.size,
-                    min(0.9,comparisons.size/5.0)*agreement,positive,negative,comparisons.flatMap{it.refs},ctx,
-                    comparisons.maxOf{it.stamp},"owner-comparison",comparisons.flatMap{it.shared}.groupingBy{it}
+            if(characterIdentity){val relative=relativeIdentityEvidence(comparisons,true);if(relative.length()>0)return variationOnly(relative)}
+            val ordinal=if(characterIdentity)emptyList()else comparisons
+            if(ordinal.isNotEmpty()){
+                val positive=ordinal.count{it.effect>0};val negative=ordinal.count{it.effect<0}
+                val agreement=abs(positive-negative).toDouble()/ordinal.size
+                if(agreement>0.0)return annotate(conclusion(f,(positive-negative).toDouble()/ordinal.size,
+                    min(0.9,ordinal.size/5.0)*agreement,positive,negative,ordinal.flatMap{it.refs},ctx,
+                    ordinal.maxOf{it.stamp},"owner-comparison",ordinal.flatMap{it.shared}.groupingBy{it}
                         .eachCount().entries.sortedByDescending{it.value}.take(3).map{it.key})
-                    .put("temporalEvolution",temporalTrend(comparisons.map{DatedEffect(it.effect,it.firstStamp,it.stamp,it.refs,it.cohorts)},0.4))
+                    .put("temporalEvolution",temporalTrend(ordinal.map{DatedEffect(it.effect,it.firstStamp,it.stamp,it.refs,it.cohorts)},0.4)))
             }
             // Evidence for inferred effects requires matched alternatives at
             // the same role/key and compatible observed context. Compare within
             // cohort as well as across unrelated cohorts, without unknown-as-no.
-            val candidates=contrast(db,d,f,ctx)
+            val matched=contrast(db,d,f,ctx)
+            if(characterIdentity)return variationOnly(relativeIdentityEvidence(matched,false))
+            val candidates=matched
             if(candidates.size<3)return null
             val effect=candidates.map{it.effect}.average()
             val agreement=candidates.count{it.effect*effect>0}.toDouble()/candidates.size
             if(abs(effect)<5||agreement<0.6)return null
-            return conclusion(f,effect/100.0,min(0.9,candidates.size/10.0)*agreement,candidates.count{it.effect>0},
+            return annotate(conclusion(f,effect/100.0,min(0.9,candidates.size/10.0)*agreement,candidates.count{it.effect>0},
                 candidates.count{it.effect<0},candidates.flatMap{it.refs},ctx,candidates.maxOf{it.stamp},
                 "matched-context-contrast",candidates.flatMap{it.shared}.groupingBy{it}.eachCount().entries.sortedByDescending{it.value}.take(3).map{it.key})
-                .put("temporalEvolution",temporalTrend(candidates.map{DatedEffect(it.effect,it.firstStamp,it.stamp,it.refs,it.cohorts)},10.0))
+                .put("temporalEvolution",temporalTrend(candidates.map{DatedEffect(it.effect,it.firstStamp,it.stamp,it.refs,it.cohorts)},10.0)))
     }
-    private data class Contrast(val effect:Double,val refs:List<String>,val stamp:Long,val shared:List<Facet>,val firstStamp:Long,val cohorts:Set<String>)
+    private data class Contrast(val effect:Double,val refs:List<String>,val stamp:Long,val shared:List<Facet>,val firstStamp:Long,val cohorts:Set<String>,val targetStamp:Long=0L,val alternativeStamp:Long=0L,val condition:String?=null)
     private fun observedValue(w:Work,f:Facet):String?=w.facets.filter{it.role==f.role&&it.key==f.key}
         .map{it.value}.distinct().singleOrNull()
     private fun comparableOriginal(w:Work)=w.identity.startsWith("sha:")&&rawSha.matches(w.identity.substring(4))
@@ -2704,13 +2815,15 @@ internal object NexusPersonalUnderstanding {
             val alternatives=examples(db,w.copy(facets=related,representations=emptyList()))
             val matched=alternatives.filter{other->
                 observedValue(other.work,f)?.let{it!=f.value}==true&&contextApplies(other.work.context,ctx)&&
+                    (f.key!="character"||!NexusCharacterDepictionContrast.identity(f)||strictSubjectComparison(db,w,other.work,f))&&
                     (!question||comparableOriginal(other.work))&&
                     related.intersect(other.work.facets.toSet()).size>=max(1,related.size*2/3)
             }.sortedWith(compareByDescending<Example>{other->related.intersect(other.work.facets.toSet()).size}.thenBy{it.event})
                 .firstOrNull{other->!question||includeAddressed||
                     !pairAddressed(db,domain,f,ctx,w,other,receipt.first,max(receipt.second,other.observedAt))}?:continue
             comparisons+=w.cohort to Contrast((score-matched.score).toDouble(),listOf(receipt.first,matched.event),max(receipt.second,matched.observedAt),
-                related.intersect(matched.work.facets.toSet()).toList(),min(receipt.second,matched.observedAt),setOf(w.cohort,matched.work.cohort))
+                related.intersect(matched.work.facets.toSet()).toList(),min(receipt.second,matched.observedAt),setOf(w.cohort,matched.work.cohort),receipt.second,matched.observedAt,
+                if(NexusCharacterDepictionContrast.identity(f)&&domain in visualDomains)subjectCondition(w)else null)
         }
         return comparisons.distinctBy{it.first}.map{it.second}.distinctBy{it.refs.sorted()}
     }
