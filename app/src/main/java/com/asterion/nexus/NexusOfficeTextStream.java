@@ -26,6 +26,7 @@ public final class NexusOfficeTextStream implements Closeable {
     private final NexusSpreadsheetStream.Scratch scratch;
     private RandomAccessFile pages;
     private long chars,checked;
+    private long firstSourceText=-1L;
     private int count;
     private boolean closed;
     private NexusOfficeTextStream(Context c)throws IOException{scratch=new NexusSpreadsheetStream.Scratch(c,"office-text-sessions");}
@@ -160,6 +161,11 @@ public final class NexusOfficeTextStream implements Closeable {
             chars=Math.addExact(chars,end-start);start=end;
         }
     }
+    private void sourceText(DataOutputStream out,String value)throws IOException{
+        if(firstSourceText<0&&value!=null){for(int i=0;i<value.length();i++)if(!Character.isWhitespace(value.charAt(i))){firstSourceText=chars+i;break;}}
+        append(out,value);
+    }
+    public long firstSourceText(){return firstSourceText;}
     private static String attr(XmlPullParser p,String key){return p.getAttributeValue(null,key);}
     private static String slideTarget(String target)throws IOException{
         if(target==null)throw new IOException("Missing slide relationship target");String path=target.startsWith("/")?target.substring(1):"ppt/"+target;
@@ -190,7 +196,7 @@ public final class NexusOfficeTextStream implements Closeable {
                     String ns=p.getNamespace(),name=p.getName();boolean drawing=ns!=null&&
                         (ns.equals("http://schemas.openxmlformats.org/drawingml/2006/main")||ns.equals("http://purl.oclc.org/ooxml/drawingml/main"));
                     if(event==XmlPullParser.START_TAG&&drawing){if("t".equals(name))drawingText=true;else if("br".equals(name))append(out,"\n");}
-                    else if(NexusSpreadsheetStream.text(event)&&drawingText)append(out,p.getText());
+                    else if(NexusSpreadsheetStream.text(event)&&drawingText)sourceText(out,p.getText());
                     else if(event==XmlPullParser.END_TAG&&drawing){if("t".equals(name)){drawingText=false;append(out," ");}else if("p".equals(name))append(out,"\n");}
                 }
             });
@@ -229,14 +235,14 @@ public final class NexusOfficeTextStream implements Closeable {
                             cellFormula=p.getAttributeValue(ODF_TABLE,"formula");
                         }
                     }
-                }else if(NexusSpreadsheetStream.text(event)&&content>=0&&paragraphs>0)append(out,p.getText());
+                }else if(NexusSpreadsheetStream.text(event)&&content>=0&&paragraphs>0)sourceText(out,p.getText());
                 else if(event==XmlPullParser.END_TAG&&content>=0){
                     if(depth==content){content=-1;return;}
                     if(ODF_TEXT.equals(ns)&&("p".equals(name)||"h".equals(name))){paragraphs--;append(out,"\n\n");}
                     else if(ODF_TABLE.equals(ns)){
                         if(kind.equals("ods")&&("table-cell".equals(name)||"covered-table-cell".equals(name))){
-                            if(chars==cellStart&&cellValue!=null)append(out,cellValue);
-                            if(cellFormula!=null)append(out," [formula: "+cellFormula+"]");
+                            if(chars==cellStart&&cellValue!=null)sourceText(out,cellValue);
+                            if(cellFormula!=null){append(out," [formula: ");sourceText(out,cellFormula);append(out,"]");}
                             if(repeatedCell>1)append(out," [cell repeats ×"+repeatedCell+"]");append(out,"\t");repeatedCell=1;cellValue=null;cellFormula=null;
                         }
                         else if("table-row".equals(name)){if(kind.equals("ods")&&repeatedRow>1)append(out," [row repeats ×"+repeatedRow+"]");append(out,"\n");repeatedRow=1;}

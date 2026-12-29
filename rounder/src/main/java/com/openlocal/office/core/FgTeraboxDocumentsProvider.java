@@ -345,8 +345,14 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             if(indexed==null)throw new IOException("Indexed preview revision unavailable");
             size=indexed.size;modified=indexed.modified;id=indexed.objectId;md5=indexed.checksum;
         }
+        if(FgTextPagePreview.supported(cloud)){
+            FgTeraboxSearchIndex.PreviewMetadata current=FgTeraboxSearchIndex.cachedPreviewMetadata(getContext(),scope,cloud,size);
+            if(current==null||current.modified!=modified||!current.objectId.equals(id)||current.checksum==null||(md5!=null&&!md5.equals(current.checksum)))
+                throw new IOException("Document preview revision unavailable");
+            md5=current.checksum;
+        }
         if(size<0||modified<=0||id.isEmpty()||"0".equals(id))throw new IOException("Exact preview revision unavailable");
-        String kind=renderedModelThumbnail(cloud)?"filament-rest-preview-v1":geometryThumbnail(cloud)?"native-mesh-geometry-v1":FgEmbeddedPackagePreview.supported(cloud)?FgEmbeddedPackagePreview.CACHE_KIND:
+        String kind=renderedModelThumbnail(cloud)?"filament-rest-preview-v1":geometryThumbnail(cloud)?"native-mesh-geometry-v1":FgEmbeddedPackagePreview.supported(cloud)?FgEmbeddedPackagePreview.CACHE_KIND:FgTextPagePreview.supported(cloud)?FgTextPagePreview.KIND:
             FgRounderSources.classify(cloud).equals("audio")?"audio-cover":
             FgRounderSources.classify(cloud).equals("video")?"visible":
             FgRounderSources.classify(cloud).matches("book|comic|pdf")?"book-cover":"original-still";
@@ -356,6 +362,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         InputStream source=linked==null?null:FgDerivedPreviewCache.openCached(getContext(),linked);
         if(source==null)source=FgDerivedPreviewCache.openCached(getContext(),prepared);
         if(source==null&&!legacy.equals(prepared))source=FgDerivedPreviewCache.openCached(getContext(),legacy);
+        if(source==null&&FgTextPagePreview.supported(cloud))source=FgDerivedPreviewCache.openCached(getContext(),FgDerivedPreviewCache.cloudPreparedIdentity(scope,cloud,id,size,modified,FgTextPagePreview.KIND,md5));
         if(source==null)throw new IOException("Persistent preview not prepared yet");
         try(InputStream retained=source){
             if(!(retained instanceof FileInputStream))throw new IOException("Preview is not file backed");
@@ -381,7 +388,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         if(FgTeraboxClient.image(name))return true;
         if(!getContext().getPackageName().startsWith("com.asterion.nexus"))return false;
         String lower=name.toLowerCase(java.util.Locale.ROOT);
-        return renderedModelThumbnail(name)||geometryThumbnail(name)||FgEmbeddedPackagePreview.supported(name)||FgRounderSources.classify(name).matches("audio|video|pdf")||
+        return renderedModelThumbnail(name)||geometryThumbnail(name)||FgEmbeddedPackagePreview.supported(name)||FgTextPagePreview.supported(name)||FgRounderSources.classify(name).matches("audio|video|pdf")||
             lower.endsWith(".epub")||lower.endsWith(".cbz")||lower.endsWith(".cbr");
     }
 

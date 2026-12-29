@@ -80,7 +80,8 @@ internal object NexusCloudArchiveExtraction {
         exact(c,d,cloud,parent,stop)
         val seen=hashSetOf<String>()
         var match:Child?=null
-        for(page in 1..100000){
+        var page=1
+        while(page>0){
             checkpoint(c,d,cloud,stop)
             val rows=cloud.listPage(parent.path,page)
             for(i in 0 until rows.length()){
@@ -100,8 +101,9 @@ internal object NexusCloudArchiveExtraction {
             if(rows.length()<FgTeraboxClient.pageSize()){
                 exact(c,d,cloud,parent,stop);return match
             }
+            page=Math.addExact(page,1)
         }
-        error("Destination listing is incomplete")
+        error("Destination directory exceeded the provider page address space")
     }
     private fun directory(c:Context,d:Destination,cloud:FgTeraboxClient,parent:Folder,name:String,path:String,
                           file:AtomicFile,resume:Boolean,stop:AtomicBoolean):Folder{
@@ -140,15 +142,17 @@ internal object NexusCloudArchiveExtraction {
     }
     internal data class ScopedPlan(val directories:List<String>,val files:List<NexusArchiveSession.Member>)
     internal fun scopedPlan(plan:NexusArchiveSession.Plan,member:NexusArchiveFolderExtraction.MemberPin?):ScopedPlan =
-        if(member==null)ScopedPlan(NexusArchiveFolderExtraction.orderedDirectories(plan.directories),plan.files)
+        if(member==null)ScopedPlan(if(plan.paged)plan.directories else NexusArchiveFolderExtraction.orderedDirectories(plan.directories),plan.files)
         else ScopedPlan(member.ancestors(plan),listOf(member.select(plan)))
 
     private fun validatePlan(plan:ScopedPlan,root:String){
-        for(path in plan.directories+plan.files.map{it.originalPath}){
+        fun validatePath(path:String){
             var parent=root
             for(part in path.split('/'))parent=childPath(parent,part)
         }
+        for(path in plan.directories)validatePath(path)
         for(member in plan.files){
+            validatePath(member.originalPath)
             val name=member.originalPath.substringAfterLast('/')
             check(NduTeraboxClient.safeFileName(name)==name){"TeraBox cannot retain the exact filename: "+member.originalPath}
         }
@@ -159,11 +163,11 @@ internal object NexusCloudArchiveExtraction {
      * Keep their independent exact-object receipt in the extraction journal.
      * Never enqueue fictitious bytes or declare success from create alone. */
     private fun materializeEmpty(c:Context,source:NexusArchiveSource.Lease,d:Destination,cloud:FgTeraboxClient,
-        folder:Folder,member:NexusArchiveSession.Member,session:NexusArchiveSession,siblingNames:Set<String>,
+        folder:Folder,member:NexusArchiveSession.Member,session:NexusArchiveSession,siblingName:(String)->Boolean,
         scratch:File,file:AtomicFile,identity:String,stop:AtomicBoolean):Boolean{
         val name=member.originalPath.substringAfterLast('/')
         val stageName=NexusCloudPublication.pinnedStageName(folder.id,EMPTY_SHA,name)
-        check(fold(stageName) !in siblingNames){"Archive member conflicts with the exact publication staging name"}
+        check(!siblingName(fold(stageName))){"Archive member conflicts with the exact publication staging name"}
         val target=childPath(folder.path,name)
         val stage=childPath(folder.path,stageName)
         val proof=session.stageOne(member,scratch,stop::get)
@@ -244,11 +248,11 @@ internal object NexusCloudArchiveExtraction {
     }
 
     private fun materialize(c:Context,source:NexusArchiveSource.Lease,d:Destination,cloud:FgTeraboxClient,
-        folder:Folder,member:NexusArchiveSession.Member,session:NexusArchiveSession,siblingNames:Set<String>,
+        folder:Folder,member:NexusArchiveSession.Member,session:NexusArchiveSession,siblingName:(String)->Boolean,
         scratch:File,file:AtomicFile,job:String,stop:AtomicBoolean):Boolean{
         val registry=NexusRegistry(c);val name=member.originalPath.substringAfterLast('/')
         val identity="nexus-cloud-archive/1:"+job+":"+member.originalPath
-        if(member.length==0L)return materializeEmpty(c,source,d,cloud,folder,member,session,siblingNames,scratch,file,identity,stop)
+        if(member.length==0L)return materializeEmpty(c,source,d,cloud,folder,member,session,siblingName,scratch,file,identity,stop)
         val old=read(file)
         if(old!=null)check(old.getString("path")==member.originalPath&&old.getString("identity")==identity&&
             old.getString("folder")==folder.path&&old.getLong("folderId")==folder.id&&old.getLong("bytes")==member.length&&
@@ -280,7 +284,7 @@ internal object NexusCloudArchiveExtraction {
             try{
                 check(savedSha==null||savedSha==verified.sha256){"Archive member proof changed"}
                 val stageName=NexusCloudPublication.pinnedStageName(folder.id,verified.sha256,name)
-                check(fold(stageName) !in siblingNames){"Archive member conflicts with the exact publication staging name"}
+                check(!siblingName(fold(stageName))){"Archive member conflicts with the exact publication staging name"}
                 val row=retained?:JSONObject().put("path",member.originalPath).put("identity",identity)
                     .put("folder",folder.path).put("folderId",folder.id).put("bytes",member.length).put("crc",member.crc)
                     .put("sha",verified.sha256).put("state","VERIFIED_MEMBER")
@@ -303,7 +307,7 @@ internal object NexusCloudArchiveExtraction {
         val row=checkNotNull(retained)
         check(row.getString("sha")==registered.sha256&&registered.displayName==name)
         val stageName=NexusCloudPublication.pinnedStageName(folder.id,registered.sha256,name)
-        check(fold(stageName) !in siblingNames){"Archive member conflicts with the exact publication staging name"}
+        check(!siblingName(fold(stageName))){"Archive member conflicts with the exact publication staging name"}
         row.put("location",registered.locationId).put("state","REGISTERED");write(file,row)
         exact(c,d,cloud,folder,stop);source.authority(stop)
         NexusCloudPublication.withArtworkIntakeLock(c){
@@ -347,10 +351,48 @@ internal object NexusCloudArchiveExtraction {
                 try{
                     NexusArchiveSource.open(c,selection.uri,selection.title,selection.mime,stop).use{source->
                         check(NexusArchiveSource.same(selection,source.selection)){"Archive changed since selection"}
-                        NexusArchiveSession.open(source.file,stop::get).use{session->
+                        NexusArchiveSession.openPaged(c,source.file,stop::get).use{session->
                             val plan=scopedPlan(session.plan,member);validatePlan(plan,childPath(parent.path,name))
                             source.verifyCurrent(stop);exact(c,d,cloud,parent,stop);write(manifest,j)
                             val output=directory(c,d,cloud,parent,name,"",record(dir,"directory",""),prior!=null,stop)
+                            if(session.plan.paged&&member==null){
+                                fun folderAt(path:String):Folder{
+                                    if(path.isEmpty())return output
+                                    val row=read(record(dir,"directory",path))?:error("Missing retained cloud archive parent")
+                                    check(row.getString("path")==path&&row.getString("state")=="BOUND"){"Retained TeraBox folder identity changed"}
+                                    var target=output.path;for(part in path.split('/'))target=childPath(target,part)
+                                    check(row.getString("target")==target){"Retained TeraBox path changed"}
+                                    return Folder(target,row.getLong("id"))
+                                }
+                                var processed=0;var accepted=0
+                                val total=Math.addExact(plan.directories.size,plan.files.size)
+                                for(path in plan.directories){
+                                    source.authority(stop)
+                                    val base=folderAt(path.substringBeforeLast('/',""))
+                                    directory(c,d,cloud,base,path.substringAfterLast('/'),path,record(dir,"directory",path),prior!=null,stop)
+                                    progress(++processed,total)
+                                }
+                                for(entry in plan.files){
+                                    source.authority(stop)
+                                    val parentPath=entry.originalPath.substringBeforeLast('/',"")
+                                    val target=folderAt(parentPath)
+                                    if(materialize(c,source,d,cloud,target,entry,session,
+                                        {folded->session.plan.childName(parentPath,folded)},scratch,
+                                        record(dir,"member",entry.originalPath),id,stop))accepted++
+                                    progress(++processed,total)
+                                    if(processed%8==0)NduCloudScheduler.requestImmediate(c)
+                                }
+                                exact(c,d,cloud,output,stop)
+                                for(path in plan.directories)exact(c,d,cloud,folderAt(path),stop)
+                                source.verifyCurrent(stop)
+                                val pending=plan.files.size-accepted
+                                val folders=Math.addExact(plan.directories.size,1)
+                                j.put("state",if(pending==0)"READBACK_RECORDED" else "QUEUED")
+                                    .put("files",plan.files.size).put("folders",folders)
+                                    .put("verified",accepted).put("queued",pending).put("rootId",output.id)
+                                write(manifest,j);NduCloudScheduler.requestImmediate(c)
+                                return Summary(plan.files.size,folders,accepted)
+                            }
                             val folders=hashMapOf("" to output)
                             val names=hashMapOf<String,MutableSet<String>>()
                             for(path in plan.directories)names.getOrPut(path.substringBeforeLast('/',"")){hashSetOf()}
@@ -358,7 +400,7 @@ internal object NexusCloudArchiveExtraction {
                             for(member in plan.files)names.getOrPut(member.originalPath.substringBeforeLast('/',"")){hashSetOf()}
                                 .add(fold(member.originalPath.substringAfterLast('/')))
                             var processed=0;var accepted=0
-                            val total=plan.directories.size+plan.files.size
+                            val total=Math.addExact(plan.directories.size,plan.files.size)
                             for(path in plan.directories){
                                 source.authority(stop)
                                 val base=folders.getValue(path.substringBeforeLast('/',""))
@@ -370,7 +412,7 @@ internal object NexusCloudArchiveExtraction {
                                 source.authority(stop)
                                 val base=member.originalPath.substringBeforeLast('/',"")
                                 val target=folders.getValue(base)
-                                if(materialize(c,source,d,cloud,target,member,session,names[base].orEmpty(),
+                                if(materialize(c,source,d,cloud,target,member,session,{folded->folded in names[base].orEmpty()},
                                     scratch,record(dir,"member",member.originalPath),id,stop))accepted++
                                 progress(++processed,total)
                                 if(processed%8==0)NduCloudScheduler.requestImmediate(c)

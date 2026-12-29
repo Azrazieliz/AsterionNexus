@@ -33,6 +33,17 @@ final class NexusArchiveInspection {
         List<Row> visible=new ArrayList<>(PAGE);
         final String needle=searchForm(query.trim());
         int next=-1;
+        if(plan.paged){
+            if(cancelled.getAsBoolean())return new Page(List.of(),-1);
+            List<NexusZipExtraction.Roster.Row> page=plan.inspectionPage(start,filter,needle,PAGE+1);
+            for(var row:page){
+                if(cancelled.getAsBoolean())return new Page(List.of(),-1);
+                if(visible.size()==PAGE){next=row.position();break;}
+                visible.add(new Row(literal(row.path()),row.folder(),row.length(),row.folder()?null:
+                    new NexusArchiveFolderExtraction.MemberPin(plan.format,row.path(),row.length(),row.crc())));
+            }
+            return new Page(List.copyOf(visible),next);
+        }
         for(int i=start;i<total;i++){
             if(cancelled.getAsBoolean())return new Page(List.of(),-1);
             final boolean folder=i<plan.directories.size();
@@ -69,6 +80,10 @@ final class NexusArchiveInspection {
 
     static void show(Activity activity,NexusArchiveSession.Plan plan,Executor worker,Runnable extract,Runnable flat,
                      Consumer<NexusArchiveFolderExtraction.MemberPin> selected){
+        show(activity,plan,worker,extract,flat,selected,()->{});
+    }
+    static void show(Activity activity,NexusArchiveSession.Plan plan,Executor worker,Runnable extract,Runnable flat,
+                     Consumer<NexusArchiveFolderExtraction.MemberPin> selected,Runnable release){
         LinearLayout body=new LinearLayout(activity);
         body.setPadding(dp(activity,18),dp(activity,8),dp(activity,18),0);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -114,7 +129,12 @@ final class NexusArchiveInspection {
                 String key=query;
                 previous.setEnabled(false);next.setEnabled(false);list.setEnabled(false);status.setText("Reading member paths…");
                 worker.execute(()->{
-                    Page result=page(plan,start,selection,key,()->generation.get()!=request);
+                    Page result;
+                    try(java.io.Closeable borrow=plan.retain()){
+                        result=page(plan,start,selection,key,()->generation.get()!=request);
+                    }catch(Exception unavailable){
+                        activity.runOnUiThread(()->{if(generation.get()==request&&dialog.isShowing())status.setText("Archive roster unavailable");});return;
+                    }
                     activity.runOnUiThread(()->{
                         if(generation.get()!=request||!dialog.isShowing()||activity.isDestroyed())return;
                         forward=result.next();
@@ -156,7 +176,7 @@ final class NexusArchiveInspection {
             }
         }
         Navigation navigation=new Navigation();
-        dialog.setOnDismissListener(ignored->generation.incrementAndGet());
+        dialog.setOnDismissListener(ignored->{generation.incrementAndGet();release.run();});
         find.setOnClickListener(v->navigation.reset());
         search.setOnEditorActionListener((v,action,event)->{
             if(action!=EditorInfo.IME_ACTION_SEARCH)return false;

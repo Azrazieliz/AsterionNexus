@@ -324,6 +324,40 @@ public final class NexusSpreadsheetStream implements Closeable {
         }
         return h.append("</table></html>").toString();
     }
+    /** Raster of the actual top-left visible portion of the first ordinary
+     * reading page. Fixed viewport dimensions do not restrict source rows,
+     * columns, cells or projection size. No formula execution or new value. */
+    public synchronized android.graphics.Bitmap firstPreview()throws IOException{
+        Page p=page(0);final int width=720,height=960,margin=28,top=88,rowHeight=43,colWidth=150,rowHead=58;
+        final int rows=(height-top-margin)/rowHeight-1,cols=(width-margin*2-rowHead)/colWidth;
+        long lastRow=Math.min(p.lastRow,p.firstRow+rows-1),lastCol=Math.min(p.lastCol,p.firstCol+cols-1);
+        android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(width,height,android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas canvas=new android.graphics.Canvas(bitmap);canvas.drawColor(android.graphics.Color.rgb(249,249,245));
+        android.text.TextPaint ink=new android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        ink.setTextSize(20);ink.setColor(android.graphics.Color.rgb(38,45,54));
+        android.graphics.Paint grid=new android.graphics.Paint();grid.setColor(android.graphics.Color.rgb(177,185,194));
+        canvas.drawText("SPREADSHEET · STORED CELLS",margin,36,ink);
+        canvas.drawText(android.text.TextUtils.ellipsize(p.name,ink,width-2*margin,android.text.TextUtils.TruncateAt.END).toString(),margin,64,ink);
+        int right=margin+rowHead+(int)(lastCol-p.firstCol+1)*colWidth,bottom=top+(int)(lastRow-p.firstRow+2)*rowHeight;
+        for(int y=top;y<=bottom;y+=rowHeight)canvas.drawLine(margin,y,right,y,grid);
+        canvas.drawLine(margin,top,margin,bottom,grid);
+        for(int x=margin+rowHead;x<=right;x+=colWidth)canvas.drawLine(x,top,x,bottom,grid);
+        for(long col=p.firstCol;col<=lastCol;col++)canvas.drawText(column(col),margin+rowHead+(col-p.firstCol)*colWidth+6,top+29,ink);
+        for(long row=p.firstRow;row<=lastRow;row++)canvas.drawText(android.text.TextUtils.ellipsize(Long.toString(row),ink,rowHead-9,android.text.TextUtils.TruncateAt.END).toString(),margin+4,top+(row-p.firstRow+1)*rowHeight+29,ink);
+        boolean actual=false;
+        try(Cursor cur=db.rawQuery("SELECT r,c,txt,f FROM cell WHERE s=? AND r BETWEEN ? AND ? AND c BETWEEN ? AND ? ORDER BY r,c",new String[]{Integer.toString(p.sheet),Long.toString(p.firstRow),Long.toString(lastRow),Long.toString(p.firstCol),Long.toString(lastCol)})){
+            while(cur.moveToNext()){
+                active();String value=cur.getString(2),formula=cur.getString(3);
+                if(value.isEmpty()&&!formula.isEmpty())value="="+formula;
+                if(value.isBlank())continue;actual=true;
+                String visible=value.replace('\n',' ').replace('\r',' ');
+                visible=android.text.TextUtils.ellipsize(visible,ink,colWidth-12,android.text.TextUtils.TruncateAt.END).toString();
+                float x=margin+rowHead+(cur.getLong(1)-p.firstCol)*colWidth+6,y=top+(cur.getLong(0)-p.firstRow+1)*rowHeight+29;
+                canvas.drawText(visible,x,y,ink);
+            }
+        }catch(Exception e){bitmap.recycle();throw e;}
+        if(!actual){bitmap.recycle();return null;}return bitmap;
+    }
     @Override public synchronized void close()throws IOException{
         if(closed)return;closed=true;sharedCache.evictAll();try{if(transaction){db.endTransaction();transaction=false;}cells.close();blocks.close();strings.close();sheets.close();pages.close();db.close();}
         finally{scratch.close();}

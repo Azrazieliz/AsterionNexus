@@ -341,11 +341,12 @@ import kotlinx.coroutines.runInterruptible
                 }
                 val modelEpoch=NexusMediaPreviews.modelEpoch(title)
                 val modelPreview by key(account,row.source.inventory,e.ordinal,modelEpoch){produceState<Bitmap?>(null,account,row.source.inventory,e.ordinal,modelEpoch){
-                    if(account!=null&&row.source.kind=="terabox"&&e.fsId>0&&NexusFilamentPreview.supports(title)){
+                    if(account!=null&&row.source.kind=="terabox"&&e.fsId>0&&(NexusFilamentPreview.supports(title)||NexusTextPagePreview.supports(title))){
+                        val uri=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account,e.path,e.bytes)
                         value=runInterruptible(Dispatchers.IO){
-                            val uri=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account,e.path,e.bytes)
                             NexusMediaPreviews.cachedCloudDisk(c,uri,size=e.bytes,modified=modified,objectId=e.fsId.toString())
                         }
+                        if(value==null)NexusMediaPreviews.awaitPrepared(c,uri,false,e.bytes,modified,e.fsId.toString()){value=it}
                     }
                 }
                 }

@@ -162,7 +162,9 @@ public final class NexusZipExtraction {
         long end=data+c.packed;
         return trailing?descriptor(r,end,directory,c,wide):end;
     }
-    private static Directory checkDirectory(File archive,BooleanSupplier cancelled)throws IOException{
+    @FunctionalInterface private interface CentralSink{void accept(Central record,long ordinal)throws IOException;}
+    private record Scan(long count,long offset,Charset charset){}
+    private static Scan scanDirectory(File archive,BooleanSupplier cancelled,boolean memory,CentralSink sink)throws IOException{
         require(archive.isFile()&&archive.length()>=22,"ZIP source is incomplete or missing");
         try(RandomAccessFile r=new RandomAccessFile(archive,"r")){
             long length=r.length();int tailBytes=(int)Math.min(length,65557L);
@@ -193,13 +195,12 @@ public final class NexusZipExtraction {
                     (offset==U32MAX||offset==fullOffset),"ZIP and ZIP64 directory records disagree");
                 count=fullCount;diskCount=fullDisk;size=fullSize;offset=fullOffset;directoryEnd=z;
             }
-            require(count==diskCount&&count>0&&count<=MAX_ENTRIES&&size<=MAX_DIRECTORY,
+            require(count==diskCount&&count>0&&(!memory||count<=MAX_ENTRIES&&size<=MAX_DIRECTORY),
                 "ZIP directory exceeds the supported metadata budget");
-            require(offset>=0&&offset<=directoryEnd&&size==directoryEnd-offset&&size>=46L*count,
+            require(offset>=0&&offset<=directoryEnd&&size==directoryEnd-offset&&count<=size/46L,
                 "ZIP central directory bounds invalid");
-            List<Central> rows=new ArrayList<>((int)count);
             long at=offset;boolean legacy=false;
-            for(int i=0;i<count;i++){
+            for(long i=0;i<count;i++){
                 interrupt(cancelled);
                 byte[] h=read(r,at,46,directoryEnd);
                 require(u32(h,0)==0x02014b50L,"Invalid central directory header");
@@ -219,20 +220,25 @@ public final class NexusZipExtraction {
                     kind=(int)((u32(h,38)>>>16)&0170000);
                     require(kind==0||kind==0100000||kind==0040000,"ZIP contains a symbolic link or special file");
                 }
-                rows.add(new Central(raw,flags,method,values[0],values[1],u32(h,16),values[2],kind));
+                sink.accept(new Central(raw,flags,method,values[0],values[1],u32(h,16),values[2],kind),i);
                 at=metadata+name+extra+comment;
             }
             require(at==directoryEnd,"Unexpected central directory data");
-            // Reject local-header aliases and overlapping member payloads.
+            return new Scan(count,offset,legacy?LEGACY:StandardCharsets.UTF_8);
+        }
+    }
+    private static Directory checkDirectory(File archive,BooleanSupplier cancelled)throws IOException{
+        List<Central> rows=new ArrayList<>();
+        Scan scan=scanDirectory(archive,cancelled,true,(record,ordinal)->rows.add(record));
+        try(RandomAccessFile r=new RandomAccessFile(archive,"r")){
             List<Central> order=new ArrayList<>(rows);order.sort(Comparator.comparingLong(c->c.local));
             long priorEnd=0;
             for(Central c:order){
-                interrupt(cancelled);
-                require(c.local>=priorEnd,"Overlapping ZIP member records");
-                priorEnd=localEnd(r,c,offset);
+                interrupt(cancelled);require(c.local>=priorEnd,"Overlapping ZIP member records");
+                priorEnd=localEnd(r,c,scan.offset());
             }
-            return new Directory(rows,legacy?LEGACY:StandardCharsets.UTF_8);
         }
+        return new Directory(rows,scan.charset());
     }
     static String safePath(String raw,boolean directory)throws IOException{
         require(raw!=null&&!raw.isEmpty()&&raw.length()<=1024,"Invalid ZIP member name");
@@ -342,6 +348,237 @@ public final class NexusZipExtraction {
                 return new Verified(entry,output,sha.toString());
             }catch(IOException|RuntimeException e){output.delete();throw e;}
         }
+    }
+    /** Exact disk-backed extraction roster used by the explicit production
+     * operations. The older byte/list compatibility API remains available
+     * to bounded callers; this one never materializes the central directory,
+     * collision sets, member roster or ZIP decoder index in Java/native heap. */
+    public record PagedEntry(int ordinal,String path,String originalPath,long length,long crc,long packed,int method,long data){}
+    public record PagedVerified(PagedEntry entry,File file,String sha256){}
+    public static final class Roster implements Closeable{
+        private final NexusSpreadsheetStream.Scratch scratch;
+        private final android.database.sqlite.SQLiteDatabase db;
+        private int refs=1,files,dirs;private long bytes;
+        private Roster(android.content.Context c)throws IOException{
+            scratch=new NexusSpreadsheetStream.Scratch(c,"zip-extraction-rosters");
+            android.database.sqlite.SQLiteDatabase opened=null;
+            try{
+                opened=android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(new File(scratch.directory,"roster.sqlite"),null);
+                opened.execSQL("PRAGMA temp_store=FILE");opened.execSQL("PRAGMA cache_size=-4096");
+                opened.execSQL("CREATE TABLE raw(seq INTEGER PRIMARY KEY,name BLOB NOT NULL,flags INTEGER NOT NULL,method INTEGER NOT NULL,"+
+                    "bytes INTEGER NOT NULL,packed INTEGER NOT NULL,crc INTEGER NOT NULL,local_off INTEGER UNIQUE NOT NULL,kind INTEGER NOT NULL,data_off INTEGER)");
+                opened.execSQL("CREATE TABLE node(k TEXT PRIMARY KEY,path TEXT NOT NULL,folder INTEGER NOT NULL,explicit INTEGER NOT NULL,"+
+                    "depth INTEGER NOT NULL,parent TEXT NOT NULL,leaf TEXT NOT NULL)");
+                opened.execSQL("CREATE INDEX node_parent ON node(parent,leaf)");
+                opened.execSQL("CREATE UNIQUE INDEX node_path ON node(path)");
+                opened.execSQL("CREATE TABLE file_order(ord INTEGER PRIMARY KEY,seq INTEGER UNIQUE NOT NULL,path TEXT UNIQUE NOT NULL,original TEXT UNIQUE NOT NULL)");
+                opened.execSQL("CREATE TABLE directory_order(ord INTEGER PRIMARY KEY,path TEXT UNIQUE NOT NULL)");
+            }catch(RuntimeException failure){if(opened!=null)opened.close();scratch.close();throw new IOException("Cannot create private ZIP extraction roster",failure);}
+            db=opened;
+        }
+        public synchronized Closeable retain()throws IOException{
+            require(refs>0,"Archive member roster closed");refs++;
+            return new Closeable(){boolean released;public void close()throws IOException{if(!released){released=true;Roster.this.close();}}};
+        }
+        @Override public synchronized void close()throws IOException{
+            if(refs<1)return;if(--refs==0)try{db.close();}finally{scratch.close();}
+        }
+        private void space()throws IOException{NexusSpreadsheetStream.available(scratch.directory);}
+        private static Central central(android.database.Cursor row,int first){
+            return new Central(row.getBlob(first),row.getInt(first+1),row.getInt(first+2),row.getLong(first+3),
+                row.getLong(first+4),row.getLong(first+5),row.getLong(first+6),row.getInt(first+7));
+        }
+        private void build(File source,BooleanSupplier stop)throws IOException{
+            android.database.sqlite.SQLiteStatement insert=db.compileStatement("INSERT INTO raw(seq,name,flags,method,bytes,packed,crc,local_off,kind) VALUES(?,?,?,?,?,?,?,?,?)");
+            Scan scan;boolean[] transaction={false};
+            try{
+                db.beginTransactionNonExclusive();transaction[0]=true;
+                scan=scanDirectory(source,stop,false,(record,ordinal)->{
+                    insert.bindLong(1,ordinal);insert.bindBlob(2,record.name);insert.bindLong(3,record.flags);insert.bindLong(4,record.method);
+                    insert.bindLong(5,record.length);insert.bindLong(6,record.packed);insert.bindLong(7,record.crc);insert.bindLong(8,record.local);insert.bindLong(9,record.kind);
+                    insert.executeInsert();if((ordinal&511)==511){db.setTransactionSuccessful();db.endTransaction();transaction[0]=false;space();db.beginTransactionNonExclusive();transaction[0]=true;}
+                });
+                db.setTransactionSuccessful();db.endTransaction();transaction[0]=false;
+            }catch(android.database.sqlite.SQLiteException failure){throw new IOException("Invalid duplicate ZIP member or unavailable roster workspace",failure);}
+            finally{if(transaction[0])db.endTransaction();insert.close();}
+            // Full local-header/data-descriptor validation in offset order
+            // rejects aliases/overlap before any destination action.
+            try(RandomAccessFile original=new RandomAccessFile(source,"r")){
+                db.beginTransactionNonExclusive();
+                try(android.database.Cursor row=db.rawQuery("SELECT seq,name,flags,method,bytes,packed,crc,local_off,kind FROM raw ORDER BY local_off",null)){
+                    long priorEnd=0,seen=0;
+                    while(row.moveToNext()){
+                        interrupt(stop);Central record=central(row,1);
+                        require(record.local>=priorEnd,"Overlapping ZIP member records");
+                        priorEnd=localEnd(original,record,scan.offset());
+                        byte[] header=read(original,record.local,30,scan.offset());
+                        long data=record.local+30L+u16(header,26)+u16(header,28);
+                        db.execSQL("UPDATE raw SET data_off=? WHERE seq=?",new Object[]{data,row.getLong(0)});
+                        if((++seen&511)==0)space();
+                    }
+                    require(seen==scan.count(),"ZIP roster count changed");db.setTransactionSuccessful();
+                }finally{db.endTransaction();}
+            }
+            db.beginTransactionNonExclusive();
+            try(android.database.Cursor row=db.rawQuery("SELECT seq,name,flags,method,bytes,packed,crc,local_off,kind FROM raw ORDER BY seq",null)){
+                long seen=0,total=0;
+                while(row.moveToNext()){
+                    interrupt(stop);Central raw=central(row,1);
+                    String decoded=decode(raw.name,(raw.flags&0x800)!=0?StandardCharsets.UTF_8:scan.charset());
+                    boolean folder=decoded.endsWith("/");
+                    String path=safePath(decoded,folder);
+                    for(int slash=path.indexOf('/');slash>=0;slash=path.indexOf('/',slash+1))node(path.substring(0,slash),true,false);
+                    if(folder){
+                        require(raw.length==0&&raw.crc==0&&raw.kind!=0100000,"Invalid ZIP directory member");node(path,true,true);
+                    }else{
+                        require(raw.kind!=0040000,"ZIP file/directory collision");node(path,false,true);
+                        long ratio=raw.packed>Long.MAX_VALUE/200L?Long.MAX_VALUE:raw.packed*200L;
+                        require(raw.length>=0&&raw.length<=Math.max(1024L*1024,ratio),"ZIP expansion ratio exceeded");
+                        require(raw.length<=Long.MAX_VALUE-total,"ZIP expanded extent overflow");total+=raw.length;
+                        if(files==Integer.MAX_VALUE)throw new IOException("Archive exceeds the extraction ordinal address space");
+                        db.execSQL("INSERT INTO file_order(ord,seq,path,original) VALUES(?,?,?,?)",
+                            new Object[]{files++,row.getLong(0),Normalizer.normalize(path,Normalizer.Form.NFC),path});
+                    }
+                    if((++seen&511)==0)space();
+                }
+                require(seen==scan.count(),"ZIP member roster changed");bytes=total;
+                db.execSQL("INSERT INTO directory_order(ord,path) SELECT NULL,path FROM node WHERE folder=1 ORDER BY depth,path");
+                try(android.database.Cursor count=db.rawQuery("SELECT count(*) FROM directory_order",null)){
+                    count.moveToFirst();dirs=Math.toIntExact(count.getLong(0));
+                }
+                require(files>0||dirs>0,"ZIP has no extractable members");space();db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }
+        private void node(String path,boolean folder,boolean explicit)throws IOException{
+            String key=collisionKey(path);
+            try(android.database.Cursor existing=db.rawQuery("SELECT path,folder,explicit FROM node WHERE k=?",new String[]{key})){
+                if(existing.moveToFirst()){
+                    require(folder&&existing.getInt(1)==1&&existing.getString(0).equals(path),"Duplicate or colliding ZIP file/directory");
+                    if(explicit){require(existing.getInt(2)==0,"Duplicate explicit ZIP member");db.execSQL("UPDATE node SET explicit=1 WHERE k=?",new Object[]{key});}
+                    return;
+                }
+            }
+            int slash=path.lastIndexOf('/');String parent=slash<0?"":path.substring(0,slash),leaf=slash<0?path:path.substring(slash+1);
+            int depth=0;for(int i=0;i<path.length();i++)if(path.charAt(i)=='/')depth++;
+            db.execSQL("INSERT INTO node(k,path,folder,explicit,depth,parent,leaf) VALUES(?,?,?,?,?,?,?)",
+                new Object[]{key,path,folder?1:0,explicit?1:0,depth,parent,collisionKey(leaf)});
+        }
+        public int fileCount(){return files;}public int directoryCount(){return dirs;}public long bytes(){return bytes;}
+        private static PagedEntry entry(android.database.Cursor c){
+            return new PagedEntry(c.getInt(0),c.getString(1),c.getString(2),c.getLong(3),c.getLong(4),c.getLong(5),c.getInt(6),c.getLong(7));
+        }
+        private static final String FILE="SELECT f.ord,f.path,f.original,r.bytes,r.crc,r.packed,r.method,r.data_off FROM file_order f JOIN raw r ON r.seq=f.seq ";
+        public synchronized PagedEntry file(int ordinal){
+            if(ordinal<0||ordinal>=files)throw new IndexOutOfBoundsException();
+            try(android.database.Cursor row=db.rawQuery(FILE+"WHERE f.ord=?",new String[]{Integer.toString(ordinal)})){
+                if(!row.moveToFirst())throw new IllegalStateException("Missing archive member");return entry(row);
+            }
+        }
+        public synchronized PagedEntry find(String path){
+            try(android.database.Cursor row=db.rawQuery(FILE+"WHERE f.original=?",new String[]{path})){return row.moveToFirst()?entry(row):null;}
+        }
+        public synchronized String directory(int ordinal){
+            if(ordinal<0||ordinal>=dirs)throw new IndexOutOfBoundsException();
+            try(android.database.Cursor row=db.rawQuery("SELECT path FROM directory_order WHERE ord=?",new String[]{Integer.toString(ordinal+1)})){
+                if(!row.moveToFirst())throw new IllegalStateException("Missing archive directory");return row.getString(0);
+            }
+        }
+        public record Row(int position,String path,boolean folder,long length,long crc){}
+        /** Return the existing inspection order (folders then central file
+         * order) by keyset position. Search is against the same normalized
+         * collision/identity key; do not loop through one SQL query per row. */
+        public synchronized List<Row> page(int start,int filter,String needle,int limit){
+            int total=Math.addExact(files,dirs);
+            if(start<0||start>total||filter<0||filter>2||limit<1||limit>256)throw new IllegalArgumentException("Invalid archive page");
+            ArrayList<Row> result=new ArrayList<>(limit);
+            if(filter!=1&&start<dirs){
+                try(android.database.Cursor row=db.rawQuery("SELECT d.ord-1,d.path FROM directory_order d JOIN node n ON n.path=d.path "+
+                    "WHERE d.ord>? AND instr(n.k,?)>0 ORDER BY d.ord LIMIT ?",
+                    new String[]{Integer.toString(start),needle,Integer.toString(limit)})){
+                    while(row.moveToNext())result.add(new Row(row.getInt(0),row.getString(1),true,0,0));
+                }
+            }
+            if(filter!=2&&result.size()<limit){
+                try(android.database.Cursor row=db.rawQuery("SELECT f.ord,f.original,r.bytes,r.crc FROM file_order f JOIN raw r ON r.seq=f.seq "+
+                    "JOIN node n ON n.path=f.original WHERE f.ord>=? AND instr(n.k,?)>0 ORDER BY f.ord LIMIT ?",
+                    new String[]{Integer.toString(Math.max(0,start-dirs)),needle,Integer.toString(limit-result.size())})){
+                    while(row.moveToNext())result.add(new Row(Math.addExact(dirs,row.getInt(0)),row.getString(1),false,row.getLong(2),row.getLong(3)));
+                }
+            }
+            return result;
+        }
+        public synchronized boolean allNonempty(){
+            if(files==0)return false;
+            try(android.database.Cursor row=db.rawQuery("SELECT 1 FROM file_order f JOIN raw r ON r.seq=f.seq WHERE r.bytes=0 LIMIT 1",null)){
+                return !row.moveToFirst();
+            }
+        }
+        public synchronized boolean contains(String path,boolean folder){
+            try(android.database.Cursor row=db.rawQuery("SELECT path,folder FROM node WHERE k=?",new String[]{collisionKey(path)})){
+                return row.moveToFirst()&&row.getString(0).equals(path)&&(row.getInt(1)!=0)==folder;
+            }
+        }
+        public synchronized int childCount(String parent){
+            try(android.database.Cursor row=db.rawQuery("SELECT count(*) FROM node WHERE parent=?",new String[]{parent})){
+                row.moveToFirst();return row.getInt(0);
+            }
+        }
+        public synchronized boolean childName(String parent,String folded){
+            try(android.database.Cursor row=db.rawQuery("SELECT 1 FROM node WHERE parent=? AND leaf=? LIMIT 1",new String[]{parent,folded})){
+                return row.moveToFirst();
+            }
+        }
+    }
+    public static final class PagedSession implements Closeable{
+        public final Roster roster;private final RandomAccessFile source;private boolean closed;
+        private PagedSession(android.content.Context c,File archive,BooleanSupplier stop)throws IOException{
+            Roster plan=new Roster(c);RandomAccessFile file=null;
+            try{plan.build(archive,stop);file=new RandomAccessFile(archive,"r");}
+            catch(IOException|RuntimeException|OutOfMemoryError failure){if(file!=null)file.close();plan.close();throw failure;}
+            roster=plan;source=file;
+        }
+        private InputStream packed(PagedEntry member)throws IOException{
+            source.seek(member.data());
+            return new InputStream(){
+                long left=member.packed();
+                @Override public int read(byte[] b,int off,int n)throws IOException{
+                    if(n==0)return 0;if(left==0)return -1;int got=source.read(b,off,(int)Math.min(left,n));
+                    if(got<=0)throw new EOFException("Incomplete compressed ZIP member");left-=got;return got;
+                }
+                @Override public int read()throws IOException{byte[] b=new byte[1];return read(b,0,1)<0?-1:b[0]&255;}
+            };
+        }
+        public synchronized PagedVerified stageOne(PagedEntry expected,File staging,BooleanSupplier stop)throws IOException{
+            require(!closed&&staging.isDirectory(),"Member staging directory unavailable");
+            PagedEntry entry=roster.file(expected.ordinal());require(entry.equals(expected),"ZIP member roster changed");
+            interrupt(stop);require(entry.length()<=Math.max(0,staging.getUsableSpace()-RESERVE),"Insufficient extraction space");
+            File output=File.createTempFile("entry-",".part",staging);Inflater inflater=null;
+            try{
+                CRC32 crc=new CRC32();MessageDigest hash;
+                try{hash=MessageDigest.getInstance("SHA-256");}catch(NoSuchAlgorithmException e){throw new AssertionError(e);}
+                long total=0;InputStream compressed=packed(entry);
+                if(entry.method()==ZipEntry.DEFLATED)inflater=new Inflater(true);
+                try(InputStream input=inflater==null?compressed:new InflaterInputStream(compressed,inflater,65536);
+                    FileOutputStream out=new FileOutputStream(output)){
+                    byte[] buffer=new byte[65536];
+                    for(int n;(n=input.read(buffer))!=-1;){
+                        interrupt(stop);require(n>0&&n<=entry.length()-total,"ZIP member exceeds declared length");
+                        out.write(buffer,0,n);crc.update(buffer,0,n);hash.update(buffer,0,n);total+=n;
+                    }
+                    if(inflater!=null)require(inflater.finished()&&inflater.getBytesRead()==entry.packed(),"ZIP compressed member extent differs");
+                    out.flush();out.getFD().sync();
+                }
+                require(total==entry.length()&&crc.getValue()==entry.crc(),"ZIP member CRC or length mismatch");
+                StringBuilder sha=new StringBuilder(64);for(byte b:hash.digest())sha.append(String.format(Locale.ROOT,"%02x",b&255));
+                require(matches(output,total,sha.toString()),"Staged ZIP member readback failed");
+                return new PagedVerified(entry,output,sha.toString());
+            }catch(IOException|RuntimeException failure){output.delete();throw failure;}
+            finally{if(inflater!=null)inflater.end();}
+        }
+        @Override public synchronized void close()throws IOException{if(closed)return;closed=true;try{source.close();}finally{roster.close();}}
+    }
+    public static PagedSession openPaged(android.content.Context c,File source,BooleanSupplier stop)throws IOException{
+        return new PagedSession(c,source,stop);
     }
     /** The existing original registry accepts only nonempty files. Empty
      * archive members are still real files and are checked here for use by

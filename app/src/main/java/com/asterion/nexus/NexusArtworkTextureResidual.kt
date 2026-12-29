@@ -1,9 +1,11 @@
 package com.asterion.nexus
 
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.DataInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import kotlin.math.*
 
 /** An optional composition of the actual learned texture candidate, after
@@ -208,4 +210,138 @@ internal object NexusArtworkTextureResidual {
             .put("maximumObservedLinearCoarseError",peakLinearError).put("maximumObservedOneCodeAllowance",peakLinearAllowance)
             .put("artisticAcceptance","unreviewed")
     }
+
+    const val COOPERATION="nexus.artwork-local-learned-texture-cooperation/1"
+    data class Source(val route:String,val file:File,val sha:String)
+    private data class Area(val x:Int,val y:Int,val w:Int,val h:Int)
+    private fun readArea(input:RandomAccessFile,imageWidth:Int,area:Area,cancel:()->Unit):Array<ByteArray> =
+        Array(area.h){row->cancel();input.seek(((area.y+row).toLong()*imageWidth+area.x)*4);ByteArray(area.w*4).also(input::readFully)}
+    private fun writeArea(output:RandomAccessFile,imageWidth:Int,area:Area,rows:Array<ByteArray>,cancel:()->Unit){
+        for(y in rows.indices){cancel();output.seek(((area.y+y).toLong()*imageWidth+area.x)*4);output.write(rows[y])}
+    }
+    private fun sha(file:File,cancel:()->Unit):String{
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered(131072).use{input->val bytes=ByteArray(131072);while(true){cancel();val n=input.read(bytes);if(n<0)break;if(n>0)digest.update(bytes,0,n)}}
+        return NexusCorpusProtocol.hex(digest.digest())
+    }
+    private fun localEvidence(rows:Array<ByteArray>,width:Int,fit:Boolean):JSONObject?{
+        val height=rows.size;val horizontal=width>=height
+        val size=if(horizontal)width else height;val split=size/2
+        // The fit and held-out stencil interiors are disjoint, including
+        // their two-pixel directional support. No same-pixel pseudo holdout.
+        val from=if(fit)0 else split;val to=if(fit)split else size
+        val w=if(horizontal)to-from else width;val h=if(horizontal)height else to-from
+        if(w<5||h<5)return null
+        val evidence=NexusArtworkTextureEvidence(w,h,BooleanArray(w),BooleanArray(h));val row=ByteArray(w*4)
+        for(y in 0 until h){if(horizontal){rows[y].copyInto(row,0,from*4,to*4);evidence.append(row)}else evidence.append(rows[from+y])}
+        return evidence.receipt().takeIf{it.optDouble("visibleDirectionWeight",0.0)>0.0}
+    }
+    private fun eligible(old:JSONObject?,next:JSONObject?):Boolean = NexusArtworkTextureEvidence.compare(old,next)==true
+    private fun noLoss(old:JSONObject?,next:JSONObject?):Boolean = old!=null&&next!=null&&
+        NexusArtworkTextureEvidence.compare(old,next)!=false&&
+        abs(old.optDouble("visibleDirectionWeight")-next.optDouble("visibleDirectionWeight"))<=old.optDouble("visibleDirectionWeight")*.01
+
+    /** Local cooperation between distinct *already generated and anchored*
+     * specialist candidates. No extra generator call, enhancement stencil,
+     * interpolation of absent details or synthetic target. Full source
+     * resolution is scanned in bounded, scale-aligned work windows. A local
+     * candidate must win fit evidence and not conflict with any same-support
+     * competitor on the independently withheld half. A separate complete
+     * final raster admission still belongs to the ordinary five-pass studio. */
+    fun cooperate(parent:Source,alternatives:List<Source>,output:File,width:Int,height:Int,scale:Int,cancel:()->Unit={}):JSONObject?{
+        require(width>0&&height>0&&scale>=2&&alternatives.size>=2)
+        val sources=listOf(parent)+alternatives
+        val size=Math.multiplyExact(Math.multiplyExact(width.toLong(),height.toLong()),4L)
+        require(sources.map{it.file.canonicalFile}.distinct().size==sources.size&&output.canonicalFile !in sources.map{it.file.canonicalFile})
+        require(sources.all{it.file.isFile&&it.file.canonicalFile==it.file.absoluteFile&&it.file.length()==size&&NexusCorpusProtocol.sha.matches(it.sha)})
+        if(alternatives.map{it.sha}.distinct().size<2||alternatives.any{it.sha==parent.sha})return null
+        for(source in sources)require(sha(source.file,cancel)==source.sha){"Exact learned cooperation source changed"}
+        // A processing window, never an output or source-size limit. Its
+        // scale is derived from the signed coarse anchor and actual 5-pixel
+        // evidence, with extents further reduced by the real heap grant.
+        val memory=Runtime.getRuntime().let{it.maxMemory()-(it.totalMemory()-it.freeMemory())}
+        val sideCells=max(8,((40L+scale-1)/scale).toInt());val side=Math.multiplyExact(sideCells.toLong(),scale.toLong())
+        val tileW=min(width.toLong(),side).toInt();val tileH=min(height.toLong(),side).toInt()
+        val required=try{Math.multiplyExact(Math.multiplyExact(tileW.toLong(),tileH.toLong()),(alternatives.size.toLong()+4)*32)}catch(_:ArithmeticException){return null}
+        if(required>memory/4)return null
+        val readers=mutableListOf<RandomAccessFile>();val adopted=LongArray(alternatives.size);val changed=LongArray(alternatives.size)
+        var retained=0L;var boundaries=0L;var observed=0L;var splits=0L
+        try{for(source in sources)readers.add(RandomAccessFile(source.file,"r"));RandomAccessFile(output,"rw").use{out->out.setLength(size)
+            fun render(area:Area):Boolean{
+                val base=readArea(readers[0],width,area,cancel)
+                val candidates=alternatives.indices.map{readArea(readers[it+1],width,area,cancel)}
+                // Every source was independently anchored against this very
+                // parent. Recheck exact actual coverage even before choosing.
+                for(candidate in candidates)for(y in 0 until area.h)for(x in 0 until area.w)require(candidate[y][4*x+3]==base[y][4*x+3]){"Learned detail coverage changed"}
+                val fitBase=localEvidence(base,area.w,true);val fit=candidates.map{localEvidence(it,area.w,true)}
+                val allowed=alternatives.indices.filter{a->eligible(fitBase,fit[a])&&fit.indices.all{z->z==a||noLoss(fit[z],fit[a])}}
+                val choice=allowed.maxWithOrNull(compareBy<Int>{fit[it]!!.getDouble("coherentFineGradient")}.thenBy{-it})?:return false
+                val heldBase=localEvidence(base,area.w,false);val held=candidates.map{localEvidence(it,area.w,false)}
+                if(!eligible(heldBase,held[choice])||held.indices.any{it!=choice&&!noLoss(held[it],held[choice])})return false
+                val candidate=candidates[choice];val result=Array(area.h){base[it].clone()}
+                val desired=DoubleArray(Math.multiplyExact(Math.multiplyExact(area.w,area.h),3));val cap=Math.multiplyExact(min(area.w,scale),min(area.h,scale))
+                val group=IntArray(cap);val centered=DoubleArray(cap);val alphaCounts=IntArray(256)
+                var localChanged=0L;var localBoundary=0L
+                for(by in 0 until area.h step scale)for(bx in 0 until area.w step scale){cancel()
+                    val right=min(area.w,bx+scale);val bottom=min(area.h,by+scale)
+                    // The entire outer anchor cell is the original parent.
+                    // No two conflicting learned fields directly touch.
+                    // The next cell uses exact integer-conserving half
+                    // transfer; every interior cell keeps the learned bytes.
+                    val left=if(area.x==0)Int.MAX_VALUE else bx/scale
+                    val top=if(area.y==0)Int.MAX_VALUE else by/scale
+                    val lastX=if(area.x+area.w==width)Int.MAX_VALUE else (area.w-right)/scale
+                    val lastY=if(area.y+area.h==height)Int.MAX_VALUE else (area.h-bottom)/scale
+                    val distance=minOf(left,top,lastX,lastY);val amount=when(distance){0->0.0;1->0.5;else->1.0}
+                    if(amount==0.0){localBoundary++;continue}
+                    alphaCounts.fill(0)
+                    for(y in by until bottom)for(x in bx until right){val at=x*4;val a=code(base[y],at+3);if(a==0)continue;alphaCounts[a]++
+                        for(c in 0..2)desired[(y*area.w+x)*3+c]=code(base[y],at+c)+amount*(code(candidate[y],at+c)-code(base[y],at+c))}
+                    for(a in 1..255){if(alphaCounts[a]<2)continue
+                        var n=0;for(y in by until bottom)for(x in bx until right)if(code(base[y],4*x+3)==a)group[n++]=y*area.w+x
+                        check(n==alphaCounts[a]);for(c in 0..2)conserve(base,result,desired,group,n,c,area.w,centered)
+                    }
+                    var valid=true
+                    for(c in 0..2){var oldSum=0L;var newSum=0L;var error=0.0;var allowance=0.0
+                        for(y in by until bottom)for(x in bx until right){val at=x*4;val alpha=code(base[y],at+3);val old=code(base[y],at+c);val new=code(result[y],at+c)
+                            check(code(result[y],at+3)==alpha);oldSum+=alpha.toLong()*old;newSum+=alpha.toLong()*new
+                            val a=alpha/255.0;error+=a*(linear[new]-linear[old]);allowance+=a*max(linear[min(255,old+1)]-linear[old],linear[old]-linear[max(0,old-1)])}
+                        check(oldSum==newSum){"Cooperative coarse color anchor changed"};if(abs(error)>allowance+1e-12)valid=false
+                    }
+                    if(!valid)for(y in by until bottom)base[y].copyInto(result[y],bx*4,bx*4,right*4)
+                    for(y in by until bottom)for(x in bx until right){val at=x*4;if((0..2).any{base[y][at+it]!=result[y][at+it]})localChanged++}
+                }
+                // Independently inspect the actual quantised cooperative
+                // result including transition pixels, not the preblend arm.
+                val actualFit=localEvidence(result,area.w,true);val actualHeld=localEvidence(result,area.w,false)
+                if(localChanged==0L||!eligible(fitBase,actualFit)||!eligible(heldBase,actualHeld))return false
+                writeArea(out,width,area,result,cancel)
+                adopted[choice]++;changed[choice]+=localChanged;boundaries+=localBoundary;observed+=area.w.toLong()*area.h
+                return true
+            }
+            fun visit(area:Area){cancel();if(render(area))return
+                // Divergent or weak regional evidence can refine its spatial
+                // allocation rather than choosing an unrelated global arm.
+                // Children end at an actual parent coarse-cell boundary.
+                val splitWidth=area.w>=area.h;val extent=if(splitWidth)area.w else area.h
+                val cut=(extent/2/scale)*scale;val minimum=max(10L,scale*4L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                if(cut>=minimum&&extent-cut>=minimum){splits++
+                    if(splitWidth){visit(Area(area.x,area.y,cut,area.h));visit(Area(area.x+cut,area.y,area.w-cut,area.h))}
+                    else{visit(Area(area.x,area.y,area.w,cut));visit(Area(area.x,area.y+cut,area.w,area.h-cut))}
+                }else{writeArea(out,width,area,readArea(readers[0],width,area,cancel),cancel);retained+=area.w.toLong()*area.h}
+            }
+            var y=0;while(y<height){val h=min(tileH,height-y);var x=0;while(x<width){val w=min(tileW,width-x);visit(Area(x,y,w,h));x+=w};y+=h}
+            out.fd.sync()
+        }}finally{readers.asReversed().forEach{it.close()}}
+        check(observed+retained==width.toLong()*height&&output.length()==size)
+        // Do not call a spatial copy of one arm cooperation. Require actual
+        // contributing pixels from at least two independent learned fields.
+        if(changed.count{it>0}<2)return null
+        return JSONObject().put("schema",COOPERATION).put("parentRasterSha256",parent.sha).put("outputRasterSha256",sha(output,cancel))
+            .put("inputs",JSONArray(alternatives.indices.map{i->JSONObject().put("route",alternatives[i].route).put("rasterSha256",alternatives[i].sha).put("admittedRegions",adopted[i]).put("changedPixels",changed[i])}))
+            .put("fullResolutionPixels",observed+retained).put("locallyAdmittedPixels",observed).put("exactRetainedParentPixels",retained)
+            .put("adaptiveRegionSplits",splits).put("originalTransitionAnchorCells",boundaries).put("fitAndHeldoutStencilDisjoint",true)
+            .put("alphaAndEncodedCoarseSumsPreserved",true).put("artisticAcceptance","unreviewed")
+    }
+
 }

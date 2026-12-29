@@ -49,26 +49,29 @@ public final class NexusArchiveOperation {
         loading.setOnCancelListener(dialog->cancelled.set(true));
         loading.show();
         WORK.execute(()->{
+            Closeable retained=null;
             try{
                 NexusArchiveSource.Selection selection;
                 NexusArchiveSession.Plan plan;
                 try(NexusArchiveSource.Lease input=NexusArchiveSource.open(app,uri,name,mime,cancelled);
-                    NexusArchiveSession session=NexusArchiveSession.open(input.getFile(),cancelled::get)){
-                    selection=input.getSelection();plan=session.plan;
+                    NexusArchiveSession session=NexusArchiveSession.openPaged(app,input.getFile(),cancelled::get)){
+                    selection=input.getSelection();plan=session.plan;retained=plan.retain();
                 }
-                boolean flatAllowed=selection.getRegistered()!=null&&!plan.files.isEmpty()&&
-                    plan.files.stream().allMatch(member->member.length>0);
+                boolean flatAllowed=selection.getRegistered()!=null&&plan.allNonempty();
+                Closeable lease=retained;
                 activity.runOnUiThread(()->{
-                    if(activity.isFinishing()||activity.isDestroyed()||cancelled.get())return;
+                    if(activity.isFinishing()||activity.isDestroyed()||cancelled.get()){close(lease);return;}
                     loading.dismiss();
                     Runnable flat=flatAllowed?()->new AlertDialog.Builder(activity).setTitle("Add individual files?")
                         .setMessage("Individual nonempty files are registered and queued for TeraBox. This does not create the archive's folder layout. Use Extract to folder to preserve it.")
                         .setNegativeButton("Cancel",null).setPositiveButton("Add",(d,w)->begin(activity,selection.getRegistered())).show():null;
-                    NexusArchiveInspection.show(activity,plan,WORK,
+                    try{NexusArchiveInspection.show(activity,plan,WORK,
                         ()->NexusArchiveFolderExtraction.choose(activity,selection),flat,
-                        member->NexusArchiveFolderExtraction.chooseMember(activity,selection,member));
+                        member->NexusArchiveFolderExtraction.chooseMember(activity,selection,member),()->close(lease));}
+                    catch(RuntimeException failure){close(lease);notify(activity,"Archive unavailable",String.valueOf(failure.getMessage()));}
                 });
             }catch(Exception e){
+                close(retained);
                 activity.runOnUiThread(()->{
                     if(activity.isFinishing()||activity.isDestroyed()||cancelled.get())return;
                     loading.dismiss();
@@ -77,6 +80,7 @@ public final class NexusArchiveOperation {
             }
         });
     }
+    private static void close(Closeable lease){if(lease!=null)try{lease.close();}catch(IOException ignored){}}
     private static void begin(Activity activity,NexusRegistry.Item original){
         Context app=activity.getApplicationContext();
         AtomicBoolean cancelled=new AtomicBoolean();

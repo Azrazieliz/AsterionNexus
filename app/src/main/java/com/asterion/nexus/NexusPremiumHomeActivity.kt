@@ -2417,12 +2417,12 @@ internal object NexusContentThumbnail {
     /** Return null for absent artwork. A failed authorization or decode is not an empty cover. */
     internal fun loadChecked(context:android.content.Context,item:NexusRegistry.Item,regenerate:Boolean=false,retainedPin:Boolean=false,cachedOnly:Boolean=false):Bitmap?{
         if(!item.mime.startsWith("image/")&&!item.mime.startsWith("video/")&&!item.mime.startsWith("audio/")&&
-            !item.mime.contains("pdf")&&!item.mime.contains("comic")&&!item.mime.contains("epub")&&!NexusRarBook.supported(item.mime)&&!com.openlocal.office.core.FgEmbeddedPackagePreview.supported(item.displayName)&&!NexusMeshPreview.supports(item.displayName)&&!NexusFilamentPreview.supports(item.displayName))return null
+            !item.mime.contains("pdf")&&!item.mime.contains("comic")&&!item.mime.contains("epub")&&!NexusRarBook.supported(item.mime)&&!com.openlocal.office.core.FgEmbeddedPackagePreview.supported(item.displayName)&&!NexusMeshPreview.supports(item.displayName)&&!NexusFilamentPreview.supports(item.displayName)&&!NexusTextPagePreview.supports(item.displayName))return null
         return try{
             val selected=NexusRegistry(context).findLocation(item.locationId,item.sha256)
                 ?:throw java.io.IOException("Selected catalogue location no longer exists")
             check(selected.accountKey==item.accountKey&&selected.sourceKind==item.sourceKind)
-            if(item.sourceKind=="cloud-verified"&&NexusFilamentPreview.supports(item.displayName)){
+            if(item.sourceKind=="cloud-verified"&&(NexusFilamentPreview.supports(item.displayName)||NexusTextPagePreview.supports(item.displayName))){
                 val exact=NexusRegistry(context).exactVerifiedCloudLocation(item)?:return null
                 val indexed=com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(context,exact.account,exact.path,exact.length)?:return null
                 if(indexed.objectId!=exact.fsId.toString()||indexed.checksum!=exact.md5)return null
@@ -2447,7 +2447,10 @@ internal object NexusContentThumbnail {
             }else if(NexusMeshPreview.supports(item.displayName)){
                 NexusMeshPreview.extract(context,uri,item.displayName,item.mime,item.sha256,item.length)
             }else if(com.openlocal.office.core.FgEmbeddedPackagePreview.supported(item.displayName)){
-                com.openlocal.office.core.FgEmbeddedPackagePreview.extract(context,uri,item.displayName,item.length)
+                com.openlocal.office.core.FgEmbeddedPackagePreview.extract(context,uri,item.displayName,item.length)?:
+                    NexusTextPagePreview.extract(context,uri,item.displayName,item.mime,item.length,item,remote)
+            }else if(NexusTextPagePreview.supports(item.displayName)){
+                NexusTextPagePreview.extract(context,uri,item.displayName,item.mime,item.length,item,remote)
             }else if(item.mime.startsWith("image/")){
                 com.openlocal.office.core.FgRounderOriginalPreviews.decodePreviewSource(android.graphics.ImageDecoder.createSource(context.contentResolver,uri))
             }else if(item.mime.startsWith("video/")){

@@ -47,7 +47,7 @@ internal object NexusArchiveFolderExtraction {
         fun json()=JSONObject().put("format",format).put("path",path).put("bytes",bytes).put("crc",crc)
         fun select(plan:NexusArchiveSession.Plan):NexusArchiveSession.Member{
             require(plan.format==format)
-            return plan.files.single{it.originalPath==path&&it.length==bytes&&it.crc==crc}
+            return plan.find(path,bytes,crc)
         }
         fun ancestors(plan:NexusArchiveSession.Plan):List<String>{
             val required=linkedSetOf<String>()
@@ -113,6 +113,7 @@ internal object NexusArchiveFolderExtraction {
         if(existingReceipt?.has("id")==true){
             val id=existingReceipt.getString("id")
             exact(c,tree,parent,name,id,true,stop)
+            if(existingReceipt.optString("state")!="BOUND"){existingReceipt.put("state","BOUND");write(file,existingReceipt)}
             return id
         }
         val present=named(children(c,tree,parent,stop),name)
@@ -180,7 +181,7 @@ internal object NexusArchiveFolderExtraction {
     }
     private fun verifiedRow(file:AtomicFile,j:JSONObject,doc:NexusDeviceOrganization.Doc){
         j.put("state","VERIFIED").put("id",doc.pick.id).put("outputSize",doc.pick.size)
-            .put("modified",doc.pick.modified).put("verifiedAt",System.currentTimeMillis())
+            .put("modified",doc.pick.modified).put("outputMime",doc.pick.mime).put("verifiedAt",System.currentTimeMillis())
         write(file,j)
     }
     private fun materialize(c:Context,tree:Uri,parent:String,entry:NexusArchiveSession.Member,
@@ -316,46 +317,50 @@ internal object NexusArchiveFolderExtraction {
                 try{
                     NexusArchiveSource.open(c,selection.uri,selection.title,selection.mime,stop).use{source->
                         check(NexusArchiveSource.same(selection,source.selection)){"Archive changed since selection; reopen its contents"}
-                        NexusArchiveSession.open(source.file,stop::get).use{session->
+                        NexusArchiveSession.openPaged(c,source.file,stop::get).use{session->
                             val plan=session.plan
                             val files=member?.let{listOf(it.select(plan))}?:plan.files
-                            val directories=member?.ancestors(plan)?:orderedDirectories(plan.directories)
-                            val total=files.size+directories.size
+                            val directories=member?.ancestors(plan)?:if(plan.paged)plan.directories else orderedDirectories(plan.directories)
+                            val total=Math.addExact(files.size,directories.size)
                             j.put("format",plan.format).put("files",files.size).put("directories",directories.size)
                                 .put("expanded",member?.bytes?:plan.bytes);write(manifest,j)
                             val rootId=directory(c,tree,parent,name,"",memberRecord(dir,"directory",""),prior!=null,stop)
-                            val ids=hashMapOf("" to rootId)
-                            val expected=hashMapOf<String,MutableMap<String,NexusDeviceOrganization.Doc>>()
-                            val folderNames=hashMapOf<String,MutableMap<String,String>>()
                             var complete=0
-                            for(path in directories){
-                                source.authority(stop)
-                                val parentPath=path.substringBeforeLast('/',"")
-                                val parentId=ids.getValue(parentPath)
-                                val leaf=path.substringAfterLast('/')
-                                val actual=directory(c,tree,parentId,leaf,path,memberRecord(dir,"directory",path),prior!=null,stop)
-                                ids[path]=actual
-                                folderNames.getOrPut(parentId){linkedMapOf()}[leaf]=actual
-                                progress(++complete,total)
-                            }
-                            for(entry in files){
-                                checkpoint(c,tree,stop);source.authority(stop)
-                                val parentId=ids.getValue(entry.originalPath.substringBeforeLast('/',""))
-                                val doc=materialize(c,tree,parentId,entry,session,privateDir,
-                                    memberRecord(dir,"file",entry.originalPath),prior!=null,source,stop)
-                                expected.getOrPut(parentId){linkedMapOf()}[entry.originalPath.substringAfterLast('/')]=doc
-                                progress(++complete,total)
-                            }
-                            // Confirm hierarchy and exact names/IDs; never
-                            // remove outside additions to manufacture a match.
-                            for(idAt in ids.values){
-                                val wanted=expected[idAt].orEmpty()
-                                val wantedFolders=folderNames[idAt].orEmpty()
-                                val actual=children(c,tree,idAt,stop)
-                                check(actual.size==wanted.size+wantedFolders.size&&actual.all{doc->
-                                    if(doc.folder)wantedFolders[doc.pick.name]==doc.pick.id
-                                    else wanted[doc.pick.name]?.pick==doc.pick
-                                }){"Extracted hierarchy or verified file metadata changed; all retained files were preserved"}
+                            if(plan.paged&&member==null){
+                                complete=pagedFolder(c,tree,rootId,plan,session,dir,privateDir,prior!=null,source,stop,progress)
+                            }else{
+                                val ids=hashMapOf("" to rootId)
+                                val expected=hashMapOf<String,MutableMap<String,NexusDeviceOrganization.Doc>>()
+                                val folderNames=hashMapOf<String,MutableMap<String,String>>()
+                                for(path in directories){
+                                    source.authority(stop)
+                                    val parentPath=path.substringBeforeLast('/',"")
+                                    val parentId=ids.getValue(parentPath)
+                                    val leaf=path.substringAfterLast('/')
+                                    val actual=directory(c,tree,parentId,leaf,path,memberRecord(dir,"directory",path),prior!=null,stop)
+                                    ids[path]=actual
+                                    folderNames.getOrPut(parentId){linkedMapOf()}[leaf]=actual
+                                    progress(++complete,total)
+                                }
+                                for(entry in files){
+                                    checkpoint(c,tree,stop);source.authority(stop)
+                                    val parentId=ids.getValue(entry.originalPath.substringBeforeLast('/',""))
+                                    val doc=materialize(c,tree,parentId,entry,session,privateDir,
+                                        memberRecord(dir,"file",entry.originalPath),prior!=null,source,stop)
+                                    expected.getOrPut(parentId){linkedMapOf()}[entry.originalPath.substringAfterLast('/')]=doc
+                                    progress(++complete,total)
+                                }
+                                // Confirm hierarchy and exact names/IDs; never
+                                // remove outside additions to manufacture a match.
+                                for(idAt in ids.values){
+                                    val wanted=expected[idAt].orEmpty()
+                                    val wantedFolders=folderNames[idAt].orEmpty()
+                                    val actual=children(c,tree,idAt,stop)
+                                    check(actual.size==wanted.size+wantedFolders.size&&actual.all{doc->
+                                        if(doc.folder)wantedFolders[doc.pick.name]==doc.pick.id
+                                        else wanted[doc.pick.name]?.pick==doc.pick
+                                    }){"Extracted hierarchy or verified file metadata changed; all retained files were preserved"}
+                                }
                             }
                             exact(c,tree,parent,name,rootId,true,stop)
                             source.verifyCurrent(stop)
@@ -375,6 +380,64 @@ internal object NexusArchiveFolderExtraction {
                 }
             }
         }
+    }
+
+    /** Full ZIP folder extraction: each parent/document identity lives in
+     * its durable existing per-path receipt, not a map of the entire archive
+     * hierarchy. The roster's exact child lookup verifies every destination
+     * folder without removing any unrelated additions. */
+    private fun pagedFolder(c:Context,tree:Uri,rootId:String,plan:NexusArchiveSession.Plan,session:NexusArchiveSession,
+        dir:File,privateDir:File,resume:Boolean,source:NexusArchiveSource.Lease,stop:AtomicBoolean,
+        progress:(Int,Int)->Unit):Int{
+        val total=Math.addExact(plan.files.size,plan.directories.size)
+        fun parentId(path:String):String{
+            if(path.isEmpty())return rootId
+            val row=read(memberRecord(dir,"directory",path))?:error("Missing retained archive parent")
+            check(row.getString("kind")=="directory"&&row.getString("path")==path&&row.getString("state")=="BOUND"){
+                "Retained archive directory identity changed"
+            }
+            return row.getString("id")
+        }
+        var complete=0
+        for(path in plan.directories){
+            source.authority(stop)
+            directory(c,tree,parentId(path.substringBeforeLast('/',"")),path.substringAfterLast('/'),path,
+                memberRecord(dir,"directory",path),resume,stop)
+            progress(++complete,total)
+        }
+        for(entry in plan.files){
+            checkpoint(c,tree,stop);source.authority(stop)
+            materialize(c,tree,parentId(entry.originalPath.substringBeforeLast('/',"")),entry,session,privateDir,
+                memberRecord(dir,"file",entry.originalPath),resume,source,stop)
+            progress(++complete,total)
+        }
+        fun verifyParent(path:String){
+            val id=parentId(path);val actual=children(c,tree,id,stop)
+            check(actual.size==plan.childCount(path)){"Extracted hierarchy changed; retained files were preserved"}
+            val observed=HashSet<String>()
+            for(doc in actual){
+                checkpoint(c,tree,stop)
+                val leaf=doc.pick.name
+                val child=if(path.isEmpty())leaf else "$path/$leaf"
+                check(observed.add(fold(leaf))&&plan.containsPath(child,doc.folder)){
+                    "Extracted destination contains an unexpected or colliding path"
+                }
+                val kind=if(doc.folder)"directory" else "file"
+                val receipt=read(memberRecord(dir,kind,child))?:error("Missing retained output receipt")
+                sameRow(receipt,kind,child,id,leaf)
+                check(receipt.getString("id")==doc.pick.id){
+                    "Extracted output identity changed; retained files were preserved"
+                }
+                if(!doc.folder)check(receipt.getString("state")=="VERIFIED"&&
+                    receipt.getLong("outputSize")==doc.pick.size&&receipt.getLong("modified")==doc.pick.modified&&
+                    receipt.getString("outputMime")==doc.pick.mime){
+                    "Extracted file metadata changed; retained files were preserved"
+                }
+            }
+        }
+        verifyParent("")
+        for(path in plan.directories)verifyParent(path)
+        return complete
     }
 
     internal fun <T> task(a:Activity,label:String,work:(AtomicBoolean,(Int,Int)->Unit)->T,done:(T)->Unit){

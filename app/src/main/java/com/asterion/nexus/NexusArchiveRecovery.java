@@ -78,14 +78,17 @@ final class NexusArchiveRecovery {
             java.nio.channels.FileLock lease=lock.getChannel().lock()){
             // Only a dead lease holder can have left these uncommitted
             // decompression files. Committed member files are never reaped.
-            File[] leftovers=stage.listFiles();
-            if(leftovers!=null)for(File scratch:leftovers){
-                if(!scratch.getName().startsWith("scratch-")||!Files.isDirectory(scratch.toPath(),LinkOption.NOFOLLOW_LINKS))continue;
-                File[] children=scratch.listFiles();
-                if(children!=null)for(File child:children)
-                    if(child.getName().startsWith("entry-")&&child.getName().endsWith(".part")&&
-                        Files.isRegularFile(child.toPath(),LinkOption.NOFOLLOW_LINKS))child.delete();
-                scratch.delete();
+            // The stage may contain millions of individually verified
+            // members. Enumerate only uncommitted scratch directories, never
+            // allocate a File[] for the authoritative retained staging set.
+            try(DirectoryStream<Path> leftovers=Files.newDirectoryStream(stage.toPath(),"scratch-*")){
+                for(Path scratch:leftovers){
+                    check(stop);if(!Files.isDirectory(scratch,LinkOption.NOFOLLOW_LINKS))continue;
+                    try(DirectoryStream<Path> children=Files.newDirectoryStream(scratch,"entry-*.part")){
+                        for(Path child:children)if(Files.isRegularFile(child,LinkOption.NOFOLLOW_LINKS))Files.deleteIfExists(child);
+                    }
+                    try{Files.delete(scratch);}catch(DirectoryNotEmptyException retained){/* Never remove unfamiliar retained files. */}
+                }
             }
             return runLocked(app,original,stop,progress,job,root,stage,receipt);
         }
@@ -107,7 +110,8 @@ final class NexusArchiveRecovery {
     private static int runLocked(Context app,NexusRegistry.Item original,AtomicBoolean stop,IntConsumer progress,
             String job,File root,File stage,AtomicFile receipt)throws Exception{
         NexusRegistry registry=new NexusRegistry(app);
-        JSONObject journal=null;long bytes=0;int registered=0;
+        JSONObject journal=null;long bytes=0;int registered=0;Closeable planLease=null;
+        String runToken=UUID.randomUUID().toString();
         try{
             check(stop);
             JSONObject previous=read(receipt);
@@ -121,16 +125,15 @@ final class NexusArchiveRecovery {
                     if(read(legacy)==null)write(legacy,previous);
                 }
             }
-            ArrayList<NexusRegistry.Item> recovered=new ArrayList<>();
             NexusArchiveSession.Plan plan;
             try(NexusCloudRetention.ProcessingFile input=NexusCloudRetention.processingFile(app,original,stop::get)){
                 File archive=input.getFile();
                 require(NexusOriginalStore.matches(archive,original.length,original.sha256),"Archive changed before extraction");
-                try(NexusArchiveSession session=NexusArchiveSession.open(archive,stop::get)){
-                plan=session.plan;
+                try(NexusArchiveSession session=NexusArchiveSession.openPaged(app,archive,stop::get)){
+                plan=session.plan;planLease=plan.retain();
                 if(!"zip".equals(plan.format))job="nexus-"+plan.format+"-extraction-v1:"+original.sha256;
                 registry.job(job,"QUEUED",0,null);
-                require(!plan.files.isEmpty()&&plan.files.stream().allMatch(member->member.length>0),
+                require(plan.allNonempty(),
                     "This archive contains empty files; extract to an authorized folder to preserve them exactly");
                 JSONArray old=previous!=null&&previous.optInt("version")<3?previous.optJSONArray("members"):null;
                 if(previous!=null){
@@ -175,7 +178,6 @@ final class NexusArchiveRecovery {
                             require(sha.isEmpty()||sha.equals(row.optString("sha256","")),"Legacy member proof differs from migrated row");
                         }
                     }
-                    recovered.add(null);
                 }
                 journal=new JSONObject().put("version",3).put("archive_sha256",original.sha256)
                     .put("archive_name",original.displayName).put("archive_bytes",original.length)
@@ -194,7 +196,9 @@ final class NexusArchiveRecovery {
                         NexusRegistry.Item item=registry.findSourceIdentity("nexus-extraction","device",
                             memberIdentity(original.sha256,member.path,plan.format));
                         if(existing(registry,app,item,sha,member.length,stop)){
-                            recovered.set(i,item);continue;
+                            // Bind the already verified retained identity to
+                            // this run's receipt, not a whole-archive heap list.
+                            row.put("recovered_run",runToken).put("recovered_location",item.locationId);write(record,row);continue;
                         }
                         if(verified(target,member.length,sha))continue;
                     }
@@ -229,7 +233,13 @@ final class NexusArchiveRecovery {
                 String path=row.getString("path"),sha=row.getString("sha256");
                 long extent=row.getLong("bytes");
                 String identity=memberIdentity(original.sha256,path,plan.format);
-                NexusRegistry.Item item=recovered.get(i);
+                NexusRegistry.Item item=null;
+                if(runToken.equals(row.optString("recovered_run"))){
+                    NexusRegistry.Item current=registry.findSourceIdentity("nexus-extraction","device",identity);
+                    require(current!=null&&current.locationId==row.getLong("recovered_location")&&current.sha256.equals(sha)&&current.length==extent,
+                        "Previously verified member identity changed before registration");
+                    item=current;
+                }
                 File member=memberFile(stage,i);
                 if(item==null){
                     require(verified(member,extent,sha),"Retained member bytes changed before registration");
@@ -266,6 +276,6 @@ final class NexusArchiveRecovery {
             try{registry.job(job,"FAILED",bytes,failure.getClass().getSimpleName());}
             catch(Exception retained){failure.addSuppressed(retained);}
             throw failure;
-        }
+        }finally{if(planLease!=null)planLease.close();}
     }
 }
