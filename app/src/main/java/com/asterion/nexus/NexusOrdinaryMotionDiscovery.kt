@@ -454,11 +454,14 @@ internal object NexusOrdinaryMotionDiscovery {
             try{
                 val existing=NexusKnowledgeFiles.current(c,task.attempt)
                 if(existing!=null){
-                    val proof=existing.getJSONObject("autonomousStudy").getJSONObject("libraryMotion")
+                    val observed=NexusVisualKnowledge.evaluation(c,existing,s).getJSONObject("motion")
+                    // The native signed source survives loss of a catalogue
+                    // convenience row. Use that authority rather than
+                    // reconstructing observations from a title or URI.
+                    val proof=observed.getJSONObject("ordinaryLibraryCapture")
+                    existing.optJSONObject("autonomousStudy")?.optJSONObject("libraryMotion")?.let{require(p.same(it,proof))}
                     require(proof.getString("sourceSha256")==task.sha&&proof.getLong("sourceLocation")==task.location&&
                         proof.getLong("sourceBytes")==task.bytes)
-                    val observed=NexusVisualKnowledge.evaluation(c,existing,s).getJSONObject("motion")
-                    require(p.same(observed.getJSONObject("ordinaryLibraryCapture"),proof))
                     store.retained(task,task.attempt,proof,trajectorySignature(observed,proof));return@use true
                 }
                 // Failed/interrupted signing has no authority. The exact
@@ -502,9 +505,9 @@ internal object NexusOrdinaryMotionDiscovery {
                         val namespace=UUID.nameUUIDFromBytes(p.utf8("ordinary-motion/"+task.sha+"/"+obs.frames.first().time)).toString()
                         val existing=NexusKnowledgeFiles.current(c,namespace)
                         if(existing!=null){
-                            require(existing.optJSONObject("autonomousStudy")?.optJSONObject("libraryMotion")?.let{p.same(it,proof)}==true)
                             val observed=NexusVisualKnowledge.evaluation(c,existing,s).getJSONObject("motion")
                             require(p.same(observed.getJSONObject("ordinaryLibraryCapture"),proof))
+                            existing.optJSONObject("autonomousStudy")?.optJSONObject("libraryMotion")?.let{require(p.same(it,proof))}
                             store.retained(task,namespace,proof,trajectorySignature(observed,proof));return@use true
                         }
                         val proposed=JSONObject().put("schema","nexus.observed-knowledge-study/1").put("profile","K06")
