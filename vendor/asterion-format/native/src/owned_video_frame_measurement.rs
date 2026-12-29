@@ -57,6 +57,43 @@ pub(crate) fn decode_request(q:&Value,info:&Value)->Result<Value>{
         "maximumEncodedFrameBytes":positive(q,"maximumEncodedFrameBytes")?}))
 }
 
+/// Exact physical observation of the full actual selected SDR frame.
+/// Encoded luma and observable pixel transitions are not semantic content,
+/// quality, sound, a Junk decision, or the coverage of other frames.
+fn physical_frame(rgba:&[u8],w:u64,h:u64,digest:&str,b:&mut Budget<'_>)->Result<Value>{
+    let width=usize::try_from(w)?;let height=usize::try_from(h)?;
+    let pixels=w.checked_mul(h).ok_or("E_LIMIT: physical frame pixels")?;
+    if rgba.len()as u64!=pixels.checked_mul(4).ok_or("E_LIMIT: physical frame bytes")?||pixels==0{
+        return Err("E_INTEGRITY: actual selected physical frame extent".into());
+    }
+    let y8=|p:&[u8]|->u32{(54*u32::from(p[0])+183*u32::from(p[1])+19*u32::from(p[2])+128)>>8};
+    let(mut sum,mut square,mut gradient)=(0u128,0u128,0u128);
+    let(mut minimum,mut maximum,mut alpha_min,mut alpha_max)=(255u32,0u32,255u8,0u8);
+    let(mut near_black,mut opaque,mut first_matches)=(0u64,0u64,0u64);
+    let first=&rgba[..4];
+    for y in 0..height{
+        b.check()?;b.charge(w.checked_mul(24).ok_or("E_LIMIT: physical frame observation work")?,0)?;
+        for x in 0..width{
+            let at=(y*width+x)*4;let p=&rgba[at..at+4];let lum=y8(p);
+            sum+=u128::from(lum);square+=u128::from(lum)*u128::from(lum);
+            minimum=minimum.min(lum);maximum=maximum.max(lum);alpha_min=alpha_min.min(p[3]);alpha_max=alpha_max.max(p[3]);
+            if p[..3].iter().all(|v|*v<=2){near_black+=1;}
+            if p[3]==255{opaque+=1;}
+            if p==first{first_matches+=1;}
+            if x>0{gradient+=u128::from(lum.abs_diff(y8(&rgba[at-4..at])));}
+            if y>0{let above=at-width*4;gradient+=u128::from(lum.abs_diff(y8(&rgba[above..above+4])));}
+        }
+    }
+    let edges=u128::from(w-1)*u128::from(h)+u128::from(h-1)*u128::from(w);
+    let mean=sum as f64/pixels as f64;let variance=(square as f64/pixels as f64-mean*mean).max(0.);
+    Ok(json!({"schema":"asterion.presented-frame-physical-observation/1","frameRasterSha256":digest,"pixelCount":pixels,
+        "encodedLumaCoefficients":[54,183,19,256],"encodedLumaMean":mean,"encodedLumaVariance":variance,
+        "encodedLumaMinimum":minimum,"encodedLumaMaximum":maximum,"adjacentLumaMeanAbsoluteDifference":if edges>0{json!(gradient as f64/edges as f64)}else{Value::Null},
+        "nearBlackRgbThreshold":2,"nearBlackRgbPixels":near_black,"opaquePixels":opaque,"alphaMinimum":alpha_min,"alphaMaximum":alpha_max,
+        "uniformRgba":first_matches==pixels,"matchingFirstRgbaPixels":first_matches,
+        "fullSelectedFrameObserved":true,"wholeVideoCoverage":false,"audioObserved":false,"junkClassification":false,"deletionAuthority":false}))
+}
+
 /// Called only by the platform parser, *after* verifying its compact reply,
 /// actual track, complete clock and unpadded frame extent. The borrowed RGBA
 /// bytes are a single actual decoder presentation, not an imported image.
@@ -77,13 +114,25 @@ pub(crate) fn observe(q:&Value,sha:&str,mime:&str,original_bytes:u64,native:&Val
     digest.update(b"asterion.presented-rgba8-frame/1\0");digest.update(w.to_be_bytes());digest.update(h.to_be_bytes());
     for block in rgba.chunks(65536){b.check()?;digest.update(block);}
     let raster_digest=format!("{:x}",digest.finalize());
-    let witness=json!({"schema":"asterion.authenticated-video-frame/1","originalSha256":sha,"originalBytes":original_bytes,"originalMime":mime,
+    let physical_cost=pixels.checked_mul(24).ok_or("E_LIMIT: physical frame observation work")?;
+    let physical_requested=if q["operation"]=="measureVideoFrameRegions"{
+        q["expectedFrameWitness"].get("physicalObservations").is_some()
+    }else{
+        // Reserve actual remaining work for the ordinary projection as
+        // well. No partial physical statistics are ever reported.
+        let (ph,pw)=extent(&q["projectionExtent"])?;
+        let projection_work=ph.checked_mul(pw).and_then(|n|n.checked_mul(16)).ok_or("E_LIMIT: frame projection work")?;
+        physical_cost.checked_add(projection_work).is_some_and(|cost|cost<=b.limits.work.saturating_sub(b.work))
+    };
+    let physical=if physical_requested{Some(physical_frame(rgba,w,h,&raster_digest,b)?)}else{None};
+    let mut witness=json!({"schema":"asterion.authenticated-video-frame/1","originalSha256":sha,"originalBytes":original_bytes,"originalMime":mime,
         "track":native["source"]["track"],"ordinal":ordinal,"presentationTime":position,"displayDuration":duration,
         "frameCount":native["frameCount"],"frameClockDigest":native["frameClockDigest"],"extent":[h,w],
         "frameRasterSha256":raster_digest,"pixelSpace":native["source"]["pixelSpace"],"conversion":native["conversion"],
         "sourceOrientation":native["source"]["sourceOrientation"],"decoder":native["implementation"],
         "completeSelectedFrameCoverage":true,"completeOriginalClockObserved":true,"wholeVideoCoverage":false,
         "identityClaim":false,"deletionAuthority":false,"canonicalWrite":false});
+    if let Some(physical)=physical{witness["physicalObservations"]=physical;}
     let body=match q["operation"].as_str(){
         Some("conditionVideoFrame")=>{
             // Explicit full-canvas center sampling, separate video-domain

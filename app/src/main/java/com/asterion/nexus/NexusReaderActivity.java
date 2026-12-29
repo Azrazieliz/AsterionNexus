@@ -1652,12 +1652,12 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         final int p=current,n=count;
         final boolean more=remainingScroll();
         final String mime=getIntent().getType(),title=heading.getText().toString();
-        final String cloud=cloudRevision;final NexusDeviceRevision device=deviceRevision;
+        final String cloud=cloudRevision;final NexusDeviceRevision device=deviceRevision;final Uri admittedCloud=source;
         progressWriter.execute(()->{
             try{
                 NexusRegistry registry=new NexusRegistry(getApplicationContext());
                 if(canonicalSha!=null)registry.noteReadingProgress(canonicalSha,p,n,source,more);
-                else if(cloud!=null)registry.noteCloudProgress(historySource,mime,title,cloud,false,p,n,more);
+                else if(cloud!=null)registry.noteCloudProgress(admittedCloud,mime,title,cloud,false,p,n,more);
                 else if(device!=null)registry.noteDeviceProgress(source,mime,title,device.identity(),false,p,n,more);
             }catch(RuntimeException ignored){}
         });

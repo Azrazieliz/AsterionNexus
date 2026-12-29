@@ -63,12 +63,13 @@ object NexusCloudIdentity{
     internal fun openForAnalysis(context:Context,imageId:Int,uri:Uri,parts:Boolean=false):java.io.InputStream{
         // Resolve legacy SAF documents with the same pinned primary scope as
         // Rounder. A disconnected account must fail before any original read.
-        val client=FgTeraboxDocumentsProvider.clientForUri(context,uri)
+        val actualUri=FgTeraboxDocumentsProvider.currentExactReadUri(context,uri)
+        val client=FgTeraboxDocumentsProvider.clientForUri(context,actualUri)
         val scope=client.metadataScope()
-        val path=FgTeraboxDocumentsProvider.cloudPath(uri)
-        val requested=FgTeraboxDocumentsProvider.revisionForUri(uri)
-        val hinted=FgTeraboxDocumentsProvider.sizeHint(uri)
-        if(hinted<0L&&!android.provider.DocumentsContract.getDocumentId(uri).startsWith("tb:/"))
+        val path=FgTeraboxDocumentsProvider.cloudPath(actualUri)
+        val requested=FgTeraboxDocumentsProvider.revisionForUri(actualUri)
+        val hinted=FgTeraboxDocumentsProvider.sizeHint(actualUri)
+        if(hinted<0L&&!android.provider.DocumentsContract.getDocumentId(actualUri).startsWith("tb:/"))
             throw IOException("Selected cloud document is not a file")
         val pin=NexusViewerOriginalPin()
         fun current():NexusViewerOriginalPin.Bound{
@@ -95,7 +96,7 @@ object NexusCloudIdentity{
         // this stream or misreport an integrity error as a network outage.
         val whole=bound.hasChecksum
         if(parts){
-            check(whole&&store.matchesVerifiedBoundOriginal(imageId,uri.toString(),scope,path,remote.fsId,
+            check(whole&&store.matchesVerifiedBoundOriginal(imageId,actualUri.toString(),scope,path,remote.fsId,
                 remote.bytes,remote.md5)){"Exact bounded recovery is unavailable for this selection"}
         }
         val stream = analysisRead {

@@ -223,12 +223,16 @@ public final class NexusSpreadsheetStream implements Closeable {
     private static void append(StringBuilder out,String value,long max)throws IOException{
         if(value==null)return;if(out.length()+ (long)value.length()>max)throw new IOException("Cell exceeds its format or available working memory");out.append(value);
     }
-    private void load(SeekableZip zip)throws Exception{
-        Set<String> names=new HashSet<>();Enumeration<? extends ZipEntry> parts=zip.entries();
-        while(parts.hasMoreElements()){
-            active();ZipEntry part=parts.nextElement();String name=part.getName();
-            if(!names.add(name.toLowerCase(Locale.ROOT)))throw new IOException("Duplicate workbook part");
-            for(String piece:name.split("/"))if(piece.equals(".")||piece.equals(".."))throw new IOException("Unsafe workbook part");
+    private void load(SeekableZip zip)throws Exception{load(zip,null);}
+    private void load(SeekableZip zip,String selected)throws Exception{
+        if(zip.diskBacked())zip.validateOfficeParts();
+        else{
+            Set<String> names=new HashSet<>();Enumeration<? extends ZipEntry> parts=zip.entries();
+            while(parts.hasMoreElements()){
+                active();ZipEntry part=parts.nextElement();String name=part.getName();
+                if(!names.add(name.toLowerCase(Locale.ROOT)))throw new IOException("Duplicate workbook part");
+                for(String piece:name.split("/"))if(piece.equals(".")||piece.equals(".."))throw new IOException("Unsafe workbook part");
+            }
         }
         Map<String,String> relationships=new HashMap<>();Set<String> ids=new HashSet<>();
         parse(zip,"xl/_rels/workbook.xml.rels",(p,event)->{
@@ -243,8 +247,9 @@ public final class NexusSpreadsheetStream implements Closeable {
             String id=p.getAttributeValue(REL,"id");if(id==null)id=p.getAttributeValue(STRICT_REL,"id");String name=attr(p,"name");
             if(name==null||id==null||!ids.contains(id))throw new IOException("Unresolved worksheet");String path=relationships.get(id);if(path==null)return;
             if(!used.add(path))throw new IOException("Repeated worksheet target");String state=attr(p,"state");
-            ordered.add(new String[]{name+("hidden".equals(state)||"veryHidden".equals(state)?" (hidden)":""),path});
+            if(selected==null||selected.equals(name))ordered.add(new String[]{name+("hidden".equals(state)||"veryHidden".equals(state)?" (hidden)":""),path});
         });
+        if(selected!=null&&ordered.size()!=1)throw new IOException("Expected exactly one Characters worksheet");
         if(zip.getEntry("xl/sharedStrings.xml")!=null)parse(zip,"xl/sharedStrings.xml",new Token(){
             StringBuilder value;int phonetic;boolean inText;long index;
             public void visit(XmlPullParser p,int event)throws Exception{
@@ -264,7 +269,10 @@ public final class NexusSpreadsheetStream implements Closeable {
                     else if(data&&"c".equals(tag)){if(inCell||row<1)throw new IOException("Invalid cell nesting");String ref=attr(p,"r");long next=col+1;
                         if(ref!=null){long[] pos=coordinate(ref);if(pos[0]!=row||pos[1]<next)throw new IOException("Invalid worksheet cell order");next=pos[1];}
                         if(next>XLSX_COLS)throw new IOException("Workbook column exceeds format");col=next;type=attr(p,"t");val=new StringBuilder();formula=new StringBuilder();inCell=true;phonetic=0;}
-                    else if(inCell){if("v".equals(tag))inValue=true;else if("f".equals(tag))inFormula=true;else if("rPh".equals(tag))phonetic++;
+                    else if(inCell){if("v".equals(tag))inValue=true;else if("f".equals(tag)){
+                        if(selected!=null)throw new IOException("Character worksheet contains formulas");
+                        inFormula=true;
+                    }else if("rPh".equals(tag))phonetic++;
                         else if("t".equals(tag)&&"inlineStr".equals(type)&&phonetic==0)inText=true;}
                 }else if(text(event)&&inCell){if(inFormula)append(formula,p.getText(),8192);else if(inValue||inText)append(val,p.getText(),32767);}
                 else if(event==XmlPullParser.END_TAG){if("sheetData".equals(tag))data=false;if(!inCell)return;
@@ -275,6 +283,103 @@ public final class NexusSpreadsheetStream implements Closeable {
                 }
             }
         });}
+    }
+    /** The actual owner-selected predecessor Character workbook importer.
+     * Only the canonical Characters sheet is projected, using the same
+     * exact ZIP member/CRC and OOXML cell parser as ordinary large workbooks.
+     * A checkpoint may contain one nested workbook; unrelated members are
+     * never decompressed or retained. The importer sees a lazy row list,
+     * not the former whole-workbook arrays or fixed 200,000-cell cap. */
+    public static CharacterRows characterWorkbook(Context c,android.net.Uri uri)throws Exception{
+        NexusSpreadsheetStream result=new NexusSpreadsheetStream(c);boolean ok=false;
+        try{
+            NexusDeviceRevision revision=NexusDeviceRevision.read(c,uri);
+            long expected=revision==null?-1L:revision.size();
+            if(expected<0)try(Cursor row=c.getContentResolver().query(uri,
+                    new String[]{android.provider.OpenableColumns.SIZE},null,null,null)){
+                if(row!=null&&row.moveToFirst()&&!row.isNull(0))expected=row.getLong(0);
+            }
+            ParcelFileDescriptor descriptor;
+            try{descriptor=c.getContentResolver().openFileDescriptor(uri,"r");}
+            catch(FileNotFoundException streaming){descriptor=null;}
+            SelectedArchive original=seekableArchive(result.scratch,descriptor,expected,()->c.getContentResolver().openInputStream(uri));
+            try(ParcelFileDescriptor handle=original.descriptor();
+                SeekableZip zip=new SeekableZip(handle,new File(result.directory,"selected-directory.sqlite"))){
+                if(original.expected()>=0&&zip.size()!=original.expected())throw new EOFException("Selected knowledge source extent changed");
+                result.begin();
+                if(zip.getEntry("xl/workbook.xml")!=null)result.load(zip,"Characters");
+                else{
+                    ZipEntry workbook=null;long files=zip.fileCount();
+                    for(long at=0;at<files;at+=100L){
+                        active();for(ZipEntry entry:zip.filePage(at,100))
+                            if(entry.getName().toLowerCase(Locale.ROOT).endsWith(".xlsx")){
+                                if(workbook!=null)throw new IOException("Select a checkpoint with one canonical workbook");
+                                workbook=entry;
+                            }
+                    }
+                    if(workbook==null)throw new IOException("No character workbook in the selected file");
+                    File nested=new File(result.directory,"selected-workbook.xlsx");
+                    try{
+                        long bytes=0,checked=0;
+                        try(InputStream input=zip.verifiedMember(workbook);FileOutputStream output=new FileOutputStream(nested)){
+                            byte[] buffer=new byte[65536];
+                            for(int n;(n=input.read(buffer))!=-1;){
+                                active();if(n<=0)throw new EOFException("Incomplete selected workbook");
+                                bytes=Math.addExact(bytes,n);if(bytes-checked>=(1L<<20)){available(result.directory);checked=bytes;}
+                                output.write(buffer,0,n);
+                            }
+                            if(bytes!=workbook.getSize())throw new EOFException("Selected workbook extent changed");
+                            output.getFD().sync();
+                        }
+                        try(ParcelFileDescriptor inner=ParcelFileDescriptor.open(nested,ParcelFileDescriptor.MODE_READ_ONLY);
+                            SeekableZip selectedZip=new SeekableZip(inner,new File(result.directory,"workbook-directory.sqlite"))){
+                            result.load(selectedZip,"Characters");
+                        }
+                    }finally{if(nested.exists()&&!nested.delete())throw new IOException("Could not release selected temporary workbook");}
+                }
+            }finally{if(original.temporary()!=null&&!original.temporary().delete())throw new IOException("Could not release selected temporary source");}
+            active();
+            if(revision!=null&&!revision.equals(NexusDeviceRevision.read(c,uri)))throw new IOException("Selected Character workbook changed");
+            int rows=result.finishCharacterRows();CharacterRows selected=new CharacterRows(result,rows);ok=true;return selected;
+        }finally{if(!ok)result.close();}
+    }
+    private int finishCharacterRows()throws IOException{
+        active();if(sheetCount!=1)throw new IOException("Expected exactly one Characters worksheet");
+        db.execSQL("CREATE TABLE character_rows(ord INTEGER PRIMARY KEY,r INTEGER UNIQUE NOT NULL,last_col INTEGER NOT NULL)");
+        db.execSQL("INSERT INTO character_rows(r,last_col) SELECT r,MAX(c) FROM cell WHERE s=1 GROUP BY r ORDER BY r");
+        int rows;try(Cursor count=db.rawQuery("SELECT COUNT(*) FROM character_rows",null)){count.moveToFirst();rows=count.getInt(0);}
+        if(rows<1)throw new IOException("No character rows in workbook");
+        db.setTransactionSuccessful();db.endTransaction();transaction=false;sharedCache.evictAll();available(directory);return rows;
+    }
+    public static final class CharacterRows extends AbstractList<List<String>> implements Closeable {
+        private final NexusSpreadsheetStream projection;private final int rows;
+        CharacterRows(NexusSpreadsheetStream projection,int rows){this.projection=projection;this.rows=rows;}
+        @Override public int size(){return rows;}
+        @Override public List<String> get(int index){
+            if(index<0||index>=rows)throw new IndexOutOfBoundsException();
+            synchronized(projection){
+                if(projection.closed)throw new IllegalStateException("Character worksheet closed");
+                try{
+                    active();long row;int columns;
+                    try(Cursor entry=projection.db.rawQuery("SELECT r,last_col FROM character_rows WHERE ord=?",new String[]{Integer.toString(index+1)})){
+                        if(!entry.moveToFirst())throw new IOException("Character worksheet row missing");
+                        row=entry.getLong(0);columns=entry.getInt(1);
+                    }
+                    List<String> values=new ArrayList<>(Collections.nCopies(columns,""));long textChars=0;
+                    try(Cursor cells=projection.db.rawQuery("SELECT c,txt,f FROM cell WHERE s=1 AND r=? ORDER BY c",new String[]{Long.toString(row)})){
+                        while(cells.moveToNext()){
+                            active();if(!cells.getString(2).isEmpty())throw new IOException("Character worksheet contains formulas");
+                            String text=cells.getString(1);textChars=Math.addExact(textChars,text.length());
+                            Runtime vm=Runtime.getRuntime();long free=Math.max(0,vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()));
+                            if(textChars*4>free)throw new IOException("Character worksheet row exceeds current working memory");
+                            values.set(cells.getInt(0)-1,text);
+                        }
+                    }
+                    return values;
+                }catch(IOException unavailable){throw new java.io.UncheckedIOException(unavailable);}
+            }
+        }
+        @Override public void close()throws IOException{projection.close();}
     }
     private void csvRows(InputStream original,long expected)throws Exception{
         Census census=new Census(original,expected);PushbackInputStream input=new PushbackInputStream(census,3);byte[] first=input.readNBytes(3);int offset=0;Charset charset=StandardCharsets.UTF_8;

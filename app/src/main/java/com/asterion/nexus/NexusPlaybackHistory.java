@@ -12,8 +12,9 @@ import org.json.JSONObject;
  * by the playback activity's serial I/O executor, never its UI thread.
  * Unbound legacy URI-only offsets are retained but are not replayed. */
 public final class NexusPlaybackHistory {
-    public record Binding(String kind,String identity,String observedChecksum) {
-        public Binding(String kind,String identity){this(kind,identity,null);}
+    public record Binding(String kind,String identity,String observedChecksum,Uri resolvedCloudUri) {
+        public Binding(String kind,String identity){this(kind,identity,null,null);}
+        public Binding(String kind,String identity,String observedChecksum){this(kind,identity,observedChecksum,null);}
         boolean sessionOnly(){return "generated-audio".equals(kind);}
     }
     record Info(Uri uri,String mime,String title) {}
@@ -54,17 +55,25 @@ public final class NexusPlaybackHistory {
         String selected=item.identity();
         String sha=retainedSha(context,uri);
         Binding binding=null;
+        String priorReadIdentity=null;
         if(sha!=null)binding=new Binding("local",sha);
         else if(FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())){
-            var file=FgTeraboxDocumentsProvider.scopedFile(uri);
+            Uri resolved=FgTeraboxDocumentsProvider.currentExactReadUri(context,uri);
+            var prior=FgTeraboxDocumentsProvider.revisionForUri(uri);
+            var file=FgTeraboxDocumentsProvider.scopedFile(resolved);
             var client=FgTeraboxClient.forScope(context,file.scope);
             client.requireScope(file.scope);
-            JSONObject metadata=client.fileDetails(file.path);
+            JSONObject metadata=client.selectedFileMetadata(file.path);
             client.requireScope(file.scope);
-            FgCloudRevision.Selection revision=FgTeraboxDocumentsProvider.revisionForUri(uri);
+            FgCloudRevision.Selection revision=FgTeraboxDocumentsProvider.revisionForUri(resolved);
             binding=cloudObservation(file.scope,file.path,file.size,revision,metadata);
-            if(!uri.toString().equals(selected)&&!sameCloudRevision(selected,binding==null?null:binding.identity()))
+            if(!resolved.equals(uri)&&prior!=null&&prior.md5!=null)
+                priorReadIdentity=selectedCloudIdentity(file.scope,prior.path,prior.size,prior);
+            if(!uri.toString().equals(selected)&&!sameCloudRevision(selected,binding==null?null:binding.identity())&&
+                !sameCloudRevision(selected,priorReadIdentity))
                 throw new IOException("The selected cloud revision changed. Open the current file from Library.");
+            if(binding!=null&&revision!=null)binding=new Binding(binding.kind(),binding.identity(),binding.observedChecksum(),
+                FgTeraboxDocumentsProvider.uriForAccountSelection(file.scope,revision.withObservedChecksum(binding.observedChecksum())));
         }else{
             NexusDeviceRevision revision=NexusDeviceRevision.read(context,uri);
             if(selected.startsWith("device-revision:")&&(revision==null||!selected.equals(revision.identity())))
@@ -72,7 +81,7 @@ public final class NexusPlaybackHistory {
             if(revision!=null)binding=new Binding("device",revision.identity());
         }
         if(restoredRevision!=null&&(binding==null||
-            !(binding.kind().equals("cloud")?sameCloudRevision(restoredRevision,binding.identity()):restoredRevision.equals(binding.identity()))))
+            !(binding.kind().equals("cloud")?(sameCloudRevision(restoredRevision,binding.identity())||sameCloudRevision(restoredRevision,priorReadIdentity)):restoredRevision.equals(binding.identity()))))
             throw new IOException("The original changed since this playback session.");
         return binding;
     }
@@ -130,6 +139,7 @@ public final class NexusPlaybackHistory {
     }
 
     static Uri boundCloudUri(Uri requested,Binding observed)throws IOException{
+        if(observed!=null&&observed.resolvedCloudUri()!=null)return observed.resolvedCloudUri();
         var file=FgTeraboxDocumentsProvider.scopedFile(requested);
         var prior=FgTeraboxDocumentsProvider.revisionForUri(requested);
         var selected=cloudReadSelection(file.scope,file.path,file.size,prior,observed);
@@ -159,15 +169,15 @@ public final class NexusPlaybackHistory {
         NexusDeviceRevision.Grant grant=selected!=null&&selected.startsWith("device-revision:")?
             NexusDeviceRevision.trackGrant(context,uri):null;
         if(FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())){
-            var file=FgTeraboxDocumentsProvider.scopedFile(uri);
-            var version=FgTeraboxDocumentsProvider.revisionForUri(uri);
-            if(version!=null){
+            Uri current=FgTeraboxDocumentsProvider.currentExactReadUri(context,uri);
+            var file=FgTeraboxDocumentsProvider.scopedFile(current);
+            var version=FgTeraboxDocumentsProvider.revisionForUri(current);
+            if(version!=null&&current.equals(uri)){
                 FgTeraboxClient.forScope(context,file.scope).requireScope(file.scope);
                 binding=selectedCloud(file.scope,file.path,file.size,version,uri.toString(),selected,restoredRevision);
             }else{
-                // Legacy queue entries contain only a path and size. Once
-                // resolved, promote the actual stream (not the history key)
-                // to the verified revision so a seek cannot switch objects.
+                // A changed locator requires a fresh exact metadata fence.
+                // Legacy path-only entries are likewise promoted once.
                 binding=bind(context,item,restoredRevision);
                 playbackUri=boundCloudUri(uri,binding);
             }
@@ -178,7 +188,7 @@ public final class NexusPlaybackHistory {
             try{
                 position=switch(binding.kind()){
                     case "local"->registry.playbackPosition(binding.identity());
-                    case "cloud"->registry.cloudPlaybackPosition(uri,binding.identity());
+                    case "cloud"->registry.cloudPlaybackPosition(playbackUri,binding.identity());
                     case "device"->registry.devicePosition(uri,binding.identity(),true);
                     default->-1L;
                 };
@@ -196,7 +206,7 @@ public final class NexusPlaybackHistory {
         NexusRegistry registry=new NexusRegistry(context);
         switch(binding.kind()){
             case "local"->registry.notePlaybackProgress(binding.identity(),offset,duration,item.uri());
-            case "cloud"->registry.noteCloudProgress(item.uri(),item.mime(),item.name(),binding.identity(),true,offset,duration);
+            case "cloud"->registry.noteCloudProgress(binding.resolvedCloudUri()==null?item.uri():binding.resolvedCloudUri(),item.mime(),item.name(),binding.identity(),true,offset,duration);
             case "device"->registry.noteDeviceProgress(item.uri(),item.mime(),item.name(),binding.identity(),true,offset,duration);
             default->throw new IllegalArgumentException("Invalid playback source");
         }

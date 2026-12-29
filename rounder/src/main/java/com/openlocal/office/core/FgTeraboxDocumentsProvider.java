@@ -181,6 +181,21 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         if(FgIndexedDocument.isExact(id))throw new IOException("Indexed files require an exact descriptor");
         return revisionForDocument(id,path(id));
     }
+    /** Read-only relocation of a checksum-qualified scoped original. Never
+     * use for deletion, moving, replacing, or other path-scoped operations.
+     * Local catalogue lookup is optional; the new selection is freshly
+     * verified by the actual open, not authorized by the index itself. */
+    public static Uri currentExactReadUri(Context context,Uri selected)throws IOException{
+        if(selected==null||!AUTHORITY.equals(selected.getAuthority()))return selected;
+        String id=DocumentsContract.getDocumentId(selected);
+        if(!id.startsWith("tb3:"))return selected;
+        FgCloudRevision.Selection prior=revisionForUri(selected);
+        if(prior==null||prior.md5==null)return selected;
+        String scope=scopeOf(id);
+        if(!FgTeraboxClient.retainedScopeActive(context,scope))throw new IOException("Selected cloud account unavailable");
+        FgCloudRevision.Selection current=FgTeraboxSearchIndex.currentExactReadLocation(context,scope,prior);
+        return current==prior?selected:uriForAccountSelection(scope,current);
+    }
     private static FgCloudRevision.Selection revisionForDocument(String id,String path)throws IOException{
         if(!id.startsWith("tb3:"))return null;
         try{return FgSafPackageSelection.openRevision(path,id.substring(id.lastIndexOf('.')+1));}
@@ -908,13 +923,20 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         if (!"r".equals(mode)) throw new java.io.FileNotFoundException("Cloud provider is read-only");
         try {
             if(isContinuation(documentId))throw new IOException("Cannot open a pagination folder as a file");
-            String cloudPath = path(documentId);
+            final String priorPath=path(documentId);
             // Fail closed on a newly selected package without an observed
             // revision, before obtaining any byte route or provider client.
-            final FgCloudRevision.Selection revision=revisionForDocument(documentId,cloudPath);
+            final FgCloudRevision.Selection requestedRevision=revisionForDocument(documentId,priorPath);
             final FgTeraboxClient selected=clientForDocument(documentId);
             final String openedScope=scopeOf(documentId)!=null?scopeOf(documentId):selected.metadataScope();
             selected.requireScope(openedScope);
+            final FgCloudRevision.Selection revision=FgTeraboxSearchIndex.currentExactReadLocation(getContext(),openedScope,requestedRevision);
+            final String cloudPath=revision==null?priorPath:revision.path;
+            if(revision!=requestedRevision){
+                if(signal!=null)signal.throwIfCanceled();
+                revision.requireDetails(selected.selectedFileMetadata(cloudPath));
+                selected.requireScope(openedScope);
+            }
             long size=hintedLength(documentId);
             if(scopeOf(documentId)!=null&&size<0)throw new IOException("Cannot open a cloud folder");
             if(size<0){

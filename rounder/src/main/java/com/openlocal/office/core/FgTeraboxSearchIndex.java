@@ -1757,6 +1757,29 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }catch(android.database.SQLException unavailable){return null;}
         return FgTeraboxClient.retainedScopeActive(context,scope)?result:null;
     }
+    /** Local candidate for a selected moved/renamed original. No same-hash
+     * neighbour or path-only match: one current provider object in the same
+     * account, exact length and checksum, no suspect location. This is only
+     * a candidate; the ordinary original transport still requires fresh
+     * exact metadata before returning bytes. */
+    public static FgCloudRevision.Selection currentExactReadLocation(Context context,String scope,FgCloudRevision.Selection prior){
+        if(prior==null||prior.md5==null||!FgTeraboxClient.retainedScopeActive(context,scope))return prior;
+        java.io.File file=context.getDatabasePath("rounder-terabox-search-v1.db");
+        if(!file.isFile())return prior;
+        try(SQLiteDatabase db=SQLiteDatabase.openDatabase(file.getAbsolutePath(),null,SQLiteDatabase.OPEN_READONLY);
+            Cursor rows=db.rawQuery("SELECT o.path,o.modified,o.size,o.checksum FROM objects o JOIN accounts a ON a.scope=o.scope "+
+                "WHERE o.scope=? AND o.generation=CASE WHEN a.active>0 THEN a.active ELSE a.building END AND o.fs_id=? AND o.folder=0 "+
+                "AND NOT EXISTS(SELECT 1 FROM suspect_locations s WHERE s.scope=o.scope AND s.generation=o.generation AND s.path=o.path) LIMIT 2",
+                new String[]{scope,Long.toString(prior.objectId)})){
+            if(!rows.moveToFirst())return prior;
+            String candidate=rows.getString(0);long modified=rows.getLong(1);
+            if(modified<=0||rows.getLong(2)!=prior.size||!prior.md5.equals(FgCloudRevision.checksum(rows.getString(3))))return prior;
+            // Do not infer identity from a reused path or two observed rows.
+            if(rows.moveToNext()||!FgTeraboxClient.retainedScopeActive(context,scope))return prior;
+            if(candidate.equals(prior.path)&&modified==prior.modified)return prior;
+            return new FgCloudRevision.Selection(candidate,prior.objectId,prior.size,modified,prior.md5);
+        }catch(android.database.SQLException|IllegalArgumentException unavailable){return prior;}
+    }
     /** Existing authenticated metadata only: bounded Home selection, no scan,
      * provider listing, original read or acquisition is triggered here. */
     public static final class HomeMedia {

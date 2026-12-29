@@ -49,9 +49,9 @@ internal class NexusViewerOriginalPin {
         if(!pin.admit(size,modified))throw IOException("Selected device original changed. Reopen the folder.")
     }
 
-    @Synchronized
+    @JvmOverloads @Synchronized
     fun bind(
-        scope: String, path: String, hint: Long, requested: FgCloudRevision.Selection?, row: JSONObject
+        scope: String, path: String, hint: Long, requested: FgCloudRevision.Selection?, row: JSONObject, readRelocation:Boolean=false
     ): Bound {
         val id = row.optString("fs_id").toLongOrNull() ?: -1L
         val size = row.optString("size").toLongOrNull() ?: -1L
@@ -68,7 +68,19 @@ internal class NexusViewerOriginalPin {
         requested?.requireDetails(row)
         val previous = bound
         if (previous != null) {
+            if(readRelocation&&requested!=null&&previous.hasChecksum&&requested.md5==previous.md5&&checksum==previous.md5&&
+                scope==previous.account&&requested.objectId==previous.revision.objectId&&requested.size==previous.revision.size&&
+                (requested.path!=previous.revision.path||requested.modified!=previous.revision.modified)){
+                // Only a read caller whose exact local candidate was just
+                // fenced by live metadata may follow this same byte identity.
+                return Bound(scope,requested,previous.md5).also{bound=it}
+            }
             previous.revision.requireDetails(row)
+            if(!previous.hasChecksum&&checksum.isNotEmpty()&&scope==previous.account){
+                // First genuine checksum observation for the unchanged
+                // exact object and clock strengthens, never replaces, its pin.
+                return Bound(scope,previous.revision.withObservedChecksum(checksum),checksum).also{bound=it}
+            }
             previous.requireSame(scope, checksum)
             return previous
         }

@@ -991,9 +991,11 @@ private fun NexusHome(
                         val name=resolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{
                             if(it.moveToFirst())it.getString(0) else null
                         }?:"Character Knowledge"
-                        val rows=resolver.openInputStream(uri)?.use { NexusSpreadsheet.characterRows(it) }
-                            ?:error("The selected workbook could not be opened")
-                        val results=com.ailm.android.runtime.StandaloneRuntime.importCharacterWorkbook(name,rows)
+                        if(!com.ailm.android.runtime.StandaloneRuntime.characterWorkbookImportAvailable())
+                            return@withContext "K07 protects these read-only reference sources. Nothing imported."
+                        val results=NexusSpreadsheetStream.characterWorkbook(activity,uri).use{rows->
+                            com.ailm.android.runtime.StandaloneRuntime.importCharacterWorkbook(name,rows)
+                        }
                         val failure=results.firstOrNull{it["ok"]!=true}
                         if(failure!=null)failure["message"]?.toString()?.take(320)?:"Character import unavailable"
                         else {

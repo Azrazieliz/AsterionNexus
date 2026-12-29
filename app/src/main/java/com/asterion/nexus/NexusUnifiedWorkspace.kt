@@ -366,6 +366,36 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
     var problem by remember{mutableStateOf("")}
     var scopes by remember{mutableStateOf<Set<String>?>(null)}
     var rows by remember{mutableStateOf<List<NexusRegistry.OrganizationReview>>(emptyList())}
+    var junkTarget by remember{mutableStateOf<NexusVideoFrameAutomation.JunkTarget?>(null)}
+    fun saveJunk(target:NexusVideoFrameAutomation.JunkTarget,judgement:String){
+        scope.launch{
+            busy=true
+            try{
+                withContext(Dispatchers.IO){
+                    NexusVideoFrameAutomation.recordOwnerJunkJudgement(activity.applicationContext,target,judgement,
+                        java.util.UUID.randomUUID().toString(),android.os.CancellationSignal())
+                }
+                junkTarget=null
+                problem="Junk judgement saved. No deletion, rating or filing change was performed."
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){problem=e.message.orEmpty().ifBlank{"Could not save the exact video judgement"}}
+            finally{busy=false}
+        }
+    }
+    junkTarget?.let{target->
+        AlertDialog(onDismissRequest={if(!busy)junkTarget=null},
+            title={Text("Optional Junk judgement")},
+            text={Text(target.fileName+"\nConfirm your judgement of the actual original, not its sampled frames. "+
+                "This is separate from rating and does not delete, move or dismiss the file."+
+                (target.previousJudgement?.let{"\nPrevious judgement: "+it}?: ""))},
+            confirmButton={Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                TextButton(enabled=!busy,onClick={saveJunk(target,"junk")}){Text("Junk")}
+                TextButton(enabled=!busy,onClick={saveJunk(target,"not-junk")}){Text("Not Junk")}
+                if(target.previousJudgement!=null&&target.previousJudgement!="withdrawn")
+                    TextButton(enabled=!busy,onClick={saveJunk(target,"withdrawn")}){Text("Withdraw")}
+            }},
+            dismissButton={TextButton(enabled=!busy,onClick={junkTarget=null}){Text("Cancel")}})
+    }
     LaunchedEffect(files,refresh,offset){
         if(!files)return@LaunchedEffect
         busy=true
@@ -476,6 +506,19 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
                                     finally{busy=false}
                                 }
                             }){Text("Dismiss")}
+                            if(FgTeraboxClient.mime(row.path()).startsWith("video/"))TextButton(enabled=!busy,onClick={
+                                scope.launch{
+                                    busy=true
+                                    try{
+                                        junkTarget=withContext(Dispatchers.IO){
+                                            NexusVideoFrameAutomation.prepareOwnerJunkJudgement(activity.applicationContext,row,android.os.CancellationSignal())
+                                        }
+                                        if(junkTarget==null)problem="An exact verified original or authenticated video study is not yet available. No Junk judgement was recorded."
+                                    }catch(e:CancellationException){throw e}
+                                    catch(e:Exception){problem=e.message.orEmpty().ifBlank{"Could not reopen the exact video study"}}
+                                    finally{busy=false}
+                                }
+                            }){Text("Junk judgement")}
                         }
                     }
                 }

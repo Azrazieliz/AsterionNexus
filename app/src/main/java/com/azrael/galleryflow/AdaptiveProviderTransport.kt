@@ -125,9 +125,11 @@ internal class AdaptiveProviderTransport(
         return checkNotNull(if(transfer)routedTransfer else routedInspection)
     }
 
-    override fun page(address: String): Document =
+    override fun page(address: String): Document = pageWithOversized(address,null)
+
+    internal fun pageWithOversized(address:String,oversized:((File,String?,String)->Nothing)?):Document =
         request(address, address, page = true).read { response ->
-            val doc = checkedDocument(response,context.cacheDir,checkpoint)
+            val doc = checkedDocument(response,context.cacheDir,checkpoint,oversized)
             if(!checkpoint())throw SyncCancelledException()
             if (com.asterion.videoflow.WebDiscovery.accessChallenge(doc))
                 throw AdapterException("The website requires verification in its own browser session")
@@ -393,7 +395,10 @@ internal class AdaptiveProviderTransport(
             return body
         }
 
-        internal fun checkedDocument(response:Response,privateDirectory:File?=null,checkpoint:()->Boolean={true}):Document {
+        internal fun checkedDocument(response:Response,privateDirectory:File?=null,checkpoint:()->Boolean={true}):Document = checkedDocument(response,privateDirectory,checkpoint,null)
+
+        private fun checkedDocument(response:Response,privateDirectory:File?,checkpoint:()->Boolean,
+                                    oversized:((File,String?,String)->Nothing)?):Document {
             val type=response.header("Content-Type").orEmpty().lowercase()
             if(type.isNotEmpty()&&!type.contains("html"))
                 throw AdapterException("Expected a complete HTML page at ${response.request.url.host}")
@@ -423,7 +428,7 @@ internal class AdaptiveProviderTransport(
                         if(extent>=0L&&received>extent||declared!=null&&received>declared)
                             throw AdapterException("Publisher extent changed")
                         for(i in 0 until n)if(buffer[i]==60.toByte())tags++
-                        AdaptiveCatalogueResources.check(received,tags)
+                        if(oversized==null)AdaptiveCatalogueResources.check(received,tags)
                         if(n.toLong()>stage.parentFile!!.usableSpace)throw AdapterException("Not enough temporary storage for publisher metadata")
                         out.write(buffer,0,n)
                     }
@@ -431,6 +436,11 @@ internal class AdaptiveProviderTransport(
                 if(received<=0L||extent>=0L&&received!=extent||declared!=null&&received!=declared||stage.length()!=received)
                     throw AdapterException("Incomplete publisher page")
                 if(!checkpoint())throw SyncCancelledException()
+                if(oversized!=null){
+                    try{AdaptiveCatalogueResources.check(received,tags)}catch(e:AdapterException){
+                        oversized(stage,body.contentType()?.charset()?.name(),response.request.url.toString())
+                    }
+                }
                 return AdaptiveCatalogueResources.withAdmission(received,tags){
                     // Keep the header charset or allow BOM/meta detection.
                     // Parse only after the actual source reaches exact EOF.

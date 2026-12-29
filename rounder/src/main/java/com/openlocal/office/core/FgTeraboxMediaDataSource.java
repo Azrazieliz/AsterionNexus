@@ -26,6 +26,22 @@ public final class FgTeraboxMediaDataSource implements DataSource {
     private long remaining=C.LENGTH_UNSET;
     private InputStream stream;
     private boolean closed;
+    private FgCloudRevision.Selection revision;
+    private long position;
+    private byte[] block;
+    private long blockStart=-1;
+    private boolean segmented;
+    private boolean recoverable(Throwable failure){
+        return revision!=null&&(failure instanceof FgCloudRevision.IncompleteInitialRange||
+            failure instanceof FgCloudRevision.RepresentationMismatch||failure instanceof java.io.EOFException||
+            FgCloudTransportFault.interrupted(failure));
+    }
+    private void enterSegments()throws Exception{
+        if(revision==null||Thread.currentThread().isInterrupted())throw new IOException("Selected media recovery unavailable");
+        cloud.requireScope(openedScope);revision.requireDetails(cloud.selectedFileMetadata(cloudPath));cloud.requireScope(openedScope);
+        if(stream!=null){try{stream.close();}catch(IOException ignored){}finally{stream=null;}}
+        segmented=true;block=null;blockStart=-1;
+    }
 
     public FgTeraboxMediaDataSource(Context context,Uri uri){
         contentUri=uri;
@@ -36,26 +52,26 @@ public final class FgTeraboxMediaDataSource implements DataSource {
             // Media3 may reopen the SAME DataSource after seeking. close()
             // releases only the current response, not the entire instance.
             if(stream!=null){stream.close();stream=null;}
-            closed=false;
-            cloudPath=FgTeraboxDocumentsProvider.cloudPath(contentUri);
-            if(cloud==null){
-                FgTeraboxClient selected=FgTeraboxDocumentsProvider.clientForUri(app,contentUri);
-                String scope=selected.metadataScope();
-                selected.requireScope(scope);
-                cloud=selected;openedScope=scope;
-            }
+            closed=false;segmented=false;block=null;blockStart=-1;
+            Uri current=FgTeraboxDocumentsProvider.currentExactReadUri(app,contentUri);
+            cloudPath=FgTeraboxDocumentsProvider.cloudPath(current);
+            FgTeraboxClient selected=FgTeraboxDocumentsProvider.clientForUri(app,current);
+            String scope=selected.metadataScope();selected.requireScope(scope);
+            if(openedScope!=null&&!openedScope.equals(scope))throw new IOException("Selected media account changed");
+            cloud=selected;openedScope=scope;
             cloud.requireScope(openedScope);
-            long position=spec.position;
+            position=spec.position;
             remaining=spec.length;
             if(position<0)throw new IOException("Invalid media position");
-            long length=FgTeraboxDocumentsProvider.sizeHint(contentUri);
+            long length=FgTeraboxDocumentsProvider.sizeHint(current);
             if(length>=0){
                 long available=Math.max(0,length-position);
                 remaining=remaining==C.LENGTH_UNSET?available:Math.min(remaining,available);
             }
             if(remaining==0)return 0;
-            FgCloudRevision.Selection revision=FgTeraboxDocumentsProvider.revisionForUri(contentUri);
-            stream=cloud.openRangeStream(cloudPath,position,length,revision);
+            revision=FgTeraboxDocumentsProvider.revisionForUri(current);
+            try{stream=cloud.openRangeStream(cloudPath,position,length,revision);}
+            catch(IOException rejected){if(!recoverable(rejected))throw rejected;enterSegments();}
             cloud.requireScope(openedScope);
             return remaining;
         }catch(Exception e){
@@ -68,15 +84,39 @@ public final class FgTeraboxMediaDataSource implements DataSource {
         if(closed)throw new IOException("Player stream not open");
         if(length==0)return 0;
         if(remaining==0)return C.RESULT_END_OF_INPUT;
-        if(stream==null)throw new IOException("Player stream not open");
         int requested=remaining<0?length:(int)Math.min((long)length,remaining);
         cloud.requireScope(openedScope);
-        int count=stream.read(destination,offset,requested);
-        cloud.requireScope(openedScope);
-        if(count<0){
-            if(remaining>0)throw new java.io.EOFException("Incomplete original media stream");
-            return C.RESULT_END_OF_INPUT;
+        int count=-1;
+        if(!segmented){
+            if(stream==null)throw new IOException("Player stream not open");
+            try{count=stream.read(destination,offset,requested);}
+            catch(IOException failure){
+                if(!recoverable(failure))throw failure;
+                try{enterSegments();}catch(Exception unavailable){failure.addSuppressed(unavailable);throw failure;}
+            }
+            cloud.requireScope(openedScope);
+            if(!segmented&&count<0){
+                if(remaining<=0)return C.RESULT_END_OF_INPUT;
+                if(revision==null)throw new java.io.EOFException("Incomplete original media stream");
+                try{enterSegments();}catch(Exception unavailable){throw new IOException("Incomplete selected original",unavailable);}
+            }
         }
+        if(segmented){
+            try{
+                if(block==null||position<blockStart||position>=blockStart+block.length){
+                    int extent=(int)Math.min(512L*1024,revision.size-position);
+                    if(extent<=0)throw new java.io.EOFException("Selected media range exhausted");
+                    block=cloud.readDocumentRange(cloudPath,position,extent,revision.size,revision,null);
+                    blockStart=position;
+                    if(block.length!=extent)throw new java.io.EOFException("Incomplete selected media range");
+                }
+                cloud.requireScope(openedScope);
+                int start=(int)(position-blockStart);
+                count=Math.min(requested,block.length-start);
+                System.arraycopy(block,start,destination,offset,count);
+            }catch(Exception unavailable){throw new IOException("Cannot continue exact original media range",unavailable);}
+        }
+        position+=count;
         if(remaining>=0)remaining-=count;
         return count;
     }
@@ -84,7 +124,7 @@ public final class FgTeraboxMediaDataSource implements DataSource {
     @Override public Map<String,List<String>> getResponseHeaders(){return Collections.emptyMap();}
     @Override public void addTransferListener(TransferListener listener){}
     @Override public void close()throws IOException{
-        closed=true;
+        closed=true;block=null;blockStart=-1;
         if(stream!=null){try{stream.close();}finally{stream=null;}}
     }
 }

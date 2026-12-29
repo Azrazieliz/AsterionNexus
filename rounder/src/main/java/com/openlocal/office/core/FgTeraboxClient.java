@@ -1918,7 +1918,13 @@ public final class FgTeraboxClient {
     public InputStream openPinnedReadback(String path,long expectedLength,boolean complete,RevisionCheck check)throws Exception{
         String safe=safePath(path),scope=metadataScope();
         requireScope(scope);
-        JSONObject details=selectedFileDetails(safe);
+        JSONObject details;
+        try{details=fileDetails(safe,true,true,false);}
+        catch(MetadataFailure unavailable){
+            if(unavailable.sessionExpired||unavailable.providerCode==-6||unavailable.providerCode==-9||unavailable.providerCode==2)throw unavailable;
+            details=selectedFileDetails(safe);
+        }
+        if(!details.optString("dlink","").startsWith("https://"))details=selectedFileDetails(safe);
         String url=details.optString("dlink","");
         FgCloudRevision.Selection revision=check.bind(details);
         if(revision==null||!revision.path.equals(safe)||revision.size!=expectedLength||expectedLength<=0||
@@ -1940,7 +1946,7 @@ public final class FgTeraboxClient {
             // Each new media stream/seek revalidates the selected version;
             // it cannot inherit a link resolved for a newer same-sized path.
             URL url=new URL(attempt==0&&initialLink!=null?initialLink:
-                liveLink(safe,revision,attempt!=0||freshLink||revision!=null,offset<0&&revision!=null));
+                liveLink(safe,revision,attempt!=0||freshLink||revision!=null,revision!=null));
             for(int redirect=0;redirect<7;redirect++){
                 if(!"https".equalsIgnoreCase(url.getProtocol())||url.getUserInfo()!=null||url.getHost().isEmpty())
                     throw new IOException("Insecure TeraBox media redirect");
@@ -1979,7 +1985,7 @@ public final class FgTeraboxClient {
                         continue;
                     }
                     if(action==FgCloudResponse.Action.REFRESH_LINK||action==FgCloudResponse.Action.RETRY_ROUTE){
-                        synchronized(linkCache){linkCache.remove(linkKey(safe,revision));}
+                        synchronized(linkCache){linkCache.remove(linkKey(safe,revision));linkCache.remove(linkKey(safe,revision)+"\noriginal");}
                         c.disconnect();
                         break;
                     }
@@ -2047,7 +2053,7 @@ public final class FgTeraboxClient {
     }
     void preparePackageDocument(FgCloudRevision.Selection revision,android.os.CancellationSignal signal)throws Exception{
         requireRangeAccess(signal);
-        liveLink(revision.path,revision,true);
+        liveLink(revision.path,revision,true,true);
         requireRangeAccess(signal);
     }
 
@@ -2175,7 +2181,7 @@ public final class FgTeraboxClient {
             // Retrying a private block is not resuming its partial body.
             // Revalidate the exact selection before opening the same range.
             boolean freshResponse=(recovery&&offset==0L)||(scopedSelection&&attempt!=0);
-            URL url=indexed==null?new URL(liveLink(safe,revision,freshResponse,recovery)):indexed.live(indexed.current==null);
+            URL url=indexed==null?new URL(liveLink(safe,revision,freshResponse,recovery||revision!=null)):indexed.live(indexed.current==null);
             for(int redirect=0;redirect<7;redirect++){
                 requireRangeAccess(signal);
                 if(!"https".equalsIgnoreCase(url.getProtocol())||url.getUserInfo()!=null||url.getHost().isEmpty())
@@ -2190,7 +2196,7 @@ public final class FgTeraboxClient {
                     String validator=indexed.lease.condition(indexed.origin(url));
                     if(validator!=null)c.setRequestProperty("If-Match",validator);
                 }
-                if(indexed!=null||recovery||freshResponse){
+                if(indexed!=null||revision!=null||recovery||freshResponse){
                     c.setUseCaches(false);
                     c.setRequestProperty("Cache-Control","no-cache, no-transform");
                 }
@@ -2223,7 +2229,7 @@ public final class FgTeraboxClient {
                         continue;
                     }
                     if(action==FgCloudResponse.Action.REFRESH_LINK||action==FgCloudResponse.Action.RETRY_ROUTE){
-                        if(indexed==null){synchronized(linkCache){linkCache.remove(linkKey(safe,revision));}}
+                        if(indexed==null){synchronized(linkCache){linkCache.remove(linkKey(safe,revision));linkCache.remove(linkKey(safe,revision)+"\noriginal");}}
                         else{
                             if(action==FgCloudResponse.Action.REFRESH_LINK)indexed.current=null;
                             indexed.verifiedRoute=null;

@@ -213,14 +213,17 @@ internal object NexusDownloadV11Web : Adapter {
         }
     }
     private fun page(context:Context,source:Source,address:String,stop:()->Boolean,
-                     ready:((Document)->Boolean)?=null):Document{
+                     ready:((Document)->Boolean)?=null):Document=page(context,source,address,stop,ready,null)
+
+    private fun page(context:Context,source:Source,address:String,stop:()->Boolean,
+                     ready:((Document)->Boolean)?,oversized:((File,String?,String)->Nothing)?):Document{
         active(stop)
         require(samePublisher(source.url,address)&&safe(address)){"Catalogue continuation is outside the registered website"}
         if(SiteSession.explicitlyDisconnected(context,source.url))throw IOException("Website session has been disconnected")
-        val static=try{transport(context,source,stop).page(address)}
+        val static=try{transport(context,source,stop).pageWithOversized(address,oversized)}
         catch(e:Exception){
             active(stop)
-            if(e is HttpStatusException&&e.code==429)throw e
+            if(e is NexusDownloadV11LargeCatalogue.Captured||e is HttpStatusException&&e.code==429)throw e
             // Use only an already connected owner browser, with no clicks,
             // login action or challenge solving. Other access failures stay
             // distinguishable from an empty successful listing.
@@ -1013,13 +1016,71 @@ internal object NexusDownloadV11Web : Adapter {
                     JSONObject().put("workUrl",address).apply{if(proseDirect!=null)put("bookFormat","written")}.toString(),"original",required=source.module=="Cosplays")
                 return Page(listOf(work).filter{scope!=Scope.SEARCH||exactSelection!=null||matchQuery(it,query)},null,true)
             }
-            val observedPage=page(context,source,address,stop){observed->
+            // The streaming fallback is deliberately restricted to ordinary
+            // registered generic sections without a learned/custom selector.
+            // One-off and complex work inspection retain the exact DOM path.
+            val canStream=exactSelection==null&&source.module!="Unassigned"&&scope in setOf(Scope.HISTORY,Scope.RELEASES)&&
+                opt(r,"entrySelector")==null&&opt(r,"nextSelector")==null&&recipes.candidates().none{it.listingSelector!=null}&&
+                NexusDownloadV11Store(context).use{it.source(source.id,source.module)?.enabled==true}
+            val ready:(Document)->Boolean={observed->
                 if(exactSelection!=null)selectedMembers(observed,source,r).isNotEmpty()
                 else cards(observed,source,r).isNotEmpty()||selectedMembers(observed,source,r).isNotEmpty()||
                     NexusDownloadV11CatalogueEvidence.observe(observed).exactEmpty||
                     NexusDownloadV11Rendered.positiveEvidence(observed)
             }
-            val doc=if(exactSelection==null&&opt(r,"nextSelector")==null)improvePagination(context,source,observedPage,r,true,stop,pagination)else observedPage
+            var streamed=if(canStream&&opt(state,"streamedAddress")==address)
+                NexusDownloadV11LargeCatalogue.retained(context,binding,address) else null
+            // An exhausted unresolved snapshot may be renewed later, rather
+            // than refetched for every detail turn or marked empty.
+            if(streamed!=null&&state.optBoolean("streamedExhausted")&&
+                System.currentTimeMillis()-streamed.getLong("capturedAt")>=300_000L)streamed=null
+            val observedPage=if(streamed!=null)null else try{
+                if(canStream)page(context,source,address,stop,ready){file,charset,actual->
+                    NexusDownloadV11LargeCatalogue.capture(context,binding,address,file,charset,actual,stop)
+                }else page(context,source,address,stop,ready)
+            }catch(c:NexusDownloadV11LargeCatalogue.Captured){streamed=c.receipt;null}
+            if(streamed!=null){
+                val receipt=checkNotNull(streamed)
+                val sameSnapshot=opt(state,"streamedAddress")==address&&
+                    opt(state,"streamedToken")==receipt.getString("token")&&state.optLong("streamedStamp")==receipt.getLong("stamp")&&
+                    state.optLong("streamedBytes")==receipt.getLong("bytes")
+                val offset=if(sameSnapshot)state.optLong("streamedOffset",0L)else 0L
+                val slice=NexusDownloadV11LargeCatalogue.slice(context,binding,receipt,offset,stop)
+                for(row in slice.rows){
+                    val card=restoreCard(row);val key=digest(card.url)
+                    if(!ledger.has("resolvedCards",key)&&!ledger.has("pending",card.url))ledger.enqueue(card.url,cardJson(card))
+                    ledger.remember("observedWorks",key)
+                }
+                state.put("streamedAddress",address).put("streamedToken",receipt.getString("token")).put("streamedStamp",receipt.getLong("stamp"))
+                    .put("streamedBytes",receipt.getLong("bytes")).put("streamedOffset",slice.offset)
+                    .put("streamedExhausted",slice.end)
+                if(slice.end){
+                    val observedNext=opt(receipt,"next")
+                    val opaque=observedNext?.takeUnless{pagination.knownSuccessor(address,it)}?.let{pagination.observedKey(address,it)}
+                    val following=observedNext?.takeIf{samePublisher(source.url,it)&&safe(it)&&
+                        (pagination.knownSuccessor(address,it)||opaque!=null)&&!ledger.has("visitedPages",digest(it))&&it!=address}
+                    // Unsupported structured/script content was not examined
+                    // as a complete roster: its absence never closes history.
+                    val uncertain=receipt.optBoolean("uncertain")||receipt.optBoolean("conflicting")
+                    if(uncertain)state.put("streamedUnqualified",true)
+                    if(receipt.optBoolean("conflicting"))totalConflict=true
+                    val wholeCount=!totalConflict&&declaredTotal!=null&&ledger.observedCount==declaredTotal
+                    val terminal=receipt.optBoolean("terminal")&&!totalConflict&&(!state.optBoolean("streamedUnqualified")||wholeCount)
+                    if(!receipt.optBoolean("conflicting")&&(following!=null||observedNext==null&&terminal)){
+                        ledger.remember("visitedPages",digest(address))
+                        state.put("next",following?:JSONObject.NULL)
+                        if(following!=null&&opaque!=null)state.put("publisherCursorKey",opaque)
+                        for(key in listOf("streamedAddress","streamedToken","streamedStamp","streamedBytes","streamedOffset","streamedExhausted"))state.remove(key)
+                    }else listingBlocked=true
+                }
+                state.put("detailTurn",ledger.pendingCount>0).put("declaredTotal",declaredTotal?:JSONObject.NULL).put("totalConflict",totalConflict)
+                val delta=ledger.finish()
+                val complete=opt(state,"next")==null&&ledger.pendingCount==0L&&!listingBlocked
+                return Page(emptyList(),if(complete)null else state.toString(),complete,listOf(delta),if(complete)state.toString()else null)
+            }
+            val exactDocument=checkNotNull(observedPage)
+            for(key in listOf("streamedAddress","streamedToken","streamedStamp","streamedBytes","streamedOffset","streamedExhausted"))state.remove(key)
+            val doc=if(exactSelection==null&&opt(r,"nextSelector")==null)improvePagination(context,source,exactDocument,r,true,stop,pagination)else exactDocument
             var found=if(exactSelection!=null)listOf(Card(address,doc.title().ifBlank{source.title})) else cards(doc,source,r)
             var learnedNext:AdaptiveProviderEngine.Continuation?=if(exactSelection!=null)AdaptiveProviderEngine.Continuation(explicitEnd=true) else null
             if(found.isEmpty()&&selectedMembers(doc,source,r).isNotEmpty()){
@@ -1131,7 +1192,7 @@ internal object NexusDownloadV11Web : Adapter {
                     scope!=Scope.HISTORY
                 if(following==null&&!terminal)listingBlocked=true
                 if(scope==Scope.HISTORY&&exactSelection==null&&following==null&&
-                    (totalConflict||declaredTotal!=null&&ledger.observedCount!=declaredTotal))listingBlocked=true
+                    (totalConflict||declaredTotal!=null&&ledger.observedCount!=declaredTotal||state.optBoolean("streamedUnqualified")&&!completeCount))listingBlocked=true
                 if(!listingBlocked){
                     ledger.remember("visitedPages",pageKey)
                     ledger.remember("seen",signature)

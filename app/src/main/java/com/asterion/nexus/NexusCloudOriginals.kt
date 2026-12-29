@@ -105,8 +105,9 @@ internal object NexusCloudOriginals {
     @WorkerThread
     fun stage(context: Context, uri: Uri, destination: File, maximumBytes: Long = Long.MAX_VALUE,
               stop: () -> Boolean = { false }): String {
-        val source = FgTeraboxDocumentsProvider.scopedFile(uri)
-        val requested = FgTeraboxDocumentsProvider.revisionForUri(uri)
+        val actualUri=FgTeraboxDocumentsProvider.currentExactReadUri(context,uri)
+        val source = FgTeraboxDocumentsProvider.scopedFile(actualUri)
+        val requested = FgTeraboxDocumentsProvider.revisionForUri(actualUri)
             ?: throw IOException("Refresh the folder to recover this file’s exact revision")
         require(requested.size==source.size&&source.size in 1..maximumBytes){
             "The exact original is empty or exceeds the approved original byte limit."
@@ -123,7 +124,7 @@ internal object NexusCloudOriginals {
         }
         fun current(): NexusViewerOriginalPin.Bound {
             active()
-            val row = client.selectedFileDetails(source.path)
+            val row = client.selectedFileMetadata(source.path)
             active()
             return pin.bind(source.scope, source.path, source.size, requested, row)
         }

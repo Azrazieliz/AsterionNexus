@@ -1192,8 +1192,9 @@ internal object NexusOriginalImage {
         openDecoders.acquire()
         try{return open(context,uri,viewport,pin,deviceImage,recovery,onCloudOriginal)}finally{openDecoders.release()}
     }
-    private fun open(context:android.content.Context,uri:Uri,viewport:IntSize,pin:NexusViewerOriginalPin,
+    private fun open(context:android.content.Context,requestedUri:Uri,viewport:IntSize,pin:NexusViewerOriginalPin,
                      deviceImage:NexusObservedDeviceImage?,recovery:Boolean,onCloudOriginal:(Uri)->Unit):Decoded{
+        val uri=FgTeraboxDocumentsProvider.currentExactReadUri(context,requestedUri)
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
             val source=ImageDecoder.createSource(context.contentResolver,uri)
             fun confirm(){
@@ -1222,7 +1223,7 @@ internal object NexusOriginalImage {
             client.requireScope(scope)
             val row=client.selectedFileMetadata(path)
             client.requireScope(scope)
-            return pin.bind(scope,path,hint,requested,row)
+            return pin.bind(scope,path,hint,requested,row,readRelocation=uri!=requestedUri)
         }
         val selected=current()
         val revision=selected.qualifiedRevision()

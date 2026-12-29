@@ -131,6 +131,19 @@ public final class SeekableZip implements Closeable {
         if(disk==null||closed)throw new IOException("Archive directory unavailable");
         try(Cursor row=disk.rawQuery("SELECT count(*) FROM "+table,null)){if(!row.moveToFirst())throw new IOException("Archive directory unavailable");return row.getLong(0);}
     }
+    public boolean diskBacked(){return disk!=null;}
+    /** OOXML parts are local, case-unambiguous package paths. Validate from
+     * the admitted disk ledger rather than allocating all member names. */
+    public synchronized void validateOfficeParts()throws IOException{
+        if(disk==null||closed)throw new IOException("Private package directory unavailable");
+        try(Cursor row=disk.rawQuery("SELECT 1 FROM entry GROUP BY folded HAVING count(*)>1 LIMIT 1",null)){
+            if(row.moveToFirst())throw new IOException("Duplicate or case-colliding workbook part");
+        }
+        try(Cursor row=disk.rawQuery("SELECT 1 FROM entry WHERE instr('/'||name||'/','/./')>0 OR "+
+                "instr('/'||name||'/','/../')>0 LIMIT 1",null)){
+            if(row.moveToFirst())throw new IOException("Unsafe workbook part");
+        }
+    }
     public synchronized long fileCount()throws IOException{return count("file_order");}
     public synchronized long imageCount()throws IOException{return count("image_order");}
     public synchronized long relevantCount()throws IOException{

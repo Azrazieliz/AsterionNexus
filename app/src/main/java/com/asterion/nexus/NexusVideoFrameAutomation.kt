@@ -50,12 +50,12 @@ internal object NexusVideoFrameAutomation {
             fun from(row:JSONObject)=Member(row.getString("path"),row.getLong("id"),row.getLong("bytes"),row.getLong("modified"),row.getString("md5"))
         }
     }
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_e08_video_frame_automation.sqlite",null,3){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_e08_video_frame_automation.sqlite",null,4){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE frontier(account TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL,policy TEXT NOT NULL,producer TEXT NOT NULL)")
             db.execSQL("CREATE TABLE work(account TEXT NOT NULL,fs_id INTEGER NOT NULL,member TEXT NOT NULL,source_key TEXT NOT NULL,producer TEXT NOT NULL,state TEXT NOT NULL,retry INTEGER NOT NULL DEFAULT 0,evidence TEXT,PRIMARY KEY(account,fs_id))")
             db.execSQL("CREATE INDEX work_ready ON work(account,producer,state,retry,fs_id)")
-            studySchema(db);calibrationSchema(db)
+            studySchema(db);calibrationSchema(db);physicalSchema(db)
         }
         private fun studySchema(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE sample(study TEXT NOT NULL,ordinal INTEGER NOT NULL,pts REAL NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(study,ordinal))")
@@ -73,14 +73,54 @@ internal object NexusVideoFrameAutomation {
             db.execSQL("ALTER TABLE gap ADD COLUMN endpoint REAL")
             db.execSQL("ALTER TABLE gap ADD COLUMN duration_feature REAL")
         }
+        private fun physicalSchema(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE physical_frame_aggregate(study TEXT PRIMARY KEY,observed INTEGER NOT NULL DEFAULT 0,
+                measured INTEGER NOT NULL DEFAULT 0,uniform_frames INTEGER NOT NULL DEFAULT 0,near_black_frames INTEGER NOT NULL DEFAULT 0,
+                distinct_rasters INTEGER NOT NULL DEFAULT 0)""")
+            db.execSQL("CREATE TABLE physical_frame_raster(study TEXT NOT NULL,raster TEXT NOT NULL,PRIMARY KEY(study,raster)) WITHOUT ROWID")
+            db.execSQL("""CREATE TABLE video_junk_event(event_id TEXT PRIMARY KEY,account TEXT NOT NULL,source_key TEXT NOT NULL,
+                fs_id INTEGER NOT NULL,original_sha TEXT NOT NULL,producer TEXT,study_identity TEXT,
+                judgement TEXT NOT NULL,prior_event TEXT,observed_at INTEGER NOT NULL)""")
+            db.execSQL("""CREATE TABLE video_junk_current(account TEXT NOT NULL,source_key TEXT NOT NULL,event_id TEXT NOT NULL,
+                PRIMARY KEY(account,source_key)) WITHOUT ROWID""")
+        }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion in 1..2&&newVersion==3)
+            require(oldVersion in 1..3&&newVersion==4)
             if(oldVersion==1){
                 studySchema(db)
                 // V1 completed sets are anchors for deeper study, not discarded.
                 db.execSQL("UPDATE work SET state='partial',retry=0 WHERE state='observed'")
             }
-            calibrationSchema(db)
+            if(oldVersion<3)calibrationSchema(db)
+            physicalSchema(db)
+        }
+        fun memberForReview(account:String,id:Long,producer:String):Member?=readableDatabase.rawQuery(
+            "SELECT member FROM work WHERE account=? AND fs_id=? AND producer=? AND state IN ('observed','partial')",
+            arrayOf(account,id.toString(),producer)).use{r->if(r.moveToFirst())Member.from(JSONObject(r.getString(0)))else null}
+        fun junkCurrent(account:String,sourceKey:String):Pair<String,String>?=readableDatabase.rawQuery(
+            "SELECT e.event_id,e.judgement FROM video_junk_current c JOIN video_junk_event e ON e.event_id=c.event_id WHERE c.account=? AND c.source_key=?",
+            arrayOf(account,sourceKey)).use{r->if(r.moveToFirst())r.getString(0) to r.getString(1)else null}
+        fun recordJunk(account:String,sourceKey:String,fsId:Long,sha:String,producer:String?,study:String?,expected:String?,judgement:String,event:String,current:()->Unit){
+            require(p.sha.matches(sha)&&p.sha.matches(sourceKey)&&
+                (producer==null&&study==null||producer!=null&&study!=null&&p.sha.matches(producer)&&p.sha.matches(study))&&
+                judgement in setOf("junk","not-junk","withdrawn"))
+            require(java.util.UUID.fromString(event).toString()==event)
+            val db=writableDatabase;db.beginTransaction()
+            try{
+                current()
+                val key=sourceKey
+                val prior=junkCurrent(account,key)
+                check(prior?.first==expected){"Junk judgement changed; reopen the exact file review"}
+                val row=ContentValues().apply{put("event_id",event);put("account",account);put("source_key",key);put("fs_id",fsId)
+                    put("original_sha",sha);if(producer==null)putNull("producer")else put("producer",producer)
+                    if(study==null)putNull("study_identity")else put("study_identity",study)
+                    put("judgement",judgement)
+                    if(expected==null)putNull("prior_event")else put("prior_event",expected)
+                    put("observed_at",System.currentTimeMillis())}
+                db.insertOrThrow("video_junk_event",null,row)
+                check(db.insertWithOnConflict("video_junk_current",null,ContentValues().apply{put("account",account);put("source_key",key);put("event_id",event)},SQLiteDatabase.CONFLICT_REPLACE)>=0)
+                current();db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
         }
         private fun studyKey(account:String,member:Member,producer:String)=p.digest(
             listOf(account,member.id.toString(),p.digest(member.json()),producer).joinToString("\u0000"))
@@ -94,6 +134,34 @@ internal object NexusVideoFrameAutomation {
             arrayOf(study,ordinal.toString())).use{if(it.moveToFirst())JSONObject(it.getString(0))else null}
         private fun ordinal(sample:JSONObject)=sample.getJSONObject("frameWitness").getLong("ordinal")
         private fun pts(sample:JSONObject)=seconds(sample.getJSONObject("frameWitness").getJSONObject("presentationTime"))
+        private fun accumulatePhysical(db:SQLiteDatabase,study:String,value:JSONObject){
+            val witness=value.getJSONObject("frameWitness")
+            val raster=witness.getString("frameRasterSha256");require(p.sha.matches(raster))
+            val distinct=db.insertWithOnConflict("physical_frame_raster",null,ContentValues().apply{put("study",study);put("raster",raster)},SQLiteDatabase.CONFLICT_IGNORE)>=0
+            val physical=physical(witness)
+            val uniform=physical?.getBoolean("uniformRgba")==true
+            val nearBlack=physical?.let{it.getLong("nearBlackRgbPixels")==it.getLong("pixelCount")}==true
+            db.execSQL("UPDATE physical_frame_aggregate SET observed=observed+1,measured=measured+?,uniform_frames=uniform_frames+?,near_black_frames=near_black_frames+?,distinct_rasters=distinct_rasters+? WHERE study=?",
+                arrayOf(if(physical!=null)1 else 0,if(uniform)1 else 0,if(nearBlack)1 else 0,if(distinct)1 else 0,study))
+        }
+        private fun ensurePhysical(db:SQLiteDatabase,study:String){
+            if(db.rawQuery("SELECT 1 FROM physical_frame_aggregate WHERE study=?",arrayOf(study)).use{it.moveToFirst()})return
+            db.execSQL("INSERT INTO physical_frame_aggregate(study) VALUES(?)",arrayOf(study))
+            var after=-1L
+            while(true){
+                val page=db.rawQuery("SELECT ordinal,evidence FROM sample WHERE study=? AND ordinal>? ORDER BY ordinal LIMIT 64",arrayOf(study,after.toString())).use{
+                    buildList{while(it.moveToNext())add(it.getLong(0) to JSONObject(it.getString(1)))}
+                }
+                if(page.isEmpty())break
+                for((n,value)in page){accumulatePhysical(db,study,value);after=n}
+            }
+        }
+        private fun physicalSummary(db:SQLiteDatabase,study:String):JSONObject=
+            db.rawQuery("SELECT observed,measured,uniform_frames,near_black_frames,distinct_rasters FROM physical_frame_aggregate WHERE study=?",arrayOf(study)).use{r->
+                check(r.moveToFirst());JSONObject().put("observedFrameCount",r.getLong(0)).put("physicallyMeasuredFrameCount",r.getLong(1))
+                    .put("uniformObservedFrameCount",r.getLong(2)).put("nearBlackObservedFrameCount",r.getLong(3)).put("distinctObservedRasterCount",r.getLong(4))
+                    .put("audioObserved",false).put("wholeVideoClassification",false).put("junkClassification",false).put("deletionAuthority",false)
+            }
         private fun gap(db:SQLiteDatabase,study:String,left:JSONObject,right:JSONObject,model:JSONObject?=null){
             val a=ordinal(left);val z=ordinal(right);val span=pts(right)-pts(left)
             require(z>a&&span>0.0&&span.isFinite())
@@ -103,9 +171,14 @@ internal object NexusVideoFrameAutomation {
             // Neither endpoint similarity nor this heuristic proves the
             // unobserved interior is stable.
             val duration=kotlin.math.ln1p(span).let{it/(1.0+it)}
-            val baseline=priority(span,distance,z-a)
+            // Physical evidence of a blank/visible transition warrants
+            // finer observation even if the learned still-image latent is
+            // insensitive to it. Stable black intervals still receive
+            // ordinary coarse exploration rather than brute-force sampling.
+            val technical=physicalGapPriority(left,right,span,z-a)
+            val baseline=maxOf(priority(span,distance,z-a),technical)
             val predicted=prediction(model,duration,distance)
-            val priority=priority(span,maxOf(distance,predicted),z-a)
+            val priority=maxOf(baseline,priority(span,maxOf(distance,predicted),z-a))
             val row=ContentValues().apply{put("study",study);put("left_ordinal",a);put("right_ordinal",z);put("span",span)
                 put("priority",priority);put("base_priority",baseline);put("endpoint",distance);put("duration_feature",duration)}
             db.insertWithOnConflict("gap",null,row,SQLiteDatabase.CONFLICT_REPLACE)
@@ -113,9 +186,10 @@ internal object NexusVideoFrameAutomation {
         private fun insertSample(db:SQLiteDatabase,study:String,value:JSONObject,model:JSONObject?=null){
             val n=ordinal(value)
             if(sample(db,study,n)!=null)return
+            ensurePhysical(db,study)
             val left=adjacent(db,study,n,true);val right=adjacent(db,study,n,false)
             val row=ContentValues().apply{put("study",study);put("ordinal",n);put("pts",pts(value));put("evidence",value.toString())}
-            check(db.insertOrThrow("sample",null,row)!=-1L)
+            check(db.insertOrThrow("sample",null,row)!=-1L);accumulatePhysical(db,study,value)
             if(left!=null)gap(db,study,left,value,model)
             if(right!=null)gap(db,study,value,right,model)
         }
@@ -233,7 +307,9 @@ internal object NexusVideoFrameAutomation {
         }
         private fun summary(db:SQLiteDatabase,study:String,identity:JSONObject):JSONObject{
             val count=identity.getLong("frameCount")
-            val total=db.rawQuery("SELECT COUNT(*) FROM sample WHERE study=?",arrayOf(study)).use{it.moveToFirst();it.getLong(0)}
+            ensurePhysical(db,study)
+            val physical=physicalSummary(db,study)
+            val total=physical.getLong("observedFrameCount")
             val bounds=db.rawQuery("SELECT COUNT(*),COALESCE(MAX(span),0),COALESCE(MAX(priority),0) FROM gap WHERE study=?",arrayOf(study)).use{
                 it.moveToFirst();Triple(it.getLong(0),it.getDouble(1),it.getDouble(2))}
             check(total<=count)
@@ -241,6 +317,13 @@ internal object NexusVideoFrameAutomation {
             return JSONObject().put("identity",identity).put("observedFrameCount",total).put("unobservedFrameCount",count-total)
                 .put("observedFraction",total.toDouble()/count).put("largestObservedEndpointGapSeconds",bounds.second)
                 .put("intervalCount",bounds.first).put("completeSamplePolicy",done).put("allFramesObserved",total==count)
+                .put("physicalObservations",physical.put("entirePresentationClockSampled",total==count)
+                    .put("technicalInvestigation",when{
+                        physical.getLong("nearBlackObservedFrameCount")>0->"observed-near-black-visual-intervals"
+                        total>1&&physical.getLong("distinctObservedRasterCount")==1L->"same-raster-in-observed-presentation-frames"
+                        physical.getLong("uniformObservedFrameCount")>0->"observed-uniform-visual-frames"
+                        else->"no-specific-observed-technical-pattern"
+                    }).put("semanticConclusionEstablished",false))
                 .put("wholeVideoClassification",false).put("semanticSceneAcceptance",false)
         }
         fun recordSample(account:String,member:Member,producer:String,identity:JSONObject,value:JSONObject,moments:JSONObject?,model:JSONObject?):JSONObject{
@@ -274,6 +357,7 @@ internal object NexusVideoFrameAutomation {
         private fun deleteStudy(db:SQLiteDatabase,account:String,member:Member,producer:String){
             val key=studyKey(account,member,producer)
             db.delete("sample","study=?",arrayOf(key));db.delete("gap","study=?",arrayOf(key));db.delete("temporal_moments","study=?",arrayOf(key));db.delete("temporal_lesson","study=?",arrayOf(key))
+            db.delete("physical_frame_aggregate","study=?",arrayOf(key));db.delete("physical_frame_raster","study=?",arrayOf(key))
         }
         fun edge(account:String,generation:Int,policy:String,producer:String)=readableDatabase.rawQuery(
             "SELECT generation,revision,path,policy,producer FROM frontier WHERE account=?",arrayOf(account)).use{
@@ -347,6 +431,33 @@ internal object NexusVideoFrameAutomation {
         }
         // Bounded numerical endpoint change, *not* semantic uncertainty.
         return kotlin.math.sqrt(diff/maxOf(norm,1e-12)).coerceIn(0.0,2.0)
+    }
+    private fun physical(witness:JSONObject):JSONObject?{
+        val value=witness.optJSONObject("physicalObservations")?:return null
+        val extent=witness.getJSONArray("extent")
+        val n=Math.multiplyExact(extent.getLong(0),extent.getLong(1))
+        require(value.getString("schema")=="asterion.presented-frame-physical-observation/1"&&
+            value.getString("frameRasterSha256")==witness.getString("frameRasterSha256")&&value.getLong("pixelCount")==n&&
+            value.getBoolean("fullSelectedFrameObserved")&&!value.getBoolean("wholeVideoCoverage")&&!value.getBoolean("audioObserved")&&
+            !value.getBoolean("junkClassification")&&!value.getBoolean("deletionAuthority")&&
+            value.getLong("nearBlackRgbPixels") in 0L..n&&value.getLong("opaquePixels") in 0L..n&&
+            value.getLong("matchingFirstRgbaPixels") in 1L..n&&
+            value.getBoolean("uniformRgba")==(value.getLong("matchingFirstRgbaPixels")==n)&&
+            value.getInt("encodedLumaMinimum") in 0..255&&value.getInt("encodedLumaMaximum") in value.getInt("encodedLumaMinimum")..255&&
+            value.getDouble("encodedLumaMean").let{it.isFinite()&&it in 0.0..255.0}&&
+            value.getDouble("encodedLumaVariance").let{it.isFinite()&&it>=0.0})
+        return value
+    }
+    private fun physicalGapPriority(left:JSONObject,right:JSONObject,span:Double,ordinalGap:Long):Double{
+        if(ordinalGap<=1)return 0.0
+        val a=physical(left.getJSONObject("frameWitness"))?:return 0.0
+        val z=physical(right.getJSONObject("frameWitness"))?:return 0.0
+        fun black(w:JSONObject)=w.getLong("nearBlackRgbPixels")==w.getLong("pixelCount")
+        val target=when{
+            black(a)!=black(z)||a.getBoolean("uniformRgba")!=z.getBoolean("uniformRgba")->CHANGE_SECONDS
+            else->return 0.0
+        }
+        return (span/target).let{if(it>1.0)it else 0.0}
     }
     private fun checkedMoments(value:JSONObject,frame:JSONObject,previous:JSONObject?,producer:String):JSONObject{
         val witness=frame.getJSONObject("frameWitness")
@@ -581,7 +692,7 @@ internal object NexusVideoFrameAutomation {
             witness.getBoolean("completeOriginalClockObserved")&&!witness.getBoolean("wholeVideoCoverage")&&!witness.getBoolean("deletionAuthority"))
         for(key in listOf("originalSha256","originalBytes","track","ordinal","frameCount","frameClockDigest","extent","presentationTime"))
             require(p.canonical(witness.get(key))==p.canonical(frame.get(key))){"Actual native frame witness differs"}
-        require(p.sha.matches(witness.getString("frameRasterSha256")))
+        require(p.sha.matches(witness.getString("frameRasterSha256")));physical(witness)
         val features=value.getJSONObject("rawPerception").getJSONObject("features")
         val shape=features.getJSONArray("shape");require(shape.length()==3&&shape.getLong(0)==1L)
         val rows=shape.getInt(1);val width=shape.getInt(2);val values=features.getJSONArray("values")
@@ -612,6 +723,66 @@ internal object NexusVideoFrameAutomation {
                 if(pageSize>0)summary.put("samples",store.samples(selected.account,member,observer.key,afterOrdinal,pageSize))
                 summary
             }
+        }
+    }
+    /** Optional owner judgement in an already-present cloud file Review.
+     * Exact authenticated whole-source digest and a current sampled study
+     * anchor the declaration, not a frame-model automatic label. No
+     * personal rating, deletion, move, Review dismissal, or learning
+     * acceptance is generated by either explicit answer. */
+    data class JunkTarget internal constructor(val remote:NexusCloudOperations.Remote,val memberJson:String?,val sha:String,val producer:String?,
+        val studyIdentity:String?,val sourceKey:String,val expectedEvent:String?,val previousJudgement:String?,val fileName:String)
+    private fun junkSourceKey(remote:NexusCloudOperations.Remote,sha:String)=p.digest(JSONObject()
+        .put("account",remote.account).put("path",remote.path).put("fsId",remote.fsId).put("bytes",remote.bytes)
+        .put("md5",remote.md5).put("verifiedOriginalSha256",sha))
+    fun prepareOwnerJunkJudgement(c:Context,row:NexusRegistry.OrganizationReview,signal:CancellationSignal):JunkTarget?{
+        signal.throwIfCanceled()
+        val remote=NexusCloudOperations.inspect(c,row.account(),row.path())
+        if(remote.fsId!=row.fsId()||remote.bytes!=row.bytes()||!remote.md5.matches(Regex("[a-f0-9]{32}")))return null
+        // Explicit owner assessment is independent of model availability.
+        // An existing exact verified registration is an admissible source
+        // pin even before the first compatible native video observation.
+        val registered=NexusCloudIdentity.verifiedRegistration(c,remote)?.sha256
+        val observer=try{retained(c,signal)}catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();null}
+        return Store(c).use{store->
+            val member=observer?.let{store.memberForReview(row.account(),row.fsId(),it.key)}?.takeIf{it.matches(remote)}
+            val evidence=if(member!=null&&observer!=null)store.previous(row.account(),member,observer.key) else null
+            val identity=evidence?.takeIf{it.optLong("observedFrameCount",(it.optJSONArray("samples")?.length()?:0).toLong())>0}?.getJSONObject("identity")
+            val studied=if(identity!=null&&member!=null&&observer!=null){
+                val selected=NexusCloudIdentity.selected(c,member.uri(row.account()))
+                check(member.matches(selected)&&selected.account==row.account())
+                current(c,observer,signal)
+                require(identity.getLong("originalBytes")==member.bytes&&identity.getString("producer")==observer.key&&
+                    identity.getString("account")==row.account()&&p.same(identity.getJSONObject("source"),member.json()))
+                identity.getString("originalSha256")
+            }else null
+            if(registered!=null&&studied!=null)check(registered==studied){"Verified original and native video study disagree"}
+            val sha=(registered?:studied)?.takeIf(p.sha::matches)?:return@use null
+            val sourceKey=junkSourceKey(remote,sha)
+            val previous=store.junkCurrent(row.account(),sourceKey)
+            JunkTarget(remote,if(studied!=null)member?.json()?.toString()else null,sha,if(studied!=null)observer?.key else null,
+                identity?.let(p::digest).takeIf{studied!=null},sourceKey,previous?.first,previous?.second,remote.path.substringAfterLast('/'))
+        }
+    }
+    fun recordOwnerJunkJudgement(c:Context,target:JunkTarget,judgement:String,event:String,signal:CancellationSignal){
+        Store(c).use{store->
+            fun currentTarget(){
+                signal.throwIfCanceled()
+                val live=NexusCloudOperations.inspect(c,target.remote.account,target.remote.path)
+                check(live==target.remote&&junkSourceKey(live,target.sha)==target.sourceKey){"Original video changed before judgement"}
+                val registered=NexusCloudIdentity.verifiedRegistration(c,live)?.sha256
+                if(registered!=null){check(registered==target.sha);return}
+                val member=target.memberJson?.let{Member.from(JSONObject(it))}?:error("Verified video source unavailable")
+                val observer=retained(c,signal)?:error("Current native video study unavailable")
+                check(observer.key==target.producer)
+                val selected=NexusCloudIdentity.selected(c,member.uri(live.account))
+                check(member.matches(selected)&&selected.account==live.account)
+                current(c,observer,signal)
+                val identity=store.previous(live.account,member,observer.key)?.getJSONObject("identity")?:error("Video study changed")
+                check(p.digest(identity)==target.studyIdentity&&identity.getString("originalSha256")==target.sha)
+            }
+            store.recordJunk(target.remote.account,target.sourceKey,target.remote.fsId,target.sha,target.producer,target.studyIdentity,
+                target.expectedEvent,judgement,event,::currentTarget)
         }
     }
     @Synchronized fun run(c:Context,accounts:List<String>,keepGoing:()->Boolean,excluded:(String)->List<String>):Slice{

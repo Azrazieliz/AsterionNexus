@@ -15,7 +15,7 @@ internal object NexusTextPagePreview{
     private class AbsentText:IOException()
     fun supports(name:String)=FgTextPagePreview.supported(name)
     private fun indexed(c:Context,item:NexusRegistry.Item?,cloud:NexusRegistry.RemoteLocation?):String?{
-        if(item==null||!item.mime.equals("text/plain",true))return null
+        if(item==null)return null
         val registry=NexusRegistry(c)
         val current=registry.findLocation(item.locationId,item.sha256)?:return null
         if(current.accountKey!=item.accountKey||current.sourceKind!=item.sourceKind||current.length!=item.length)return null
@@ -28,6 +28,14 @@ internal object NexusTextPagePreview{
             0L
         }
         val index=NexusBookIndex(c)
+        // The ordinary private document index binds its native projection to
+        // this exact selected location/account/extent. Reuse an issued
+        // first logical page instead of parsing another large original.
+        val projected=index.completedDocumentPages(current)
+        if(projected>0)return index.completedDocumentPage(current,projected,0)
+        if(current.mime.equals("application/vnd.openxmlformats-officedocument.wordprocessingml.document",true))
+            return index.completedWordPreview(current,FgTextPagePreview.PAGE_CHARS)
+        if(!current.mime.equals("text/plain",true))return null
         val count=index.completedPlainPages(item.sha256,location)
         if(count==0)return null
         return index.completedPlainPage(item.sha256,location,count,0)

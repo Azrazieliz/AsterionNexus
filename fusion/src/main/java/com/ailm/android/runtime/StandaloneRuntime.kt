@@ -2691,8 +2691,18 @@ object StandaloneRuntime {
             ?: emptyList()
     }
 
-    fun importCharacterWorkbook(name: String, rows: List<List<String>>): List<Map<String, Any>> {
+    /** Read-only preflight for the retained legacy workbook input. The
+     * actual import still rechecks the same K07 guard under its write lock. */
+    fun characterWorkbookImportAvailable(): Boolean {
         ensureInitialized()
+        return synchronized(tagRegistryLock) { !legacyTaxonomyFrozen() }
+    }
+
+    fun importCharacterWorkbook(name: String, rows: List<List<String>>): List<Map<String, Any>> {
+        // Avoid materializing a reference artifact that the live K07
+        // authority expressly forbids. Do not bypass the commit-time guard.
+        if (!characterWorkbookImportAvailable()) return listOf(mapOf("ok" to false, "status" to "blocked",
+            "message" to "K07 protects these read-only reference sources. Nothing imported."))
         val source = name.removeSuffix(".xlsx").removeSuffix(".XLSX") + "-characters.json"
         return importReferenceDocuments(mapOf(source to ReferenceKnowledgeParser.characterWorkbook(rows)), source)
     }

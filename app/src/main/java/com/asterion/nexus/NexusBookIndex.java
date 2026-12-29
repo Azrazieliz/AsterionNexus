@@ -1403,6 +1403,19 @@ public final class NexusBookIndex {
         if(profile==null)throw new IOException("Selected original has no document projection");
         try(DB helper=new DB(app)){return NexusDocumentTextIndex.completedPage(helper.getReadableDatabase(),item,profile,count,page);}
     }
+    /** Actual native rich Word reader first logical page. Retrieve only a
+     * bounded preview span from SQLite, never materialize an oversized
+     * chapter in the gallery or infer text from a search excerpt. */
+    String completedWordPreview(NexusRegistry.Item item,int characters){
+        if(item==null||characters<1||!"application/vnd.openxmlformats-officedocument.wordprocessingml.document".equalsIgnoreCase(item.mime))return null;
+        try(DB helper=new DB(app);Cursor row=helper.getReadableDatabase().rawQuery(
+            "SELECT substr(book_text.body,1,?) FROM books b JOIN chapters c ON c.sha=b.sha JOIN book_text ON book_text.docid=c.rowid "+
+            "WHERE b.sha=? AND b.source_location=? AND b.mime=? AND b.state IN ('complete','partial') AND b.next_chapter=b.chapter_count "+
+            "AND c.chapter=0 AND c.source_method='native_text' AND c.coverage IN ('native_text','empty')",
+            new String[]{Integer.toString(characters),item.sha256,Long.toString(item.locationId),item.mime})){
+            return row.moveToFirst()&&!row.isNull(0)?row.getString(0):null;
+        }
+    }
     int completedPlainPages(String sha,long location){
         if(sha==null||!sha.matches("[a-f0-9]{64}")||location<0)return 0;
         DB helper=new DB(app);
