@@ -2327,7 +2327,7 @@ internal object NexusCreatorTraining {
             val runtime=Class.forName("org.asterion.runtime.InitialAcquisition")
             val raw=runtime.getDeclaredMethod("recoverVoiceSuccessorStored",*types).invoke(null,*args) as ByteArray
             val result=NexusJournalWire.decode(raw,NexusJournalWire.progress)
-            require(result.getString("recoveryClass")=="verified-composite-voice-exact-optimizer"&&p.same(result.getJSONArray("sourceLineage"),origin.getJSONArray("lineage"))&&
+            require(result.getString("recoveryClass")=="verified-composite-voice-exact-optimizer"&&p.canonical(result.getJSONArray("sourceLineage"))==p.canonical(origin.getJSONArray("lineage"))&&
                 p.same(result.getJSONObject("sourceParameterAcquisition"),origin.getJSONObject("parameter_acquisition")))
             val bank=result.getJSONObject("parameters");val embedded=origin.getJSONObject("parameters")
             require(bank.length()==embedded.length())

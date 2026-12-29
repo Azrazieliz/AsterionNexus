@@ -1743,6 +1743,21 @@ internal object NexusIntegratedExecutables {
     }
     /** One durable identity write commits the evaluation, the active revision
      * and its continued-learning source. A report alone never selects a file. */
+    /** A composite candidate's portable numerical qualification is not a
+     * replacement for the existing learning/comparison state. Only when
+     * that actual state still permits the ordinary decision may evaluation
+     * submit a beneficial verdict; otherwise retain the qualified trial. */
+    internal fun compositeVoiceDecisionReady(c:Context,pin:NexusPrivateReviewSource.Binding,journal:JSONObject,suite:JSONObject):Boolean=
+        locked(c,"E06"){dir->
+            val identity=state(dir,"E06");val candidates=identity.getJSONArray("candidates");val revisions=identity.getJSONArray("revisions")
+            val learning=identity.optJSONObject("learning");val acquisition=identity.optJSONObject("acquisition")
+            val next=identity.optJSONObject("probeReview")
+            candidates.length()==1&&candidates.getString(0)==pin.sha&&revisions.length()>0&&
+                next!=null&&next.optBoolean("automatic")&&p.same(next,suite)&&next.optString("baseline")==revisions.getString(revisions.length()-1)&&
+                learning!=null&&learning.optString("state")=="learned"&&learning.optString("job")==journal.getString("job")&&
+                acquisition?.optString("checkpointSha256")==journal.getString("checkpointSha256")&&journal.optBoolean("complete")
+        }
+
     fun decide(c:Context,pin:NexusPrivateReviewSource.Binding,report:JSONObject,signal:CancellationSignal)=locked(c,pin.profile){dir->
         val identity=state(dir,pin.profile)
         val candidates=identity.getJSONArray("candidates")
@@ -1755,8 +1770,9 @@ internal object NexusIntegratedExecutables {
         require(report.getString("baseline")==baseline)
         val decision=report.getString("state")
         if(decision=="beneficial"){
-            require(row.optJSONObject("journal")?.has("voiceAcousticSuccessor")!=true){
-                "Dual-parent Voice candidate needs exact recoverable composite continuation and independent full output evaluation before activation"
+            if(row.optJSONObject("journal")?.has("voiceAcousticSuccessor")==true){
+                require(report.getBoolean("dualParentComparisonBeneficial"))
+                NexusPortableLearning.requireQualifiedVoiceCandidate(c,trial,row.getJSONObject("journal"),report.getJSONObject("voicePortableRecovery"),signal)
             }
             val visual=pin.profile in setOf("E01","E02")
             val key=if(visual)"imageReview" else "probeReview"

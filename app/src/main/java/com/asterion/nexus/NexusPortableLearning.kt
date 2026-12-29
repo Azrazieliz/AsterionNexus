@@ -590,9 +590,13 @@ internal object NexusPortableLearning {
         }
     }
     private fun retainedVoice(c:Context,current:NexusIntegratedExecutables.Revision,origin:JSONObject):Pair<File,List<Packet>>?{
-        val selected=selection(c,"E06")?:return null
-        require(selected.getString("sourceRevision")==current.binding.revision&&selected.getString("sourceSha256")==current.binding.sha)
-        val vault=file(root(c),selected.getString("capsule"));require(Files.isDirectory(vault.toPath(),LinkOption.NOFOLLOW_LINKS))
+        val selected=selection(c,"E06")?.takeIf{it.getString("sourceRevision")==current.binding.revision&&it.getString("sourceSha256")==current.binding.sha}
+        val qualified=if(selected==null)candidateProof(c,current,origin)else null
+        val id=selected?.getString("capsule")?:qualified?.getString("capsule")?:return null
+        return openVoiceVault(c,current,origin,id)
+    }
+    private fun openVoiceVault(c:Context,current:NexusIntegratedExecutables.Revision,origin:JSONObject,id:String):Pair<File,List<Packet>>{
+        val vault=file(root(c),hash(id));require(Files.isDirectory(vault.toPath(),LinkOption.NOFOLLOW_LINKS))
         val marker=JSONObject(NexusGenesisInput.exact(bounded(file(vault,"capsule.json"),META),META))
         require(p.same(marker,voiceMarker(current,origin)))
         val packets=(0..1).map{index->readPacket(file(vault,namedRole(index))).also{voiceRole(it,current,origin,index)}}
@@ -603,6 +607,10 @@ internal object NexusPortableLearning {
         val origin=NexusLearningRecovery.origin(c,current,signal);val marker=voiceMarker(current,origin)
         val entries=retainedVoice(c,current,origin)?.let{(vault,packets)->packets.map{ExportPacket(it,vault)}}
             ?:voicePair(c,current,origin,signal)
+        writeVoiceArchive(marker,entries,output,password,signal)
+        return "Encrypted exact composite Voice saved with both historical journals and shared numerical pages."
+    }
+    private fun writeVoiceArchive(marker:JSONObject,entries:List<ExportPacket>,output:OutputStream,password:CharArray,signal:CancellationSignal){
         val packets=entries.map{it.packet};val all=union(packets);voiceExtent(packets,all)
         NexusLearningCapsule.encrypt(output,password,signal){out->
             write(out,p.utf8(marker.toString()));for(packet in packets)header(out,packet)
@@ -616,10 +624,18 @@ internal object NexusPortableLearning {
                 path.inputStream().use{transfer(it,out,span,signal,true)}
             }
         }
-        return "Encrypted exact composite Voice saved with both historical journals and shared numerical pages."
     }
     private fun importVoice(c:Context,current:NexusIntegratedExecutables.Revision,origin:JSONObject,input:InputStream,password:CharArray,
                             signal:CancellationSignal,limit:Long?):String{
+        val (dest,_)=retainVoice(c,current,origin,input,password,signal,limit)
+        val base=root(c);val id=dest.name
+        val pointer=JSONObject().put("schema","nexus.portable-learning-selection/1").put("profile","E06")
+            .put("capsule",id).put("sourceRevision",current.binding.revision).put("sourceSha256",current.binding.sha)
+        saveVoicePointer(base,"E06.selection.json",pointer)
+        return "Both historical Voice authorities authenticated and retained; next approved native recovery will reconstruct their exact combined optimizer."
+    }
+    private fun retainVoice(c:Context,current:NexusIntegratedExecutables.Revision,origin:JSONObject,input:InputStream,password:CharArray,
+                            signal:CancellationSignal,limit:Long?,reuse:List<ExportPacket> = emptyList()):Pair<File,List<Packet>>{
         val base=root(c);limit?.let{NexusCreatorSpans.range(it)};val budget=RestoreBudget(c,base,signal)
         val staging=NexusPortableStage.open(base,signal::throwIfCanceled){budget.write(META.toLong())};val stage=staging.directory
         try{
@@ -641,7 +657,11 @@ internal object NexusPortableLearning {
                     val name=ByteArray(64).also(source::readFully).toString(Charsets.US_ASCII)
                     require(name==span.sha&&source.readLong()==span.bytes)
                     val dst=spanFile(stage,span);val prior=spanFile(existing,span)
-                    if(intact(prior,span,budget)&&link(prior,dst))transfer(source,null,span,signal,false,budget=budget)
+                    val available=sequenceOf(prior)+reuse.asSequence().filter{it.packet.spans.binarySearchBy(span.sha){part->part.sha}>=0}
+                        .map{spanFile(it.directory,span)}
+                    val linked=available.distinct().any{candidate->intact(candidate,span,budget)&&
+                        (candidate==prior||(android.system.Os.stat(candidate.path).st_mode and 146)==0)&&link(candidate,dst)}
+                    if(linked)transfer(source,null,span,signal,false,budget=budget)
                     else FileOutputStream(dst).use{out->transfer(source,out,span,signal,false,freshSpan=true,budget=budget);out.fd.sync()}
                 }
                 id
@@ -672,13 +692,117 @@ internal object NexusPortableLearning {
                 sync(dest)
             }else require(stage.renameTo(dest))
             sync(base)
-            val pointer=JSONObject().put("schema","nexus.portable-learning-selection/1").put("profile","E06")
-                .put("capsule",id).put("sourceRevision",current.binding.revision).put("sourceSha256",current.binding.sha)
-            val target=AtomicFile(file(base,"E06.selection.json"));val out=target.startWrite()
-            try{out.write(p.utf8(pointer.toString()));target.finishWrite(out)}catch(t:Throwable){target.failWrite(out);throw t}
-            sync(base)
-            return "Both historical Voice authorities authenticated and retained; next approved native recovery will reconstruct their exact combined optimizer."
+            return openVoiceVault(c,current,origin,id)
         }finally{staging.close()}
+    }
+
+    private fun saveVoicePointer(base:File,name:String,row:JSONObject){
+        val target=AtomicFile(file(base,name));val out=target.startWrite()
+        try{out.write(p.utf8(row.toString()));target.finishWrite(out)}catch(t:Throwable){target.failWrite(out);throw t}
+        sync(base)
+    }
+    private fun voiceProofName(current:NexusIntegratedExecutables.Revision)="${hash(current.binding.sha)}.voice-recovery.json"
+    private fun proofBytes(body:JSONObject)=p.utf8("nexus.voice-portable-candidate-proof/1\n"+p.canonical(body))
+    private fun signedVoiceProof(c:Context,current:NexusIntegratedExecutables.Revision):JSONObject?{
+        val target=AtomicFile(file(root(c),voiceProofName(current)))
+        if(!target.baseFile.exists()&&!File(target.baseFile.path+".bak").exists())return null
+        val result=target.openRead().use{inp->
+            require(inp.channel.size() in 1L..META.toLong());JSONObject(NexusGenesisInput.exact(inp.readBytes(),META))
+        }
+        fields(result,"body","signature");val body=result.getJSONObject("body")
+        val signature=result.getString("signature")
+        require(signature.matches(Regex("[0-9a-f]{128,160}"))&&signature.length%2==0)
+        require(java.security.Signature.getInstance("SHA256withECDSA").run{
+            initVerify(NexusExecutableKeys.operator());update(proofBytes(body));verify(signature.chunked(2).map{it.toInt(16).toByte()}.toByteArray())
+        })
+        require(body.getString("schema")=="nexus.voice-portable-candidate-proof/1"&&body.getBoolean("authenticatedRoundTrip")&&
+            body.getBoolean("nativeWarmBankReadback")&&!body.getBoolean("activationAuthorized"))
+        hash(body.getString("capsule"));hash(body.getString("nativeReceiptSha256"));return result
+    }
+    private fun candidateProof(c:Context,current:NexusIntegratedExecutables.Revision,origin:JSONObject):JSONObject?{
+        val body=signedVoiceProof(c,current)?.getJSONObject("body")?:return null
+        require(p.same(body.getJSONObject("binding"),voiceMarker(current,origin))&&
+            body.getString("lineageSha256")==p.digest(p.canonical(origin.getJSONArray("lineage")))&&
+            body.getString("successorSha256")==p.digest(origin.getJSONArray("lineage").getJSONObject(0).getJSONObject("voiceAcousticSuccessor")))
+        return body
+    }
+    /** Final registry admission independently reopens the signed durable
+     * qualification and both exact authenticated transport headers. A proof
+     * for a different candidate, historical pair or comparison is invalid. */
+    internal fun requireQualifiedVoiceCandidate(c:Context,current:NexusIntegratedExecutables.Revision,journal:JSONObject,claim:JSONObject,signal:CancellationSignal){
+        val retained=checkNotNull(signedVoiceProof(c,current));require(p.same(retained,claim))
+        val body=retained.getJSONObject("body");val marker=body.getJSONObject("binding")
+        require(current.candidate&&current.binding.profile=="E06"&&marker.getString("sourceSha256")==current.binding.sha&&
+            marker.getString("sourceRevision")==current.binding.revision&&marker.getString("namespace")==current.binding.namespace&&
+            marker.getString("modelRevision")==journal.getString("voiceSuccessorModel")&&
+            body.getString("successorSha256")==p.digest(journal.getJSONObject("voiceAcousticSuccessor")))
+        val vault=file(root(c),body.getString("capsule"));require(Files.isDirectory(vault.toPath(),LinkOption.NOFOLLOW_LINKS))
+        require(p.same(JSONObject(NexusGenesisInput.exact(bounded(file(vault,"capsule.json"),META),META)),marker))
+        val lineage=journal.getJSONObject("voiceAcousticSuccessor")
+        val packets=(0..1).map{index->readPacket(file(vault,namedRole(index))).also{packet->
+            val expected=lineage.getJSONObject(if(index==0)"incumbent" else "component")
+            require(packet.metadata.getString("historicalJob")==expected.getString("job")&&packet.approval==null&&
+                packet.metadata.getString("historicalSignerSha256")==lineage.getJSONObject("component").getString("signerSha256"))
+            for(k in listOf("requestSha256","checkpointSha256"))require(packet.metadata.getString(k)==expected.getString(k))
+            for(k in listOf("namespace","sourceRevision","sourceSha256"))require(packet.metadata.getString(k)==marker.getString(k))
+            validateTransport(packet,"E06",acoustic=index==1)
+        }}
+        require(vault.name==voiceId(marker,packets))
+        val budget=RestoreBudget(c,vault,signal);inspectVoiceVault(vault,packets,budget)
+        for(span in union(packets))require(intact(spanFile(vault,span),span,budget)){"The qualified portable bank is no longer intact"}
+    }
+    /** Candidate qualification is independent of the selected operational
+     * capsule. Stream the genuine encrypted transport through bounded RAM,
+     * authenticate its terminator, retain a content-addressed shared vault,
+     * and recover both optimizer parents into a disposable isolated bank.
+     * No learning job is published or selected, no existing edition changed. */
+    internal fun qualifyVoiceCandidate(c:Context,pin:NexusPrivateReviewSource.Binding,journal:JSONObject,suite:JSONObject,signal:CancellationSignal):JSONObject{
+        require(pin.profile=="E06"&&suite.getBoolean("activate"))
+        val candidate=NexusIntegratedExecutables.candidates(c,"E06").single{it.binding==pin&&it.candidate}
+        val origin=NexusVisualKnowledge.comparison(c,pin,signal,suite){native->
+            NexusJournalWire.decode(native.request(JSONObject().put("method","nativeLearningOrigin").put("expected",pin.revision).toString()).toByteArray(Charsets.UTF_8),NexusJournalWire.progress)
+        }
+        require(origin.getString("modelRevision")==journal.getString("voiceSuccessorModel")&&
+            p.same(origin.getJSONArray("lineage").getJSONObject(0).getJSONObject("voiceAcousticSuccessor"),journal.getJSONObject("voiceAcousticSuccessor")))
+        // A prior valid proof remains evidence of the original qualification,
+        // but the vault is reopened on every subsequent comparison, never
+        // treating historical success as present availability.
+        val known=candidateProof(c,candidate,origin)
+        val retained=if(known!=null)openVoiceVault(c,candidate,origin,known.getString("capsule")) else {
+            val entries=voicePair(c,candidate,origin,signal)
+            val input=java.io.PipedInputStream(256*1024);val output=java.io.PipedOutputStream(input)
+            val random=java.security.SecureRandom();val password=CharArray(48){('a'.code+random.nextInt(26)).toChar()}
+            val failed=java.util.concurrent.atomic.AtomicReference<Throwable?>()
+            val writer=kotlin.concurrent.thread(start=true,isDaemon=true,name="voice-candidate-capsule"){
+                try{output.use{writeVoiceArchive(voiceMarker(candidate,origin),entries,it,password,signal)}}
+                catch(t:Throwable){failed.set(t)}finally{runCatching{output.close()}}
+            }
+            try{
+                val result=input.use{retainVoice(c,candidate,origin,it,password,signal,null,entries)}
+                writer.join();failed.get()?.let{throw it};result
+            }finally{runCatching{input.close()};runCatching{output.close()};writer.join();password.fill('\u0000')}
+        }
+        val packets=retained.second;val extent=voiceExtent(packets,union(packets))
+        val maximum=packets.maxOf{NexusCreatorSpans.maximum(NexusJournalWire.decode(it.request,NexusJournalWire.request))}
+        require(extent<=maximum){"Existing numerical storage grant cannot contain both exact historical journals"}
+        val base=root(c);val budget=RestoreBudget(c,base,signal)
+        val temporary=NexusPortableStage.open(base,signal::throwIfCanceled){budget.write(4096)}
+        try{
+            val components=file(temporary.directory,"nexus-creator-components");require(components.mkdir())
+            val job=java.util.UUID.randomUUID().toString();val spans=file(file(components,job),"spans");require(spans.mkdirs())
+            val key=KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(decode(packets[0].metadata.getString("publicSpki"),512)))
+            val raw=recoverVoiceVault(c,candidate,origin,retained,job,spans,key,maximum,signal)
+            val receipt=NexusJournalWire.decode(raw,NexusJournalWire.progress)
+            require(NexusLearningRecovery.requireReceipt(receipt)&&receipt.getString("job")==job&&receipt.getString("sourceRevision")==pin.revision)
+            val proof=JSONObject().put("schema","nexus.voice-portable-candidate-proof/1").put("binding",voiceMarker(candidate,origin))
+                .put("capsule",retained.first.name).put("lineageSha256",p.digest(p.canonical(origin.getJSONArray("lineage"))))
+                .put("successorSha256",p.digest(journal.getJSONObject("voiceAcousticSuccessor")))
+                .put("nativeReceiptSha256",digest(raw)).put("authenticatedRoundTrip",true).put("nativeWarmBankReadback",true)
+                .put("activationAuthorized",false).put("verifiedAt",System.currentTimeMillis())
+            val envelope=JSONObject().put("body",proof).put("signature",p.hex(NexusExecutableKeys.sign(proofBytes(proof))))
+            signal.throwIfCanceled();saveVoicePointer(base,voiceProofName(candidate),envelope)
+            return envelope
+        }finally{temporary.close()}
     }
 
     /** Restore into two disposable private journal aliases, never into
@@ -687,7 +811,13 @@ internal object NexusPortableLearning {
      * model, and re-enrolls only the resulting warm numerical state. */
     internal fun recoverVoice(c:Context,current:NexusIntegratedExecutables.Revision,origin:JSONObject,job:String,spans:File,
                               enrolled:PublicKey,maximum:Long,signal:CancellationSignal):ByteArray?{
-        val (vault,packets)=retainedVoice(c,current,origin)?:return null
+        val retained=retainedVoice(c,current,origin)?:return null
+        return recoverVoiceVault(c,current,origin,retained,job,spans,enrolled,maximum,signal)
+    }
+    private fun recoverVoiceVault(c:Context,current:NexusIntegratedExecutables.Revision,origin:JSONObject,
+                                  retained:Pair<File,List<Packet>>,job:String,spans:File,enrolled:PublicKey,maximum:Long,
+                                  signal:CancellationSignal):ByteArray{
+        val (vault,packets)=retained
         val all=union(packets);require(voiceExtent(packets,all)<=maximum)
         val work=checkNotNull(spans.parentFile);val budget=RestoreBudget(c,work,signal)
         inspectVoiceVault(vault,packets,budget)
@@ -733,7 +863,7 @@ internal object NexusPortableLearning {
             val raw=InitialAcquisition::class.java.getDeclaredMethod("recoverVoiceSuccessorPortable",*types).invoke(null,*args) as ByteArray
             val receipt=NexusJournalWire.decode(raw,NexusJournalWire.progress)
             require(receipt.getString("recoveryClass")=="verified-composite-voice-exact-optimizer"&&
-                p.same(receipt.getJSONArray("sourceLineage"),origin.getJSONArray("lineage"))&&
+                p.canonical(receipt.getJSONArray("sourceLineage"))==p.canonical(origin.getJSONArray("lineage"))&&
                 p.same(receipt.getJSONObject("sourceParameterAcquisition"),origin.getJSONObject("parameter_acquisition"))&&
                 receipt.getJSONObject("reenrollment").getString("enrolledSignerSha256")==digest(enrolled.encoded))
             val bank=receipt.getJSONObject("parameters");val expected=origin.getJSONObject("parameters")

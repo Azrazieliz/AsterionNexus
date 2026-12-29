@@ -433,7 +433,14 @@ internal object NexusProductionComparison {
         }
         if(result.getString("decision")=="beneficial"&&journal.has("voiceAcousticSuccessor")){
             report.put("dualParentComparisonBeneficial",true)
-            return verdict("inconclusive","Independent full Voice comparison found gains. Activation awaits exact dual-journal learning recovery; the incumbent remains selected.")
+            val recovery=try{NexusPortableLearning.qualifyVoiceCandidate(c,pin,journal,spec,signal)}
+            catch(e:OperationCanceledException){throw e}
+            catch(e:NexusPhoneBudget.NotReady){throw e}
+            catch(e:Exception){return verdict("inconclusive","Independent full Voice gains measured; portable recovery is not qualified: "+(e.message?:"unavailable").take(260))}
+            report.put("voicePortableRecovery",recovery)
+            if(store.compositeVoiceDecisionReady(c,pin,journal,spec))
+                return verdict("beneficial","Independent full Voice gains and exact portable optimizer recovery; ordinary activation requirements remain mandatory.")
+            return verdict("inconclusive","Independent full Voice gains and an exact candidate-scoped portable optimizer restore were measured. The incumbent remains selected pending ordinary activation eligibility.")
         }
         if(result.getString("decision")=="beneficial")
             return verdict("beneficial",if(report.has(NexusWriterControllerRefresh.FIELD))
