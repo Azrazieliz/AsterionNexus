@@ -58,6 +58,26 @@ internal object NexusObservedKnowledgeDiscovery {
             return Candidate(group("K04",producer,brief),"K04",brief,subject.namespace,id,receiptSha,sha)
         return null
     }
+    /** New autonomy source only after the actual original initiative selected
+     * and finished this exact output. A non-loop export is only a nomination;
+     * its original decoded clock must establish a cycle before construction. */
+    private fun finishedProjectCandidate(row:JSONObject,receiptSha:String,projectProof:JSONObject):Candidate?{
+        val n=row.optJSONObject("nativeResult")?:return null
+        if(row.optString("profile")!="E04"||n.optBoolean("studioLoop")||!n.optBoolean("exactTiming")||
+            n.optInt("frames")<4||n.optInt("fps") !in 1..240||n.optJSONArray("shotEvidence")?.length()!=1||
+            n.optLong("coverageGaps",-1)!=0L||NexusKnowledgeObservationQueue.references(row).any{it.profile=="K06"})return null
+        val files=row.getJSONArray("files")
+        val original=(0 until files.length()).map(files::getJSONObject).singleOrNull{it.optString("mime")=="image/apng"}?:return null
+        val sha=original.getString("sha256");val id=row.getString("id")
+        require(projectProof.getString("result")==id&&projectProof.getString("originalSha256")==sha&&
+            projectProof.getString("project")==n.getString("project")&&projectProof.getString("nativeReceiptSha256")==receiptSha)
+        return Candidate(group("K06",row.getString("executableSha256"),id),"K06","Reusable measured motion cycle from finished original project",
+            sha,id,receiptSha,sha,p.digest(projectProof))
+    }
+    fun enrollFinishedProject(c:Context,row:JSONObject,receiptSha:String,projectProof:JSONObject){
+        val value=finishedProjectCandidate(row,receiptSha,projectProof)?:return
+        Store(c).use{it.offer(value)}
+    }
     fun enroll(c:Context,row:JSONObject,receiptSha:String){
         val value=runCatching{candidate(row,receiptSha)}.getOrNull()?:return
         Store(c).use{it.offer(value)}
@@ -122,7 +142,12 @@ internal object NexusObservedKnowledgeDiscovery {
     private fun pin(c:Context,row:JSONObject)=NexusIntegratedExecutables.retainedBinding(c,row.getString("profile"),row.getString("executableSha256"))
     private fun exact(c:Context,r:Candidate,s:CancellationSignal):JSONObject{
         val row=NexusIntegratedResults.evolutionReceipt(c,r.receiptId,r.receiptSha,s)
-        require(candidate(row,r.receiptSha)==r){"The actual source evidence no longer qualifies"}
+        val selected=if(r.profile=="K06"&&r.priorSha.isNotBlank()){
+            val n=row.getJSONObject("nativeResult")
+            val proof=checkNotNull(NexusOriginalInitiative.finishedMotionProof(c,n.getString("project"),r.receiptId,r.originalSha,r.receiptSha))
+            finishedProjectCandidate(row,r.receiptSha,proof)
+        }else candidate(row,r.receiptSha)
+        require(selected==r){"The actual source evidence no longer qualifies"}
         return row
     }
     private fun raster(c:Context,saved:NexusIntegratedResults.Saved,s:CancellationSignal):Uri{
@@ -149,7 +174,9 @@ internal object NexusObservedKnowledgeDiscovery {
     private fun proof(task:Task)=JSONObject().put("schema","nexus.observed-knowledge-study/1").put("profile",task.profile)
         .put("namespace",task.namespace).put("group",task.key).put("qualityAccepted",false)
         .put("observations",JSONArray(task.candidates.map{JSONObject().put("receipt",it.receiptId).put("receiptSha256",it.receiptSha)
-            .put("originalSha256",it.originalSha).put("priorSha256",it.priorSha).put("independenceKey",it.distinct)}))
+            .put("originalSha256",it.originalSha).put("priorSha256",if(task.profile=="K06")"" else it.priorSha).put("independenceKey",it.distinct).apply{
+                if(task.profile=="K06"&&it.priorSha.isNotBlank())put("finishedOriginalProofSha256",it.priorSha)
+            }}))
     fun runSlice(c:Context,signal:CancellationSignal):Boolean=Store(c).use{store->
         val task=store.task()?:return@use false
         val existing=NexusKnowledgeFiles.current(c,task.namespace)
@@ -189,6 +216,11 @@ internal object NexusObservedKnowledgeDiscovery {
                 for(e in task.candidates){
                     val bytes=checkNotNull(NexusIntegratedResults.observationReceipt(c,e.receiptId))
                     require(p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))==e.receiptSha)
+                    if(e.profile=="K06"&&e.priorSha.isNotBlank()){
+                        val n=JSONObject(bytes.toString(Charsets.UTF_8)).getJSONObject("nativeResult")
+                        val exact=checkNotNull(NexusOriginalInitiative.finishedMotionProof(c,n.getString("project"),e.receiptId,e.originalSha,e.receiptSha))
+                        require(p.digest(exact)==e.priorSha){"Finished original project changed"}
+                    }
                 }
                 for((uri,sha) in checkedInputs){
                     if(uri.authority==c.packageName+".generated-content")require(NexusIntegratedResults.resolve(c,uri).first.sha==sha)
@@ -201,16 +233,31 @@ internal object NexusObservedKnowledgeDiscovery {
                         val source=task.candidates.single()
                         val animation=NexusIntegratedResults.sequence(c,pin(c,row),n.getString("plan"))
                         require(animation.saved.id==source.receiptId&&animation.saved.sha==source.originalSha&&
-                            animation.take.studioLoop&&animation.take.shots.size==1)
+                            animation.take.studioLoop==(source.priorSha.isBlank())&&animation.take.shots.size==1)
                         checkedInputs[NexusIntegratedResults.uri(c,animation.saved)]=source.originalSha
                         val layout=n.getJSONObject("layout");val count=n.getInt("frames");val fps=n.getInt("fps")
                         require(fps in 1..240)
-                        NexusMotionCapacity.check(c,NexusIntegratedExecutables.retained(c,creator).admission,count.toLong(),signal,true)
                         val codec=NexusAnimationFrames(layout.getInt("width"),layout.getInt("height"),count,fps)
                         require(codec.stride.toLong()*16<Runtime.getRuntime().maxMemory())
                         val expected=n.getString("orderedRgbaSha256")
                         require(p.sha.matches(expected))
                         val digest=ByteArray(32){expected.substring(it*2,it*2+2).toInt(16).toByte()}
+                        val measured=if(source.priorSha.isNotBlank()){
+                            val runtime=Runtime.getRuntime()
+                            require(Math.multiplyExact(count.toLong(),160L)<runtime.maxMemory()-runtime.totalMemory()+runtime.freeMemory()){"Source clock fingerprint working memory unavailable"}
+                            val frameHashes=ArrayList<String>(count)
+                            codec.open(animation.file,digest).use{reader->
+                                repeat(count){signal.throwIfCanceled();frameHashes.add(p.hex(MessageDigest.getInstance("SHA-256").digest(reader.next())))}
+                                reader.finish()
+                            }
+                            val interval=NexusObservedAnimationCycle.detect(frameHashes,signal::throwIfCanceled)
+                                ?:throw NexusObservedAnimationCycle.Inconclusive("No non-stationary exact observed raster cycle in the retained complete clock")
+                            interval.json(source.originalSha,fps,count,frameHashes.first(),frameHashes[interval.last]).also{
+                                provenance.put("observedCycle",it)
+                            }
+                            interval.last+1
+                        }else count
+                        NexusMotionCapacity.check(c,NexusIntegratedExecutables.retained(c,creator).admission,measured.toLong(),signal,true)
                         // Exact original compressed samples, not screenshots,
                         // temporal interpolation or recoloured preview pixels.
                         NexusPortableStage.open(c.cacheDir.canonicalFile,signal::throwIfCanceled).use{stage->
@@ -219,15 +266,16 @@ internal object NexusObservedKnowledgeDiscovery {
                             codec.open(animation.file,digest).use{reader->
                                 repeat(count){ordinal->
                                     signal.throwIfCanceled()
-                                    reader.next{png->
+                                    reader.next(if(ordinal>=measured)null else {png->
                                         require(png.size.toLong()<=NexusPhoneBudget.spendable(stage.directory))
                                         val file=File(stage.directory,"frame-$ordinal.png")
                                         file.outputStream().use{it.write(png);it.fd.sync()}
                                         frames.add(Uri.fromFile(file))
                                         frameRoots.add(p.hex(MessageDigest.getInstance("SHA-256").digest(png)))
-                                    }
+                                    })
                                 }
-                                reader.finish()
+                                reader.finish();require(frames.size==measured)
+
                             }
                             current()
                             NexusVisualKnowledge.create(c,"K06",task.purpose,frames,null,emptyList(),signal,fps,"",
@@ -266,6 +314,10 @@ internal object NexusObservedKnowledgeDiscovery {
             store.finish(task,true,"candidate","$outcome; independent acceptance not granted",0)
             true
         }catch(cancel:OperationCanceledException){throw cancel}
+        catch(inconclusive:NexusObservedAnimationCycle.Inconclusive){
+            store.finish(task,true,"not-cycle",inconclusive.message.orEmpty(),0)
+            true
+        }
         catch(e:Exception){
             signal.throwIfCanceled()
             store.finish(task,false,"retrying",e.message.orEmpty().take(240),30L*60*1000)

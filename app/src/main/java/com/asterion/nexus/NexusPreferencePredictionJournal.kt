@@ -247,6 +247,40 @@ internal object NexusPreferencePredictionJournal {
         synchronized(adjustments){adjustments[key]=result}
         return result
     }
+    private val explorationHistories=object:LinkedHashMap<FamilyKey,NexusPreferenceExplorationEvidence.History?>(64,0.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<FamilyKey,NexusPreferenceExplorationEvidence.History?>?)=size>128
+    }
+    /** Same exact domain, qualified model family and prior uncertainty /
+     * familiarity stratum. Only blind forecasts followed by genuine owner
+     * feedback contribute; the journal already retracts withdrawn feedback.
+     * Cache against its independent calibration revision. */
+    fun explorationHistory(c:Context,domain:String,estimate:NexusPersonalUnderstanding.Estimate,observedRevision:Long?=null):NexusPreferenceExplorationEvidence.History? {
+        val family=estimate.family?.takeIf{it.isNotBlank()}?:return null
+        val familiar=estimate.familiarSubject?:return null
+        val d=domain.trim().lowercase(Locale.ROOT)
+        val band=when{estimate.confidence<0.5->0;estimate.confidence<0.7->1;else->2}
+        val key=FamilyKey(d,family,familiar,band,observedRevision?:revision(c,d))
+        if(key.revision==0L)return null
+        synchronized(explorationHistories){if(explorationHistories.containsKey(key))return explorationHistories[key]}
+        val result=Index(c).use{h->
+            val db=h.readableDatabase
+            val confidenceRange=when(band){0->"confidence<0.5";1->"confidence>=0.5 AND confidence<0.7";else->"confidence>=0.7"}
+            val where="domain=? AND model_family=? AND familiar_subject=? AND feedback IS NOT NULL AND ($confidenceRange)"
+            val args=arrayOf(d,family,if(familiar)"1"else "0")
+            val count=db.rawQuery("SELECT COUNT(DISTINCT cohort) FROM forecasts WHERE $where",args).use{q->q.moveToFirst();q.getInt(0)}
+            val all=NexusPreferenceExplorationEvidence.Population();val recent=NexusPreferenceExplorationEvidence.Population()
+            db.rawQuery("""SELECT AVG(MAX(0,feedback-predicted))/100.0 FROM forecasts WHERE $where
+                GROUP BY cohort ORDER BY MAX(feedback_at) DESC,cohort""",args).use{q->
+                var n=0
+                while(q.moveToNext()){
+                    val residual=q.getDouble(0);all.add(residual);if(n++<count/2+count%2)recent.add(residual)
+                }
+            }
+            NexusPreferenceExplorationEvidence.history(all,recent)
+        }
+        synchronized(explorationHistories){explorationHistories[key]=result}
+        return result
+    }
     data class Stratum(val groups:Int,val forecasts:Int,val meanAbsoluteError:Double?,val neutralBaselineMae:Double?)
     data class Calibration(val groups:Int,val forecasts:Int,val meanAbsoluteError:Double?,val highConfidenceAbsoluteError:Double?,
         val overall:Stratum, val familiarSubject:Stratum,val unseenSubject:Stratum,val unspecifiedSubject:Stratum,

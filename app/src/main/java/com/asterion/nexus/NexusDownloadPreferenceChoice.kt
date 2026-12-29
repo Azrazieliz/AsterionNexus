@@ -37,7 +37,8 @@ internal object NexusDownloadPreferenceChoice {
      * agent must choose an exact work independently before any transfer.
      * Missing cost, a genuine owner judgement or established confident
      * dislike does not authorize exploratory acquisition. */
-    fun explorationValue(o:Opportunity,unfamiliar:Boolean):Double?{
+    fun explorationValue(o:Opportunity,unfamiliar:Boolean,contrast:NexusPreferenceExplorationEvidence.Contrast?=null,
+        history:NexusPreferenceExplorationEvidence.History?=null):Double?{
         if(!unfamiliar||evaluate(o)!=Result.EXPLORE||o.value?.confirmed==true)return null
         val cost=o.memberBytes?.takeIf{it>0}?:return null
         val typical=o.typicalBytes?.takeIf{it>0}?:return null
@@ -49,7 +50,15 @@ internal object NexusDownloadPreferenceChoice {
         // opportunity, not a fictional positive score. Cost is relative to
         // verified ordinary originals, never a permanent file-size ceiling.
         val opportunity=benefit+12.0*(1.0-confidence)-3.0*kotlin.math.ln(1.0+relative)-3.0*relative
-        return opportunity.takeIf{it.isFinite()&&it>0.0}
+        if(!opportunity.isFinite()||opportunity<=0.0)return null
+        // The original cost-aware gate still governs. Favor an untested
+        // measured combination over equally unfamiliar generic catalogue
+        // options. Historical surprise can strengthen an evidence-sensitive
+        // choice, not create a predicted rating, permit a costly transfer or
+        // substitute for an informative comparison.
+        val information=contrast?.let{8.0*(it.magnitude/100.0).coerceIn(0.0,1.0)*(1.0-confidence)}?:0.0
+        val historical=history?.conservativeSurprise?.coerceIn(0.0,1.0)?:0.0
+        return opportunity+information*(1.0+historical)
     }
     fun establishedTopic(strength:Double,confidence:Double,support:Int,contradiction:Int):Boolean=
         strength.isFinite()&&confidence.isFinite()&&confidence>=0.65&&kotlin.math.abs(strength)>=0.25&&support>=3&&support>contradiction

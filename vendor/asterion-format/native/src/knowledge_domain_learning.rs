@@ -261,8 +261,11 @@ pub(crate) fn report_measurements(profile:&str,namespace:&str,revision:&str,
 /// Its complete historical source rows are retained inside the same field.
 #[path="knowledge_production_witness.rs"]
 mod production_witness;
+#[path="knowledge_methodology_trials.rs"]
+mod methodology_trials;
 pub(crate) fn changes(profile:&str,knowledge:&Value,input:&Value,evidence:&Value,budget:&mut Budget<'_>)->Result<Value>{
     if roles(profile).is_empty(){return Err("E_SCOPE: measured Knowledge domain".into())}
+    if input["schema"]=="asterion.k02-independent-transfer-trials/1"{return methodology_trials::changes(profile,knowledge,input,evidence,budget);}
     let sources=evidence.as_array().ok_or("E_EVIDENCE: retained observation references")?;
     let allowed=sources.iter().map(hash).collect::<Result<BTreeSet<_>>>()?;
     let production=input["schema"]=="nexus.knowledge-production-observation/1";

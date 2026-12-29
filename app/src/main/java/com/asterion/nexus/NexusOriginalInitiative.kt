@@ -62,6 +62,14 @@ internal object NexusOriginalInitiative {
         }
     }
     private fun load(c:Context,id:String)=read(c){rows(it,"id=?",arrayOf(id),limit="1").singleOrNull()}
+    /** Lazy transactional introduction also recovers original Animation
+     * projects finished before the cycle discovery path was installed. */
+    private fun motionOffers(db:SQLiteDatabase){
+        val existed=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finished_motion_offers'",null).use{it.moveToFirst()}
+        if(existed)return
+        db.execSQL("CREATE TABLE IF NOT EXISTS finished_motion_offers(work TEXT PRIMARY KEY,offered INTEGER NOT NULL DEFAULT 0,not_before INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("INSERT OR IGNORE INTO finished_motion_offers(work) SELECT id FROM work WHERE profile='E04' AND phase='finished'")
+    }
     private fun saveRow(db:SQLiteDatabase,work:JSONObject){
         work.put("updated",System.currentTimeMillis())
         val values=ContentValues().apply{
@@ -105,6 +113,10 @@ internal object NexusOriginalInitiative {
         require(db.insertWithOnConflict("work",null,values,SQLiteDatabase.CONFLICT_REPLACE)>=0)
         if(work.getString("phase")=="finished"&&work.has("characterDesign"))
             db.execSQL("INSERT OR IGNORE INTO design_offers(work,offered) VALUES(?,0)",arrayOf(work.getString("id")))
+        if(work.getString("phase")=="finished"&&work.getString("profile")=="E04"&&!work.has("explicitBrief")){
+            motionOffers(db)
+            db.execSQL("INSERT OR IGNORE INTO finished_motion_offers(work) VALUES(?)",arrayOf(work.getString("id")))
+        }
     }
     private fun put(c:Context,work:JSONObject){
         val store=Store(c.applicationContext)
@@ -931,6 +943,53 @@ internal object NexusOriginalInitiative {
         }}?:return false
         offerDesign(c,candidate,signal)
         return true
+    }
+    /** Already selected and delivered original native output, never a
+     * rejected intermediate result or owner-derived personal judgement. */
+    internal fun finishedMotionProof(c:Context,project:String,result:String,sha:String,receiptSha:String):JSONObject?{
+        val work=read(c){rows(it,"project=? AND profile='E04' AND phase='finished'",arrayOf(project))}
+            .singleOrNull{!it.has("explicitBrief")&&it.optJSONObject("result")?.optString("id")==result}?:return null
+        val out=work.getJSONObject("result")
+        require(out.getString("sha")==sha&&out.getString("profile")=="E04"&&out.getString("mime")=="image/apng"&&
+            out.getString("job")==work.getString("job")&&work.get("independentQualityAccepted")==false&&work.get("ownerAccepted")==false)
+        val job=checkNotNull(NexusAnimationStudioJobs.read(c,work.getString("job")))
+        val request=job.getJSONObject("request")
+        require(job.getString("state")=="complete"&&job.getString("requestDigest")==p.digest(request)&&
+            request.getString("originalInitiative")==work.getString("id")&&request.getString("project")==project)
+        val delivered=work.getJSONObject("delivery")
+        val item=checkNotNull(NexusRegistry(c).findLocation(delivered.getLong("location"),delivered.getString("sha")))
+        require(p.same(delivered,delivery(item))&&NexusRegistry(c).retainedOutput(item))
+        require(p.sha.matches(receiptSha))
+        return JSONObject().put("schema","nexus.finished-original-motion-observation/1").put("project",project)
+            .put("initiative",work.getString("id")).put("job",work.getString("job")).put("requestDigest",p.digest(request))
+            .put("result",result).put("originalSha256",sha).put("nativeReceiptSha256",receiptSha).put("independentQualityAccepted",false)
+    }
+    private fun recoverMotionOffer(c:Context,signal:CancellationSignal):Boolean{
+        val store=Store(c.applicationContext)
+        try{
+            val db=store.writableDatabase
+            db.beginTransactionNonExclusive()
+            val id=try{
+                motionOffers(db)
+                val eligible=db.rawQuery("SELECT f.work FROM finished_motion_offers f JOIN work w ON w.id=f.work WHERE f.offered=0 AND f.not_before<=? AND w.phase='finished' ORDER BY w.updated,w.id LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getString(0)else null}
+                db.setTransactionSuccessful();eligible
+            }finally{db.endTransaction()}
+            if(id==null)return false
+            try{
+                signal.throwIfCanceled()
+                val w=checkNotNull(load(c,id))
+                if(!w.has("explicitBrief")){
+                    val out=w.getJSONObject("result");val outputId=out.getString("id")
+                    val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,outputId))
+                    val receiptSha=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))
+                    val proof=checkNotNull(finishedMotionProof(c,w.getString("project"),outputId,out.getString("sha"),receiptSha))
+                    NexusObservedKnowledgeDiscovery.enrollFinishedProject(c,JSONObject(raw.toString(Charsets.UTF_8)),receiptSha,proof)
+                }
+                db.execSQL("UPDATE finished_motion_offers SET offered=1 WHERE work=?",arrayOf(id))
+                return true
+            }catch(cancel:OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();db.execSQL("UPDATE finished_motion_offers SET not_before=? WHERE work=?",arrayOf<Any>(System.currentTimeMillis()+30*60*1000L,id));return false}
+        }finally{store.close()}
     }
     private fun output(saved:NexusIntegratedResults.Saved)=JSONObject().put("profile",saved.profile).put("id",saved.id)
         .put("file",saved.file).put("sha",saved.sha).put("bytes",saved.bytes).put("producer",saved.producer)
@@ -2470,6 +2529,7 @@ internal object NexusOriginalInitiative {
         }.apply{isDaemon=true;start()}
         try{
             if(runCatching{recoverDesignOffer(app,signal)}.getOrDefault(false))return true
+            val motionOffered=recoverMotionOffer(app,signal)
             val now=System.currentTimeMillis()
             val active=read(app){rows(it,"phase NOT IN ('finished','unfinished','withdrawn')",emptyArray())}
             // Worker phases are independently scheduled and do not hold the
@@ -2615,7 +2675,7 @@ internal object NexusOriginalInitiative {
                 }
                 put(app,new);return true
             }
-            return false
+            return motionOffered
         }finally{watcher.interrupt()}
     }
 }

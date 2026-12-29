@@ -63,7 +63,7 @@ internal object NexusDownloadV11Preference {
         "suggestedRatingConfidence","suggestedRatingRawConfidence","suggestedRatingRevision","suggestedRatingSupport","suggestedRatingReason",
         "suggestedRatingFamily","suggestedRatingEvidenceReferences","preferenceFamiliarSubject","preferenceFamiliarCreator","preferenceFamiliarSeries",
         "preferenceCalibrationToken","preferenceCalibrationCohorts","preferenceCalibrationRecentCohorts","preferenceCalibrationFactor",
-        "preferenceExplorationPotential","preferenceExplorationAuthorized","preferenceExplorationAuthority")
+        "preferenceExplorationPotential","preferenceExplorationAuthorized","preferenceExplorationAuthority","preferenceExplorationContrast","preferenceExplorationHistory")
     fun unknown(w:Work):Work{
         fun clear(raw:String)=json(raw).apply{
             (predictionFields+listOf("preferenceFingerprint","preferenceIdentity","preferenceCohort","preferenceDependencies"))
@@ -100,17 +100,17 @@ internal object NexusDownloadV11Preference {
                         calibrationRevision:(String)->Long,explorationSelected:Boolean):String{
         val d=descriptor(w,m,verifiedSha);val metadata=json(m?.metadata?:w.metadata)
         val size=bytes(if(m!=null)listOf(m)else w.members)
-        val revision=Understanding.dependencyRevision(c,d)
         val exploration=m==null&&metadata.optBoolean("preferenceExploration")
+        val revision=Understanding.dependencyRevision(c,d,exploration||explorationSelected)
         val authority=Understanding.authorityState(c).getString("knowledgeAuthority")
-        val fingerprint=hash("projection-policy-2\u0000"+authority+"\u0000"+d+"\u0000"+revision+"\u0000"+size+"\u0000"+typical+
+        val fingerprint=hash("projection-policy-3\u0000"+authority+"\u0000"+d+"\u0000"+revision+"\u0000"+size+"\u0000"+typical+
             "\u0000"+follow+"\u0000"+w.completeInventory+"\u0000"+exploration+"\u0000"+explorationSelected)
         val sameInput=metadata.optString("preferenceProjection")==SCHEMA&&metadata.optString("preferenceFingerprint")==fingerprint&&
             metadata.optJSONArray("preferenceDependencies")!=null
         val reusable=sameInput&&(!metadata.optBoolean("preferenceExplorationAuthorized")||explorationSelected)&&(!metadata.has("suggestedRating")||
             metadata.has("suggestedRatingRawConfidence")&&metadata.has("suggestedRatingFamily")&&metadata.has("suggestedRatingEvidenceReferences"))
         val dependencies=if(reusable)metadata.getJSONArray("preferenceDependencies").let{a->List(a.length()){a.getString(it)}}
-            else Understanding.dependencyTerms(c,d).sorted()
+            else Understanding.dependencyTerms(c,d,exploration||explorationSelected).sorted()
         val actual=if(reusable)metadata.optInt("personalRating",-1).takeIf{it in 0..100}else Understanding.ownerRating(c,d)
         val estimate=if(actual!=null)null else if(reusable)storedEstimate(metadata)else Understanding.predict(c,d)
         val adjustment=estimate?.takeIf{it.family!=null&&it.familiarSubject!=null}?.let{
@@ -119,20 +119,29 @@ internal object NexusDownloadV11Preference {
         // Calibration changes only the uncertainty of the prior estimate.
         // An unchanged model input reuses the actual original forecast and
         // does not repeat inference merely because other feedback arrived.
-        val calibrationToken=adjustment?.let{"${it.factor}:${it.cohorts}:${it.recentCohorts}"}?:"unattenuated"
+        val calibrationToken=(adjustment?.let{"${it.factor}:${it.cohorts}:${it.recentCohorts}"}?:"unattenuated")+
+            if(exploration||explorationSelected)":exploration:${calibrationRevision(d.domain)}"else ""
         if(reusable&&metadata.optString("preferenceCalibrationToken")==calibrationToken)return metadata.toString()
         val effectiveConfidence=estimate?.confidence?.times(adjustment?.factor?:1.0)
         val value=actual?.let{NexusDownloadPreferenceChoice.Value(it,1.0,true)}
             ?:estimate?.let{NexusDownloadPreferenceChoice.Value(it.rating,checkNotNull(effectiveConfidence))}
         val opportunity=NexusDownloadPreferenceChoice.Opportunity(value,size,typical,follow)
         val choice=NexusDownloadPreferenceChoice.evaluate(opportunity)
+        var contrast:NexusPreferenceExplorationEvidence.Contrast?=null
+        var history:NexusPreferenceExplorationEvidence.History?=null
         val prospective=if((exploration||explorationSelected)&&choice==NexusDownloadPreferenceChoice.Result.EXPLORE&&w.completeInventory){
-            // Look at actual independent owner-rated source familiarity. A
-            // missing prediction is not zero, and this utility is never
-            // inserted into the personal rating/evidence model.
+            // First apply the existing cost and genuine unfamiliarity gate.
+            // Only those affordable alternatives need the bounded study of
+            // actual independent semantic contrasts. A later owner response
+            // may inform the missing cell; acquiring it never does.
             val familiarity=Understanding.familiarity(c,d)
-            NexusDownloadPreferenceChoice.explorationValue(opportunity,
-                listOf(familiarity.subject,familiarity.creator,familiarity.series).any{it==false})
+            val unfamiliar=listOf(familiarity.subject,familiarity.creator,familiarity.series).any{it==false}
+            val base=NexusDownloadPreferenceChoice.explorationValue(opportunity,unfamiliar)
+            if(base!=null){
+                contrast=Understanding.explorationContrast(c,d)
+                if(contrast!=null&&estimate!=null)history=NexusPreferencePredictionJournal.explorationHistory(c,d.domain,estimate,calibrationRevision(d.domain))
+                NexusDownloadPreferenceChoice.explorationValue(opportunity,unfamiliar,contrast,history)
+            }else null
         }else null
         val authorized=explorationSelected&&prospective!=null
         predictionFields.forEach(metadata::remove)
@@ -146,6 +155,11 @@ internal object NexusDownloadV11Preference {
             .put("preferenceFamiliarSubject",estimate.familiarSubject?:JSONObject.NULL)
             .put("preferenceFamiliarCreator",estimate.familiarCreator?:JSONObject.NULL)
             .put("preferenceFamiliarSeries",estimate.familiarSeries?:JSONObject.NULL)
+        contrast?.let{x->metadata.put("preferenceExplorationContrast",JSONObject().put("firstAxis",x.axes.first.key).put("secondAxis",x.axes.second.key)
+            .put("values",JSONArray(listOf(x.values.first,x.values.second))).put("alternatives",JSONArray(listOf(x.alternatives.first,x.alternatives.second)))
+            .put("support",x.support).put("targetCohorts",x.presentTargetCohorts).put("lowerObservedContrast",x.magnitude).put("evidenceReferences",JSONArray(x.references)))}
+        history?.let{x->metadata.put("preferenceExplorationHistory",JSONObject().put("cohorts",x.cohorts).put("recentCohorts",x.recentCohorts)
+            .put("conservativeSurprise",x.conservativeSurprise))}
         if(adjustment!=null)metadata.put("preferenceCalibrationCohorts",adjustment.cohorts)
             .put("preferenceCalibrationRecentCohorts",adjustment.recentCohorts).put("preferenceCalibrationFactor",adjustment.factor)
         return metadata.put("preferenceProjection",SCHEMA).put("preferenceFingerprint",fingerprint)

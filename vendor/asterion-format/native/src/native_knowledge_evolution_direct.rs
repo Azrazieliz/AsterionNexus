@@ -179,6 +179,13 @@ impl NativeSession{
             if name=="measured-domain"&&(input["knowledgeNamespace"]!=namespace||input["knowledgeRevision"]!=expected){
                 return Err("E_STALE: measured batch must bind the exact current Knowledge revision".into());
             }
+            if input["schema"]=="asterion.k02-independent-transfer-trials/1"{
+                let export=self.source.reader.manifest().manifest.exports.get("visual.apply").ok_or("E_SCOPE: actual retained Methodology transfer")?;
+                let condition=self.source.reader.manifest().manifest.exports.get("visual.condition").ok_or("E_SCOPE: actual retained Methodology condition")?;
+                if domain!="methodology"||name!="measured-domain"||input["trialModel"]!=export.closure.to_string()||input["conditionModel"]!=condition.closure.to_string(){
+                    return Err("E_STALE: independent Methodology trials must use the exact signed transfer closure".into());
+                }
+            }
             if input["schema"]=="nexus.knowledge-production-observation/1"{
                 let producer=operative::field(input,"sourceProfile")?;
                 if !declaration["sourceProfiles"].as_array().is_some_and(|rows|rows.iter().any(|r|r==producer))||

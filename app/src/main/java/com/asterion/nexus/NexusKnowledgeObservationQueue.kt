@@ -255,6 +255,15 @@ class NexusKnowledgeObservationWorker(c:Context,p:WorkerParameters):Worker(c,p){
                                 .put("sourceProfile",producer).put("knowledgeNamespace",ref.namespace).put("knowledgeRevision",ref.revision).put("knowledgeSha256",ref.sha)
                                 .put("receiptSha256",sha).put("receipt",receipt).put("qualityAccepted",false)
                             if(law=="measured-domain"){
+                                if(ref.profile=="K02"&&NexusKnowledgeFiles.binding(current)==usedPin){
+                                    val trials=NexusMethodologyOutcomeTrials.collect(c,current,descriptor,receipt,sha,signal)
+                                    if(trials!=null){
+                                        if(!trials.complete){unresolved=true;continue}
+                                        trials.evidence?.let{packet->NexusKnowledgeEvolution.apply(c,current,JSONObject()
+                                            .put("operation","learn").put("law",law).put("observations",packet).put("evidence",packet.getJSONArray("evidence")),signal)}
+                                        ledger.remember(ref.namespace,law,sha);continue
+                                    }
+                                }
                                 val witnesses=NexusProductionKnowledgeWitness.collect(c,current,descriptor,receipt,sha,signal)
                                 if(witnesses!=null){
                                     // No independently available control is

@@ -261,10 +261,10 @@ internal object NexusVisualKnowledge {
     private fun invoke(native:NativePackage,name:String,inputs:JSONObject)=
         JSONObject(native.request(JSONObject().put("method","nativeInvoke").put("operation",name)
             .put("inputs",inputs).toString())).getJSONObject("result")
-    private fun rule(native:NativePackage,profile:String,wire:((String)->Unit)?=null):JSONObject{
+    private fun rule(native:NativePackage,profile:String,wire:((String)->Unit)?=null,strength:Double=1.0):JSONObject{
         val operation=when(profile){"K01"->"character.appearance";"K06"->"motion.condition";"K05"->"artist.condition";else->"visual.condition"}
         val raw=native.request(JSONObject().put("method","nativeInvoke").put("operation",operation)
-            .put("inputs",JSONObject().put("strength",1)).toString())
+            .put("inputs",JSONObject().put("strength",strength)).toString())
         val r=JSONObject(raw).getJSONObject("result").getJSONObject("condition")
         if(wire!=null&&r.optJSONObject("relations")?.optJSONObject("semanticMemory")!=null){
             // JSONObject may print a floating 1.0 as 1, which changes a
@@ -272,7 +272,7 @@ internal object NexusVisualKnowledge {
             val condition=Json.parseToJsonElement(raw).jsonObject.getValue("result").jsonObject.getValue("condition").jsonObject
             wire(condition.getValue("relations").jsonObject.getValue("semanticMemory").jsonObject.toString())
         }
-        require(r.getDouble("strength")==1.0&&r.getJSONObject("model").getString("kind")==roles.getValue(profile))
+        require(r.getDouble("strength")==strength&&r.getJSONObject("model").getString("kind")==roles.getValue(profile))
         return r
     }
     fun tensor(rgba:String,side:Int):JSONObject{
@@ -418,7 +418,9 @@ internal object NexusVisualKnowledge {
                 else->setOf("asterion.visual-transfer/1")
             })
             checkPins(metadata.getJSONArray("dependencies"),data.getJSONArray("parents"))
-            val rule=rule(native,pin.profile,wires?.let{map->{raw:String->map[pin.sha]=raw}}).put("profile",pin.profile).put("namespace",pin.namespace)
+            val learnedStrength=if(pin.profile=="K02")NexusMethodologyOutcomeTrials.selectedStrength(
+                payload.getJSONObject("data").optJSONObject("methodology"),pin.namespace,metadata.getJSONObject("exports").optJSONObject("visual.apply")?.optString("closureHash").orEmpty(),metadata.getJSONObject("exports").optJSONObject("visual.condition")?.optString("closureHash").orEmpty()) else null
+            val rule=rule(native,pin.profile,wires?.let{map->{raw:String->map[pin.sha]=raw}},learnedStrength?:1.0).put("profile",pin.profile).put("namespace",pin.namespace)
                 .put("revision",pin.revision).put("sha256",pin.sha).put("manifestChunk",metadata.getString("manifestChunk"))
             if(pin.profile=="K06"){
                 val motion=data.optJSONObject("evaluation")?.optJSONObject("motion")
@@ -897,6 +899,10 @@ internal object NexusVisualKnowledge {
         val report=candidate.getValue("comparison").jsonObject.getValue("motion").jsonObject.getValue("correspondence").jsonObject
         require(report.getValue("schema").jsonPrimitive.content==NexusOriginalMotionRasters.TRANSPORT&&
             report.getValue("previewUsedAsEvidence").jsonPrimitive.content=="false")
+        autonomousStudy?.optJSONObject("observedCycle")?.let{proof->
+            val actual=JSONObject(candidate.getValue("comparison").jsonObject.getValue("motion").toString())
+            NexusObservedAnimationCycle.requireNative(actual,proof)
+        }
         if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))
         progress("Signing and reopening the native Motion study")
         return files.materialize(c,creator,JsonObject(candidate),raw,signal,JSONArray(),

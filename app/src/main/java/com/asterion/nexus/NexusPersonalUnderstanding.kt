@@ -75,6 +75,17 @@ internal object NexusPersonalUnderstanding {
     private fun contrastAxis(f:Facet):Boolean =
         f.role in setOf("treatment","composition","narrative","material","motion","acoustic") ||
         f.role=="observed"&&f.key in setOf("style","composition","material","form","narrativeperspective")
+    // Catalogue discovery has measured treatment descriptors distinct from
+    // identity, but not every such field is usable as a numeric predictor.
+    // These axes are used only for the prospective information study, with
+    // multi-valued observations abstaining rather than making an absence.
+    private fun explorationTreatment(f:Facet)=contrastAxis(f)||f.role=="observed"&&f.key in
+        setOf("genre","arrangement","situation","relationship","bookkind","theme")
+    private fun explorationFacets(w:Work)=w.facets.filter{f->explorationTreatment(f)||
+        f.role in setOf("identity","subject")&&f.key in setOf("character","series","subject","canonical-identity","identity")||
+        f.role=="observed"&&f.key in setOf("artist","creator","author","performer","studio","franchise")}
+        .groupBy(::family).values.mapNotNull{it.distinct().singleOrNull()}
+    private fun explorationTerms(w:Work)=explorationFacets(w).map(::family).toSet()
     private fun contrastFacets(w:Work)=w.facets.filter(::contrastAxis).groupBy{family(it)}
         .values.mapNotNull{it.singleOrNull()}
     private val visualDomains=setOf("artworks","cosplays","3d assets")
@@ -1041,13 +1052,16 @@ internal object NexusPersonalUnderstanding {
     fun dependencyTerms(work:Work):Set<String>{
         val w=canonical(work);return (keys(w)+modelTerms(w)+listOf("work:"+workKey(w),"cohort:"+w.cohort)).toSet()
     }
-    fun dependencyTerms(c:Context,work:Work):Set<String> =read(c){db->
-        val w=canonical(work);dependencyTerms(w)+last(db,workKey(w))?.let(::dependencyTerms).orEmpty()
+    fun dependencyTerms(c:Context,work:Work,includeExploration:Boolean=false):Set<String> =read(c){db->
+        val w=canonical(work);val stored=last(db,workKey(w))
+        dependencyTerms(w)+stored?.let(::dependencyTerms).orEmpty()+
+            if(includeExploration)(explorationTerms(w)+stored?.let(::explorationTerms).orEmpty())else emptySet()
     }
-    fun dependencyRevision(c:Context,work:Work):Long=read(c){db->
+    fun dependencyRevision(c:Context,work:Work,includeExploration:Boolean=false):Long=read(c){db->
         val w=canonical(work);val stored=last(db,workKey(w));var r=0L
         val all=(keys(w)+stored?.let(::keys).orEmpty()+modelTerms(w)+stored?.let(::modelTerms).orEmpty()+listOf("work:"+workKey(w),"cohort:"+w.cohort,
-            "cohort:"+(stored?.cohort?:w.cohort))).distinct()
+            "cohort:"+(stored?.cohort?:w.cohort))+
+            if(includeExploration)(explorationTerms(w)+stored?.let(::explorationTerms).orEmpty())else emptySet()).distinct()
         val domain=stored?.domain?:w.domain
         all.forEach{k->
             db.rawQuery("SELECT revision FROM changed WHERE domain=? AND term=?",arrayOf(domain,k)).use{
@@ -1197,6 +1211,13 @@ internal object NexusPersonalUnderstanding {
                 it.key in setOf("character","subject","canonical-identity","identity")})
                 .groupBy(::family).values.mapNotNull{it.distinct().singleOrNull()}
                 .associate{NexusConditionalPreference.Axis(family(it),contrastAxis(it)) to it.value}
+        }
+        internal fun explorationContrast(query:Work,rows:List<Example>):NexusPreferenceExplorationEvidence.Contrast? {
+            val observed=rows.filter{it.work.cohort!=query.cohort&&it.work.identity!=query.identity&&compatible(query,it.work)}
+            fun axes(w:Work)=explorationFacets(w).associate{NexusConditionalPreference.Axis(family(it),explorationTreatment(it)) to it.value}
+            return NexusPreferenceExplorationEvidence.contrast(axes(query),observed.map{
+                NexusConditionalPreference.Observation(it.work.cohort,it.event,it.score,axes(it.work))
+            })
         }
         private fun conditionalFit(query:Work,rows:List<Example>):Fitted? {
             val available=rows.filter{it.work.cohort!=query.cohort&&it.work.identity!=query.identity&&compatible(query,it.work)}
@@ -1847,6 +1868,15 @@ internal object NexusPersonalUnderstanding {
     }
     private fun predict(data:PredictionInput)=Transfer.predict(data.work,data.rows,data.rev,data.comparisons,data.features,data.crossMedia)?.copy(
         familiarSubject=data.familiarity.subject,familiarCreator=data.familiarity.creator,familiarSeries=data.familiarity.series)
+    fun explorationContrast(c:Context,work:Work):NexusPreferenceExplorationEvidence.Contrast?=read(c){db->
+        val query=currentWork(db,canonical(work))
+        val axes=explorationFacets(query)
+        if(axes.size<2||axes.none(::explorationTreatment))return@read null
+        val main=keys(query).distinct().map{ratedBucket(db,query.domain,it,query,64)}
+        val alternatives=axes.flatMap{alternateTerms(db,query.domain,it)}.distinct()
+            .map{ratedBucket(db,query.domain,it,query,24)}
+        Transfer.explorationContrast(query,samples(db,query,main,alternatives,96))
+    }
     fun predict(c:Context,work:Work):Estimate? {
         val data=read(c){db->predictionInput(db,currentWork(db,canonical(work)),revision(db))}
         return predict(data)
