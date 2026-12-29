@@ -378,31 +378,53 @@ internal object NexusE08RawApertures{
             false
         }
     }
+    /** Re-open the exact prior recurrence custody, not an arbitrary first
+     * same-family study. The source proof, raw model and review roster must
+     * still agree before public source labels can contextualize the cells. */
+    fun currentUnlabeledStudy(c:Context,db:android.database.sqlite.SQLiteDatabase,study:JSONObject,signal:CancellationSignal):Boolean{
+        val head=parent(c)?:return false
+        val model=NexusPhoneReview.load(store(c),maximumBytes=NexusJournalWire.request.toLong()+1024)?:return false
+        val ref=(NexusCoreRecognitionNative(c).selection() as? com.ailm.android.runtime.CoreOwnerArtworkAnalysis.Selection.Selected)?.ref?:return false
+        val native=study.getJSONObject("nativeResult")
+        if(study.optString("rawCheckpointSha256")!=head.getString("checkpointSha256")||
+            study.optString("reviewDigest")!=model.optString("reviewDigest")||study.optString("producerEdition")!=ref.edition||
+            study.optLong("producerAuthority")!=ref.authority||study.optString("rawRequestSha256")!=head.optString("requestSha256")||
+            !p.sha.matches(study.optString("nativeSourcePayloadSha256"))||study.optString("nativeResultDigest")!=p.digest(native)||
+            native.optJSONObject("hypothesis")==null||!NexusRawAttributeEvidence.recurrenceControls(native))return false
+        val pins=study.getJSONArray("sourcePins")
+        val valid=(0 until pins.length()).all{i->val pin=pins.getJSONObject(i);val source=StandaloneRuntime.E08SemanticOriginal(pin.getInt("imageId"),pin.getString("source"),pin.getLong("bytes"))
+            signal.throwIfCanceled()
+            StandaloneRuntime.e08SemanticOriginalCurrent(source)&&StandaloneRuntime.e08ReviewSourceFamily(source.sha)==pin.getString("group")&&
+                NexusDownloadV11Store(c).use{it.publicDepictionLineage(source.sha,source.bytes)}?.wire()?.let{p.same(it,pin.getJSONObject("lineage"))}==true&&
+                db.rawQuery("SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND edition=? AND authority=? AND proof=?",
+                    arrayOf(source.imageId.toString(),ref.edition,ref.authority.toString(),pin.getString("proof"))).use{it.moveToFirst()}}
+        return valid&&current(c,model,signal)
+    }
     /** Reuse one actual still-current unlabeled study in a subsequent
      * owner-label proposal. No term, family or identity inherits the visual
      * recurrence. A source change withdraws the context rather than label
      * an unrelated current original. */
-    fun unlabeledContext(c:Context,db:android.database.sqlite.SQLiteDatabase,sha:String,family:String,signal:CancellationSignal):JSONObject?{
+    fun unlabeledContext(c:Context,db:android.database.sqlite.SQLiteDatabase,sha:String,family:String,signal:CancellationSignal,expectedLabel:String?=null):JSONObject?{
         if(!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_e08_unlabeled_member'",null).use{it.moveToFirst()})return null
         val head=parent(c)?:return null
         if(!db.rawQuery("SELECT 1 FROM nx_e08_unlabeled_member m JOIN nx_e08_unlabeled_study s ON s.key=m.key WHERE m.sha=? AND s.family=? AND s.raw_checkpoint=? LIMIT 1",
             arrayOf(sha,family,head.getString("checkpointSha256")),signal).use{it.moveToFirst()})return null
-        val model=NexusPhoneReview.load(store(c),maximumBytes=NexusJournalWire.request.toLong()+1024)?:return null
-        val ref=(NexusCoreRecognitionNative(c).selection() as? com.ailm.android.runtime.CoreOwnerArtworkAnalysis.Selection.Selected)?.ref?:return null
-        return db.rawQuery("SELECT s.study FROM nx_e08_unlabeled_member m JOIN nx_e08_unlabeled_study s ON s.key=m.key WHERE m.sha=? AND s.family=? AND s.raw_checkpoint=? ORDER BY s.key",
+        return db.rawQuery("SELECT s.key,s.study FROM nx_e08_unlabeled_member m JOIN nx_e08_unlabeled_study s ON s.key=m.key WHERE m.sha=? AND s.family=? AND s.raw_checkpoint=? ORDER BY s.key",
             arrayOf(sha,family,head.getString("checkpointSha256")),signal).use{r->
             while(r.moveToNext()){
-                signal.throwIfCanceled();val study=JSONObject(r.getString(0));val native=study.getJSONObject("nativeResult")
-                if(study.optString("reviewDigest")!=model.optString("reviewDigest")||study.optString("producerEdition")!=ref.edition||study.optLong("producerAuthority")!=ref.authority||
-                    study.optString("rawRequestSha256")!=head.optString("requestSha256")||!p.sha.matches(study.optString("nativeSourcePayloadSha256"))||
-                    study.optString("nativeResultDigest")!=p.digest(native)||native.optJSONObject("hypothesis")==null||!NexusRawAttributeEvidence.recurrenceControls(native))continue
-                val pins=study.getJSONArray("sourcePins")
-                val valid=(0 until pins.length()).all{i->val pin=pins.getJSONObject(i);val source=StandaloneRuntime.E08SemanticOriginal(pin.getInt("imageId"),pin.getString("source"),pin.getLong("bytes"))
-                    StandaloneRuntime.e08SemanticOriginalCurrent(source)&&StandaloneRuntime.e08ReviewSourceFamily(source.sha)==pin.getString("group")&&
-                        NexusDownloadV11Store(c).use{it.publicDepictionLineage(source.sha,source.bytes)}?.wire()?.let{p.same(it,pin.getJSONObject("lineage"))}==true&&
-                        db.rawQuery("SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND edition=? AND authority=? AND proof=?",
-                            arrayOf(source.imageId.toString(),ref.edition,ref.authority.toString(),pin.getString("proof"))).use{it.moveToFirst()}}
-                if(valid&&current(c,model,signal))return@use study
+                signal.throwIfCanceled();val key=r.getString(0);val study=JSONObject(r.getString(1))
+                if(currentUnlabeledStudy(c,db,study,signal)){
+                    // This is a separate unsigned source hypothesis, never
+                    // a held semantic model or owner label. Re-open actual
+                    // publication evidence before a taxonomy proposal uses it.
+                    try{if(expectedLabel!=null)NexusPublicRegionHypothesis.context(c,db,key,study,signal)?.takeIf{context->
+                        context.optJSONObject("candidate")?.let{it.getString("state")=="third-independent-publisher-source-corroboration"&&
+                            NexusK07Wikidata.normalized(it.getString("name"))==NexusK07Wikidata.normalized(expectedLabel)}==true
+                    }?.let{study.put("publicSourceLabelHypothesis",it)}}
+                    catch(cancel:android.os.OperationCanceledException){throw cancel}
+                    catch(_:Exception){signal.throwIfCanceled()}
+                    return@use study
+                }
             };null
         }
     }

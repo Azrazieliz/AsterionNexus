@@ -512,6 +512,7 @@ internal object NexusDownloadV11Web : Adapter {
             NexusPublicIdentityLead.extract(selected)?.let{put(NexusPublicIdentityLead.FIELD,it.json())}
             NexusDepictionIndependence.extract(selected)?.let{put(NexusDepictionIndependence.FIELD,it.wire())}
             NexusNamedRegionSource.extract(selected)?.let{put(NexusNamedRegionSource.FIELD,it)}
+            NexusPublicRegionAnnotation.extract(selected,structured(doc))?.let{put(NexusPublicRegionAnnotation.FIELD,it)}
             opt(first,"episodeNumber")?.let{put("episode",it)}
             opt(first,"inLanguage")?.let{put("language",it)}
             opt(first,"originalAudioLanguage")?.let{put("originalAudioLanguage",it)}

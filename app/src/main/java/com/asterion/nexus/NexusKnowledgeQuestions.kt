@@ -106,10 +106,24 @@ internal object NexusKnowledgeQuestions {
     fun ask(c:Context,pin:NexusPrivateReviewSource.Binding,text:String,s:CancellationSignal):Answer{
         require(pin.profile in profiles&&pin.kind in setOf("knowledge","first"))
         require(text.isNotBlank())
-        return open(c,pin,s){native->
+        val answer=open(c,pin,s){native->
             if(pin.profile=="K07")catalog(native,pin,text,s)
             else study(native,pin,text,s)
         }
+        // Unaccepted named source hypotheses belong only to the current
+        // live Identification investigation, not a historical signed file.
+        // Query exact name/URI after closing the canonical read session.
+        if(pin.profile!="K07")return answer
+        val extra=try{
+            val active=preferredCatalog(NexusK07Transfer.catalogs(c,s))?.let(NexusFirstFiles::binding)
+            if(active==pin)NexusPublicRegionHypothesis.exactQuestions(c,text,s)else emptyList()
+        }catch(cancel:android.os.OperationCanceledException){throw cancel}
+        catch(_:Exception){s.throwIfCanceled();emptyList()}
+        if(extra.isEmpty())return answer
+        return answer.copy(heading=if(answer.facts.isEmpty())"Unaccepted source hypotheses (not catalog facts)"else answer.heading,
+            facts=answer.facts+extra,matched=answer.matched+extra.size,
+            note=listOf(answer.note,"Separate unsigned source hypotheses may propose names but establish no canonical K07 identity or qualified recognition.")
+                .filter(String::isNotBlank).joinToString(" "))
     }
     private fun study(native:NativePackage,pin:NexusPrivateReviewSource.Binding,text:String,s:CancellationSignal):Answer{
         fun call(q:JSONObject):JSONObject{s.throwIfCanceled();return JSONObject(native.request(q.toString())).also{s.throwIfCanceled()}}

@@ -963,11 +963,13 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
      * package, gallery-wide attribution or unverified candidate is usable. */
     internal data class PublicIdentityClaim(val pair:NexusPublicIdentityLead.Pairing,val publisher:String,val publication:String,
         val lineage:NexusDepictionIndependence.Lineage?=null)
-    private data class ArtworkPublication(val current:JSONObject,val retained:JSONObject,val publisher:String,val publication:String)
+    private data class ArtworkPublication(val current:JSONObject,val retained:JSONObject,val publisher:String,val publication:String,
+        val memberUrl:String,val memberMethod:String,val memberMetadata:JSONObject,val memberSha:String?)
     private fun publicArtworkPublications(sha:String,bytes:Long):List<ArtworkPublication>{
         val hash=this.sha(sha)?:return emptyList();val account=currentBrowser()
         if(bytes<=0||account.isBlank())return emptyList()
-        return query(readableDatabase,"""SELECT DISTINCT w.id,w.source_id,w.metadata,s.url,b.metadata AS retained,m.version
+        return query(readableDatabase,"""SELECT DISTINCT w.id,w.source_id,w.metadata,s.url,b.metadata AS retained,m.version,
+            m.url AS member_url,m.method AS member_method,m.metadata AS member_metadata,m.sha AS member_sha
             FROM objects o JOIN bindings b ON b.object_id=o.id JOIN works w ON w.id=b.work_id JOIN members m
             ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
             JOIN sources s ON s.id=w.source_id AND s.module=w.module
@@ -979,7 +981,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val current=json(row.s("metadata"));val retained=json(row.s("retained")).optJSONObject("preferenceContext")?.optJSONObject("metadata")
             val publisher=NexusPublicIdentityLead.publisher(row.s("url"));val page=NexusPublicIdentityLead.publisher(current.optString("workUrl"))
             if(retained==null||publisher==null||page!=publisher)null else
-                ArtworkPublication(current,retained,publisher,NexusCorpusProtocol.digest(row.s("source_id")+":"+row.s("id")+":"+row.s("version")))
+                ArtworkPublication(current,retained,publisher,NexusCorpusProtocol.digest(row.s("source_id")+":"+row.s("id")+":"+row.s("version")),
+                    row.s("member_url"),row.s("member_method"),json(row.s("member_metadata")),row.optional("member_sha"))
         }.filterNotNull().distinct()
     }
     internal fun publicIdentityClaims(sha:String,bytes:Long):List<PublicIdentityClaim> =
@@ -1028,6 +1031,34 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 NamedRegionClaim(claim,row.publisher,row.publication,lineage)
             }
         }.distinctBy{it.claim.receipt to it.publication}
+
+    /** Unsigned source claims are separate from the independent evaluator
+     * route. Require exact ordinary direct original locator and current vs
+     * publication-time metadata; a mutable signed CDN/refresh page is not
+     * a localized source identification. Optional publisher digest must
+     * agree but its absence stays explicit in the hypothesis receipt. */
+    internal data class PublicLocalRegionClaim(val source:NexusPublicRegionAnnotation.Source,val publisher:String,val publication:String,
+        val lineage:NexusDepictionIndependence.Lineage,val publisherDigestBound:Boolean){
+        fun wire()=JSONObject().put("annotation",source.wire).put("publisher",publisher).put("publication",publication)
+            .put("lineage",lineage.wire()).put("publisherDigestBound",publisherDigestBound)
+            .put("attribution","unsigned-publisher-localized-assertion-not-independent-evaluator")
+    }
+    internal fun publicLocalRegionClaims(sha:String,bytes:Long,extent:JSONArray):List<PublicLocalRegionClaim> =
+        publicArtworkPublications(sha,bytes).flatMap{row->
+            if(row.memberMethod!="direct"||row.memberMetadata.optBoolean("refreshLocator")||
+                row.memberSha?.let{!it.equals(sha,true)}==true)return@flatMap emptyList()
+            val actual=row.current.optJSONArray(NexusPublicRegionAnnotation.FIELD)?:return@flatMap emptyList()
+            val old=row.retained.optJSONArray(NexusPublicRegionAnnotation.FIELD)?:return@flatMap emptyList()
+            val lineage=NexusDepictionIndependence.parse(row.current)?.takeIf{it==NexusDepictionIndependence.parse(row.retained)}
+                ?:return@flatMap emptyList()
+            val previous=(0 until old.length()).mapNotNull{old.optJSONObject(it)}.map(NexusCorpusProtocol::digest).toSet()
+            (0 until actual.length()).mapNotNull{i->
+                val annotation=actual.optJSONObject(i)?:return@mapNotNull null
+                if(NexusCorpusProtocol.digest(annotation) !in previous)return@mapNotNull null
+                val source=NexusPublicRegionAnnotation.parse(annotation,row.publisher,row.memberUrl,sha,extent)?:return@mapNotNull null
+                PublicLocalRegionClaim(source,row.publisher,row.publication,lineage,annotation.optString("publisherSha256")==sha||row.memberSha?.equals(sha,true)==true)
+            }
+        }.distinctBy{it.source.digest to it.publication}
 
     fun work(workId:String):Work? = query(readableDatabase,"SELECT * FROM works WHERE id=?",listOf(workId)){work(readableDatabase,it)}.singleOrNull()
     fun select(workId:String,memberIds:List<String>?=null)=tx{db->
