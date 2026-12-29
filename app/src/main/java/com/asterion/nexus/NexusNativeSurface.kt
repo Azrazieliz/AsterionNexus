@@ -70,6 +70,7 @@ internal class NexusNativeSurface(
     private var dependencyIssue:String?=null
     private var recognitionReview:NexusNativeRecognitionReviewDialog?=null
     private var dependencyUris:List<Uri> = emptyList()
+    private var dependencyCatalog=false
     // Keep originals selected during this Activity protected across exact
     // session reopens. These identifiers do not restore their grants.
     private val sessionInputs=linkedSetOf<Uri>()
@@ -338,6 +339,7 @@ internal class NexusNativeSurface(
     }
 
     private fun releaseView():CountDownLatch{
+        active?.cancelCatalog()
         retentionSignal?.cancel();retentionSignal=null
         selectionSignal?.cancel();selectionSignal=null
         recognitionReview?.dismiss();recognitionReview=null
@@ -377,6 +379,7 @@ internal class NexusNativeSurface(
                 runCatching{NexusPrivateReviewSource.parse(applicationContext,uri).let{it.kind=="knowledge"&&it.profile=="K05"}}.getOrDefault(false)
             }else null
         val dependencies=if(artistDependency!=null)listOf(artistDependency)else if(grant!=null||durable&&savedCreativeKnowledge)dependencyUris.toList()else emptyList()
+        val lazyCatalog=durable&&savedCreativeKnowledge&&dependencyCatalog
         busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
         val drained=releaseView()
         status.text="Opening exact package revision…"
@@ -401,7 +404,7 @@ internal class NexusNativeSurface(
                     require(!durable||savedCreativeKnowledge){"This exact signed Knowledge does not expose the requested production workspace."}
                 }
                 if(savedCreativeKnowledge&&durable)
-                    NexusNativeOpeningSettings.rememberDependencies(applicationContext,source,checkNotNull(expected),productionProject,dependencies)
+                    NexusNativeOpeningSettings.rememberDependencies(applicationContext,source,checkNotNull(expected),productionProject,dependencies,lazyCatalog)
                 if(integratedExecutable)
                     pendingImprovement=NexusIntegratedExecutables.retained(applicationContext,checkNotNull(privateReview)).candidate
                 approvedKnowledge=privateReview?.takeIf{it.kind=="integrated"}?.let{pin->
@@ -411,7 +414,7 @@ internal class NexusNativeSurface(
                     NexusIntegratedExecutables.productionKnowledge(applicationContext,pin)
                 }
                 cancellation.throwIfCanceled()
-                val next=NexusNativeDocumentSession.open(applicationContext,source,grant,expected,cancellation,durable,dependencies,if(grant==null)privateTrust else null,productionProject,ownedArtistVoice=artistDependency!=null)
+                val next=NexusNativeDocumentSession.open(applicationContext,source,grant,expected,cancellation,durable,dependencies,if(grant==null)privateTrust else null,productionProject,ownedArtistVoice=artistDependency!=null,lazyCatalog=lazyCatalog)
                 val binding=privateReview
                 if(binding!=null&&(next.inspection.optString("namespace")!=binding.namespace||
                     next.inspection.optString("profile")!=binding.profile||next.revision!=binding.revision)){
@@ -453,7 +456,7 @@ internal class NexusNativeSurface(
                 if(restored!=null){
                     restored.fold(onSuccess={saved->
                         if(saved!=null){
-                            dependencyUris=saved.uris
+                            dependencyUris=saved.uris;dependencyCatalog=saved.catalog
                             dependencyIssue=if(saved.available)null else "A cooperating file's retained access was revoked. Reselect the exact files before computation."
                             sessionInputs.addAll(saved.uris)
                         }
@@ -559,6 +562,14 @@ internal class NexusNativeSurface(
 
     private fun attach(session:NexusNativeDocumentSession){
         val surface=PackageView(this,session.runtime)
+        if(session.hasLazyCatalog)surface.setContextSourceResolver(object:PackageView.ContextSourceResolver{
+            override fun prepare(namespace:String,revision:String){
+                session.prepareCatalogSource(applicationContext,namespace,revision)
+            }
+            override fun selected(namespace:String,revision:String,active:Boolean){
+                if(session.isCatalogSource(namespace,revision))NexusNativeOpeningSettings.noteCatalogSource(applicationContext,source,session.revision,productionProject,namespace,revision,active)
+            }
+        })
         // If UI mounting fails part-way, releaseView must see this owner.
         view=surface
         if(embedded){
@@ -924,7 +935,17 @@ internal class NexusNativeSurface(
                 val result=runCatching{
                     val cancellation=CancellationSignal()
                     val grant=NexusStyleCooperationGrants.read(applicationContext,uri,cancellation)
+                    if(session.hasLazyCatalog){
+                        grant.optJSONObject("recipient")?.let{
+                            require(it.getString("namespace")==receiver.namespace&&it.getString("revision")==receiver.revision){
+                                "Open cooperating files together to enroll a nested callback grant."
+                            }
+                        }
+                        session.prepareCatalogSource(applicationContext,grant.getString("namespace"),grant.getString("revision"))
+                    }
                     NexusStyleCooperationGrants.enroll(applicationContext,session.runtime,receiver,exact,grant)
+                    if(session.hasLazyCatalog)NexusNativeOpeningSettings.noteCatalogSource(applicationContext,source,session.revision,productionProject,
+                        grant.getString("namespace"),grant.getString("revision"),true)
                 }
                 runOnUiThread{
                     if(disposed.get())return@runOnUiThread
@@ -1100,30 +1121,40 @@ internal class NexusNativeSurface(
                         .setNegativeButton("Cancel",null)
                         .setNeutralButton("Choose from storage"){_,_->if(view===surface)pickCooperators(surface)}
                         .setPositiveButton("Use selected files"){_,_->
-                            if(view===surface&&canChooseCooperators)retainDependencies(
-                                (dependencyUris.filter{it !in available}+choices.filterIndexed{i,_->checked[i]}.map{it.uri}).distinct())
+                            if(view===surface&&canChooseCooperators){
+                                val selected=(dependencyUris.filter{it !in available}+choices.filterIndexed{i,_->checked[i]}.map{it.uri}).distinct()
+                                if(selected.isNotEmpty()&&selected.all{it.authority==packageName+".native-review"}){
+                                    AlertDialog.Builder(this@NexusNativeSurface).setTitle("How to use cooperating files")
+                                        .setMessage("Open together to retain the selected files in the active context, or keep an exact catalogue and activate only the signed sources needed for a task.")
+                                        .setNegativeButton("Cancel",null)
+                                        .setNeutralButton("Open together"){_,_->if(view===surface)retainDependencies(selected)}
+                                        .setPositiveButton("Use catalogue"){_,_->if(view===surface)retainDependencies(selected,true)}
+                                        .show()
+                                }else retainDependencies(selected)
+                            }
                         }.show()
                 },onFailure={status.text=it.message?:"Saved native files are unavailable."})
             }
         }
     }
 
-    private fun retainDependencies(selected:List<Uri>){
+    private fun retainDependencies(selected:List<Uri>,catalog:Boolean=false){
         val revision=displayedRevision?:return
         if(busy||!canChooseCooperators||disposed.get())return
         busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
         io.execute{
             val saved=runCatching{
-                if(!packedExecutable)NexusNativeOpeningSettings.rememberDependencies(applicationContext,source,revision,productionProject,selected)
+                if(!packedExecutable)NexusNativeOpeningSettings.rememberDependencies(applicationContext,source,revision,productionProject,selected,catalog)
             }
             runOnUiThread{
                 if(disposed.get())return@runOnUiThread
                 busy=false;action.isEnabled=true;dependencyAction.isEnabled=canChooseCooperators
                 if(displayedRevision!=revision||!canChooseCooperators)return@runOnUiThread
                 saved.fold(onSuccess={
-                    dependencyUris=selected;dependencyIssue=null;sessionInputs.addAll(selected)
+                    dependencyUris=selected;dependencyCatalog=catalog;dependencyIssue=null;sessionInputs.addAll(selected)
                     dependencyAction.text=if(selected.isEmpty())"Files" else "Files ("+selected.size+")"
                     status.text=if(packedExecutable)"Files selected for this session only. Native authority will be verified on opening."
+                        else if(catalog)"Exact source catalogue retained. Originals and signed grants are verified only when selected for context."
                         else "Exact cooperating files retained. Native authority will be verified on opening."
                 },onFailure={status.text=it.message?:"Cooperating file access could not be retained"})
             }

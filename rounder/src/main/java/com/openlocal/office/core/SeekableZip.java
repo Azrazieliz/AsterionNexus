@@ -24,6 +24,7 @@ public final class SeekableZip implements Closeable {
     private final long length;
     private final int maximumEntries;
     private final long maximumDirectoryBytes;
+    private final String exactMember;
     private volatile boolean closed=false;
     private final LinkedHashMap<String,Record> records=new LinkedHashMap<>();
     private final ArrayList<ZipEntry> order=new ArrayList<>();
@@ -41,10 +42,21 @@ public final class SeekableZip implements Closeable {
     /** A preview can use a substantially smaller index budget than an
      * explicitly opened reader. Both use the same validated ZIP64 parser. */
     public SeekableZip(ParcelFileDescriptor handle,int maximumEntries,long maximumDirectoryBytes) throws IOException {
+        this(handle,maximumEntries,maximumDirectoryBytes,null);
+    }
+    /** A declared package member needs no in-memory catalogue of unrelated
+     * entries. Scan the actual directory in bounded windows, validating the
+     * complete directory and refusing duplicate selected members. */
+    public static SeekableZip exactMember(ParcelFileDescriptor handle,String name)throws IOException{
+        if(name==null||name.isEmpty())throw new IOException("Missing exact archive member");
+        return new SeekableZip(handle,1,1,name);
+    }
+    private SeekableZip(ParcelFileDescriptor handle,int maximumEntries,long maximumDirectoryBytes,String exactMember)throws IOException{
         if(maximumEntries<1||maximumEntries>250000||maximumDirectoryBytes<1||
            maximumDirectoryBytes>120L*1024*1024)throw new IOException("Invalid ZIP index budget");
         this.maximumEntries=maximumEntries;
         this.maximumDirectoryBytes=maximumDirectoryBytes;
+        this.exactMember=exactMember;
         fd=handle.getFileDescriptor();
         try {length=Os.lseek(fd,0L,OsConstants.SEEK_END);}
         catch(ErrnoException e){throw new IOException("This cloud provider offers a streaming-only document",e);}
@@ -139,10 +151,10 @@ public final class SeekableZip implements Closeable {
      * owns the descriptor. Handles fields split over window boundaries. */
     private final class Directory {
         final long start;
-        final int size;
+        final long size;
         final byte[] window;
-        int pos,base,limit;
-        Directory(long start,int size,long budget){
+        long pos,base,limit;
+        Directory(long start,long size,long budget){
             this.start=start;
             this.size=size;
             long target=Math.max(64L*1024,Math.min(1024L*1024,budget/32));
@@ -162,10 +174,10 @@ public final class SeekableZip implements Closeable {
                 if(pos>=limit){
                     base=pos;
                     limit=base+Math.min(window.length,size-base);
-                    fill(fd,start+base,window,limit-base);
+                    fill(fd,start+base,window,(int)(limit-base));
                 }
-                int n=Math.min(limit-pos,out.length-copied);
-                System.arraycopy(window,pos-base,out,copied,n);
+                int n=(int)Math.min(limit-pos,out.length-copied);
+                System.arraycopy(window,(int)(pos-base),out,copied,n);
                 pos+=n;
                 copied+=n;
             }
@@ -193,6 +205,8 @@ public final class SeekableZip implements Closeable {
             if(u32(tail,i)==EOCD_SIG&&i+22+u16(tail,i+20)==tailSize){end=i;break;}
         }
         if(end<0)throw new IOException("ZIP central directory not found; cloud download may be incomplete");
+        if(exactMember!=null&&(u16(tail,end+4)!=0||u16(tail,end+6)!=0||u16(tail,end+8)!=u16(tail,end+10)))
+            throw new IOException("Incomplete multipart archive directory");
         long entries=u16(tail,end+10),dirSize=u32(tail,end+12),dirOffset=u32(tail,end+16);
         if(entries==65535||dirSize==0xffffffffL||dirOffset==0xffffffffL){
             long locOffset=tailStart+end-20;
@@ -200,9 +214,11 @@ public final class SeekableZip implements Closeable {
             if(u32(locator,0)!=ZIP64_LOC_SIG)throw new IOException("Missing ZIP64 locator");
             byte[] zip64=read(u64(locator,8),56);
             if(u32(zip64,0)!=ZIP64_END_SIG)throw new IOException("Missing ZIP64 directory");
+            if(exactMember!=null&&(u32(zip64,16)!=0||u32(zip64,20)!=0||u64(zip64,24)!=u64(zip64,32)))
+                throw new IOException("Incomplete multipart ZIP64 directory");
             entries=u64(zip64,32);dirSize=u64(zip64,40);dirOffset=u64(zip64,48);
         }
-        if(entries>maximumEntries||dirSize>maximumDirectoryBytes)
+        if(exactMember==null&&(entries>maximumEntries||dirSize>maximumDirectoryBytes))
             throw new IOException("Archive index exceeds supported safety limits");
         if(dirOffset<0||dirSize<0||dirOffset>length||dirSize>length-dirOffset)
             throw new IOException("Archive central directory is incomplete");
@@ -212,10 +228,10 @@ public final class SeekableZip implements Closeable {
         // free for parsing the spine, page decoding and other active work.
         Runtime vm=Runtime.getRuntime();
         long budget=Math.max(0L,vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))/2;
-        long retained=entries*448L;
+        long retained=exactMember==null?entries*448L:448L;
         String lowMemory="Not enough memory to index this book. Close other pages and reopen it.";
         if(retained+256L*1024>budget)throw new IOException(lowMemory);
-        Directory directory=new Directory(dirOffset,(int)dirSize,budget);
+        Directory directory=new Directory(dirOffset,dirSize,budget);
         retained+=directory.window.length;
         byte[] header=new byte[46];
         for(long i=0;i<entries;i++){
@@ -227,8 +243,8 @@ public final class SeekableZip implements Closeable {
             int nameLength=u16(header,28),extraLength=u16(header,30),commentLength=u16(header,32);
             directory.requireBytes(nameLength+extraLength+commentLength);
             if(nameLength==0)throw new IOException("Empty ZIP member name");
-            retained+=2L*nameLength;
-            if(retained>budget)throw new IOException(lowMemory);
+            if(exactMember==null)retained+=2L*nameLength;
+            if(retained+2L*nameLength>budget)throw new IOException(lowMemory);
             byte[] nameBytes=new byte[nameLength];
             directory.take(nameBytes);
             String name=new String(nameBytes,(flags&0x800)!=0?StandardCharsets.UTF_8:CP437);
@@ -257,12 +273,13 @@ public final class SeekableZip implements Closeable {
             directory.skip(commentLength);
             if(local<0||local>=length||packed<0||unpacked<0)
                 throw new IOException("Invalid ZIP member offsets");
+            if(method==ZipEntry.STORED&&packed!=unpacked&&(flags&1)==0)
+                throw new IOException("Stored ZIP member lengths do not agree");
+            if(exactMember!=null&&!exactMember.equals(name))continue;
             if(records.containsKey(name)){
                 if(name.endsWith("/"))continue;
                 throw new IOException("This archive has two files with the same path");
             }
-            if(method==ZipEntry.STORED&&packed!=unpacked&&(flags&1)==0)
-                throw new IOException("Stored ZIP member lengths do not agree");
             Record r=new Record();r.name=name;r.flags=flags;r.method=method;
             r.packed=packed;r.unpacked=unpacked;r.localOffset=local;
             r.entry=new ZipEntry(name);
@@ -275,7 +292,16 @@ public final class SeekableZip implements Closeable {
             r.entry.setCompressedSize(packed);
             records.put(name,r);order.add(r.entry);
         }
-        if(records.isEmpty())throw new IOException("Archive has no files");
+        if(exactMember!=null&&directory.pos!=dirSize){
+            // ZIP can finish its central directory with a digital signature.
+            // Any other leftover directory bytes are uncertain, not absence.
+            byte[] signature=new byte[6];
+            directory.take(signature);
+            if(u32(signature,0)!=0x05054b50L)throw new IOException("Unexpected ZIP central-directory remainder");
+            directory.skip(u16(signature,4));
+            if(directory.pos!=dirSize)throw new IOException("Incomplete ZIP central-directory scan");
+        }
+        if(exactMember==null&&records.isEmpty())throw new IOException("Archive has no files");
     }
     @Override public synchronized void close() throws IOException{closed=true; /* SAF descriptor belongs to caller */}
     private final class RangeStream extends InputStream {

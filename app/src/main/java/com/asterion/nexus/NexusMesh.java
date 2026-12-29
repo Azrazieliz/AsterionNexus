@@ -20,7 +20,7 @@ public final class NexusMesh {
         long room=Math.max(0,maximum-Math.max(0,used));
         return Math.max(0,room-Math.max(16L<<20,maximum/8))/2;
     }
-    private static long previewBudget(){
+    static long previewBudget(){
         Runtime runtime=Runtime.getRuntime();
         return previewBudget(runtime.maxMemory(),runtime.totalMemory()-runtime.freeMemory());
     }
@@ -120,7 +120,10 @@ public final class NexusMesh {
      * simple polygons without silently filling their missing regions. */
     private static void polygon(Builder b,List<float[]> vertices,int[] ids)throws IOException{
         if(ids.length==3){add(b,vertices,ids[0],ids[1],ids[2]);return;}
-        if(ids.length>128)throw new IOException("OBJ face exceeds 128 vertices");
+        // Polygon allocations and all its resulting triangles must fit
+        // actual available working memory, not a demonstration vertex count.
+        b.reserve(vertices.size(),b.length/9L+ids.length-2L);
+        if(128L*ids.length>previewBudget())throw new IOException("Insufficient polygon triangulation workspace");
         Set<Integer> unique=new HashSet<>();for(int id:ids)if(!unique.add(id))throw new IOException("Repeated polygon vertex");
         double[] norm=new double[3];
         for(int i=0;i<ids.length;i++){
@@ -154,6 +157,7 @@ public final class NexusMesh {
         if(Math.abs(area)<1e-12)throw new IOException("Degenerate polygon");
         double sign=Math.signum(area);
         for(int i=0;i<ids.length;i++)for(int j=i+1;j<ids.length;j++){
+            if((j&1023)==0&&Thread.currentThread().isInterrupted())throw new InterruptedIOException("Polygon triangulation cancelled");
             int in=(i+1)%ids.length,jn=(j+1)%ids.length;
             if(i==j||in==j||jn==i)continue;
             double a=cross(x,y,i,in,j),c=cross(x,y,i,in,jn),d=cross(x,y,j,jn,i),e=cross(x,y,j,jn,in);
@@ -163,10 +167,14 @@ public final class NexusMesh {
         while(left.size()>3){
             boolean clipped=false;
             for(int k=0;k<left.size();k++){
+                if((k&1023)==0&&Thread.currentThread().isInterrupted())throw new InterruptedIOException("Polygon triangulation cancelled");
                 int a=left.get((k+left.size()-1)%left.size()),c=left.get(k),d=left.get((k+1)%left.size());
                 if(sign*cross(x,y,a,c,d)<=1e-12)continue;
                 boolean inside=false;
-                for(int p:left)if(p!=a&&p!=c&&p!=d&&sign*cross(x,y,a,c,p)>=-1e-12&&sign*cross(x,y,c,d,p)>=-1e-12&&sign*cross(x,y,d,a,p)>=-1e-12){inside=true;break;}
+                for(int p:left){
+                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Polygon triangulation cancelled");
+                    if(p!=a&&p!=c&&p!=d&&sign*cross(x,y,a,c,p)>=-1e-12&&sign*cross(x,y,c,d,p)>=-1e-12&&sign*cross(x,y,d,a,p)>=-1e-12){inside=true;break;}
+                }
                 if(inside)continue;
                 add(b,vertices,ids[a],ids[c],ids[d]);left.remove(k);clipped=true;break;
             }
@@ -185,7 +193,6 @@ public final class NexusMesh {
         try(NexusMeshLines in=new NexusMeshLines(stream)){
             for(String line;(line=in.readLine())!=null;){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Mesh cancelled");
-                if(line.length()>65536)throw new IOException("OBJ line limit");
                 int comment=line.indexOf('#');if(comment>=0)line=line.substring(0,comment);
                 line=line.trim();if(line.isEmpty())continue;
                 String[] fields=line.split("\\s+");
@@ -197,7 +204,7 @@ public final class NexusMesh {
                     if(!Float.isFinite(x)||!Float.isFinite(y)||!Float.isFinite(z))throw new IOException("Nonfinite vertex");
                     vertices.add(new float[]{x,y,z});
                 }else if("f".equals(fields[0])){
-                    if(fields.length<4||fields.length>129)throw new IOException("Invalid OBJ face");
+                    if(fields.length<4)throw new IOException("Invalid OBJ face");
                     int[] ids=new int[fields.length-1];for(int i=1;i<fields.length;i++)ids[i-1]=vertex(fields[i],vertices.size());
                     polygon(b,vertices,ids);
                 }else if("mtllib".equals(fields[0])||"usemtl".equals(fields[0]))b.materials=true;
@@ -242,7 +249,6 @@ public final class NexusMesh {
         Builder b=new Builder();float[] p=new float[9];int count=0;boolean facet=false,solid=false,ended=false;
         try(NexusMeshLines in=new NexusMeshLines(stream)){
             for(String line;(line=in.readLine())!=null;){
-                if(line.length()>65536)throw new IOException("STL line limit");
                 line=line.trim();if(line.isEmpty())continue;
                 String[] f=line.split("\\s+");
                 switch(f[0].toLowerCase(Locale.ROOT)){

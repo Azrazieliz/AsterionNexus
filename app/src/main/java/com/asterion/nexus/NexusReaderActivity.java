@@ -1018,7 +1018,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 final int memoryLimit=24*1024*1024;
                 String officeKind=NexusOfficeDocuments.INSTANCE.kind(getIntent().getType(),getIntent().getStringExtra("title"));
                 boolean rawKind=java.util.Set.of("txt","md","markdown").contains(officeKind);
-                boolean richText="rtf".equals(officeKind);
+                boolean richText=java.util.Set.of("rtf","html","htm","xhtml").contains(officeKind);
                 boolean plain="text/plain".equalsIgnoreCase(getIntent().getType())&&
                     (rawKind||!NexusOfficeDocuments.readable(getIntent().getType(),getIntent().getStringExtra("title")));
                 if(NexusOfficeTextStream.supported(officeKind)){
@@ -1056,7 +1056,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         expected=selectedOutput.bytes();sha=selectedOutput.sha();
                     }
                     NexusOfficeTextStream opened=null;
-                    try{opened=NexusOfficeTextStream.raw(this,this::selectedDocumentStream,expected,sha,richText);}
+                    try{opened=NexusOfficeTextStream.raw(this,this::selectedDocumentStream,expected,sha,officeKind);}
                     catch(IOException unavailable){
                         String reason=unavailable.getMessage()==null?"":unavailable.getMessage();
                         boolean resource=reason.contains("temporary phone space")||reason.contains("private reader workspace")||reason.contains("reader lease");

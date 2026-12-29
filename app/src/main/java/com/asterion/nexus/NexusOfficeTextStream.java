@@ -48,12 +48,12 @@ public final class NexusOfficeTextStream implements Closeable {
         }finally{if(!ok)result.close();}
     }
     /** Plain UTF-8 has the same UTF-16 offsets as the previous strict String
-     * decoder (including BOM and newline characters). RTF is instead a
-     * passive body-text projection, not a byte-offset or layout claim.
+     * decoder (including BOM and newline characters). RTF and HTML are instead
+     * passive body-text projections, not byte-offset or layout claims.
      * Never require a Library import or translation merely to read a selected
      * original; prefer its exact completed index when already available. */
     public static NexusOfficeTextStream raw(Context c,NexusSpreadsheetStream.StreamSource source,
-            long expected,String expectedSha,boolean rtf)throws Exception{
+            long expected,String expectedSha,String kind)throws Exception{
         NexusOfficeTextStream result=new NexusOfficeTextStream(c);
         boolean ok=false;
         try{
@@ -64,15 +64,20 @@ public final class NexusOfficeTextStream implements Closeable {
                 CountedInput verified=new CountedInput(original,digest,expected);
                 try(FileOutputStream file=new FileOutputStream(projection);
                     DataOutputStream out=new DataOutputStream(new BufferedOutputStream(file,64*1024))){
-                    if(rtf)NexusRtfTextStream.project(verified,value->result.append(out,value));
+                    if("rtf".equals(kind))NexusRtfTextStream.project(verified,value->result.append(out,value));
                     else {
                         // Closing the outer original handles both paths.
-                        Reader text=new InputStreamReader(verified,StandardCharsets.UTF_8.newDecoder()
-                            .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT));
-                        char[] buf=new char[8192];
-                        int n;while((n=text.read(buf))!=-1){
-                            NexusSpreadsheetStream.active();if(n==0)throw new IOException("Incomplete text read");
-                            result.append(out,new String(buf,0,n));
+                        boolean html="html".equals(kind)||"htm".equals(kind)||"xhtml".equals(kind);
+                        Reader text=html?NexusHtmlTextStream.reader(verified):
+                            new InputStreamReader(verified,StandardCharsets.UTF_8.newDecoder()
+                                .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT));
+                        if(html)NexusHtmlTextStream.project(text,value->result.append(out,value));
+                        else{
+                            char[] buf=new char[8192];
+                            int n;while((n=text.read(buf))!=-1){
+                                NexusSpreadsheetStream.active();if(n==0)throw new IOException("Incomplete text read");
+                                result.append(out,new String(buf,0,n));
+                            }
                         }
                     }
                     verified.verify(expectedSha);

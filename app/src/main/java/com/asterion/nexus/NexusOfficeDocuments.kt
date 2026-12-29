@@ -22,10 +22,11 @@ internal object NexusOfficeDocuments {
         "application/rtf" to "rtf",
         "text/rtf" to "rtf",
         "text/html" to "html",
+        "application/xhtml+xml" to "xhtml",
         "text/markdown" to "md",
         "text/csv" to "csv"
     )
-    private val textKinds = setOf("doc", "xls", "pptx", "odt", "ods", "odp", "sdocx", "rtf", "html", "htm", "md", "markdown", "txt")
+    private val textKinds = setOf("doc", "xls", "pptx", "odt", "ods", "odp", "sdocx", "rtf", "html", "htm", "xhtml", "md", "markdown", "txt")
     private val editableKinds = setOf("docx", "xlsx", "sdocx", "csv")
 
     fun kind(mime: String?, name: String?) = kindsByMime[mime]
@@ -40,7 +41,7 @@ internal object NexusOfficeDocuments {
             "pptx", "odt", "ods", "odp" -> UniversalReader.extractDocument(bytes, kind)
             "sdocx" -> SdocxSession.open(bytes).text()
             "rtf" -> UniversalReader.plainRtf(utf8(bytes))
-            "html", "htm" -> Html.fromHtml(utf8(bytes), Html.FROM_HTML_MODE_COMPACT).toString()
+            "html", "htm", "xhtml" -> Html.fromHtml(utf8(bytes), Html.FROM_HTML_MODE_COMPACT).toString()
             else -> utf8(bytes)
         }
 

@@ -101,8 +101,9 @@ public final class FgRounderOriginalPreviews {
                     if(lock==null)continue;
                     staged=new File(directory,"slot-"+slot+".part");
                     if(staged.exists()&&!staged.delete())throw new IOException("Previous original staging cleanup failed");
-                    if(expectedSize>0&&expectedSize>Math.max(0L,directory.getUsableSpace()-8L*1024*1024))
-                        throw new IOException("Insufficient temporary original space");
+                    long reserve=FgDerivedPreviewRetention.freeReserve(directory.getTotalSpace());
+                    if(expectedSize>0&&expectedSize>Math.max(0L,directory.getUsableSpace()-reserve))
+                        throw new FgDerivedPreviewCache.StoragePressure();
                     byte[] buffer=new byte[64*1024];
                     long received=0;
                     try(FileOutputStream output=new FileOutputStream(staged)){
@@ -113,7 +114,7 @@ public final class FgRounderOriginalPreviews {
                             if(n==0)continue;
                             if(n>maximum-received||expectedSize>=0&&n>expectedSize-received)
                                 throw new IOException("Original temporary byte budget or length exceeded");
-                            if(directory.getUsableSpace()<8L*1024*1024+n)throw new IOException("Insufficient temporary original space");
+                            if(directory.getUsableSpace()<reserve+n)throw new FgDerivedPreviewCache.StoragePressure();
                             output.write(buffer,0,n);received+=n;
                         }
                     }

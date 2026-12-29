@@ -36,6 +36,10 @@ impl Tally{
         for(key,source)in &session.dependencies{self.add(key.capacity()as u64)?;self.reader(source)?;}
         self.tree(session.pinned_sources.len(),320)?;
         for((namespace,revision),source)in &session.pinned_sources{self.add(namespace.capacity()as u64)?;self.add(revision.capacity()as u64)?;self.reader(source)?;}
+        self.tree(session.lazy_dependencies.len(),384)?;
+        for((namespace,revision),pin)in &session.lazy_dependencies{self.add(namespace.capacity()as u64)?;self.add(revision.capacity()as u64)?;self.add(pin.path.capacity()as u64)?;}
+        if let Some(grants)=&session.lazy_context_grants{self.value(grants)?;}
+
         self.values(&session.staged)?;self.values(&session.resolved)?;
         if let Some(configuration)=&session.task_runtime{self.value(configuration)?;}
         if let Some(sources)=&session.artist_originals{self.value(sources)?;}

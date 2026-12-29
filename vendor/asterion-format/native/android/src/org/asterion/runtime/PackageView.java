@@ -33,6 +33,16 @@ public final class PackageView extends View implements AutoCloseable {
      * native worker before presentation; no output, authority or receipt may
      * be supplied by the observer in place of the real returned result. */
     public interface ProductionObserver { void completed(NativePackage source,String output) throws IOException; }
+    /** Resolve only the exact previously retained source selected by the
+     * user. The host may restore its cloud original; native must independently
+     * verify full file identity and its signed context grant afterwards. */
+    public interface ContextSourceResolver {
+        void prepare(String namespace,String revision) throws IOException;
+        void selected(String namespace,String revision,boolean active) throws IOException;
+    }
+    private volatile ContextSourceResolver contextSourceResolver;
+    public void setContextSourceResolver(ContextSourceResolver resolver){contextSourceResolver=resolver;}
+
     public interface VisualKnowledge {
         void select(android.widget.Button summary);
         String resolve() throws IOException;
@@ -902,16 +912,21 @@ public final class PackageView extends View implements AutoCloseable {
                     android.widget.TextView info=new android.widget.TextView(getContext());
                     String title=entry.isNull("title")?entry.getString("namespace"):entry.optString("title");
                     info.setText(title+" · "+entry.optString("profile","Source")+"\n"+entry.optString("purpose",entry.optString("state"))+
-                        "\n"+(entry.optBoolean("selected")?"In context":"Not in context")+"\n"+entry.optString("revision"));
+                        "\n"+(entry.optBoolean("selected")?"In context":"Not in context")+"\n"+entry.optString("revision")+
+                        (entry.has("sourceVerified")&&!entry.optBoolean("sourceVerified")?"\nOriginal verified only on selection":""));
                     info.setTextIsSelectable(true);content.addView(info);
                     final boolean selected=entry.optBoolean("selected");
                     android.widget.Button choose=new android.widget.Button(getContext());choose.setAllCaps(false);choose.setText(selected?"Detach from task context":"Select for task context");
                     choose.setEnabled(selected||entry.optBoolean("available"));content.addView(choose);
                     choose.setOnClickListener(v->{choose.setEnabled(false);worker.execute(()->{try{
+                        ContextSourceResolver resolver=contextSourceResolver;
+                        if(!selected&&resolver!=null&&entry.has("sourceVerified")&&!entry.getBoolean("sourceVerified"))
+                            resolver.prepare(entry.getString("namespace"),entry.getString("revision"));
                         JSONObject command=new JSONObject().put("method","nativeContextClips").put("operation",selected?"detach":"select").put("expected",descriptor.getString("revision"))
                             .put("sourceNamespace",entry.getString("namespace")).put("sourceRevision",entry.getString("revision"));
                         JSONObject changed=new JSONObject(file.request(command.toString()));
                         if(selected?!changed.optBoolean("detached"):!changed.optBoolean("attached"))throw new IOException("The selected source context did not change.");
+                        if(resolver!=null)resolver.selected(entry.getString("namespace"),entry.getString("revision"),!selected);
                         JSONObject form=refreshContextForm(descriptor,single);
                         post(()->{if(!closed){choices.dismiss();production.dismiss();editTask(form);}});
                     }catch(Exception e){post(()->{if(!closed){choices.dismiss();production.dismiss();taskError(e);refresh();}});}});});

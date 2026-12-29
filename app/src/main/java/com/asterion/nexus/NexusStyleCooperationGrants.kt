@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.CancellationSignal
 import org.asterion.runtime.NativePackage
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
@@ -82,6 +83,27 @@ internal object NexusStyleCooperationGrants {
         check(prefs(c).edit().putString(key(receiver,recipient,source),request.toString()).commit()){"Could not retain verified public clip"}
     }
 
+    /** Only previously enrolled exact root grants are catalogued. Their
+     * actual signed lease is checked natively at activation; no grant is
+     * inferred from possession and no unrelated source becomes available. */
+    fun catalogGrants(c:Context,receiver:NexusPrivateReviewSource.Binding,uris:List<Uri>,signal:CancellationSignal):JSONArray{
+        val pins=selected(c,uris).associateBy{it.namespace to it.revision}
+        val grants=JSONArray()
+        for((name,raw) in prefs(c).all){
+            signal.throwIfCanceled()
+            if(!name.startsWith(receiver.sha+":")||raw !is String)continue
+            val grant=runCatching{JSONObject(raw)}.getOrNull()?:continue
+            val source=pins[grant.optString("namespace") to grant.optString("revision")]?:continue
+            val target=grant.optJSONObject("recipient")
+            if(target!=null&&(target.optString("namespace")!=receiver.namespace||target.optString("revision")!=receiver.revision))continue
+            if(name!=key(receiver,receiver,source))continue
+            val exact=runCatching{exactRequest(grant,receiver,receiver,source)}.getOrNull()?:continue
+            grants.put(JSONObject().put("namespace",source.namespace).put("revision",source.revision)
+                .put("manifestChunk",exact.getString("manifestChunk")).put("policy",exact.getJSONObject("policy"))
+                .put("recipient",JSONObject().put("namespace",receiver.namespace).put("revision",receiver.revision)))
+        }
+        return grants
+    }
     fun restore(c:Context,native:NativePackage,receiver:NexusPrivateReviewSource.Binding,uris:List<Uri>,signal:CancellationSignal):String?{
         val sources=selected(c,uris).distinct().filter{it.namespace!=receiver.namespace}
         val pins=(sources+receiver).distinct()

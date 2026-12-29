@@ -20,6 +20,11 @@ final class NexusMeshLines implements AutoCloseable {
     }
     String readLine() throws IOException {
         StringBuilder value=new StringBuilder();
+        // Source line, builder, split tokens, reference array, and parsed
+        // face integers coexist. Leave a substantial fraction of measured
+        // heap available for those lexer allocations and the retained mesh.
+        long characters=Math.min(Integer.MAX_VALUE-16L,NexusMesh.previewBudget()/96L);
+        if(characters<1)throw new IOException("Model text workspace is not available");
         for(;;){
             if(start==end){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Model opening cancelled");
@@ -30,7 +35,7 @@ final class NexusMeshLines implements AutoCloseable {
             char next=block[start++];
             if(afterCR){afterCR=false;if(next=='\n')continue;}
             if(next=='\n'||next=='\r'){afterCR=next=='\r';return value.toString();}
-            if(value.length()>=65536)throw new IOException("A model line exceeds the preview limit");
+            if(value.length()>=characters)throw new IOException("Model text exceeds currently available parsing workspace");
             value.append(next);
         }
     }

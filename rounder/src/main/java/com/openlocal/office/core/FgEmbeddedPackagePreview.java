@@ -29,21 +29,48 @@ public final class FgEmbeddedPackagePreview {
         String ext=extension(name);
         return opc(ext)||ext.matches("odt|ods|odp|odg|ora|kra");
     }
-    private static byte[] read(SeekableZip zip,ZipEntry e,int bound)throws IOException{
-        if(e.isDirectory()||e.getSize()<=0||e.getSize()>bound||e.getCompressedSize()>bound)
-            throw new IOException("Package thumbnail member exceeds decoding workspace");
-        ByteArrayOutputStream out=new ByteArrayOutputStream((int)e.getSize());
-        CRC32 crc=new CRC32();
-        try(InputStream in=zip.officeMember(e)){
-            byte[] buf=new byte[32768];int n;
-            while((n=in.read(buf))!=-1){
-                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Package thumbnail cancelled");
-                if(n==0||n>e.getSize()-out.size())throw new IOException("Invalid package thumbnail extent");
-                out.write(buf,0,n);crc.update(buf,0,n);
+    /** CRC and length verified through a streamed member, not an array
+     * allocated according to attacker-controlled declared bytes. */
+    private static final class VerifiedMember extends FilterInputStream{
+        private final ZipEntry entry;
+        private final CRC32 crc=new CRC32();
+        private long seen;
+        private boolean verified;
+        VerifiedMember(SeekableZip zip,ZipEntry e)throws IOException{
+            super(zip.officeMember(e));entry=e;
+            if(e.isDirectory()||e.getSize()<0||e.getCompressedSize()<0){
+                in.close();throw new IOException("Invalid package member extent");
             }
         }
-        if(out.size()!=e.getSize()||crc.getValue()!=e.getCrc())throw new IOException("Package thumbnail CRC/extent mismatch");
-        return out.toByteArray();
+        private void record(byte[] b,int at,int n)throws IOException{
+            if(n<0){
+                if(seen!=entry.getSize()||crc.getValue()!=entry.getCrc())throw new IOException("Package member CRC/extent mismatch");
+                verified=true;return;
+            }
+            if(n==0||n>entry.getSize()-seen)throw new IOException("Invalid package member extent");
+            crc.update(b,at,n);seen+=n;
+        }
+        @Override public int read(byte[] b,int at,int length)throws IOException{
+            if(length==0)return 0;
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Package thumbnail cancelled");
+            int n=in.read(b,at,(int)Math.min(length,Math.max(1L,entry.getSize()-seen)));
+            record(b,at,n);return n;
+        }
+        @Override public int read()throws IOException{
+            byte[] b=new byte[1];return read(b,0,1)<0?-1:b[0]&255;
+        }
+        @Override public long skip(long n)throws IOException{
+            if(n<=0)return 0;
+            byte[] buf=new byte[(int)Math.min(n,32768)];
+            long done=0;
+            while(done<n){int got=read(buf,0,(int)Math.min(buf.length,n-done));if(got<0)break;done+=got;}
+            return done;
+        }
+        void finish()throws IOException{
+            if(verified)return;
+            byte[] buf=new byte[32768];
+            while(read(buf)!=-1){}
+        }
     }
     private static String opcThumbnail(SeekableZip zip)throws Exception{
         ZipEntry relationships=zip.getEntry("_rels/.rels");
@@ -51,7 +78,8 @@ public final class FgEmbeddedPackagePreview {
         XmlPullParser parser=Xml.newPullParser();
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES,true);
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL,false);
-        parser.setInput(new ByteArrayInputStream(read(zip,relationships,2*1024*1024)),null);
+        try(VerifiedMember source=new VerifiedMember(zip,relationships)){
+        parser.setInput(source,null);
         String selected=null;
         for(int event=parser.getEventType();event!=XmlPullParser.END_DOCUMENT;event=parser.nextToken()){
             if(event==XmlPullParser.DOCDECL||event==XmlPullParser.ENTITY_REF)throw new IOException("Unsafe package relationship XML");
@@ -72,32 +100,54 @@ public final class FgEmbeddedPackagePreview {
             if(selected!=null)throw new IOException("Ambiguous package thumbnails");
             selected=target;
         }
+        source.finish();
         return selected;
+        }
     }
     public static Bitmap extract(Context c,Uri uri,String name,long expectedSize)throws Exception{
         String ext=extension(name);
         if(!supported(name))return null;
         try(ParcelFileDescriptor fd=c.getContentResolver().openFileDescriptor(uri,"r")){
             if(fd==null)throw new IOException("Package original unavailable");
-            try(SeekableZip zip=new SeekableZip(fd,30000,12L*1024*1024)){
+            String member=ext.equals("kra")?"preview.png":"Thumbnails/thumbnail.png";
+            if(opc(ext)){
+                try(SeekableZip relationships=SeekableZip.exactMember(fd,"_rels/.rels")){
+                    if(expectedSize>=0&&relationships.size()!=expectedSize)throw new IOException("Package original extent changed");
+                    member=opcThumbnail(relationships);
+                }
+            }
+            if(member==null)return null;
+            try(SeekableZip zip=SeekableZip.exactMember(fd,member)){
                 if(expectedSize>=0&&zip.size()!=expectedSize)throw new IOException("Package original extent changed");
-                String member=opc(ext)?opcThumbnail(zip):ext.equals("kra")?"preview.png":"Thumbnails/thumbnail.png";
-                if(member==null)return null;
                 ZipEntry entry=zip.getEntry(member);
                 if(entry==null){
                     if(opc(ext))throw new IOException("Declared thumbnail is absent");
                     return null;
                 }
-                if(entry.getSize()>24L*1024*1024||entry.getCompressedSize()>24L*1024*1024)return null;
-                byte[] bytes=read(zip,entry,24*1024*1024);
-                try{return FgRounderOriginalPreviews.decodePreviewSource(android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes)));}
-                catch(InterruptedIOException interrupted){throw interrupted;}
-                catch(IOException unusable){
-                    // The declared bytes were read in full and passed the ZIP CRC;
-                    // a decoder cannot turn them into a supported visual cover.
-                    return null;
+                if(entry.getSize()==0)return null;
+                // Stage only the exact designated image member, not the
+                // original package. The existing private cross-process slot
+                // acquires current storage and protects cleanup, while the
+                // member stream verifies CRC/extent before decoding. A
+                // resource denial is propagated for a later retry.
+                try(VerifiedMember bytes=new VerifiedMember(zip,entry);
+                    FgRounderOriginalPreviews.OriginalSourceLease lease=FgRounderOriginalPreviews.stageSelectedOriginal(c,bytes,entry.getSize())){
+                    bytes.finish();
+                    try{return FgRounderOriginalPreviews.decodePreviewSource(lease.source());}
+                    catch(InterruptedIOException interrupted){throw interrupted;}
+                    catch(android.graphics.ImageDecoder.DecodeException unusable){
+                        // This member was read in full and passed the CRC;
+                        // unsupported or corrupt encoded pixels really are
+                        // not a valid preview. Decoder resource/IO errors
+                        // remain an incomplete attempt, not an absence.
+                        if(unusable.getError()==android.graphics.ImageDecoder.DecodeException.SOURCE_MALFORMED_DATA||
+                           unusable.getError()==android.graphics.ImageDecoder.DecodeException.SOURCE_INCOMPLETE)return null;
+                        throw unusable;
+                    }
                 }
             }
+        }catch(OutOfMemoryError unavailable){
+            throw new IOException("Package thumbnail workspace is not available",unavailable);
         }
     }
     private static final class NoThumbnail extends IOException{}

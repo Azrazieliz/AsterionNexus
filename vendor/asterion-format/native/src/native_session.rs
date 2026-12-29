@@ -819,6 +819,10 @@ impl PublicationSnapshot{
         None=>self.vector.heads.get(namespace).map(String::as_str),
     }}
 }
+#[derive(Clone)]
+struct LazyDependency {
+    path:PathBuf, sha:Digest, manifest:Digest, profile:Profile,
+}
 pub struct NativeSession {
     pub source:PackageSnapshot,pub view_state:Value,
     pub host_limits:Limits,
@@ -827,6 +831,8 @@ pub struct NativeSession {
     path:PathBuf,trust:Arc<TrustedKeys>,edit:bool,compute:bool,caller:String,now:u64,
     dependencies:BTreeMap<String,Arc<Reader>>,signing:Option<ed25519_dalek::SigningKey>,
     pinned_sources:BTreeMap<(String,String),Arc<Reader>>,
+    lazy_dependencies:BTreeMap<(String,String),LazyDependency>,
+    lazy_context_grants:Option<Value>,
     staged:BTreeMap<String,Value>,resolved:BTreeMap<String,Value>,
     leases:Arc<Mutex<operative::leases::LeaseBook>>,
     generated:Arc<BTreeMap<String,Value>>,artifacts:Arc<BTreeMap<String,NativeBuffer>>,
@@ -964,6 +970,38 @@ impl NativeSession {
         let motion_workspace=options["preservedMotionWorkspace"]==true;
         let creative_workspace=methodology_laboratory||theme_workspace||style_workspace||artist_workspace||motion_workspace;
         let executable_retention=options["preservedExecutableRetention"]==true;
+        // The catalog contains private opening-host paths, never file-owned
+        // instructions or a request-supplied path. A descriptor confers no
+        // foreign lease, and its original is not opened until selected.
+        let mut lazy_dependencies=BTreeMap::new();
+        let lazy_context_grants=options.get("lazyContextGrants").filter(|v|!v.is_null()).cloned();
+        if let Some(catalog)=options.get("lazyDependencies").filter(|v|!v.is_null()){
+            if !creative_workspace||inspect||options["compute"]!=true||options["edit"]!=false||
+                !options["preservedBaselineSha256"].is_string(){
+                return Err("E_PERMISSION: lazy retained dependencies belong to an exact read-only Knowledge workspace".into());
+            }
+            for entry in catalog.as_array().ok_or("E_TYPE: exact lazy dependency catalog")?{
+                opening.check()?;
+                if entry.as_object().is_none_or(|fields|fields.len()!=6||fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"path"|"preservedSha256"|"manifestChunk"|"profile"))){
+                    return Err("E_TYPE: exact host dependency descriptor".into());
+                }
+                let namespace=operative::field(entry,"namespace")?;
+                let revision=operative::field(entry,"revision")?;
+                let owner=NamespaceId::from_str(namespace)?;
+                let revision_digest=Digest::from_str(revision)?;
+                let path=PathBuf::from(operative::field(entry,"path")?);
+                let profile=Profile::parse(operative::field(entry,"profile")?)?;
+                if owner.to_string()!=namespace||revision_digest.to_string()!=revision||!path.is_absolute()||
+                    !trust.keys.contains_key(&owner){return Err("E_AUTHORITY: exact locally trusted dependency descriptor required".into());}
+                let sha=Digest::from_str(operative::field(entry,"preservedSha256")?)?;
+                let manifest=Digest::from_str(operative::field(entry,"manifestChunk")?)?;
+                if lazy_dependencies.insert((namespace.into(),revision.into()),LazyDependency{path,sha,manifest,profile}).is_some(){
+                    return Err("E_CONFLICT: duplicate exact lazy dependency".into());
+                }
+                opening.charge(1,0)?;
+            }
+        }else if lazy_context_grants.is_some(){return Err("E_SCOPE: lazy grants require their exact host dependency catalog".into());}
+
         if task_runtime.as_ref().is_some_and(|host|host["directRetention"]==true)&&!executable_retention{
             return Err("E_PERMISSION: direct output retention requires the exact preserved Executable opening".into());
         }
@@ -1117,6 +1155,7 @@ impl NativeSession {
                 retained=retained.checked_add(r.resident_bytes()?).and_then(|bytes|bytes.checked_add(path.len()as u64+namespace.len()as u64+1024))
                     .filter(|bytes|*bytes<=host_limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: aggregate pinned source registry")?;
                 let revision=r.revision().to_string();let r=Arc::new(r);
+                if lazy_dependencies.contains_key(&(namespace.clone(),revision.clone())){return Err("E_CONFLICT: eager and lazy source selection overlap".into());}
                 if pinned_sources.insert((namespace.clone(),revision),r.clone()).is_some(){return Err("E_CONFLICT: duplicate exact dependency pin".into());}
                 dependencies.entry(namespace).or_insert(r);
             }
@@ -1130,7 +1169,7 @@ impl NativeSession {
         let source=PackageSnapshot::new(Arc::new(reader));
         let session=Self{source,host_limits,path:path.to_owned(),trust,edit:options["edit"]==true,
             compute:options["compute"]==true&&!inspect,caller:options["caller"].as_str().unwrap_or("local-owner").into(),
-            now:options["observedTime"].as_u64().unwrap_or(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()),dependencies,pinned_sources,signing,staged:BTreeMap::new(),resolved:BTreeMap::new(),
+            now:options["observedTime"].as_u64().unwrap_or(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()),dependencies,pinned_sources,lazy_dependencies,lazy_context_grants,signing,staged:BTreeMap::new(),resolved:BTreeMap::new(),
             leases:Arc::new(Mutex::new(Default::default())),scene_cache:Default::default(),media_cache:Default::default(),
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),
             clips:Arc::new(Mutex::new(BTreeMap::new())),
@@ -1154,6 +1193,49 @@ impl NativeSession {
     fn source_at(&self,namespace:&str,revision:&str)->Result<Arc<Reader>>{
         if namespace==self.source.namespace()&&revision==self.source.revision(){return Ok(self.source.reader.clone());}
         self.pinned_sources.get(&(namespace.into(),revision.into())).cloned().ok_or_else(||"E_UNAVAILABLE: exact source revision was not selected by the host".into())
+    }
+    /// Admit a single catalog original using its real read/work/memory
+    /// grant. Whole-file identity and native trust are checked before any
+    /// router can see it. No collection of physical readers exists at rest.
+    fn open_lazy_dependency(&mut self,namespace:&str,revision:&str,expected_manifest:&Value,b:&mut Budget<'_>)->Result<bool>{
+        if self.source_at(namespace,revision).is_ok(){return Ok(false);}
+        let key=(namespace.to_owned(),revision.to_owned());
+        let Some(pin)=self.lazy_dependencies.get(&key).cloned()else{return Ok(false);};
+        if expected_manifest!=&json!(pin.manifest.to_string()){return Err("E_STALE: lazy source manifest grant differs from host descriptor".into());}
+        let cap=b.limits.memory_bytes.min(self.available_memory()?);
+        let limits=edit::read_limits(cap)?;
+        // Native preserved opening checks the complete original bytes under
+        // a physical read lock, not a catalog assertion or a host projection.
+        let reader=b.with_memory_cap(cap,|b|crate::native_open::reader_preserved(&pin.path,limits,Digest::from_str(revision)?,pin.sha,&self.trust,b))?;
+        if reader.authority()!=AuthorityState::Authorized||reader.manifest().manifest.namespace.to_string()!=namespace||
+            reader.revision().to_string()!=revision||reader.manifest().chunk_digest()?!=pin.manifest||reader.manifest().manifest.profile!=Some(pin.profile){
+            return Err("E_INTEGRITY: lazy dependency original differs from exact signed selection".into());
+        }
+        let held=reader.resident_bytes()?.checked_add((namespace.len()+revision.len()+pin.path.as_os_str().len())as u64+1024)
+            .ok_or("E_LIMIT: lazy dependency residency")?;
+        if held>self.available_memory()?{return Err("E_RESOURCE_EXHAUSTED: selected dependency reader residency".into());}
+        let reader=Arc::new(reader);
+        self.pinned_sources.insert(key,reader.clone());
+        if !self.dependencies.contains_key(namespace){
+            self.dependency_paths.insert(namespace.to_owned(),pin.path);
+            self.dependencies.insert(namespace.to_owned(),reader);
+        }
+        Ok(true)
+    }
+    fn release_idle_lazy_dependency(&mut self,namespace:&str,revision:&str)->Result<()>{
+        let key=(namespace.to_owned(),revision.to_owned());
+        if !self.lazy_dependencies.contains_key(&key){return Ok(());}
+        if self.clips.lock().map_err(|_|"E_INTERNAL: selected dependency leases")?.keys().any(|(consumer,consumer_rev,source,source_rev)|
+            (consumer==namespace&&consumer_rev==revision)||(source==namespace&&source_rev==revision)){return Ok(());}
+        self.pinned_sources.remove(&key);
+        if self.dependencies.get(namespace).is_some_and(|reader|reader.revision().to_string()==revision){
+            self.dependencies.remove(namespace);self.dependency_paths.remove(namespace);
+            if let Some((_,replacement))=self.pinned_sources.iter().find(|((owner,_),_)|owner==namespace){
+                if let Some(path)=replacement.restart_path(){self.dependency_paths.insert(namespace.into(),path.to_path_buf());}
+                self.dependencies.insert(namespace.into(),replacement.clone());
+            }
+        }
+        Ok(())
     }
     fn foreign_request(&self,q:&Value)->bool{
         q["namespace"].as_str().is_some_and(|namespace|namespace!=self.source.namespace())||
@@ -1207,35 +1289,46 @@ impl NativeSession {
     // A contextual grant is an exact signed policy already present in the
     // receiving manifest or enrolled by the trusted opening host. A file
     // picker supplies bytes, never permission to query/invoke the source.
-    fn context_grants(&self,namespace:Option<&str>,b:&mut Budget<'_>)->Result<BTreeMap<(String,String),Value>>{
+    fn context_grants(&self,namespace:Option<&str>,page:Option<&BTreeSet<(String,String)>>,b:&mut Budget<'_>)->Result<BTreeMap<(String,String),Value>>{
         let mut grants=BTreeMap::new();let mut retained=0u64;
-        let mut add=|namespace:String,revision:String,manifest:String,policy:Value,b:&mut Budget<'_>|->Result<()>{
+        let mut add=|namespace:String,revision:String,manifest:String,policy:Value,enrolled_catalog:bool,b:&mut Budget<'_>|->Result<()>{
             if policy["activeLease"].as_str().is_none_or(str::is_empty){return Ok(());}
             let key=(namespace.clone(),revision.clone());
             let request=json!({"namespace":namespace,"revision":revision,"manifestChunk":manifest,"policy":policy});
             let extent=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?;
             retained=retained.checked_add(extent).filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: exact contextual grant catalog")?;
             b.charge(extent.div_ceil(32)+1,0)?;
-            if let Some(previous)=grants.insert(key,request.clone()){if previous!=request{return Err("E_AMBIGUOUS: multiple policies for an exact contextual source".into());}}
+            if let Some(previous)=grants.insert(key,request.clone()){
+                // The exact independently enrolled root grant remains the
+                // owner's explicit selection (same source manifest only);
+                // an arbitrary or conflicting revision never replaces it.
+                if previous!=request&&(!enrolled_catalog||previous["manifestChunk"]!=request["manifestChunk"]){
+                    return Err("E_AMBIGUOUS: multiple policies for an exact contextual source".into());
+                }
+            }
             Ok(())
         };
         for pin in &self.source.reader.manifest().manifest.dependencies{
             b.charge(1,0)?;let owner=pin.namespace.to_string();
-            if namespace.is_some_and(|wanted|wanted!=owner){continue;}
+            if namespace.is_some_and(|wanted|wanted!=owner)||page.is_some_and(|keys|!keys.contains(&(owner.clone(),pin.revision.to_string()))){continue;}
             let extent=projected_bytes(&pin.policy,b.limits.memory_bytes,0)?;
             if extent>b.limits.memory_bytes/16{return Err("E_RESOURCE_EXHAUSTED: contextual manifest policy".into());}
-            add(owner,pin.revision.to_string(),pin.manifest_chunk.to_string(),projection(&pin.policy)?,b)?;
+            add(owner,pin.revision.to_string(),pin.manifest_chunk.to_string(),projection(&pin.policy)?,false,b)?;
         }
-        if let Some(config)=self.task_runtime.as_ref().and_then(|host|host.get("contextGrants")).filter(|v|!v.is_null()){
+        for (config,enrolled_catalog) in [(self.task_runtime.as_ref().and_then(|host|host.get("contextGrants")),false),(self.lazy_context_grants.as_ref(),true)]{
+            let Some(config)=config.filter(|v|!v.is_null())else{continue;};
             for grant in config.as_array().ok_or("E_TYPE: opening-host contextual source grants")?{
                 b.charge(1,0)?;
                 if grant["recipient"]["namespace"]!=self.source.namespace()||grant["recipient"]["revision"]!=self.source.revision(){continue;}
                 let owner=operative::field(grant,"namespace")?;let revision=operative::field(grant,"revision")?;
-                if namespace.is_some_and(|wanted|wanted!=owner){continue;}
+                if namespace.is_some_and(|wanted|wanted!=owner)||page.is_some_and(|keys|!keys.contains(&(owner.to_owned(),revision.to_owned()))){continue;}
+                if enrolled_catalog&&!self.lazy_dependencies.get(&(owner.to_owned(),revision.to_owned())).is_some_and(|pin|grant["manifestChunk"]==pin.manifest.to_string()){
+                    return Err("E_SCOPE: enrolled catalog grant does not match an exact retained host source".into());
+                }
                 NamespaceId::from_str(owner)?;Digest::from_str(revision)?;Digest::from_str(operative::field(grant,"manifestChunk")?)?;
                 let extent=crate::native_program::value_bytes(&grant["policy"],b.limits.memory_bytes,0)?;
                 if extent>b.limits.memory_bytes/16{return Err("E_RESOURCE_EXHAUSTED: host contextual grant policy".into());}
-                add(owner.to_owned(),revision.to_owned(),operative::field(grant,"manifestChunk")?.to_owned(),grant["policy"].clone(),b)?;
+                add(owner.to_owned(),revision.to_owned(),operative::field(grant,"manifestChunk")?.to_owned(),grant["policy"].clone(),enrolled_catalog,b)?;
             }
         }
         Ok(grants)
@@ -1257,6 +1350,7 @@ impl NativeSession {
             if op=="detach"{
                 let removed=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.remove(&key).is_some();
                 if removed{self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.invalidate_handles()?;}
+                self.release_idle_lazy_dependency(&namespace,&revision)?;
                 return Ok(json!({"protocol":"asterion.context-clips/1","selected":false,"detached":removed,"sourceNamespace":namespace,"sourceRevision":revision,"receiverUnchanged":true,
                     "canonicalDependencyRevoked":false}));
             }
@@ -1266,7 +1360,7 @@ impl NativeSession {
             if self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.contains_key(&key){
                 return Err("E_CONFLICT: this exact source is already selected; detach before selecting a different grant".into());
             }
-            let mut grants=self.context_grants(Some(&namespace),b)?;
+            let mut grants=self.context_grants(Some(&namespace),None,b)?;
             let request=grants.remove(&(namespace.clone(),revision.clone())).ok_or("E_PERMISSION: no enrolled signed context policy for this source")?;
             let extent=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?;
             let _retained=self.reserve_external(extent.checked_mul(8).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: context grant selection")?)?;
@@ -1283,8 +1377,10 @@ impl NativeSession {
                 }
                 self.pinned_sources.insert((namespace.clone(),revision.clone()),Arc::new(reader));
             }
+            let lazy_opened=if historical{false}else{self.open_lazy_dependency(&namespace,&revision,&request["manifestChunk"],b)?};
             let result=self.attach_clip(&request,cancel);
-            if historical&&result.is_err(){self.pinned_sources.remove(&(namespace,revision));}
+            if historical&&result.is_err(){self.pinned_sources.remove(&(namespace.clone(),revision.clone()));}
+            if lazy_opened&&result.is_err(){self.release_idle_lazy_dependency(&namespace,&revision)?;}
             return result;
         }
         if op!="list"{return Err("E_OPERATION: contextual Knowledge selection".into());}
@@ -1295,20 +1391,46 @@ impl NativeSession {
         }).transpose()?;
         if !q["after"].is_null()&&after.is_none(){return Err("E_TYPE: context choice cursor".into());}
         let manifest=&self.source.reader.manifest().manifest;
-        let grants=self.context_grants(None,b)?;
+        let catalog=!self.lazy_dependencies.is_empty();
+        // Catalog pages hold only the next ordered keys, not thousands of
+        // physical Reader handles or all projected policies. Every later
+        // page applies the same stable namespace/revision cursor.
+        let mut keys=BTreeSet::new();
+        if catalog{
+            let mut add_key=|key:(String,String)|{
+                if after.as_ref().is_none_or(|cursor|&key>cursor){
+                    keys.insert(key);
+                    if keys.len()as u64>limit+1{let _=keys.pop_last();}
+                }
+            };
+            for key in self.lazy_dependencies.keys(){b.charge(1,0)?;add_key(key.clone());}
+            for pin in &manifest.dependencies{b.charge(1,0)?;add_key((pin.namespace.to_string(),pin.revision.to_string()));}
+            if let Some(config)=self.task_runtime.as_ref().and_then(|host|host.get("contextGrants")).and_then(Value::as_array){
+                for grant in config{b.charge(1,0)?;if grant["recipient"]["namespace"]==self.source.namespace()&&grant["recipient"]["revision"]==self.source.revision(){
+                    add_key((operative::field(grant,"namespace")?.into(),operative::field(grant,"revision")?.into()));
+                }}
+            }
+            let clips=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?;
+            for (consumer,consumer_revision,namespace,revision) in clips.keys(){
+                b.charge(1,0)?;
+                if consumer==self.source.namespace()&&consumer_revision==self.source.revision(){add_key((namespace.clone(),revision.clone()));}
+            }
+        }
+        let grants=self.context_grants(None,if catalog{Some(&keys)}else{None},b)?;
         let grant_bytes=grants.values().try_fold(0u64,|sum,value|->Result<u64>{sum.checked_add(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)
             .ok_or_else(||"E_LIMIT: context policy catalog".into())})?;
         let _grant_memory=self.reserve_external(grant_bytes)?;
-        let clips=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?;
-        let mut keys=grants.keys().cloned().collect::<BTreeSet<_>>();
-        for (consumer,consumer_revision,namespace,revision) in clips.keys(){
-            b.charge(1,0)?;
-            if consumer==self.source.namespace()&&consumer_revision==self.source.revision(){
-                keys.insert((namespace.clone(),revision.clone()));
-                if (keys.len()as u64).saturating_mul(512)>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: context choice index".into());}
+        if !catalog{
+            keys=grants.keys().cloned().collect::<BTreeSet<_>>();
+            let clips=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?;
+            for (consumer,consumer_revision,namespace,revision) in clips.keys(){
+                b.charge(1,0)?;
+                if consumer==self.source.namespace()&&consumer_revision==self.source.revision(){
+                    keys.insert((namespace.clone(),revision.clone()));
+                    if (keys.len()as u64).saturating_mul(512)>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: context choice index".into());}
+                }
             }
         }
-        drop(clips);
         let router=self.router(cancel);let mut entries=Vec::new();let mut next=None;
         for (namespace,revision) in keys.into_iter().filter(|key|after.as_ref().is_none_or(|cursor|key>cursor)){
             b.check()?;
@@ -1351,6 +1473,16 @@ impl NativeSession {
                                     "generation":self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.generation()});
                             }
                         }
+                    }
+                }
+            }else if let Some(pin)=self.lazy_dependencies.get(&(namespace.clone(),revision.clone())){
+                row["profile"]=json!(pin.profile.to_string());row["state"]=json!("catalog-source-needs-signed-grant");row["sourceVerified"]=json!(false);
+                if let Some(grant)=grants.get(&(namespace.clone(),revision.clone())){
+                    if grant["manifestChunk"]==pin.manifest.to_string(){
+                        row["title"]=grant["policy"]["title"].clone();row["purpose"]=grant["policy"]["purpose"].clone();
+                        row["profile"]=json!(pin.profile.to_string());
+                        row["state"]=json!("catalog-source-select-to-verify");row["available"]=json!(true);
+                        row["sourceVerified"]=json!(false);
                     }
                 }
             }else if namespace==self.source.namespace()&&revision!=self.source.revision(){
@@ -2016,13 +2148,20 @@ impl NativeSession {
             }
             "characterGraphMatch"=>self.graph_match(&q,&mut b,cancel.clone()),
             "clipIssue"=>self.issue_clip(&q),
-            "clipAttach"=>self.attach_clip(&q,cancel),
+            "clipAttach"=>{
+                let owner=operative::field(&q,"namespace")?.to_owned();let revision=operative::field(&q,"revision")?.to_owned();
+                let opened=self.open_lazy_dependency(&owner,&revision,&q["manifestChunk"],&mut b)?;
+                let result=self.attach_clip(&q,cancel);
+                if opened&&result.is_err(){self.release_idle_lazy_dependency(&owner,&revision)?;}
+                result
+            },
             "clipRevoke"=>self.revoke_clip(&q),
             "clipDetach"=>{
                 let namespace=operative::field(&q,"namespace")?;let revision=operative::field(&q,"revision")?;
                 let (recipient,recipient_revision)=self.clip_recipient(&q)?;
                 self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.remove(&(recipient.clone(),recipient_revision.clone(),namespace.into(),revision.into()));
                 self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.invalidate_handles()?;
+                self.release_idle_lazy_dependency(namespace,revision)?;
                 Ok(json!({"detached":true,"namespace":namespace,"revision":revision,"recipient":{"namespace":recipient,"revision":recipient_revision},"receiverUnchanged":true}))
             }
             "resourceInfo"=>self.resource_info_bounded(operative::field(&q,"id")?,&mut b),
@@ -2598,7 +2737,7 @@ impl NativeSession {
         let namespace=reader.manifest().manifest.namespace.to_string();let path=self.dependency_paths.get(&namespace).cloned().unwrap_or_else(||self.path.clone());
         Self{source:PackageSnapshot::new(reader),host_limits:self.host_limits.clone(),view_state:json!({"section":0,"selected":null,"version":null,"tick":0}),
             scene_cache:Default::default(),media_cache:Default::default(),path,trust:self.trust.clone(),edit:false,compute:false,caller:self.caller.clone(),now:self.now,
-            dependencies:BTreeMap::new(),pinned_sources:BTreeMap::new(),signing:None,staged:BTreeMap::new(),resolved:BTreeMap::new(),leases:self.leases.clone(),
+            dependencies:BTreeMap::new(),pinned_sources:BTreeMap::new(),lazy_dependencies:BTreeMap::new(),lazy_context_grants:None,signing:None,staged:BTreeMap::new(),resolved:BTreeMap::new(),leases:self.leases.clone(),
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),clips:Arc::new(Mutex::new(BTreeMap::new())),incoming:Vec::new(),live_clock:self.live_clock,
             registered_views:BTreeMap::new(),candidate_preview:None,output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
             cut_frame:None,task_runtime:None,media_scratch_bytes:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,learning_recovery:None,artist_originals:None,development_audio:None,competence_authorities:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),artwork_context_cache:Default::default(),artwork_global_reference_cache:Default::default(),artwork_physical_detail_cache:Default::default(),artwork_physical_feature_cache:Default::default(),artwork_k01_reference_cache:Default::default(),e04_opening_appearance_cache:Default::default()}

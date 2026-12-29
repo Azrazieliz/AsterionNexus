@@ -555,6 +555,13 @@ internal object NexusIntegratedExecutables {
             row.getString("manifestChunk"),row.optString("evaluationState")=="pending-independent-comparison"&&
                 snapshot.getJSONArray("revisions").let{list->(0 until list.length()).none{list.getString(it)==sha}},publication)
     }
+    internal fun catalogDescriptor(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject{
+        val revision=retained(c,pin);require(!revision.candidate)
+        val file=File(slot(c,pin.profile),pin.sha+".asterion")
+        require(file.canonicalFile==file)
+        return JSONObject().put("namespace",pin.namespace).put("revision",pin.revision).put("profile",pin.profile)
+            .put("path",file.path).put("preservedSha256",pin.sha).put("manifestChunk",revision.manifest)
+    }
     fun file(c: Context, pin: NexusPrivateReviewSource.Binding,signal:CancellationSignal=CancellationSignal()): File {
         require(pin.kind == "integrated" && pin.key == pin.sha && pin.profile in profiles)
         val directory = slot(c, pin.profile)

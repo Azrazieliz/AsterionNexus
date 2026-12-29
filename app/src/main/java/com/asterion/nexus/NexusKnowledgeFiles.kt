@@ -157,6 +157,16 @@ internal object NexusKnowledgeFiles {
         row.getString("namespace"),row.getString("profile"),row.getString("revision"),row.getString("sha256"),row.getLong("bytes"))
     private fun extent(c:Context,pin:NexusPrivateReviewSource.Binding):File =
         File(folder(c,pin.namespace),pin.sha+".asterion").also{require(it.canonicalFile==it&&it.isFile&&it.length()==pin.bytes)}
+    /** Exact retained identity and a restart path; selecting a catalog does
+     * not fetch or open every Knowledge original. The actual native opening
+     * verifies the signed file and complete SHA when the source is activated. */
+    internal fun catalogDescriptor(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject{
+        val row=metadata(c,pin)
+        val file=File(folder(c,pin.namespace),pin.sha+".asterion")
+        require(file.canonicalFile==file)
+        return JSONObject().put("namespace",pin.namespace).put("revision",pin.revision).put("profile",pin.profile)
+            .put("path",file.path).put("preservedSha256",pin.sha).put("manifestChunk",row.getString("manifestChunk"))
+    }
     fun file(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal?=null):File{
         metadata(c,pin)
         // Metadata and signed native closure still determine admission. A
