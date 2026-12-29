@@ -207,7 +207,13 @@ internal object NexusArtworkPartitions {
                         };if(page.isEmpty()){phase=4;cursor=0};db.execSQL("UPDATE plans SET phase=?,next_ordinal=? WHERE id=?",arrayOf(phase,cursor,id))}
                     }}else if(phase==4){
                         val count=db.rawQuery("SELECT COUNT(*) FROM components WHERE plan=?",arrayOf(id)).use{it.moveToFirst();it.getLong(0)}
-                        if(!rawWriting)require(count>=3){"Artwork learning needs three actually independent source-work groups"}
+                        if(!rawWriting&&count<3){
+                            if(selection.optString("kind")=="geometry-curriculum")throw GeometryInsufficientSources(
+                                "Geometry needs three actually independent source-work groups; $count are currently available.")
+                            if(selection.optString("kind") in setOf("animation-curriculum","animation-local-laboratory"))
+                                throw AnimationInsufficientSources(count.toInt())
+                            error("Artwork learning needs three actually independent source-work groups")
+                        }
                         transaction(db){
                             db.execSQL("UPDATE components SET role=inherited WHERE plan=?",arrayOf(id))
                             if(rawWriting){
@@ -260,6 +266,9 @@ internal object NexusArtworkPartitions {
         return JSONObject().also{frontiers->for(row in rows){NexusNativePreparation.requireLiveConnection(c,row,true);frontiers.put(row.getString("artworkPartitionRole"),row.getJSONObject("frontier"))}}
     }
     data class GeometryProgress(val message:String,val bindings:Map<String,Map<String,JSONObject>>?=null)
+    /** Exhausted observed geometry eligibility, distinct from media access,
+     * device pressure, cancellation and source-custody failures. */
+    class GeometryInsufficientSources(message:String):IllegalStateException(message)
     private val geometryRoles=listOf("geometry","reference-reconstruction","native-surface","solid-depth-construction",
         "reference-correspondence","native-conditioning","surface-codec","surface-flow")
     private val absentGeometryEvidence=listOf("original model has no active geometry window for", "original active model has no supported embedded base-color texture",
@@ -272,7 +281,7 @@ internal object NexusArtworkPartitions {
         require(parentJob.optBoolean("geometryOriginalPreparation")&&parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole"))
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
-        val selection=JSONObject().put("kind","geometry-curriculum").put("sourceRevision",seed.revision)
+        val selection=JSONObject().put("kind","geometry-curriculum").put("sourceRevision",seed.revision).put("eligibilityImplementation","local-bind-palette/2")
         val lab=parentJob.optJSONObject("geometryLabPopulation")
         val labRows=lab?.getJSONArray("items")
         val permitted=labRows?.let{a->(0 until a.length()).associate{a.getJSONObject(it).getString("sha256") to a.getJSONObject(it)}}
@@ -301,12 +310,21 @@ internal object NexusArtworkPartitions {
                             try{for((ordinal,id) in pending){
                                 signal.throwIfCanceled();val asset=store.selectedAssets(inventory,snapshot,ordinal,1).getJSONObject(0)
                                 require(asset.getString("assetId")==id);val sha=asset.getString("originalSha256");require(p.sha.matches(sha))
-                                val pin=p.digest(JSONObject().put("source",seed.sha).put("role",recipes.getJSONArray(curriculum)))
+                                val sourceRecipe=JSONObject().put("source",seed.sha).put("role",recipes.getJSONArray(curriculum))
+                                val legacyPin=p.digest(sourceRecipe)
+                                val pin=if(curriculum in setOf("geometry","reference-reconstruction"))
+                                    p.digest(sourceRecipe.put("eligibilityImplementation","local-bind-palette/2"))else legacyPin
                                 if(permitted!=null&&sha !in permitted){
                                     db.execSQL("INSERT OR IGNORE INTO geometry_role_census(plan,role,asset,eligible,proof) VALUES(?,?,?,?,?)",
                                         arrayOf(plan.id,curriculum,id,0,p.digest("not-selected-lab:"+sha)));continue
                                 }
-                                val previous=db.rawQuery("SELECT eligible,proof FROM geometry_role_receipts WHERE pin=? AND role=? AND sha=?",arrayOf(pin,curriculum,sha)).use{r->if(r.moveToFirst())r.getInt(0) to r.getString(1) else null}
+                                fun retainedEligibility(key:String,positiveOnly:Boolean=false)=db.rawQuery(
+                                    "SELECT eligible,proof FROM geometry_role_receipts WHERE pin=? AND role=? AND sha=?"+
+                                        if(positiveOnly)" AND eligible=1"else "",arrayOf(key,curriculum,sha)).use{r->if(r.moveToFirst())r.getInt(0) to r.getString(1)else null}
+                                // The revised compact fallback only opens
+                                // formerly rejected populations. Existing
+                                // actual positive small-rig evidence remains.
+                                val previous=retainedEligibility(pin)?:if(pin!=legacyPin)retainedEligibility(legacyPin,true)else null
                                 val result=previous?:run{
                                     val receipts=JSONArray();var eligible=1
                                     try{val rows=recipes.getJSONArray(curriculum);for(i in 0 until rows.length()){
@@ -342,7 +360,7 @@ internal object NexusArtworkPartitions {
                         val missing=NexusGeometryRoleAssignment.shortfalls(groups)
                         val detail=if(missing.isEmpty())"Every role has enough individual works, but their existing group assignments cannot jointly cover independent training and evaluation."
                         else missing.joinToString("; "){m->"${geometryRoles[m.role]} has ${m.independentGroups} independent eligible works (${m.unassignedGroups} unassigned, ${m.missingPartitions.size} unfilled roles)"}
-                        error("Geometry learning sources: $detail. Existing original measurements are retained.")
+                        throw GeometryInsufficientSources("Geometry learning sources: $detail. Existing original measurements are retained.")
                     }
                     transaction(db){for((root,role) in assignments)db.execSQL("UPDATE components SET role=? WHERE plan=? AND root=?",arrayOf(role,plan.id,root));db.execSQL("INSERT INTO geometry_role_balance(plan) VALUES(?)",arrayOf(plan.id))}
                 }
@@ -362,7 +380,7 @@ internal object NexusArtworkPartitions {
                     val roleSelection=JSONObject().put("kind","geometry-role").put("curriculum",curriculum).put("census",census).put("groupPlan",plan.id).put("sourceRevision",seed.revision)
                     if(permitted!=null)roleSelection.put("labOriginals",JSONArray(permitted.keys.sorted())).put("lab",p.digest(checkNotNull(lab)))
                     for(role in roles){val n=db.rawQuery("SELECT COUNT(*) FROM assets a JOIN components c ON c.plan=a.plan AND c.root=a.root JOIN geometry_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND c.role=? AND g.role=? AND g.eligible=1",arrayOf(plan.id,role,curriculum)).use{r->r.moveToFirst();r.getLong(0)}
-                        require(n>0){"Geometry $curriculum has $count suitable originals, but no independently grouped $role original. Retained originals and learned state are unchanged."}}
+                        if(n<=0)throw GeometryInsufficientSources("Geometry $curriculum has $count suitable originals, but no independently grouped $role original. Retained originals and learned state are unchanged.")}
                     val rolePlan=p.digest(roleSelection);val targets=JSONObject();val requests=JSONObject()
                     try{for(role in roles){val id=UUID.nameUUIDFromBytes(p.utf8("E03/$rolePlan/$role")).toString();requests.put(role,id)
                         targets.put(role,NexusAcquisition.retainEmbeddedVerifiedSnapshot(client,store,inventory,id,null).getString("id"))}}
@@ -408,7 +426,11 @@ internal object NexusArtworkPartitions {
         }
         NexusNativeHost.initialize(c)
         NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
-            val parent=store.requireObservedAdmission(client,inventory,snapshot);val plan=build(c,store,inventory,snapshot,parent,prior,selection,signal)
+            val parent=store.requireObservedAdmission(client,inventory,snapshot)
+            // A new plan may recheck old unsupported GLBs without changing
+            // any retained positive video/GLB evidence or other role history.
+            val planSelection=p.copy(selection).put("eligibilityImplementation","dense-authored-glb/2")
+            val plan=build(c,store,inventory,snapshot,parent,prior,planSelection,signal)
             if(plan.phase<0)return AnimationProgress("Comparing new videos and GIFs with the retained training population")
             if(plan.phase<5)return AnimationProgress("Grouping original moving images for independent learning and evaluation")
             current(c,plan)
@@ -418,7 +440,9 @@ internal object NexusArtworkPartitions {
                 db.execSQL("CREATE TABLE IF NOT EXISTS animation_role_census(plan TEXT,asset TEXT,eligible INTEGER,proof TEXT,PRIMARY KEY(plan,asset))")
                 db.execSQL("CREATE TABLE IF NOT EXISTS animation_role_balance(plan TEXT PRIMARY KEY)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS animation_spatial_originals(plan TEXT NOT NULL,asset TEXT NOT NULL,PRIMARY KEY(plan,asset))")
-                val pin=p.digest(JSONObject().put("source",seed.sha).put("policy",seed.profile.getJSONObject("animationSourcePolicy")))
+                val sourcePolicy=JSONObject().put("source",seed.sha).put("policy",seed.profile.getJSONObject("animationSourcePolicy"))
+                val legacyPin=p.digest(sourcePolicy)
+                val expandedGlbPin=p.digest(sourcePolicy.put("eligibilityImplementation","dense-authored-glb/2"))
                 val pending=db.rawQuery("SELECT a.ordinal,a.id FROM assets a LEFT JOIN animation_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.grouped=1 AND g.asset IS NULL ORDER BY a.ordinal LIMIT 8",arrayOf(plan.id)).use{r->buildList{while(r.moveToNext())add(r.getLong(0) to r.getString(1))}}
                 if(pending.isNotEmpty()){
                     val options=p.copy(seed.admission.trust).put("compute",true).put("edit",false).put("revision",seed.revision)
@@ -434,7 +458,11 @@ internal object NexusArtworkPartitions {
                                 db.execSQL("INSERT OR IGNORE INTO animation_role_census(plan,asset,eligible,proof) VALUES(?,?,?,?)",
                                     arrayOf(plan.id,id,0,p.digest("not-selected-lab:"+sha)));continue
                             }
-                            val priorReceipt=db.rawQuery("SELECT eligible,proof FROM animation_role_receipts WHERE pin=? AND sha=?",arrayOf(pin,sha)).use{r->if(r.moveToFirst())r.getInt(0) to r.getString(1)else null}
+                            val pin=if(asset.optString("mime")=="model/gltf-binary")expandedGlbPin else legacyPin
+                            fun retainedEligibility(key:String,positiveOnly:Boolean=false)=db.rawQuery(
+                                "SELECT eligible,proof FROM animation_role_receipts WHERE pin=? AND sha=?"+
+                                    if(positiveOnly)" AND eligible=1"else "",arrayOf(key,sha)).use{r->if(r.moveToFirst())r.getInt(0) to r.getString(1)else null}
+                            val priorReceipt=retainedEligibility(pin)?:if(pin!=legacyPin)retainedEligibility(legacyPin,true)else null
                             val result=priorReceipt?:run{
                                 var eligible=0
                                 val proof=try{

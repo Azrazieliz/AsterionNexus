@@ -26,6 +26,13 @@ class NexusSpecialistInitiativeTest {
         assertNotEquals(earlier,NexusSpecialistInitiative.historyKey("E01",producer,next,null))
     }
 
+    @Test fun independentControlsUseOnlyAcquiredVocabularyAndRotateUnderusedValues(){
+        val observed=listOf("composition exposure dark","composition exposure light","composition palette cool","unknown control high")
+        val proposed=NexusSpecialistInitiative.chooseControls(observed,
+            listOf(NexusSpecialistInitiative.Previous("previous",false,emptySet(),setOf("composition exposure dark"))),"fresh")
+        assertEquals(listOf("composition exposure light","composition palette cool"),proposed)
+    }
+
     @Test fun contextualPreferencesAreNotFlattenedIntoIndependentDirection(){
         val contrast=JSONObject().put("key","mood").put("value","specific combination").put("kind","matched-context-contrast")
             .put("support",50).put("confidence",0.99).put("strength",90)

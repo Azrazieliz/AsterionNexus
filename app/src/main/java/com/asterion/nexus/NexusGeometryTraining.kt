@@ -14,7 +14,15 @@ import kotlinx.coroutines.*
  * Source preparation is not numerical acquisition; only an independently
  * approved, prepared full E03 run can enter the actual optimizer. */
 internal object NexusGeometryTraining {
-    data class Status(val account:String?,val message:String,val job:String?=null,val needsChoice:Boolean=false,val pending:Boolean=false)
+    data class Status(val account:String?,val message:String,val job:String?=null,val needsChoice:Boolean=false,val pending:Boolean=false,val local:Boolean=false)
+    private fun localExhausted(c:Context,account:String,reason:String):Status{
+        // This is the same explicit Train operation, not a new Library
+        // acquisition grant. Use the existing independently evaluated
+        // local exercises and exact verified outputs without requiring an
+        // impossible full remote curriculum before any Geometry learning.
+        NexusSelfTraining.begin(c,"E03")
+        return Status(account,"$reason Continuing independent local Geometry learning.",local=true)
+    }
     fun advance(c:Context,selectedAccount:String,signal:CancellationSignal,expectedEpoch:String?=null):Status{
         signal.throwIfCanceled()
         val source=NexusLibraryNativeTraining.exactSource(selectedAccount,
@@ -47,7 +55,13 @@ internal object NexusGeometryTraining {
             val state=prior.optString("state")
             if(state=="prepared"){
                 val seed=NexusIndependentGeometrySeed.open(c,signal)
-                val result=NexusArtworkPartitions.advanceGeometry(c,prior,seed,signal)
+                val result=try{NexusArtworkPartitions.advanceGeometry(c,prior,seed,signal)}
+                catch(insufficient:NexusArtworkPartitions.GeometryInsufficientSources){
+                    // Local learning is only a fallback after the exact
+                    // remote source census is exhausted, never on a storage,
+                    // authentication, or transient retrieval error.
+                    return localExhausted(c,source.account,insufficient.message?:"Independent model roles are incomplete.")
+                }
                 val bindings=result.bindings?:return Status(source.account,result.message,pending=true)
                 val catalogue=checkNotNull(review.observation)
                 return when(NexusArtworkTrainingSetup.prepareGeometry(c,source,catalogue,seed,bindings,signal)){
@@ -64,8 +78,9 @@ internal object NexusGeometryTraining {
             },needsChoice=state in setOf("paused","blocked"),pending=state in setOf("queued","running"))
         }
         val job=NexusNativePreparation.startGeometry(c,review)
-        return Status(source.account,if(job!=null)"Preparing genuine Library model originals"
-            else "No supported original GLB models were found in this retained catalogue.",pending=job!=null)
+        return if(job!=null)Status(source.account,"Preparing genuine Library model originals",pending=true)
+            else if(review.observation?.capture!=null)localExhausted(c,source.account,"No supported original GLB models were found in this verified catalogue.")
+            else Status(source.account,"Waiting for the verified Library catalogue",pending=true)
     }
 }
 
@@ -81,12 +96,13 @@ internal object NexusGeometryTrainingContinuation {
         val source=NexusLibraryNativeTraining.exactSource(requested,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))?:return null
         val account=source.account;val state=status(c,account)
         val epoch=source.connectionEpoch.toString()
+        if(state?.local==true&&state.pending)return account
         NexusArtworkTrainingSetup.request(c,account,"E03")
         if(state?.pending!=true||prefs(c).getString(key(account,"connection"),null)!=epoch){
             check(prefs(c).edit().putString(key(account,"connection"),source.connectionEpoch.toString())
                 .putString(key(account,"message"),"Checking your Library for genuine 3D model originals…")
                 .putBoolean(key(account,"pending"),true).putBoolean(key(account,"choice"),false)
-                .remove(key(account,"job")).commit())
+                .putBoolean(key(account,"local"),false).remove(key(account,"job")).commit())
         }
         val request=OneTimeWorkRequestBuilder<NexusGeometryTrainingWorker>()
             .setInputData(workDataOf("account" to account,"connection" to source.connectionEpoch.toString()))
@@ -98,18 +114,23 @@ internal object NexusGeometryTrainingContinuation {
     }
     fun status(c:Context,account:String):NexusGeometryTraining.Status?{
         val db=prefs(c);val message=db.getString(key(account,"message"),null)?:return null
+        if(db.getBoolean(key(account,"local"),false)){
+            val lab=NexusSelfTraining.status(c,"E03")
+            return NexusGeometryTraining.Status(account,lab?.optString("message")?.takeIf{it.isNotBlank()}?:message,
+                pending=lab?.optString("phase") in setOf("queued","preparing","learning","testing"),local=true)
+        }
         return NexusGeometryTraining.Status(account,message,db.getString(key(account,"job"),null),
             db.getBoolean(key(account,"choice"),false),db.getBoolean(key(account,"pending"),false))
     }
     fun current(c:Context,account:String,epoch:String):Boolean{
         val actual=NexusLibraryNativeTraining.exactSource(account,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
         return actual?.connectionEpoch?.toString()==epoch&&prefs(c).getString(key(account,"connection"),null)==epoch&&
-            status(c,account)?.pending==true
+            prefs(c).getBoolean(key(account,"pending"),false)
     }
     @Synchronized fun record(c:Context,account:String,epoch:String,result:NexusGeometryTraining.Status){
         val db=prefs(c);if(db.getString(key(account,"connection"),null)!=epoch)return
         val edit=db.edit().putString(key(account,"message"),result.message).putBoolean(key(account,"choice"),result.needsChoice)
-            .putBoolean(key(account,"pending"),result.pending)
+            .putBoolean(key(account,"pending"),result.pending&&!result.local).putBoolean(key(account,"local"),result.local)
         if(result.job!=null)edit.putString(key(account,"job"),result.job)else edit.remove(key(account,"job"))
         check(edit.commit())
     }
@@ -121,7 +142,7 @@ class NexusGeometryTrainingWorker(context:Context,parameters:WorkerParameters):W
         val c=applicationContext
         val account=inputData.getString("account")?:return Result.failure()
         val epoch=inputData.getString("connection")?:return Result.failure()
-        if(NexusGeometryTrainingContinuation.status(c,account)?.pending!=true)return Result.success()
+        if(NexusGeometryTrainingContinuation.status(c,account)?.let{it.pending&&!it.local}!=true)return Result.success()
         if(!NexusGeometryTrainingContinuation.current(c,account,epoch)){
             NexusGeometryTrainingContinuation.record(c,account,epoch,NexusGeometryTraining.Status(account,
                 "The original Library connection changed. Open Train to resume.",needsChoice=true))
@@ -159,6 +180,7 @@ internal fun NexusGeometryTrainAction(activity:Activity,account:String,onClose:(
     val app=activity.applicationContext
     var status by remember(account){mutableStateOf<NexusGeometryTraining.Status?>(null)}
     var follow by remember(account){mutableStateOf(false)}
+    val scope=rememberCoroutineScope()
     LaunchedEffect(account){
         try{
             val selected=withContext(Dispatchers.IO){NexusGeometryTrainingContinuation.begin(app,account)}
@@ -178,5 +200,7 @@ internal fun NexusGeometryTrainAction(activity:Activity,account:String,onClose:(
         confirmButton={
             if(status?.needsChoice==true)TextButton(onClick={follow=true}){Text("Open training")}
             else TextButton(onClick=onClose){Text(if(status?.pending!=false)"Continue in background" else "Done")}
-        })
+        },dismissButton={if(status?.local==true&&status?.pending==true)TextButton(onClick={
+            scope.launch{withContext(Dispatchers.IO){NexusSelfTraining.pause(app,"E03")};onClose()}
+        }){Text("Pause local learning")}})
 }

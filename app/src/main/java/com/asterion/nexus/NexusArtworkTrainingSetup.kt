@@ -519,10 +519,23 @@ internal object NexusArtworkTrainingSetup {
         // Prefer the explicitly accepted self-lab parent; otherwise use
         // an actually completed retained acquisition from this source lineage.
         val bridge=seed.enrollmentSuccessor
-        var parentRequest=labPrior?:if(bridge!=null)NexusSelfTraining.geometryIncumbent(c)?.optJSONObject("acquisition")else null
         val candidates=NexusNativeAcquisitionJobs.records(c).filter{
             it.optString("targetDerivative")=="E03"&&it.optString("state")=="boundary"&&it.optJSONObject("receipt")?.optString("phase")=="complete"
         }
+        // Every ordinary Geometry continuation must preserve its best
+        // actual prior numerical state, not only one-time source migrations.
+        // Match the exact accepted serving artifact to the retained native
+        // candidate journal; never substitute an unrelated newer attempt.
+        val accepted=if(labPrior==null)NexusIntegratedExecutables.acceptedCorpusHead(c,"E03")else null
+        val acceptedParent=accepted?.let{head->
+            val old=candidates.firstOrNull{r->r.optJSONObject("receipt")?.optJSONObject("privateCandidate")?.let{candidate->
+                candidate.optBoolean("signedCandidateReopened")&&candidate.optString("profile")=="E03"&&
+                    candidate.optString("sha256")==head.sha
+            }==true}?:error("The accepted Geometry numerical journal is unavailable. Recover the exact parent before continuing learning.")
+            val binding=old.getJSONObject("receipt").getJSONObject("privateCandidate").getJSONObject("binding")
+            JSONObject().put("job",binding.getString("job")).put("requestDigest",binding.getString("requestDigest"))
+        }
+        var parentRequest=labPrior?:acceptedParent?:NexusSelfTraining.geometryIncumbent(c)?.optJSONObject("acquisition")
         var parentRevision:String?=null
         if(parentRequest!=null||bridge!=null){
             val old=if(parentRequest!=null)candidates.firstOrNull{r->

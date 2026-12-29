@@ -42,7 +42,7 @@ internal object NexusSpecialistInitiative {
             .put("sources",JSONArray(rows.map(::source).sortedBy{it.getString("namespace")}))
             .put("inferredDirection",direction?:JSONObject.NULL))
 
-    internal data class Previous(val key:String,val failed:Boolean,val sourceNamespaces:Set<String>)
+    internal data class Previous(val key:String,val failed:Boolean,val sourceNamespaces:Set<String>,val controls:Set<String> = emptySet())
 
     /**
      * Explore unused reusable conditions first, then rotate the least observed
@@ -95,7 +95,34 @@ internal object NexusSpecialistInitiative {
             ?.let{it.getString("key")+": "+it.getString("value")}
     }
 
-    private fun goal(profile:String,direction:String?,hasSources:Boolean):String=buildString{
+    private const val COMPOSITION="ordinary-whole-composition-controls/1"
+    private val axes=setOf("composition exposure","composition contrast","composition color","composition palette",
+        "composition contrast focus","composition vertical focus","composition edge direction")
+
+    /** Use only actually exposed, consumed learned vocabulary from the
+     * exact signed producer. An unseen combination is a creative hypothesis,
+     * not demonstrated control accuracy. No content or semantic tags guessed. */
+    private fun composition(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,head:String?=null):JSONObject?=
+        NexusVisualKnowledge.readArtwork(c,pin,signal,null){native->
+            val q=JSONObject().put("method","nativeCanvas").put("mode","inspect").put("expected",pin.revision)
+                .put("artworkStudio",true).put("maximumWireBytes",4L*1024*1024).put("artworkTarget",JSONArray(listOf(1536,2048)))
+            head?.let{q.put("artworkHead",it)}
+            val result=JSONObject(native.request(q.toString()))
+            require(result.getString("revision")==pin.revision&&(!q.has("artworkHead")||result.getString("artworkHead")==head))
+            val observed=result.optJSONObject("artworkCompositionControls")?:return@readArtwork null
+            require(observed.getString("schema")==COMPOSITION&&observed.getInt("independentConsumedSourcesPerControl")>=2&&
+                !observed.getBoolean("actualControlAccuracyVerified")&&!observed.getBoolean("qualityAccepted"))
+            JSONObject().put("head",result.getString("artworkHead")).put("observation",observed)
+        }
+    internal fun chooseControls(vocabulary:List<String>,history:List<Previous>,seed:String):List<String>{
+        val use=history.flatMap{it.controls}.groupingBy{it}.eachCount()
+        return vocabulary.distinct().filter{it.substringBeforeLast(' ') in axes}
+            .groupBy{it.substringBeforeLast(' ')}.toSortedMap().values.map{values->
+                values.minWithOrNull(compareBy<String>{use[it]?:0}.thenBy{p.digest(seed+"/"+it)})!!
+            }
+    }
+
+    private fun goal(profile:String,direction:String?,hasSources:Boolean,controls:List<String> = emptyList()):String=buildString{
         // A goal requests a new domain output, and is never substituted for
         // that output or counted as a native-authored premise.
         append(when(profile){
@@ -108,6 +135,10 @@ internal object NexusSpecialistInitiative {
         })
         if(hasSources)append(" Use only the selected reusable construction, treatment or motion knowledge as applicable; invent new content rather than reconstruct a source work.")
         if(!direction.isNullOrBlank())append("\nPossible evidence-supported direction, not an owner command: ").append(direction)
+        // Each exact term was consumed in actual source learning. Choosing
+        // new combinations varies the native composition without specifying
+        // a known subject, source image or artist.
+        for(control in controls)append("; ").append(control)
     }
 
     fun plan(c:Context,profile:String,producer:NexusPrivateReviewSource.Binding,project:String?,seed:String,
@@ -119,7 +150,12 @@ internal object NexusSpecialistInitiative {
         val choices=if(profile=="E05")emptyList()else NexusKnowledgeFiles.reusableInitiativeHeads(c,signal)
             .filter{compatible(it,profile,project)}
         val selected=select(profile,producer.sha,choices,history,direction,seed)?:return null
-        val text=goal(profile,direction,selected.isNotEmpty())
+        // No composition-control guess overrides an existing explicit Theme,
+        // Style or meaningful inferred direction.
+        val measured=if(profile in setOf("E01","E02")&&selected.isEmpty()&&direction.isNullOrBlank())composition(c,producer,signal)else null
+        val vocabulary=measured?.getJSONObject("observation")?.getJSONArray("trainedVocabulary")
+        val controls=chooseControls(vocabulary?.let{a->List(a.length(),a::getString)}.orEmpty(),history,seed)
+        val text=goal(profile,direction,selected.isNotEmpty(),controls)
         val wire=JSONObject().put("schema",SCHEMA).put("profile",profile).put("producer",producer.sha)
             .put("producerRevision",producer.revision).put("seed",seed).put("goal",text)
             .put("inferredDirection",direction?:JSONObject.NULL).put("requestedProject",project.orEmpty())
@@ -128,6 +164,9 @@ internal object NexusSpecialistInitiative {
                 val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
                 source(row).put("uri",NexusPrivateReviewSource.uri(c,pin).toString())
             })).put("ownerAuthored",false).put("nativeConceptAuthored",false)
+        if(controls.isNotEmpty())wire.put("composition",JSONObject().put("schema",COMPOSITION).put("head",checkNotNull(measured).getString("head"))
+            .put("observationDigest",p.digest(measured.getJSONObject("observation"))).put("terms",JSONArray(controls))
+            .put("jointControlProven",false))
         if(profile=="E05"){
             val info=NexusSoundEstimate.inspect(c,producer,null,signal);val layout=info.layout
             if(!layout.acousticGoal)return null
@@ -165,8 +204,19 @@ internal object NexusSpecialistInitiative {
         }
         require(rows.map{it.getString("namespace")}.distinct().size==rows.size)
         val direction=proposal.optString("inferredDirection").takeUnless{proposal.isNull("inferredDirection")}
+        val controls=proposal.optJSONObject("composition")?.let{frozen->
+            require(producer.profile in setOf("E01","E02")&&rows.isEmpty()&&direction.isNullOrBlank()&&
+                frozen.getString("schema")==COMPOSITION&&!frozen.getBoolean("jointControlProven"))
+            val current=checkNotNull(composition(c,producer,signal,frozen.getString("head"))).getJSONObject("observation")
+            require(frozen.getString("observationDigest")==p.digest(current))
+            val available=current.getJSONArray("trainedVocabulary").let{a->List(a.length(),a::getString).toSet()}
+            frozen.getJSONArray("terms").let{a->List(a.length(),a::getString)}.also{chosen->
+                require(chosen.isNotEmpty()&&chosen.all{it in available&&it.substringBeforeLast(' ') in axes}&&
+                    chosen.map{it.substringBeforeLast(' ')}.distinct().size==chosen.size)
+            }
+        }.orEmpty()
         require(proposal.getString("directionKey")==historyKey(producer.profile,producer.sha,rows,direction)&&
-            proposal.getString("goal")==goal(producer.profile,direction,rows.isNotEmpty()))
+            proposal.getString("goal")==goal(producer.profile,direction,rows.isNotEmpty(),controls))
         return rows
     }
 }

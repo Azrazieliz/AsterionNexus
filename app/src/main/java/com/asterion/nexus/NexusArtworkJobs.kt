@@ -90,10 +90,11 @@ internal object NexusArtworkJobs {
     }
     @Synchronized fun enqueue(c:Context,pin:NexusPrivateReviewSource.Binding,selected:List<JSONObject>,w:Int,h:Int,seed:String,
                               project:String?,plan:NexusArtworkPlan,signal:CancellationSignal,variation:Variation?=null,privateReview:NexusArtworkPrivateReview.Opening?=null,
-                              originalInitiative:String?=null,originalBrief:String?=null,originalRepairOf:String?=null):String{
+                              originalInitiative:String?=null,originalBrief:String?=null,originalRepairOf:String?=null,requiredArtworkHead:String?=null):String{
         require(pin.profile in setOf("E01","E02")&&(if(privateReview==null)pin.kind=="integrated" else pin.kind=="candidate"&&privateReview.pin==pin&&variation==null))
         require((originalInitiative==null)==(originalBrief==null))
         if(originalInitiative!=null)require(p.uuid.matches(originalInitiative)&&!originalBrief.isNullOrBlank()&&privateReview==null&&variation==null)
+        if(requiredArtworkHead!=null)require(originalInitiative!=null&&requiredArtworkHead.isNotBlank())
         originalRepairOf?.let{parentId->
             require(p.sha.matches(parentId)&&originalInitiative!=null)
             val parent=checkNotNull(read(c,parentId));val q=parent.getJSONObject("request")
@@ -113,10 +114,11 @@ internal object NexusArtworkJobs {
         var hasTextureCodec=false
         var hasSharedLattice=false
         var hasAnalyticFoundation=false
-        val grid=NexusCanvasCapacity.inspect(c,pin,signal,artwork=true,preferredArtworkHead=variation?.grid?.artworkHead,
+        val grid=NexusCanvasCapacity.inspect(c,pin,signal,artwork=true,preferredArtworkHead=variation?.grid?.artworkHead?:requiredArtworkHead,
             artworkTarget=if(plan.frameFit=="aspect-native/1")w to h else null,
             onTextureAvailability={hasTextureCodec=it},onLatticeAvailability={hasSharedLattice=it},onAnalyticAvailability={hasAnalyticFoundation=it},privateReview=privateReview)
         if(variation!=null)require(grid==variation.grid){"The original acquired Artwork head is not currently available"}
+        if(requiredArtworkHead!=null)require(grid.artworkHead==requiredArtworkHead){"The specialist's learned control head changed"}
         // Request identity excludes mutable progress and must survive restart.
         // A controlled variation pins its original ranking hypothesis too.
         val studiedPlan=if(variation==null)plan.copy(textureCodecAlternative=plan.textureCodecAlternative&&hasTextureCodec,sharedFoundationLattice=plan.sharedFoundationLattice&&hasSharedLattice,analyticFoundation=plan.analyticFoundation&&hasAnalyticFoundation,preference=if(plan.observeLatentPreference)NexusArtworkPreference.snapshot(c,pin.revision,grid.artworkHead)else NexusArtworkPreference.snapshot(c))else plan.copy(preference=variation.plan.preference)

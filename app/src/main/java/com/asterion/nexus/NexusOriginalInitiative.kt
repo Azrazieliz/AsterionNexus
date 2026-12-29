@@ -172,9 +172,11 @@ internal object NexusOriginalInitiative {
             require(!work.has("ideation")&&!work.has("explicitBrief")&&!work.has("derivedBrief")&&proposal.getString("profile")==work.getString("profile")&&
                 proposal.getString("seed")==work.getString("id")&&p.sha.matches(proposal.getString("directionKey")))
             val sources=proposal.getJSONArray("sources")
+            val terms=proposal.optJSONObject("composition")?.getJSONArray("terms")?:JSONArray()
             db.execSQL("INSERT OR REPLACE INTO specialist_directions(work,profile,direction,sources,phase,output_sha) VALUES(?,?,?,?,?,?)",
                 arrayOf(work.getString("id"),work.getString("profile"),proposal.getString("directionKey"),
-                    JSONArray((0 until sources.length()).map{sources.getJSONObject(it).getString("namespace")}).toString(),work.getString("phase"),
+                    JSONArray((0 until sources.length()).map{sources.getJSONObject(it).getString("namespace")}+
+                        (0 until terms.length()).map{"control:"+terms.getString(it)}).toString(),work.getString("phase"),
                     work.optJSONObject("result")?.optString("sha")?.takeIf(p.sha::matches)))
         }
         require(db.insertWithOnConflict("work",null,values,SQLiteDatabase.CONFLICT_REPLACE)>=0)
@@ -773,7 +775,9 @@ internal object NexusOriginalInitiative {
         db.rawQuery("SELECT direction,sources,phase FROM specialist_directions WHERE profile=?",arrayOf(profile)).use{r->
             buildList{while(r.moveToNext()){
                 val a=JSONArray(r.getString(1))
-                add(NexusSpecialistInitiative.Previous(r.getString(0),r.getString(2)=="unfinished",(0 until a.length()).map(a::getString).toSet()))
+                val sources=(0 until a.length()).map(a::getString)
+                add(NexusSpecialistInitiative.Previous(r.getString(0),r.getString(2)=="unfinished",sources.filter(p.uuid::matches).toSet(),
+                    sources.filter{it.startsWith("control:")}.map{it.removePrefix("control:")}.toSet()))
             }}
         }
     }
@@ -2225,7 +2229,7 @@ internal object NexusOriginalInitiative {
         val job=when(profile){
             "E01","E02"->NexusArtworkJobs.forOriginal(c,project,profile,id)?.getString("id")
                 ?:NexusArtworkJobs.enqueue(c,binding(c,w,"producer"),knowledge,1536,2048,id,project,NexusArtworkPlan(themeVersion=composition?.getString("version")),signal,
-                    originalInitiative=id,originalBrief=brief)
+                    originalInitiative=id,originalBrief=brief,requiredArtworkHead=w.optJSONObject("specialistProposal")?.optJSONObject("composition")?.getString("head"))
             "E03"->NexusGeometryJobs.enqueue(c,project,knowledge,signal,instruction=brief,originals=reference,originalInitiative=id,originalProducer=selected,authoredReferenceSource=authoredSource)
             "E04"->NexusAnimationStudioJobs.enqueue(c,project,if(rig!=null)NexusAnimationStudioPlan.Mode.RIG else if(screen!=null)NexusAnimationStudioPlan.Mode.REFERENCE else NexusAnimationStudioPlan.Mode.PLANNED,brief,
                     rigCycleRow?.let{listOf(it)}?:screenRow?.let{listOf(it)}?:knowledge.filterNot{NexusResponsiveMotion.accepts(it)||dialogue!=null&&NexusSignedRigMotion.accepts(it)||donor!=null&&it.optString("profile")=="K06"},reference,
@@ -2241,6 +2245,17 @@ internal object NexusOriginalInitiative {
         val request=admitted.getJSONObject("request")
         require(request.getString("originalInitiative")==id&&request.getString("project")==project)
         require(request.getString("producer")==w.getString("producer")){"The admitted original job producer differs from the frozen initiative edition"}
+        w.optJSONObject("specialistProposal")?.let{proposal->
+            val admitted=when(profile){"E01","E02","E04"->request.getString("originalBrief");"E03"->request.getString("instruction");else->error("Unsupported visual specialist")}
+            require(admitted==proposal.getString("goal"))
+            proposal.optJSONObject("composition")?.let{require(request.getString("head")==it.getString("head"))}
+            val actual=request.getJSONArray("knowledge")
+            val sources=proposal.getJSONArray("sources")
+            for(i in 0 until sources.length()){
+                val exact=sources.getJSONObject(i)
+                require((0 until actual.length()).any{n->actual.getJSONObject(n).let{it.getString("uri")==exact.getString("uri")&&it.getString("manifest")==exact.getString("manifestChunk")}})
+            }
+        }
         if(reference.isNotEmpty()&&composition==null)requireReferenceJob(c,profile,selected,admitted,reference.single())
         if(authoredSource!=null)require(request.getString("authoredReferenceSource")==authoredSource)
         w.optJSONObject("projectRigSource")?.let{requireRigJob(c,admitted,it)}
@@ -2376,7 +2391,8 @@ internal object NexusOriginalInitiative {
                 val candidate=NexusArtworkJobs.forOriginal(c,w.getString("project"),profile,w.getString("id"),id)?.getString("id")
                     ?:NexusArtworkJobs.enqueue(c,binding(c,w,"producer"),knowledge,q.getInt("width"),q.getInt("height"),
                         p.digest(JSONObject().put("parent",id).put("defects",JSONArray(defects))),w.getString("project"),plan,signal,
-                        originalInitiative=w.getString("id"),originalBrief=correction,originalRepairOf=id)
+                        originalInitiative=w.getString("id"),originalBrief=correction,originalRepairOf=id,
+                        requiredArtworkHead=w.optJSONObject("specialistProposal")?.optJSONObject("composition")?.getString("head"))
                 w.put("artworkRepairOf",id).put("artworkRepairWitness",evidence).put("job",candidate)
                 phase(c,w,"await-output","Measured native artwork construction failure; corrective original generation retained for comparison")
                 return true

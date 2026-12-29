@@ -301,6 +301,14 @@ internal object NexusSelfTraining {
     }
     private fun geometry(c:Context,row:JSONObject,s:CancellationSignal):Boolean{
         val profile="E03";val id=row.getString("id")
+        // A local fallback and a Library acquisition share the same exact
+        // E03 numerical authority. Retain the local course while an earlier
+        // E03 optimizer owns it; unrelated Executables are unaffected.
+        if(NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")==profile&&it.optString("localLab")!=id&&
+                it.optString("state") in setOf("queued","running","waiting","paused","blocked")}){
+            record(c,row,"preparing","Retaining local Geometry exercises while the earlier acquisition finishes or resumes",s)
+            return true
+        }
         val previousPopulation=row.optJSONObject("population")
         if(previousPopulation!=null&&previousPopulation.optInt("curriculumVersion")<NexusGeometryLabDataset.POPULATION_VERSION&&
             row.optString("nativeJob").isBlank()&&NexusNativeAcquisitionJobs.records(c).none{it.optString("localLab")==id}){
