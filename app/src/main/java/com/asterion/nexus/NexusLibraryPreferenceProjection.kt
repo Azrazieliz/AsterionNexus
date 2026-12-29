@@ -129,13 +129,7 @@ internal object NexusLibraryPreferenceProjection {
         val work=NexusPersonalUnderstanding.Work(domain,"sha:$sha")
         when(domain){
             "books"->{
-                val registry=NexusRegistry(c)
-                val location=NexusBookIndex.DB(c.applicationContext).use{h->
-                    h.readableDatabase.rawQuery("""SELECT source_location FROM books WHERE sha=?
-                        AND mime='application/epub+zip' AND state='complete' AND chapter_count>0""",
-                        arrayOf(sha)).use{r->if(r.moveToFirst()&&!r.isNull(0))r.getLong(0) else null}
-                }?:return
-                if(registry.findLocation(location,sha)==null)return
+                if(NexusLiteraryIndex.current(c,sha)==null)return
                 NexusLiteraryStudy.request(c,sha)
             }
             "audio"->if(NexusPersonalUnderstanding.ownerRating(c,work)==null)NexusPreferenceEvidence.queueUnratedAcoustic(c,sha)
@@ -165,6 +159,26 @@ internal object NexusLibraryPreferenceProjection {
         return progress
     }
 
+    /** Upgrade existing projected Books TXT once, without replaying every
+     * Library observation. The normal dirty path still requires owner rating
+     * or independently supported uncertain prediction before admission. */
+    private fun seedPlainBooks(db:SQLiteDatabase):Boolean{
+        val name="books-native-text-v1"
+        val cursor=db.rawQuery("SELECT cursor FROM preference_library_study_cursor WHERE domain=?",arrayOf(name)).use{r->if(r.moveToFirst())r.getString(0)else ""}
+        if(cursor=="DONE")return false
+        val rows=db.rawQuery("""SELECT p.sha FROM preference_library_candidates p WHERE p.domain='books' AND p.sha>?
+            AND (EXISTS(SELECT 1 FROM originals o WHERE o.sha256=p.sha AND lower(o.mime)='text/plain')
+            OR EXISTS(SELECT 1 FROM device_content_proofs d WHERE d.sha256=p.sha AND lower(d.mime)='text/plain'))
+            ORDER BY p.sha LIMIT 24""",arrayOf(cursor)).use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
+        db.beginTransactionNonExclusive()
+        try{
+            for(sha in rows)db.execSQL("INSERT OR IGNORE INTO preference_library_dirty(sha) VALUES(?)",arrayOf(sha))
+            db.execSQL("INSERT OR REPLACE INTO preference_library_study_cursor(domain,cursor) VALUES(?,?)",arrayOf(name,rows.lastOrNull()?:"DONE"))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return true
+    }
+
     fun advance(c:Context,stop:()->Boolean):Boolean {
         if(stop())return false
         NexusRegistry(c).retainedResultIndex().use{h->
@@ -174,6 +188,7 @@ internal object NexusLibraryPreferenceProjection {
             if(!stop())progress=fanout(db)||progress
             if(!stop())progress=backfillStudy(c,db,study,stop)||progress
             if(!stop())progress=bootstrap(db)||progress
+            if(!stop())progress=seedPlainBooks(db)||progress
             val rows=db.rawQuery("SELECT sha,revision FROM preference_library_dirty WHERE retry_after<=? ORDER BY revision LIMIT 24",
                 arrayOf(System.currentTimeMillis().toString())).use{r->buildList{while(r.moveToNext())add(r.getString(0) to r.getLong(1))}}
             for((sha,token) in rows){

@@ -84,12 +84,10 @@ internal object NexusLiterarySemantics {
         if(retained==null){
             write(c){it.insertWithOnConflict("work",null,values(sha,"pending",fresh(),0),SQLiteDatabase.CONFLICT_IGNORE)};return
         }
-        val index=NexusBookIndex.DB(c.applicationContext)
-        val current=try{index.readableDatabase.rawQuery("SELECT updated,source_location FROM books WHERE sha=? AND state='complete' AND mime='application/epub+zip'",arrayOf(sha)).use{
-            if(it.moveToFirst())it.getLong(0) to it.getLong(1)else null
-        }}finally{index.close()}
-        if(current!=null&&NexusRegistry(c).findLocation(current.second,sha)!=null){
-            val changed=current.first!=retained.second.optLong("indexStamp")||current.second!=retained.second.optLong("location")
+        val current=NexusLiteraryIndex.current(c,sha)
+        if(current!=null){
+            val changed=current.stamp!=retained.second.optLong("indexStamp")||current.location!=retained.second.optLong("location")||
+                current.mime!=retained.second.optString("sourceMime",NexusLiteraryIndex.EPUB)
             val needsUpgrade=retained.second.optInt("observationProtocol")<2||retained.first=="partial"&&retained.second.optInt("semanticPublicationVersion")<2
             if(changed&&retained.first !in setOf("done","partial")){
                 // A verified index revision wakes a delayed worker immediately;
@@ -105,13 +103,8 @@ internal object NexusLiterarySemantics {
             }
         }
     }
-    private fun currentIndex(c:Context,sha:String,location:Long,stamp:Long):Boolean{
-        val index=NexusBookIndex.DB(c.applicationContext)
-        val valid=try{index.readableDatabase.rawQuery("SELECT source_location,updated FROM books WHERE sha=? AND state='complete' AND mime='application/epub+zip'",arrayOf(sha)).use{
-            it.moveToFirst()&&it.getLong(0)==location&&it.getLong(1)==stamp
-        }}finally{index.close()}
-        return valid&&NexusRegistry(c).findLocation(location,sha)!=null
-    }
+    private fun currentIndex(c:Context,sha:String,location:Long,stamp:Long,mime:String):Boolean =
+        NexusLiteraryIndex.current(c,sha)?.let{it.location==location&&it.stamp==stamp&&it.mime==mime}==true
     private fun actualProducer(c:Context,signal:CancellationSignal):NexusPrivateReviewSource.Binding{
         signal.throwIfCanceled()
         val pin=NexusControlAssetWork.general(c,"E07")
@@ -221,15 +214,15 @@ internal object NexusLiterarySemantics {
                 .put("negative",pattern.getBoolean("negative"))
             NexusPersonalUnderstanding.Facet("narrative-observed","native_partial_claim_presence:"+p.canonical(category),"observed in verified resolved window")
         }.distinct()
-    private fun sameIndex(receipt:JSONObject,location:Long,indexStamp:Long)=
-        receipt.optLong("sourceLocation")==location&&receipt.optLong("indexStamp")==indexStamp
+    private fun sameIndex(receipt:JSONObject,location:Long,indexStamp:Long,mime:String)=
+        receipt.optLong("sourceLocation")==location&&receipt.optLong("indexStamp")==indexStamp&&receipt.optString("sourceMime",NexusLiteraryIndex.EPUB)==mime
     /** Replace a stale semantic authority only after a new exact current
      * source/index is proven. Empty means no current semantic description,
      * not dislike or absence of any narrative trait. Durable before submit. */
     private fun clearStale(c:Context,sha:String,book:JSONObject,signal:CancellationSignal):Boolean{
         val previous=publication(c,sha)?:return false
         val old=previous.second.getJSONObject("receipt")
-        val current=sameIndex(old,book.getLong("location"),book.getLong("stamp"))
+        val current=sameIndex(old,book.getLong("location"),book.getLong("stamp"),book.optString("sourceMime",NexusLiteraryIndex.EPUB))
         if(current&&previous.second.getBoolean("submitted"))return false
         if(current&&old.optString("observationState")!="stale-authority-cleared")return false
         val stamp=if(current)previous.first else maxOf(System.currentTimeMillis(),Math.addExact(previous.first,1L))
@@ -238,17 +231,19 @@ internal object NexusLiterarySemantics {
             .put("expectedChapters",book.getInt("count")).put("coveredChapters",0).put("observedWindows",0).put("unresolvedWindows",0)
             .put("claimCount",0).put("profile",JSONArray()).put("wholeBookObservationAvailable",false)
             .put("observationState","stale-authority-cleared").put("ownerAccepted",false)
-            .put("supersedes",p.digest(old))
+            .put("supersedes",p.digest(old)).apply{if(book.optString("sourceMime")==NexusLiteraryIndex.TXT){
+                put("sourceMime",NexusLiteraryIndex.TXT).put("expectedSections",remove("expectedChapters")).put("coveredSections",remove("coveredChapters"))
+            }}
         if(!current)savePublication(c,sha,stamp,receipt,false)
         signal.throwIfCanceled()
-        if(!currentIndex(c,sha,book.getLong("location"),book.getLong("stamp")))return true
+        if(!currentIndex(c,sha,book.getLong("location"),book.getLong("stamp"),book.optString("sourceMime",NexusLiteraryIndex.EPUB)))return true
         NexusPersonalUnderstanding.recordObservedFacets(c,"sha:"+sha,"Books",emptyList(),AUTHORITY,p.canonical(receipt),
             "native-literary:"+p.digest(receipt)+":"+stamp,stamp)
         savePublication(c,sha,stamp,receipt,true)
         return true
     }
     private fun finish(c:Context,sha:String,body:JSONObject,signal:CancellationSignal):Boolean{
-        if(!currentIndex(c,sha,body.getLong("location"),body.getLong("indexStamp"))){
+        if(!currentIndex(c,sha,body.getLong("location"),body.getLong("indexStamp"),body.optString("sourceMime",NexusLiteraryIndex.EPUB))){
             write(c){put(it,sha,"pending",fresh())};return true
         }
         val study=body.getString("study")
@@ -268,6 +263,11 @@ internal object NexusLiterarySemantics {
             .put("crossWindowSemanticContinuityUnverified",body.optBoolean("crossWindow")||observed+unresolved>1L)
             .put("ownerAccepted",false).put("observationState",if(complete)"whole-book"else if(total>0L)"partial-observed-presence"else "unresolved-empty")
             .put("coverageClaim","Resolved native windows only; no absence or causal inference").put("terminalUnavailableWindow",body.optJSONObject("terminalUnavailableWindow")?:JSONObject.NULL)
+        val plain=body.optString("sourceMime",NexusLiteraryIndex.EPUB)==NexusLiteraryIndex.TXT
+        if(plain){
+            receipt.put("sourceMime",NexusLiteraryIndex.TXT).put("coveredSections",receipt.remove("coveredChapters"))
+                .put("expectedSections",receipt.remove("expectedChapters"))
+        }
         val relationsComplete=complete&&body.optLong("relationshipWindows")==observed
         val relationshipSummary=if(relationsComplete)read(c){db->
             val entityCounts=db.rawQuery("SELECT COUNT(*),COALESCE(SUM(CASE WHEN windows>1 THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN chapters>1 THEN 1 ELSE 0 END),0) FROM (SELECT entity,COUNT(*) windows,COUNT(DISTINCT chapter) chapters FROM entity_windows WHERE study=? GROUP BY entity)",arrayOf(study)).use{
@@ -282,12 +282,13 @@ internal object NexusLiterarySemantics {
             JSONObject().put("entities",entityCounts.first).put("recurringEntities",entityCounts.second).put("crossChapterEntities",entityCounts.third)
                 .put("quotedSpeakerPseudonyms",speakerCounts.first).put("recurringQuotedSpeakers",speakerCounts.second).put("relationshipClaims",relationCounts[3]).put("distinctRelations",relationCounts[0]).put("recurringRelations",relationCounts[1]).put("crossChapterRelations",relationCounts[2]).put("recurrenceIsIdentityWitnessOnly",true).put("causalContinuityUnverified",true)
         }else null
+        if(plain)relationshipSummary?.let{it.remove("crossChapterEntities");it.remove("crossChapterRelations")}
         receipt.put("relationshipWindowCoverage",body.optLong("relationshipWindows")).put("relationshipSummary",relationshipSummary?:JSONObject.NULL)
         body.put("receipt",receipt)
         val previous=publication(c,sha)
         val earlier=previous?.second?.getJSONObject("receipt")
         val keepComplete=!complete&&earlier!=null&&previous?.second?.optBoolean("submitted")==true&&earlier.optBoolean("wholeBookObservationAvailable")&&
-            sameIndex(earlier,body.getLong("location"),body.getLong("indexStamp"))
+            sameIndex(earlier,body.getLong("location"),body.getLong("indexStamp"),body.optString("sourceMime",NexusLiteraryIndex.EPUB))
         if(keepComplete){
             body.put("retainedCompleteReceiptSha",p.digest(checkNotNull(earlier)))
         }else{
@@ -305,13 +306,18 @@ internal object NexusLiterarySemantics {
                 val entities=r.getLong("entities")
                 if(entities==0L)emptyList()else{
                     fun band(x:Double)=when{ x<0.05->"under 5 percent";x<0.2->"5 to 20 percent";else->"20 percent or more"}
-                    val basic=listOf(NexusPersonalUnderstanding.Facet("narrative","native_entity_cross_window_recurrence",band(r.getLong("recurringEntities").toDouble()/entities)),
-                        NexusPersonalUnderstanding.Facet("narrative","native_entity_cross_chapter_recurrence",band(r.getLong("crossChapterEntities").toDouble()/entities)),
-                        NexusPersonalUnderstanding.Facet("narrative","native_relationship_claim_share",band(r.getLong("relationshipClaims").toDouble()/total)))
+                    val basic=buildList{
+                        add(NexusPersonalUnderstanding.Facet("narrative","native_entity_cross_window_recurrence",band(r.getLong("recurringEntities").toDouble()/entities)))
+                        if(!plain)add(NexusPersonalUnderstanding.Facet("narrative","native_entity_cross_chapter_recurrence",band(r.getLong("crossChapterEntities").toDouble()/entities)))
+                        add(NexusPersonalUnderstanding.Facet("narrative","native_relationship_claim_share",band(r.getLong("relationshipClaims").toDouble()/total)))
+                    }
                     val distinct=r.getLong("distinctRelations")
-                    val relations=if(distinct==0L)emptyList()else listOf(
-                        NexusPersonalUnderstanding.Facet("narrative","native_relation_cross_window_recurrence",band(r.getLong("recurringRelations").toDouble()/distinct)),
-                        NexusPersonalUnderstanding.Facet("narrative","native_relation_cross_chapter_recurrence",band(r.getLong("crossChapterRelations").toDouble()/distinct)))
+                    val relations=buildList{
+                        if(distinct>0){
+                            add(NexusPersonalUnderstanding.Facet("narrative","native_relation_cross_window_recurrence",band(r.getLong("recurringRelations").toDouble()/distinct)))
+                            if(!plain)add(NexusPersonalUnderstanding.Facet("narrative","native_relation_cross_chapter_recurrence",band(r.getLong("crossChapterRelations").toDouble()/distinct)))
+                        }
+                    }
                     val speakers=r.getLong("quotedSpeakerPseudonyms")
                     basic+relations+if(speakers==0L)emptyList()else listOf(
                         NexusPersonalUnderstanding.Facet("narrative","native_quoted_speaker_cross_window_recurrence",band(r.getLong("recurringQuotedSpeakers").toDouble()/speakers)))
@@ -324,7 +330,7 @@ internal object NexusLiterarySemantics {
             body.put("receiptStamp",stamp);write(c){put(it,sha,"submitting",body)}
             savePublication(c,sha,stamp,receipt,false)
             signal.throwIfCanceled()
-            if(!currentIndex(c,sha,body.getLong("location"),body.getLong("indexStamp"))){
+            if(!currentIndex(c,sha,body.getLong("location"),body.getLong("indexStamp"),body.optString("sourceMime",NexusLiteraryIndex.EPUB))){
                 write(c){put(it,sha,"pending",fresh())};return true
             }
             NexusPersonalUnderstanding.recordObservedFacets(c,"sha:"+sha,"Books",facets+relationshipFacets,AUTHORITY,p.canonical(receipt),
@@ -332,7 +338,7 @@ internal object NexusLiterarySemantics {
             savePublication(c,sha,stamp,receipt,true)
         }
         body.put("semanticPublicationVersion",2)
-        if(!currentIndex(c,sha,body.getLong("location"),body.getLong("indexStamp")))write(c){put(it,sha,"pending",fresh())}
+        if(!currentIndex(c,sha,body.getLong("location"),body.getLong("indexStamp"),body.optString("sourceMime",NexusLiteraryIndex.EPUB)))write(c){put(it,sha,"pending",fresh())}
         else write(c){put(it,sha,if(complete)"done"else "partial",body,System.currentTimeMillis()+TimeUnit.HOURS.toMillis(12))}
         return true
     }
@@ -341,24 +347,22 @@ internal object NexusLiterarySemantics {
         val queued=read(c){db->db.rawQuery("SELECT sha,body,phase FROM work WHERE due<=? AND phase<>'done' ORDER BY updated LIMIT 1",
             arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())Triple(it.getString(0),JSONObject(it.getString(1)),it.getString(2))else null}}?:return false
         val (sha,prior,phase)=queued
-        val index=NexusBookIndex.DB(c.applicationContext)
-        val book=try{index.readableDatabase.rawQuery("SELECT state,chapter_count,source_location,updated FROM books WHERE sha=? AND mime='application/epub+zip'",arrayOf(sha)).use{
-            if(!it.moveToFirst())null else JSONObject().put("state",it.getString(0)).put("count",it.getInt(1)).put("location",it.getLong(2)).put("stamp",it.getLong(3))
-        }}finally{index.close()}
-        if(book==null||book.getString("state")!="complete"||book.getInt("count")<=0||book.getLong("location")<=0||
-            NexusRegistry(c).findLocation(book.getLong("location"),sha)==null){
-            defer(c,sha,prior,"Exact indexed EPUB source not complete or no longer available",30);return false
+        val source=NexusLiteraryIndex.current(c,sha)
+        if(source==null){
+            defer(c,sha,prior,"Exact indexed Books source not complete or no longer available",30);return false
         }
+        val book=JSONObject().put("count",source.count).put("location",source.location).put("stamp",source.stamp).put("sourceMime",source.mime)
         if(clearStale(c,sha,book,signal))return true
-        if(phase=="submitting"&&prior.optLong("location")==book.getLong("location")&&prior.optLong("indexStamp")==book.getLong("stamp"))
+        if(phase=="submitting"&&prior.optLong("location")==book.getLong("location")&&prior.optLong("indexStamp")==source.stamp&&prior.optString("sourceMime",NexusLiteraryIndex.EPUB)==source.mime)
             return finish(c,sha,prior,signal)
         val pin=try{actualProducer(c,signal)}catch(e:OperationCanceledException){throw e}
         catch(e:Exception){defer(c,sha,prior,"Acquired E07 observation unavailable: "+e.message.orEmpty().take(400),120);return false}
         val study=p.digest(JSONObject().put("source",sha).put("indexStamp",book.getLong("stamp")).put("location",book.getLong("location"))
-            .put("producer",pin.sha).put("revision",pin.revision).put("observationProtocol",2))
+            .put("producer",pin.sha).put("revision",pin.revision).put("observationProtocol",2)
+            .apply{if(source.mime==NexusLiteraryIndex.TXT)put("sourceMime",source.mime)})
         val body=if(prior.optString("study")==study)prior else fresh().put("observationProtocol",2).put("study",study).put("indexStamp",book.getLong("stamp"))
             .put("location",book.getLong("location")).put("chapterCount",book.getInt("count"))
-            .put("producerSha",pin.sha).put("producerRevision",pin.revision)
+            .put("producerSha",pin.sha).put("producerRevision",pin.revision).apply{if(source.mime==NexusLiteraryIndex.TXT)put("sourceMime",source.mime)}
         if(prior.optString("study")!=study){
             val retained=read(c){db->db.rawQuery("SELECT phase,body FROM studies WHERE study=?",arrayOf(study)).use{
                 if(it.moveToFirst())it.getString(0) to JSONObject(it.getString(1))else null
@@ -395,7 +399,7 @@ internal object NexusLiterarySemantics {
         if(chunk.literal.isBlank()){
             write(c){db->
                 if(chunk.scalars>0){
-                    val blank=JSONObject().put("source",sha).put("study",study).put("chapter",chapter+1).put("scalarStart",start-1)
+                    val blank=JSONObject().put("source",sha).put("study",study).put(if(source.mime==NexusLiteraryIndex.TXT)"section"else "chapter",chapter+1).put("scalarStart",start-1)
                         .put("scalars",chunk.scalars).put("literalSha256",p.digest(chunk.literal)).put("state","blank")
                     db.execSQL("INSERT INTO windows(study,chapter,start,body) VALUES(?,?,?,?)",arrayOf<Any>(study,chapter,start,p.canonical(blank)))
                     body.put("blankWindows",Math.addExact(body.optLong("blankWindows"),1L))
@@ -412,21 +416,18 @@ internal object NexusLiterarySemantics {
             // Retain the exact source cursor for a genuine retry.
             val message=e.message.orEmpty()
             if(message.contains("E_UNSUPPORTED")||message.contains("E_INCOMPLETE")||message.contains("unknown method",true)){
-                body.put("unavailableEdition",pin.sha).put("terminalUnavailableWindow",JSONObject().put("chapter",chapter+1).put("scalarStart",start-1).put("literalSha256",digest))
+                body.put("unavailableEdition",pin.sha).put("terminalUnavailableWindow",JSONObject().put(if(source.mime==NexusLiteraryIndex.TXT)"section"else "chapter",chapter+1).put("scalarStart",start-1).put("literalSha256",digest))
                 return finish(c,sha,body,signal)
             }
             defer(c,sha,body,"Native literary observation deferred: "+message.take(300),60);return false
         }
         signal.throwIfCanceled()
         // Check the source projection didn't change while the native call ran.
-        val verify=NexusBookIndex.DB(c.applicationContext)
-        val current=try{verify.readableDatabase.rawQuery("SELECT updated,source_location FROM books WHERE sha=?",arrayOf(sha)).use{
-            it.moveToFirst()&&it.getLong(0)==body.getLong("indexStamp")&&it.getLong(1)==body.getLong("location")
-        }}finally{verify.close()}
+        val current=currentIndex(c,sha,body.getLong("location"),body.getLong("indexStamp"),source.mime)
         if(!current){write(c){put(it,sha,"pending",fresh())};return true}
         if(body.has("parser"))require(body.getString("parser")==observed.parser)else body.put("parser",observed.parser)
         val witness=JSONObject().put("schema","nexus.native-literary-window/1").put("source",sha).put("study",study)
-            .put("chapter",chapter+1).put("scalarStart",start-1).put("scalars",chunk.scalars).put("literalSha256",digest)
+            .put(if(source.mime==NexusLiteraryIndex.TXT)"section"else "chapter",chapter+1).put("scalarStart",start-1).put("scalars",chunk.scalars).put("literalSha256",digest)
             .put("parser",observed.parser).put("state",observed.state).put("claimCount",observed.count)
             .put("crossWindowSemanticContinuityUnverified",observed.crossWindow)
             .put("profile",JSONArray(observed.patterns.map{(k,n)->p.copy(k).put("count",n)}))

@@ -636,7 +636,7 @@ public final class NexusBookIndex {
                 throw new IOException("Book became unavailable before coverage was committed");
             db.setTransactionSuccessful();
         }finally{db.endTransaction();helper.close();}
-        if(complete&&"application/epub+zip".equals(item.mime))NexusPreferenceEvidence.markLibraryChanged(app,sha);
+        if(complete&&("application/epub+zip".equalsIgnoreCase(item.mime)||"text/plain".equalsIgnoreCase(item.mime)))NexusPreferenceEvidence.markLibraryChanged(app,sha);
     }
     private InputStream openSource(NexusRegistry.Item item)throws IOException{
         return new android.os.ParcelFileDescriptor.AutoCloseInputStream(

@@ -44,25 +44,19 @@ internal object NexusLiteraryStudy {
     fun refreshExisting(c:Context,sha:String){
         if(reconcileMeasured(c,sha,false))NexusLiterarySemantics.request(c,sha)
     }
-    private data class IndexRevision(val location:Long,val stamp:Long)
+    private data class IndexRevision(val location:Long,val stamp:Long,val mime:String=NexusLiteraryIndex.EPUB)
     private fun currentIndex(c:Context,sha:String):IndexRevision?{
-        val current=NexusBookIndex.DB(c.applicationContext).use{h->
-            h.readableDatabase.rawQuery("SELECT source_location,updated FROM books WHERE sha=? AND mime='application/epub+zip' AND state='complete' AND chapter_count>0",arrayOf(sha)).use{
-                if(it.moveToFirst()&&!it.isNull(0))IndexRevision(it.getLong(0),it.getLong(1)) else null
-            }
-        }?:return null
-        if(current.location<=0||current.stamp<=0||NexusRegistry(c).findLocation(current.location,sha)==null)return null
-        return current
+        return NexusLiteraryIndex.current(c,sha)?.let{IndexRevision(it.location,it.stamp,it.mime)}
     }
     private fun fresh()=JSONObject().put("chapter",0).put("offset",1).put("measurementProtocol",2)
     private fun boundRevision(body:JSONObject):IndexRevision?{
         val receipt=body.optJSONObject("receipt")
         val location=body.optLong("sourceLocation").takeIf{it>0}?:receipt?.optLong("sourceLocation")?.takeIf{it>0}
         val stamp=body.optLong("indexStamp").takeIf{it>0}?:receipt?.optLong("indexStamp")?.takeIf{it>0}
-        return if(stamp!=null&&location!=null)IndexRevision(location,stamp) else null
+        return if(stamp!=null&&location!=null)IndexRevision(location,stamp,body.optString("sourceMime",receipt?.optString("sourceMime",NexusLiteraryIndex.EPUB)?:NexusLiteraryIndex.EPUB)) else null
     }
     private fun reset(previous:JSONObject,current:IndexRevision):JSONObject{
-        val next=fresh().put("requestedStamp",current.stamp).put("requestedLocation",current.location)
+        val next=fresh().put("requestedStamp",current.stamp).put("requestedLocation",current.location).put("requestedMime",current.mime)
         // Clear only the obsolete measured facet authority. Keep independent
         // owner judgments and semantic facts untouched. Submission is durable
         // and replayable, even if the previous measurement was submitting.
@@ -72,15 +66,15 @@ internal object NexusLiteraryStudy {
         if(priorTime>0||earlier>0){
             val stamp=maxOf(System.currentTimeMillis(),Math.addExact(maxOf(priorTime,earlier),1L))
             val receipt=JSONObject().put("authority",AUTHORITY).put("sourceLocation",current.location)
-                .put("indexStamp",current.stamp).put("observationState","stale-authority-cleared")
+                .put("indexStamp",current.stamp).put("sourceMime",current.mime).put("observationState","stale-authority-cleared")
             priorReceipt?.let{receipt.put("supersedes",p.digest(it))}
             next.put("invalidateAt",stamp).put("invalidationReceipt",receipt)
         }
         return next
     }
-    internal fun revisionChanged(retained:JSONObject,location:Long,stamp:Long):Boolean{
-        val current=IndexRevision(location,stamp)
-        val requested=IndexRevision(retained.optLong("requestedLocation"),retained.optLong("requestedStamp"))
+    internal fun revisionChanged(retained:JSONObject,location:Long,stamp:Long,mime:String=NexusLiteraryIndex.EPUB):Boolean{
+        val current=IndexRevision(location,stamp,mime)
+        val requested=IndexRevision(retained.optLong("requestedLocation"),retained.optLong("requestedStamp"),retained.optString("requestedMime",NexusLiteraryIndex.EPUB))
         val prior=boundRevision(retained)
         return (prior!=null&&prior!=current)||(prior==null&&requested!=current&&
                 (retained.has("indexStamp")||retained.has("requestedStamp")))
@@ -96,7 +90,10 @@ internal object NexusLiteraryStudy {
             return admit
         }
         val current=currentIndex(c,sha)?:return true
-        if(revisionChanged(retained,current.location,current.stamp)){
+        if(revisionChanged(retained,current.location,current.stamp,current.mime)){
+            save(c,sha,"pending",reset(retained,current))
+        }else if(boundRevision(retained)==null&&!retained.has("requestedStamp")){
+            // An exact index completion wakes a previously unbound waiter.
             save(c,sha,"pending",reset(retained,current))
         }
         return true
@@ -198,33 +195,21 @@ internal object NexusLiteraryStudy {
             arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getString(0) to JSONObject(it.getString(1))else null}}
         finally{helper.close()}?:return false
         val (sha,body)=work
-        val original=NexusRegistry(app).find(sha)
-        if(original==null||original.mime!="application/epub+zip"){
-            save(app,sha,"waiting",body,System.currentTimeMillis()+TimeUnit.HOURS.toMillis(6));return false
+        val pin=NexusLiteraryIndex.current(app,sha)
+        if(pin==null){
+            save(app,sha,"waiting",body,System.currentTimeMillis()+TimeUnit.MINUTES.toMillis(15));return false
         }
         val index=NexusBookIndex.DB(app)
         val cursor=body.optInt("chapter");val offset=body.optInt("offset",1)
         val measure=Measure(body.optJSONObject("measure")?:JSONObject())
         try{
             val db=index.readableDatabase
-            val book=db.rawQuery("SELECT state,chapter_count,declared_languages,source_location,updated FROM books WHERE sha=? AND mime='application/epub+zip'",arrayOf(sha)).use{
-                if(!it.moveToFirst())null else JSONObject().put("state",it.getString(0)).put("count",it.getInt(1))
-                    .put("languages",it.getString(2)?:"[]").put("sourceLocation",it.getLong(3)).put("indexStamp",it.getLong(4))
-            }
-            if(book==null||book.getString("state")!="complete"||book.getInt("count")<=0){
-                save(app,sha,"waiting",body,System.currentTimeMillis()+TimeUnit.MINUTES.toMillis(15));return false
-            }
-            val count=book.getInt("count")
-            // Existing index binds its exact source identity; never infer
-            // completeness from a title, an OCR preview or a catalogue record.
-            val location=book.getLong("sourceLocation")
-            if(location<=0||NexusRegistry(app).findLocation(location,sha)==null){
-                save(app,sha,"waiting",body,System.currentTimeMillis()+TimeUnit.HOURS.toMillis(6));return false
-            }
-            val stamp=book.getLong("indexStamp")
-            val current=IndexRevision(location,stamp)
+            val count=pin.count
+            val location=pin.location
+            val stamp=pin.stamp
+            val current=IndexRevision(location,stamp,pin.mime)
             if(body.has("indexStamp")&&boundRevision(body)!=current||body.has("requestedStamp")&&
-                IndexRevision(body.optLong("requestedLocation"),body.optLong("requestedStamp"))!=current){
+                IndexRevision(body.optLong("requestedLocation"),body.optLong("requestedStamp"),body.optString("requestedMime",NexusLiteraryIndex.EPUB))!=current){
                 // Content projection revision changed while it was being
                 // studied. Never combine unverified old/new measurements.
                 save(app,sha,"pending",reset(body,current));return true
@@ -239,16 +224,16 @@ internal object NexusLiteraryStudy {
                 body.put("invalidationSubmitted",true);save(app,sha,"pending",body);return true
             }
             if(!body.has("indexStamp")){
-                val observed=db.rawQuery("SELECT count(*) FROM chapters WHERE sha=? AND chapter>=0 AND chapter<? AND source_method='native_text' AND coverage IN ('native_text','empty')",
+                val observed=db.rawQuery("SELECT count(*) FROM chapters c JOIN book_text t ON t.docid=c.rowid WHERE c.sha=? AND c.chapter>=0 AND c.chapter<? AND c.source_method='native_text' AND c.coverage IN ('native_text','empty')",
                     arrayOf(sha,count.toString())).use{it.moveToFirst();it.getInt(0)}
                 if(observed!=count){
                     save(app,sha,"waiting",body,System.currentTimeMillis()+TimeUnit.HOURS.toMillis(6));return false
                 }
-                body.put("indexStamp",stamp).put("sourceLocation",location)
+                body.put("indexStamp",stamp).put("sourceLocation",location).put("sourceMime",pin.mime)
             }
             if(cursor>=count){
                 require(cursor==count)
-                val language=JSONArray(book.getString("languages"))
+                val language=JSONArray(pin.languages)
                 val english=(0 until language.length()).any{language.optString(it).equals("en",true)||language.optString(it).startsWith("en-",true)}
                 val coverage=body.optInt("covered")
                 if(coverage!=count){
@@ -259,6 +244,7 @@ internal object NexusLiteraryStudy {
                 }
                 val facets=measure.facets(english)
                 val receipt=JSONObject().put("authority",AUTHORITY).put("source",sha).put("sourceLocation",location).put("indexStamp",stamp)
+                    .apply{if(pin.mime==NexusLiteraryIndex.TXT)put("sourceMime",pin.mime).put("coverageUnit","native-text-section")}
                     .put("coverage",coverage).put("expected",count).put("declaredEnglish",english).put("measure",measure.json())
                 if(currentIndex(app,sha)!=current){return true}
                 if(facets.isNotEmpty()){
@@ -286,7 +272,8 @@ internal object NexusLiteraryStudy {
                 measure.consume(chunk.third)
                 val length=chunk.third.codePointCount(0,chunk.third.length)
                 if(length<CHUNK){
-                    measure.chapterEnd();body.put("chapter",cursor+1).put("offset",1).put("covered",body.optInt("covered")+1)
+                    if(pin.mime==NexusLiteraryIndex.EPUB||cursor+1==count)measure.chapterEnd()
+                    body.put("chapter",cursor+1).put("offset",1).put("covered",body.optInt("covered")+1)
                 }else body.put("offset",Math.addExact(offset,length))
             }
             if(currentIndex(app,sha)!=current)return true
