@@ -47,8 +47,16 @@ final class NexusGltfBundle {
     static byte[] normalize(byte[] input)throws IOException{return normalize(input,null);}
     static byte[] normalize(byte[] input,NexusGltfEmbedded.Resource sibling)throws IOException{return normalize(input,null,sibling);}
     static byte[] normalize(byte[] input,byte[] motion,NexusGltfEmbedded.Resource sibling)throws IOException{
-        if(input.length<4||input.length>LIMIT||(motion!=null&&(long)input.length+motion.length>LIMIT))throw new IOException("Model and motion size invalid");
-        if(input[0]!='P'||input[1]!='K'||input[2]!=3||input[3]!=4)return model(input,sibling,motion);
+        if(input.length<4)throw new IOException("Model size invalid");
+        if(input[0]!='P'||input[1]!='K'||input[2]!=3||input[3]!=4){
+            // The self-contained and linked glTF paths use live workspace
+            // in their own decoder. MMD conversion remains separately bounded.
+            if(motion!=null&&(long)input.length+motion.length>LIMIT)throw new IOException("MMD model and motion workspace exceeded");
+            return model(input,sibling,motion);
+        }
+        // Packaged whole ZIP conversion still has a separate retained archive
+        // working limit until its selective native parser is connected.
+        if(input.length>LIMIT||(motion!=null&&(long)input.length+motion.length>LIMIT))throw new IOException("Packaged model and motion workspace exceeded");
         // Packaged dependencies never fall back to the surrounding folder:
         // the archive's own manifest and root are the complete authority.
         Map<String,byte[]> files=new HashMap<>();

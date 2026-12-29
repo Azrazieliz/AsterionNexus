@@ -115,9 +115,13 @@ final class NexusGltfStructure {
         };
     }
     static void verify(JSONObject root,ByteBuffer binary,long declared)throws Exception{
-        verify(root,binary,declared,NexusMesh.MAX_BYTES);
+        verify(root,binary,declared,Math.max(declared,NexusGltfWorkspace.heapRoom()/2));
     }
     static void verify(JSONObject root,ByteBuffer binary,long declared,long maximumAccessorBytes)throws Exception{
+        verify(root,binary,declared,maximumAccessorBytes,Long.MAX_VALUE);
+    }
+    static long verify(JSONObject root,ByteBuffer binary,long declared,long maximumAccessorBytes,long maximumGeometryBytes)throws Exception{
+        long geometry=0L;
         JSONArray rawViews=list(root,"bufferViews"),rawAccess=list(root,"accessors"),
             images=list(root,"images"),textures=list(root,"textures"),samplers=list(root,"samplers"),
             materials=list(root,"materials"),meshes=list(root,"meshes"),nodes=list(root,"nodes"),
@@ -137,6 +141,8 @@ final class NexusGltfStructure {
                 require(integer(meshopt,"buffer",-1)==0&&bytes>0&&begin<=declared&&bytes<=declared-begin,
                     "compressed mesh extent");
                 require(count>0&&step>0&&count<=length/step&&count*step==length,"compressed decoded extent");
+                geometry=Math.addExact(geometry,Math.multiplyExact(length,2L));
+                require(geometry<=maximumGeometryBytes,"decoded geometry workspace");
             }
             views[i]=new View(start,length,stride,meshopt!=null);
         }
@@ -150,6 +156,11 @@ final class NexusGltfStructure {
             long count=integer(o,"count",-1),type=integer(o,"componentType",-1),offset=integer(o,"byteOffset",0);
             String shape=o.getString("type");int width=component(type),size=extent(shape,width);
             require(count>0&&count<=maximumAccessorBytes/size,"accessor working extent");
+            // Native decoded/upload copies, including sparse and compressed
+            // accessors. Count actual logical elements, not compressed source
+            // bytes or a fixed model cardinality.
+            geometry=Math.addExact(geometry,Math.multiplyExact(count*size,2L));
+            require(geometry<=maximumGeometryBytes,"decoded geometry workspace");
             int alignment=shape.startsWith("MAT")?Math.max(4,width):width;
             View view=null;
             int last=lastExtent(shape,width,size);
@@ -306,5 +317,6 @@ final class NexusGltfStructure {
                 ref(c,"sampler",s.length());optional(c.getJSONObject("target"),"node",nodes.length());
             }
         }
+        return geometry;
     }
 }

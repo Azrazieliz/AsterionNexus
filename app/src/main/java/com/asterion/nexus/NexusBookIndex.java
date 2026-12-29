@@ -207,6 +207,21 @@ public final class NexusBookIndex {
             row.put("mime",item.mime);row.put("updated",System.currentTimeMillis());
             SQLiteDatabase db=helper.getWritableDatabase();
             db.insertWithOnConflict("books",null,row,SQLiteDatabase.CONFLICT_IGNORE);
+            boolean needsCertifiedUpgrade=false;
+            if(comic(item.mime))try(Cursor check=db.rawQuery("SELECT 1 FROM books WHERE sha=? AND source_location=? "+
+                "AND state IN ('complete','partial','blocked_ocr') AND EXISTS(SELECT 1 FROM chapters WHERE chapters.sha=books.sha AND coverage<>'certified_rendered_text')",
+                new String[]{item.sha256,Long.toString(item.locationId)})){
+                needsCertifiedUpgrade=check.moveToFirst();
+            }
+            if(needsCertifiedUpgrade&&NexusCertifiedComicText.current(app,item,0)!=null){
+                // If this exact physical edition was previously indexed
+                // only through generic OCR, upgrade its own page projection
+                // once. Preserve all unrelated books and source identities.
+                db.execSQL("UPDATE books SET state='queued',next_chapter=0,translation_checked=1,error=NULL,updated=? "+
+                    "WHERE sha=? AND source_location=? AND state IN ('complete','partial','blocked_ocr') AND "+
+                    "EXISTS(SELECT 1 FROM chapters WHERE chapters.sha=books.sha AND coverage<>'certified_rendered_text')",
+                    new Object[]{System.currentTimeMillis(),item.sha256,item.locationId});
+            }
             // Recover only historical MIME rejection for the exact copy.
             // An archive already inspected and found to contain no pages
             // keeps its unsupported result instead of looping on every open.
@@ -681,6 +696,7 @@ public final class NexusBookIndex {
             int count=archive.imageCount();
             if(count==0){mark(p.sha,"unsupported","This ZIP archive contains no readable comic pages.",0,0);return;}
             p.requireExtent(count);
+            NexusCertifiedComicText.Binding certified=NexusCertifiedComicText.current(app,item,count);
             Turn turn=turn();
             for(int i=p.next;i<count;i++){
                 if(yieldPage(turn,p,i,count,stop))return;
@@ -688,7 +704,11 @@ public final class NexusBookIndex {
                 android.webkit.WebResourceResponse response=archive.response(path);
                 if(response==null||response.getData()==null)throw new IOException("Comic page unavailable");
                 try(InputStream page=response.getData()){
-                    recordOcr(p.sha,i,"Page "+(i+1),count,stop,language->NexusBookOcr.recognize(app,page,language));
+                    if(certified!=null){
+                        NexusCertifiedComicText.Page evidence=NexusCertifiedComicText.read(app,certified,i,archive.imageName(i),page,()->interrupted(stop));
+                        record(p.sha,i,"Page "+(i+1),evidence.getText(),count,"certified_comic_ocr",
+                            evidence.getModel(),evidence.getVersion(),"certified_rendered_text",false,"en");
+                    }else recordOcr(p.sha,i,"Page "+(i+1),count,stop,language->NexusBookOcr.recognize(app,page,language));
                 }
             }
             finishCoverage(item,count,stop);
@@ -744,8 +764,9 @@ public final class NexusBookIndex {
             int indexed,verified;
             // Unique ordinals bound the count to this edition's real extent.
             // A chapter ledger row without its searchable body is not coverage.
-            try(Cursor c=db.rawQuery("SELECT count(*),coalesce(sum(CASE WHEN c.coverage='native_text' "+
-                "AND c.characters>0 THEN 1 ELSE 0 END),0) "+
+            try(Cursor c=db.rawQuery("SELECT count(*),coalesce(sum(CASE WHEN (c.coverage='native_text' "+
+                "AND c.characters>0) OR (c.coverage='certified_rendered_text' AND c.source_method='certified_comic_ocr' AND c.characters>=0) "+
+                "OR (c.source_method='native_projection_v1' AND c.coverage IN ('native_text','empty')) THEN 1 ELSE 0 END),0) "+
                 "FROM chapters c JOIN book_text ON book_text.docid=c.rowid "+
                 "WHERE c.sha=? AND c.chapter>=0 AND c.chapter<?",
                 new String[]{sha,Integer.toString(count)})){
@@ -1077,7 +1098,7 @@ public final class NexusBookIndex {
             "(SELECT count(*) FROM chapters c WHERE c.sha=b.sha AND c.source_method='native_ocr' "+
             "AND c.ocr_language IS NOT ? AND c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)),"+
             "EXISTS(SELECT 1 FROM chapters c WHERE c.sha=b.sha AND c.chapter>=0 AND c.chapter<b.chapter_count "+
-            "AND c.coverage<>'native_text'),EXISTS(SELECT 1 FROM chapters c WHERE c.sha=b.sha AND c.cjk_ready=0) "+
+            "AND c.coverage NOT IN ('native_text','certified_rendered_text')),EXISTS(SELECT 1 FROM chapters c WHERE c.sha=b.sha AND c.cjk_ready=0) "+
             "FROM books b WHERE b.sha=?",new String[]{language==null?"":language,sha},signal)){
             if(!c.moveToFirst())return "This original has not been queued for private indexing.";
             String state=c.getString(0);

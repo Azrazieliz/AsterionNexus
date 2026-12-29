@@ -690,7 +690,7 @@ internal object NexusBookEnglishStaging {
                     val retrieved=load(saved)?.takeIf{row->
                         row.optString("policy")==POLICY&&row.optString("source")==sourceSha&&row.optString("sourceSha256")==sha&&
                             row.optString("terms")==terms.policy&&row.optString("sourcePath")==path&&row.optLong("sourceBytes")==entry.length&&
-                            row.optInt("page",-1)==i&&row.optBoolean("complete")&&
+                            row.optInt("page",-1)==i&&row.optBoolean("complete")&&row.has("reading")&&
                             (!row.optBoolean("changed")||rendered.isFile&&rendered.length()==row.optLong("outputBytes")&&hash(rendered,stop)==row.optString("outputSha256"))
                     }
                     val row=if(retrieved!=null){
@@ -707,7 +707,7 @@ internal object NexusBookEnglishStaging {
                                 throw Incomplete("A readable illustrated page contains unsupported-language lettering")
                             val before=passages.translations;val beforeComparison=passages.comparisons
                             var outputSha=sha;var outputBytes=entry.length
-                            var lettering=0;var outputModel=""
+                            var lettering=0;var outputModel="";var reading:JSONObject?=null
                             if(foreign.isNotEmpty()){
                                 val languages=foreign.map{sourceLanguage(it.text,null,declared)}.toSet()
                                 if(languages.size!=1)throw Incomplete("One illustrated page contains incompatible source languages; its exact lettering remains unresolved")
@@ -730,14 +730,19 @@ internal object NexusBookEnglishStaging {
                                     letteringReadback(readback,receipt,bitmap.width,bitmap.height)
                                     outputModel=readback.modelId+":"+readback.modelVersion;lettering=regions.size
                                     outputSha=hash(rendered,stop);outputBytes=rendered.length()
+                                    reading=NexusCertifiedComicText.capture(readback,receipt,bitmap.width,bitmap.height,lang,outputSha,outputBytes,stop)
                                 }finally{if(!image.isRecycled)image.recycle()}
-                            }else if(ocr.regions.any{latin(it.text)})passages.reset()
+                            }else{
+                                if(ocr.regions.any{latin(it.text)})passages.reset()
+                                reading=NexusCertifiedComicText.capture(ocr,null,bitmap.width,bitmap.height,declared,outputSha,outputBytes,stop)
+                            }
                             JSONObject().put("policy",POLICY).put("source",sourceSha).put("terms",terms.policy)
                                 .put("page",i).put("sourcePath",path).put("sourceSha256",sha).put("sourceBytes",entry.length)
                                 .put("outputSha256",outputSha).put("outputBytes",outputBytes).put("changed",lettering>0)
                                 .put("width",bitmap.width).put("height",bitmap.height).put("complete",true)
                                 .put("letteringRegions",lettering).put("detected",ocr.boxesDetected).put("ocrModel",ocr.modelId+":"+ocr.modelVersion)
                                 .put("outputOcrModel",outputModel).put("hasEnglish",lettering>0||ocr.regions.any{latin(it.text)})
+                                .put("reading",reading?:JSONObject.NULL)
                                 .put("stats",passages.stats(before,beforeComparison)).put("context",passages.contextState()).also{save(saved,it)}
                         }finally{bitmap.recycle()}
                     }
@@ -1299,6 +1304,13 @@ internal object NexusBookEnglishStaging {
                 .put("semanticFidelityIndependentlyProven",false)
                 .put("arbitraryLatinLanguageIndependentlyIdentified",false)
             edition.standalone?.let{row.put("standaloneSourceProjection",it)}
+            if(certifiedMime==zipMime){
+                val indexed=try{NexusCertifiedComicText.sealDownload(c,sourceSha,terms.policy,outputHash,outputLength,edition.maps,work,::load,stop)}
+                    catch(e:InterruptedIOException){throw e}
+                    catch(e:InterruptedException){throw e}
+                    catch(_:Exception){active(stop);false}
+                row.put("certifiedComicTextRetained",indexed)
+            }
             if(mime=="application/pdf")row.put("pdfRenderPolicy","complete-300dpi-display-v1").put("intrinsicPdfObjectFidelityProven",false)
             if(pdfAdmission=="written"){
                 val scans=(0 until edition.maps.length()).count{idx->

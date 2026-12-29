@@ -88,7 +88,7 @@ public final class NexusMesh {
                 byte[] header=new byte[12];DataInputStream stream=new DataInputStream(in);
                 stream.readFully(header);
                 int size=ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).getInt(8);
-                if(size<28||size>Math.min(MAX_BYTES,previewBudget())||(expected>=0&&expected!=size))
+                if(size<28||size>previewBudget()||(expected>=0&&expected!=size))
                     throw new IOException("Invalid GLB preview extent");
                 byte[] body=Arrays.copyOf(header,size);stream.readFully(body,12,size-12);
                 if(stream.read()!=-1)throw new IOException("Trailing GLB data");

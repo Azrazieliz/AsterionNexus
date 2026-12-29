@@ -115,7 +115,7 @@ internal object NexusGltfLocalSources {
     }
     fun load(c:Context,uri:Uri,chosen:Uri?,motion:ByteArray?,signal:CancellationSignal?=null,
              read:(Context,Uri,Int,Long,String)->ByteArray):ByteArray{
-        val limit=NexusMesh.MAX_BYTES-(motion?.size?:0)
+        val limit=NexusGltfWorkspace.conversionLimit(c)-(motion?.size?:0)
         require(limit>0){"Model and motion exceed preview budget"}
         val directory=Directory(c,signal)
         val id=if(DocumentsContract.isDocumentUri(c,uri))DocumentsContract.getDocumentId(uri)else null
@@ -165,7 +165,8 @@ internal object NexusGltfLocalSources {
                 if(item.directory)dir=item.id
             }
             val item=checkNotNull(entry)
-            require(item.id!=id&&item.bytes>0&&item.modified>0&&item.bytes<=limit-retained){"Invalid or oversized model dependency"}
+            require(item.id!=id&&item.bytes>0&&item.modified>0&&item.bytes<=limit-retained&&
+                512L*(pins.size+1L)<=NexusGltfWorkspace.heapRoom()/8){"Invalid or oversized model dependency"}
             val bytes=read(c,doc(parent.tree,item.id),limit-retained,item.bytes,"")
             require(directory.stat(parent.tree,item.id)==item){"Model dependency revision changed"}
             val prior=pins.put(item.id,item)

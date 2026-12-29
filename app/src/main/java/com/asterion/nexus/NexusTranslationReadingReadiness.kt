@@ -209,6 +209,11 @@ internal object NexusTranslationReadingReadiness {
                 }
                 val ocr=NexusBookOcr.stagedPage(c,temp,w.language)
                 NexusBookEnglishStaging.letteringReadback(ocr,receipt,page.width,page.height)
+                val reading=NexusCertifiedComicText.capture(ocr,receipt,page.width,page.height,w.language,page.image,image.size,stop)
+                val name=(w.next+1).toString().padStart(maxOf(5,w.total.toString().length),'0')+".png"
+                try{NexusCertifiedComicText.stage(c,w.identity(header.chain),w.next,name,reading)}
+                catch(e:InterruptedIOException){throw e}
+                catch(_:Exception){active(stop)} // reading evidence is separate from exact visual readiness
             }
         }finally{temp.delete()}
         return header
@@ -248,7 +253,9 @@ internal object NexusTranslationReadingReadiness {
             finally{output.delete()}
         check(result.sha256==seal.sha&&result.length==seal.bytes&&
             (sameExisting!=null||registry.translationSourceMatches(result.sha256,w.draft,identity)))
+        val indexed=runCatching{NexusCertifiedComicText.sealOrdinary(c,identity,w.source,w.revision,result,w.total)}.getOrDefault(false)
         return result to proof(w,w.total,JSONObject().put("independentlyCheckedPages",w.total).put("letteringRegions",book.replaced)
+            .put("certifiedComicTextRetained",indexed)
             .put("pageSequence",stored.chain).put("releaseIdentity",identity).put("cleanReadingSha256",result.sha256).put("cleanReadingBytes",result.length))
     }
     /** One exact work unit. A stalled or corrected edition cannot starve

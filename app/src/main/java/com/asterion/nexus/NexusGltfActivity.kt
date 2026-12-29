@@ -304,16 +304,19 @@ class NexusGltfActivity : Activity() {
         status.text="Reading model resources…"
         opening=worker.submit {
             val result=runCatching {
-                val glb=NexusGltfSources.load(applicationContext,uri,selectedTree,selectedMotion,signal)
+                val direct=if(selectedMotion==null)NexusGltfSources.direct(applicationContext,uri,signal) else null
+                val budget=direct?.budget?:NexusGltfWorkspace.direct(applicationContext)
+                val bytes=if(direct==null)NexusGltfSources.load(applicationContext,uri,selectedTree,selectedMotion,signal) else null
+                val glb=direct?.buffer?:ByteBuffer.wrap(checkNotNull(bytes))
                 signal.throwIfCanceled()
-                val document=NexusGltfAdmission.inspect(glb)
-                val report=NexusGltfSurvey.read(document,glb,signal)
+                val document=NexusGltfAdmission.inspectForViewer(glb,budget.sourceBytes,budget.metadataBytes,budget.renderBytes)
+                val report=NexusGltfSurvey.read(document,glb,signal,budget.renderBytes)
                 val mmd=document.json().optJSONObject("extras")?.optJSONObject("nexusMmd")
-                val digest=NexusCorpusProtocol.hex(java.security.MessageDigest.getInstance("SHA-256").digest(glb))
+                val digest=direct?.sha?:NexusCorpusProtocol.hex(java.security.MessageDigest.getInstance("SHA-256").digest(checkNotNull(bytes)))
                 signal.throwIfCanceled()
                 val projection=NexusPivotStudy.project(document,glb,selectedPose.takeIf{previousDigest==digest})
                 signal.throwIfCanceled()
-                val buffer=projection?.display()?:ByteBuffer.allocateDirect(glb.size).apply{put(glb);flip()}
+                val buffer=projection?.display()?:if(glb.isDirect)glb else ByteBuffer.allocateDirect(glb.remaining()).apply{put(glb.duplicate());flip()}
                 Loaded(digest,buffer,report,mmd,projection?.rig())
             }
             runOnUiThread {

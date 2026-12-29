@@ -10,7 +10,9 @@ import java.io.InterruptedIOException
  * cloud folder. No network URL from the model is ever opened. No new local
  * original or permanent resource directory is created. */
 internal object NexusGltfSources {
-    private const val LIMIT=NexusMesh.MAX_BYTES
+    // VMD/MMD conversion retains its separate established parser constraints.
+    private const val MOTION_LIMIT=NexusMesh.MAX_BYTES
+    fun direct(c:Context,uri:Uri,signal:CancellationSignal?)=NexusModelInput.directGlb(c,uri,signal)
     private fun checkCancelled(){
         if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Model opening cancelled")
     }
@@ -18,14 +20,14 @@ internal object NexusGltfSources {
         require(uri.scheme=="content"){"A granted VMD document is required"}
         if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
             val pin=NexusCloudOperations.inspectSelected(context,uri)
-            require(pin.bytes in 1..LIMIT.toLong()&&pin.md5.matches(Regex("[0-9a-f]{32}"))){"VMD source has no stable cloud checksum"}
-            val raw=NexusModelInput.bytes(context,uri,LIMIT,pin.bytes,pin.md5,signal)
+            require(pin.bytes in 1..MOTION_LIMIT.toLong()&&pin.md5.matches(Regex("[0-9a-f]{32}"))){"VMD source has no stable cloud checksum"}
+            val raw=NexusModelInput.bytes(context,uri,MOTION_LIMIT,pin.bytes,pin.md5,signal)
             require(NexusCloudOperations.inspect(context,pin.account,pin.path)==pin){"VMD source changed"}
             return raw
         }
         // Exact bytes selected by the owner; do not claim a provider-wide
         // revision when a SAF provider supplies no immutable version.
-        return NexusModelInput.bytes(context,uri,LIMIT,-1L,"",signal)
+        return NexusModelInput.bytes(context,uri,MOTION_LIMIT,-1L,"",signal)
     }
     fun load(context:Context,uri:Uri,chosenTree:Uri?=null,motionUri:Uri?=null,signal:CancellationSignal?=null):ByteArray{
         signal?.throwIfCanceled()
@@ -41,6 +43,8 @@ internal object NexusGltfSources {
         val pins=linkedMapOf<String,NexusCloudOperations.Remote>()
         val resources=hashMapOf<String,ByteArray>()
         var retained=motion?.size?:0
+        val limit=NexusGltfWorkspace.conversionLimit(context)
+        require(limit>retained){"Model conversion workspace unavailable"}
         fun fetch(path:String,expected:Long=-1,dependency:Boolean=false):ByteArray{
             signal?.throwIfCanceled();checkCancelled()
             resources[path]?.let{return it}
@@ -48,9 +52,9 @@ internal object NexusGltfSources {
                 else NexusCloudOperations.inspectSelected(context,uri)
             require(expected<0||pin.bytes==expected){"Selected model extent changed"}
             require(!dependency||pin.md5.matches(Regex("[0-9a-f]{32}"))){"Model dependency has no stable checksum"}
-            require(pins.size<257&&pin.bytes<=LIMIT-retained){"Model resource budget exceeded"}
+            require(pin.bytes<=limit-retained&&512L*(pins.size+1L)<=NexusGltfWorkspace.heapRoom()/8){"Model dependency workspace exceeded"}
             val source=if(dependency)FgTeraboxDocumentsProvider.uriForAccount(pin.account,pin.path,pin.bytes)else uri
-            val actual=NexusModelInput.bytes(context,source,LIMIT-retained,pin.bytes,pin.md5,signal)
+            val actual=NexusModelInput.bytes(context,source,limit-retained,pin.bytes,pin.md5,signal)
             require(NexusCloudOperations.inspect(context,pin.account,pin.path)==pin){"Model resource revision changed"}
             val previous=pins.put(path,pin)
             require(previous==null||previous==pin){"Model dependency changed during opening"}

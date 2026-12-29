@@ -31,6 +31,52 @@ internal object NexusModelInput {
         return Mesh(loaded.value, loaded.digest, loaded.size)
     }
 
+    data class DirectGlb(val buffer:java.nio.ByteBuffer,val sha:String,val budget:NexusGltfWorkspace.Admission)
+    private class NeedsConversion:java.io.IOException()
+    /** Try the selected original's GLB header before reading the rest.
+     * A native self-contained source is hashed once into its final direct
+     * renderer buffer. Linked-resource files fall back before allocating
+     * the binary; no full source duplicate is retained. */
+    fun directGlb(c:Context,uri:Uri,signal:CancellationSignal?):DirectGlb?{
+        val remote=if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)
+            NexusCloudOperations.inspectSelected(c,uri) else null
+        if(remote!=null&&!remote.md5.matches(Regex("[0-9a-f]{32}")))return null
+        val budget=NexusGltfWorkspace.direct(c)
+        val loaded=try{
+            read(c,uri,remote?.bytes?:-1L,remote?.md5.orEmpty(),signal){input,known->
+                val stream=java.io.DataInputStream(input)
+                val first=ByteArray(4)
+                var n=0
+                while(n<first.size){val part=stream.read(first,n,first.size-n);if(part<0)throw NeedsConversion();check(part>0);n+=part}
+                if(java.nio.ByteBuffer.wrap(first).order(java.nio.ByteOrder.LITTLE_ENDIAN).int!=0x46546c67)throw NeedsConversion()
+                val prefix=ByteArray(20)
+                System.arraycopy(first,0,prefix,0,4);stream.readFully(prefix,4,16)
+                val header=java.nio.ByteBuffer.wrap(prefix).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                header.position(4);val version=header.int;val size=header.int
+                val metadata=header.int;val tag=header.int
+                require(version==2&&size>=28&&(known<0||known==size.toLong())&&tag==0x4e4f534a&&
+                    metadata>0&&metadata%4==0&&metadata<=size-28){"Invalid GLB original extent"}
+                require(metadata.toLong()<=budget.metadataBytes){"Insufficient GLB metadata workspace"}
+                val json=ByteArray(metadata);stream.readFully(json)
+                if(NexusGltfEmbedded.hasExternalReferences(java.nio.ByteBuffer.wrap(json)))throw NeedsConversion()
+                require(size.toLong()<=budget.sourceBytes){"Insufficient direct GLB source memory"}
+                // No byte[] of full GLB, no copy of embedded binary.
+                val result=java.nio.ByteBuffer.allocateDirect(size)
+                result.put(prefix);result.put(json)
+                val block=ByteArray(128*1024)
+                while(result.hasRemaining()){
+                    val count=minOf(result.remaining(),block.size)
+                    stream.readFully(block,0,count);result.put(block,0,count)
+                }
+                check(stream.read()==-1){"GLB original extent changed"}
+                result.flip();result
+            }
+        }catch(_:NeedsConversion){return null}
+        if(remote!=null)check(NexusCloudOperations.inspectSelected(c,uri)==remote){"Model original changed"}
+        signal?.throwIfCanceled()
+        return DirectGlb(loaded.value,loaded.digest,budget)
+    }
+
     /** GLB conversion still needs a contiguous input. Prefer an exact-size
      * allocation to the old growing byte buffer followed by a complete copy. */
     fun bytes(c: Context, uri: Uri, limit: Int, expected: Long, md5: String, signal: CancellationSignal?): ByteArray {

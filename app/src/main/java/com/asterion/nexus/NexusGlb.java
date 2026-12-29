@@ -14,8 +14,8 @@ final class NexusGlb {
     private final ByteBuffer data;
     private final int bufferLength;
     private final NexusMesh.Builder builder=new NexusMesh.Builder();
-    private final HashSet<Integer> visiting=new HashSet<>(),visited=new HashSet<>();
-    private int nodes;
+    private final HashSet<Integer> visited=new HashSet<>();
+    private record PendingNode(int id,double[] parent){}
     private NexusGlb(JSONObject root,ByteBuffer data)throws Exception{
         this.root=root;this.data=data;
         require("2.0".equals(root.getJSONObject("asset").getString("version")),"Unsupported glTF version");
@@ -32,7 +32,7 @@ final class NexusGlb {
     private static void require(boolean valid,String message)throws IOException{if(!valid)throw new IOException(message);}
     static NexusMesh open(byte[] bytes)throws IOException{
         try{
-            require(bytes.length>=28&&bytes.length<=NexusMesh.MAX_BYTES,"GLB size invalid");
+            require(bytes.length>=28,"GLB size invalid");
             ByteBuffer input=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
             require(input.getInt()==0x46546c67&&input.getInt()==2&&input.getInt()==bytes.length,"Invalid GLB header");
             JSONObject json=null;ByteBuffer bin=null;
@@ -41,10 +41,10 @@ final class NexusGlb {
                 int length=input.getInt(),type=input.getInt();
                 require(length>=0&&length%4==0&&length<=input.remaining(),"Invalid GLB chunk size");
                 if(type==0x4e4f534a){
-                    require(json==null&&bin==null&&length<=8*1024*1024,"Invalid GLB JSON chunk");
-                    byte[] raw=new byte[length];input.get(raw);
+                    require(json==null&&bin==null&&length<=NexusGltfWorkspace.heapRoom()/6,"GLB metadata workspace exceeded");
+                    ByteBuffer raw=input.slice();raw.limit(length);input.position(input.position()+length);
                     String text=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                        .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(raw)).toString();
+                        .onUnmappableCharacter(CodingErrorAction.REPORT).decode(raw).toString();
                     json=new JSONObject(text);
                 }else if(type==0x004e4942){
                     require(json!=null&&bin==null,"Invalid GLB binary chunk");
@@ -64,7 +64,15 @@ final class NexusGlb {
     private NexusMesh scene()throws Exception{
         JSONObject scene=get("scenes",root.optInt("scene",0));
         JSONArray list=scene.getJSONArray("nodes");
-        for(int i=0;i<list.length();i++)node(list.getInt(i),identity(),0);
+        ArrayDeque<PendingNode> pending=new ArrayDeque<>();
+        double[] base=identity();
+        require(256L*list.length()<=NexusGltfWorkspace.heapRoom()/2,"Scene traversal workspace exceeded");
+        for(int i=list.length()-1;i>=0;i--)pending.push(new PendingNode(list.getInt(i),base));
+        while(!pending.isEmpty()){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("GLB cancelled");
+            PendingNode next=pending.pop();node(next.id,next.parent,pending);
+            require(256L*(pending.size()+(long)visited.size())<=NexusGltfWorkspace.heapRoom()/2,"Scene traversal workspace exceeded");
+        }
         return builder.finish();
     }
     private static double[] identity(){double[] a=new double[16];a[0]=a[5]=a[10]=a[15]=1;return a;}
@@ -99,8 +107,8 @@ final class NexusGlb {
         m[8]=(2*x*z+2*y*w)*s[2];m[9]=(2*y*z-2*x*w)*s[2];m[10]=(1-2*x*x-2*y*y)*s[2];
         m[12]=t[0];m[13]=t[1];m[14]=t[2];return m;
     }
-    private void node(int id,double[] parent,int depth)throws Exception{
-        require(depth<=64&&++nodes<=10000&&visiting.add(id)&&visited.add(id),"Cyclic or repeated scene node");
+    private void node(int id,double[] parent,ArrayDeque<PendingNode> pending)throws Exception{
+        require(visited.add(id),"Cyclic or repeated scene node");
         JSONObject n=get("nodes",id);
         require(!n.has("skin")&&!n.has("weights")&&!n.has("extensions"),"Unsupported node deformation or extension");
         double[] world=mul(parent,transform(n));
@@ -108,12 +116,13 @@ final class NexusGlb {
             JSONObject mesh=get("meshes",n.getInt("mesh"));
             require(!mesh.has("weights"),"Morph mesh unsupported");
             JSONArray primitives=mesh.getJSONArray("primitives");
-            require(primitives.length()<=10000,"Primitive limit");
             for(int i=0;i<primitives.length();i++)primitive(primitives.getJSONObject(i),world);
         }
         JSONArray children=n.optJSONArray("children");
-        if(children!=null)for(int i=0;i<children.length();i++)node(children.getInt(i),world,depth+1);
-        visiting.remove(id);
+        if(children!=null){
+            require(256L*(pending.size()+(long)visited.size()+children.length())<=NexusGltfWorkspace.heapRoom()/2,"Scene traversal workspace exceeded");
+            for(int i=children.length()-1;i>=0;i--)pending.push(new PendingNode(children.getInt(i),world));
+        }
     }
     private final class Accessor{
         final int count,start,stride,type;
@@ -124,10 +133,10 @@ final class NexusGlb {
             int width;
             if(position){
                 require(type==5126&&"VEC3".equals(a.getString("type")),"Position accessor must be float VEC3");
-                require(count<=500000,"Vertex limit");width=12;
+                width=12;
             }else{
                 require("SCALAR".equals(a.getString("type"))&&(type==5121||type==5123||type==5125),"Index format unsupported");
-                require(count<=900000,"Index limit");width=type==5121?1:type==5123?2:4;
+                width=type==5121?1:type==5123?2:4;
             }
             JSONObject view=get("bufferViews",a.getInt("bufferView"));
             require(view.getInt("buffer")==0&&!view.has("extensions"),"External/compressed buffer unsupported");
@@ -163,7 +172,8 @@ final class NexusGlb {
         Accessor positions=new Accessor(attrs.getInt("POSITION"),true);
         Accessor indices=p.has("indices")?new Accessor(p.getInt("indices"),false):null;
         int count=indices==null?positions.count:indices.count;
-        require(count%3==0&&count/3<=300000,"Triangle count invalid");
+        require(count>0&&count%3==0,"Triangle count invalid");
+        builder.reserve(0,builder.length/9L+count/3L);
         for(int i=0;i<count;i+=3){
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("GLB cancelled");
             float[] a=positions.position(indices==null?i:indices.index(i),world);

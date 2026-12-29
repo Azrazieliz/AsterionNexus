@@ -7,19 +7,24 @@ import java.io.IOException;
 
 /** Reject malformed or externally dependent GLB before passing bytes to native code. */
 final class NexusGltfAdmission {
-    record Document(JSONObject json,int offset,int length){}
+    record Document(JSONObject json,int offset,int length,long geometryBytes){}
     static void verify(byte[] bytes)throws IOException{inspect(bytes);}
     static Document inspect(byte[] bytes)throws IOException{return inspect(ByteBuffer.wrap(bytes));}
     static Document inspect(ByteBuffer input)throws IOException{
-        return inspect(input,NexusMesh.MAX_BYTES,8*1024*1024,128);
+        long heap=NexusGltfWorkspace.heapRoom();
+        return inspect(input,input.remaining(),heap/6,Math.max(input.remaining(),heap/2),Long.MAX_VALUE);
+    }
+    static Document inspectForViewer(ByteBuffer input,long maximumSource,long maximumMetadata,long renderWorkspace)throws IOException{
+        if(renderWorkspace<=0)throw new IOException("Model renderer memory workspace unavailable");
+        return inspect(input,maximumSource,maximumMetadata,renderWorkspace,renderWorkspace);
     }
     /** Qualification is an actual byte observation, not an interactive viewer
      * allocation. Use its separately granted finite evidence and metadata
      * workspace rather than the preview-only byte/texture allowances. */
     static Document inspectForQualification(ByteBuffer input,long maximumBytes,long maximumMetadataBytes)throws IOException{
-        return inspect(input,maximumBytes,maximumMetadataBytes,Integer.MAX_VALUE);
+        return inspect(input,maximumBytes,maximumMetadataBytes,maximumBytes,Long.MAX_VALUE);
     }
-    private static Document inspect(ByteBuffer input,long maximumBytes,long maximumMetadataBytes,int maximumTextures)throws IOException{
+    private static Document inspect(ByteBuffer input,long maximumBytes,long maximumMetadataBytes,long maximumAccessorBytes,long maximumGeometryBytes)throws IOException{
         try{
             ByteBuffer b=input.slice().order(ByteOrder.LITTLE_ENDIAN);
             int size=b.remaining();
@@ -36,7 +41,6 @@ final class NexusGltfAdmission {
             if(tag!=0x004e4942||binary<=0||binary%4!=0||binary!=b.remaining()||declared<=0||declared>binary||binary-declared>3)throw new IOException("GLB buffer invalid");
             JSONArray images=root.optJSONArray("images");
             if(images!=null){
-                if(images.length()>maximumTextures)throw new IOException("Texture count exceeds preview budget");
                 for(int i=0;i<images.length();i++){
                     JSONObject image=images.getJSONObject(i);
                     if(image.has("uri")||!image.has("bufferView"))throw new IOException("External textures unsupported");
@@ -48,8 +52,8 @@ final class NexusGltfAdmission {
                 long start=v.optLong("byteOffset",0),length=v.getLong("byteLength");
                 if(v.getInt("buffer")!=0||start<0||length<=0||start>declared||length>declared-start)throw new IOException("GLB buffer view invalid");
             }
-            NexusGltfStructure.verify(root,b.slice().order(ByteOrder.LITTLE_ENDIAN),declared,maximumBytes);
-            return new Document(root,b.position(),declared);
+            long geometry=NexusGltfStructure.verify(root,b.slice().order(ByteOrder.LITTLE_ENDIAN),declared,maximumAccessorBytes,maximumGeometryBytes);
+            return new Document(root,b.position(),declared,geometry);
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("Invalid GLB",e);}
     }
 }

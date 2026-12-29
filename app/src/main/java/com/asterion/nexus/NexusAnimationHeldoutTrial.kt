@@ -110,8 +110,9 @@ internal object NexusAnimationHeldoutTrial {
                     require(bytes==size&&p.hex(digest.digest())==sha);original.checkLive()
                 }
                 val budget=NexusNativeTaskOptions.sessionBudget(g.trust)
-                val query=JSONObject().put("mode","describe").put("maximumSourceBytes",size).put("maximumFrames",200000)
-                    .put("maximumPixels",1L shl 40).put("maximumFramePixels",1 shl 26).put("maximumMetadataBytes",64L shl 20).put("maximumEncodedFrameBytes",64L shl 20)
+                // Complete clock observation is limited by the actual admitted
+                // decoder workspace, not a demonstration frame count or duration.
+                val query=NexusVideoSourceLimits.forBudget(size,budget).put("mode","describe")
                 val description=NativeVideoDecode.observeOriginal(tmp,sha,mime,query,budget,signal)
                 require(description.getString("sourceSha256")==sha)
                 val source=description.getJSONObject("native");val actual=source.getInt("frameCount")

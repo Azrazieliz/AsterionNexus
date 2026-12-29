@@ -77,18 +77,45 @@ internal class NexusGltfSurvey private constructor(
 
     companion object {
         private fun JSONArray?.count()=this?.length()?:0
-        private fun texturePreview(bytes:ByteArray,start:Int,size:Int,mime:String,edge:Int,
+        private fun stream(bytes:ByteBuffer,start:Int,size:Int):java.io.InputStream{
+            require(start>=0&&size>0&&start<=bytes.limit()-size)
+            val selected=bytes.duplicate().apply{position(start);limit(start+size)}.slice()
+            return object:java.io.InputStream(){
+                override fun read():Int=if(selected.hasRemaining())selected.get().toInt() and 255 else -1
+                override fun read(b:ByteArray,off:Int,len:Int):Int{
+                    if(len==0)return 0
+                    if(!selected.hasRemaining())return -1
+                    return minOf(len,selected.remaining()).also{selected.get(b,off,it)}
+                }
+                override fun skip(n:Long):Long=minOf(n.coerceAtLeast(0L),selected.remaining().toLong()).also{
+                    selected.position(selected.position()+it.toInt())
+                }
+                override fun available()=selected.remaining()
+            }
+        }
+        private fun texturePreview(bytes:ByteBuffer,start:Int,size:Int,mime:String,edge:Int,
                                    charge:(Long)->Unit):Texture{
-            // Account for the decoded upload, not just the compressed PNG.
             val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
             val bitmap=mime in setOf("image/png","image/jpeg","image/webp")
             val (w,h)=if(bitmap){
-                BitmapFactory.decodeByteArray(bytes,start,size,options)
+                stream(bytes,start,size).use{BitmapFactory.decodeStream(it,null,options)}
                 options.outWidth to options.outHeight
-            }else if(mime=="image/ktx2"&&size>=28){
-                val buffer=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-                buffer.getInt(start+20) to buffer.getInt(start+24)
-            }else return Texture("Embedded image",null)
+            }else if(mime=="image/ktx2"&&size>=68){
+                val buffer=bytes.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+                // KTX 2 identifier must actually match its encoded format.
+                val magic=byteArrayOf(0xAB.toByte(),0x4B,0x54,0x58,0x20,0x32,0x30,0xBB.toByte(),0x0D,0x0A,0x1A,0x0A)
+                require(magic.indices.all{buffer.get(start+it)==magic[it]}){"Invalid KTX2 texture header"}
+                val width=buffer.getInt(start+20);val height=buffer.getInt(start+24);val levels=buffer.getInt(start+40)
+                require(width>0&&height>0&&buffer.getInt(start+28)==0&&buffer.getInt(start+32) in 0..1&&
+                    buffer.getInt(start+36)==1&&levels in 1..(32-Integer.numberOfLeadingZeros(maxOf(width,height)))){"Unsupported KTX2 texture resource dimensions"}
+                width to height
+            }else if(mime in setOf("image/vnd-ms.dds","image/dds")&&size>=128){
+                val buffer=bytes.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+                require(buffer.getInt(start)==0x20534444&&buffer.getInt(start+4)==124&&buffer.getInt(start+76)==32){"Invalid DDS header"}
+                // A single 2D surface, not an unmeasured cube/array/volume.
+                require(buffer.getInt(start+112)==0&&buffer.getInt(start+24) in 0..1&&buffer.getInt(start+84)!=0x30315844){"Unsupported DDS upload layout"}
+                buffer.getInt(start+16) to buffer.getInt(start+12)
+            }else throw java.io.IOException("Texture native upload extent unavailable: "+mime)
             require(w>0&&h>0){"Invalid encoded texture extent"}
             charge(Math.multiplyExact(w.toLong(),h.toLong()))
             val label="${w}×${h} "+mime.substringAfter('/').uppercase(Locale.ROOT)
@@ -96,26 +123,24 @@ internal class NexusGltfSurvey private constructor(
             var sample=1
             while(maxOf(w,h).toLong()>edge.toLong()*sample&&sample<(1 shl 29))sample*=2
             options.inJustDecodeBounds=false;options.inSampleSize=sample;options.inScaled=false
-            return Texture(label,BitmapFactory.decodeByteArray(bytes,start,size,options))
+            return Texture(label,stream(bytes,start,size).use{BitmapFactory.decodeStream(it,null,options)})
         }
-        fun read(doc:NexusGltfAdmission.Document,bytes:ByteArray,signal:CancellationSignal):NexusGltfSurvey{
+        fun read(doc:NexusGltfAdmission.Document,bytes:ByteBuffer,signal:CancellationSignal,renderBudget:Long):NexusGltfSurvey{
             val root=doc.json()
             val images=root.optJSONArray("images")
             val views=root.optJSONArray("bufferViews")
-            val runtime=Runtime.getRuntime()
-            val free=runtime.maxMemory()-runtime.totalMemory()+runtime.freeMemory()
-            val available=(free-maxOf(16L shl 20,runtime.maxMemory()/8)-bytes.size).coerceAtLeast(0L)
+            val available=NexusGltfWorkspace.heapRoom()
             val edge=minOf(256,sqrt((available/64.0/maxOf(1,images.count()))/4.0).toInt())
-            var remaining=available
+            var remaining=(renderBudget-doc.geometryBytes()).coerceAtLeast(0L)
             val samples=List(images.count()){index->
                 signal.throwIfCanceled()
                 val image=checkNotNull(images).getJSONObject(index)
                 val view=checkNotNull(views).getJSONObject(image.getInt("bufferView"))
                 texturePreview(bytes,doc.offset()+view.optInt("byteOffset",0),
                     view.getInt("byteLength"),image.getString("mimeType"),edge){pixels->
-                    // Decoded RGBA plus upload/transcode working copy.
-                    require(pixels<=remaining/8L){"Texture memory budget exceeded"}
-                    remaining-=pixels*8L
+                    // Decoded texture + GPU mip chain + upload/transcode copy.
+                    require(pixels<=remaining/12L){"Texture memory workspace exceeded"}
+                    remaining-=pixels*12L
                 }
             }
             return describe(root,samples)

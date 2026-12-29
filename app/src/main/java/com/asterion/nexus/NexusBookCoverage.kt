@@ -67,7 +67,9 @@ internal object NexusBookCoverage {
              WHEN b.chapter_count<=0 OR b.next_chapter<>b.chapter_count OR b.chapter_count<>(
                  SELECT COUNT(*) FROM chapters c JOIN book_text ON book_text.docid=c.rowid
                  WHERE c.sha=b.sha AND c.chapter>=0 AND c.chapter<b.chapter_count
-                   AND c.coverage='native_text' AND c.characters>0) THEN 'partial'
+                   AND ((c.coverage='native_text' AND c.characters>0) OR
+                    (c.coverage='certified_rendered_text' AND c.source_method='certified_comic_ocr' AND c.characters>=0) OR
+                    (c.source_method='native_projection_v1' AND c.coverage IN ('native_text','empty')))) THEN 'partial'
              WHEN EXISTS(SELECT 1 FROM chapters c WHERE c.sha=b.sha AND c.cjk_ready=0)
                OR EXISTS(SELECT 1 FROM chapters c JOIN book_plain_pending p ON p.right_id=c.rowid
                        WHERE c.sha=b.sha) THEN 'preparing'
@@ -77,9 +79,10 @@ internal object NexusBookCoverage {
             (SELECT CASE WHEN b.sha IS NULL OR COUNT(*)=1 THEN MIN(a.id)
                WHEN SUM(a.display_name=b.title)=1 THEN MIN(CASE WHEN a.display_name=b.title THEN a.id END) END
              FROM registry.locations a WHERE a.sha256=o.sha256))
-        WHERE lower(o.mime) IN ('application/pdf','text/plain','application/epub+zip',
+        WHERE (lower(o.mime) IN ('application/pdf','text/plain','application/epub+zip',
               'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
               'application/vnd.comicbook+zip','application/x-cbz','application/vnd.comicbook-rar','application/x-cbr')
+              OR (lower(o.mime) IN ('application/zip','application/x-zip-compressed') AND b.sha IS NOT NULL))
           AND EXISTS(SELECT 1 FROM registry.locations x WHERE x.sha256=o.sha256)"""
 
     private fun totals(db:SQLiteDatabase,signal:CancellationSignal):Totals{

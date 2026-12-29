@@ -66,12 +66,16 @@ final class NexusPivotStudy {
     }
 
     static Projection project(NexusGltfAdmission.Document document,byte[] original,Turn request)throws Exception{
+        return project(document,ByteBuffer.wrap(original),request);
+    }
+    static Projection project(NexusGltfAdmission.Document document,ByteBuffer input,Turn request)throws Exception{
+        ByteBuffer original=input.slice().order(ByteOrder.LITTLE_ENDIAN);
         JSONObject root=document.json();
         if(!candidate(root))return null;
         active();
         fields(root,"asset","scene","scenes","nodes","meshes","skins","materials","images","textures","buffers",
             "samplers","accessors","bufferViews");
-        check(document.offset()+document.length()==original.length);
+        check(document.offset()+document.length()==original.limit());
         JSONObject def=only(root,"meshes");
         fields(def,"name","primitives");
         JSONObject part=only(def,"primitives");
@@ -100,7 +104,7 @@ final class NexusPivotStudy {
         JSONArray access=root.getJSONArray("accessors"),views=root.getJSONArray("bufferViews");
         check(access.length()==png&&views.length()==png+1);
         int vertices=access.getJSONObject(0).getInt("count");
-        check(vertices>=3&&vertices<=original.length/12);
+        check(vertices>=3&&vertices<=original.limit()/12);
         int[] offset=new int[png+1],length=new int[png+1];
         int cursor=document.offset();
         for(int i=0;i<=png;i++){
@@ -110,7 +114,7 @@ final class NexusPivotStudy {
             check(view.getInt("buffer")==0&&view.getInt("byteOffset")==cursor-document.offset()&&cursor%4==0);
             offset[i]=cursor;
             length[i]=view.getInt("byteLength");
-            check(length[i]>0&&length[i]<=original.length-cursor);
+            check(length[i]>0&&length[i]<=original.limit()-cursor);
             cursor+=length[i];
             if(i==png)break;
             JSONObject a=access.getJSONObject(i);
@@ -130,10 +134,10 @@ final class NexusPivotStudy {
             check(shape.equals(a.getString("type"))&&component==a.getInt("componentType")&&count==a.getInt("count")&&
                 (long)width*count==length[i]);
         }
-        check(original.length-cursor<=3);
-        while(cursor<original.length)check(original[cursor++]==0);
+        check(original.limit()-cursor<=3);
+        while(cursor<original.limit())check(original.get(cursor++)==0);
 
-        ByteBuffer bin=ByteBuffer.wrap(original).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer bin=original.duplicate().order(ByteOrder.LITTLE_ENDIAN);
         int[] parents=new int[joints];Arrays.fill(parents,-1);
         double[] pivots=new double[joints*3],residual=new double[joints*3];
         Turn turn=request==null?new Turn(0,0,0,0):request;
@@ -253,7 +257,7 @@ final class NexusPivotStudy {
         display.putFloat(at+8,display.getFloat(at+8)+z);
     }
 
-    private static Projection shade(JSONObject source,JSONArray access,byte[] original,ByteBuffer bin,
+    private static Projection shade(JSONObject source,JSONArray access,ByteBuffer original,ByteBuffer bin,
             int[] offsets,int[] lengths,int indices,int png,int vertices,int sets,int[] parents,
             double[] pivots,double[] residual,boolean[] rotated,Turn turn)throws Exception{
         // Filament receives only the posed triangle/normal streams, unchanged
@@ -287,13 +291,13 @@ final class NexusPivotStudy {
         // projecting, so no second full geometry copy or second pass is needed.
         int metadata=Math.toIntExact(padded(out.toString().getBytes(StandardCharsets.UTF_8).length+256L));
         int bytes=Math.addExact(28+metadata,binary);
-        check(metadata<=8*1024*1024&&bytes<=NexusMesh.MAX_BYTES);
+        check(metadata<=NexusGltfWorkspace.heapRoom()/6&&bytes<=NexusGltfWorkspace.heapRoom()/2);
         ByteBuffer display=ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN);
         int start=28+metadata;
         display.position(start+lengths[0]+lengths[1]);
         for(int k=2;k<selected.length;k++){
             int i=selected[k];
-            display.put(original,offsets[i],lengths[i]);
+            ByteBuffer member=original.duplicate();member.position(offsets[i]);member.limit(offsets[i]+lengths[i]);display.put(member);
         }
         while(display.hasRemaining())display.put((byte)0);
 
