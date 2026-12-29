@@ -235,13 +235,13 @@ internal object NexusKnowledgeFiles {
         fun matches(row:JSONObject)=row.optString("namespace")==link.namespace&&row.optString("profile")=="K01"&&
             row.optString("revision")==link.revision&&row.optString("manifestChunk")==link.manifest
         val selected=selected(c,directory)
-        if(selected!=null&&matches(selected)){file(c,binding(selected));return selected}
+        if(selected!=null&&matches(selected)){if(NexusKnowledgeAutonomy.contradicted(c,selected,signal))return null;file(c,binding(selected));return selected}
         for(entry in directory.listFiles().orEmpty()){
             signal.throwIfCanceled()
             if(!entry.isFile||entry.canonicalFile!=entry||!entry.name.endsWith(".json")||
                 !p.sha.matches(entry.name.removeSuffix(".json")))continue
             val row=read(entry)
-            if(matches(row)){val exact=metadata(c,binding(row));file(c,binding(exact));return exact}
+            if(matches(row)){val exact=metadata(c,binding(row));if(NexusKnowledgeAutonomy.contradicted(c,exact,signal))return null;file(c,binding(exact));return exact}
         }
         return null
     }
@@ -294,7 +294,7 @@ internal object NexusKnowledgeFiles {
     fun pendingIdentification(c:Context,signal:CancellationSignal):List<JSONObject> =
         entries(c,signal).mapNotNull{row->
             signal.throwIfCanceled()
-            if(row.optString("profile")!="K01")return@mapNotNull null
+            if(row.optString("profile")!="K01"||NexusKnowledgeAutonomy.contradicted(c,row,signal))return@mapNotNull null
             val pin=binding(row)
             val stored=row.optJSONObject("identificationRegistration")
             val registration=if(stored!=null&&stored.optString("state")=="pending-k07-association"&&
@@ -1268,6 +1268,11 @@ internal object NexusKnowledgeFiles {
                     put("path",File(directory,"operative-target.asterion").path)
                     val discovery=JSONObject().put("knowledgeProducer",JSONObject().put("namespace",producer.namespace)
                         .put("revision",producer.revision).put("sha256",producer.sha).put("resultSha256",p.digest(receipt)))
+                    referenceSources?.takeIf{profile=="K01"&&it.observedLibrary}?.let{source->
+                        discovery.put("autonomousLibraryCharacter",JSONObject().put("schema","nexus.autonomous-library-character/1")
+                            .put("canonicalIdentity",source.identity).put("sourceOriginals",JSONArray(source.evidence.map{it.sha}))
+                            .put("independentlyAccepted",false))
+                    }
                     route?.mark(discovery)
                     signedCreator?.let{discovery.put("signedCreator",it.task.receipt())}
                     if(!independent)put("discovery",discovery)

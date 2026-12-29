@@ -76,6 +76,9 @@ internal object NexusCompetenceQualification {
             // No installation is attempted until every delivered signature,
             // policy and review has been verified against the open producer.
             store.attachOutcome(c,pin,envelope,diagnosis,certificate,qualification,signal)
+            // The signed receipt remains authoritative if the auxiliary
+            // observation intake is interrupted; its history is recovered.
+            runCatching{NexusSpecialistImprovement.observeDiagnosis(c,diagnosis)}
             return Outcome(qualification,diagnosis)
         }
         val certificate=raw.optJSONObject("profile")?:raw

@@ -31,8 +31,9 @@ internal object NexusLiteraryStudy {
             require(helper.writableDatabase.insertWithOnConflict("study",null,row,SQLiteDatabase.CONFLICT_REPLACE)>=0)
         }finally{helper.close()}
     }
-    /** Called only by genuine resolved book-rating ingress/backfill. Exact SHA
-     * is the normal preference work identity, not a second vote or duplicate. */
+    /** Called by genuine resolved book-rating ingress/backfill or uncertain
+     * already-owned exact Books projection supported by independent ratings
+     * elsewhere. Exact SHA is identity, not a synthetic vote. */
     fun request(c:Context,sha:String){
         require(p.sha.matches(sha))
         val db=Store(c.applicationContext)

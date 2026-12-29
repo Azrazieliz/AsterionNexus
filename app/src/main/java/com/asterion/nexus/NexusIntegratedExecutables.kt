@@ -1626,6 +1626,38 @@ internal object NexusIntegratedExecutables {
         require(revision(dir,pin.sha,pin.profile).binding==pin)
         diagnosisRecord(dir,pin.sha)
     }
+    /** Bounded historical receipt inventory. The original signed outcome
+     * was verified during attachment. This read does not re-open old giant
+     * model packages or authorize any new acquisition/promotion; a live
+     * intervention must independently replay the exact retained diagnosis. */
+    data class DiagnosisPage(val nextRetired:Int,val observations:List<JSONObject>,val live:List<NexusPrivateReviewSource.Binding>)
+    internal fun diagnosisPage(c:Context,profile:String,afterRetired:Int,limit:Int):DiagnosisPage=locked(c,profile){dir->
+        require(afterRetired>=0&&limit in 1..32)
+        val s=state(dir,profile);val held=s.optJSONArray("retainedTrials")?:JSONArray()
+        val pending=s.optJSONArray("candidates")?:JSONArray()
+        val start=afterRetired.coerceAtMost(held.length())
+        val end=(start.toLong()+limit).coerceAtMost(held.length().toLong()).toInt()
+        val active=(0 until pending.length()).map(pending::getString)
+        val ids=((start until end).map(held::getString)+active).distinct()
+        val observations=mutableListOf<JSONObject>();val live=mutableListOf<NexusPrivateReviewSource.Binding>()
+        for(sha in ids){
+            if(!p.sha.matches(sha))continue
+            // A corrupted historical receipt is not a diagnosis and cannot
+            // block later independently retained evidence in this page.
+            try{
+                val record=diagnosisRecord(dir,sha)?:continue
+                val checked=record.getJSONObject("verification")
+                require(checked.getString("schema")=="asterion.verified-learning-diagnosis/1"&&
+                    checked.getString("candidateSha256")==sha&&checked.getString("profile")==profile)
+                if(runCatching{NexusJointActivation.requireAuthority(record.getJSONObject("envelope"),s.optJSONObject("competenceAuthorities"))}.isFailure)continue
+                require(p.sha.matches(checked.getString("diagnosisDigest"))&&p.sha.matches(checked.getString("reviewDigest")))
+                observations+=checked
+                if(sha in active)live+=revision(dir,sha,profile,s).binding
+            }catch(_:Exception){observations+=JSONObject().put("schema","nexus.unreadable-diagnosis-receipt/1")
+                .put("profile",profile).put("candidateSha256",sha)}
+        }
+        DiagnosisPage(end,observations,live)
+    }
     fun attachDiagnosis(c:Context,pin:NexusPrivateReviewSource.Binding,envelope:JSONObject,verified:JSONObject,
                         signal:CancellationSignal)=locked(c,pin.profile){dir->
         val trial=revision(dir,pin.sha,pin.profile);val row=read(File(dir,pin.sha+".json"))

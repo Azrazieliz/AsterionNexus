@@ -96,7 +96,7 @@ internal object NexusCreatorPersonalVault {
         latest
     }
 
-    private fun conflict():Nothing=throw Problem("A teaching original overlaps a protected comparison. Keep learning and review material separate.")
+    private fun conflict():Nothing=throw Problem("A teaching original overlaps a protected comparison. Keep learning and review material separate.",exactBoundaryConflict=true)
     private fun checkPrior(c:Context,train:Set<String>,held:Set<String>,signal:CancellationSignal) {
         require(train.none { it in held })
         (train+held).forEach { hash(it) }
@@ -150,7 +150,10 @@ internal object NexusCreatorPersonalVault {
     }
 
     /** No document access or device prompt under these metadata locks. */
-    fun retain(c:Context,row:Record,signal:CancellationSignal)=NexusLessonCustody.enroll(c,signal) {
+    fun retain(c:Context,row:Record,signal:CancellationSignal){
+        val protection=p.digest("signed-creator-holdout:"+row.job+":"+p.digest(row.wire()))
+        NexusE08PersonalBridge.recordProtected(c,row.held,protection,confirmed=false)
+        NexusLessonCustody.enroll(c,signal) {
         NexusVisualLessonVault.enforceBoundaries(c,row.train,row.held,signal)
         checkPrior(c,row.train,row.held,signal)
         locked(c) { dir->
@@ -166,5 +169,7 @@ internal object NexusCreatorPersonalVault {
             }
             require(open(dir,row.job)==row)
         }
+        }
+        NexusE08PersonalBridge.recordProtected(c,row.held,protection)
     }
 }

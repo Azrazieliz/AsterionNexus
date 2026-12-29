@@ -55,12 +55,12 @@ internal object NexusArtworkJobs {
         .filter{it.name.endsWith(".json")}.mapNotNull{runCatching{read(c,it.name.removeSuffix(".json"))}.getOrNull()}
         .filter{it.getJSONObject("request").let{q->q.optString("project")==project.orEmpty()&&q.optString("profile","E01")==profile}}
         .maxByOrNull{it.optLong("updated")}
-    fun forOriginal(c:Context,project:String?,profile:String,initiative:String):JSONObject?{
+    fun forOriginal(c:Context,project:String?,profile:String,initiative:String,repairOf:String?=null):JSONObject?{
         require(p.uuid.matches(initiative))
         return root(c).listFiles().orEmpty().filter{it.name.endsWith(".json")}.asSequence()
             .mapNotNull{runCatching{read(c,it.name.removeSuffix(".json"))}.getOrNull()}
             .filter{it.getJSONObject("request").let{q->q.optString("project")==project.orEmpty()&&q.optString("profile","E01")==profile&&
-                q.optString("originalInitiative")==initiative}}.singleOrNull()
+                q.optString("originalInitiative")==initiative&&q.optString("originalRepairOf")==repairOf.orEmpty()}}.singleOrNull()
     }
     data class Variation(val producer:NexusPrivateReviewSource.Binding,val knowledge:List<JSONObject>,val plan:NexusArtworkPlan,
                          val grid:NexusCanvasCapacity.Grid,val width:Int,val height:Int,val seed:String,val localizerDigest:String?=null)
@@ -90,10 +90,19 @@ internal object NexusArtworkJobs {
     }
     @Synchronized fun enqueue(c:Context,pin:NexusPrivateReviewSource.Binding,selected:List<JSONObject>,w:Int,h:Int,seed:String,
                               project:String?,plan:NexusArtworkPlan,signal:CancellationSignal,variation:Variation?=null,privateReview:NexusArtworkPrivateReview.Opening?=null,
-                              originalInitiative:String?=null,originalBrief:String?=null):String{
+                              originalInitiative:String?=null,originalBrief:String?=null,originalRepairOf:String?=null):String{
         require(pin.profile in setOf("E01","E02")&&(if(privateReview==null)pin.kind=="integrated" else pin.kind=="candidate"&&privateReview.pin==pin&&variation==null))
         require((originalInitiative==null)==(originalBrief==null))
         if(originalInitiative!=null)require(p.uuid.matches(originalInitiative)&&!originalBrief.isNullOrBlank()&&privateReview==null&&variation==null)
+        originalRepairOf?.let{parentId->
+            require(p.sha.matches(parentId)&&originalInitiative!=null)
+            val parent=checkNotNull(read(c,parentId));val q=parent.getJSONObject("request")
+            require(parent.getString("state")=="blocked"&&parent.has("technicalFailure")&&q.optString("originalInitiative")==originalInitiative&&
+                q.optString("project")==project.orEmpty()&&q.getString("producer")==NexusPrivateReviewSource.uri(c,pin).toString())
+            val before=NexusSceneGoals.parse(q.getString("originalBrief"));val after=NexusSceneGoals.parse(checkNotNull(originalBrief))
+            require(p.canonical(before.getJSONArray("parts"))==p.canonical(after.getJSONArray("parts"))&&
+                p.canonical(before.getJSONArray("links"))==p.canonical(after.getJSONArray("links")))
+        }
         privateReview?.let{NexusArtworkPrivateReview.requireSame(c,it,signal)}
         NexusCanvasCapacity.pixels(w,h)
         val knowledge=JSONArray(selected.map{row->
@@ -118,6 +127,7 @@ internal object NexusArtworkJobs {
             .put("plan",requestedPlan.wire()).put("head",checkNotNull(grid.artworkHead)).put("gridWidth",grid.w).put("gridHeight",grid.h)
             .also{if(grid.packedTexture)it.put("packedTexture",true)}
         originalInitiative?.let{request.put("originalInitiative",it).put("originalBrief",checkNotNull(originalBrief))}
+        originalRepairOf?.let{request.put("originalRepairOf",it)}
         privateReview?.let{request.put("privateReviewJob",it.job).put("privateReviewGrant",it.targetGrantPin)}
         // Pin only a previously retained exact specialist. Old jobs and
         // controlled variations cannot silently acquire a later sidecar.
@@ -160,6 +170,38 @@ internal object NexusArtworkJobs {
         token?.let{require(!row.getJSONObject("request").has("privateReviewJob"));row.put("result",it)}
         privateWork?.let{require(row.getJSONObject("request").has("privateReviewJob")&&p.sha.matches(it));row.put("privateWork",it)}
         write(c,row);return true
+    }
+    @Synchronized fun technicalFailure(c:Context,id:String,generation:Long,evidence:JSONObject){
+        val row=current(c,id,generation)?:return
+        val request=row.getJSONObject("request")
+        require(request.has("originalInitiative")&&evidence.getString("schema")=="nexus.original-artwork-defect/1"&&
+            p.sha.matches(evidence.getString("rgbaSha256"))&&p.sha.matches(evidence.getString("canvasWork")))
+        val producer=NexusPrivateReviewSource.parse(c,android.net.Uri.parse(request.getString("producer")))
+        require(evidence.getString("producer")==producer.sha&&evidence.getString("revision")==producer.revision)
+        val defects=plan(request.getJSONObject("plan")).defects(evidence.getJSONObject("observed"))
+        require(defects.isNotEmpty()&&p.canonical(JSONArray(defects))==p.canonical(evidence.getJSONArray("defects")))
+        row.put("technicalFailure",p.copy(evidence));write(c,row)
+    }
+    /** A repair can be published only after the actual retained full raster
+     * resolves the native-observed blocking defect. Artistic success is
+     * deliberately not inferred from that technical recovery. */
+    @Synchronized fun verifyOriginalRepair(c:Context,id:String,generation:Long,saved:NexusIntegratedResults.Saved,signal:CancellationSignal){
+        val row=current(c,id,generation)?:throw android.os.OperationCanceledException()
+        val q=row.getJSONObject("request")
+        val parentId=q.optString("originalRepairOf").takeIf{it.isNotBlank()}?:return
+        val parent=checkNotNull(read(c,parentId))
+        val before=parent.getJSONObject("technicalFailure")
+        val exact=NexusArtworkLibrary.review(c,saved,signal).native
+        val actual=exact.getJSONObject("review")
+        val plan=plan(q.getJSONObject("plan"))
+        val earlier=plan.defects(before.getJSONObject("observed"))
+        require(earlier.isNotEmpty()&&plan.defects(actual).isEmpty()){"The actual retained candidate did not resolve the measured construction failure."}
+        require(exact.getString("originalInitiative")==q.getString("originalInitiative")&&exact.getString("executable")==before.getString("producer"))
+        row.put("technicalRepair",JSONObject().put("parentJob",parentId).put("prior",before.getString("rgbaSha256"))
+            .put("resolvedDefects",JSONArray(earlier)).put("candidate",saved.sha)
+            .put("candidateRaster",exact.getJSONObject("artworkFullRaster").getString("rgbaSha256"))
+            .put("independentQualityAccepted",false))
+        write(c,row)
     }
     fun result(c:Context,row:JSONObject):NexusIntegratedResults.Saved?{
         val token=row.optString("result").takeIf{it.isNotBlank()}?:return null
@@ -210,12 +252,19 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
         val id=inputData.getString("id")?:return Result.failure()
         val generation=inputData.getLong("generation",-1)
         val initial=NexusArtworkJobs.current(c,id,generation)?:return Result.success()
+        initial.getJSONObject("request").optString("originalInitiative").takeIf{it.isNotBlank()}?.let{initiative->
+            if(NexusOriginalInitiative.abandonedVisualJob(c,initiative)){
+                NexusArtworkJobs.update(c,id,generation,"paused","Original initiative no longer active; exact native request retained")
+                return Result.success()
+            }
+        }
         val initiative=initial.getJSONObject("request").optString("originalInitiative").takeIf{it.isNotBlank()}
         val power=initiative?.let{NexusOriginalInitiative.powerWatch(c,signal,it)}
         return try{
             setForegroundAsync(foreground(id)).get()
             if(!NexusArtworkJobs.update(c,id,generation,"running","Opening Artwork"))return Result.success()
             val q=initial.getJSONObject("request")
+            initiative?.let{NexusOriginalInitiative.checkVisualJob(c,it,id,q.getString("producer"),signal)}
             val privateReview=NexusArtworkJobs.privateOpening(c,q,signal)
             if(privateReview!=null){
                 // A sealed private review never enters Library publication.
@@ -230,7 +279,8 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             NexusArtworkJobs.result(c,initial)?.let{complete->
                 val plan=NexusArtworkJobs.plan(q.getJSONObject("plan"))
                 initiative?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
-            val delivery=NexusArtworkLibrary.publish(c,complete,signal)
+                if(q.has("originalRepairOf"))NexusArtworkJobs.verifyOriginalRepair(c,id,generation,complete,signal)
+                val delivery=NexusArtworkLibrary.publish(c,complete,signal)
                 NexusArtworkJobs.update(c,id,generation,"complete",if(delivery.cloudQueued)"${plan.outputFormat.title} saved · TeraBox sync queued" else "${plan.outputFormat.title} saved to Library",initial.getString("result"))
                 return Result.success()
             }
@@ -264,6 +314,7 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 NexusProgressiveCanvas.run(c,pin,q.optString("originalBrief").takeIf{it.isNotBlank()} ?: if(pin.profile=="E02")"Original realistic photograph" else "Original anime illustration",width,height,q.getString("seed"),knowledge,null,null,signal,
                     approved=frame,project=if(privateReview==null)project else null,artwork=plan,
                     subjectLocalizerDigest=q.optString("subjectLocalizerDigest").takeIf(p.sha::matches),
+                    originalInitiative=initiative,onTechnicalFailure=initiative?.let{{evidence:JSONObject->NexusArtworkJobs.technicalFailure(c,id,generation,evidence)}},
                     onSaved=if(privateReview==null)({saved=it})else null,privateReview=privateReview,
                     onPrivateSaved=if(privateReview!=null)({privateSaved=it})else null){message->
                     signal.throwIfCanceled()
@@ -284,6 +335,7 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             val token=NexusResultReference.save(c,complete)
             check(NexusArtworkJobs.update(c,id,generation,"running","Native artwork complete · saving to Library",token)){"Artwork paused"}
             initiative?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
+            if(q.has("originalRepairOf"))NexusArtworkJobs.verifyOriginalRepair(c,id,generation,complete,signal)
             val delivery=NexusArtworkLibrary.publish(c,complete,signal)
             NexusArtworkJobs.update(c,id,generation,"complete",if(delivery.cloudQueued)"${plan.outputFormat.title} saved · TeraBox sync queued" else "${plan.outputFormat.title} saved to Library",token)
             Result.success()

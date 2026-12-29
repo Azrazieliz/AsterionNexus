@@ -215,7 +215,7 @@ internal object NexusLiterarySemantics {
                 if(chunk.scalars>0){
                     val blank=JSONObject().put("source",sha).put("study",study).put("chapter",chapter+1).put("scalarStart",start-1)
                         .put("scalars",chunk.scalars).put("literalSha256",p.digest(chunk.literal)).put("state","blank")
-                    db.execSQL("INSERT INTO windows(study,chapter,start,body) VALUES(?,?,?,?)",arrayOf(study,chapter,start,p.canonical(blank)))
+                    db.execSQL("INSERT INTO windows(study,chapter,start,body) VALUES(?,?,?,?)",arrayOf<Any>(study,chapter,start,p.canonical(blank)))
                     body.put("blankWindows",Math.addExact(body.optLong("blankWindows"),1L))
                 }
                 if(chunk.atEnd)body.put("chapter",chapter+1).put("offset",1L).put("covered",body.optInt("covered")+1)
@@ -249,11 +249,11 @@ internal object NexusLiterarySemantics {
         write(c){db->
             // Exact category counts and cursor advance commit together. No
             // prior prediction or generated text can strengthen this record.
-            db.execSQL("INSERT INTO windows(study,chapter,start,body) VALUES(?,?,?,?)",arrayOf(study,chapter,start,p.canonical(witness)))
+            db.execSQL("INSERT INTO windows(study,chapter,start,body) VALUES(?,?,?,?)",arrayOf<Any>(study,chapter,start,p.canonical(witness)))
             observed.patterns.forEach{(category,n)->
                 val key=p.canonical(category)
                 db.execSQL("INSERT OR IGNORE INTO patterns(study,category,count) VALUES(?,?,0)",arrayOf(study,key))
-                db.execSQL("UPDATE patterns SET count=count+? WHERE study=? AND category=?",arrayOf(n,study,key))
+                db.execSQL("UPDATE patterns SET count=count+? WHERE study=? AND category=?",arrayOf<Any>(n,study,key))
             }
             body.put("claimCount",Math.addExact(body.optLong("claimCount"),observed.count))
             val field=if(observed.state=="observed")"observedWindows"else "unresolvedWindows"

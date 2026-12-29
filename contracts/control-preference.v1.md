@@ -92,3 +92,27 @@ owner observations and are optional exploratory directions, not owner-authored
 briefs or speculative acquisition authority. They suspend when evidence no
 longer supports them. Elysium can consult or correct them through this contract;
 Nexus continues independently without Control.
+
+## Ordinal owner comparisons and failure-directed improvement
+
+- `comparison`: `domain`, optional scoped `context`, `eventId` (canonical UUID),
+  `preferredEventId`, `otherEventId` (distinct exact active owner evidence
+  references returned by Nexus for actual different verified works),
+  `ownerConfirmed: true`, original `observedAt`, `expectedRevision`. Nexus
+  resolves and rechecks both exact works under the current authority; this is
+  an ordinal comparison, not a feature rating or a synthetic 0–100 score.
+  Stable replay does not add another opinion; an explicit later reversal
+  supersedes the same scoped pair. The existing retract route applies.
+- `improvement_query`: `profile` E01–E09, optional `offset`, `limit`. Returns
+  `nexus.specialist-improvement/1`, repeated specific issues from actual
+  retained independent diagnosis or ordinary typed native outcomes, distinct
+  tested work/candidate and producer counts, exact receipt references and
+  previously selected qualified intervention where applicable. These are
+  historical observed outcomes, not newly executed comparison runs. Distinct
+  outcomes are not assumed independent sample groups or proof of the same
+  cause. Unreadable retained receipts count separately. Operational blockers,
+  unverified exact criteria, no meaningful gain, true measured regression and
+  unsupported software operations remain distinct. A Control/Elysium
+  investigation proposal never grants software-change or fresh training
+  authority. The ordinary signed campaign may continue its own already
+  authorized selected intervention; no other training is started here.

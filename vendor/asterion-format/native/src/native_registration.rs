@@ -78,6 +78,48 @@ pub(super) fn derive_character_attributes(character:&Value,taxonomy:&Value,refer
 impl NativeSession{
     /// A canonical association is a reference to a real, independently signed
     /// K01 revision, not a path, label or unverifiable candidate claim.
+    pub(super) fn verify_autonomous_character_conflict(&self,request:&Value,prior:&Value,budget:&mut Budget<'_>)->Result<()>{
+        let grant=self.task_runtime.as_ref().and_then(|v|v.get("k07ConflictDemotion"))
+            .ok_or("E_PERMISSION: exact host owner-correction witness required")?;
+        let source=&request["source"];let correction=&request["correction"];
+        if grant["request"]!=*request||grant["verifiedSource"]!=*source||
+            request["operation"]!="conflict-character-association"||prior["canonicalId"]!=request["canonicalId"]||
+            prior["associationStatus"]!="associated"||!prior["character"].is_object()||
+            !["namespace","revision","object","manifestChunk","localIdentity"].iter().all(|k|prior["character"][*k]==source[*k]){
+            return Err("E_SCOPE: exact prior Character association and correction grant".into());
+        }
+        let sha=operative::field(correction,"originalSha256")?;let _:Digest=sha.parse()?;
+        let _:Digest=operative::field(correction,"reviewProof")?.parse()?;
+        let _:Digest=operative::field(correction,"sourceRevision")?.parse()?;
+        let _:Digest=operative::field(source,"sha256")?.parse()?;
+        if correction["schema"]!="nexus.owner-k01-source-correction/1"||correction["ownerConfirmed"]!=true||
+            correction["previousIdentity"]!=request["canonicalId"]||correction["subjectIndex"]!=0||
+            correction["imageId"].as_u64().unwrap_or(0)==0||correction["correctedAt"].as_u64().unwrap_or(0)==0||
+            !match correction["outcome"].as_str(){
+                Some("original-character")=>correction["correctedIdentity"].is_null(),
+                Some("different-character")=>correction["correctedIdentity"]!=prior["canonicalId"]&&
+                    correction["correctedIdentity"].as_str().is_some_and(|id|id.starts_with("CH")&&id.as_bytes().get(2).is_some_and(u8::is_ascii_digit)),
+                _=>false,
+            }{return Err("E_EVIDENCE: current owner correction does not contradict the exact Character".into());}
+        let namespace=operative::field(source,"namespace")?;let revision=operative::field(source,"revision")?;
+        let object=operative::field(source,"object")?;let reader=self.source_at(namespace,revision)?;
+        let manifest=&reader.manifest().manifest;
+        if manifest.profile!=Some(Profile::Knowledge(1))||manifest.exports.get("asterion.profile").map(|e|e.object.to_string()).as_deref()!=Some(object)||
+            source["manifestChunk"]!=reader.manifest().chunk_digest()?.to_string(){return Err("E_IDENTITY: exact retained K01 revision required".into());}
+        crate::native_storage::authorize(reader.manifest(),&self.trust,budget)?;
+        let discovery=projection(&manifest.discovery)?;let auto=&discovery["autonomousLibraryCharacter"];
+        if auto["schema"]!="nexus.autonomous-library-character/1"||auto["canonicalIdentity"]!=request["canonicalId"]||
+            auto["independentlyAccepted"]!=false||!auto["sourceOriginals"].as_array().is_some_and(|rows|rows.iter().any(|row|row==sha)){
+            return Err("E_PERMISSION: only signed, unaccepted autonomous source Character is eligible".into());
+        }
+        let profile=PackageSnapshot::new(reader).record("objects",object,budget)?.ok_or("E_MISSING: actual K01 profile")?;
+        let data=&profile["payload"]["data"];
+        if data["character"]["identity"]["canonicalForm"]!=source["localIdentity"]||
+            !data["referenceCustody"].as_array().is_some_and(|rows|rows.iter().any(|row|row["source"]==sha&&row["independentlyAccepted"]==false)){
+            return Err("E_EVIDENCE: original is not an unaccepted retained source of this K01".into());
+        }
+        Ok(())
+    }
     pub(super) fn verify_canonical_character_change(&self,prior:Option<&Value>,record:&Value,budget:&mut Budget<'_>)->Result<()>{
         if record["type"]!="taxonomy:candidate"||record["payload"]["canonicalNamespace"]!="CH"{return Ok(());}
         let payload=&record["payload"];
@@ -89,6 +131,18 @@ impl NativeSession{
         let root=self.source.record("objects",&profile.to_string(),budget)?.ok_or("E_INCOMPLETE: actual K07 profile")?;
         crate::canonical_catalog::require_local_association_authority(&root["payload"]["data"]["taxonomy"])?;
         let prior_payload=prior.map(|old|&old["payload"]);
+        if let Some(grant)=self.task_runtime.as_ref().and_then(|v|v.get("k07ConflictDemotion"))
+            .filter(|v|v["request"]["canonicalId"]==payload["canonicalId"]){
+            let prior=prior_payload.ok_or("E_EVIDENCE: prior signed Character missing")?;
+            self.verify_autonomous_character_conflict(&grant["request"],prior,budget)?;
+            let (attributes,sources)=crate::canonical_catalog::character_attributes::conflict_projection(prior)?;
+            if !target.is_null()||payload["associationStatus"]!="conflicted"||
+                payload["attributes"]!=attributes||payload["attributeSources"]!=sources||
+                !["canonicalId","identity","canonicalName","aliases","relationships","lifecycle"].iter().all(|k|prior[*k]==payload[*k]){
+                return Err("E_EVIDENCE: only contradicted Character association and its derived facts may be demoted".into());
+            }
+            return Ok(());
+        }
         let attribute_sources=payload.get("attributeSources");
         if let Some(sources)=attribute_sources{
             use crate::canonical_catalog::character_attributes as facts;

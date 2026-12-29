@@ -77,5 +77,36 @@ internal object NexusDownloadPreferenceFixture {
         val result=NexusPreferencePredictionJournal.calibration(context,journalDomain)
         check(result.groups==2&&result.forecasts==2&&result.meanAbsoluteError==40.0)
         check(result.familiarSubject.meanAbsoluteError==70.0&&result.unseenSubject.meanAbsoluteError==10.0)
+        // Actual journal/stratum route, not a handcrafted confidence flag.
+        // Synthetic fixture scores remain isolated; everyday attenuation
+        // requires independently recorded real owner feedback.
+        val familyDomain="Neutral family calibration"
+        val family=prediction.copy(rating=80,confidence=0.8,family="contextual-facets",
+            evidenceReferences=listOf("fixture-evidence"))
+        fun familyWork(i:Int):Understanding.Work{
+            val hash=java.security.MessageDigest.getInstance("SHA-256").digest("fixture-family:$i".toByteArray())
+                .joinToString(""){"%02x".format(it)}
+            return Understanding.Work(familyDomain,"sha:$hash","independent-$i")
+        }
+        check(NexusPreferencePredictionJournal.attenuation(context,familyDomain,family)==null)
+        repeat(30){i->
+            val w=familyWork(i)
+            NexusPreferencePredictionJournal.remember(context,w,family,now+10+i)
+            NexusPreferencePredictionJournal.feedback(context,w,60,"fixture-family-feedback-$i",now+50+i)
+        }
+        check(NexusPreferencePredictionJournal.attenuation(context,familyDomain,family)?.factor==0.5)
+        check(NexusPreferencePredictionJournal.attenuation(context,familyDomain,family.copy(family="interaction"))==null)
+        check(NexusPreferencePredictionJournal.attenuation(context,familyDomain,family.copy(familiarSubject=false))==null)
+        val untimed=familyWork(101)
+        NexusPreferencePredictionJournal.remember(context,untimed,family,now+30)
+        NexusPreferencePredictionJournal.feedback(context,untimed,0,"fixture-undated-owner-event",0L)
+        NexusPreferencePredictionJournal.feedback(context,untimed,100,"fixture-later-change",now+100)
+        check(NexusPreferencePredictionJournal.calibration(context,familyDomain).forecasts==30)
+        val raw=context.getDatabasePath("nexus-preference-predictions.db")
+        android.database.sqlite.SQLiteDatabase.openDatabase(raw.path,null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use{db->
+            db.rawQuery("SELECT model_family,evidence_refs FROM forecasts WHERE identity=?",arrayOf(familyWork(1).identity)).use{r->
+                check(r.moveToFirst()&&r.getString(0)=="contextual-facets"&&r.getString(1).contains("fixture-evidence"))
+            }
+        }
     }
 }

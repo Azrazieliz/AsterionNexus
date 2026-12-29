@@ -379,6 +379,13 @@ impl NativeSession{
             .is_none_or(|v|v["write"]!=true||v["request"]["operation"]!="set-character-attribute"||v["request"]["canonicalId"]!=action["canonicalId"]){
             return Err("E_PERMISSION: exact owner-selected independent K07 attribute correction".into());
         }
+        if let Some(conflict)=action.get("independentCharacterConflict"){
+            if self.task_runtime.as_ref().and_then(|v|v.get("k07ConflictDemotion"))
+                .is_none_or(|v|v["request"]!=*conflict||conflict["canonicalId"]!=action["canonicalId"]||
+                    conflict["expectedEntryDigest"]!=action["expectedEntryDigest"]||conflict["expectedCatalogRevision"]!=expected){
+                return Err("E_PERMISSION: exact owner-source Character conflict correction".into());
+            }
+        }
         if action["operation"]=="associateIndependent"&&self.task_runtime.as_ref().and_then(|v|v.get("independentK01Intake")).is_none_or(|v|v["commit"]!=true){return Err("E_PERMISSION: owner-reviewed independent K01 intake required".into());}
         if let Some(publication)=&self.publication{
             if operative::transactions::Journal::open_readonly(&publication.journal)?.current_bounded(budget)?!=publication.vector{

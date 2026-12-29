@@ -315,7 +315,7 @@ internal object NexusDownloadV11Web : Adapter {
 
     internal data class Candidate(val locator:String,val key:String,val mime:String,val sourcePage:String,val bytes:Long?,val sha:String?,
                                  val label:String?,val role:String?,val language:String?,val duration:Double?,val relativePath:String?=null,val volumeOrdinal:Int?=null,val version:String?=null,val resourceIdentity:String?=null,val requiredRelativePath:Boolean=true,
-                                 val width:Int?=null,val height:Int?=null,val observedTag:String?=null)
+                                 val width:Int?=null,val height:Int?=null,val observedTag:String?=null,val audioFacts:String?=null)
     /** HTML source children are alternative encodings of one media
      * element, not additional works. Prefer actual declared dimensions,
      * bitrate and the browser's original order when those are unavailable.
@@ -347,7 +347,8 @@ internal object NexusDownloadV11Web : Adapter {
     internal fun members(doc:Document,r:JSONObject,subjects:List<JSONObject>):List<Candidate>{
         val result=linkedMapOf<String,Candidate>()
         val locators=hashSetOf<String>()
-        fun add(raw:String?,key:String?,type:String?,name:String?,size:Long?,sha:String?,role:String?,lang:String?,seconds:Double?,relativePath:String?=null,volumeOrdinal:Int?=null,version:String?=null,resourceIdentity:String?=null,requiredRelativePath:Boolean=true){
+        val locatorKeys=hashMapOf<String,String>()
+        fun add(raw:String?,key:String?,type:String?,name:String?,size:Long?,sha:String?,role:String?,lang:String?,seconds:Double?,relativePath:String?=null,volumeOrdinal:Int?=null,version:String?=null,resourceIdentity:String?=null,requiredRelativePath:Boolean=true,audioFacts:JSONObject?=null){
             val url=raw?.let{AdaptiveProviderUrl.resolve(doc.location(),it)}?:return
             val m=mime(url,type)?:return
             if(role?.lowercase() in setOf("preview","trailer","sample","thumbnail","excerpt"))return
@@ -355,28 +356,49 @@ internal object NexusDownloadV11Web : Adapter {
             // required. A signed CDN URL is never retained in the catalogue.
             val id=key?.trim()?.takeIf{it.isNotBlank()&&!it.any(Char::isISOControl)&&(!it.contains("://")||safe(it))}?:url.takeIf(::safe)?:return
             val item=Candidate(url,id,m,doc.location(),size?.takeIf{it>0},sha?.takeIf(extentPattern::matches)?.lowercase(),
-                name,role,lang,seconds,relativePath,volumeOrdinal,version,resourceIdentity,requiredRelativePath)
+                name,role,lang,seconds,relativePath,volumeOrdinal,version,resourceIdentity,requiredRelativePath,
+                audioFacts=audioFacts?.takeIf{m.startsWith("audio/")&&it.optString("audioCreditScope")=="recording"}?.toString())
             // Distinct same-name media and cuts stay distinct. Ambiguous
             // alternative locators for the same publisher slot are retained
             // separately unless exact publisher byte digest proves equality.
-            if(!locators.add(url))return
+            if(!locators.add(url)){
+                // Repeated locator markup is not another recording. A
+                // conflicting explicit recording witness for the same
+                // locator is unresolved, never first-wins attribution.
+                val existingKey=locatorKeys[url]
+                val existing=existingKey?.let{result[it]}
+                if(existingKey!=null&&existing!=null&&existing.audioFacts!=null&&item.audioFacts!=null&&existing.audioFacts!=item.audioFacts)
+                    result[existingKey]=existing.copy(audioFacts=null)
+                return
+            }
             val prior=result[id]
-            if(prior==null)result[id]=item
+            if(prior==null){result[id]=item;locatorKeys[url]=id}
             else if(prior.locator!=item.locator&&!(prior.sha!=null&&prior.sha==item.sha)){
-                result[id+"|"+digest(item.locator)]=item.copy(key=id+"|"+digest(item.locator))
+                val alternate=id+"|"+digest(item.locator)
+                result[alternate]=item.copy(key=alternate);locatorKeys[url]=alternate
             }
         }
-        fun visit(row:JSONObject){
-            if(types(row).any{it in mediaTypes}){
+        fun visit(row:JSONObject,parentRecording:JSONObject?=null){
+            val declared=types(row)
+            val facts=audioCreditFacts(row)
+            // Only a selected MusicRecording and its exact associated
+            // AudioObject may inherit the recording witness. Album-wide
+            // metadata cannot be passed as a recording role.
+            val current=when{
+                facts.optString("audioCreditScope")=="recording"->facts
+                "MusicAlbum" in declared||"MusicRecording" in declared->null
+                else->parentRecording
+            }
+            if(declared.any{it in mediaTypes}){
                 add(opt(row,"contentUrl"),opt(row,"identifier")?:opt(row,"@id"),opt(row,"encodingFormat"),opt(row,"name"),
-                    opt(row,"contentSize")?.toLongOrNull(),opt(row,"sha256"),opt(row,"additionalType"),opt(row,"inLanguage"),duration(row),opt(row,"path"),(opt(row,"volumeNumber")?:opt(row,"position"))?.toIntOrNull()?.takeIf{it>0},opt(row,"version"),opt(row,"resourceIdentity"),row.optBoolean("requiredRelativePath",true))
+                    opt(row,"contentSize")?.toLongOrNull(),opt(row,"sha256"),opt(row,"additionalType"),opt(row,"inLanguage"),duration(row),opt(row,"path"),(opt(row,"volumeNumber")?:opt(row,"position"))?.toIntOrNull()?.takeIf{it>0},opt(row,"version"),opt(row,"resourceIdentity"),row.optBoolean("requiredRelativePath",true),current)
             }
             // Only explicitly declared members of the selected work; no
             // related/recommended works or thumbnailUrl promoted to original.
-            objects(row.opt("hasPart")).forEach(::visit)
-            objects(row.opt("associatedMedia")).forEach(::visit)
+            objects(row.opt("hasPart")).forEach{visit(it,current)}
+            objects(row.opt("associatedMedia")).forEach{visit(it,current)}
         }
-        subjects.forEach(::visit)
+        subjects.forEach{visit(it)}
         val selected=opt(r,"memberSelector")?:mediaSelector
         val selectedParents=hashSetOf<Element>()
         for(initial in doc.select(selected)){
@@ -431,6 +453,43 @@ internal object NexusDownloadV11Web : Adapter {
             else->"unknown"
         }
     }
+    /** Preserve only explicitly stated recording/release identities and
+     * attributed roles. An artist, band or album publisher never implies
+     * a vocalist. Release-wide credits are not track-specific credits. */
+    internal fun audioCreditFacts(row:JSONObject):JSONObject{
+        val kind=types(row)
+        val recording="MusicRecording" in kind
+        val release="MusicAlbum" in kind
+        val result=JSONObject()
+        if(recording==release)return result
+        val identity=if(recording)opt(row,"recordingId")?:opt(row,"isrcCode")?:opt(row,"identifier")
+            else opt(row,"releaseId")?:opt(row,"identifier")
+        identity?.let{result.put(if(recording)"recordingId"else "releaseId",it)}
+        if(recording&&identity!=null)result.put("recordingIdentityEvidence","publisher-declared")
+        fun exactNames(value:Any?):List<String> = when(value){
+            is String->listOf(value.trim()).filter(String::isNotBlank)
+            is JSONArray->List(value.length()){value.opt(it)}.flatMap(::exactNames)
+            is JSONObject->listOfNotNull(opt(value,"name"))
+            else->emptyList()
+        }
+        val people=(exactNames(row.opt("byArtist"))+exactNames(row.opt("performer"))+exactNames(row.opt("artist"))).distinct()
+        people.singleOrNull()?.let{result.put(if(recording)"artist"else "releaseArtist",it)}
+        if(people.size>1)result.put(if(recording)"artists"else "releaseArtists",JSONArray(people))
+        val records=objects(row.opt("credits")).map{it to false}+objects(row.opt("performer")).map{it to true}+
+            objects(row.opt("byArtist")).map{it to true}
+        val actual=records.mapNotNull{(credit,directPerson)->
+            val role=opt(credit,"role")?:opt(credit,"roleName")?:return@mapNotNull null
+            val explicitId=opt(credit,"artistId")
+            val nested=credit.optJSONObject("artist")?:credit.optJSONObject("byArtist")?:credit.optJSONObject("performer")
+            val person=nested?:credit.takeIf{directPerson||explicitId!=null}?:return@mapNotNull null
+            // A Role node's own @id is not an artist identity.
+            val id=explicitId?:opt(person,"artistId")?:opt(person,"id")?:opt(person,"@id")?:return@mapNotNull null
+            val name=opt(person,"name")?:opt(credit,"artist")?:return@mapNotNull null
+            JSONObject().put("artistId",id).put("name",name).put("role",role)
+        }.distinctBy{it.toString()}
+        if(actual.isNotEmpty())result.put(if(recording)"credits"else "releaseCredits",JSONArray(actual))
+        return result.put("audioCreditScope",if(recording)"recording"else "release")
+    }
     private fun info(doc:Document,selected:List<JSONObject>):JSONObject{
         val first=selected.firstOrNull()?:JSONObject()
         val creator=tagged(first,"creator")?:tagged(first,"author")?:doc.selectFirst("meta[name=author]")?.attr("content")
@@ -445,6 +504,8 @@ internal object NexusDownloadV11Web : Adapter {
         return JSONObject().put("workUrl",doc.location()).put("tags",JSONArray(tags)).apply{
             creator?.takeIf(String::isNotBlank)?.let{put("creator",it)}
             if(creditedNames.isNotEmpty())put("creditedNames",JSONArray(creditedNames))
+            val audio=audioCreditFacts(first)
+            audio.keys().forEach{field->put(field,audio.get(field))}
             cover?.let{put("cover",it)}
             duration(first)?.let{put("durationSeconds",it)}
             tagged(first,"partOfSeries")?.let{put("series",it)}
@@ -490,6 +551,10 @@ internal object NexusDownloadV11Web : Adapter {
             .put("refreshLocator",transient)
         if(source.module=="Books")c.volumeOrdinal?.let{metadata.put("volumeOrdinal",it)}
         c.label?.let{metadata.put("title",it)};c.role?.let{metadata.put("role",it)};c.language?.let{metadata.put("language",it)};c.duration?.let{metadata.put("durationSeconds",it)}
+        if(source.module=="Audio")c.audioFacts?.let{raw->
+            val facts=JSONObject(raw)
+            if(facts.optString("audioCreditScope")=="recording")facts.keys().forEach{field->metadata.put(field,facts.get(field))}
+        }
         val name=filename(c.label?.substringBeforeLast('.')?.takeIf{it.isNotBlank()}?:title,identity,extension(c.mime,c.locator))
         val relative=c.relativePath?.takeIf{path->source.module in setOf("Games","3D Assets")&&path.split('/').all{
             it.isNotBlank()&&it !in setOf(".","..")&&!it.contains(clean)&&!it.endsWith('.')

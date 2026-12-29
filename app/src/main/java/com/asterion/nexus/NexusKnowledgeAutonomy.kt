@@ -59,8 +59,11 @@ internal object NexusKnowledgeAutonomy {
         query.status(series,character).apply{
             optString("namespace").takeIf(p.uuid::matches)?.let{namespace->
                 NexusKnowledgeFiles.current(c,namespace)?.let{row->
+                    val conflict=contradicted(c,row,CancellationSignal())
                     put("revision",row.getString("revision")).put("sha256",row.getString("sha256"))
-                    put("independentDownstreamWitnesses",query.witnessCount(namespace,row.getString("revision")))
+                    put("contradicted",conflict).put("usable",!conflict)
+                    if(conflict)put("state","awaiting-correction")
+                    put("independentDownstreamWitnesses",if(conflict)0 else query.witnessCount(namespace,row.getString("revision")))
                     put("independentAdmission",row.optBoolean("independentCreatorAdmitted")||row.optBoolean("collectionIndependentlyAdmitted"))
                 }
             }
@@ -79,7 +82,7 @@ internal object NexusKnowledgeAutonomy {
             val page=NexusResultIndex.page(c,filter,cursor,32)
             for(item in page.items){
                 val row=NexusKnowledgeFiles.current(c,item.ref.id)?:continue
-                if(row.optString("directReferenceIdentity")==s.character&&row.optString("directReferenceSeries")==s.seriesName)return row
+                if(row.optString("directReferenceIdentity")==s.character&&row.optString("directReferenceSeries")==s.seriesName&&!contradicted(c,row,signal))return row
             }
             cursor=page.next
             if(cursor==null)require(!page.incomplete){"Incomplete retained Knowledge inventory"}
@@ -95,6 +98,20 @@ internal object NexusKnowledgeAutonomy {
                 require(live!=null&&live.sha==row.getString("sha")&&live.character==row.getString("character")&&
                     live.series==row.getString("series")&&original(c,live)!=null){"Autonomous study source identity or original changed"}
             }
+        }
+    }
+    /** Only initial exact signed source custody may revoke an automatic association.
+     * Studied evidence can suspend use without claiming the initial source was wrong. */
+    internal fun correction(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject?{
+        if(!row.optBoolean("autonomousLibrarySource")||row.optBoolean("independentCreatorAdmitted")||
+            row.optBoolean("collectionIndependentlyAdmitted"))return null
+        val current=NexusKnowledgeFiles.current(c,row.getString("namespace"))?:return null
+        if(current.optString("sha256")!=row.optString("sha256")||current.optBoolean("independentCreatorAdmitted")||
+            current.optBoolean("collectionIndependentlyAdmitted"))return null
+        val roots=row.optJSONArray("sourceOriginals")?:return null
+        return LocalDatabase(c).use{db->
+            val query=NexusCharacterNeeds(db)
+            (0 until roots.length()).firstNotNullOfOrNull{query.correctionWitness(roots.getString(it),row.getString("directReferenceIdentity"),signal)}
         }
     }
     internal fun contradicted(c:Context,row:JSONObject,signal:CancellationSignal):Boolean{
@@ -165,7 +182,12 @@ internal object NexusKnowledgeAutonomy {
                     return@use true
                 }
                 if(saved!=null&&contradicted(c,saved,signal)){
-                    needs.finish(need,"awaiting-correction",need.namespace,history,"Owner corrected an exact source identity",null)
+                    val witness=correction(c,saved,signal)
+                    val demoted=try{witness!=null&&NexusK07LivingIndex.conflictCharacter(c,saved,witness,signal)}
+                        catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){false}
+                    if(demoted){
+                        needs.finish(need,"rebuild-required",null,history,"Retained signed conflict; new independent originals required",0L)
+                    }else needs.finish(need,"awaiting-correction",need.namespace,history,"Owner corrected an exact source identity; signed association unresolved",15L*60*1000)
                     return@use true
                 }
                 val selected=linkedMapOf<Uri,NexusCharacterNeeds.Source>()

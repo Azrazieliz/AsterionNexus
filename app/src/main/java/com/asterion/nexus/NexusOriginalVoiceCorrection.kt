@@ -85,38 +85,43 @@ internal object NexusOriginalVoiceCorrection {
                 best=next
             }
         }
+        var silent=false;var clipped=false
         for(target in lines.indices){
             signal.throwIfCanceled()
-            if(target in tried)continue
             val before=phrase(best,target,signal)
-            if(before.nonzero!=0L&&before.clipped==0L)continue
-            val basis=JSONObject().put("initiative",initiative).put("base",best.saved.sha).put("phrase",target)
-                .put("defect",before.json())
-            val literal=lines[target].getString("text")
-            val donorResult=NexusVoicePhrases.produce(c,pin,literal,p.digest(basis),0,null,false,signal,
-                project=best.saved.project,literalText=true,originalInitiative=initiative,progress={})
-            val donor=NexusVoiceRetake.inspect(c,donorResult,signal)
-            require(donor.phrases.size==1&&donor.data.getString("scriptDigest")==p.digest(literal))
-            val after=phrase(donor,0,signal)
-            val attempt=JSONObject().put("base",best.saved.sha).put("target",target).put("originalLiteralSha256",p.digest(literal))
-                .put("before",before.json()).put("donor",address(donor.saved)).put("alternative",after.json())
-            if(improves(before,after)&&NexusVoiceRetake.matching(best,donor)){
-                val edited=NexusVoiceRetake.render(c,best,donor,target,0,signal){}
-                val exact=NexusVoiceRetake.inspect(c,edited,signal)
-                NexusVoiceRetake.verifyScopedEdit(best,exact,target,signal)
-                val delivered=phrase(exact,target,signal)
-                require(delivered==after&&improves(before,delivered)){"The actual selected replacement did not preserve the measured gain"}
-                attempt.put("improved",true).put("result",address(edited)).put("delivered",delivered.json())
-                history.put(attempt);checkpoint();best=exact
-            }else{
-                attempt.put("improved",false)
+            var retained=before
+            if(target !in tried&&(before.nonzero==0L||before.clipped>0L)){
+                val basis=JSONObject().put("initiative",initiative).put("base",best.saved.sha).put("phrase",target)
+                    .put("defect",before.json())
+                val literal=lines[target].getString("text")
+                val attempt=JSONObject().put("base",best.saved.sha).put("target",target)
+                    .put("originalLiteralSha256",p.digest(literal)).put("before",before.json()).put("improved",false)
+                var replacement:NexusVoiceRetake.Take?=null
+                try{
+                    val donorResult=NexusVoicePhrases.produce(c,pin,literal,p.digest(basis),0,null,false,signal,
+                        project=best.saved.project,literalText=true,originalInitiative=initiative,progress={})
+                    val donor=NexusVoiceRetake.inspect(c,donorResult,signal)
+                    require(donor.phrases.size==1&&donor.data.getString("scriptDigest")==p.digest(literal))
+                    val after=phrase(donor,0,signal)
+                    attempt.put("donor",address(donor.saved)).put("alternative",after.json())
+                    if(improves(before,after)&&NexusVoiceRetake.matching(best,donor)){
+                        val edited=NexusVoiceRetake.render(c,best,donor,target,0,signal){}
+                        val exact=NexusVoiceRetake.inspect(c,edited,signal)
+                        NexusVoiceRetake.verifyScopedEdit(best,exact,target,signal)
+                        val delivered=phrase(exact,target,signal)
+                        require(delivered==after&&improves(before,delivered)){"The actual selected replacement did not preserve the measured gain"}
+                        attempt.put("improved",true).put("result",address(edited)).put("delivered",delivered.json())
+                        replacement=exact;retained=delivered
+                    }
+                }catch(e:android.os.OperationCanceledException){throw e}
+                catch(e:Exception){
+                    if(signal.isCanceled||NexusResidentBudget.retryablePressure(e))throw e
+                    attempt.put("failureType",e.javaClass.simpleName)
+                }
                 history.put(attempt);checkpoint()
+                replacement?.let{best=it}
             }
-        }
-        var silent=false;var clipped=false
-        for(i in best.phrases.indices){
-            val outcome=phrase(best,i,signal)
-            silent=silent||outcome.nonzero==0L;clipped=clipped||outcome.clipped>0L
+            silent=silent||retained.nonzero==0L;clipped=clipped||retained.clipped>0L
         }
         return Result(best.saved,silent,clipped)
     }

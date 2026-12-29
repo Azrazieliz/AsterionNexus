@@ -61,6 +61,17 @@ pub(crate) fn selected_prior(prior:Option<&Value>)->Result<(Value,Value)>{
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn owner_source_conflict_preserves_independent_knowledge(){
+        let independent=json!({"HC":{"status":"known","values":["HCblue"],"evidence":["owner"]}});
+        let derived=json!({"HC":{"status":"known","values":["HCwhite"],"evidence":["K01"]},
+            "EC":{"status":"known","values":["ECgreen"],"evidence":["K01"]}});
+        let (attributes,sources)=projection(independent.clone(),derived.clone()).unwrap();
+        let old=json!({"character":{"namespace":"old"},"attributes":attributes,"attributeSources":sources});
+        let (next,custody)=conflict_projection(&old).unwrap();
+        assert_eq!(next,independent);
+        assert_eq!(custody["character"],json!({}));
+        assert_eq!(old["attributeSources"]["character"],derived);
+    }
     #[test]fn unassociated_existing_index_attributes_remain_independent(){
         let old=json!({"character":null,"attributes":{"SP":{"status":"known","values":["SPelf"],"evidence":["owner"]},
             "HC":{"status":"unknown","values":[]}}});
@@ -89,4 +100,11 @@ pub(crate) fn selected_prior(prior:Option<&Value>)->Result<(Value,Value)>{
         assert_eq!(next["HC"]["evidence"],json!(["owner","new-K01"]));
         assert!(next["EC"].is_null());assert_eq!(next["SP"],owner["SP"]);
     }
+}
+
+
+// A corrected automatic source invalidates only its imported Character facts.
+pub(crate) fn conflict_projection(previous:&Value)->Result<(Value,Value)>{
+    let (independent,_)=prior(previous)?;
+    projection(independent,json!({}))
 }

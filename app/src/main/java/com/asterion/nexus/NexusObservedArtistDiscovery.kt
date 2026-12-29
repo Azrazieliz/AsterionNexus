@@ -27,7 +27,10 @@ internal object NexusObservedArtistDiscovery {
     internal fun credit(raw:JSONObject,sourceId:String):Credit?{
         val actual=raw.optJSONObject("recordingReadback")?:return null
         val publisher=raw.optJSONObject("preferenceContext")?.optJSONObject("metadata")?:raw
-        val evidence=publisher.optJSONArray("credits")?:raw.optJSONArray("credits")?:return null
+        // A release-wide or unscoped credit is not an individual recording
+        // attribution. Keep historical unresolved metadata as a gap.
+        if(publisher.optString("audioCreditScope")!="recording")return null
+        val evidence=publisher.optJSONArray("credits")?:return null
         if(sourceId.isBlank())return null
         val vocals=(0 until evidence.length()).mapNotNull{evidence.optJSONObject(it)}.filter{
             normalize(it.optString("role")) in vocalRoles
@@ -38,6 +41,14 @@ internal object NexusObservedArtistDiscovery {
         val tagged=actual.optString("artist").trim()
         if(id.isBlank()||name.isBlank()||tagged.isBlank()||normalize(name)!=normalize(tagged))return null
         return Credit(p.digest(JSONObject().put("source",sourceId).put("performer",id)),name,normalize(performer.optString("role")))
+    }
+    internal fun recordingIdentity(raw:JSONObject):String?{
+        val context=raw.optJSONObject("preferenceContext")?.optJSONObject("metadata")?:raw
+        if(context.optString("audioCreditScope")!="recording"||
+            context.optString("recordingIdentityEvidence")!="publisher-declared")return null
+        val declared=context.optString("recordingId").trim().takeIf{it.isNotBlank()}?:return null
+        val effective=raw.optString("recordingId").trim()
+        return declared.takeIf{effective.isBlank()||effective==declared}
     }
     /** Transient discovery sources may be item-scoped. Resolve the actual
      * registered publisher URL, not a URL mentioned in media metadata. */
@@ -58,15 +69,16 @@ internal object NexusObservedArtistDiscovery {
         val actual=raw.optJSONObject("recordingReadback")?:return
         if(actual.optLong("durationMs")<=0L)return
         val context=raw.optJSONObject("preferenceContext")?.optJSONObject("metadata")?:raw
-        val recording=raw.optString("recordingId").ifBlank{context.optString("recordingId")}.trim()
-        if(recording.isBlank())return
+        val fallback=raw.optString("recordingId").ifBlank{context.optString("recordingId")}.trim()
+        if(fallback.isBlank())return
+        val recording=recordingIdentity(raw)
         val scope=publisherScope(c,sourceId)
         val proof=credit(raw,scope)
         Store(c).use{store->
-            if(proof==null){
+            if(proof==null||recording==null){
                 // Record unresolved real attribution but never combine
                 // namesakes, ensemble vocals or unidentified performers.
-                store.gap(receipt,actual.optString("artist"),sourceId,recording)
+                store.gap(receipt,actual.optString("artist"),sourceId,fallback)
                 return
             }
             val witness=JSONObject().put("artist",proof.name).put("role",proof.role).put("identity",proof.identity)
@@ -186,8 +198,7 @@ internal object NexusObservedArtistDiscovery {
         val currentCredits=currentRows.mapNotNull{(source,raw)->
             val metadata=runCatching{JSONObject(raw)}.getOrNull()?:return@mapNotNull null
             val readback=metadata.optJSONObject("recordingReadback")?:return@mapNotNull null
-            val publisher=metadata.optJSONObject("preferenceContext")?.optJSONObject("metadata")?:metadata
-            val recording=metadata.optString("recordingId").ifBlank{publisher.optString("recordingId")}
+            val recording=recordingIdentity(metadata)?:return@mapNotNull null
             val credit=credit(metadata,publisherScope(c,source))?:return@mapNotNull null
             Triple(credit,recording,readback)
         }

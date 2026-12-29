@@ -82,18 +82,33 @@ object FusionPreferenceReviewFixture {
                 var currentScore=18
                 var newer:CoreOwnerArtworkAnalysis.Selection=CoreOwnerArtworkAnalysis.Selection.Selected(
                     CoreOwnerArtworkAnalysis.Ref("d".repeat(64),2L))
+                var sharedOwner:CorePreferenceEvidence.OwnerJudgement?=null
                 val currentReview=FusionPreferenceReview(fixture,ArtworkPreferenceLearning(prefs),
                     retainedSuggestion={_,id,_,_->when(id){
                         5->FusionPreferenceReview.Suggested(25,"Current suggestion: 25/100",50,30,1,0.0,"boundary")
                         8->FusionPreferenceReview.Suggested(currentScore,"Current suggestion: $currentScore/100",50,30,1,0.0,"current:$predictionRevision")
                         else->null
-                    }},suggestionRevision={predictionRevision.toString()},selectedEdition={newer})
+                    }},suggestionRevision={predictionRevision.toString()},selectedEdition={newer},
+                    retainedOwnerJudgement={_,id,_->if(id==8)sharedOwner else null})
                 @Suppress("UNCHECKED_CAST")
                 fun currentRows()=currentReview.page(25,0,12,false,null)["suggestions"] as List<Map<String,Any>>
                 check(currentRows().map{it["image_id"]}==listOf(1,6,8))
                 val suggested=currentRows().last()
                 check(suggested["effective_score"]==18 && suggested["rating_source"]=="automatic")
                 check(currentReview.checkedDeletionImageId(suggested)==8)
+                // A manual judgement from the exact Library source beats a
+                // low predicted value before Core adopts it. The score zero
+                // is no less explicit than 78.
+                sharedOwner=CorePreferenceEvidence.OwnerJudgement(78,100L)
+                check(currentRows().map{it["image_id"]}==listOf(1,6))
+                sharedOwner=CorePreferenceEvidence.OwnerJudgement(0,200L)
+                check(currentRows().last()["effective_score"]==0&&currentRows().last()["rating_source"]=="manual")
+                // A newer explicit Core clear cannot resurrect the older
+                // Registry opinion. The independent current prediction may
+                // still be presented as a suggestion, never a manual vote.
+                db.execSQL("""UPDATE fusion_image_profiles SET metadata_json='{"precision_overall_set":false,"precision_overall_updated_at_ms":300}' WHERE image_id=8""")
+                check(currentRows().last()["effective_score"]==18&&currentRows().last()["rating_source"]=="automatic")
+                sharedOwner=null
                 currentScore=70;predictionRevision++
                 newer=CoreOwnerArtworkAnalysis.Selection.Unselected
                 check(currentRows().map{it["image_id"]}==listOf(1,6))

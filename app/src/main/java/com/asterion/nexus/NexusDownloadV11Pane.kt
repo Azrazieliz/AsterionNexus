@@ -1129,7 +1129,8 @@ private fun downloadWorkFacts(work:NexusDownloadV11Contract.Work,meta:JSONObject
         when{
             actual in 0..100->facts.add("Your rating: $actual/100")
             estimate in 0..100&&confidence.isFinite()&&confidence in 0.0..1.0->
-                facts.add("Suggested: $estimate/100 · "+(confidence*100).toInt()+"% confidence")
+                facts.add("Suggested: $estimate/100 · "+(confidence*100).toInt()+"% confidence"+
+                    if(meta.optDouble("preferenceCalibrationFactor",1.0)<1.0)" · feedback-adjusted"else "")
             meta.optBoolean("preferenceExploration")->facts.add("Exploration · rating unknown")
         }
     }else if(meta.optBoolean("preferenceExploration"))facts.add("Exploration · rating unknown")

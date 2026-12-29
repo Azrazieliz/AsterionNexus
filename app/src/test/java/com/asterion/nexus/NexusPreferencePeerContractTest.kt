@@ -30,6 +30,14 @@ class NexusPreferencePeerContractTest{
         row.remove("offset")
         assertTrue(runCatching{p.evidence(row.put("evidenceIds",org.json.JSONArray(listOf("duplicate","duplicate"))))}.isFailure)
     }
+    @Test fun comparisonIsActualScopedOrdinalChoiceNotARating(){
+        val row=JSONObject().put("schema",p.SCHEMA).put("domain","literary").put("eventId","123e4567-e89b-12d3-a456-426614174000")
+            .put("ownerConfirmed",true).put("preferredEventId","source-A").put("otherEventId","source-B")
+            .put("observedAt",200L).put("expectedRevision",7L)
+        assertEquals("source-A",p.comparison(row,300L).preferred)
+        assertTrue(runCatching{p.comparison(row.put("score",100),300L)}.isFailure)
+        row.remove("score");assertTrue(runCatching{p.comparison(row.put("otherEventId","source-A"),300L)}.isFailure)
+    }
     @Test fun skippedCalibrationHasNoJudgement(){
         val row=JSONObject().put("schema",p.SCHEMA).put("domain","artistic").put("candidateId","test").put("disposition","skipped").put("revision",4L)
         assertEquals("skipped",p.receipt(row).disposition)

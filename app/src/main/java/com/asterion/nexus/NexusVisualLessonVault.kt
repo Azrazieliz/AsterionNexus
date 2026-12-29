@@ -84,7 +84,7 @@ internal object NexusVisualLessonVault {
         fun overlaps(row: JSONObject, pins: Set<String>) = row.getString("sha256") in pins ||
             row.getJSONArray("lineage").texts().any { it in pins } ||
             (imported != null && listOf("source", "identity", "work").any { row.getString(it) in pins })
-        fun deny() : Nothing = throw Problem("An original overlaps earlier learning or review. Choose separate, previously unused originals.")
+        fun deny() : Nothing = throw Problem("An original overlaps earlier learning or review. Choose separate, previously unused originals.",exactBoundaryConflict=true)
         if (NexusLibraryLearningApproval.containsAnyTeachingSha(c, held, signal)) deny()
         val store = NexusIntegratedExecutables
         for (mode in NexusVisualIntake.Profile.entries) {
@@ -130,11 +130,11 @@ internal object NexusVisualLessonVault {
         val protected = suite.optInt("protectedCases")
         require(protected in 0..cases.length())
         if (study.any { it in used } || held.any { it in used && it !in previous })
-            throw Problem("An original has already been measured. Don’t use it as a new example or reserve.")
+            throw Problem("An original has already been measured. Don’t use it as a new example or reserve.",exactBoundaryConflict=true)
         for (i in 0 until cases.length()) {
             val sha = cases.getJSONObject(i).getString("sha256")
             if (sha in study || (sha in held && (!same || (i < protected && sha !in previous))))
-                throw Problem("This picture belongs to an independent review. Choose a separate, unused original.")
+                throw Problem("This picture belongs to an independent review. Choose a separate, unused original.",exactBoundaryConflict=true)
             if (same && suite.optBoolean("automatic") && sha !in held)
                 throw Problem("Include every frozen comparison reference in the reserve for this lesson.")
         }
@@ -156,9 +156,9 @@ internal object NexusVisualLessonVault {
         each(dir, signal) { record ->
             val reserved = record.getJSONArray("reserved").texts()
             if (reserved.any { it in study })
-                throw Problem("This original was reserved for checking results. Choose a different learning image.")
+                throw Problem("This original was reserved for checking results. Choose a different learning image.",exactBoundaryConflict=true)
             if (record.getJSONArray("study").texts().any { it in held })
-                throw Problem("A reserved original was previously selected for learning. Choose a different reserve.")
+                throw Problem("A reserved original was previously selected for learning. Choose a different reserve.",exactBoundaryConflict=true)
             // The present job cannot vouch for itself. Require an earlier
             // signed, same-profile phone exclusion under this same owner.
             if (missing.isNotEmpty() && input != null && record.getString("job") != input.pin.job &&
@@ -245,6 +245,8 @@ internal object NexusVisualLessonVault {
         val row = JSONObject().put("schema", SCHEMA).put("origin", "signed-import")
             .put("profile", intake.profile).put("job", intake.job).put("binding", intake.binding)
             .put("study", JSONArray(pins.study.sorted())).put("reserved", JSONArray(pins.reserved.sorted()))
+        if(commit)NexusE08PersonalBridge.recordProtected(c,pins.reserved,
+            p.digest("signed-visual-import:"+intake.job+":"+intake.binding),confirmed=false)
         try {
             fun inspect() {
                 creator(c, pins.study, pins.reserved, signal)
@@ -268,6 +270,8 @@ internal object NexusVisualLessonVault {
             if (intake is NexusCreatorForeground) throw NexusCreatorLessonSet.Problem(checkNotNull(e.message))
             throw e
         }
+        if(commit)NexusE08PersonalBridge.recordProtected(c,pins.reserved,
+            p.digest("signed-visual-import:"+intake.job+":"+intake.binding))
         signal.throwIfCanceled()
     }
 
@@ -277,6 +281,7 @@ internal object NexusVisualLessonVault {
         require(NexusVisualRights.hash(input.owner) == approval.trusted && input.selection.profile == recipe.profile)
         val enrolled = study(input, recipe)
         val held = recipe.reserved.toSet()
+        NexusE08PersonalBridge.recordProtected(c,held,p.digest("signed-visual-holdout:"+approval.job+":"+approval.binding),confirmed=false)
         NexusLessonCustody.enroll(c, signal) {
             // The Creator vault is always released before opening ours.
             creator(c, enrolled, held, signal)
@@ -293,6 +298,7 @@ internal object NexusVisualLessonVault {
                 write(dir, row)
             }
         }
+        NexusE08PersonalBridge.recordProtected(c,held,p.digest("signed-visual-holdout:"+approval.job+":"+approval.binding))
     }
 
     fun load(c: Context, locator: JSONObject): Approved = locked(c) { dir ->

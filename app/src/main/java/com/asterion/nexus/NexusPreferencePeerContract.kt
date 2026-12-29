@@ -18,7 +18,9 @@ internal object NexusPreferencePeerContract {
     const val OBJECTIVE_QUERY="asterion.control.preference.v1.objective_query"
     const val OBJECTIVE_MUTATE="asterion.control.preference.v1.objective_mutate"
     const val MAINTENANCE_QUERY="asterion.control.preference.v1.maintenance_query"
-    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY)
+    const val IMPROVEMENT_QUERY="asterion.control.preference.v1.improvement_query"
+    const val COMPARISON="asterion.control.preference.v1.comparison"
+    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY,IMPROVEMENT_QUERY,COMPARISON)
     private const val REQUEST_BYTES=32*1024
     const val RESPONSE_BYTES=96*1024
     private fun keys(row:JSONObject)=row.keys().asSequence().toSet()
@@ -40,6 +42,8 @@ internal object NexusPreferencePeerContract {
     data class EvidenceRequest(val scope:Scope,val ids:List<String>?)
     data class Statement(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val score:Int,val observedAt:Long,val expected:Long)
     data class Retraction(val eventId:String,val expected:Long)
+    data class Comparison(val eventId:String,val scope:Scope,val preferred:String,val other:String,val observedAt:Long,val expected:Long)
+    data class ImprovementQuery(val profile:String,val offset:Int,val limit:Int)
     data class Receipt(val candidateId:String,val scope:Scope,val disposition:String,val revision:Long)
     fun parse(raw:String):JSONObject{
         require(raw.toByteArray(Charsets.UTF_8).size in 1..REQUEST_BYTES)
@@ -72,6 +76,18 @@ internal object NexusPreferencePeerContract {
     fun retract(row:JSONObject):Retraction{
         expect(row,setOf("schema","eventId","ownerConfirmed","expectedRevision"));owner(row)
         return Retraction(id(row),integer(row,"expectedRevision",0,Long.MAX_VALUE))
+    }
+    fun comparison(row:JSONObject,now:Long):Comparison{
+        expect(row,setOf("schema","domain","eventId","ownerConfirmed","preferredEventId","otherEventId","observedAt","expectedRevision"),setOf("context"))
+        owner(row)
+        val first=text(row,"preferredEventId",256);val second=text(row,"otherEventId",256);require(first!=second)
+        return Comparison(id(row),scope(row,false),first,second,integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE))
+    }
+    fun improvement(row:JSONObject):ImprovementQuery{
+        expect(row,setOf("schema","profile"),setOf("offset","limit"))
+        val profile=text(row,"profile",3).also{require(it.matches(Regex("E0[1-9]")))}
+        return ImprovementQuery(profile,if(row.has("offset"))integer(row,"offset",0,(Int.MAX_VALUE-50).toLong()).toInt()else 0,
+            if(row.has("limit"))integer(row,"limit",1,50).toInt()else 20)
     }
     fun receipt(row:JSONObject):Receipt{
         expect(row,setOf("schema","candidateId","domain","disposition","revision"),setOf("context"))

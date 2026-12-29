@@ -22,7 +22,7 @@ internal object NexusK01IdentificationIntake {
      * independent quality acceptance was obtained. */
     fun inspect(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject{
         val pin=NexusKnowledgeFiles.binding(row)
-        require(pin.profile=="K01")
+        require(pin.profile=="K01"&&!NexusKnowledgeAutonomy.contradicted(c,row,signal)){"Contradicted automatic Character source requires resolution"}
         return NexusVisualKnowledge.read(c,pin,signal){native->
             val caps=JSONObject(native.request("""{"method":"capabilities"}"""))
             require(caps.getString("authority")=="Authorized"&&caps.getString("namespace")==pin.namespace&&

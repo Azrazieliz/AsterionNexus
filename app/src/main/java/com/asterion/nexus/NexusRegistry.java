@@ -105,8 +105,11 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_organization_review_pending ON organization_review(state,updated_at,account)");
         }
         private void createPreferenceEvidence(SQLiteDatabase db){
-            db.execSQL("CREATE TABLE IF NOT EXISTS preference_schema_state(version INTEGER PRIMARY KEY)");
-            try(Cursor c=db.rawQuery("SELECT 1 FROM preference_schema_state WHERE version=5",null)){if(c.moveToFirst())return;}
+            boolean schema=false;
+            try(Cursor c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='preference_schema_state'",null)){schema=c.moveToFirst();}
+            if(schema){try(Cursor c=db.rawQuery("SELECT 1 FROM preference_schema_state WHERE version=6",null)){if(c.moveToFirst())return;}}
+            else db.execSQL("CREATE TABLE IF NOT EXISTS preference_schema_state(version INTEGER PRIMARY KEY)");
+            createDeviceContentProofs(db);
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_owner_events(id INTEGER PRIMARY KEY AUTOINCREMENT,sha256 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -1 AND 100),observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0,UNIQUE(sha256,observed_at,score))");
             boolean retry=false;
             try(Cursor c=db.rawQuery("PRAGMA table_info(preference_owner_events)",null)){
@@ -150,7 +153,8 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX IF NOT EXISTS preference_cloud_resolved_sha ON preference_cloud_resolutions(sha,source_key)");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_migrated_exact_events(sha TEXT NOT NULL,score INTEGER NOT NULL,observed_at INTEGER NOT NULL,PRIMARY KEY(sha,score,observed_at))");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_study_cursor(domain TEXT PRIMARY KEY,cursor TEXT NOT NULL)");
-            db.execSQL("INSERT OR REPLACE INTO preference_schema_state(version) VALUES(5)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_rating_source_mime(sha TEXT NOT NULL,mime TEXT NOT NULL,PRIMARY KEY(sha,mime))");
+            db.execSQL("INSERT OR REPLACE INTO preference_schema_state(version) VALUES(6)");
         }
         private void createFileRatings(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS file_ratings(sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64),score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100),updated_at INTEGER NOT NULL)");
@@ -3929,9 +3933,12 @@ public final class NexusRegistry {
         db.execSQL("INSERT OR IGNORE INTO preference_owner_events(sha256,score,observed_at) VALUES(?,?,?)",
             new Object[]{sha,score,stamp});
     }
-    public void setFileRating(String sha,int score){setFileRating(sha,score,true);}
-    public void setKnowledgeRating(String sha,int score){setFileRating(sha,score,false);}
-    private void setFileRating(String sha,int score,boolean mediaPreference){
+    public void setFileRating(String sha,int score){setFileRating(sha,score,true,null);}
+    public void setKnowledgeRating(String sha,int score){setFileRating(sha,score,false,null);}
+    /** Exact selected local content hash + actually reported source MIME,
+     * not a title or a media-classification vote. */
+    void setObservedFileRating(String sha,int score,String mime){setFileRating(sha,score,true,mime);}
+    private void setFileRating(String sha,int score,boolean mediaPreference,String observedMime){
         requireRatingIdentity(sha);
         if(score < -1 || score > 100)throw new IllegalArgumentException("Invalid manual rating");
         Database helper=new Database(app);
@@ -3949,6 +3956,11 @@ public final class NexusRegistry {
             if(mediaPreference){
                 db.execSQL("INSERT OR REPLACE INTO preference_rating_clock(sha256,score,observed_at) VALUES(?,?,?)",new Object[]{sha,score,stamp});
                 db.delete("preference_nonmedia_ratings","sha256=?",new String[]{sha});
+                if(observedMime!=null){
+                    String type=observedMime.trim().toLowerCase(Locale.ROOT);
+                    if(type.matches("[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*"))
+                        db.execSQL("INSERT OR IGNORE INTO preference_rating_source_mime(sha,mime) VALUES(?,?)",new Object[]{sha,type});
+                }
                 enqueuePreferenceRating(db,sha,score,stamp);
             }else db.execSQL("INSERT OR IGNORE INTO preference_nonmedia_ratings(sha256) VALUES(?)",new Object[]{sha});
             db.setTransactionSuccessful();

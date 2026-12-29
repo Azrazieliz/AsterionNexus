@@ -1110,15 +1110,19 @@ internal object NexusDownloadV11Runtime {
         // touch private files. Unrelated work never waits on this lock.
         val store=NexusDownloadV11Store(c);val lost=AtomicBoolean(false)
         val lastAuthority=AtomicLong(Long.MIN_VALUE)
+        val lastCalibration=AtomicLong(Long.MIN_VALUE)
         fun currentAuthority():Boolean{
             val revision=runCatching{NexusPersonalUnderstanding.revision(c)}.getOrNull()
+            val calibration=runCatching{NexusPreferencePredictionJournal.revision(c,claim.work.module)}.getOrNull()
             // Long unchanged books and other packages need only the cheap
             // claim/objective fence on each pulse. Changed source facts are
             // independently fenced when the catalogue commits them. Audio
             // and mixed archives also reconsider live artist-follow scope.
-            val reproject=revision==null||lastAuthority.get()!=revision||claim.work.module in setOf("Audio","Torrents")
+            val reproject=revision==null||lastAuthority.get()!=revision||calibration==null||lastCalibration.get()!=calibration||
+                claim.work.module in setOf("Audio","Torrents")
             val valid=store.refreshClaimAuthority(claim,reproject)
             if(valid&&revision!=null)lastAuthority.set(revision)
+            if(valid&&calibration!=null)lastCalibration.set(calibration)
             return valid
         }
         val renewal=Executors.newSingleThreadScheduledExecutor()

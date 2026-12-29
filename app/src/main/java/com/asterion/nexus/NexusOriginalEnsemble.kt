@@ -67,7 +67,7 @@ internal object NexusOriginalEnsemble{
         })
     }
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,plan:Plan,signal:CancellationSignal,
-            progress:(String)->Unit):NexusLayeredSound.Result{
+            verifyOriginalMaster:Boolean=false,progress:(String)->Unit):NexusLayeredSound.Result{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         fun current(){signal.throwIfCanceled();require(NexusControlAssetWork.general(c,"E05")==pin){"Reopen current Sound edition."}}
         current()
@@ -141,6 +141,6 @@ internal object NexusOriginalEnsemble{
             stems+=saved;inputs+=NexusRetainedSoundMix.Layer(sound,0,level)
         }
         current();progress("Mixing all original parts on their common sample clock…")
-        return NexusLayeredSound.Result(stems,NexusRetainedSoundMix.publish(c,inputs,project,signal,voiceBalance=vocal!=null,automaticMaster=true))
+        return NexusLayeredSound.Result(stems,NexusRetainedSoundMix.publish(c,inputs,project,signal,voiceBalance=vocal!=null,automaticMaster=true,verifyOriginalMaster=verifyOriginalMaster))
     }
 }

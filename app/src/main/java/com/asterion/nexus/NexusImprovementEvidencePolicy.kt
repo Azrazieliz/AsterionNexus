@@ -1,0 +1,24 @@
+package com.asterion.nexus
+
+/** Evidence labels, not causal inference or permission to train. */
+internal object NexusImprovementEvidencePolicy {
+    fun diagnostic(reason:String,metric:String,exact:String):Boolean=
+        reason in setOf("measured_regression","no_meaningful_gain","failed_or_unverified")&&(metric.isNotEmpty()||exact.isNotEmpty())
+    fun production(code:String,operation:String):String?=when(code){
+        "native-idea-incomplete","writing-repeated-sections","writing-native-incomplete","voice-native-silent-phrase",
+        "voice-native-boundary-unresolved","audio-master-boundary-unresolved","artwork-native-construction-defect",
+        "geometry-native-local-defect-unresolved","animation-projection-gap-unresolved"->"native-output"
+        "native-software-operation-unavailable"->if(operation.isNotBlank())"software-capability" else null
+        "native-ordinary-job-blocked","native-worker-failure","geometry-native-correction-blocked",
+        "native-producer-replaced-before-dispatch","native-producer-replaced-before-completion"->"operational"
+        else->null
+    }
+    fun route(source:String,kind:String,reason:String,selectedAction:String,verifiedUnsupported:Boolean=false):String=when{
+        selectedAction.isNotBlank()->"qualified-correction-previously-selected"
+        source=="production"&&kind=="software-capability"||source=="diagnosis"&&verifiedUnsupported->"software-capability-investigation"
+        source=="production"&&kind=="operational"->"operational-blocker-investigation"
+        source=="diagnosis"&&reason=="failed_or_unverified"->"exact-criterion-unverified"
+        source=="diagnosis"&&reason=="no_meaningful_gain"->"no-meaningful-gain"
+        else->"controlled-investigation-needed"
+    }
+}

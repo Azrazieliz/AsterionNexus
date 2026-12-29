@@ -7,6 +7,7 @@ import java.security.MessageDigest
 import android.os.CancellationSignal
 import android.os.PowerManager
 import android.util.Log
+import org.json.JSONObject
 import com.azrael.pixivdumpsync.AsterionContentSuggestions
 
 /** Durable owner-event ingress. The outbox records the act of rating, not
@@ -32,7 +33,14 @@ internal object NexusPreferenceEvidence {
         val identity="sha:$sha"
         val contexts=NexusDownloadV11Store(c).use{it.workContextsForDigest(sha)}
         val selected=contexts.groupBy{it.module}.entries.singleOrNull()
-        val facts=selected?.value.orEmpty().flatMap{NexusDownloadV11Preference.facets(it.metadata)+it.title.takeIf(String::isNotBlank)?.let{title->facet("observed","title",title)}.let{listOfNotNull(it)}}
+        val facts=selected?.value.orEmpty().flatMap{context->
+            // Use the exact same scoped, sanitized publisher parser as
+            // discovery. A provider title can contain a signed request/URL;
+            // it is not an independently trustworthy preference feature.
+            val metadata=runCatching{JSONObject(context.metadata)}.getOrDefault(JSONObject())
+            if(!metadata.has("title")&&context.title.isNotBlank())metadata.put("title",context.title)
+            NexusDownloadV11Preference.facets(metadata.toString())
+        }
         val folderDomains=if(selected==null)NexusRegistry(c).retainedResultIndex().use{h->
             val places=h.readableDatabase.rawQuery("SELECT account,path FROM remote_locations WHERE sha256=? AND verified_at>0",arrayOf(sha)).use{r->
                 buildList{while(r.moveToNext())add(r.getString(0) to r.getString(1))}
@@ -42,8 +50,8 @@ internal object NexusPreferenceEvidence {
             }
         } else emptyList()
         val domain=when(core?.category){"artwork"->"Artworks";"cosplay"->"Cosplays";else->null} ?: selected?.key ?: folderDomains.singleOrNull() ?: if(contexts.map{it.module}.distinct().size>1||folderDomains.size>1)"Library" else if(core!=null)"Artworks" else NexusRegistry(c).retainedResultIndex().use{h->
-            h.readableDatabase.rawQuery("SELECT mime FROM originals WHERE sha256=? UNION SELECT mime FROM device_content_proofs WHERE sha256=?",
-                arrayOf(sha,sha)).use{r->buildSet{while(r.moveToNext())mimeDomain(r.getString(0))?.let(::add)}.singleOrNull()}
+            h.readableDatabase.rawQuery("SELECT mime FROM originals WHERE sha256=? UNION SELECT mime FROM device_content_proofs WHERE sha256=? UNION SELECT mime FROM preference_rating_source_mime WHERE sha=?",
+                arrayOf(sha,sha,sha)).use{r->buildSet{while(r.moveToNext())mimeDomain(r.getString(0))?.let(::add)}.singleOrNull()}
         } ?: "Library"
         val cohort=selected?.value.orEmpty().mapNotNull{it.cohort}.distinct().singleOrNull()?:identity
         // Canonical Core observations take priority over an obsolete publisher
@@ -81,12 +89,16 @@ internal object NexusPreferenceEvidence {
     private fun correction(c:Context,work:NexusPersonalUnderstanding.Work,id:String,time:Long){
         NexusPersonalUnderstanding.correctDescriptor(c,work,id,time)
     }
-    fun suggestion(c:Context,sha:String):String{
+    fun suggestion(c:Context,sha:String,stillCurrent:()->Boolean={true}):String{
         if(!digest.matches(sha))return "Suggested rating: unknown"
         val work=descriptor(c,sha)
         val estimate=NexusLibraryPreferenceProjection.estimate(c,work)?:return "Suggested rating: unknown"
+        check(stillCurrent()){"Selected original changed"}
         NexusPreferencePredictionJournal.remember(c,work,estimate)
-        return "Suggested personal rating: ${estimate.rating}/100 · ${estimate.support} independent examples · ${(estimate.confidence*100).toInt()}% confidence"
+        val adjustment=NexusPreferencePredictionJournal.attenuation(c,work.domain,estimate)
+        val confidence=estimate.confidence*(adjustment?.factor?:1.0)
+        val label=if(adjustment==null)"model confidence" else "calibrated confidence · ${adjustment.cohorts} independent prior outcomes"
+        return "Suggested personal rating: ${estimate.rating}/100 · ${estimate.support} independent examples · ${(confidence*100).toInt()}% $label"
     }
     @JvmStatic fun nudge(c:Context){if(c.applicationContext is android.app.Application)runCatching{NexusInitiativeWorker.nudge(c,"evidence")}}
     fun install(context:Context){
@@ -95,8 +107,10 @@ internal object NexusPreferenceEvidence {
             override fun prediction(work:CorePreferenceEvidence.Work):CorePreferenceEvidence.Prediction?{
                 val actual=descriptor(c,work.sha,work)
                 val estimate=NexusPersonalUnderstanding.predict(c,actual)?:return null
-                NexusPreferencePredictionJournal.remember(c,actual,estimate)
-                return CorePreferenceEvidence.Prediction(estimate.rating,estimate.confidence,estimate.support,estimate.revision)
+                if(estimate.confidence>=0.5)NexusPreferencePredictionJournal.remember(c,actual,estimate)
+                val calibration=NexusPreferencePredictionJournal.attenuation(c,actual.domain,estimate)
+                return CorePreferenceEvidence.Prediction(estimate.rating,estimate.confidence,estimate.support,
+                    estimate.revision,estimate.confidence*(calibration?.factor?:1.0),calibration?.cohorts)
             }
             override fun projection(work:CorePreferenceEvidence.Work):CorePreferenceEvidence.Projection{
                 val actual=descriptor(c,work.sha,work)
@@ -109,6 +123,25 @@ internal object NexusPreferenceEvidence {
             override fun changed(domain:String,since:Long,after:String,limit:Int)=
                 NexusPersonalUnderstanding.changedDependencies(c,domain,since,after,limit)
             override fun revision()=NexusPersonalUnderstanding.revision(c)
+            override fun ownerJudgement(sha:String):CorePreferenceEvidence.OwnerJudgement?{
+                if(!digest.matches(sha))return null
+                val authority=NexusPersonalUnderstanding.activeRatingEvent(c,authorityWork(sha))?.let{
+                    CorePreferenceEvidence.OwnerJudgement(it.score,it.observedAt)
+                }
+                // The exact explicit registry write (including a clear) is
+                // authoritative immediately, while its outbox is recovering.
+                // Legacy edition-inherited/Knowledge labels are not votes.
+                val local=NexusRegistry(c).retainedResultIndex().use{h->
+                    h.readableDatabase.rawQuery("""SELECT score,observed_at FROM preference_rating_clock WHERE sha256=?
+                        UNION ALL SELECT r.score,r.updated_at FROM file_ratings r WHERE r.sha256=?
+                        AND NOT EXISTS(SELECT 1 FROM content_relations x WHERE x.output_sha=r.sha256 AND x.kind IN ('book_append_supersedes','media_edition_supersedes'))
+                        AND NOT EXISTS(SELECT 1 FROM preference_nonmedia_ratings n WHERE n.sha256=r.sha256)
+                        ORDER BY 2 DESC LIMIT 1""",arrayOf(sha,sha)).use{r->
+                        if(r.moveToFirst())CorePreferenceEvidence.OwnerJudgement(r.getInt(0).takeIf{it>=0},r.getLong(1)) else null
+                    }
+                }
+                return if(local!=null&&(authority==null||local.observedAt>authority.observedAt))local else authority
+            }
             override fun nudge()=NexusPreferenceEvidence.nudge(c)
             override fun record(event:CorePreferenceEvidence.OwnerEvent)=NexusPreferenceEvidence.record(c,event.work.sha,event.score,event.time,event.dimension,descriptor(c,event.work.sha))
             override fun correct(work:CorePreferenceEvidence.Work,revision:Long,observedAt:Long){

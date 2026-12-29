@@ -21,7 +21,7 @@ class NexusObservedKnowledgeDiscoveryTest {
         .put("name",name).put("role",role).put("id",artist)
     @Test fun soleExactVocalAttributionRequired(){
         val data=JSONObject().put("recordingReadback",JSONObject().put("artist","Example Artist"))
-            .put("preferenceContext",JSONObject().put("metadata",JSONObject().put("credits",JSONArray().put(credit("Example Artist")))))
+            .put("preferenceContext",JSONObject().put("metadata",JSONObject().put("audioCreditScope","recording").put("credits",JSONArray().put(credit("Example Artist"))) ))
         val exact=NexusObservedArtistDiscovery.credit(data,"publisher:example.test")
         assertNotNull(exact)
         assertEquals("Example Artist",exact!!.name)
@@ -33,6 +33,20 @@ class NexusObservedKnowledgeDiscoveryTest {
         credits.remove(1)
         data.getJSONObject("recordingReadback").put("artist","Other credit")
         assertNull(NexusObservedArtistDiscovery.credit(data,"publisher:example.test"))
+    }
+    @Test fun distinctRecordingsNeedActualPublisherIdentityNotTranscodes(){
+        val metadata=JSONObject().put("audioCreditScope","recording").put("recordingId","real-recording")
+        val raw=JSONObject().put("preferenceContext",JSONObject().put("metadata",metadata))
+        assertNull(NexusObservedArtistDiscovery.recordingIdentity(raw))
+        metadata.put("recordingIdentityEvidence","source-member")
+        assertNull(NexusObservedArtistDiscovery.recordingIdentity(raw))
+        metadata.put("recordingIdentityEvidence","publisher-declared")
+        assertEquals("real-recording",NexusObservedArtistDiscovery.recordingIdentity(raw))
+        raw.put("recordingId","other")
+        assertNull(NexusObservedArtistDiscovery.recordingIdentity(raw))
+        raw.remove("recordingId")
+        metadata.put("audioCreditScope","release")
+        assertNull(NexusObservedArtistDiscovery.recordingIdentity(raw))
     }
     @Test fun methodologyRequiresActualProtectedPixelReadback(){
         val observed=JSONObject().put("kind","selective-transformation").put("coverage","complete-original-pixels")

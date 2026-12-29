@@ -196,7 +196,18 @@ object NexusFileDetails {
      * A remote alias is accepted only with its current authorized binding.
      * This second check is local: no network call or automatic acquisition. */
     private fun suggestion(activity:Activity,uri:Uri,identity:Target):String{
-        val id=identity.coreId?:return identity.sha?.let{NexusPreferenceEvidence.suggestion(activity,it)} ?: "Suggested rating: unknown · exact original not yet verified"
+        val id=identity.coreId?:return identity.sha?.let{sha->
+            NexusPreferenceEvidence.suggestion(activity,sha){
+                val remote=identity.remote
+                when{
+                    remote!=null->NexusCloudIdentity.knownForSelected(activity,uri,remote,allowLocalRead=false)==sha
+                    uri.authority==activity.packageName+".library"->NexusLibraryProvider.selectedOriginal(activity,uri).sha256==sha
+                    else->(activity as? NexusReaderActivity)?.openedRatingRevision(uri)?.let{
+                        it==NexusDeviceRevision.read(activity.applicationContext,uri)
+                    }?:true
+                }
+            }
+        } ?: "Suggested rating: unknown · exact original not yet verified"
         val remote=identity.remote
         val label=StandaloneRuntime.nexusRetainedRatingSuggestion(activity,id,identity.coreUri?:uri.toString())
         identity.localSource?.let{check(StandaloneRuntime.nexusRatingSource(id)==it)}
@@ -282,7 +293,8 @@ object NexusFileDetails {
         }else{
             val sha=target.sha
             if(sha!=null){
-                registry.setFileRating(sha,score)
+                val observedMime=if(target.remote==null)runCatching{activity.contentResolver.getType(uri)}.getOrNull() else null
+                registry.setObservedFileRating(sha,score,observedMime)
                 check(registry.fileRating(sha)==score){"Content rating could not be confirmed. Reopen to check."}
             }else{
                 val remote=checkNotNull(target.remote){"Stable file identity unavailable"}

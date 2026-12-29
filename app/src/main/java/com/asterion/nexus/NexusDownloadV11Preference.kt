@@ -54,48 +54,81 @@ internal object NexusDownloadV11Preference {
         if(members.isEmpty()||members.any{it.bytes==null||it.bytes<=0})return null
         return runCatching{members.fold(0L){sum,m->Math.addExact(sum,m.bytes!!)}}.getOrNull()
     }
+    private val predictionFields=listOf("preferenceMatched","preferenceAvoided","personalRating","suggestedRating",
+        "suggestedRatingConfidence","suggestedRatingRawConfidence","suggestedRatingRevision","suggestedRatingSupport","suggestedRatingReason",
+        "suggestedRatingFamily","suggestedRatingEvidenceReferences","preferenceFamiliarSubject","preferenceFamiliarCreator","preferenceFamiliarSeries",
+        "preferenceCalibrationToken","preferenceCalibrationCohorts","preferenceCalibrationRecentCohorts","preferenceCalibrationFactor")
     fun unknown(w:Work):Work{
         fun clear(raw:String)=json(raw).apply{
-            listOf("preferenceFingerprint","preferenceIdentity","preferenceCohort","preferenceDependencies","preferenceMatched","preferenceAvoided",
-                "personalRating","suggestedRating","suggestedRatingConfidence","suggestedRatingRevision","suggestedRatingSupport","suggestedRatingReason","preferenceFamiliarSubject","preferenceFamiliarCreator","preferenceFamiliarSeries")
+            (predictionFields+listOf("preferenceFingerprint","preferenceIdentity","preferenceCohort","preferenceDependencies"))
                 .forEach(::remove)
             put("preferenceProjection",SCHEMA);put("preferenceEligible",false);put("preferenceDecision","UNKNOWN")
         }.toString()
         return w.copy(metadata=clear(w.metadata),members=if(w.module=="Torrents"||w.kind=="torrent")
             w.members.map{it.copy(metadata=clear(it.metadata))}else w.members)
     }
+    private fun storedEstimate(data:JSONObject):Understanding.Estimate?{
+        if(!data.has("suggestedRating"))return null
+        fun known(key:String)=data.opt(key) as? Boolean
+        val refs=data.optJSONArray("suggestedRatingEvidenceReferences")
+        return Understanding.Estimate(data.getInt("suggestedRating"),
+            data.optDouble("suggestedRatingRawConfidence",data.getDouble("suggestedRatingConfidence")),
+            data.getLong("suggestedRatingRevision"),data.getInt("suggestedRatingSupport"),data.optString("suggestedRatingReason"),
+            refs?.let{a->List(a.length()){a.getString(it)}}.orEmpty(),
+            familiarSubject=known("preferenceFamiliarSubject"),familiarCreator=known("preferenceFamiliarCreator"),
+            familiarSeries=known("preferenceFamiliarSeries"),family=data.optString("suggestedRatingFamily").takeUnless{it.isBlank()||it=="null"})
+    }
     fun projection(c:Context,w:Work,typical:(String)->Long?,followRelevance:(Member?)->Boolean={false},
                    verifiedDigest:(Member?)->String?={null}):Work{
+        val revisions=mutableMapOf<String,Long>()
+        fun calibrationRevision(domain:String)=revisions.getOrPut(domain){NexusPreferencePredictionJournal.revision(c,domain)}
         if(w.module=="Torrents"||w.kind=="torrent"){
             return w.copy(members=w.members.map{m->
-                if(m.destinationModule==null)m else m.copy(metadata=project(c,w,m,typical(m.destinationModule),verifiedDigest(m),followRelevance(m)))
+                if(m.destinationModule==null)m else m.copy(metadata=project(c,w,m,typical(m.destinationModule),verifiedDigest(m),followRelevance(m),::calibrationRevision))
             })
         }
         if(w.module=="Unassigned")return w
-        return w.copy(metadata=project(c,w,null,typical(w.module),verifiedDigest(null),followRelevance(null)))
+        return w.copy(metadata=project(c,w,null,typical(w.module),verifiedDigest(null),followRelevance(null),::calibrationRevision))
     }
-    private fun project(c:Context,w:Work,m:Member?,typical:Long?,verifiedSha:String?,follow:Boolean):String{
+    private fun project(c:Context,w:Work,m:Member?,typical:Long?,verifiedSha:String?,follow:Boolean,
+                        calibrationRevision:(String)->Long):String{
         val d=descriptor(w,m,verifiedSha);val metadata=json(m?.metadata?:w.metadata)
         val size=bytes(if(m!=null)listOf(m)else w.members)
         val revision=Understanding.dependencyRevision(c,d)
         val fingerprint=hash(d.toString()+"\u0000"+revision+"\u0000"+size+"\u0000"+typical+"\u0000"+follow+"\u0000"+w.completeInventory)
-        if(metadata.optString("preferenceProjection")==SCHEMA&&metadata.optString("preferenceFingerprint")==fingerprint&&
-            metadata.optJSONArray("preferenceDependencies")!=null)return metadata.toString()
-        val dependencies=Understanding.dependencyTerms(c,d).sorted()
-        val actual=Understanding.ownerRating(c,d)
-        val estimate=if(actual==null)Understanding.predict(c,d)else null
+        val sameInput=metadata.optString("preferenceProjection")==SCHEMA&&metadata.optString("preferenceFingerprint")==fingerprint&&
+            metadata.optJSONArray("preferenceDependencies")!=null
+        val reusable=sameInput&&(!metadata.has("suggestedRating")||
+            metadata.has("suggestedRatingRawConfidence")&&metadata.has("suggestedRatingFamily")&&metadata.has("suggestedRatingEvidenceReferences"))
+        val dependencies=if(reusable)metadata.getJSONArray("preferenceDependencies").let{a->List(a.length()){a.getString(it)}}
+            else Understanding.dependencyTerms(c,d).sorted()
+        val actual=if(reusable)metadata.optInt("personalRating",-1).takeIf{it in 0..100}else Understanding.ownerRating(c,d)
+        val estimate=if(actual!=null)null else if(reusable)storedEstimate(metadata)else Understanding.predict(c,d)
+        val adjustment=estimate?.takeIf{it.family!=null&&it.familiarSubject!=null}?.let{
+            runCatching{NexusPreferencePredictionJournal.attenuation(c,d.domain,it,calibrationRevision(d.domain))}.getOrNull()
+        }
+        // Calibration changes only the uncertainty of the prior estimate.
+        // An unchanged model input reuses the actual original forecast and
+        // does not repeat inference merely because other feedback arrived.
+        val calibrationToken=adjustment?.let{"${it.factor}:${it.cohorts}:${it.recentCohorts}"}?:"unattenuated"
+        if(reusable&&metadata.optString("preferenceCalibrationToken")==calibrationToken)return metadata.toString()
+        val effectiveConfidence=estimate?.confidence?.times(adjustment?.factor?:1.0)
         val value=actual?.let{NexusDownloadPreferenceChoice.Value(it,1.0,true)}
-            ?:estimate?.let{NexusDownloadPreferenceChoice.Value(it.rating,it.confidence)}
+            ?:estimate?.let{NexusDownloadPreferenceChoice.Value(it.rating,checkNotNull(effectiveConfidence))}
         val choice=NexusDownloadPreferenceChoice.evaluate(NexusDownloadPreferenceChoice.Opportunity(value,size,typical,follow))
-        listOf("preferenceMatched","preferenceAvoided","personalRating","suggestedRating","suggestedRatingConfidence",
-            "suggestedRatingRevision","suggestedRatingSupport","suggestedRatingReason","preferenceFamiliarSubject","preferenceFamiliarCreator","preferenceFamiliarSeries").forEach(metadata::remove)
+        predictionFields.forEach(metadata::remove)
+        metadata.put("preferenceCalibrationToken",calibrationToken)
         if(actual!=null)metadata.put("personalRating",actual)
-        if(estimate!=null)metadata.put("suggestedRating",estimate.rating).put("suggestedRatingConfidence",estimate.confidence)
+        if(estimate!=null)metadata.put("suggestedRating",estimate.rating).put("suggestedRatingConfidence",effectiveConfidence!!)
+            .put("suggestedRatingRawConfidence",estimate.confidence)
             .put("suggestedRatingRevision",estimate.revision).put("suggestedRatingSupport",estimate.support)
-            .put("suggestedRatingReason",estimate.reason)
+            .put("suggestedRatingReason",estimate.reason).put("suggestedRatingFamily",estimate.family?:JSONObject.NULL)
+            .put("suggestedRatingEvidenceReferences",JSONArray(estimate.evidenceReferences))
             .put("preferenceFamiliarSubject",estimate.familiarSubject?:JSONObject.NULL)
             .put("preferenceFamiliarCreator",estimate.familiarCreator?:JSONObject.NULL)
             .put("preferenceFamiliarSeries",estimate.familiarSeries?:JSONObject.NULL)
+        if(adjustment!=null)metadata.put("preferenceCalibrationCohorts",adjustment.cohorts)
+            .put("preferenceCalibrationRecentCohorts",adjustment.recentCohorts).put("preferenceCalibrationFactor",adjustment.factor)
         return metadata.put("preferenceProjection",SCHEMA).put("preferenceFingerprint",fingerprint)
             .put("preferenceIdentity",d.identity).put("preferenceCohort",d.cohort)
             .put("preferenceDependencies",JSONArray(dependencies))
@@ -157,11 +190,7 @@ internal object NexusDownloadV11Preference {
         val base=descriptor(w,m)
         val d=base.copy(identity=data.optString("preferenceIdentity").ifBlank{base.identity},
             cohort=data.optString("preferenceCohort").ifBlank{base.cohort})
-        fun known(key:String)=data.opt(key) as? Boolean
-        val estimate=Understanding.Estimate(data.getInt("suggestedRating"),data.getDouble("suggestedRatingConfidence"),
-            data.getLong("suggestedRatingRevision"),data.getInt("suggestedRatingSupport"),data.optString("suggestedRatingReason"),
-            familiarSubject=known("preferenceFamiliarSubject"),familiarCreator=known("preferenceFamiliarCreator"),
-            familiarSeries=known("preferenceFamiliarSeries"))
+        val estimate=storedEstimate(data)?:return
         NexusPreferencePredictionJournal.remember(c,d,estimate)
     }
     fun recordUsed(c:Context,w:Work){

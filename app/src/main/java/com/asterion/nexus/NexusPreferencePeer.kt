@@ -58,6 +58,13 @@ internal object NexusPreferencePeer {
         return when(method){
             p.OBJECTIVE_QUERY->NexusPersistentIntent.query(c,NexusIntentContract.query(request))
             p.OBJECTIVE_MUTATE->NexusPersistentIntent.mutate(c,NexusIntentContract.mutation(request))
+            p.IMPROVEMENT_QUERY->p.improvement(request).let{NexusSpecialistImprovement.query(c,it.profile,it.offset,it.limit)}
+            p.COMPARISON->{
+                val command=p.comparison(request,System.currentTimeMillis())
+                val revision=model.recordEvidenceComparison(c,command.scope.domain,command.scope.context,command.preferred,command.other,
+                    "control:"+command.eventId,command.observedAt,command.expected)
+                JSONObject().put("revision",revision).put("eventId",command.eventId)
+            }
             p.MAINTENANCE_QUERY->NexusIntentContract.maintenance(request).let{(series,character)->
                 JSONObject().put("origin","maintenance").put("mode","maintenance")
                     .put("observed",NexusKnowledgeAutonomy.characterStatus(c,series,character))

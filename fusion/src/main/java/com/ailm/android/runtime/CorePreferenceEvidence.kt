@@ -13,18 +13,24 @@ object CorePreferenceEvidence {
         fun projection(work:Work):Projection
         fun changed(domain:String,since:Long,after:String,limit:Int):List<String>
         fun revision():Long
+        fun ownerJudgement(sha:String):OwnerJudgement?
         fun nudge()
         fun record(event:OwnerEvent)
         fun correct(work:Work,revision:Long,observedAt:Long)
     }
-    data class Prediction(val score:Int,val confidence:Double,val examples:Int,val revision:Long)
+    data class Prediction(val score:Int,val confidence:Double,val examples:Int,val revision:Long,
+        val displayedConfidence:Double=confidence,val calibrationCohorts:Int?=null)
     data class Projection(val domain:String,val terms:Set<String>,val prediction:Prediction?)
+    data class OwnerJudgement(val score:Int?,val observedAt:Long)
     @Volatile var port:Port?=null
     internal fun install(db:SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_dirty(revision INTEGER PRIMARY KEY AUTOINCREMENT,image_id INTEGER UNIQUE NOT NULL,observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_cursor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),last_id INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_events(id INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL,score INTEGER NOT NULL,observed_at INTEGER NOT NULL,dimension TEXT NOT NULL DEFAULT '',retry_after INTEGER NOT NULL DEFAULT 0,UNIQUE(sha,observed_at,dimension,score))")
-        db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_candidates(image_id INTEGER PRIMARY KEY,sha TEXT NOT NULL,domain TEXT NOT NULL,score INTEGER,confidence REAL NOT NULL,evidence_revision INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_candidates(image_id INTEGER PRIMARY KEY,sha TEXT NOT NULL,domain TEXT NOT NULL,score INTEGER,confidence REAL NOT NULL,evidence_revision INTEGER NOT NULL,owner_score INTEGER)")
+        val ownerColumn=db.rawQuery("PRAGMA table_info(core_preference_candidates)",null).use{r->var present=false;while(r.moveToNext())if(r.getString(1)=="owner_score")present=true;present}
+        if(!ownerColumn)db.execSQL("ALTER TABLE core_preference_candidates ADD COLUMN owner_score INTEGER")
+        db.execSQL("CREATE INDEX IF NOT EXISTS core_pref_owner_score ON core_preference_candidates(owner_score,image_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS core_pref_candidates_score ON core_preference_candidates(score,image_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS core_pref_candidate_domains ON core_preference_candidates(domain)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_candidate_terms(image_id INTEGER NOT NULL,domain TEXT NOT NULL,term TEXT NOT NULL,PRIMARY KEY(image_id,domain,term))")
@@ -48,7 +54,7 @@ object CorePreferenceEvidence {
                     BEGIN INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES($row.image_id); END""")
                 db.execSQL("""CREATE TRIGGER IF NOT EXISTS core_pref_${table}_${op.lowercase()} AFTER $op ON $table
                     WHEN EXISTS(SELECT 1 FROM fusion_image_profiles p WHERE p.image_id=$row.image_id AND
-                        (p.metadata_json LIKE '%"precision_overall_set":true%' OR p.metadata_json LIKE '%"precision_overall_updated_at_ms"%' OR p.metadata_json LIKE '%"rating_dimensions_updated_at_ms"%'))
+                        (replace(replace(replace(replace(p.metadata_json,' ',''),char(9),''),char(10),''),char(13),'') LIKE '%"precision_overall_set":true%' OR p.metadata_json LIKE '%"precision_overall_updated_at_ms"%' OR p.metadata_json LIKE '%"rating_dimensions_updated_at_ms"%'))
                     BEGIN
                     INSERT OR REPLACE INTO core_preference_dirty(image_id,observed_at) VALUES($row.image_id,CAST((julianday('now')-2440587.5)*86400000 AS INTEGER));
                     END""")

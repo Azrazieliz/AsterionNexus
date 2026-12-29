@@ -920,6 +920,9 @@ pub(crate) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
             if operation=="associateIndependent"{
                 if def.kind!="character"||action["changes"]["associationStatus"]!="associated"||action["changes"]["character"]["localIdentity"].as_str().is_none(){return Err("E_SCOPE: independent Character association only".into());}
                 for key in ["character","associationStatus"]{next["payload"][key]=action["changes"][key].clone();}
+                if old["payload"]["status"]=="owner-source-correction-unresolved"{
+                    next["payload"]["status"]=json!("source-reassociated");
+                }
                 let (independent,_)=character_attributes::prior(&old["payload"])?;
                 let (projection,sources)=character_attributes::projection(independent,action["changes"]["attributes"].clone())?;
                 next["payload"]["attributes"]=projection;next["payload"]["attributeSources"]=sources;
@@ -944,6 +947,17 @@ pub(crate) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
                     // term's explicit links. The previous signed entry
                     // remains available through ordinary history.
                     next["payload"]["recognitionBroader"]=edges.clone();next["payload"]["recognitionBroaderAuthority"]=json!("owner-refinement");
+                }
+                if action.get("independentCharacterConflict").is_some(){
+                    if def.kind!="character"||changes.keys().any(|key|key!="evidence")||
+                        old["payload"]["associationStatus"]!="associated"||!old["payload"]["character"].is_object(){
+                        return Err("E_SCOPE: exact retained Character conflict only".into());
+                    }
+                    let (projection,sources)=character_attributes::conflict_projection(&old["payload"])?;
+                    next["payload"]["attributes"]=projection;next["payload"]["attributeSources"]=sources;
+                    next["payload"]["character"]=Value::Null;
+                    next["payload"]["associationStatus"]=json!("conflicted");
+                    next["payload"]["status"]=json!("owner-source-correction-unresolved");
                 }
                 if let Some(change)=action.get("independentAttributeChange"){
                     if def.kind!="character"||changes.keys().any(|key|key!="evidence"){

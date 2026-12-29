@@ -340,7 +340,8 @@ internal object NexusKnowledgeQuestions {
             if(link!=null){characters+=CatalogCharacter(id,name,null,link);continue}
             // A K07 entry can precede its K01. Resolve the actual signed
             // series identity so the ordinary Creator can revalidate it.
-            if(row.optString("associationStatus") !in setOf("unassociated","unknown"))continue
+            if(row.optString("associationStatus") !in setOf("unassociated","unknown")&&
+                !(row.optString("associationStatus")=="conflicted"&&row.optString("status")=="owner-source-correction-unresolved"&&row.isNull("character")))continue
             for(code in seriesIds(row)){
                 val work=try{call("get"){q->q.put("canonicalNamespace","SE").put("canonicalId",code)}}
                     catch(e:Exception){s.throwIfCanceled();complete=false;continue}

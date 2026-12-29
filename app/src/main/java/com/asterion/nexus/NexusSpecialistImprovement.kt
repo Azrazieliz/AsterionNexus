@@ -1,0 +1,227 @@
+package com.asterion.nexus
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.os.BatteryManager
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Failure-directed improvement observes existing genuine receipts. It is not
+ * a new training campaign, an evaluator, or a new Control execution grant.
+ * Distinct tested candidates and actual work failures stay evidence, not
+ * proof of a shared cause or professional quality. */
+internal object NexusSpecialistImprovement {
+    private val p=NexusCorpusProtocol
+    private val store=NexusIntegratedExecutables
+    private class Ledger(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-specialist-improvement.db",null,1){
+        override fun onCreate(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE observations(profile TEXT NOT NULL,signature TEXT NOT NULL,source TEXT NOT NULL,event TEXT NOT NULL,producer TEXT NOT NULL,receipt TEXT NOT NULL,seen INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(profile,signature,source,event)) WITHOUT ROWID")
+            db.execSQL("CREATE INDEX issue_profile ON observations(profile,signature,producer,seen)")
+            db.execSQL("CREATE TABLE frontier(profile TEXT PRIMARY KEY,position INTEGER NOT NULL,checked INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE creative_frontier(slot INTEGER PRIMARY KEY CHECK(slot=1),updated INTEGER NOT NULL,id TEXT NOT NULL)")
+            db.execSQL("INSERT INTO creative_frontier VALUES(1,0,'')")
+            db.execSQL("CREATE TABLE unreadable(profile TEXT NOT NULL,trial TEXT NOT NULL,PRIMARY KEY(profile,trial)) WITHOUT ROWID")
+            db.execSQL("CREATE TABLE interventions(profile TEXT NOT NULL,trial TEXT NOT NULL,diagnosis TEXT NOT NULL,action TEXT NOT NULL,observed INTEGER NOT NULL,PRIMARY KEY(profile,trial,diagnosis)) WITHOUT ROWID")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported improvement observation migration")
+    }
+    private inline fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
+        val helper=Ledger(c);try{return block(helper.readableDatabase)}finally{helper.close()}
+    }
+    private inline fun <T> write(c:Context,block:(SQLiteDatabase)->T):T{
+        val helper=Ledger(c);try{val db=helper.writableDatabase;db.beginTransactionNonExclusive()
+            try{val result=block(db);db.setTransactionSuccessful();return result}finally{db.endTransaction()}
+        }finally{helper.close()}
+    }
+    private fun text(q:JSONObject,k:String):String=q.optString(k).takeIf{it.length<=256&&it.none{ch->ch.code<32}}.orEmpty()
+    private fun observation(db:SQLiteDatabase,profile:String,signature:String,source:String,event:String,producer:String,receipt:String,body:JSONObject):Boolean{
+        require(profile in store.profiles&&p.sha.matches(producer)&&p.sha.matches(signature)&&event.isNotBlank())
+        return db.insertWithOnConflict("observations",null,ContentValues().apply{
+            put("profile",profile);put("signature",signature);put("source",source);put("event",event);put("producer",producer)
+            put("receipt",receipt);put("seen",System.currentTimeMillis());put("body",p.canonical(body))
+        },SQLiteDatabase.CONFLICT_IGNORE)>=0
+    }
+    /** Actual native independent diagnosis only: unknown, unmeasured,
+     * resource-limited and uncertain comparisons are not modeled as confirmed
+     * capability defects. Exact failures and measured regressions each keep
+     * their protected capability/condition/metric scope. */
+    fun observeDiagnosis(c:Context,verified:JSONObject):Boolean{
+        require(verified.optString("schema")=="asterion.verified-learning-diagnosis/1"&&verified.optBoolean("qualificationRequired")&&!verified.optBoolean("published"))
+        val profile=verified.getString("profile");val candidate=verified.getString("candidateSha256");val baseline=verified.getString("baselineSha256")
+        val digest=verified.getString("diagnosisDigest");val review=verified.getString("reviewDigest");val contract=verified.getString("contractDigest")
+        require(listOf(candidate,baseline,digest,review,contract).all(p.sha::matches))
+        val findings=verified.getJSONArray("findings")
+        val actions=NexusLearningDiagnosis.actions(verified).map{a->
+            JSONObject().put("id",a.getString("id")).put("kind",a.getString("kind"))
+                .put("basis",a.optJSONObject("basis")?.optString("kind").orEmpty())
+                .put("supportedRoute",NexusLearningDiagnosis.executable(profile,a))
+                .put("components",a.optJSONArray("components")?:JSONArray())
+        }
+        var inserted=false
+        write(c){db->
+            for(i in 0 until findings.length()){
+                val finding=findings.getJSONObject(i)
+                if(finding.optString("kind")!="capability-comparison"||finding.optString("status") !in setOf("measured-regression","not-qualified"))continue
+                val capability=text(finding,"capability");if(capability.isEmpty())continue
+                val failures=finding.optJSONArray("failures")?:continue
+                for(j in 0 until failures.length()){
+                    val failure=failures.getJSONObject(j)
+                    val reason=text(failure,"reason");val metric=text(failure,"metric");val exact=text(failure,"exact");val condition=text(failure,"stratum")
+                    if(!NexusImprovementEvidencePolicy.diagnostic(reason,metric,exact))continue
+                    // Exact failure words are protocol fields, not private
+                    // source text. Preserve scope while refusing a guessed
+                    // cause, or repeated views of one comparison.
+                    val key=JSONObject().put("capability",capability).put("condition",condition).put("metric",metric).put("exact",exact).put("reason",reason)
+                    val body=p.copy(key).put("source","retained-independent-review").put("candidate",candidate).put("baseline",baseline)
+                        .put("diagnosis",digest).put("review",review).put("contract",contract).put("causeIdentified",false)
+                        .put("actions",JSONArray(actions)).put("findingStatus",finding.getString("status"))
+                    for(bound in listOf("lowerBound","upperBound"))failure.optDouble(bound,Double.NaN).takeIf(Double::isFinite)?.let{body.put(bound,it)}
+                    inserted=observation(db,profile,p.digest(key),"diagnosis",candidate,baseline,digest,body)||inserted
+                }
+            }
+        }
+        if(inserted)runCatching{NexusInitiativeWorker.nudge(c,"improvement")}
+        return inserted
+    }
+    private fun recordProduction(c:Context,row:JSONObject):Boolean{
+        val profile=row.optString("profile");val producer=row.optString("producerSha");val work=row.optString("workId")
+        val code=text(row,"failureCode")
+        if(profile !in store.profiles||!p.sha.matches(producer)||!p.uuid.matches(work)||code.isEmpty())return false
+        // A scheduler/network/resource failure is a separate operational
+        // observation, not an actual output deficiency.
+        val kind=NexusImprovementEvidencePolicy.production(code,text(row,"operation"))?:return false
+        val receipt=row.optString("receiptSha").takeIf(p.sha::matches)?:return false
+        val key=JSONObject().put("failureCode",code).put("failureKind",kind)
+        if(kind=="software-capability"){
+            val operation=text(row,"operation");if(operation.isEmpty())return false
+            key.put("operation",operation)
+        }
+        val body=p.copy(key).put("source","ordinary-production").put("work",work).put("producer",producer)
+            .put("producerRevision",text(row,"producerRevision")).put("causeIdentified",false)
+        if(p.sha.matches(receipt))body.put("receipt",receipt)
+        return write(c){observation(it,profile,p.digest(key),"production",work,producer,receipt,body)}
+    }
+    private fun creative(c:Context):Boolean{
+        val frontier=read(c){db->db.rawQuery("SELECT updated,id FROM creative_frontier WHERE slot=1",null).use{it.moveToFirst();it.getLong(0) to it.getString(1)}}
+        val rows=NexusOriginalInitiative.failureObservations(c,frontier.first,16,frontier.second)
+        var progress=false
+        for(row in rows){
+            progress=recordProduction(c,row)||progress
+            val stamp=row.getLong("updated");val id=row.getString("eventId")
+            write(c){it.execSQL("UPDATE creative_frontier SET updated=?,id=? WHERE slot=1 AND (updated<? OR (updated=? AND id<?))",arrayOf<Any>(stamp,id,stamp,stamp,id))}
+        }
+        return progress||rows.size==16
+    }
+    /** Existing owner-authorized charging campaign is the only autonomous
+     * intervention path here. Delivery independently replays the diagnosis,
+     * selects only a unique controlled benefit, preserves its predecessor,
+     * and waits for fresh teaching/review authority. No new campaign starts. */
+    private fun joinCampaign(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):Boolean{
+        val charging=c.getSystemService(BatteryManager::class.java)?.isCharging==true
+        if(!charging)return false
+        val id=NexusImprovementCampaign.backgroundId(c,pin.profile)?:return false
+        val before=NexusImprovementCampaign.status(c,pin.profile)?:return false
+        if(before.phase !in setOf("learning","review","selecting","comparing","monitoring"))return false
+        val retained=store.diagnosis(c,pin)?.getJSONObject("verification")?:return false
+        signal.throwIfCanceled()
+        NexusImprovementCampaign.delivered(c,pin,signal,id)?:return false
+        val after=NexusImprovementCampaign.status(c,pin.profile)?:return false
+        val basis=store.interventionSelection(c,pin.profile)
+        if(basis?.optString("trial")==pin.sha&&basis.optString("diagnosisDigest")==retained.getString("diagnosisDigest")){
+            write(c){db->db.insertWithOnConflict("interventions",null,ContentValues().apply{
+                put("profile",pin.profile);put("trial",pin.sha);put("diagnosis",retained.getString("diagnosisDigest"))
+                put("action",basis.getString("action"));put("observed",System.currentTimeMillis())
+            },SQLiteDatabase.CONFLICT_IGNORE)}
+        }
+        return before.phase!=after.phase||before.id!=after.id
+    }
+    fun advance(c:Context,signal:CancellationSignal):Boolean{
+        signal.throwIfCanceled();var changed=try{creative(c)}catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){false}
+        val pending=store.profiles.toMutableSet();var joined=false
+        // Independent profiles proceed even when one retained review is
+        // unavailable. One paged inventory per profile per activation.
+        while(pending.isNotEmpty()){
+            signal.throwIfCanceled()
+            val profile=read(c){db->pending.minByOrNull{p->db.rawQuery("SELECT checked FROM frontier WHERE profile=?",arrayOf(p)).use{if(it.moveToFirst())it.getLong(0)else 0L}}}?:break
+            pending.remove(profile)
+            val position=read(c){db->db.rawQuery("SELECT position FROM frontier WHERE profile=?",arrayOf(profile)).use{if(it.moveToFirst())it.getInt(0)else 0}}
+            var next=position
+            try{
+                val page=store.diagnosisPage(c,profile,position,8)
+                for(receipt in page.observations){
+                    signal.throwIfCanceled()
+                    if(receipt.optString("schema")=="nexus.unreadable-diagnosis-receipt/1"){
+                        write(c){db->db.insertWithOnConflict("unreadable",null,ContentValues().apply{
+                            put("profile",profile);put("trial",receipt.getString("candidateSha256"))
+                        },SQLiteDatabase.CONFLICT_IGNORE)}
+                    }else{
+                        changed=observeDiagnosis(c,receipt)||changed
+                        write(c){db->db.delete("unreadable","profile=? AND trial=?",arrayOf(profile,receipt.getString("candidateSha256")))}
+                    }
+                }
+                next=page.nextRetired
+                write(c){db->db.insertWithOnConflict("frontier",null,ContentValues().apply{
+                    put("profile",profile);put("position",next);put("checked",System.currentTimeMillis())
+                },SQLiteDatabase.CONFLICT_REPLACE)}
+                for(pin in page.live){
+                    signal.throwIfCanceled()
+                    if(joined)break
+                    try{val advanced=joinCampaign(c,pin,signal);changed=advanced||changed;joined=advanced}
+                    catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){/* Existing signed campaign owns retry/stop. */}
+                }
+            }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){/* Retain this profile frontier for exact recovery. */}
+            write(c){db->db.insertWithOnConflict("frontier",null,ContentValues().apply{
+                put("profile",profile);put("position",next);put("checked",System.currentTimeMillis())
+            },SQLiteDatabase.CONFLICT_REPLACE)}
+            changed=next>position||changed
+        }
+        return changed
+    }
+    /** Scoped evidence for Control/Elysium. Repeated distinct receipts justify
+     * investigating a capability, never an unsolicited code change. No raw
+     * media, observations from owner chats, training originals or credentials. */
+    fun query(c:Context,profile:String,offset:Int,limit:Int):JSONObject{
+        require(profile in store.profiles&&offset>=0&&limit in 1..50)
+        val rows=read(c){db->db.rawQuery("""SELECT signature,source,COUNT(DISTINCT event),COUNT(DISTINCT producer),MAX(seen) FROM observations WHERE profile=?
+            GROUP BY signature,source HAVING COUNT(DISTINCT event)>=2 ORDER BY MAX(seen) DESC,signature,source LIMIT ? OFFSET ?""",
+            arrayOf(profile,(limit+1).toString(),offset.toString())).use{r->buildList{while(r.moveToNext()){
+                add(JSONObject().put("signature",r.getString(0)).put("source",r.getString(1))
+                    .put("distinctOutcomes",r.getLong(2)).put("distinctProducers",r.getLong(3)).put("observed",r.getLong(4)))
+            }}}}
+        val current=runCatching{store.editions(c,profile).firstOrNull()?.sha}.getOrNull()
+        val output=read(c){db->rows.take(limit).map{row->
+            val key=row.getString("signature");val source=row.getString("source")
+            val evidence=db.rawQuery("SELECT body FROM observations WHERE profile=? AND signature=? AND source=? ORDER BY seen DESC,event LIMIT 8",
+                arrayOf(profile,key,source)).use{r->buildList{while(r.moveToNext())add(JSONObject(r.getString(0)))}}
+            val actual=evidence.first()
+            val selected=if(source=="diagnosis")db.rawQuery("SELECT action FROM interventions WHERE profile=? AND trial=? AND diagnosis=?",
+                arrayOf(profile,actual.getString("candidate"),actual.getString("diagnosis"))).use{if(it.moveToFirst())it.getString(0)else ""}else ""
+            val producer=if(source=="diagnosis")actual.optString("baseline")else actual.optString("producer")
+            val actions=actual.optJSONArray("actions")?:JSONArray()
+            val unsupported=(0 until actions.length()).map(actions::getJSONObject).filter{
+                it.optString("basis")=="prospectively-controlled-intervention-benefit"&&
+                    it.optString("kind") in setOf("selective-refinement","component-expansion")&&!it.optBoolean("supportedRoute")
+            }
+            // This establishes a concrete route gap, not the cause of the
+            // measured deficit. A signed independent controlled intervention
+            // exists but the ordinary application cannot execute that action.
+            val kind=NexusImprovementEvidencePolicy.route(source,actual.optString("failureKind"),actual.optString("reason"),selected,unsupported.isNotEmpty())
+            if(unsupported.isNotEmpty())row.put("unsupportedQualifiedActions",JSONArray(unsupported))
+            row.put("latestProducer",producer)
+            row.put("evidence",JSONArray(evidence)).put("route",kind).put("causeIdentified",false).put("softwareChangeAuthorized",false)
+                .put("ownerApprovalRequiredForNewTraining",true).put("currentBehaviorReverified",false)
+                .put("distinctOutcomesAreIndependentGroups",false).put("identicalCausalScopeEstablished",false)
+                .put("currentEvaluatorAuthorityReverified",false)
+                .put("recordedWholeBaselineStillCurrent",source=="diagnosis"&&current==producer)
+                .apply{if(selected.isNotBlank())put("selectedAction",selected)}
+        }}
+        val unreadable=read(c){db->db.rawQuery("SELECT COUNT(*) FROM unreadable WHERE profile=?",arrayOf(profile)).use{it.moveToFirst();it.getLong(0)}}
+        return JSONObject().put("schema","nexus.specialist-improvement/1").put("profile",profile).put("issues",JSONArray(output))
+            .put("unreadableRetainedReceipts",unreadable)
+            .put("nextOffset",if(rows.size>limit)offset+limit else JSONObject.NULL)
+    }
+}

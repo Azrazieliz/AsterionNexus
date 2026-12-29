@@ -113,6 +113,9 @@ internal object NexusArtworkLibrary {
         return Delivered(item,NexusCloudPublication.enqueueIfConnected(c,item))
     }
     fun enqueue(c:Context,saved:NexusIntegratedResults.Saved){
+        // Original jobs themselves verify recovery/correction before their
+        // ordinary Library publication. Do not race autonomous selection.
+        if(runCatching{receipt(c,saved).second.has("originalInitiative")}.getOrDefault(false))return
         val job=OneTimeWorkRequestBuilder<NexusArtworkPublicationWorker>()
             .setInputData(workDataOf("id" to saved.id,"file" to saved.file,"sha" to saved.sha,"profile" to saved.profile))
             .setConstraints(Constraints.Builder().setRequiresStorageNotLow(true).setRequiresBatteryNotLow(true).build()).build()

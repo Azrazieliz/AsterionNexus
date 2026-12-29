@@ -40,11 +40,13 @@ internal object NexusAnimationStudioJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
     }
     @Synchronized fun enqueue(c:Context,project:String?,mode:NexusAnimationStudioPlan.Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null):String{
+                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null):String{
+        require((originalInitiative==null)==(originalProducer==null))
         originalInitiative?.let{id->
             require(p.uuid.matches(id)&&mode==NexusAnimationStudioPlan.Mode.PLANNED&&plan.isNotBlank())
             read(c,id)?.let{row->val q=row.getJSONObject("request")
-                require(q.optString("originalInitiative")==id&&q.optString("originalBrief")==plan&&q.getString("project")==project.orEmpty())
+                require(q.optString("originalInitiative")==id&&q.optString("originalBrief")==plan&&q.getString("project")==project.orEmpty()&&
+                    q.getString("producer")==NexusPrivateReviewSource.uri(c,checkNotNull(originalProducer)).toString())
                 return id
             }
         }
@@ -58,6 +60,7 @@ internal object NexusAnimationStudioJobs {
         if(motionSource!=null)require(mode==NexusAnimationStudioPlan.Mode.RIG&&motionClip!!>=0&&references.isEmpty()&&
             knowledge.none{it.optString("profile")=="K06"}&&plan.isBlank()&&steps==null){"An original motion clip is the action source; remove the separate action plan, illustrations and Motion Knowledge."}
         val producer=NexusOrdinaryVisualEdition.open(c,"E04",signal)
+        if(originalProducer!=null)require(originalProducer==producer){"The frozen original Animation edition changed before admission"}
         val layout=if(authoredMotion)JSONObject().put("width",references.single().width).put("height",references.single().height).put("contextCapacity",2) else NexusVisualKnowledge.read(c,producer,signal){native->
             val info=JSONObject(native.request(JSONObject().put("method","nativeAnimationSequence").put("mode","inspect").put("studioControls",true).put("expected",producer.revision).toString()))
             require(info.getString("revision")==producer.revision&&info.getString("namespace")==producer.namespace)
@@ -141,10 +144,17 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
     override fun doWork():Result{
         val c=applicationContext;val id=inputData.getString("id")?:return Result.failure();val generation=inputData.getLong("generation",-1)
         val admitted=NexusAnimationStudioJobs.current(c,id,generation)?:return Result.success()
+        admitted.getJSONObject("request").optString("originalInitiative").takeIf{it.isNotBlank()}?.let{initiative->
+            if(NexusOriginalInitiative.abandonedVisualJob(c,initiative)){
+                NexusAnimationStudioJobs.update(c,id,generation,"paused","Original initiative no longer active; exact native request retained")
+                return Result.success()
+            }
+        }
         val background=if(admitted.getJSONObject("request").has("originalInitiative"))NexusBackgroundLearningDemand.observe(c,signal)else null
         val power=if(background!=null)NexusOriginalInitiative.powerWatch(c,signal,admitted.getJSONObject("request").getString("originalInitiative"))else null
         return try{setForegroundAsync(foreground(id)).get();NexusAnimationStudioJobs.locked(c,id){
             val row=NexusAnimationStudioJobs.current(c,id,generation)?:return@locked Result.success();val q=row.getJSONObject("request")
+            q.optString("originalInitiative").takeIf{it.isNotBlank()}?.let{NexusOriginalInitiative.checkVisualJob(c,it,id,q.getString("producer"),signal)}
             fun progress(message:String){signal.throwIfCanceled();if(!NexusAnimationStudioJobs.update(c,id,generation,"running",message))throw android.os.OperationCanceledException()}
             val pin=NexusPrivateReviewSource.parse(c,Uri.parse(q.getString("producer")));val base=NexusAnimationTakes.base(c,pin)
             fun exactKnowledge():List<JSONObject>{
@@ -225,8 +235,12 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 require(completed==key)
             }
             val result=NexusIntegratedResults.sequence(c,pin,key);require(result.take==take);NexusIntegratedResults.verify(result.file,result.saved,signal)
+            q.optString("originalInitiative").takeIf{it.isNotBlank()}?.let{id->
+                NexusOriginalInitiative.checkInitiative(c,id,signal)
+                NexusAnimationStudioJobs.update(c,row.getString("id"),generation,"complete","Native original take retained for measured correction")
+                return@locked Result.success()
+            }
             progress("Saving the completed animation to Library")
-            q.optString("originalInitiative").takeIf{it.isNotBlank()}?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
             NexusAnimationLibrary.publish(c,pin,result,NexusAnimationStudioPlan.Format.valueOf(q.getString("format")),signal)
             val rigs=if(take.shots.any{it.surface?.skin!=null||it.surface?.generalRigClip!=null}){
                 progress("Saving the reusable animated model to Library");NexusAnimationLibrary.publishRig(c,pin,result,signal,::progress)

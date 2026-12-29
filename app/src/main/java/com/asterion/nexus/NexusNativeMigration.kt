@@ -216,14 +216,16 @@ internal object NexusNativeMigration {
             }
             if(living!=null){
                 val operation=living.getString("operation")
-                require(operation in setOf("families","resolve-series","get-character","get-tag","roster-bindings-page","roster-postings-page","roster-legacy-checks","refine-tag-relationships","set-character-attribute","add-tag","add-series","refresh-series-source","register-character"))
+                require(operation in setOf("families","resolve-series","get-character","get-tag","roster-bindings-page","roster-postings-page","roster-legacy-checks","refine-tag-relationships","set-character-attribute","add-tag","add-series","refresh-series-source","register-character","conflict-character-association"))
                 host.put("k07LivingIndex",JSONObject().put("namespace",grant.namespace).put("request",living)
-                    .put("write",operation in setOf("add-tag","add-series","refresh-series-source","register-character","set-character-attribute","refine-tag-relationships")))
+                    .put("write",operation in setOf("add-tag","add-series","refresh-series-source","register-character","set-character-attribute","refine-tag-relationships","conflict-character-association")))
             }
             val options=JSONObject(grant.trust.trust.toString()).put("edit",true).put("compute",true)
                 .put("signingKeyFile",keyPath.path).put("taskRuntime",host)
-            if(intake!=null){
-                val source=intake.getJSONObject("source")
+            val conflict=living?.takeIf{it.optString("operation")=="conflict-character-association"}
+            val dependency=intake?.getJSONObject("source")?:conflict?.getJSONObject("source")
+            if(dependency!=null){
+                val source=dependency
                 val row=NexusKnowledgeFiles.resolve(c,source.getString("namespace"),source.getString("sha256"))
                 val pin=NexusKnowledgeFiles.binding(row);require(pin.profile=="K01"&&pin.revision==source.getString("revision"))
                 val sourceTrust=NexusKnowledgeFiles.admission(c,pin).trust
@@ -234,7 +236,11 @@ internal object NexusNativeMigration {
                 val epochs=options.optJSONObject("minimumEpochs")?:JSONObject()
                 epochs.put(ns,maxOf(epochs.optLong(ns),sourceTrust.optJSONObject("minimumEpochs")?.optLong(ns)?:0L));options.put("minimumEpochs",epochs)
                 options.put("dependencies",org.json.JSONArray().put(JSONObject().put("path",NexusKnowledgeFiles.file(c,pin).path).put("revision",pin.revision)))
-                host.put("independentK01Intake",JSONObject().put("source",source).put("commit",intake.optBoolean("commit")))
+                if(intake!=null)host.put("independentK01Intake",JSONObject().put("source",source).put("commit",intake.optBoolean("commit")))
+                if(conflict!=null){
+                    require(NexusCorpusProtocol.same(NexusKnowledgeAutonomy.correction(c,row,signal)?:error("Current exact owner correction missing"),conflict.getJSONObject("correction")))
+                    host.put("k07ConflictDemotion",JSONObject().put("request",conflict).put("verifiedSource",source))
+                }
             }
             NexusNativeHost.configureTrustedCompute(c,options,grant.trust)
             NexusCorpusClient.embedded(c).use{client->
@@ -272,6 +278,12 @@ internal object NexusNativeMigration {
     internal fun living(c:Context,file:File,g:Grant,key:Uri,request:JSONObject,s:CancellationSignal):JSONObject=
         session(c,file,g,key,s,living=request){runtime,status->
             require(status.getJSONObject("nativeMigration").getString("mode")=="local-k07")
+            if(request.optString("operation")=="conflict-character-association"){
+                require(status.getString("revision")==request.getString("expectedCatalogRevision"))
+                val source=request.getJSONObject("source")
+                val row=NexusKnowledgeFiles.resolve(c,source.getString("namespace"),source.getString("sha256"))
+                require(NexusCorpusProtocol.same(NexusKnowledgeAutonomy.correction(c,row,s)?:error("Current exact owner correction missing"),request.getJSONObject("correction")))
+            }
             val q=JSONObject().put("method","nativeK07LivingIndex").put("expected",status.getString("revision")).put("request",request)
             JSONObject(runtime.request(q.toString()))
         }

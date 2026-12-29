@@ -51,26 +51,38 @@ internal object NexusGeometryJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request)
             .result.get(30,TimeUnit.SECONDS)
     }
-    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal,reviewJob:String?=null,instruction:String="",originals:List<E04Original> = emptyList(),originalInitiative:String?=null):String{
+    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal,reviewJob:String?=null,instruction:String="",originals:List<E04Original> = emptyList(),originalInitiative:String?=null,originalRepairOf:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null):String{
         require((rows.isNotEmpty()||reviewJob==null&&(instruction.isNotBlank()||originals.isNotEmpty()))&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
         require((reviewJob==null||originals.isEmpty())&&originals.distinctBy{it.sha}.size==originals.size)
-        originalInitiative?.let{id->
-            require(p.uuid.matches(id)&&reviewJob==null&&instruction.isNotBlank())
+        require((originalInitiative==null)==(originalProducer==null))
+        val repair=originalRepairOf?.let{parentId->
+            require(p.uuid.matches(parentId)&&originalInitiative!=null)
+            val row=checkNotNull(read(c,parentId));val before=row.getJSONObject("request")
+            require(row.getString("state")=="complete"&&before.optString("originalInitiative")==originalInitiative&&before.getString("project")==project.orEmpty())
+            before
+        }
+        val id=if(originalRepairOf!=null)UUID.nameUUIDFromBytes(p.utf8("original-geometry-repair/"+originalInitiative+"/"+originalRepairOf+"/"+p.digest(instruction))).toString()
+            else originalInitiative?:UUID.randomUUID().toString()
+        originalInitiative?.let{initiative->
+            require(p.uuid.matches(initiative)&&reviewJob==null&&instruction.isNotBlank())
             read(c,id)?.let{row->val q=row.getJSONObject("request")
-                require(q.optString("originalInitiative")==id&&q.optString("instruction")==instruction&&q.getString("project")==project.orEmpty())
+                require(q.optString("originalInitiative")==initiative&&q.optString("instruction")==instruction&&q.getString("project")==project.orEmpty()&&
+                    q.optString("originalRepairOf")==originalRepairOf.orEmpty()&&q.getString("producer")==NexusPrivateReviewSource.uri(c,checkNotNull(originalProducer)).toString())
                 return id
             }
         }
         val producer=if(reviewJob==null)NexusOrdinaryVisualEdition.open(c,"E03",signal) else NexusArtworkPrivateReview.open(c,reviewJob,signal).pin.also{require(it.profile=="E03")}
-        val id=originalInitiative?:UUID.randomUUID().toString()
+        if(originalProducer!=null)require(originalProducer==producer){"The frozen original Geometry edition changed before admission"}
+        if(repair!=null)require(repair.getString("producer")==NexusPrivateReviewSource.uri(c,producer).toString()){"The native producer changed before the matched correction"}
         val knowledge=JSONArray(rows.map{row->
             val source=NexusKnowledgeFiles.requireStudySelection(c,row)
             JSONObject().put("uri",NexusPrivateReviewSource.uri(c,source).toString())
                 .put("manifest",row.getString("manifestChunk"))
         })
         val request=JSONObject().put("id",id).put("producer",NexusPrivateReviewSource.uri(c,producer).toString())
-            .put("knowledge",knowledge).put("project",project.orEmpty()).put("seed",originalInitiative?:UUID.randomUUID().toString())
+            .put("knowledge",knowledge).put("project",project.orEmpty()).put("seed",repair?.getString("seed")?:originalInitiative?:UUID.randomUUID().toString())
         originalInitiative?.let{request.put("originalInitiative",it)}
+        originalRepairOf?.let{request.put("originalRepairOf",it)}
         reviewJob?.let{request.put("privateReviewJob",it)}
         if(instruction.isNotBlank()&&reviewJob==null)request.put("instruction",instruction)
         if(originals.isNotEmpty())request.put("originalReferences",JSONArray(originals.map{it.json()}))
@@ -164,6 +176,12 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
         val c=applicationContext;val id=inputData.getString("id")?:return Result.failure()
         val generation=inputData.getLong("generation",-1)
         val admitted=NexusGeometryJobs.current(c,id,generation)?:return Result.success()
+        admitted.getJSONObject("request").optString("originalInitiative").takeIf{it.isNotBlank()}?.let{initiative->
+            if(NexusOriginalInitiative.abandonedVisualJob(c,initiative)){
+                NexusGeometryJobs.update(c,id,generation,"paused","Original initiative no longer active; exact native request retained")
+                return Result.success()
+            }
+        }
         val background=if(admitted.getJSONObject("request").has("originalInitiative"))NexusBackgroundLearningDemand.observe(c,signal)else null
         val power=if(background!=null)NexusOriginalInitiative.powerWatch(c,signal,admitted.getJSONObject("request").getString("originalInitiative"))else null
         return try{
@@ -176,6 +194,7 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
                 }
                 progress("Checking retained model")
                 val q=row.getJSONObject("request")
+                q.optString("originalInitiative").takeIf{it.isNotBlank()}?.let{NexusOriginalInitiative.checkVisualJob(c,it,id,q.getString("producer"),signal)}
                 fun selectedRows():List<JSONObject>{val selected=q.getJSONArray("knowledge");return (0 until selected.length()).map{i->
                     signal.throwIfCanceled();val input=selected.getJSONObject(i)
                     val source=NexusPrivateReviewSource.parse(c,Uri.parse(input.getString("uri")))
@@ -199,7 +218,11 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
                     produced
                 }
                 progress("Publishing the retained model to Library")
-                q.optString("originalInitiative").takeIf{it.isNotBlank()}?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
+                q.optString("originalInitiative").takeIf{it.isNotBlank()}?.let{
+                    NexusOriginalInitiative.checkInitiative(c,it,signal)
+                    NexusGeometryJobs.update(c,id,generation,"complete","Native original model retained for structural comparison")
+                    return@locked Result.success()
+                }
                 NexusGeometryLibrary.publish(c,result,signal)
                 val output=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,result)).second
                 val referenceUse=JSONObject(File(output.parentFile,"receipt.json").readText()).getJSONObject("nativeResult")

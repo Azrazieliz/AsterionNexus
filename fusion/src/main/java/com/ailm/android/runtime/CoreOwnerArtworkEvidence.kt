@@ -15,6 +15,7 @@ internal object CoreOwnerArtworkEvidence {
 
     fun ensureSchema(db: SQLiteDatabase) {
         CoreE08Junk.ensureSchema(db)
+        NexusCharacterNeeds.ensureOriginalCorrections(db)
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS fusion_owner_analysis_evidence (
                 image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,

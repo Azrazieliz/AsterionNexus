@@ -161,8 +161,55 @@ class NexusCharacterNeeds(private val store:LocalDatabase){
         "$sourceSql AND n.series_code=? AND n.character_id=? AND n.image_id>? ORDER BY n.image_id LIMIT ?",
         arrayOf(need.series,need.character,after.toString(),limit.toString()),s)
     fun current(image:Int,s:CancellationSignal)=read("$sourceSql AND n.image_id=?",arrayOf(image.toString()),s).singleOrNull()
-    fun contradiction(sha:String,character:String,s:CancellationSignal):Boolean=
-        read("$sourceSql AND n.source_sha=? AND n.character_id<>? AND n.owner_confirmed=1",arrayOf(sha,character),s).isNotEmpty()
+    fun correctionWitness(sha:String,character:String,s:CancellationSignal):JSONObject?{
+        val sql="""SELECT i.image_id,u.subject_index,u.updated_at_ms,u.status,u.resolved_character_id,e.source_revision,e.proof,e.evidence
+            FROM images i JOIN fusion_image_fingerprints f ON f.image_id=i.image_id
+            JOIN fusion_image_subjects u ON u.image_id=i.image_id
+            JOIN fusion_native_recognition_evidence e ON e.image_id=i.image_id
+            LEFT JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
+            WHERE i.active=1 AND f.sha256=? AND (${FusionArtworkOrder.currentFingerprint}) AND (${NexusArtworkCatalogStore.ELIGIBLE_SCOPE})
+            AND (${NexusArtworkCatalogStore.VISUAL_BINDING}) AND i.mime_type LIKE 'image/%'
+            AND NOT EXISTS(SELECT 1 FROM fusion_image_subjects x WHERE x.image_id=i.image_id AND x.subject_index<>u.subject_index)
+            AND ((u.status='corrected' AND u.resolved_character_id<>? AND EXISTS(
+                SELECT 1 FROM fusion_native_series_membership m WHERE m.image_id=i.image_id AND m.subject_index=u.subject_index
+                AND m.source_sha=f.sha256 AND m.source_revision=e.source_revision AND m.proof=e.proof AND m.owner_confirmed=1
+                AND m.character_id=u.resolved_character_id))
+                OR (u.status='original_character' AND EXISTS(SELECT 1 FROM nexus_exact_original_character_correction w
+                    WHERE w.image_id=i.image_id AND w.source_sha=f.sha256 AND w.source_revision=e.source_revision AND w.proof=e.proof
+                    AND w.subject_index=u.subject_index AND w.corrected_at=u.updated_at_ms)))
+            ORDER BY u.updated_at_ms DESC,i.image_id,e.proof"""
+        val db=store.readableDatabase
+        return db.rawQuery(sql,arrayOf(sha,character),s).use{r->
+            while(r.moveToNext()){
+                val body=runCatching{JSONObject(r.getString(7))}.getOrNull()?:continue
+                val slots=body.optJSONArray("nativeSubjectSlots")?:continue
+                val hash=Regex("[0-9a-f]{64}")
+                if(body.optJSONObject("original")?.optString("sha256")!=sha||slots.length()!=1||
+                    slots.optJSONObject(0)?.optInt("subjectIndex",-1)!=r.getInt(1)||
+                    !hash.matches(r.getString(5))||!hash.matches(r.getString(6)))continue
+                return@use JSONObject().put("schema","nexus.owner-k01-source-correction/1")
+                    .put("originalSha256",sha).put("sourceRevision",r.getString(5)).put("reviewProof",r.getString(6))
+                    .put("imageId",r.getInt(0)).put("subjectIndex",r.getInt(1)).put("correctedAt",r.getLong(2))
+                    .put("previousIdentity",character).put("outcome",if(r.getString(3)=="original_character")"original-character" else "different-character")
+                    .put("correctedIdentity",r.getString(4)?:JSONObject.NULL).put("ownerConfirmed",true)
+            }
+            null
+        }
+    }
+    fun contradiction(sha:String,character:String,s:CancellationSignal):Boolean=correctionWitness(sha,character,s)!=null
+    companion object{
+        internal fun ensureOriginalCorrections(db:android.database.sqlite.SQLiteDatabase){
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_exact_original_character_correction(
+                image_id INTEGER PRIMARY KEY,source_sha TEXT NOT NULL,source_revision TEXT NOT NULL,proof TEXT NOT NULL,
+                subject_index INTEGER NOT NULL,corrected_at INTEGER NOT NULL)""")
+        }
+        /** Only called inside a successful signed, source-exact owner review. */
+        internal fun recordOriginalCorrection(db:android.database.sqlite.SQLiteDatabase,image:Int,sha:String,revision:String,proof:String){
+            db.execSQL("""INSERT OR REPLACE INTO nexus_exact_original_character_correction
+                SELECT image_id,?,?,?,subject_index,updated_at_ms FROM fusion_image_subjects WHERE image_id=? AND subject_index=0
+                AND status='original_character'""",arrayOf(sha,revision,proof,image.toString()))
+        }
+    }
     /** Reuse the actual E08 retained recognition receipt. Having a file or
      * registration is not evidence that E08 used it successfully. */
     fun observeDownstream(source:Source,namespace:String,revision:String,sha:String):Boolean{

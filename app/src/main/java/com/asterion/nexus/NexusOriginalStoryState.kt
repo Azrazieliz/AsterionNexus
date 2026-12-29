@@ -87,7 +87,7 @@ internal object NexusOriginalStoryState {
         val helper=Db(c.applicationContext)
         try{
             val db=helper.writableDatabase
-            db.execSQL("INSERT OR IGNORE INTO sources(project,sha,sections,next,ready) VALUES(?,?,?,0,0)",arrayOf(project,source.sha,sections.size))
+            db.execSQL("INSERT OR IGNORE INTO sources(project,sha,sections,next,ready) VALUES(?,?,?,0,0)",arrayOf<Any>(project,source.sha,sections.size))
             val progress=db.rawQuery("SELECT next,ready,sections FROM sources WHERE project=? AND sha=?",arrayOf(project,source.sha)).use{
                 require(it.moveToFirst()&&it.getInt(2)==sections.size);it.getInt(0) to (it.getInt(1)==1)
             }
@@ -116,7 +116,7 @@ internal object NexusOriginalStoryState {
                             .put("section",i+1).put("literalSha256",passage.sha).put("producer",source.producer).put("revision",source.revision)
                             .put("parser",parser).put("claim",claim).put("ownerAccepted",false)
                         val id=p.digest(body)
-                        db.execSQL("INSERT OR IGNORE INTO claims(project,sha,section,id,body) VALUES(?,?,?,?,?)",arrayOf(project,source.sha,i+1,id,p.canonical(body)))
+                        db.execSQL("INSERT OR IGNORE INTO claims(project,sha,section,id,body) VALUES(?,?,?,?,?)",arrayOf<Any>(project,source.sha,i+1,id,p.canonical(body)))
                         val scope=atom.optString("scope")
                         val arguments=atom.optJSONArray("arguments")?:JSONArray()
                         if(scope.isNotBlank())for(n in 0 until arguments.length()){
@@ -124,11 +124,11 @@ internal object NexusOriginalStoryState {
                             val identity=term.optString("entity")
                             if(identity.isNotBlank()&&term.optString("type") in setOf("person","character")){
                                 db.execSQL("INSERT OR IGNORE INTO subjects(project,sha,section,claim,identity,scope,parser) VALUES(?,?,?,?,?,?,?)",
-                                    arrayOf(project,source.sha,i+1,id,identity,scope,parser))
+                                    arrayOf<Any>(project,source.sha,i+1,id,identity,scope,parser))
                             }
                         }
                     }
-                    db.execSQL("UPDATE sources SET next=?,ready=? WHERE project=? AND sha=?",arrayOf(i+1,if(i+1==sections.size)1 else 0,project,source.sha))
+                    db.execSQL("UPDATE sources SET next=?,ready=? WHERE project=? AND sha=?",arrayOf<Any>(i+1,if(i+1==sections.size)1 else 0,project,source.sha))
                     db.setTransactionSuccessful()
                 }finally{db.endTransaction()}
             }

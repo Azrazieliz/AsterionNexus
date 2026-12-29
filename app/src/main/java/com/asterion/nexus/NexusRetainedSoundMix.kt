@@ -16,7 +16,7 @@ import java.security.MessageDigest
  * Uses the existing exact-clock mixer at 24-bit output depth. */
 internal object NexusRetainedSoundMix {
     data class Layer(val sound:E04Sound,val startUs:Long=0,val level:Double=0.5)
-    data class Saved(val item:NexusRegistry.Item,val queued:Boolean)
+    data class Saved(val item:NexusRegistry.Item,val queued:Boolean,val correction:JSONObject?=null)
     data class Timeline(val rate:Int,val frames:Long,val placements:List<E04Cue.Placement>)
     fun timeline(layers:List<Layer>):Timeline{
         require(layers.size>=2){"Choose at least two recording layers."}
@@ -33,7 +33,7 @@ internal object NexusRetainedSoundMix {
         require(frames in 1L..minOf(Int.MAX_VALUE.toLong(),(0xffff_ffffL-36)/6)){"This mix exceeds one standard WAV container."}
         return Timeline(rate,frames,placed)
     }
-    fun publish(c:Context,layers:List<Layer>,project:String?,signal:CancellationSignal,voiceBalance:Boolean=false,automaticMaster:Boolean=false):Saved{
+    fun publish(c:Context,layers:List<Layer>,project:String?,signal:CancellationSignal,voiceBalance:Boolean=false,automaticMaster:Boolean=false,verifyOriginalMaster:Boolean=false):Saved{
         require(!voiceBalance||layers.any{it.sound.profile=="E05"}&&layers.any{it.sound.profile=="E06"}&&layers.all{it.sound.profile in setOf("E05","E06")})
         val clock=timeline(layers)
         signal.throwIfCanceled()
@@ -58,6 +58,7 @@ internal object NexusRetainedSoundMix {
         val priorMaster=registry.findSourceIdentity("nexus-sound","device","sound-mix/1/$priorMasterKey")
         val mastered=automaticMaster&&priorMaster==null&&!priorMasterJournal.exists()&&!File(priorMasterJournal.path+".bak").exists()
         if(mastered)spec.put("masterPolicy",NexusSoundMasterGain.POLICY)
+        if(verifyOriginalMaster)spec.put("masterCorrectionPolicy","actual-pcm-boundary-trim/1")
         val key=NexusCorpusProtocol.digest(spec)
         val identity="sound-mix/1/$key"
         val journal=AtomicFile(File(folder,"$key.json"))
@@ -68,12 +69,24 @@ internal object NexusRetainedSoundMix {
                 JSONObject(it.readBytes().toString(Charsets.UTF_8))
             }
             val exact=JSONObject(receipt.toString())
-            for(field in listOf("outputSha256","outputBytes","libraryLocation","masterPeak","masterGain"))exact.remove(field)
+            for(field in listOf("outputSha256","outputBytes","libraryLocation","masterPeak","masterGain","masterCorrection"))exact.remove(field)
             if(mastered){
                 val gain=receipt.getDouble("masterGain")
                 require(if(!receipt.has("masterPeak"))gain==1.0&&!NexusSoundMasterGain.surveyRequired(layers.map{it.level},voiceBalance)
                     else gain==NexusSoundMasterGain.gain(receipt.getDouble("masterPeak")))
             }else require(!receipt.has("masterPeak")&&!receipt.has("masterGain"))
+            val correction=receipt.optJSONObject("masterCorrection")
+            if(verifyOriginalMaster){
+                require(correction!=null&&correction.getString("schema")=="nexus.original-master-correction/1"&&
+                    correction.getString("selectedSha256")==previous.sha256&&!correction.getBoolean("independentQualityAccepted"))
+                if(correction.optBoolean("selected")){
+                    val prior=correction.getJSONObject("before")
+                    val next=correction.getJSONObject("after")
+                    require(prior.getLong("clipped")>next.getLong("clipped")&&next.getLong("nonzero")>0&&
+                        prior.getLong("samples")==next.getLong("samples")&&NexusCorpusProtocol.sha.matches(correction.getString("predecessorSha256"))&&
+                        correction.getDouble("correctiveGain")<correction.getDouble("initialGain"))
+                }
+            }else require(correction==null)
             require(NexusCorpusProtocol.digest(exact)==key&&receipt.getString("outputSha256")==previous.sha256&&
                 receipt.getLong("outputBytes")==extent&&previous.length==extent&&previous.mime=="audio/wav"){
                 "The saved mix receipt differs from this exact layer plan."
@@ -82,38 +95,72 @@ internal object NexusRetainedSoundMix {
                 signal.throwIfCanceled()
                 for(layer in layers)if(registry.find(layer.sound.sha)!=null)
                     registry.linkDerivative(previous.sha256,layer.sound.sha,"derived_from",identity)
-                return Saved(previous,runCatching{NexusCloudPublication.enqueueIfConnected(c,previous)}.getOrDefault(false))
+                return Saved(previous,runCatching{NexusCloudPublication.enqueueIfConnected(c,previous)}.getOrDefault(false),correction)
             }
         }
         require(extent<=NexusPhoneBudget.spendable(c.cacheDir)/2){"Free space for the mix and its Library copy."}
         val dest=File.createTempFile("nexus-sound-mix-",".wav",c.cacheDir)
         try{
-            val digest=MessageDigest.getInstance("SHA-256")
             val masterPeak=if(mastered&&NexusSoundMasterGain.surveyRequired(layers.map{it.level},voiceBalance))
                 NexusAnimationSound.peak24(clock.placements,files,clock.rate,clock.frames,signal::throwIfCanceled,voiceBalance,spectralBalance)
                 else null
             val masterGain=masterPeak?.let(NexusSoundMasterGain::gain)?:1.0
-            dest.outputStream().use{stream->
-                DigestOutputStream(stream,digest).use{out->
-                    out.write(NexusArrangement.header(clock.frames.toInt(),clock.rate,2))
-                    var written=44L
-                    var nextCheck=0L
-                    NexusAnimationSound.renderMaster24(clock.placements,files,clock.rate,clock.frames,signal::throwIfCanceled,voiceBalance,spectralBalance,masterGain){data,count->
-                        signal.throwIfCanceled()
-                        if(written>=nextCheck){
-                            require(extent-written<=NexusPhoneBudget.spendable(c.cacheDir)){"Not enough storage to finish this mix."}
-                            nextCheck=written+8L*1024*1024
+            fun render(output:File,gain:Double):String{
+                val digest=MessageDigest.getInstance("SHA-256")
+                output.outputStream().use{stream->
+                    DigestOutputStream(stream,digest).use{out->
+                        out.write(NexusArrangement.header(clock.frames.toInt(),clock.rate,2))
+                        var written=44L
+                        var nextCheck=0L
+                        NexusAnimationSound.renderMaster24(clock.placements,files,clock.rate,clock.frames,signal::throwIfCanceled,voiceBalance,spectralBalance,gain){data,count->
+                            signal.throwIfCanceled()
+                            if(written>=nextCheck){
+                                require(extent-written<=NexusPhoneBudget.spendable(c.cacheDir)){"Not enough storage to finish this mix."}
+                                nextCheck=written+8L*1024*1024
+                            }
+                            out.write(data,0,count);written+=count
                         }
-                        out.write(data,0,count);written+=count
+                        require(written==extent)
+                        out.flush();stream.fd.sync()
                     }
-                    require(written==extent)
-                    out.flush();stream.fd.sync()
                 }
+                val sha=NexusCorpusProtocol.hex(digest.digest())
+                require(NexusOriginalStore.matches(output,extent,sha){signal.throwIfCanceled()}){"Mix failed byte verification."}
+                RandomAccessFile(output,"r").use{wave->
+                    NexusSoundWaveContainer.verify(wave,clock.frames,2,null,NexusArrangement.header(clock.frames.toInt(),clock.rate,2))
+                }
+                return sha
             }
-            val sha=NexusCorpusProtocol.hex(digest.digest())
-            require(NexusOriginalStore.matches(dest,extent,sha){signal.throwIfCanceled()}){"Mix failed byte verification."}
-            RandomAccessFile(dest,"r").use{wave->
-                NexusSoundWaveContainer.verify(wave,clock.frames,2,null,NexusArrangement.header(clock.frames.toInt(),clock.rate,2))
+            var sha=render(dest,masterGain)
+            var correction:JSONObject?=null
+            if(verifyOriginalMaster){
+                val before=NexusOriginalVoiceCorrection.measure(dest,44L,clock.frames,2,signal::throwIfCanceled)
+                val report=JSONObject().put("schema","nexus.original-master-correction/1").put("predecessorSha256",sha)
+                    .put("before",before.json()).put("initialGain",masterGain).put("selected",false).put("independentQualityAccepted",false)
+                // A 24-bit integer boundary was actually observed. Compare a
+                // mathematically derived two-unit headroom alternative, same
+                // exact layers, clock, relative gains and spectral balance.
+                // No amplitude change if no measured boundary exists.
+                if(before.clipped>0L&&masterGain>0.0&&extent<=NexusPhoneBudget.spendable(c.cacheDir)){
+                    val trim=masterGain*(8388606.0/8388608.0)
+                    val candidate=File.createTempFile("nexus-master-correction-",".wav",c.cacheDir)
+                    try{
+                        val revised=render(candidate,trim)
+                        val after=NexusOriginalVoiceCorrection.measure(candidate,44L,clock.frames,2,signal::throwIfCanceled)
+                        report.put("candidateSha256",revised).put("correctiveGain",trim).put("after",after.json())
+                        if(after.clipped<before.clipped&&after.samples==before.samples&&after.nonzero>0){
+                            java.nio.file.Files.move(candidate.toPath(),dest.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                            sha=revised;report.put("selected",true)
+                        }
+                    }catch(e:android.os.OperationCanceledException){throw e}
+                    catch(e:Exception){
+                        // No failed alternate may replace or invalidate the
+                        // already verified native master.
+                        require(NexusOriginalStore.matches(dest,extent,sha){signal.throwIfCanceled()})
+                        report.put("correctionDeferred","Alternate master could not complete").put("alternativeFailureType",e.javaClass.simpleName)
+                    }finally{candidate.delete()}
+                }else if(before.clipped>0L)report.put("correctionDeferred","actual working storage unavailable")
+                correction=report.put("selectedSha256",sha)
             }
             layers.forEach{it.sound.source(c,signal,project)}
             signal.throwIfCanceled()
@@ -127,13 +174,14 @@ internal object NexusRetainedSoundMix {
             require(item.sha256==sha&&item.length==extent&&registry.retainedOutput(item))
             val receipt=spec.put("outputSha256",sha).put("outputBytes",extent).put("libraryLocation",item.locationId)
             if(mastered){receipt.put("masterGain",masterGain);masterPeak?.let{receipt.put("masterPeak",it)}}
+            correction?.let{receipt.put("masterCorrection",it)}
             val out=journal.startWrite()
             try{out.write(NexusCorpusProtocol.utf8(receipt.toString()));journal.finishWrite(out)}
             catch(e:Exception){journal.failWrite(out);throw e}
             for(layer in layers)if(registry.find(layer.sound.sha)!=null)
                 registry.linkDerivative(item.sha256,layer.sound.sha,"derived_from",identity)
             signal.throwIfCanceled()
-            return Saved(item,runCatching{NexusCloudPublication.enqueueIfConnected(c,item)}.getOrDefault(false))
+            return Saved(item,runCatching{NexusCloudPublication.enqueueIfConnected(c,item)}.getOrDefault(false),correction)
         }finally{dest.delete()}
     }
 }

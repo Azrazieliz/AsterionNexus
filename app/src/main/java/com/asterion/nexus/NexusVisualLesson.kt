@@ -23,7 +23,7 @@ internal object NexusVisualLesson {
         "with no shared subject, work, source or ancestry. None of the reserved originals has been used for learning or review."
     const val PURPOSE = "Private learning and retention on this phone only. No sharing, publication or qualification."
 
-    class Problem(message: String) : IllegalArgumentException(message)
+    class Problem(message: String,val exactBoundaryConflict:Boolean=false) : IllegalArgumentException(message)
 
     data class Crop(val x: Int, val y: Int, val width: Int, val height: Int) {
         init { require(x >= 0 && y >= 0 && NexusVisualGrid.accepts(width, height)) }

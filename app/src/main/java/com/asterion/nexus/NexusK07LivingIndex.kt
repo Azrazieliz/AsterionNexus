@@ -42,6 +42,25 @@ internal object NexusK07LivingIndex {
     }
     fun request(c:Context,opening:Opening,action:JSONObject,s:CancellationSignal)=
         NexusK07Transfer.living(c,opening.file,opening.grant,opening.key,action,s)
+    fun conflictCharacter(c:Context,row:JSONObject,witness:JSONObject,s:CancellationSignal):Boolean{
+        val opening=opening(c,s)
+        val canonical=row.getString("directReferenceIdentity")
+        val reply=request(c,opening,JSONObject().put("operation","get-character").put("canonicalId",canonical),s)
+        val entries=reply.getJSONArray("entries")
+        if(entries.length()!=1)return false
+        val entry=entries.getJSONObject(0)
+        if(entry.optString("associationStatus")=="conflicted"&&entry.optString("status")=="owner-source-correction-unresolved"&&
+            entry.isNull("character"))return true
+        val source=entry.optJSONObject("character")?:return false
+        val pin=NexusKnowledgeFiles.binding(row)
+        if(entry.optString("associationStatus")!="associated"||source.optString("namespace")!=pin.namespace||
+            source.optString("revision")!=pin.revision||source.optString("manifestChunk")!=row.optString("manifestChunk"))return false
+        val selected=JSONObject(source.toString()).put("sha256",pin.sha)
+        val action=JSONObject().put("operation","conflict-character-association").put("canonicalId",canonical)
+            .put("expectedCatalogRevision",reply.getString("revision")).put("expectedEntryDigest",entry.getString("entryDigest"))
+            .put("source",selected).put("correction",witness)
+        return request(c,opening,action,s).optBoolean("published")
+    }
     fun families(c:Context,s:CancellationSignal):List<JSONObject>{
         val answer=request(c,opening(c,s),JSONObject().put("operation","families"),s).getJSONArray("entries")
         return (0 until answer.length()).map{answer.getJSONObject(it)}

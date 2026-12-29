@@ -28,14 +28,19 @@ internal object NexusOriginalInitiative {
     private val p=NexusCorpusProtocol
     private val profiles=listOf("E07","E01","E05","E03","E02","E04","E06")
     private val terminal=setOf("finished","unfinished","withdrawn")
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-original-initiative.db",null,1){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-original-initiative.db",null,2){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE work(id TEXT PRIMARY KEY,profile TEXT NOT NULL,project TEXT,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
             db.execSQL("CREATE INDEX work_due ON work(phase,due,updated)")
             db.execSQL("CREATE INDEX work_project ON work(project,profile,updated)")
             db.execSQL("CREATE INDEX work_profile ON work(profile,updated)")
+            failures(db)
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("No migration defined")
+        private fun failures(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE IF NOT EXISTS failure_events(id TEXT PRIMARY KEY,work TEXT NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS failure_event_cursor ON failure_events(updated,id)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){require(oldVersion==1&&newVersion==2);failures(db)}
     }
     private fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
         val store=Store(c.applicationContext)
@@ -68,6 +73,30 @@ internal object NexusOriginalInitiative {
             }finally{db.endTransaction()}
         }finally{store.close()}
     }
+    /** A stable exact observed failure witness for cross-domain autonomous
+     * improvement. No personal rating, private prose, or manufactured
+     * failure result is exposed. */
+    private fun failure(c:Context,w:JSONObject,code:String,witness:JSONObject){
+        val pin=binding(c,w,"producer")
+        val receiptSha=p.digest(witness)
+        val id=p.digest(JSONObject().put("work",w.getString("id")).put("producer",pin.sha).put("code",code).put("receipt",receiptSha))
+        val now=System.currentTimeMillis()
+        val body=JSONObject().put("eventId",id).put("workId",w.getString("id")).put("profile",w.getString("profile"))
+            .put("producerSha",pin.sha).put("producerRevision",pin.revision).put("updated",now).put("failureCode",code)
+            .put("receiptSha",receiptSha)
+        w.optString("objective").takeIf{it.isNotBlank()}?.let{body.put("objective",it)}
+        val store=Store(c.applicationContext)
+        try{
+            store.writableDatabase.insertWithOnConflict("failure_events",null,ContentValues().apply{
+                put("id",id);put("work",w.getString("id"));put("updated",now);put("body",p.canonical(body))
+            },SQLiteDatabase.CONFLICT_IGNORE)
+        }finally{store.close()}
+    }
+    fun failureObservations(c:Context,after:Long,limit:Int,afterId:String=""):List<JSONObject>{
+        require(after>=0&&limit>0)
+        return read(c){db->db.rawQuery("SELECT body FROM failure_events WHERE updated>? OR (updated=? AND id>?) ORDER BY updated,id LIMIT ?",
+            arrayOf(after.toString(),after.toString(),afterId,limit.toString())).use{cursor->buildList{while(cursor.moveToNext())add(JSONObject(cursor.getString(0)))}}}
+    }
     private fun phase(c:Context,w:JSONObject,next:String,note:String){
         w.put("phase",next).put("note",note).put("due",0L).put("failures",0);put(c,w)
     }
@@ -83,7 +112,12 @@ internal object NexusOriginalInitiative {
     private fun chosen(w:JSONObject)=w.getJSONArray("ideas").getJSONObject(w.getInt("selected"))
     private fun authoredBrief(w:JSONObject)=w.optString("explicitBrief").takeIf{it.isNotBlank()}?:chosen(w).getString("text")
     private fun objectiveCurrent(c:Context,w:JSONObject):Boolean=
-        !w.has("objective")||runCatching{NexusPersistentIntent.mayExecute(c,w.getString("objective"),w.getString("objectiveRevision"))}.getOrDefault(false)
+        !w.has("objective")||runCatching{
+            val id=w.getString("objective");val revision=w.getString("objectiveRevision")
+            val actual=binding(c,w,"producer")
+            val ideation=if(w.has("ideation"))binding(c,w,"ideation").sha else ""
+            NexusPersistentIntent.mayExecute(c,id,revision)&&NexusPersistentIntent.mayUseProducer(c,id,revision,actual.sha,ideation)
+        }.getOrDefault(false)
     internal fun checkInitiative(c:Context,id:String,signal:CancellationSignal){
         signal.throwIfCanceled()
         val row=load(c,id)?:throw OperationCanceledException()
@@ -217,6 +251,18 @@ internal object NexusOriginalInitiative {
     }
     fun withdrawObjective(c:Context,workId:String){
         pauseObjective(c,workId);control(c,workId,"withdrawn")
+    }
+    /** A scheduled visual worker cannot begin while its exact native job
+     * is not durably bound. The ordinary WorkManager retry handles the
+     * enqueue/initiative commit race without adopting a different edition. */
+    internal fun abandonedVisualJob(c:Context,initiative:String):Boolean=
+        load(c,initiative)?.optString("phase") in setOf("withdrawn","unfinished","finished")
+    internal fun checkVisualJob(c:Context,initiative:String,jobId:String,producerUri:String,signal:CancellationSignal){
+        checkInitiative(c,initiative,signal)
+        val work=load(c,initiative)
+        if(work==null||work.optString("job")!=jobId||work.getString("producer")!=producerUri){
+            signal.cancel();throw OperationCanceledException()
+        }
     }
     fun conceptReceipt(c:Context,project:String,conceptId:String,title:String,description:String,signal:CancellationSignal):JSONObject{
         signal.throwIfCanceled()
@@ -353,7 +399,10 @@ internal object NexusOriginalInitiative {
         }
         val candidates=(0 until ideas.length()).filter{ideas.getJSONObject(it).getBoolean("complete")}
             .distinctBy{ideas.getJSONObject(it).getString("literalSha256")}
-        if(candidates.isEmpty()){phase(c,w,"unfinished","Both native concept proposals incomplete; no completion asserted");return true}
+        if(candidates.isEmpty()){
+            failure(c,w,"native-idea-incomplete",JSONObject().put("ideas",ideas))
+            phase(c,w,"unfinished","Both native concept proposals incomplete; no completion asserted");return true
+        }
         // Independently observed structural suitability, not rating or
         // artistic acceptance. Native semantic evidence only participates
         // when tied to the exact candidate literal; repetition is measured
@@ -438,6 +487,7 @@ internal object NexusOriginalInitiative {
         for(i in 0 until edits.length()){
             val edit=edits.getJSONObject(i)
             require(edit.getString("parent")==saved.sha)
+            if(edit.has("failureType"))continue
             val proposed=NexusWritingSequence.plan(c,pin,project,edit.getString("plan"))
             val observed=NexusWritingSequence.runOriginal(c,pin,project,proposed,signal){}
             val artifact=exactWriting(c,pin,observed,project,signal);require(artifact.sha==edit.getString("sha"))
@@ -468,7 +518,13 @@ internal object NexusOriginalInitiative {
             val correction=if(incomplete>=0)"Finish this incomplete section and resolve its actual narrative development. Preserve prior events, character knowledge, continuity and originally planned conclusion."
                 else "This entire section duplicates another section planned for a different narrative purpose. Develop this section's own intended events and consequences instead. Preserve established facts, character information and unrelated prose."
             val revised=NexusWritingSequence.ExactPassage(NexusWritingSequence.Parent.from(saved),plan,target+1).revision(correction,carry=true)
-            val candidate=NexusWritingSequence.runOriginal(c,pin,project,revised,signal){}
+            val candidate=try{NexusWritingSequence.runOriginal(c,pin,project,revised,signal){}}
+            catch(e:OperationCanceledException){throw e}
+            catch(e:Exception){
+                if(signal.isCanceled||NexusResidentBudget.retryablePressure(e))throw e
+                edits.put(JSONObject().put("parent",saved.sha).put("improved",false).put("failureType",e.javaClass.simpleName))
+                w.put("edits",edits);put(c,w);break
+            }
             val observed=exactWriting(c,pin,candidate,project,signal)
             val sections=NexusWritingSequence.effectiveSections(candidate)
             val noLoss=sections.size==old.size&&old.indices.none{old[it].getBoolean("complete")&&!sections[it].getBoolean("complete")}
@@ -484,6 +540,8 @@ internal object NexusOriginalInitiative {
         val unresolvedRepeat=repeated(record,plan).isNotEmpty()
         if(!record.getBoolean("complete")||unresolvedRepeat){
             w.put("result",output(saved))
+            failure(c,w,if(unresolvedRepeat)"writing-repeated-sections"else "writing-native-incomplete",
+                JSONObject().put("source",saved.sha).put("plan",record.getString("plan")).put("complete",record.getBoolean("complete")).put("edits",edits))
             phase(c,w,"unfinished",if(unresolvedRepeat)"Repeated sections remain unresolved despite revision; exact editable source retained"
                 else "Incomplete native manuscript retained; excluded from finished book edition")
             return
@@ -512,8 +570,10 @@ internal object NexusOriginalInitiative {
                 w.put("voiceCorrections",history);put(c,w)
             }
             w.put("unresolvedClipping",corrected.unresolvedClipping).put("unresolvedSilentPhrase",corrected.unresolvedSilent)
+            if(corrected.unresolvedClipping)failure(c,w,"voice-native-boundary-unresolved",JSONObject().put("source",corrected.saved.sha).put("corrections",history))
             if(corrected.unresolvedSilent){
                 w.put("result",output(corrected.saved))
+                failure(c,w,"voice-native-silent-phrase",JSONObject().put("source",corrected.saved.sha).put("corrections",history))
                 phase(c,w,"unfinished","Actual silent phrase remains unresolved after native corrective performance; retained privately")
                 return
             }
@@ -539,7 +599,12 @@ internal object NexusOriginalInitiative {
                 lyrics=originalLyrics).also{
                 w.put("soundPlan",it.wire());put(c,w)
             }
-            val native=NexusOriginalEnsemble.run(c,pin,project,authored,signal){}
+            val native=NexusOriginalEnsemble.run(c,pin,project,authored,signal,verifyOriginalMaster=true){}
+            native.mix.correction?.let{correction->
+                w.put("actualMasterCorrection",correction)
+                val final=if(correction.optBoolean("selected"))correction.optJSONObject("after")else correction.optJSONObject("before")
+                if(final!=null&&final.optLong("clipped")>0)failure(c,w,"audio-master-boundary-unresolved",correction)
+            }
             finish(c,w,JSONObject().put("stems",JSONArray(native.stems.map(::output))).put("mix",delivery(native.mix.item)),native.mix.item)
         }
     }
@@ -558,53 +623,156 @@ internal object NexusOriginalInitiative {
         }
         val knowledge=exactKnowledge(c,w,signal)
         checkInitiative(c,id,signal)
+        val selected=binding(c,w,"producer")
+        val existingJob=when(profile){
+            "E03"->NexusGeometryJobs.read(c,id)
+            "E04"->NexusAnimationStudioJobs.read(c,id)
+            else->null
+        }
+        if(profile in setOf("E03","E04")&&existingJob==null&&producer(c,profile,signal)!=selected){
+            failure(c,w,"native-producer-replaced-before-dispatch",JSONObject().put("selected",selected.sha).put("profile",profile))
+            phase(c,w,"unfinished","Selected acquired native edition changed before dispatch; original objective preserved")
+            return true
+        }
         val job=when(profile){
             "E01","E02"->NexusArtworkJobs.forOriginal(c,project,profile,id)?.getString("id")
                 ?:NexusArtworkJobs.enqueue(c,binding(c,w,"producer"),knowledge,1536,2048,id,project,NexusArtworkPlan(),signal,
                     originalInitiative=id,originalBrief=brief)
-            "E03"->NexusGeometryJobs.enqueue(c,project,knowledge,signal,instruction=brief,originalInitiative=id)
+            "E03"->NexusGeometryJobs.enqueue(c,project,knowledge,signal,instruction=brief,originalInitiative=id,originalProducer=selected)
             "E04"->NexusAnimationStudioJobs.enqueue(c,project,NexusAnimationStudioPlan.Mode.PLANNED,brief,
                     knowledge.filterNot(NexusResponsiveMotion::accepts),emptyList(),8,24,false,NexusAnimationStudioPlan.Format.VIDEO,emptyList(),signal,
-                    originalInitiative=id)
+                    originalInitiative=id,originalProducer=selected)
             else->error("Unknown original profile")
         }
-        // The ordinary job freezes its precise producer before dispatch. If
-        // the general edition was replaced before admission, retain the
-        // superseded proposal pin separately and bind the actual job pin.
+        // Reattach a previously admitted exact job after interruption; never
+        // rebind to a different producer edition.
         val admitted=checkNotNull(when(profile){"E01","E02"->NexusArtworkJobs.read(c,job);"E03"->NexusGeometryJobs.read(c,job);"E04"->NexusAnimationStudioJobs.read(c,job);else->null})
         val request=admitted.getJSONObject("request")
         require(request.getString("originalInitiative")==id&&request.getString("project")==project)
-        if(request.getString("producer")!=w.getString("producer")){
-            w.put("proposedProducer",w.getString("producer")).put("producer",request.getString("producer"))
-        }
+        require(request.getString("producer")==w.getString("producer")){"The admitted original job producer differs from the frozen initiative edition"}
         w.put("job",job);phase(c,w,"await-output","Ordinary resumable native job dispatched");return true
     }
-    private fun observe(c:Context,w:JSONObject,signal:CancellationSignal):Boolean{
+    private fun observe(c:Context,w:JSONObject,signal:CancellationSignal,worker:Boolean=false):Boolean{
         val id=w.getString("job");val profile=w.getString("profile")
         val job=checkNotNull(when(profile){"E01","E02"->NexusArtworkJobs.read(c,id);"E03"->NexusGeometryJobs.read(c,id);"E04"->NexusAnimationStudioJobs.read(c,id);else->null})
         require(job.getJSONObject("request").optString("project")==w.getString("project")&&
             job.getJSONObject("request").optString("originalInitiative")==w.getString("id")&&
             job.getJSONObject("request").getString("producer")==w.getString("producer"))
         if(job.getString("state")!="complete"){
+            if(profile in setOf("E01","E02")&&job.getString("state")=="blocked"&&job.has("technicalFailure")){
+                if(w.has("artworkRepairOf")){
+                    w.put("unresolvedArtworkDefect",job.getJSONObject("technicalFailure"))
+                    failure(c,w,"artwork-native-construction-defect",job.getJSONObject("technicalFailure"))
+                    phase(c,w,"unfinished","Actual construction defect remains after native corrective production; prior exact work retained")
+                    return true
+                }
+                val q=job.getJSONObject("request")
+                val evidence=job.getJSONObject("technicalFailure")
+                val plan=NexusArtworkJobs.plan(q.getJSONObject("plan"))
+                val defects=plan.defects(evidence.getJSONObject("observed"))
+                require(defects.isNotEmpty())
+                val sources=q.getJSONArray("knowledge")
+                val knowledge=(0 until sources.length()).map{i->
+                    val ref=sources.getJSONObject(i);val pin=NexusPrivateReviewSource.parse(c,Uri.parse(ref.getString("uri")))
+                    val row=NexusKnowledgeFiles.metadata(c,pin)
+                    require(row.getString("manifestChunk")==ref.getString("manifest")&&NexusKnowledgeFiles.binding(row)==pin)
+                    NexusKnowledgeFiles.requireStudySelection(c,row);row
+                }
+                val original=q.getString("originalBrief")
+                val correction=original+"\nCorrect this exact observed construction failure without changing the established scene: "+defects.joinToString("; ")
+                val candidate=NexusArtworkJobs.forOriginal(c,w.getString("project"),profile,w.getString("id"),id)?.getString("id")
+                    ?:NexusArtworkJobs.enqueue(c,binding(c,w,"producer"),knowledge,q.getInt("width"),q.getInt("height"),
+                        p.digest(JSONObject().put("parent",id).put("defects",JSONArray(defects))),w.getString("project"),plan,signal,
+                        originalInitiative=w.getString("id"),originalBrief=correction,originalRepairOf=id)
+                w.put("artworkRepairOf",id).put("artworkRepairWitness",evidence).put("job",candidate)
+                phase(c,w,"await-output","Measured native artwork construction failure; corrective original generation retained for comparison")
+                return true
+            }
+            if(profile=="E03"&&job.getString("state")=="blocked"&&w.has("geometryRepairOf")){
+                val previous=checkNotNull(NexusGeometryJobs.read(c,w.getString("geometryRepairOf")))
+                val retained=checkNotNull(NexusGeometryJobs.result(c,previous,signal,false))
+                failure(c,w,"geometry-native-correction-blocked",JSONObject().put("job",id).put("predecessor",retained.sha))
+                checkInitiative(c,w.getString("id"),signal)
+                finish(c,w,output(retained).put("job",w.getString("geometryRepairOf")),NexusGeometryLibrary.publish(c,retained,signal))
+                return true
+            }
+            if(job.getString("state")=="blocked")failure(c,w,"native-ordinary-job-blocked",
+                JSONObject().put("job",id).put("generation",job.optLong("generation")).put("request",p.digest(job.getJSONObject("request"))))
             delay(c,w,job.optString("message","Native production waiting"),if(job.getString("state") in setOf("blocked","paused"))30 else 1);return false
+        }
+        if(profile in setOf("E03","E04")&&!worker){
+            phase(c,w,"native-worker","Exact original result retained; independent correction and publication scheduled")
+            schedule(c,w.getString("id"));return true
         }
         val actual=checkNotNull(when(profile){"E01","E02"->NexusArtworkJobs.result(c,job);"E03"->NexusGeometryJobs.result(c,job,signal,false)
             "E04"->NexusAnimationStudioJobs.result(c,job,signal)?.selection?.saved;else->null})
         val (saved,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,actual));require(saved==actual)
         NexusIntegratedResults.verify(file,saved,signal)
+        var finalOutput=saved
         val item=when(profile){
             "E01","E02"->NexusArtworkLibrary.publish(c,saved,signal).item
-            "E03"->NexusGeometryLibrary.publish(c,saved,signal)
+            "E03"->{
+                val q=job.getJSONObject("request")
+                val observed=try{NexusOriginalGeometryCorrection.observation(c,saved,signal)}catch(e:OperationCanceledException){throw e}
+                    catch(e:Exception){w.put("geometryObservationUnavailable",e.message.orEmpty().take(400));null}
+                if(w.has("geometryRepairOf")){
+                    val priorJob=checkNotNull(NexusGeometryJobs.read(c,w.getString("geometryRepairOf")))
+                    val previous=checkNotNull(NexusGeometryJobs.result(c,priorJob,signal,false))
+                    val earlier=w.getJSONObject("geometryStudy")
+                    val focus=w.getJSONObject("geometryDefect")
+                    val comparison=observed?.let{NexusOriginalGeometryCorrection.compare(earlier,it,focus,q.getString("seed"))}
+                    if(comparison!=null){
+                        w.put("geometryCorrectionComparison",comparison)
+                        if(!comparison.optBoolean("selected"))failure(c,w,"geometry-native-local-defect-unresolved",comparison)
+                    }
+                    finalOutput=if(comparison?.optBoolean("selected")==true)saved else previous
+                }else if(observed!=null){
+                    val defect=NexusGeometryLabDiagnosis.select(observed)
+                    w.put("geometryStudy",observed);put(c,w)
+                    if(defect!=null){
+                        val refs=q.getJSONArray("knowledge")
+                        val exact=(0 until refs.length()).map{i->
+                            val ref=refs.getJSONObject(i);val pin=NexusPrivateReviewSource.parse(c,Uri.parse(ref.getString("uri")))
+                            val row=NexusKnowledgeFiles.metadata(c,pin)
+                            require(row.getString("manifestChunk")==ref.getString("manifest")&&NexusKnowledgeFiles.binding(row)==pin)
+                            NexusKnowledgeFiles.requireStudySelection(c,row);row
+                        }
+                        val corrected=NexusOriginalGeometryCorrection.correction(q.getString("instruction"),defect)
+                        val candidate=try{NexusGeometryJobs.enqueue(c,w.getString("project"),exact,signal,instruction=corrected,
+                            originalInitiative=w.getString("id"),originalRepairOf=id,originalProducer=binding(c,w,"producer"))}
+                        catch(e:OperationCanceledException){throw e}
+                        catch(e:Exception){w.put("geometryCorrectionUnavailable",e.message.orEmpty().take(400));null}
+                        if(candidate!=null){
+                            w.put("geometryRepairOf",id).put("geometryDefect",defect).put("job",candidate)
+                            phase(c,w,"await-output","Measured local geometry defect; matched native correction dispatched")
+                            return true
+                        }
+                    }
+                }
+                checkInitiative(c,w.getString("id"),signal)
+                NexusGeometryLibrary.publish(c,finalOutput,signal)
+            }
             "E04"->{
                 val target=checkNotNull(NexusAnimationStudioJobs.result(c,job,signal))
                 val sequence=NexusIntegratedResults.sequence(c,target.pin,target.plan)
                 require(sequence.saved==saved)
-                NexusAnimationLibrary.publish(c,target.pin,sequence,NexusAnimationStudioPlan.Format.valueOf(job.getJSONObject("request").getString("format")),signal)
+                val history=w.optJSONArray("animationCorrections")?:JSONArray()
+                val selected=if(w.has("explicitBrief"))sequence else NexusOriginalAnimationCorrection.correct(c,target.pin,sequence,
+                    job.getJSONObject("request"),w.getString("id"),history,signal){
+                    w.put("animationCorrections",history);put(c,w)
+                }
+                finalOutput=selected.saved
+                w.put("animationCoverageGaps",selected.record.getLong("coverageGaps"));put(c,w)
+                if(history.length()>0&&selected.record.getLong("coverageGaps")>0)failure(c,w,"animation-projection-gap-unresolved",
+                    JSONObject().put("source",selected.saved.sha).put("coverageGaps",selected.record.getLong("coverageGaps")).put("corrections",history))
+                checkInitiative(c,w.getString("id"),signal)
+                NexusAnimationLibrary.publish(c,target.pin,selected,NexusAnimationStudioPlan.Format.valueOf(job.getJSONObject("request").getString("format")),signal)
             }
             else->null
         }
         checkInitiative(c,w.getString("id"),signal)
-        finish(c,w,output(saved).put("job",id),item);return true
+        job.optJSONObject("technicalRepair")?.let{w.put("artworkRepairObservation",it)}
+        finish(c,w,output(finalOutput).put("job",if(profile=="E03"&&finalOutput.id!=saved.id)w.getString("geometryRepairOf")else id),item);return true
     }
     /** Bound every independently scheduled original to the existing app
      * power epoch. Turning Nexus off cancels the exact worker; returning ON
@@ -636,11 +804,22 @@ internal object NexusOriginalInitiative {
         if(work.getString("phase")!="native-worker")return false
         checkInitiative(c,id,signal)
         NexusPhoneBudget.ready(c,signal)
+        val selected=binding(c,work,"producer")
+        if(work.getString("profile") in setOf("E05","E06","E07")&&producer(c,selected.profile,signal)!=selected){
+            failure(c,work,"native-producer-replaced-before-completion",JSONObject().put("selected",selected.sha).put("profile",selected.profile))
+            phase(c,work,"unfinished","Selected acquired native edition changed; existing exact project work retained")
+            return true
+        }
         try{
             powerWatch(c,signal,id).use{
                 NexusBackgroundLearningDemand.observe(c,signal).use{
                     signal.throwIfCanceled()
-                    when(work.getString("profile")){"E07"->writeBook(c,work,signal);"E05","E06"->sound(c,work,signal);else->error("Incorrect native worker scope")}
+                    when(work.getString("profile")){
+                        "E07"->writeBook(c,work,signal)
+                        "E05","E06"->sound(c,work,signal)
+                        "E03","E04"->observe(c,work,signal,worker=true)
+                        else->error("Incorrect native worker scope")
+                    }
                 }
             }
             return true
@@ -649,6 +828,8 @@ internal object NexusOriginalInitiative {
                 val current=load(c,id)
                 if(current!=null&&current.optString("phase")=="native-worker"){
                     current.put("failures",current.optInt("failures")+1).put("note",e.message.orEmpty().take(500));put(c,current)
+                    failure(c,current,"native-worker-failure",JSONObject().put("phase",current.getString("phase"))
+                        .put("type",e.javaClass.simpleName).put("producer",current.getString("producer")))
                 }
             }
             throw e

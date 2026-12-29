@@ -14,7 +14,7 @@ import java.util.Locale
  * key embedded in it. A size is only enough to identify the document to
  * authenticate first. No original bytes can be read by the batch selector. */
 internal object NexusCreatorLessonSet {
-    class Problem(message: String) : IllegalArgumentException(message)
+    class Problem(message: String,val exactBoundaryConflict:Boolean=false) : IllegalArgumentException(message)
     private val mediaLayouts=NexusCreatorIntake.Graph.entries.map{graph->
         NexusCreatorIntake.media.indices.map{NexusCreatorIntake.bytes(it,graph).toLong()}.sorted()
     }.distinct()

@@ -23,6 +23,47 @@ class NexusDownloadV11WebTest {
         assertEquals(listOf("image/jpeg","video/mp4"),members.map{it.mime})
         assertEquals(listOf("https://publisher.example.org/full/one.jpg","https://publisher.example.org/full/two.mp4"),members.map{it.locator})
     }
+    @Test fun explicitAudioCreditScopeIsNotInferredFromNamesOrAlbum(){
+        val recording=JSONObject("""{"@type":"MusicRecording","recordingId":"r-1",
+            "byArtist":{"name":"Neutral ensemble","@id":"ensemble-id"},
+            "credits":[{"artistId":"voice-id","name":"Neutral vocalist","role":"vocals"},
+                        {"artistId":"unknown-id","name":"Neutral other"}]}""")
+        val facts=NexusDownloadV11Web.audioCreditFacts(recording)
+        assertEquals("r-1",facts.getString("recordingId"))
+        assertEquals("publisher-declared",facts.getString("recordingIdentityEvidence"))
+        assertEquals(1,facts.getJSONArray("credits").length())
+        assertEquals("voice-id",facts.getJSONArray("credits").getJSONObject(0).getString("artistId"))
+        assertEquals("vocals",facts.getJSONArray("credits").getJSONObject(0).getString("role"))
+        val album=NexusDownloadV11Web.audioCreditFacts(JSONObject(recording.toString()).put("@type","MusicAlbum"))
+        assertFalse(album.has("credits"))
+        assertFalse(album.has("recordingId"))
+        assertEquals(1,album.getJSONArray("releaseCredits").length())
+        val unnamed=NexusDownloadV11Web.audioCreditFacts(JSONObject("""{"@type":"MusicRecording","byArtist":{"name":"Artist","@id":"id"}}"""))
+        assertFalse(unnamed.has("credits"))
+        assertFalse(unnamed.has("recordingId"))
+    }
+    @Test fun explicitRecordingEvidenceFollowsOnlyItsSelectedAudioMember(){
+        val url="https://publisher.example.org/album"
+        val album=JSONObject("""{"@type":"MusicAlbum","url":"$url","identifier":"release-1",
+            "credits":[{"artistId":"album-artist","name":"Album performer","role":"vocals"}],
+            "hasPart":[{"@type":"MusicRecording","recordingId":"recording-a",
+                "credits":[{"artistId":"actual-voice","name":"Actual performer","role":"vocals"}],
+                "associatedMedia":{"@type":"AudioObject","contentUrl":"$url/a.flac","encodingFormat":"audio/flac"}},
+                {"@type":"AudioObject","contentUrl":"$url/b.flac","encodingFormat":"audio/flac"}]}""")
+        val doc=Jsoup.parse("<main></main>",url)
+        val rows=NexusDownloadV11Web.members(doc,JSONObject(),listOf(album))
+        assertEquals(2,rows.size)
+        val exact=JSONObject(checkNotNull(rows.first{it.locator.endsWith("/a.flac")}.audioFacts))
+        assertEquals("recording",exact.getString("audioCreditScope"))
+        assertEquals("recording-a",exact.getString("recordingId"))
+        assertEquals("publisher-declared",exact.getString("recordingIdentityEvidence"))
+        assertEquals("actual-voice",exact.getJSONArray("credits").getJSONObject(0).getString("artistId"))
+        assertNull(rows.first{it.locator.endsWith("/b.flac")}.audioFacts)
+        val conflict=JSONObject("""{"@type":"MusicRecording","recordingId":"different",
+            "associatedMedia":{"@type":"AudioObject","contentUrl":"$url/a.flac","encodingFormat":"audio/flac"}}""")
+        val conflicting=NexusDownloadV11Web.members(doc,JSONObject(),listOf(album,conflict))
+        assertNull(conflicting.first{it.locator.endsWith("/a.flac")}.audioFacts)
+    }
     @Test fun alternateEncodingsAreNotIndependentRequiredOriginals(){
         val url="https://publisher.example.org/album/12"
         val doc=Jsoup.parse("""<article>

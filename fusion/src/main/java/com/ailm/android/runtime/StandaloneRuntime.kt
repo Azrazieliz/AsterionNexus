@@ -2124,6 +2124,7 @@ object StandaloneRuntime {
             if(slotRows.size!=1||(correction["subject_index"] as? Number)?.toInt()?.let{it!=0}==true||
                 currentOwnerReviewSource(db,ticket)!=source)return null
             resolutionStore.markOriginalSubject(ticket.imageId,0)
+            NexusCharacterNeeds.recordOriginalCorrection(db,ticket.imageId,source.sha256!!,revision,retained.proof)
             db.delete("fusion_native_series_membership","image_id=? AND source_sha=?",arrayOf(ticket.imageId.toString(),source.sha256!!))
             return mapOf("accepted" to true,"manual_correction" to true,"all_subjects_resolved" to true,"queued_for_review" to false,
                 "original_character" to true,"resolved_characters" to emptyList<Map<String,Any>>())
@@ -8104,6 +8105,7 @@ object StandaloneRuntime {
             // common richer model is being migrated/qualified. Its output is
             // personal evidence, not the technical Analysis aesthetic value.
             val legacy=if(projection?.prediction?.confidence?.let{it>=0.5}==true||uri==null)null else runCatching{personalEstimate(context,db,image,uri)}.getOrNull()
+            val manual=work?.let{port.ownerJudgement(it.sha)}
             db.beginTransactionNonExclusive()
             try {
                 val again=uri?.let{preferenceWork(db,image,it)}
@@ -8111,8 +8113,8 @@ object StandaloneRuntime {
                 db.delete("core_preference_candidate_terms","image_id=?",arrayOf(image.toString()))
                 if(work!=null&&projection!=null){
                     val p=projection.prediction?.takeIf{it.confidence>=0.5}
-                    db.execSQL("INSERT OR REPLACE INTO core_preference_candidates(image_id,sha,domain,score,confidence,evidence_revision) VALUES(?,?,?,?,?,?)",
-                        arrayOf(image,work.sha,projection.domain,p?.score?:legacy?.score,p?.confidence?:legacy?.visualConfidence?:0.0,p?.revision?:current))
+                    db.execSQL("INSERT OR REPLACE INTO core_preference_candidates(image_id,sha,domain,score,confidence,evidence_revision,owner_score) VALUES(?,?,?,?,?,?,?)",
+                        arrayOf(image,work.sha,projection.domain,p?.score?:legacy?.score,p?.confidence?:legacy?.visualConfidence?:0.0,p?.revision?:current,manual?.score))
                     for(term in projection.terms)db.execSQL("INSERT OR IGNORE INTO core_preference_candidate_terms(image_id,domain,term) VALUES(?,?,?)",
                         arrayOf(image,projection.domain,term))
                 }else db.delete("core_preference_candidates","image_id=?",arrayOf(image.toString()))
@@ -8151,44 +8153,47 @@ object StandaloneRuntime {
         }
         for((image,revision,observedAt) in pending){
             if(stop())return progress
-            db.beginTransactionNonExclusive()
             try {
-                val row=db.rawQuery("""SELECT i.uri,p.rating,p.metadata_json FROM images i
+                fun profile()=db.rawQuery("""SELECT i.uri,p.rating,p.metadata_json FROM images i
                     JOIN fusion_image_profiles p ON p.image_id=i.image_id AND p.source_uri=i.uri
                     WHERE i.image_id=? AND i.active=1""",arrayOf(image.toString())).use{r->
                     if(r.moveToFirst())Triple(r.getString(0),r.getInt(1),r.getString(2)) else null}
-                if(row!=null){
-                    val work=preferenceWork(db,image,row.first)
-                    val json=runCatching{JSONObject(row.third.orEmpty())}.getOrNull()
-                    if(work!=null&&json!=null){
-                        val stamp=json.optLong("precision_overall_updated_at_ms",0).coerceAtLeast(0)
-                        val score=ArtworkAutomaticEvidence.currentOwnerScore(json,row.second)
-                        if(score!=null)
-                            port.record(CorePreferenceEvidence.OwnerEvent(work,score,stamp))
-                        val source=readNexusRatingSource(db,image)
-                        val dimensions=json.optJSONObject("preference_dimension_observations_v1")
-                        if(source!=null&&dimensions!=null)for(key in dimensions.keys()){
-                            val observation=dimensions.optJSONObject(key)?:continue
-                            val exact=if(!observation.isNull("sha"))observation.optString("sha")==work.sha else
-                                observation.optString("uri")==source.uri&&source.bytes!=null&&source.modified!=null&&
-                                    observation.optLong("bytes",-1)==source.bytes&&observation.optLong("modified",-1)==source.modified
-                            val value=observation.optInt("score",-2);val time=observation.optLong("observedAt",0)
-                            if(exact&&value in -1..100&&time>0)
-                                port.record(CorePreferenceEvidence.OwnerEvent(work,value.takeIf{it>=0},time,key))
-                        }
-                        port.correct(work,revision,observedAt)
+                val source=readNexusRatingSource(db,image)
+                val row=profile()
+                val work=row?.let{preferenceWork(db,image,it.first)}
+                // Pin profile, exact original and dirty revision together. A
+                // subsequent source replacement can no longer bind this old
+                // owner score to new bytes. Actual source/descriptor history
+                // advances asynchronously with its previous observation time;
+                // do not hold Fusion's write lock across app/authority IO.
+                val current=db.rawQuery("SELECT 1 FROM core_preference_dirty WHERE image_id=? AND revision=?",
+                    arrayOf(image.toString(),revision.toString())).use{it.moveToFirst()}
+                if(!current||source!=readNexusRatingSource(db,image)||row!=profile()||
+                    (work!=null&&source?.sha256!=work.sha))continue
+                val json=row?.let{runCatching{JSONObject(it.third.orEmpty())}.getOrNull()}
+                if(work!=null&&json!=null&&row!=null){
+                    val stamp=json.optLong("precision_overall_updated_at_ms",0).coerceAtLeast(0)
+                    val score=ArtworkAutomaticEvidence.currentOwnerScore(json,row.second)
+                    if(score!=null)port.record(CorePreferenceEvidence.OwnerEvent(work,score,stamp))
+                    val dimensions=json.optJSONObject("preference_dimension_observations_v1")
+                    if(source!=null&&dimensions!=null)for(key in dimensions.keys()){
+                        val observation=dimensions.optJSONObject(key)?:continue
+                        val exact=if(!observation.isNull("sha"))observation.optString("sha")==work.sha else
+                            observation.optString("uri")==source.uri&&source.bytes!=null&&source.modified!=null&&
+                                observation.optLong("bytes",-1)==source.bytes&&observation.optLong("modified",-1)==source.modified
+                        val value=observation.optInt("score",-2);val time=observation.optLong("observedAt",0)
+                        if(exact&&value in -1..100&&time>0)
+                            port.record(CorePreferenceEvidence.OwnerEvent(work,value.takeIf{it>=0},time,key))
                     }
+                    port.correct(work,revision,observedAt)
                 }
-                db.delete("core_preference_dirty","image_id=? AND revision=?",arrayOf(image.toString(),revision.toString()))
-                db.setTransactionSuccessful()
-                progress=true
+                if(db.delete("core_preference_dirty","image_id=? AND revision=?",arrayOf(image.toString(),revision.toString()))==1)
+                    progress=true
             }catch(error:Exception){
                 Log.w("CorePreferenceEvidence","Descriptor correction retained for retry",error)
-                // Roll back before writing retry metadata in an independent transaction.
-                db.endTransaction()
-                db.execSQL("UPDATE core_preference_dirty SET retry_after=? WHERE image_id=? AND revision=?",arrayOf(System.currentTimeMillis()+60000,image,revision))
-                continue
-            }finally{if(db.inTransaction())db.endTransaction()}
+                db.execSQL("UPDATE core_preference_dirty SET retry_after=? WHERE image_id=? AND revision=?",
+                    arrayOf(System.currentTimeMillis()+60000,image,revision))
+            }
         }
         if(stop())return progress
         // Keyset bootstrap visits existing profile rows once. New owner
@@ -8215,8 +8220,9 @@ object StandaloneRuntime {
                                             owner:OwnerRatingRead,verifySelection:Boolean=true):FusionPreferenceReview.Suggested? {
         preferenceWork(db,imageId,uri)?.let{work->
             CorePreferenceEvidence.port?.prediction(work)?.takeIf{it.confidence>=0.5}?.let{estimate->
+                val uncertainty=estimate.calibrationCohorts?.let{"calibrated confidence · $it independent prior outcomes"}?:"model confidence"
                 return FusionPreferenceReview.Suggested(estimate.score,
-                    "Suggested personal rating: ${estimate.score}/100 · ${estimate.examples} independent examples",
+                    "Suggested personal rating: ${estimate.score}/100 · ${estimate.examples} independent examples · ${(estimate.displayedConfidence*100).toInt()}% $uncertainty",
                     50,estimate.examples,0,estimate.confidence,"owner-preference:${estimate.revision}")
             }
         }
@@ -8370,6 +8376,9 @@ object StandaloneRuntime {
         return FusionPreferenceReview(database,legacy,
             retainedSuggestion={db,id,uri,edition->currentPreferenceSuggestion(appContext,db,id,uri,
                 retainedOwnerArtworkRating(db,id,uri,edition,verifySelection=false),verifySelection=false)},
+            retainedOwnerJudgement={db,id,uri->
+                readNexusRatingSource(db,id)?.takeIf{it.uri==uri}?.sha256?.let{CorePreferenceEvidence.port?.ownerJudgement(it)}
+            },
             suggestionRevision={
                 val selected=selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected
                 "${CorePreferenceEvidence.port?.revision()}:${personalLearner(appContext).revision()}:${legacy.revision()}:${selected?.let{nativeRatingLearner(appContext,it).revision()}}"
@@ -8415,7 +8424,7 @@ object StandaloneRuntime {
             // learning. Keep the profile, fingerprint, tags and current
             // original in one readback epoch while updating the tiny model.
             database.writableDatabase.transaction(exclusive=false){
-                if(rawQuery("SELECT 1 FROM fusion_image_profiles WHERE image_id=? AND (metadata_json LIKE '%precision_overall_updated_at_ms%' OR metadata_json LIKE '%rating_dimensions_updated_at_ms%')",arrayOf(imageId.toString())).use{it.moveToFirst()}) CorePreferenceEvidence.dirty(this,imageId)
+                if(rawQuery("SELECT 1 FROM fusion_image_profiles WHERE image_id=? AND (replace(metadata_json,' ','') LIKE '%\"precision_overall_set\":true%' OR metadata_json LIKE '%precision_overall_updated_at_ms%' OR metadata_json LIKE '%rating_dimensions_updated_at_ms%')",arrayOf(imageId.toString())).use{it.moveToFirst()}) CorePreferenceEvidence.dirty(this,imageId)
                 val original=readNexusRatingSource(this,imageId)
                 val revision=ReviewProcessing.revision(imageId,original)
                 val personal=personalLearner(appContext)

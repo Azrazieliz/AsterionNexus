@@ -301,6 +301,24 @@ impl NativeSession{
                 action["canonicalId"]=json!(canonical);action["expectedEntryDigest"]=row["entryDigest"].clone();
                 action["changes"]=json!({"evidence":retained});action["recognitionBroaderChange"]=json!(edges);
             },
+            "conflict-character-association"=>{
+                let canonical=label(request,"canonicalId")?;
+                if request["expectedCatalogRevision"]!=expected{return Err("E_CONFLICT: signed K07 revision changed".into());}
+                let reply=query(self,json!({"canonicalNamespace":"CH","mode":"get","canonicalId":canonical}),b)?;
+                let rows=reply["entries"].as_array().filter(|v|v.len()==1).ok_or("E_MISSING: exact Character association")?;
+                let row=&rows[0];
+                if row["entryDigest"]!=request["expectedEntryDigest"]||row["lifecycle"]!="active"{
+                    return Err("E_CONFLICT: exact active Character entry changed".into());
+                }
+                self.verify_autonomous_character_conflict(request,row,b)?;
+                action["evidence"]=json!([format!("owner-source-correction:{}",operative::digest("k07-owner-source-conflict/v1",&request["correction"])?),
+                    request["correction"]["reviewProof"],request["correction"]["originalSha256"]]);
+                let mut retained=row["evidence"].as_array().ok_or("E_EVIDENCE: existing Character evidence")?.clone();
+                for evidence in action["evidence"].as_array().unwrap(){if !retained.contains(evidence){retained.push(evidence.clone());}}
+                action["operation"]=json!("update");action["canonicalNamespace"]=json!("CH");
+                action["canonicalId"]=json!(canonical);action["expectedEntryDigest"]=row["entryDigest"].clone();
+                action["changes"]=json!({"evidence":retained});action["independentCharacterConflict"]=request.clone();
+            },
             "set-character-attribute"=>{
                 let canonical=label(request,"canonicalId")?;
                 let reply=query(self,json!({"canonicalNamespace":"CH","mode":"get","canonicalId":canonical}),b)?;

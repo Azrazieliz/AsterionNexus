@@ -17,7 +17,7 @@ internal object NexusDirectCharacterLookup{
     }
     fun find(c:Context,name:String,series:String,s:CancellationSignal,expectedCanonicalId:String?=null):Found{
         require(name.isNotBlank()&&series.isNotBlank()&&(expectedCanonicalId==null||expectedCanonicalId.matches(Regex("CH[0-9]+"))))
-        val files=if(expectedCanonicalId==null)NexusKnowledgeFiles.entries(c,s).filter{it.optString("profile")=="K01"}else emptyList()
+        val files=if(expectedCanonicalId==null)NexusKnowledgeFiles.entries(c,s).filter{it.optString("profile")=="K01"&&!NexusKnowledgeAutonomy.contradicted(c,it,s)}else emptyList()
         val exact=files.filter{row->
             val aliases=listOf(NexusCharacterReceipt.name(row))+NexusCharacterReceipt.aliases(row)
             aliases.any{same(it,name)}&&listOfNotNull(NexusCharacterReceipt.series(row),NexusCharacterReceipt.seriesTitle(row),row.optString("directReferenceSeries").takeIf{it.isNotBlank()}).any{same(it,series)}

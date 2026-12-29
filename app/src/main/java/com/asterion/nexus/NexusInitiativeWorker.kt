@@ -67,7 +67,8 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
                         NexusKnowledgeAutonomy.runSlice(c,::stop)||intent}
                     "creative"->{val intent=runCatching{NexusPersistentIntent.advanceCreative(c,signal)}.getOrDefault(false)
                         NexusOriginalInitiative.advance(c,::stop)||intent}
-                    "improvement"->NexusCreatorAutoStudy.advance(c,signal)
+                    "improvement"->{val observed=runCatching{NexusSpecialistImprovement.advance(c,signal)}.getOrDefault(false)
+                        NexusCreatorAutoStudy.advance(c,signal)||observed}
                     else->false
                 }}
                 if(!changed)return Result.success()

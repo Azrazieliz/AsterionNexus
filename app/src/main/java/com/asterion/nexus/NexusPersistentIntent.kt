@@ -91,7 +91,7 @@ internal object NexusPersistentIntent {
                         require(desired!="cancelled")
                         val next=checkNotNull(request.definition)
                         if(r.getString("origin")!="explicit"||!NexusCorpusProtocol.same(r.getJSONObject("definition"),next.wire())||r.optString("phase")=="producer-incomplete"){
-                            retire(db,r);r.remove("workId");r.remove("receipt");r.remove("evidence");r.remove("observed");r.remove("ownerAdoptedInference");r.remove("expectedReplacement")
+                            retire(db,r);r.remove("workId");r.remove("receipt");r.remove("evidence");r.remove("observed");r.remove("ownerAdoptedInference");r.remove("expectedReplacement");r.remove("automaticRetry");r.remove("blockedReason")
                             r.put("origin","explicit").put("generation",Math.addExact(r.getLong("generation"),1L))
                                 .put("desired",if(desired=="paused")"paused" else "active").put("phase","pending").put("due",0L)
                             definition(r,next)
@@ -138,18 +138,41 @@ internal object NexusPersistentIntent {
     private fun next(c:Context,kind:String):JSONObject?=read(c){db->db.rawQuery("""SELECT body FROM objective WHERE kind=? AND due<=?
         AND desired='active' ORDER BY CASE origin WHEN 'explicit' THEN 0 ELSE 1 END,due,updated LIMIT 1""",
         arrayOf(kind,System.currentTimeMillis().toString())).use{if(it.moveToFirst())JSONObject(it.getString(0))else null}}
-    /** Checked by the actual producer before each stage and native worker.
-     * Even a crash after producer enrollment and before the objective binding
-     * cannot continue a generation withdrawn by its owner. */
+    /** The producer's deterministic enqueue is safe before the second
+     * journal commits, but actual execution is not. A crash during enrollment
+     * can leave a producer row visible before the owner objective binds it or
+     * verifies the exact replacement pair. Do not start that orphan; rejoin
+     * the same deterministic enrollment first. */
+    private fun executionBound(row:JSONObject,revision:String):Boolean=
+        row.getLong("generation").toString()==revision&&row.getString("desired")=="active"&&
+            !row.has("expectedReplacement")&&row.optString("workId")==deterministicWork(row)
     fun mayExecute(c:Context,id:String,revision:String):Boolean{
         val row=read(c){db->load(db,id)}?:return false
-        if(row.getLong("generation").toString()!=revision||row.getString("desired")!="active")return false
+        if(!executionBound(row,revision))return false
         if(row.optString("origin")=="inferred"&&!stillSupported(c,row)){
             update(c,row){it.put("desired","inferred-hold").put("phase","pause-pending").put("due",0L)}
             runCatching{NexusObjectiveControlWorker.wake(c)}
             return false
         }
-        return read(c){db->load(db,id)?.let{it.getLong("generation").toString()==revision&&it.getString("desired")=="active"}==true}
+        return read(c){db->load(db,id)?.let{executionBound(it,revision)}==true}
+    }
+    /** A visual producer can be replaced between objective enrollment and
+     * its ordinary job's own admission. Revalidate the actual admitted pair
+     * before execution; do not silently repeat a rejected automatic trial.
+     * An explicit owner correction can deliberately retry the same edition. */
+    fun mayUseProducer(c:Context,id:String,revision:String,producerSha:String,ideationSha:String):Boolean{
+        require(NexusCorpusProtocol.sha.matches(producerSha)&&(ideationSha.isEmpty()||NexusCorpusProtocol.sha.matches(ideationSha)))
+        val row=read(c){db->load(db,id)}?:return false
+        if(!executionBound(row,revision))return false
+        if(!row.optBoolean("automaticRetry"))return true
+        val rejected=read(c){db->db.rawQuery("SELECT 1 FROM rejected_attempt WHERE objective=? AND definition=? AND producer=? AND ideation=?",
+            arrayOf(id,NexusCorpusProtocol.digest(row.getJSONObject("definition")),producerSha,ideationSha)).use{it.moveToFirst()}}
+        if(!rejected)return true
+        update(c,row){it.put("desired","paused").put("phase","pause-pending").put("due",0L)
+            .put("blockedReason","previously tested producer selected again")
+            .put("observed",JSONObject().put("producerSha",producerSha).put("ideationProducerSha",ideationSha).put("outcome","automatic-retry-refused"))}
+        runCatching{NexusObjectiveControlWorker.wake(c)}
+        return false
     }
     private fun current(db:SQLiteDatabase,row:JSONObject):JSONObject?=load(db,row.getString("id"))?.takeIf{
         it.getLong("generation")==row.getLong("generation")&&it.getLong("revision")==row.getLong("revision")&&it.getString("desired")==row.getString("desired")
@@ -174,7 +197,7 @@ internal object NexusPersistentIntent {
         db.insertWithOnConflict("outcome",null,ContentValues().apply{
             put("objective",live.getString("id"));put("generation",generation);put("receipt",result.toString())
         },SQLiteDatabase.CONFLICT_IGNORE)
-        live.put("receipt",result).put("phase","verified");live.remove("observed");live.remove("expectedReplacement")
+        live.put("receipt",result).put("phase","verified");live.remove("observed");live.remove("expectedReplacement");live.remove("automaticRetry")
         when(live.getString("mode")){
             "once"->live.put("desired","complete").put("due",0L)
             "recurring"->{
@@ -214,7 +237,7 @@ internal object NexusPersistentIntent {
                 arrayOf(id,digest,nextProducer,nextIdeation)).use{it.moveToFirst()}
         live.put("observed",failed)
         if(eligible){
-            live.put("generation",Math.addExact(generation,1L)).put("phase","pending").put("due",0L)
+            live.put("generation",Math.addExact(generation,1L)).put("phase","pending").put("due",0L).put("automaticRetry",true)
                 .put("expectedReplacement",JSONObject().put("producer",nextProducer).put("ideation",nextIdeation));live.remove("workId")
         }else live.put("phase","producer-incomplete").put("due",System.currentTimeMillis()+900_000L)
         save(db,live);eligible
@@ -234,7 +257,7 @@ internal object NexusPersistentIntent {
         if(paused!=null){
             return try{
                 NexusOriginalInitiative.pauseObjective(c,paused.optString("workId").takeIf{it.isNotBlank()}?:deterministicWork(paused))
-                update(c,paused){it.put("phase",if(it.getString("desired")=="inferred-hold")"evidence-withdrawn" else "paused")}
+                update(c,paused){it.put("phase",if(it.getString("desired")=="inferred-hold")"evidence-withdrawn" else if(it.has("blockedReason"))"producer-incomplete" else "paused")}
             }catch(_:Exception){update(c,paused){it.put("due",System.currentTimeMillis()+30_000L)}}
         }
         return false

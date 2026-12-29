@@ -539,18 +539,48 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         return tracks.map{track->
             val info=metadata(track.metadata)
             val memberKey=info.optString("memberKey").takeIf{it.isNotBlank()}?:track.url
-            val recording=info.optString("recordingId").takeIf{it.isNotBlank()}?:track.sha256?.let{"sha256:"+it}
-                ?:work.identity+"|"+memberKey
+            val memberRecording=info.optString("recordingId").takeIf{it.isNotBlank()}
+            val workRecording=album.optString("recordingId").takeIf{it.isNotBlank()&&tracks.size==1&&album.optString("audioCreditScope")!="release"}
+            val recording=memberRecording?:workRecording?:track.sha256?.let{"sha256:"+it}?:work.identity+"|"+memberKey
+            val recordingEvidence=when{
+                memberRecording!=null->info.optString("recordingIdentityEvidence").ifBlank{"retained-member-identity"}
+                workRecording!=null->album.optString("recordingIdentityEvidence").ifBlank{"retained-work-identity"}
+                track.sha256!=null->"exact-source-digest"
+                else->"source-member"
+            }
             val edition=info.optString("edition").takeIf{it.isNotBlank()}
                 ?:key(track.sha256?:info.optString("sourceRevision").takeIf{it.isNotBlank()}?:track.url)
             val m=JSONObject(album.toString()).put("destinationCategory","audio").put("recordingId",recording)
                 .put("releaseId",album.optString("releaseId",work.identity))
                 .put("albumTitle",album.optString("albumTitle",work.title))
                 .put("albumCompletionRequired",false)
+                .put("recordingIdentityEvidence",recordingEvidence)
+            val memberScope=info.optString("audioCreditScope")
+            val sameSingleRecording=tracks.size==1&&album.optString("audioCreditScope")=="recording"&&
+                workRecording!=null&&(memberRecording==null||memberRecording==workRecording)
+            // Retain a parent recording scope only for its same exact single
+            // recording. A release or ambiguous parent is not track evidence.
+            if(!sameSingleRecording){
+                m.remove("credits")
+                if(m.optString("audioCreditScope")=="recording")m.remove("audioCreditScope")
+            }
             // Individual supplied credits/recording variants take precedence;
             // filename and album membership alone do not identify a recording.
             for(field in listOf("artist","artists","credits","trackNumber","releaseDate","associatedWork","recordingVariant","audioKind","coverUrl"))
                 if(info.has(field))m.put(field,info.get(field))
+            if(memberScope=="recording"&&memberRecording!=null){
+                // This was an explicit actual track witness, not a scope
+                // invented because its metadata happened to have a name.
+                m.put("audioCreditScope","recording")
+            }else if(memberScope=="release"){
+                m.put("audioCreditScope","release")
+                if(info.has("credits"))m.put("releaseCredits",info.get("credits"))
+                m.remove("credits")
+            }else if(info.has("credits")){
+                // A legacy credit list without declared recording scope
+                // remains inspectable but cannot qualify autonomous K05.
+                m.remove("audioCreditScope")
+            }
             if(!m.has("artist"))album.optString("creator").takeIf{it.isNotBlank()}?.let{m.put("artist",it)}
             val kind=m.optString("audioKind",work.kind)
             if(kind.lowercase() in setOf("music","song","soundtrack","recording"))m.put("audioFormat","music")

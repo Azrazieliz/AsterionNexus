@@ -20,6 +20,62 @@ class NexusPersonalUnderstandingTest {
         assertTrue(prediction.support>=2)
         assertEquals(99L,prediction.revision)
     }
+    @Test fun scopedExplicitFeatureEvidenceCanAdjustOnlyIndependentlySupportedAbsoluteForecasts() {
+        val feature=NexusPersonalUnderstanding.Facet("treatment","expression","legible")
+        fun item(i:Int,preferred:Boolean,ctx:Map<String,String> = emptyMap())=NexusPersonalUnderstanding.Work(
+            "artworks","context-work-$i","context-group-$i",listOf(
+                NexusPersonalUnderstanding.Facet("treatment","lighting","same-lighting"),
+                if(preferred)feature else NexusPersonalUnderstanding.Facet("treatment","expression","obscured")
+            ),context=ctx)
+        val context=mapOf("purpose" to "illustrations","project" to "study")
+        val examples=(1..64).map{i->NexusPersonalUnderstanding.Example(item(i,i%2==0,context),if(i%2==0)96 else 4,"rating-$i")}
+        val query=item(400,true,context)
+        val statement=NexusPersonalUnderstanding.FeatureConstraint(feature,96,"owner-statement",context,observedAt=100)
+        val direct=(1..4).map{i->NexusPersonalUnderstanding.FeatureConstraint(feature,95,"owner-feature-$i",context,
+            "feature-group-$i","feature-work-$i",101)}
+        val base=NexusPersonalUnderstanding.Transfer.predict(query,examples,1L)
+        val fromStatement=NexusPersonalUnderstanding.Transfer.predict(query,examples,1L,features=listOf(statement))
+        val fromFeatures=NexusPersonalUnderstanding.Transfer.predict(query,examples,1L,features=direct)
+        val contrary=NexusPersonalUnderstanding.Transfer.predict(query,examples,1L,features=listOf(statement.copy(score=4,event="opposite")))
+        val unrelated=NexusPersonalUnderstanding.Transfer.predict(query,examples,1L,features=listOf(statement.copy(context=mapOf("purpose" to "music"))))
+        val sameCohort=NexusPersonalUnderstanding.Transfer.predict(query,examples,1L,features=direct.map{it.copy(cohort="one-source")})
+        val conflict=NexusPersonalUnderstanding.Transfer.predict(query,examples,1L,features=listOf(
+            statement.copy(context=mapOf("purpose" to "illustrations")),
+            statement.copy(score=4,event="conflicting-project",context=mapOf("project" to "study"))))
+        assertNotNull(base);assertNotNull(fromStatement);assertNotNull(fromFeatures)
+        assertTrue(fromStatement!!.rating>base!!.rating)
+        assertTrue(fromFeatures!!.rating>base.rating)
+        assertTrue(fromStatement.family!!.contains("feature-calibrated"))
+        assertTrue(fromFeatures.family!!.contains("feature-calibrated"))
+        assertTrue(fromStatement.evidenceReferences.contains("owner-statement"))
+        assertEquals(base.rating,contrary!!.rating)
+        assertEquals(base.rating,unrelated!!.rating)
+        assertEquals(base.rating,sameCohort!!.rating)
+        assertEquals(base.rating,conflict!!.rating)
+        assertNull(NexusPersonalUnderstanding.Transfer.predict(query,emptyList(),1L,features=listOf(statement)))
+    }
+    @Test fun ownerOrdinalChoicesAffectAbsoluteEstimateOnlyAfterRatedHoldoutImprovement() {
+        fun item(i:Int,preferred:Boolean)=NexusPersonalUnderstanding.Work("artworks","work-$i","ordinal-group-$i",listOf(
+            NexusPersonalUnderstanding.Facet("treatment","lighting","same-lighting"),
+            NexusPersonalUnderstanding.Facet("treatment","expression",if(preferred)"legible"else "obscured")
+        ))
+        val examples=(1..40).map{i->NexusPersonalUnderstanding.Example(item(i,i%2==0),if(i%2==0)96 else 4,"rating-$i")}
+        val pairs=(1..5).map{i->NexusPersonalUnderstanding.OrdinalExample(item(100+i*2,true),
+            item(101+i*2,false),"owner-comparison-$i")}
+        val query=item(400,true)
+        val base=NexusPersonalUnderstanding.Transfer.predict(query,examples,1L)
+        val improved=NexusPersonalUnderstanding.Transfer.predict(query,examples,1L,pairs)
+        val contrary=NexusPersonalUnderstanding.Transfer.predict(query,examples,1L,pairs.map{
+            it.copy(preferred=it.other,other=it.preferred,event=it.event+"-reversed")
+        })
+        assertNotNull(base);assertNotNull(improved);assertNotNull(contrary)
+        assertTrue(improved!!.rating>base!!.rating)
+        assertTrue(improved.family!!.contains("ordinal-calibrated"))
+        assertTrue(improved.evidenceReferences.any{it.startsWith("owner-comparison-")})
+        assertEquals(base.rating,contrary!!.rating)
+        assertEquals(base.family,contrary.family)
+        assertNull(NexusPersonalUnderstanding.Transfer.predict(query,emptyList(),1L,pairs))
+    }
     @Test fun temporalChangeRequiresDatedIndependentEvidenceAndNeverPredictionLabels() {
         fun point(i:Int,value:Double,first:Long,last:Long=first,cohort:String="group-$i")=
             NexusPersonalUnderstanding.DatedEffect(value,first,last,listOf("owner-$i"),setOf(cohort))

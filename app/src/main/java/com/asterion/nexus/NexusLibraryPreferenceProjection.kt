@@ -22,12 +22,12 @@ internal object NexusLibraryPreferenceProjection {
         .put("revision",e.revision).put("support",e.support).put("reason",e.reason)
         .put("evidenceReferences",JSONArray(e.evidenceReferences))
         .put("subject",e.familiarSubject?:JSONObject.NULL).put("creator",e.familiarCreator?:JSONObject.NULL)
-        .put("series",e.familiarSeries?:JSONObject.NULL).toString()
+        .put("series",e.familiarSeries?:JSONObject.NULL).put("family",e.family?:JSONObject.NULL).toString()
     private fun decode(raw:String)=JSONObject(raw).let{o->
         val r=o.getJSONArray("evidenceReferences")
         fun bool(key:String)=if(o.isNull(key))null else o.getBoolean(key)
         NexusPersonalUnderstanding.Estimate(o.getInt("rating"),o.getDouble("confidence"),o.getLong("revision"),
-            o.getInt("support"),o.getString("reason"),List(r.length()){r.getString(it)},bool("subject"),bool("creator"),bool("series"))
+            o.getInt("support"),o.getString("reason"),List(r.length()){r.getString(it)},bool("subject"),bool("creator"),bool("series"),if(o.isNull("family"))null else o.getString("family"))
     }
     private fun visual(c:Context,w:NexusPersonalUnderstanding.Work):Boolean =
         w.domain.lowercase(Locale.ROOT) in setOf("artworks","cosplays") &&

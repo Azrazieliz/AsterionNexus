@@ -25,9 +25,12 @@ internal object NexusPersonalUnderstanding {
         val representations:List<Representation> = emptyList())
     data class Estimate(val rating:Int,val confidence:Double,val revision:Long,val support:Int,
         val reason:String="",val evidenceReferences:List<String> = emptyList(),
-        val familiarSubject:Boolean?=null,val familiarCreator:Boolean?=null,val familiarSeries:Boolean?=null)
+        val familiarSubject:Boolean?=null,val familiarCreator:Boolean?=null,val familiarSeries:Boolean?=null,val family:String?=null)
     data class Familiarity(val subject:Boolean?,val creator:Boolean?,val series:Boolean?)
     internal data class Example(val work:Work,val score:Int,val event:String,val observedAt:Long=0L)
+    internal data class OrdinalExample(val preferred:Work,val other:Work,val event:String,val context:Map<String,String> = emptyMap())
+    internal data class FeatureConstraint(val facet:Facet,val score:Int,val event:String,
+        val context:Map<String,String> = emptyMap(),val cohort:String?=null,val identity:String?=null,val observedAt:Long=0)
     private fun norm(s:String)=s.trim().lowercase(Locale.ROOT)
     private fun sha(s:String)=MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)}
     private val rawSha=Regex("[0-9a-f]{64}")
@@ -94,6 +97,8 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("CREATE INDEX event_work ON events(work,active,kind)")
             db.execSQL("CREATE INDEX event_domain ON events(domain,kind,active,revision)")
             db.execSQL("CREATE INDEX active_owner_ratings ON events(work,score,stamp) WHERE kind='rating' AND active=1 AND score IS NOT NULL")
+            db.execSQL("CREATE INDEX active_owner_comparisons ON events(id) WHERE kind='comparison' AND active=1")
+            db.execSQL("CREATE INDEX active_owner_features ON events(id) WHERE kind IN ('statement','feature') AND active=1 AND score IS NOT NULL")
             db.execSQL("CREATE TABLE event_facts(term TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(term,event))")
             db.execSQL("CREATE TABLE comparison_works(work TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(work,event))")
             db.execSQL("CREATE INDEX comparison_event ON comparison_works(event)")
@@ -196,8 +201,11 @@ internal object NexusPersonalUnderstanding {
         // Broad term/model invalidation requires genuine active feedback.
         val labelled=hasOwnerEvidence(db,id)
         old?.let{changed(db,it,r,labelled)}
-        if(old!=null&&old.domain!=next.domain){
-            db.rawQuery("SELECT ef.term FROM event_facts ef JOIN events e ON ef.event=e.id WHERE e.work=? AND e.active=1",arrayOf(id)).use{q->
+        if(old!=null&&labelled){
+            // A feature judgment can name a manually chosen facet not
+            // present among the original's extracted facts. Changes to its
+            // source scope/cohort must still dirty that exact contribution.
+            db.rawQuery("SELECT ef.term FROM event_facts ef JOIN events e ON ef.event=e.id WHERE e.work=? AND e.active=1 AND e.kind='feature' AND e.score IS NOT NULL",arrayOf(id)).use{q->
                 while(q.moveToNext()){readTermChanged(db,old.domain,q.getString(0),r);readTermChanged(db,next.domain,q.getString(0),r)}
             }
         }
@@ -342,13 +350,34 @@ internal object NexusPersonalUnderstanding {
             if(effective)merge(db,w,r,observedAt)
         }
     }
-    fun retractRepresentation(c:Context,work:Work,space:String,revision:String,eventId:String,observedAt:Long):Long {
+    fun retractRepresentation(c:Context,work:Work,space:String,revision:String,eventId:String,observedAt:Long,
+        reasonReceipt:String?=null):Long {
         val w=canonical(work.copy(representations=emptyList()));val id=workKey(w)
         val vectorKey="representation:"+sha(space+"\u001f"+revision)
         return submit(c,eventId,observedAt,"vector-retraction","vector:"+id+":"+vectorKey,w.domain,id,null,
-            JSONObject().put("space",space).put("revision",revision).put("work",id)){db,r,effective->
+            JSONObject().put("space",space).put("revision",revision).put("work",id).apply{
+                if(reasonReceipt!=null){require(reasonReceipt.isNotBlank());put("reasonReceipt",reasonReceipt)}
+            }){db,r,effective->
             if(effective&&last(db,id)!=null)merge(db,w,r,observedAt,remove=space to revision)
         }
+    }
+    /** Revoke only actual currently retained native vectors for one exact
+     * source and the affected representation namespace. Caller owns the
+     * independent protected-holdout/conflict verification and supplies its
+     * receipt. Rating, factual observations and other spaces stay intact. */
+    fun retractRepresentationsForSource(c:Context,sha:String,spacePrefix:String,reasonReceipt:String,observedAt:Long):Long {
+        val raw=norm(sha);require(rawSha.matches(raw)&&spacePrefix.isNotBlank()&&reasonReceipt.isNotBlank()&&observedAt>0)
+        val current=read(c){db->last(db,"sha:"+raw)}
+        if(current==null)return revision(c)
+        val slots=current.representations.filter{it.sourceSha256==raw&&it.space.startsWith(spacePrefix)}
+        // Each exact vector slot is independently transactional and replay
+        // safe. If interrupted, the same receipt retries the remaining
+        // slots; a newly verified later observation wins an older event.
+        for(v in slots){
+            val event="source-vector-retraction:"+NexusPersonalUnderstanding.sha(JSONArray(listOf(raw,v.space,v.revision,reasonReceipt,observedAt)).toString())
+            retractRepresentation(c,current,v.space,v.revision,event,observedAt,reasonReceipt)
+        }
+        return revision(c)
     }
     fun recordFeatureRating(c:Context,work:Work,feature:Facet,score:Int?,eventId:String,observedAt:Long):Long {
         val w=canonical(work.copy(representations=emptyList()));val f=canonical(feature);val id=workKey(w)
@@ -698,7 +727,117 @@ internal object NexusPersonalUnderstanding {
             synchronized(qualifications){qualifications[key]=qualified}
             return qualified
         }
-        fun predict(query:Work,rows:List<Example>,revision:Long):Estimate? {
+        private data class OrdinalSignal(val direction:Double,val support:Int,val refs:List<String>,val explicit:Boolean=false)
+        private fun ordinalSignal(query:Work,pairs:List<OrdinalExample>,mode:Int,metric:Map<Space,Metric>,
+            excluded:Set<String>):OrdinalSignal? {
+            // One comparison is ordinal evidence, not a 0–100 label.
+            // Cap shared cohorts and require distinct supporting examples.
+            val used=mutableSetOf<String>();var total=0.0;var signed=0.0
+            val refs=mutableListOf<String>()
+            val candidates=pairs.filter{p->contextApplies(p.context,query.context)&&
+                p.preferred.cohort !in excluded&&p.other.cohort !in excluded&&
+                p.preferred.identity!=query.identity&&p.other.identity!=query.identity&&
+                compatible(query,p.preferred)&&compatible(query,p.other)
+            }.map{p->
+                val a=similarity(query,p.preferred,mode,metric);val b=similarity(query,p.other,mode,metric)
+                Triple(p,a,b)
+            }.filter{it.second+it.third>=0.05}.sortedByDescending{it.second+it.third}
+            for((p,a,b) in candidates){
+                if(p.preferred.cohort in used||p.other.cohort in used)continue
+                used.add(p.preferred.cohort);used.add(p.other.cohort)
+                signed+=a-b;total+=a+b;refs+=p.event
+            }
+            return if(refs.size<2||total<=0.05)null else OrdinalSignal((signed/total).coerceIn(-1.0,1.0),refs.size,refs.take(12))
+        }
+        private data class OrdinalFit(val coefficient:Double,val adjustedError:Double,val baseError:Double,val sealedGroups:Int)
+        private val ordinalFits=object:LinkedHashMap<String,OrdinalFit?>(16,0.75f,true){
+            override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,OrdinalFit?>?)=size>48
+        }
+        private fun fitOrdinal(rows:List<Example>,pairs:List<OrdinalExample>,q:Qualification):OrdinalFit? {
+            if(pairs.size<3)return null
+            val key=sha("ordinal:"+q.mode.toString()+rows.joinToString("\u001e"){it.event+":"+sha(workJson(it.work).toString())+":"+it.score}
+                +pairs.joinToString("\u001e"){it.event+":"+sha(workJson(it.preferred).toString())+":"+sha(workJson(it.other).toString())+JSONObject(it.context)})
+            return fitResidual(rows,q,key){work,metric,excluded->ordinalSignal(work,pairs,q.mode,metric,excluded)}
+        }
+        /** Feature/statement scores express a facet, never the whole work.
+         * Select context-specific owner statements first for the exact facet;
+         * otherwise use distinct genuine feature judgement cohorts. */
+        private fun featureSignal(query:Work,facts:List<FeatureConstraint>,excluded:Set<String>):OrdinalSignal? {
+            val actual=query.facets.toSet()
+            val applicable=facts.filter{f->f.facet in actual&&f.facet.role!="owner-quality-dimension"&&
+                contextApplies(f.context,query.context)&&f.cohort !in excluded&&f.identity!=query.identity}
+            val values=mutableListOf<Double>();val refs=mutableListOf<String>();var explicit=false
+            applicable.groupBy{it.facet}.values.forEach{group->
+                val statements=group.filter{it.cohort==null}
+                val maximal=statements.filter{candidate->statements.none{other->
+                    other.context.size>candidate.context.size&&contextApplies(candidate.context,other.context)
+                }}
+                // Incomparable explicit scopes can both apply to this work.
+                // If their judgments conflict, leave that facet unresolved;
+                // do not silently make one a global winner.
+                if(maximal.map{it.score}.distinct().size>1&&maximal.map{it.context}.distinct().size>1)return@forEach
+                val statement=maximal.maxWithOrNull(compareBy({it.context.size},{it.observedAt}))
+                if(statement!=null){
+                    values+=(statement.score-50)/50.0;refs+=statement.event;explicit=true
+                }else {
+                    val cohorts=group.filter{it.cohort!=null}.groupBy{it.cohort}.values
+                    if(cohorts.size>=2){
+                        values+=cohorts.map{items->items.map{(it.score-50)/50.0}.average()}.average()
+                        refs+=cohorts.map{it.maxBy{f->f.observedAt}.event}
+                    }
+                }
+            }
+            return if(values.isEmpty())null else OrdinalSignal(values.average(),values.size,refs.distinct().take(12),explicit)
+        }
+        private fun fitFeature(rows:List<Example>,facts:List<FeatureConstraint>,q:Qualification):OrdinalFit? {
+            if(facts.isEmpty())return null
+            val key=sha("feature:"+q.mode+rows.joinToString("\u001e"){it.event+":"+sha(workJson(it.work).toString())+":"+it.score}
+                +facts.joinToString("\u001e"){it.event+":"+term(it.facet)+":"+it.score+":"+it.cohort+":"+it.identity+JSONObject(it.context)})
+            return fitResidual(rows,q,key,requireCoverage=false){work,_,excluded->featureSignal(work,facts,excluded)}
+        }
+        // Both actual ordinal and explicit-feature residuals learn their
+        // scalar only against owner-rated calibration cohorts. Separate
+        // sealed groups must improve on the unchanged predicted base.
+        private fun fitResidual(rows:List<Example>,q:Qualification,key:String,requireCoverage:Boolean=true,
+            signalFor:(Work,Map<Space,Metric>,Set<String>)->OrdinalSignal?):OrdinalFit? {
+            synchronized(ordinalFits){if(ordinalFits.containsKey(key))return ordinalFits[key]}
+            val groups=rows.groupBy{it.work.cohort}
+            val held=groups.keys.sortedBy{sha("preference-validation-v1:"+it)}.filterIndexed{i,_->i%4==0}.toSet()
+            val calibration=rows.filter{it.work.cohort !in held}
+            var cross=0.0;var square=0.0;var support=0
+            calibration.groupBy{it.work.cohort}.forEach{(group,items)->
+                val train=calibration.filter{it.work.cohort!=group};val metric=if(q.mode>=5)metrics(train)else emptyMap()
+                val values=items.mapNotNull{item->
+                    val base=weighted(train,DoubleArray(train.size){i->similarity(item.work,train[i].work,q.mode,metric)})?:return@mapNotNull null
+                    val signal=signalFor(item.work,metric,held+group)?:return@mapNotNull null
+                    signal.direction to (item.score-base.rating)
+                }
+                if(values.isNotEmpty()){
+                    cross+=values.map{it.first*it.second}.average()
+                    square+=values.map{it.first*it.first}.average();support++
+                }
+            }
+            val coefficient=if(support>=5&&cross>0&&square>0)cross/(square+1.0)else 0.0
+            val accepted=if(coefficient<=0)null else {
+                val metric=if(q.mode>=5)metrics(calibration)else emptyMap()
+                val errors=held.mapNotNull{group->
+                    val values=groups.getValue(group).mapNotNull{item->
+                        val base=weighted(calibration,DoubleArray(calibration.size){i->similarity(item.work,calibration[i].work,q.mode,metric)})?:return@mapNotNull null
+                        val signal=signalFor(item.work,metric,held)?:return@mapNotNull null
+                        abs((base.rating+coefficient*signal.direction).coerceIn(0.0,100.0)-item.score) to abs(base.rating-item.score)
+                    }
+                    if(values.isEmpty())null else values.map{it.first}.average() to values.map{it.second}.average()
+                }
+                if(errors.size<3||requireCoverage&&errors.size*2<held.size)null else {
+                    val error=errors.map{it.first}.average();val base=errors.map{it.second}.average()
+                    if(base>0&&error<base*0.95)OrdinalFit(coefficient,error,base,errors.size)else null
+                }
+            }
+            synchronized(ordinalFits){ordinalFits[key]=accepted}
+            return accepted
+        }
+        fun predict(query:Work,rows:List<Example>,revision:Long,pairs:List<OrdinalExample> = emptyList(),
+            features:List<FeatureConstraint> = emptyList()):Estimate? {
             val eligible=rows.filter{it.work.identity!=query.identity&&it.work.cohort!=query.cohort&&compatible(query,it.work)}.sortedBy{it.event}
             val q=qualify(eligible)?:return null
             val metric=if(q.mode>=5)metrics(eligible)else emptyMap()
@@ -706,10 +845,30 @@ internal object NexusPersonalUnderstanding {
             val concordance=(1.0-sqrt(fit.variance)/50).coerceIn(0.0,1.0)
             val confidence=(min(1.0,fit.weight/4)*min(1.0,q.groups/12.0)*
                 (1.0-q.error/50).coerceIn(0.0,1.0)*(0.5+0.5*concordance)).coerceIn(0.0,0.99)
-            return Estimate(fit.rating.roundToInt().coerceIn(0,100),confidence,revision,fit.support,
-                "Independent held-out cohort validation: mean error %.1f (baseline %.1f); %s".format(Locale.ROOT,q.error,q.baseline,
-                    listOf("contextual facets","treatment transfer","native observed representation","joint treatment/representation","interaction",
-                        "variance-normalized native representation","learned feature relevance in native representation")[q.mode]),fit.refs)
+            val names=listOf("contextual facets","treatment transfer","native observed representation","joint treatment/representation","interaction",
+                "variance-normalized native representation","learned feature relevance in native representation")
+            val families=listOf("contextual-facets","treatment-transfer","native-cosine","joint-treatment-native","interaction","native-normalized","native-learned-relevance")
+            val ordinal=fitOrdinal(eligible,pairs,q)
+            val ordSignal=ordinal?.let{ordinalSignal(query,pairs,q.mode,metric,setOf(query.cohort))}
+            val feature=fitFeature(eligible,features,q)
+            val featSignal=feature?.let{featureSignal(query,features,setOf(query.cohort))}
+            // Never stack two correlated residual corrections. A validated
+            // applicable explicit statement has priority; otherwise prefer
+            // a validated actual pair choice, then feature judgements. No
+            // hyperparameter or adjustment winner is selected from sealed
+            // error magnitude.
+            val useOrdinal=ordinal!=null&&ordSignal!=null&&abs(ordSignal.direction)>1e-8
+            val useFeature=feature!=null&&featSignal!=null&&abs(featSignal.direction)>1e-8
+            val selectedFeature=useFeature&&(featSignal!!.explicit||!useOrdinal)
+            val adjustment=if(selectedFeature)feature else if(useOrdinal)ordinal else null
+            val signal=if(selectedFeature)featSignal else if(useOrdinal)ordSignal else null
+            val score=if(adjustment!=null&&signal!=null)fit.rating+adjustment.coefficient*signal.direction else fit.rating
+            val kind=if(selectedFeature)"scoped feature/statement judgments"else "owner comparisons"
+            val reason="Independent held-out cohort validation: mean error %.1f (baseline %.1f); %s".format(Locale.ROOT,q.error,q.baseline,names[q.mode])+
+                if(adjustment!=null)"; calibrated %s improve paired sealed error %.1f → %.1f".format(Locale.ROOT,kind,adjustment.baseError,adjustment.adjustedError)else ""
+            val refs=(fit.refs+signal?.refs.orEmpty()).distinct().take(24)
+            return Estimate(score.roundToInt().coerceIn(0,100),confidence,revision,fit.support,reason,refs,
+                family=families[q.mode]+if(selectedFeature)"+feature-calibrated"else if(useOrdinal)"+ordinal-calibrated"else "")
         }
     }
 
@@ -734,6 +893,54 @@ internal object NexusPersonalUnderstanding {
             if(found.size>=96)break
         }
         return found.mapNotNull{(id,row)->last(db,id)?.let{Example(it,row.first,row.second,row.third)}}
+    }
+    private fun ordinalExamples(db:SQLiteDatabase,w:Work):List<OrdinalExample> {
+        if(!db.rawQuery("SELECT 1 FROM events WHERE kind='comparison' AND active=1 LIMIT 1",null).use{it.moveToFirst()})return emptyList()
+        val found=linkedMapOf<String,JSONObject>()
+        keys(w).distinct().forEach{k->
+            if(found.size>=64)return@forEach
+            db.rawQuery("""SELECT DISTINCT e.id,e.payload FROM facts f JOIN comparison_works cw ON cw.work=f.work
+                JOIN events e ON e.id=cw.event AND e.kind='comparison' AND e.active=1
+                WHERE f.domain=? AND f.term=? ORDER BY e.stamp DESC LIMIT 32""",arrayOf(w.domain,k)).use{q->
+                while(q.moveToNext()&&found.size<64)found.putIfAbsent(q.getString(0),JSONObject(q.getString(1)))
+            }
+        }
+        return found.mapNotNull{(id,p)->
+            val a=last(db,workKey(work(p.getJSONObject("preferred"))))?:return@mapNotNull null
+            val b=last(db,workKey(work(p.getJSONObject("other"))))?:return@mapNotNull null
+            val scope=p.optJSONObject("context")?.let{j->j.keys().asSequence().associateWith{j.getString(it)}}.orEmpty()
+            if(a.domain!=w.domain||b.domain!=w.domain||!contextApplies(scope,w.context))null
+            else OrdinalExample(a,b,id,scope)
+        }.sortedBy{it.event}
+    }
+    private fun featureConstraints(db:SQLiteDatabase,w:Work):List<FeatureConstraint> {
+        if(!db.rawQuery("SELECT 1 FROM events WHERE kind IN ('statement','feature') AND active=1 AND score IS NOT NULL LIMIT 1",null).use{it.moveToFirst()})
+            return emptyList()
+        val out=mutableListOf<FeatureConstraint>()
+        for(f in w.facets){
+            if(out.size>=64)break
+            if(f.role=="owner-quality-dimension")continue
+            val k=term(f)
+            db.rawQuery("""SELECT e.kind,e.id,e.score,e.stamp,e.payload,w.descriptor
+                FROM event_facts ef JOIN events e ON e.id=ef.event LEFT JOIN works w ON w.id=e.work
+                WHERE ef.term=? AND COALESCE(w.domain,e.domain)=? AND e.kind IN ('statement','feature')
+                AND e.active=1 AND e.score IS NOT NULL
+                ORDER BY CASE WHEN e.kind='statement' THEN 0 ELSE 1 END,e.stamp DESC LIMIT 32""",arrayOf(k,w.domain)).use{q->
+                while(q.moveToNext()&&out.size<64){
+                    val p=JSONObject(q.getString(4))
+                    if(q.getString(0)=="statement"){
+                        val ctx=p.getJSONObject("context").let{a->a.keys().asSequence().associateWith{a.getString(it)}}
+                        if(contextApplies(ctx,w.context))out+=FeatureConstraint(f,q.getInt(2),q.getString(1),ctx,observedAt=q.getLong(3))
+                    }else if(!q.isNull(5)){
+                        val source=work(JSONObject(q.getString(5)));val original=work(p.getJSONObject("work"))
+                        if(f in original.facets&&f !in source.facets)continue
+                        if(contextApplies(source.context,w.context))out+=FeatureConstraint(f,q.getInt(2),q.getString(1),source.context,
+                            source.cohort,source.identity,q.getLong(3))
+                    }
+                }
+            }
+        }
+        return out.sortedBy{it.event}
     }
     private fun currentWork(db:SQLiteDatabase,w:Work):Work {
         val stored=last(db,workKey(w))
@@ -762,14 +969,17 @@ internal object NexusPersonalUnderstanding {
         return Familiarity(familiar(db,w,subjects),familiar(db,w,creators),familiar(db,w,series))
     }
     fun familiarity(c:Context,work:Work):Familiarity=read(c){db->familiarity(db,currentWork(db,canonical(work)))}
-    private data class PredictionInput(val work:Work,val rows:List<Example>,val rev:Long,val familiarity:Familiarity)
+    private data class PredictionInput(val work:Work,val rows:List<Example>,val rev:Long,val familiarity:Familiarity,val comparisons:List<OrdinalExample>,val features:List<FeatureConstraint>)
     fun predict(c:Context,work:Work):Estimate? {
         val w=canonical(work)
         val data=read(c){db->
             val query=currentWork(db,w)
-            PredictionInput(query,examples(db,query),revision(db),familiarity(db,query))
+            val rows=examples(db,query)
+            val useful=rows.map{it.work.cohort}.distinct().size>=8
+            PredictionInput(query,rows,revision(db),familiarity(db,query),
+                if(useful)ordinalExamples(db,query)else emptyList(),if(useful)featureConstraints(db,query)else emptyList())
         }
-        return Transfer.predict(data.work,data.rows,data.rev)?.copy(
+        return Transfer.predict(data.work,data.rows,data.rev,data.comparisons,data.features)?.copy(
             familiarSubject=data.familiarity.subject,familiarCreator=data.familiarity.creator,familiarSeries=data.familiarity.series)
     }
 
@@ -1004,7 +1214,16 @@ internal object NexusPersonalUnderstanding {
     private fun evaluateConclusion(db:SQLiteDatabase,d:String,ctx:Map<String,String>,k:String):JSONObject? {
             val f=parseTerm(k)
             val statementHistory=statements(db,d,k,ctx)
-            val explicit=statementHistory.filter{it.active}.maxWithOrNull(compareBy({it.scope.size},{it.stamp}))
+            val activeStatements=statementHistory.filter{it.active}
+            val maximal=activeStatements.filter{candidate->activeStatements.none{other->
+                other.scope.size>candidate.scope.size&&contextApplies(candidate.scope,other.scope)
+            }}
+            if(maximal.map{it.score}.distinct().size>1&&maximal.map{it.scope}.distinct().size>1)
+                return facetJson(f).put("strength",JSONObject.NULL).put("confidence",0.0).put("kind","unresolved-owner-scope-conflict")
+                    .put("context",JSONObject(ctx)).put("support",0).put("contradiction",maximal.size)
+                    .put("evidenceReferences",JSONArray(maximal.map{it.id}.take(12)))
+                    .put("conflictingScopes",JSONArray(maximal.take(12).map{v->JSONObject().put("id",v.id).put("scope",JSONObject(v.scope)).put("score",v.score)}))
+            val explicit=maximal.maxWithOrNull(compareBy({it.scope.size},{it.stamp}))
             if(explicit!=null)return conclusion(f,(explicit.score-50)/50.0,1.0,
                 if(explicit.score>=50)1 else 0,if(explicit.score<50)1 else 0,listOf(explicit.id),
                 explicit.scope,explicit.stamp,"owner-statement").put("temporalEvolution",statementEvolution(explicit,statementHistory))

@@ -18,6 +18,7 @@ internal object NexusLearningDiagnosis {
         val envelope=raw.optJSONObject("diagnosis")?:raw
         val verified=NexusCompetenceQualification.verifyDiagnosis(c,pin,envelope,signal)
         store.attachDiagnosis(c,pin,envelope,verified,signal)
+        runCatching{NexusSpecialistImprovement.observeDiagnosis(c,verified)}
         return verified
     }
     fun replay(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject? {

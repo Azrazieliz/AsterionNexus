@@ -426,8 +426,11 @@ internal object NexusProgressiveCanvas {
             signedTask:JSONObject?=null,checkSignedTask:((NativePackage?)->Unit)?=null,
             checkSignedConditioning:((JSONArray)->Unit)?=null,artwork:NexusArtworkPlan?=null,
             privateReview:NexusArtworkPrivateReview.Opening?=null,onPrivateSaved:((NexusArtworkPrivateReview.Result)->Unit)?=null,
-            subjectLocalizerDigest:String?=null,progress:(String)->Unit){
+            subjectLocalizerDigest:String?=null,originalInitiative:String?=null,
+            onTechnicalFailure:((JSONObject)->Unit)?=null,progress:(String)->Unit){
         require((signedTask==null)==(checkSignedTask==null)&&(signedTask==null)==(checkSignedConditioning==null))
+        originalInitiative?.let{require(p.uuid.matches(it)&&project!=null&&artwork!=null&&privateReview==null&&signedTask==null&&measurement==null&&pin.kind=="integrated")}
+        require(onTechnicalFailure==null||originalInitiative!=null)
         require((privateReview==null)==(onPrivateSaved==null))
         if(privateReview!=null){
             // Same complete five-pass generator, separate exact private
@@ -567,6 +570,7 @@ internal object NexusProgressiveCanvas {
         if(measurement!=null&&approved!=null)record.put("comparisonPlan",approved.wire())
         route?.mark(record)
         if(!project.isNullOrBlank())record.put("productionProject",project)
+        originalInitiative?.let{record.put("originalInitiative",it)}
         signedTask?.let{
             require(it.get("schema")=="nexus.retained-signed-task/1"&&it.get("project")==project.orEmpty())
             record.put("signedTask",p.copy(it))
@@ -2530,6 +2534,13 @@ internal object NexusProgressiveCanvas {
                             record.put("artworkPhases",artworkPhases).put("artisticAcceptance","unreviewed")
                             procedure?.let{record.put("methodologyExecution",it.receipt())}
                             val defects=artwork.defects(observation)
+                            if(defects.isNotEmpty()){
+                                onTechnicalFailure?.invoke(JSONObject().put("schema","nexus.original-artwork-defect/1")
+                                    .put("producer",pin.sha).put("revision",pin.revision).put("canvasWork",workId)
+                                    .put("rgbaSha256",record.getJSONObject("artworkFullRaster").getString("rgbaSha256"))
+                                    .put("observed",p.copy(observation)).put("defects",JSONArray(defects))
+                                    .put("ownerAccepted",false))
+                            }
                             require(defects.isEmpty()){defects.joinToString("; ")}
                         }
                         f.fd.sync()

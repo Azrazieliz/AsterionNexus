@@ -109,7 +109,7 @@ class NexusK07IntakeWorker(context: Context, parameters: WorkerParameters) : Wor
                 require(ns!=null&&sha!=null)
                 if(inputData.getString("writerGrant")!=row.getString("grantHash"))return Result.success()
                 val current=NexusKnowledgeFiles.current(c,ns)
-                if(current==null||current.optString("sha256")!=sha)return Result.success()
+                if(current==null||current.optString("sha256")!=sha||NexusKnowledgeAutonomy.contradicted(c,current,signal))return Result.success()
                 val source=NexusK01IdentificationIntake.inspect(c,current,signal).getJSONObject("source")
                 if(NexusK07Transfer.associated(c,source,signal))emptyList()else listOf(source)
             }
@@ -120,8 +120,14 @@ class NexusK07IntakeWorker(context: Context, parameters: WorkerParameters) : Wor
                 signal.throwIfCanceled()
                 if (NexusK07IntakeQueue.current(c)?.toString() != row.toString()) return Result.success()
                 try {
+                    fun checkCurrent(){
+                        val current=NexusKnowledgeFiles.resolve(c,source.getString("namespace"),source.getString("sha256"))
+                        require(!NexusKnowledgeAutonomy.contradicted(c,current,signal)){"Contradicted automatic Character original"}
+                    }
+                    checkCurrent()
                     NexusK07Transfer.completeIndependentIntake(c,file,g,key,source,null,signal,current={
                         if(NexusK07IntakeQueue.current(c)?.toString()!=row.toString()||isStopped)throw android.os.OperationCanceledException()
+                        checkCurrent()
                     })
                     if (NexusK07Transfer.associated(c, source, signal)) registered++ else unresolved++
                 } catch (e: android.os.OperationCanceledException) {
