@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteStatement;
 import android.os.ParcelFileDescriptor;
 import android.util.LruCache;
-import android.util.Xml;
+import com.openlocal.office.core.SeekableXml;
 import com.openlocal.office.core.SeekableZip;
 import org.xmlpull.v1.XmlPullParser;
 import java.io.*;
@@ -124,12 +124,15 @@ public final class NexusSpreadsheetStream implements Closeable {
         finally{if(!ok)result.close();}
     }
     interface ZipConsumer{void read(SeekableZip zip)throws Exception;}
-    static void withZip(Scratch scratch,ParcelFileDescriptor descriptor,long expected,StreamSource fallback,ZipConsumer consumer)throws Exception{
+    record SelectedArchive(ParcelFileDescriptor descriptor,long expected,File temporary){}
+    static SelectedArchive seekableArchive(Scratch scratch,ParcelFileDescriptor descriptor,long expected,StreamSource fallback)throws IOException{
         ParcelFileDescriptor selected=descriptor;
         if(selected!=null){try{android.system.Os.lseek(selected.getFileDescriptor(),0,android.system.OsConstants.SEEK_END);}
             catch(android.system.ErrnoException nonseekable){selected.close();selected=null;}}
-        if(selected==null){
-            File temporary=new File(scratch.directory,"source.archive");long received=0;
+        if(selected!=null)return new SelectedArchive(selected,expected,null);
+        File temporary=new File(scratch.directory,"source.archive");long received=0;
+        boolean ok=false;
+        try{
             try(InputStream input=fallback.open();FileOutputStream output=new FileOutputStream(temporary)){
                 if(input==null)throw new FileNotFoundException("Selected document unavailable");byte[] bytes=new byte[65536];long checked=0;
                 for(int n;(n=input.read(bytes))!=-1;){active();if(n<=0)throw new EOFException("Incomplete archive stream");
@@ -137,13 +140,14 @@ public final class NexusSpreadsheetStream implements Closeable {
                     if(received-checked>=(1L<<20)){available(scratch.directory);checked=received;}output.write(bytes,0,n);}
                 if(expected>=0&&received!=expected)throw new EOFException("Document stream truncated");output.getFD().sync();
             }
-            selected=ParcelFileDescriptor.open(temporary,ParcelFileDescriptor.MODE_READ_ONLY);
-            try(ParcelFileDescriptor original=selected;SeekableZip zip=new SeekableZip(original)){
-                if(zip.size()!=received)throw new EOFException("Document working extent changed");consumer.read(zip);
-            }finally{if(!temporary.delete())throw new IOException("Could not release temporary original");}
-        }else try(ParcelFileDescriptor original=selected;SeekableZip zip=new SeekableZip(original)){
-            if(expected>=0&&zip.size()!=expected)throw new EOFException("Selected document extent changed");consumer.read(zip);
-        }
+            selected=ParcelFileDescriptor.open(temporary,ParcelFileDescriptor.MODE_READ_ONLY);ok=true;return new SelectedArchive(selected,received,temporary);
+        }finally{if(!ok)temporary.delete();}
+    }
+    static void withZip(Scratch scratch,ParcelFileDescriptor descriptor,long expected,StreamSource fallback,ZipConsumer consumer)throws Exception{
+        SelectedArchive selected=seekableArchive(scratch,descriptor,expected,fallback);
+        try(ParcelFileDescriptor original=selected.descriptor();SeekableZip zip=new SeekableZip(original)){
+            if(selected.expected()>=0&&zip.size()!=selected.expected())throw new EOFException("Selected document extent changed");consumer.read(zip);
+        }finally{if(selected.temporary()!=null&&!selected.temporary().delete())throw new IOException("Could not release temporary original");}
     }
     /** Takes ownership of the selected stream. Strict decoding and byte
      * census complete before a page can be shown as an original. */
@@ -208,27 +212,14 @@ public final class NexusSpreadsheetStream implements Closeable {
     }
     interface Token{void visit(XmlPullParser parser,int event)throws Exception;}
     static void parse(SeekableZip zip,String path,Token token)throws Exception{
-        ZipEntry entry=zip.getEntry(path);if(entry==null||entry.isDirectory()||entry.getSize()<0||entry.getCrc()<0)throw new IOException("Missing workbook part "+path);
-        try(Census input=new Census(zip.officeMember(entry),entry.getSize())){
-            XmlPullParser parser=Xml.newPullParser();parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES,true);
-            parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL,false);parser.setInput(input,null);
-            for(int event=parser.nextToken();event!=XmlPullParser.END_DOCUMENT;event=parser.nextToken()){
-                active();if(event==XmlPullParser.DOCDECL)throw new IOException("Workbook DTD is prohibited");
-                // No declared entities; predefined and numeric references
-                // are ordinary cell text, but unresolved names are invalid.
-                if(event==XmlPullParser.ENTITY_REF&&parser.getText()==null)throw new IOException("Unresolved workbook entity");
-                token.visit(parser,event);
-            }
-            byte[] remaining=new byte[32768];while(input.read(remaining)!=-1)active();
-            if(input.size!=entry.getSize()||input.crc.getValue()!=entry.getCrc())throw new IOException("Workbook member changed or was truncated");
-        }
+        SeekableXml.parse(zip,path,()->Thread.currentThread().isInterrupted(),token::visit);
     }
     private static String sheetPath(String target)throws IOException{
         if(target==null)throw new IOException("Missing worksheet target");String path=target.startsWith("/")?target.substring(1):"xl/"+target;
         if(!path.startsWith("xl/")||!path.endsWith(".xml")||path.contains("\\")||path.contains("%")||path.contains("?")||path.contains("#"))throw new IOException("Unsupported worksheet target");
         for(String part:path.split("/",-1))if(part.isEmpty()||part.equals(".")||part.equals(".."))throw new IOException("Unsafe worksheet target");return path;
     }
-    static boolean text(int event){return event==XmlPullParser.TEXT||event==XmlPullParser.CDSECT||event==XmlPullParser.ENTITY_REF||event==XmlPullParser.IGNORABLE_WHITESPACE;}
+    static boolean text(int event){return SeekableXml.text(event);}
     private static void append(StringBuilder out,String value,long max)throws IOException{
         if(value==null)return;if(out.length()+ (long)value.length()>max)throw new IOException("Cell exceeds its format or available working memory");out.append(value);
     }

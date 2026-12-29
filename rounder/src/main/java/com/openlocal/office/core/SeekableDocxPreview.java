@@ -12,7 +12,7 @@ import java.util.zip.ZipEntry;
  * there is no conversion, editable package, rewritten source or image cache.
  * Only the body, numbering and (for display) image relationships enter the
  * DOM. A large collection of illustrations need not enter the Java heap. */
-public final class SeekableDocxPreview implements Closeable {
+public final class SeekableDocxPreview implements WordFlow {
     private final ParcelFileDescriptor descriptor;
     private final SeekableZip zip;
     private final RichDocxPreview preview;

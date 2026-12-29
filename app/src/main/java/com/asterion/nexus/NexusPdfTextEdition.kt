@@ -34,7 +34,7 @@ internal object NexusPdfTextEdition {
             for(part in page.textContents){
                 active(stop)
                 if(chunks++>0)body.append('\n')
-                require(part.text.length<=BookArchive.MAX_CHAPTER_BYTES-body.length){"PDF page is too large for a reading chapter."}
+                require(part.text.length<=BookArchive.domReadBudget()-body.length){"The actual available memory cannot admit this text page."}
                 body.append(part.text)
             }
             if(body.isNotBlank())return NexusPdfReflow.Capture(body.toString(),"pdf_text")
@@ -85,7 +85,7 @@ internal object NexusPdfTextEdition {
      * arbitrary number of pages or a blanket total text-file allowance. */
     private fun metadata(item:NexusRegistry.Item,count:Int,created:Long,stop:()->Boolean):Metadata {
         val manifest=StringBuilder();val spine=StringBuilder();val nav=StringBuilder()
-        val max=BookArchive.MAX_METADATA_BYTES
+        val max=BookArchive.domReadBudget()
         for(i in 0 until count){
             if(i%256==0)active(stop)
             manifest.append("<item id='p").append(i).append("' href='page-").append(i).append(".xhtml' media-type='application/xhtml+xml'/>")

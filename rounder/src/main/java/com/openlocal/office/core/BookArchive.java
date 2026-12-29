@@ -42,8 +42,16 @@ public final class BookArchive implements Closeable {
     private String preferredCoverName = null;
     private final ArrayList<String> archiveImages = new ArrayList<>();
     private final ArrayList<String> archiveAll = new ArrayList<>();
-    public static final int MAX_CHAPTER_BYTES=6*1024*1024;
-    public static final int MAX_METADATA_BYTES=2*1024*1024;
+    /** Preferred bounded authored-section size, not a document/file ceiling. */
+    public static final int PREFERRED_CHAPTER_SECTION_BYTES=6*1024*1024;
+    /** Compatibility parsers that return a complete DOM/string use actual
+     * live Java working memory rather than a fixed chapter/metadata cap.
+     * Large chapter production and reading use chapterStream instead. */
+    public static int domReadBudget(){
+        Runtime runtime=Runtime.getRuntime();
+        long free=Math.max(0L,runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory()));
+        return (int)Math.min(Integer.MAX_VALUE-8L,Math.max(0L,free/12L));
+    }
     private static final int MAX_IMAGE_BYTES=128*1024*1024;
 
     private static final class Chapter {
@@ -243,7 +251,7 @@ public final class BookArchive implements Closeable {
     public JSONObject chapter(int index) throws Exception {
         if(index<0||index>=chapters.size())throw new IOException("Chapter index out of range");
         Chapter c=chapters.get(index);
-        byte[] data=readSmall(c.name,MAX_CHAPTER_BYTES);
+        byte[] data=readSmall(c.name,domReadBudget());
         return new JSONObject()
             .put("index",index).put("title",c.title)
             .put("base",assetUrl(c.name)).put("fixed_layout",c.fixed)
@@ -333,7 +341,7 @@ public final class BookArchive implements Closeable {
         if(entry==null||entry.isDirectory())return null;
         String type=isImage(path)?mime(path):passiveResources.get(path);
         if(type==null)return null;
-        long limit=isImage(path)?MAX_IMAGE_BYTES:type.equals("text/css")?MAX_CHAPTER_BYTES:16L*1024*1024;
+        long limit=isImage(path)?MAX_IMAGE_BYTES:entry.getSize();
         if(entry.getSize()>limit)throw new IOException("Book resource exceeds its decoding safety limit");
         InputStream stream=zip.getInputStream(entry);
         return new WebResourceResponse(type,type.equals("text/css")?"UTF-8":null,new BoundedStream(stream,limit));
@@ -518,12 +526,12 @@ public final class BookArchive implements Closeable {
      * does not open the spine, chapter navigation, or a full-book spool. */
     static String manifestCover(SeekableZip zip) throws IOException {
         try{
-            org.w3c.dom.Document container=document(readSmall(zip,"META-INF/container.xml",MAX_METADATA_BYTES));
+            org.w3c.dom.Document container=document(readSmall(zip,"META-INF/container.xml",domReadBudget()));
             NodeList roots=container.getElementsByTagNameNS("*","rootfile");
             if(roots.getLength()==0)return null;
             String opf=field(element(roots.item(0)),"full-path");
             if(opf.isBlank())return null;
-            org.w3c.dom.Document packageDoc=document(readSmall(zip,opf,MAX_METADATA_BYTES));
+            org.w3c.dom.Document packageDoc=document(readSmall(zip,opf,domReadBudget()));
             return manifestCover(packageDoc,opf,name->zip.getEntry(name)!=null);
         }catch(InterruptedIOException interrupted){throw interrupted;}
         catch(Exception malformed){return null;}
@@ -551,12 +559,12 @@ public final class BookArchive implements Closeable {
         return null;
     }
     private void readPackage() throws Exception {
-        org.w3c.dom.Document container=document(readSmall("META-INF/container.xml",MAX_METADATA_BYTES));
+        org.w3c.dom.Document container=document(readSmall("META-INF/container.xml",domReadBudget()));
         NodeList roots=container.getElementsByTagNameNS("*","rootfile");
         if(roots.getLength()==0)throw new IOException("EPUB is missing its package description");
         String opf=field(element(roots.item(0)),"full-path");
         if(opf.isBlank())throw new IOException("EPUB package path missing");
-        org.w3c.dom.Document packageDoc=document(readSmall(opf,MAX_METADATA_BYTES));
+        org.w3c.dom.Document packageDoc=document(readSmall(opf,domReadBudget()));
         Element root=packageDoc.getDocumentElement();
         bookTitle=contents(root,"title");author=contents(root,"creator");
         NodeList languages=packageDoc.getElementsByTagNameNS("http://purl.org/dc/elements/1.1/","language");
@@ -603,7 +611,7 @@ public final class BookArchive implements Closeable {
         // ordinal fallback below is only a Reader label, never source text.
         if(navPath!=null) {
             try {
-                org.w3c.dom.Document navigation=document(readSmall(navPath,MAX_METADATA_BYTES));
+                org.w3c.dom.Document navigation=document(readSmall(navPath,domReadBudget()));
                 NodeList links=navigation.getElementsByTagNameNS("*","a");
                 for(int i=0;i<links.getLength();i++){
                     Element link=element(links.item(i));
@@ -619,7 +627,7 @@ public final class BookArchive implements Closeable {
         // fragment identifiers. A broken NCX must never hide a valid spine.
         if(ncxPath!=null && navTitles.isEmpty()){
             try{
-                org.w3c.dom.Document ncx=document(readSmall(ncxPath,MAX_METADATA_BYTES));
+                org.w3c.dom.Document ncx=document(readSmall(ncxPath,domReadBudget()));
                 NodeList points=ncx.getElementsByTagNameNS("*","navPoint");
                 for(int i=0;i<points.getLength();i++){
                     Element point=element(points.item(i));

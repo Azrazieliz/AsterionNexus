@@ -105,7 +105,7 @@ internal object NexusWritingLibrary {
                         prior
                     }else{
                         val edition=NexusAuthoredBookEdition.build(source,stage,chapters,title,saved.sha,saved.created,
-                            com.openlocal.office.core.BookArchive.MAX_CHAPTER_BYTES,{NexusPhoneBudget.spendable(root(c))},signal::throwIfCanceled)
+                            com.openlocal.office.core.BookArchive.PREFERRED_CHAPTER_SECTION_BYTES,{NexusPhoneBudget.spendable(root(c))},signal::throwIfCanceled)
                         com.openlocal.office.core.BookArchive(c,Uri.fromFile(stage),true,null,
                             com.openlocal.office.core.BookArchive.DescriptorSource{android.os.ParcelFileDescriptor.open(stage,android.os.ParcelFileDescriptor.MODE_READ_ONLY)}).use{book->
                             require(book.chapterCount()==edition.parts.size)

@@ -15,7 +15,8 @@ import android.webkit.*;
 import android.widget.*;
 import com.openlocal.office.core.BookArchive;
 import com.openlocal.office.core.RichDocxPreview;
-import com.openlocal.office.core.SeekableDocxPreview;
+import com.openlocal.office.core.WordFlow;
+import com.openlocal.office.core.PagedDocxPreview;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
@@ -96,7 +97,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private byte[] document;
     private volatile int wordBlocks,wordFocus=-1;
     private static final int WORD_PAGE=RichDocxPreview.BLOCKS_PER_PAGE;
-    private final java.util.concurrent.atomic.AtomicReference<SeekableDocxPreview> wordFlow=
+    private final java.util.concurrent.atomic.AtomicReference<WordFlow> wordFlow=
         new java.util.concurrent.atomic.AtomicReference<>();
     private String plainText;
     private final java.util.concurrent.atomic.AtomicReference<NexusOfficeTextStream> officeTextFlow=new java.util.concurrent.atomic.AtomicReference<>();
@@ -336,7 +337,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 if(readerClosed||!"https".equals(uri.getScheme())||!ASSET_HOST.equals(uri.getHost()))
                     return denied();
                 try{
-                    SeekableDocxPreview opened=wordFlow.get();
+                    WordFlow opened=wordFlow.get();
                     if(opened!=null&&mode==3){
                         verifyOriginalRevision();verifyPageScope();
                         WebResourceResponse image=opened.response(uri.getEncodedPath());
@@ -824,16 +825,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         menu.getMenu().add("File metadata").setOnMenuItemClickListener(item->{showReaderMetadata();return true;});
         menu.getMenu().add("File actions").setOnMenuItemClickListener(item->{
             NexusFileDetails.show(this,source,getIntent().getType(),heading.getText().toString());return true;});
-        if(mode==1)
-            menu.getMenu().add("Edit PDF copy").setOnMenuItemClickListener(item->{
-                NexusPdfEditor.show(this,source,heading.getText().toString());return true;});
-        if(mode==3&&wordFlow.get()!=null)
-            menu.getMenu().add("Large Word document · Read only").setEnabled(false);
-        else if((mode!=3||ready&&document!=null)&&
-                NexusOfficeDocuments.editable(getIntent().getType(),heading.getText().toString()))
-            menu.getMenu().add("Edit a copy").setOnMenuItemClickListener(item->{
-                NexusOfficeEditor.show(this,source,getIntent().getType(),heading.getText().toString(),work,
-                    this::readOfficeOriginal);return true;});
+        // Original viewers are read-only; the existing PDF/Office edit
+        // engines remain separate authorized processing capabilities.
         menu.getMenu().add("Close reader").setOnMenuItemClickListener(item->{finish();return true;});
         menu.show();
     }
@@ -1356,35 +1349,37 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         NexusSpreadsheetStream opened=spreadsheet.getAndSet(null);if(opened!=null)try{opened.close();}catch(IOException ignored){}
     }
     private void closeWord(){
-        SeekableDocxPreview opened=wordFlow.getAndSet(null);
+        WordFlow opened=wordFlow.getAndSet(null);
         if(opened!=null)try{opened.close();}catch(IOException ignored){}
     }
     /** Keep the complete, independently rechecked package for the existing
      * editor. A Word flow is display only, never an editable substitute. */
     private boolean openWord()throws Exception{
-        final int editLimit=24*1024*1024;
         document=null;wordBlocks=0;wordFocus=-1;
-        long length=-1L;
-        NexusRegistry.Item selected=null;
-        if(canonicalSha!=null){
-            selected=NexusLibraryProvider.selectedOriginal(this,source);
-            if(selected==null||!canonicalSha.equals(selected.sha256))
-                throw new IOException("Selected Word edition is unavailable");
-            length=selected.length;
-        }else if(deviceRevision!=null)length=deviceRevision.size();
-        else if(cloudRevision!=null)length=com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(source).size;
-        if(length<=editLimit){
-            byte[] original=readBounded(source,editLimit);
-            if(length>0&&original.length!=length)throw new IOException("Word document length changed");
-            verifyOriginalRevision();
-            wordBlocks=RichDocxPreview.blockCount(original);
-            count=(wordBlocks+WORD_PAGE-1)/WORD_PAGE;
-            document=original;
-            return true;
+        long length=selectedDocumentLength();
+        NexusRegistry.Item selected=canonicalSha==null?null:NexusLibraryProvider.selectedOriginal(this,source);
+        WordFlow opened;
+        try{
+            NexusSpreadsheetStream.Scratch scratch=new NexusSpreadsheetStream.Scratch(this,"word-reader-sessions");boolean handed=false;
+            try{
+                NexusSpreadsheetStream.SelectedArchive original=NexusSpreadsheetStream.seekableArchive(scratch,selectedDocumentDescriptor(),length,this::selectedDocumentStream);
+                handed=true;opened=PagedDocxPreview.open(original.descriptor(),original.expected(),scratch.directory,scratch,new java.util.concurrent.atomic.AtomicBoolean());
+            }finally{if(!handed)scratch.close();}
+        }catch(IOException unavailable){
+            // Preserve the established complete-package reader when a
+            // *small* document can genuinely be opened with no temporary
+            // scratch space. This is a fallback, never a ceiling on the
+            // ordinary paged Word path or permission to ignore corruption.
+            String reason=unavailable.getMessage()==null?"":unavailable.getMessage();
+            if(Thread.currentThread().isInterrupted()||length<0||length>24L*1024*1024||
+                !(reason.contains("temporary phone space")||reason.contains("private reader workspace")||reason.contains("reader lease")))throw unavailable;
+            byte[] original=readBounded(source,24*1024*1024);
+            if(original.length!=length)throw new IOException("Word document length changed");
+            verifyOriginalRevision();verifyPageScope();wordBlocks=RichDocxPreview.blockCount(original);
+            count=(wordBlocks+WORD_PAGE-1)/WORD_PAGE;document=original;return true;
         }
-        SeekableDocxPreview opened=SeekableDocxPreview.open(getContentResolver().openFileDescriptor(source,"r"),
-            length,true,new java.util.concurrent.atomic.AtomicBoolean());
-        wordFlow.set(opened);
+        if(readerClosed||Thread.currentThread().isInterrupted()){opened.close();return false;}
+        WordFlow previous=wordFlow.getAndSet(opened);if(previous!=null)previous.close();
         if(readerClosed||Thread.currentThread().isInterrupted()){closeWord();return false;}
         verifyOriginalRevision();verifyPageScope();
         if(selected!=null){
@@ -1393,22 +1388,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     !current.sha256.equals(selected.sha256)||!current.accountKey.equals(selected.accountKey))
                 throw new IOException("Selected Word edition changed");
         }
-        wordBlocks=opened.blockCount();
-        count=(wordBlocks+WORD_PAGE-1)/WORD_PAGE;
-        return true;
-    }
-    private byte[] readOfficeOriginal()throws Exception{
-        if(mode==3&&(wordFlow.get()!=null||document==null))
-            throw new IOException("Only complete Word packages can be edited");
-        String expected=cloudRevision!=null?cloudRevision:deviceRevision!=null?deviceRevision.identity():canonicalSha;
-        String mime=getIntent().getType()==null?"application/octet-stream":getIntent().getType();
-        var item=new NexusFileOpen.PlaybackItem(source,mime,heading.getText().toString(),expected==null?source.toString():expected);
-        if(expected!=null)NexusPlaybackHistory.bind(getApplicationContext(),item,expected);
-        byte[] bytes=readBounded(source,24*1024*1024);
-        if(expected!=null)NexusPlaybackHistory.bind(getApplicationContext(),item,expected);
-        if(document!=null&&!java.util.Arrays.equals(document,bytes))
-            throw new IOException("The open document changed; reopen the current original before editing.");
-        return bytes;
+        wordBlocks=opened.blockCount();count=Math.toIntExact(((long)wordBlocks+WORD_PAGE-1)/WORD_PAGE);return true;
     }
     private byte[] readBounded(Uri uri,int limit)throws IOException{
         ByteArrayOutputStream out=new ByteArrayOutputStream();
@@ -1917,7 +1897,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     showHtml(plainReadingHtml(page,boundary,continuation,horizontalProse),
                         "https://fg-assets.invalid/",index,generation);
                 } else if(mode==3){
-                    SeekableDocxPreview opened=wordFlow.get();
+                    WordFlow opened=wordFlow.get();
                     JSONArray chunks=new JSONArray(opened==null?
                         RichDocxPreview.window(document,index*WORD_PAGE,WORD_PAGE):opened.window(index*WORD_PAGE,WORD_PAGE));
                     if(opened!=null){verifyOriginalRevision();verifyPageScope();}

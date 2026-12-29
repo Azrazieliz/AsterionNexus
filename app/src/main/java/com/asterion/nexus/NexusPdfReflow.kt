@@ -65,7 +65,7 @@ internal object NexusPdfReflow {
         val content=MessageDigest.getInstance("SHA-256")
         val xhtml=MessageDigest.getInstance("SHA-256")
         val target=AtomicFile(file)
-        val bound=minOf(BookArchive.MAX_CHAPTER_BYTES.toLong(),NexusPhoneBudget.spendable(checkNotNull(file.parentFile)))
+        val bound=NexusPhoneBudget.spendable(checkNotNull(file.parentFile))
         var blocks=0;var readable=0;var length=0L
         val stream=target.startWrite()
         try {

@@ -45,6 +45,20 @@ public final class RichDocxPreview {
     RichDocxPreview(Projection source)throws Exception{
         this(null,Objects.requireNonNull(source));
     }
+    /** Block-stream renderer uses the same paragraph/table/inline and list
+     * semantics as the established complete-package reader. Metadata maps
+     * originate in independently verified streamed relationship XML. */
+    RichDocxPreview(Projection source,Map<String,String> imagePaths,Map<String,String> formats){
+        pkg=null;projection=Objects.requireNonNull(source);previous=new int[0];images.putAll(imagePaths);numberFormats.putAll(formats);
+    }
+    String streamBlock(Element part,Map<String,Integer> counters){
+        String key="p".equals(part.getLocalName())?listKey(part):null;
+        int before=key==null?0:counters.getOrDefault(key,0);String html=block(part,counters);
+        // Complete-package random access counts a deliberately blank numbered
+        // paragraph in its prefix. Keep the streamed list ordinal identical.
+        if(key!=null&&counters.getOrDefault(key,0)==before)counters.put(key,before+1);
+        return html;
+    }
     private byte[] xml(String name)throws java.io.IOException{
         return pkg==null?projection.xml(name):pkg.entries.get(name);
     }
