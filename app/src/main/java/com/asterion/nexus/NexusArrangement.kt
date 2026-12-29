@@ -51,7 +51,7 @@ internal object NexusArrangement {
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
             seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,barMemory:Boolean=false,
-            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,wholeForm:Boolean=false,ensembleCompanions:JSONArray?=null,timbreGoal:Boolean=false,ensembleMacro:Boolean=false,ensembleTrajectory:NexusEnsembleMacroTrajectory.Context?=null,songClock:NexusOriginalSongClock.Clock?=null,methodology:JSONObject?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
+            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,wholeForm:Boolean=false,ensembleCompanions:JSONArray?=null,timbreGoal:Boolean=false,ensembleMacro:Boolean=false,ensembleTrajectory:NexusEnsembleMacroTrajectory.Context?=null,songClock:NexusOriginalSongClock.Clock?=null,methodology:JSONObject?=null,originalRoleContexts:JSONArray?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
         val sections=if(durationUs==null)NexusSoundEstimate.sections(lines,bpm,beats,bars) else NexusSoundEstimate.choices(lines)
@@ -66,6 +66,7 @@ internal object NexusArrangement {
         require(ensembleCompanions==null||autoGoal&&harmonicGoal&&wholeForm&&(sharedRhythmOrigin!=null||songClock!=null))
         require(!ensembleMacro||autoGoal&&harmonicGoal&&wholeForm&&(sharedRhythmOrigin!=null||songClock!=null))
         require(songClock==null||durationUs==songClock.micros&&autoGoal&&sections.size==1&&ensembleMacro)
+        require(originalRoleContexts==null||autoGoal&&wholeForm&&ensembleMacro&&songClock==null&&durationUs==null&&sections.size==1&&originalRoleContexts.length()>0)
         require(ensembleTrajectory==null||ensembleMacro&&ensembleCompanions!=null)
         require(!autoGoal||route==null&&approvedTask==null&&!search&&!barMemory&&sections.all{it.size==1}){"Automatic acoustic direction is only for an ordinary unarranged sound."}
         // Elapsed-time work is an ordinary native production path; signed
@@ -114,10 +115,11 @@ internal object NexusArrangement {
         if(ensembleMacro)record.put("ensembleMacroPolicy",NexusEnsembleMacroTrajectory.POLICY)
         ensembleTrajectory?.let{record.put("ensembleMacroSourceDigest",it.sourceDigest)}
         songClock?.let{record.put("performedSongClock",it.wire())}
+        originalRoleContexts?.let{record.put("originalRoleContexts",it)}
         // Do not change any already-retained pre-partition automatic work.
         // New blank-score takes get their own exact internal clock identity.
         val formerAutoBasis=if(autoGoal)NexusSoundWorkIdentity.lookup(p.copy(record),project,search)else null
-        val autoPartition=songClock!=null||autoGoal&&sections.size==1&&formerAutoBasis!=null&&
+        val autoPartition=originalRoleContexts!=null||songClock!=null||autoGoal&&sections.size==1&&formerAutoBasis!=null&&
             !NexusSoundGoalPin.has(c,formerAutoBasis)&&NexusSoundArrangementLookup.read(c,formerAutoBasis)==null
         if(autoPartition)record.put("automaticSectionClockPolicy",NexusSoundAutoSections.POLICY)
         val originalVocabulary="asterion.sound-acquired-expressive-goal/1"
@@ -163,6 +165,11 @@ internal object NexusArrangement {
             NexusSoundWaveContainer.requireSavedExtent(result.getLong("frames"),result.getInt("channels"),length,
                 result.opt("wavePadBytes"))
             methodAuthority?.let{NexusAudioMethodology.verify(result,it)}
+            originalRoleContexts?.let{contexts->
+                val role=result.getJSONObject("actualOriginalRoleContext")
+                require(role.getString("policy")==NexusOriginalInstrumentalForm.POLICY&&role.getBoolean("allSectionsConditioned")&&
+                    !role.getBoolean("independentMusicalQualityAccepted")&&role.getString("contextDigest")==p.digest(JSONObject().put("contexts",contexts)))
+            }
         }
         val linked=NexusSoundArrangementLookup.read(c,basis)
         (linked?:NexusSoundArrangementLookup.read(c,legacyBasis)?:
@@ -270,7 +277,13 @@ internal object NexusArrangement {
             }
             val total=ends.getLong(ends.length()-1)
             val renderEnds=if(autoPartition){
-                if(songClock!=null){require(songClock.rate==rate&&songClock.frames==total);songClock.ends}
+                if(originalRoleContexts!=null)LongArray(originalRoleContexts.length()){i->
+                    val row=originalRoleContexts.getJSONObject(i)
+                    require(row.getString("policy")==NexusOriginalInstrumentalForm.POLICY&&row.getInt("section")==i&&row.getInt("sampleRate")==rate&&
+                        row.getLong("totalFrames")==total&&row.getLong("sectionStart")== (if(i==0)0L else originalRoleContexts.getJSONObject(i-1).getLong("sectionEnd")))
+                    row.getLong("sectionEnd")
+                }.also{require(it.first()>0L&&it.last()==total&&it.asList().zipWithNext().all{(a,z)->a<z})}
+                else if(songClock!=null){require(songClock.rate==rate&&songClock.frames==total);songClock.ends}
                 else if(durationUs!=null)NexusSoundAutoSections.elapsed(total,rate)
                 else NexusSoundAutoSections.musical(total,rate,bpm,beats,bars)
             }else LongArray(ends.length()){ends.getLong(it)}
@@ -280,6 +293,13 @@ internal object NexusArrangement {
             val frames=end(renderCount);val stride=Math.multiplyExact(3,channels)
             fun wholeClock(at:Long)=NexusSoundWholeFormClock.request(at,frames)
             fun wholeClockReceipt(row:JSONObject?,at:Long)=NexusSoundWholeFormClock.verify(row,at,frames,rate,globalForm)
+            fun roleReceipt(row:JSONObject?,section:Int,at:Long){
+                if(originalRoleContexts==null){require(row==null);return}
+                val proof=checkNotNull(row)
+                require(proof.getString("policy")==NexusOriginalInstrumentalForm.POLICY&&proof.getBoolean("actualContextApplied")&&
+                    !proof.getBoolean("usesFutureTarget")&&!proof.getBoolean("independentMusicalQualityAccepted")&&proof.getLong("position")==at&&
+                    p.sha.matches(proof.getString("encoderInputDigest"))&&p.same(proof.getJSONObject("source"),originalRoleContexts.getJSONObject(section)))
+            }
             val allowance=if(autoPartition)NexusSoundEstimate.partitionedSpace(edition,frames,renderCount,oneCopy)else baseAllowance
             if(measured!=null)require(rate==16000&&channels==2&&frames==measured.frames&&frames>window){
                 "Reviewed arrangements require stereo 16 kHz and must extend beyond one native window."
@@ -319,6 +339,7 @@ internal object NexusArrangement {
                     invoke(JSONObject().put("mode","compose-acoustic-goal").put("previous",JSONArray(previous)).apply{
                         if(expressiveVocabulary)put("goalVocabularyPolicy",vocabulary)
                         ensembleCompanions?.let{put("ensembleCompanion",it.getJSONObject(previous.size))}
+                        originalRoleContexts?.let{put("originalRoleContext",it.getJSONObject(previous.size))}
                         if(globalForm)put("wholeForm",wholeClock(end(previous.size)))
                         if(seededGoals)put("goalSampling",JSONObject().put("policy",samplingPolicy).put("seed",p.digest(seed)).put("section",previous.size))
                         if(learnedReturn){
@@ -334,6 +355,7 @@ internal object NexusArrangement {
                     if(harmonicVocabulary)require(row.getString("expressiveVocabularyPolicy")==vocabulary)
                     ensembleCompanions?.let{require(p.same(row.getJSONObject("ensembleCompanion"),it.getJSONObject(i)))}
                     wholeClockReceipt(row.optJSONObject("wholeFormClock"),end(i))
+                    roleReceipt(row.optJSONObject("originalRoleContext"),i,end(i))
                     if(learnedReturn){
                         val source=NexusSoundOriginalReturn.selected(row,planned)
                         require(source<0||end(source+1)-end(source)>=macroSpan&&end(i+1)-end(i)>=macroSpan)
@@ -795,6 +817,7 @@ internal object NexusArrangement {
                                     if(timbreRetake)put("timbreRetakePolicy",NexusSoundTimbreRetake.POLICY)
                                     if(harmonicContinuity)put("harmonicContinuityPolicy",NexusSoundHarmonicContinuity.POLICY)
                                     if(globalForm)put("wholeForm",wholeClock(position.toLong()))
+                                    originalRoleContexts?.let{put("originalRoleContext",it.getJSONObject(section))}
                                     if(headroomBridge)put("headroomBridgePolicy",HEADROOM_BRIDGE)
                                     if(emergentRhythm)put("emergentRhythmPolicy",EMERGENT_RHYTHM)
                                     if(transitionDraw)put("transitionDrawPolicy",TRANSITION_DRAW)
@@ -846,6 +869,7 @@ internal object NexusArrangement {
                                 val harmonicProof=r.optJSONObject("harmonicGoalConditioning")
                                 val wholeProof=r.optJSONObject("wholeFormClock")
                                 if(wholeClockReceipt(wholeProof,position.toLong()))wholeFormWindows++
+                                roleReceipt(r.optJSONObject("originalRoleContext"),section,position.toLong())
                                 val sectionProof=r.optJSONObject("sectionRelationConditioning")
                                 retainSectionRelation(sectionProof,position,section)
                                 signal.throwIfCanceled()
@@ -989,6 +1013,9 @@ internal object NexusArrangement {
                             .put("totalSelectionAxisDistance",repriseDistance).put("rawAudioReused",false)
                             .put("independentMusicalQualityAccepted",false))
                         if(learnedRoute!=null)record.put("actualAudioSpecialistReceipts",executed)
+                        originalRoleContexts?.let{record.put("actualOriginalRoleContext",JSONObject().put("policy",NexusOriginalInstrumentalForm.POLICY)
+                            .put("allSectionsConditioned",true).put("deliveredWindows",ordinal).put("contextDigest",p.digest(JSONObject().put("contexts",it)))
+                            .put("independentMusicalQualityAccepted",false))}
                         if(globalForm)record.put("actualWholeFormConditioning",JSONObject()
                             .put("policy",WHOLE_FORM).put("deliveredWindows",ordinal).put("appliedWindows",wholeFormWindows)
                             .put("usesFutureTarget",false).put("independentMusicalQualityAccepted",false))

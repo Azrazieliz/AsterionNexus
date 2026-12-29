@@ -1938,9 +1938,22 @@ internal object NexusOriginalInitiative {
                         catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();null}
                     }else readyProjectSinger(c,project,signal)
                 }else null
+                val form=if(!w.optBoolean("song")&&originalLyrics==null&&proposed!=null&&!w.has("explicitBrief")&&!w.has("derivedBrief")){
+                    val selected=checkNotNull(proposed)
+                    val producer=binding(c,w,"ideation")
+                    val receipt=w.optJSONObject("musicalFormReceipt")?:nativeIdea(c,producer,
+                        NexusOriginalInstrumentalForm.request(idea,selected.roles,selected.bars),signal).also{w.put("musicalFormReceipt",it);put(c,w)}
+                    require(producer.profile=="E07"&&receipt.getString("schema")=="asterion.writing-section/1"&&
+                        receipt.getString("revision")==producer.revision&&receipt.getString("namespace")==producer.namespace&&
+                        !receipt.getBoolean("canonicalWrite")&&!receipt.getBoolean("qualityAccepted")&&
+                        p.digest(receipt.getString("text"))==receipt.getString("literalSha256"))
+                    val value=if(receipt.getBoolean("complete"))NexusOriginalInstrumentalForm.parse(receipt.getString("text"),selected.roles,selected.bars)else null
+                    if(value==null)w.put("musicalFormUnavailable",true)
+                    value?.wire()
+                }else null
                 NexusOriginalEnsemble.Plan(idea,proposed?.roles?:priorPlan?.roles?:listOf("melodic lead","harmonic development","rhythmic foundation"),
                     proposed?.bpm?:priorPlan?.bpm?:108,proposed?.beats?:priorPlan?.beats?:4,proposed?.bars?:priorPlan?.bars?:16,
-                    w.getString("id"),null,lyrics=originalLyrics,musicalContext=context,authoredSinger=singer).also{
+                    w.getString("id"),null,lyrics=originalLyrics,musicalContext=context,authoredSinger=singer,instrumentalForm=form).also{
                     w.put("soundPlan",it.wire());put(c,w)
                 }
             }
@@ -1965,6 +1978,13 @@ internal object NexusOriginalInitiative {
                 }
             }
             if(inherited!=null)require(p.same(checkNotNull(authored.musicalContext),inherited))
+            authored.instrumentalForm?.let{form->
+                val receipt=w.getJSONObject("musicalFormReceipt");val producer=binding(c,w,"ideation")
+                require(receipt.getString("schema")=="asterion.writing-section/1"&&receipt.getBoolean("complete")&&
+                    receipt.getString("revision")==producer.revision&&receipt.getString("namespace")==producer.namespace&&
+                    !receipt.getBoolean("canonicalWrite")&&!receipt.getBoolean("qualityAccepted")&&p.digest(receipt.getString("text"))==receipt.getString("literalSha256")&&
+                    p.same(form,checkNotNull(NexusOriginalInstrumentalForm.parse(receipt.getString("text"),authored.roles,authored.bars)).wire()))
+            }
             val native=try{NexusOriginalEnsemble.run(c,pin,project,authored,signal,verifyOriginalMaster=true){}}
             catch(e:NexusOriginalSongClock.UnresolvedDelivery){
                 checkInitiative(c,w.getString("id"),signal)

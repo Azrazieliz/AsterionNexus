@@ -9,6 +9,7 @@ use super::*;
 #[path="sound_acoustic_goal.rs"]mod acoustic_goal;
 #[path="sound_goal_draw.rs"]mod goal_draw;
 #[path="sound_ensemble_goal.rs"]mod ensemble_goal;
+#[path="sound_role_context.rs"]mod role_context;
 #[path="sound_goal_return.rs"]mod goal_return;
 #[path="sound_transition_draw.rs"]mod transition_draw;
 #[path="sound_harmonic_join.rs"]mod harmonic_join;
@@ -371,10 +372,14 @@ impl NativeSession{
             }else{None};
             Some(crate::owned_sound_corpus::whole_form::Clock::request(row,rate as u64,expected)?)
         }else{None};
+        let original_role=role_context::Context::open(q,rate as u64)?;
+        if original_role.is_some()&&whole_clock.is_none(){return Err("E_SCOPE: original role context requires whole form clock".into())}
+        let authored_prompt=original_role.as_ref().map(|r|r.apply(prompt));
+        let effective_prompt=authored_prompt.as_deref().unwrap_or(prompt);
         let mut whole_applied=false;
         let mut whole_prompt=None;
         if let Some(clock)=whole_clock{
-            let proposed=clock.context(prompt);
+            let proposed=clock.context(effective_prompt);
             let program=self.sound_sequence_program(&format!("owned/{}/whole-form-context",layout.label),b)?;
             let (floor,merges)=brief_room(&program,layout.context)?;
             let fits=if proposed.len()<=floor{true}else if merges{
@@ -387,7 +392,10 @@ impl NativeSession{
             }else{false};
             if fits{whole_applied=true;whole_prompt=Some(proposed);}
         }
-        let mut ctx=context(call(if whole_applied{"whole-form-context"}else{"context"},json!({"text":whole_prompt.as_deref().unwrap_or(prompt)}),b)?,&layout)?;
+        if original_role.is_some()&&!whole_applied{return Err("E_CAPACITY: complete authored role and preceding role context must fit signed native encoder".into())}
+        let actual_prompt=whole_prompt.as_deref().unwrap_or(effective_prompt);
+        let role_receipt=original_role.as_ref().map(|r|r.receipt(actual_prompt,q["wholeForm"]["position"].as_u64().unwrap_or(0))).transpose()?;
+        let mut ctx=context(call(if whole_applied{"whole-form-context"}else{"context"},json!({"text":actual_prompt}),b)?,&layout)?;
         if q["mode"]=="compose-acoustic-goal"{
             if !self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/acoustic-macro-language-forecast",layout.label)){
                 return Err("E_SCOPE: acquired acoustic goal vocabulary unavailable".into())
@@ -527,6 +535,7 @@ impl NativeSession{
             result["scoreNll"]=json!(evidence(&response["outputs"]["logits"],&tokens.targets,layout.score,0,b)?);
             result["revision"]=json!(self.source.revision());
             if let Some(clock)=whole_clock{result["wholeFormClock"]=clock.receipt(whole_applied);}
+            if let Some(receipt)=&role_receipt{result["originalRoleContext"]=receipt.clone();}
             if !route_receipts.is_empty(){result["specialistRouteReceipts"]=json!(route_receipts);}
             b.output(&result)?;return Ok(result)
         }
@@ -604,7 +613,9 @@ impl NativeSession{
         if history_receipt.is_some()&&self.source.reader.manifest().manifest.exports.contains_key(&forecast_op){
             if let Some(history)=conditioned.strip_prefix("H:").and_then(|s|s.split_once('\n')).map(|(h,_)|h){
                 if conditioned.len()+4+2<=layout.score{
-                    let context_digest=operative::digest("acoustic-macro-plan-context",&json!([prompt,phrase]))?;
+                    let context_digest=operative::digest("acoustic-macro-plan-context",&if original_role.is_some(){
+                        json!([effective_prompt,phrase,q["originalRoleContext"]])
+                    }else{json!([prompt,phrase])})?;
                     let maximum_delivery=frames-prefix+(rate as usize*3/1000).min(prefix/4).min((frames-prefix-2)/2);
                     let maximum_delivery=maximum_delivery.min(q["stream"]["remaining"].as_u64().and_then(|n|usize::try_from(n).ok()).unwrap_or(maximum_delivery)) as u64;
                     let origin=state.as_ref().map(history::State::position).unwrap_or(0);
@@ -1032,6 +1043,7 @@ impl NativeSession{
             result["harmonicGoalConditioning"]=proof;
         }
         if let Some(clock)=whole_clock{result["wholeFormClock"]=clock.receipt(whole_applied);}
+            if let Some(receipt)=&role_receipt{result["originalRoleContext"]=receipt.clone();}
         if let Some(receipt)=harmonic_join_receipt{result["harmonicJoin"]=receipt;}
         if let Some(receipt)=headroom_bridge_receipt{result["headroomBridge"]=receipt;}
         if let Some((power,count))=artist_reference{

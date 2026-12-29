@@ -13,22 +13,23 @@ import java.io.File
 internal object NexusOriginalEnsemble{
     const val POLICY="asterion.sound-original-ensemble-context/1"
     private val p=NexusCorpusProtocol
-    data class Plan(val brief:String,val roles:List<String>,val bpm:Int,val beats:Int,val bars:Int,val seed:String,val artistSha:String?,val macro:Boolean=true,val lyrics:String?=null,val vocalArtist:Boolean=false,val measuredHarmony:Boolean=true,val musicalContext:JSONObject?=null,val authoredSinger:JSONObject?=null,val authoredDuet:JSONObject?=null){
+    data class Plan(val brief:String,val roles:List<String>,val bpm:Int,val beats:Int,val bars:Int,val seed:String,val artistSha:String?,val macro:Boolean=true,val lyrics:String?=null,val vocalArtist:Boolean=false,val measuredHarmony:Boolean=true,val musicalContext:JSONObject?=null,val authoredSinger:JSONObject?=null,val authoredDuet:JSONObject?=null,val instrumentalForm:JSONObject?=null){
         init{require(brief.isNotBlank()&&roles.size>=(if(lyrics==null)2 else 1)&&roles.distinct().size==roles.size&&roles.all{it.isNotBlank()}&&
             bpm in 30..300&&beats in 1..16&&bars>0&&seed.isNotBlank()&&(artistSha==null||p.sha.matches(artistSha))&&
             (lyrics==null||lyrics.isNotBlank()&&macro)&&(!vocalArtist||lyrics!=null&&artistSha!=null))
             musicalContext?.let{NexusOriginalMusicDirection.checkContext(it);require(artistSha==null)}
+            instrumentalForm?.let{require(lyrics==null&&macro&&artistSha==null);NexusOriginalInstrumentalForm.read(it,roles,bars)}
             authoredSinger?.let{NexusOriginalArtistVoice.validateSinger(it);require(lyrics!=null&&artistSha==null&&!vocalArtist)}
             authoredDuet?.let{NexusOriginalDuet.validate(it);val authored=checkNotNull(NexusOriginalMusicDirection.parse(it.getJSONObject("writer").getJSONObject("receipt").getString("text")))
                 require(lyrics==it.getString("lyrics")&&artistSha==null&&!vocalArtist&&authoredSinger==null&&p.uuid.matches(seed)&&roles==authored.roles&&bpm==authored.bpm&&beats==authored.beats&&bars==authored.bars)}}
         fun wire()=JSONObject().put("policy",POLICY).put("brief",brief).put("roles",JSONArray(roles)).put("bpm",bpm)
-            .put("beats",beats).put("bars",bars).put("seed",seed).put("artistSha",artistSha?:JSONObject.NULL).apply{if(macro)put("macroPolicy",NexusEnsembleMacroTrajectory.POLICY);lyrics?.let{put("lyrics",it)};if(vocalArtist)put("vocalArtist",true);if(lyrics!=null&&measuredHarmony)put("measuredHarmonyPolicy",NexusOriginalSongClock.HARMONY);musicalContext?.let{put("musicalContext",it)};authoredSinger?.let{put("authoredSinger",it)};authoredDuet?.let{put("authoredDuet",it)}}
+            .put("beats",beats).put("bars",bars).put("seed",seed).put("artistSha",artistSha?:JSONObject.NULL).apply{if(macro)put("macroPolicy",NexusEnsembleMacroTrajectory.POLICY);lyrics?.let{put("lyrics",it)};if(vocalArtist)put("vocalArtist",true);if(lyrics!=null&&measuredHarmony)put("measuredHarmonyPolicy",NexusOriginalSongClock.HARMONY);musicalContext?.let{put("musicalContext",it)};authoredSinger?.let{put("authoredSinger",it)};authoredDuet?.let{put("authoredDuet",it)};instrumentalForm?.let{put("instrumentalForm",it)}}
         companion object{
             fun read(q:JSONObject):Plan{
                 require(q.getString("policy")==POLICY&&(!q.has("macroPolicy")||q.getString("macroPolicy")==NexusEnsembleMacroTrajectory.POLICY)&&(!q.has("measuredHarmonyPolicy")||q.getString("measuredHarmonyPolicy")==NexusOriginalSongClock.HARMONY))
                 val roles=q.getJSONArray("roles")
                 return Plan(q.getString("brief"),List(roles.length(),roles::getString),q.getInt("bpm"),q.getInt("beats"),
-                    q.getInt("bars"),q.getString("seed"),q.optString("artistSha").takeUnless{q.isNull("artistSha")},q.optString("macroPolicy")==NexusEnsembleMacroTrajectory.POLICY,q.optString("lyrics").takeIf{q.has("lyrics")},q.optBoolean("vocalArtist"),q.optString("measuredHarmonyPolicy")==NexusOriginalSongClock.HARMONY,q.optJSONObject("musicalContext"),q.optJSONObject("authoredSinger"),q.optJSONObject("authoredDuet"))
+                    q.getInt("bars"),q.getString("seed"),q.optString("artistSha").takeUnless{q.isNull("artistSha")},q.optString("macroPolicy")==NexusEnsembleMacroTrajectory.POLICY,q.optString("lyrics").takeIf{q.has("lyrics")},q.optBoolean("vocalArtist"),q.optString("measuredHarmonyPolicy")==NexusOriginalSongClock.HARMONY,q.optJSONObject("musicalContext"),q.optJSONObject("authoredSinger"),q.optJSONObject("authoredDuet"),q.optJSONObject("instrumentalForm"))
             }
         }
     }
@@ -100,9 +101,12 @@ internal object NexusOriginalEnsemble{
             NexusOriginalSongClock.produce(c,voice,lyrics,singer,plan.vocalArtist,p.digest(plan.seed+"/voice"),project,layout.rate,plan.measuredHarmony,signal,authoredSinger=plan.authoredSinger,correctOriginalPerformance=verifyOriginalMaster,authoredDuet=plan.authoredDuet,originalInitiative=plan.authoredDuet?.let{plan.seed},progress=progress)
         }
         val songClock=vocal?.clock
-        val clock=if(songClock!=null)NexusSoundEstimate.partitionedSpace(layout,songClock.frames,songClock.ends.size,snapshot.oneCopy)
+        val form=plan.instrumentalForm?.let{NexusOriginalInstrumentalForm.read(it,plan.roles,plan.bars)}
+        val baseClock=if(songClock!=null)NexusSoundEstimate.partitionedSpace(layout,songClock.frames,songClock.ends.size,snapshot.oneCopy)
             else NexusSoundEstimate.space(layout,1,plan.bpm,plan.beats,plan.bars,false,snapshot.oneCopy)
-        val ends=songClock?.ends?:NexusSoundAutoSections.musical(clock.frames,layout.rate,plan.bpm,plan.beats,plan.bars)
+        val ends=songClock?.ends?:form?.ends(layout.rate,plan.bpm,plan.beats,plan.bars,baseClock.frames)
+            ?:NexusSoundAutoSections.musical(baseClock.frames,layout.rate,plan.bpm,plan.beats,plan.bars)
+        val clock=if(form!=null)NexusSoundEstimate.partitionedSpace(layout,baseClock.frames,ends.size,snapshot.oneCopy)else baseClock
         val maximum=maxOf(1L shl 20,clock.minimumMiB shl 20)
         val identity=p.digest(JSONObject().put("producer",pin.sha).put("revision",pin.revision).put("project",project).put("plan",plan.wire()))
 
@@ -121,10 +125,11 @@ internal object NexusOriginalEnsemble{
             current();progress("Part ${i+1}/${plan.roles.size} · ${plan.roles[i]}")
             val support=if(observations.isEmpty())null else companion(observations,ends)
             val trajectory=if(plan.macro&&trajectories.isNotEmpty())NexusEnsembleMacroTrajectory.Context(trajectories,layout.rate,clock.frames)else null
+            val roleForm=form?.let{f->JSONArray(ends.indices.map{section->f.context(i,section,ends,layout.rate,observations)})}
             val saved=NexusArrangement.run(c,pin,briefs[i],listOf("Original acoustic ensemble part"),plan.bpm,plan.beats,plan.bars,
                 p.digest("$identity/role/$i"),artist,signal,maximumWave=maximum,project=project,autoGoal=true,
                 sharedRhythmOrigin=if(songClock==null)0L else null,durationUs=songClock?.micros,harmonicGoal=true,wholeForm=true,
-                ensembleCompanions=support,timbreGoal=layout.timbreGoal,ensembleMacro=plan.macro,ensembleTrajectory=trajectory,songClock=songClock){status->
+                ensembleCompanions=support,timbreGoal=layout.timbreGoal,ensembleMacro=plan.macro,ensembleTrajectory=trajectory,songClock=songClock,originalRoleContexts=roleForm){status->
                     progress("Part ${i+1}/${plan.roles.size} · $status")
                 }
             val sound=E04Sound.approve(c,saved,signal,project)
@@ -138,6 +143,9 @@ internal object NexusOriginalEnsemble{
             if(plan.musicalContext!=null)require(result.getString("brief")==briefs[i]){"Original musical context not bound to retained arrangement"}
             if(support!=null)for(j in 0 until support.length())require(p.same(
                 result.getJSONArray("ensembleCompanions").getJSONObject(j),support.getJSONObject(j)))
+            if(roleForm!=null)require(p.canonical(roleForm)==p.canonical(result.getJSONArray("originalRoleContexts"))&&
+                result.getJSONArray("acquiredAcousticGoals").length()==roleForm.length()&&result.getJSONObject("actualOriginalRoleContext").getBoolean("allSectionsConditioned")&&
+                result.getJSONObject("actualOriginalRoleContext").getString("contextDigest")==p.digest(JSONObject().put("contexts",roleForm)))
             val outcome=result.getJSONObject("actualAcousticSectionOutcomes")
             require(outcome.getString("policy")==NexusSoundSectionFeedback.POLICY&&
                 outcome.getLong("actualSampleFrames")==clock.frames&&!outcome.getBoolean("rawAudioReused"))
