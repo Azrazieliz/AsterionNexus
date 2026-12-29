@@ -8081,6 +8081,29 @@ object StandaloneRuntime {
             }finally{db.endTransaction()}
         }
         if(stop())return progress
+        // A canonical character/series correction changes the exact facts of
+        // its linked originals even if no image profile or tag row changed.
+        // Bound each slice to that identity and preserve a racing newer job.
+        data class IdentityFanout(val revision:Long,val kind:String,val entity:String,val after:Int)
+        val identity=db.rawQuery("SELECT revision,kind,entity,last_image FROM core_preference_identity_fanout ORDER BY revision LIMIT 1",null).use{r->
+            if(r.moveToFirst())IdentityFanout(r.getLong(0),r.getString(1),r.getString(2),r.getInt(3))else null}
+        if(identity!=null){
+            db.beginTransactionNonExclusive()
+            try{
+                val affected=when(identity.kind){
+                    "character"->db.rawQuery("SELECT DISTINCT image_id FROM fusion_image_subjects WHERE resolved_character_id=? AND image_id>? ORDER BY image_id LIMIT 128",
+                        arrayOf(identity.entity,identity.after.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
+                    "series"->db.rawQuery("""SELECT DISTINCT s.image_id FROM fusion_characters c JOIN fusion_image_subjects s ON s.resolved_character_id=c.character_id
+                        WHERE c.primary_series_code=? AND s.image_id>? ORDER BY s.image_id LIMIT 128""",arrayOf(identity.entity,identity.after.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
+                    else->emptyList()
+                }
+                for(image in affected)db.execSQL("INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES(?)",arrayOf(image))
+                if(affected.size<128)db.delete("core_preference_identity_fanout","revision=?",arrayOf(identity.revision.toString()))
+                else db.execSQL("UPDATE core_preference_identity_fanout SET last_image=? WHERE revision=?",arrayOf(affected.last(),identity.revision))
+                db.setTransactionSuccessful();progress=true
+            }finally{db.endTransaction()}
+        }
+        if(stop())return progress
         val cursor=db.rawQuery("SELECT last_id FROM core_preference_candidate_cursor WHERE singleton=1",null).use{if(it.moveToFirst())it.getLong(0) else 0L}
         if(cursor>=0){
             val rows=db.rawQuery("SELECT image_id FROM images WHERE image_id>? AND active=1 ORDER BY image_id LIMIT 24",arrayOf(cursor.toString())).use{r->

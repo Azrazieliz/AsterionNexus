@@ -28,8 +28,13 @@ internal object NexusPreferenceEvidence {
         // domain from their MIME alone. Preserve the judgement, not a guess.
         else->null
     }
-    private fun descriptor(c:Context,sha:String,source:CorePreferenceEvidence.Work?=null):NexusPersonalUnderstanding.Work{
-        val core=source?:StandaloneRuntime.retainedPreferenceWork(c,sha)
+    private data class DescriptorObservation(val work:NexusPersonalUnderstanding.Work,val authorityWork:NexusPersonalUnderstanding.Work,
+        val fields:Set<Pair<String,String>>,val authority:String?,val verifiedPublication:Boolean)
+    private fun descriptorObservation(c:Context,sha:String,source:CorePreferenceEvidence.Work?=null):DescriptorObservation{
+        // For exact retained originals use the intersection of live Core
+        // aliases, not whichever individual image supplied this callback.
+        val retained=StandaloneRuntime.retainedPreferenceWork(c,sha)
+        val core=retained?:source
         val identity="sha:$sha"
         val contexts=NexusDownloadV11Store(c).use{it.workContextsForDigest(sha)}
         val selected=contexts.groupBy{it.module}.entries.singleOrNull()
@@ -49,7 +54,8 @@ internal object NexusPreferenceEvidence {
                 places.flatMap{(account,path)->store.destinationDomains(account,path)}.distinct()
             }
         } else emptyList()
-        val domain=when(core?.category){"artwork"->"Artworks";"cosplay"->"Cosplays";else->null} ?: selected?.key ?: folderDomains.singleOrNull() ?: if(contexts.map{it.module}.distinct().size>1||folderDomains.size>1)"Library" else if(core!=null)"Artworks" else NexusRegistry(c).retainedResultIndex().use{h->
+        fun category(value:String?)=when(value){"artwork"->"Artworks";"cosplay"->"Cosplays";else->null}
+        val domain=category(retained?.category) ?: selected?.key ?: folderDomains.singleOrNull() ?: if(contexts.map{it.module}.distinct().size>1||folderDomains.size>1)"Library" else if(core!=null)category(core.category)?:"Artworks" else NexusRegistry(c).retainedResultIndex().use{h->
             h.readableDatabase.rawQuery("SELECT mime FROM originals WHERE sha256=? UNION SELECT mime FROM device_content_proofs WHERE sha256=? UNION SELECT mime FROM preference_rating_source_mime WHERE sha=?",
                 arrayOf(sha,sha,sha)).use{r->buildSet{while(r.moveToNext())mimeDomain(r.getString(0))?.let(::add)}.singleOrNull()}
         } ?: "Library"
@@ -58,18 +64,68 @@ internal object NexusPreferenceEvidence {
         // identity, but source-provided creator/genre facts remain separate.
         val inherited=if(core?.identitiesReviewed==true)
             facts.filterNot{it.key=="character"||it.key=="series"} else facts
-        return NexusPersonalUnderstanding.Work(domain,identity,cohort,
+        val work=NexusPersonalUnderstanding.Work(domain,identity,cohort,
             (inherited+core?.facets.orEmpty().map{facet(it.role,it.key,it.value)}).distinct())
-    }
-    fun verifiedLibraryDescriptor(c:Context,sha:String):NexusPersonalUnderstanding.Work?{
-        if(!digest.matches(sha))return null
-        val registered=NexusRegistry(c).retainedResultIndex().use{h->
-            h.readableDatabase.rawQuery("""SELECT 1 FROM originals WHERE sha256=?
-                UNION SELECT 1 FROM device_content_proofs WHERE sha256=? LIMIT 1""",arrayOf(sha,sha)).use{it.moveToFirst()}
+        val fields=buildSet {
+            if(selected!=null)addAll(NexusDownloadV11Preference.descriptorFacetKeys())
+            // Provider attribution is not current canonical review for an
+            // illustration. Do not remove a prior established identity on
+            // the basis of an unreviewed publisher alias alone.
+            if(domain in setOf("Artworks","Cosplays")&&retained?.identitiesReviewed!=true){
+                remove("subject" to "character");remove("subject" to "series")
+            }
+            if(retained!=null){
+                add("observed" to "attribute");add("observed" to "tag")
+                if(retained.identitiesReviewed){add("subject" to "character");add("subject" to "series")}
+            }
         }
-        if(!registered&&NexusDownloadV11Store(c).use{it.workContextsForDigest(sha).isEmpty()})return null
-        return descriptor(c,sha)
+        // Scope of current factual authority. Missing/ambiguous observation
+        // is not proof of a correction. For a registered original MIME or
+        // unique verified folder supplies domain only, not subject fields.
+        val authority=when{
+            retained!=null&&selected!=null->"core-consensus+verified-publication"
+            retained!=null->"core-consensus"
+            selected!=null->"verified-publication"
+            source==null&&folderDomains.size==1->"verified-destination"
+            source==null&&domain!="Library"&&registeredLibraryOriginal(c,sha)->"registered-original-mime"
+            else->null
+        }
+        // A per-image fallback can still describe a current screen but is
+        // not an independently agreed authority for a shared exact work.
+        val provedPublisher=if(retained?.identitiesReviewed==true)facts.filterNot{it.key=="character"||it.key=="series"}else facts
+        val proved=work.copy(facets=(provedPublisher+retained?.facets.orEmpty().map{facet(it.role,it.key,it.value)}).distinct())
+        val receipt=authority?.let{sourceName->
+            // Exact source shape and scope at observation time; no external
+            // URLs, credentials or raw metadata are retained as a preference.
+            val facts=contexts.map{it.toString()}.sorted().joinToString("\u001f")
+            "$sourceName:"+hash(listOf(identity,proved.domain,proved.cohort,proved.facets.sortedBy{it.toString()}.toString(),
+                fields.sortedBy{it.toString()}.toString(),folderDomains.sorted().toString(),facts).joinToString("\u001e"))
+        }
+        return DescriptorObservation(work,proved,fields,receipt,contexts.isNotEmpty())
     }
+    private fun descriptor(c:Context,sha:String,source:CorePreferenceEvidence.Work?=null)=descriptorObservation(c,sha,source).work
+    private fun registeredLibraryOriginal(c:Context,sha:String)=NexusRegistry(c).retainedResultIndex().use{h->
+        h.readableDatabase.rawQuery("""SELECT 1 FROM originals WHERE sha256=?
+            UNION SELECT 1 FROM device_content_proofs WHERE sha256=? LIMIT 1""",arrayOf(sha,sha)).use{it.moveToFirst()}
+    }
+    private fun reconcile(c:Context,observation:DescriptorObservation):NexusPersonalUnderstanding.Work{
+        // Use the actually reconciled base for this projection as well;
+        // otherwise its raw per-image alias could re-introduce the same
+        // unsupported identity through currentWork's union.
+        return observation.authority?.let{NexusPersonalUnderstanding.reconcileRetainedDescriptor(c,observation.authorityWork,observation.fields,it)}
+            ?:observation.work
+    }
+    /** The ordinary dirty-index projection uses a fresh source observation.
+     * Never import a stale candidate's retained metadata as a new authority. */
+    private fun verifiedDescriptorObservation(c:Context,sha:String):DescriptorObservation? {
+        if(!digest.matches(sha))return null
+        val observation=descriptorObservation(c,sha)
+        return observation.takeIf{it.verifiedPublication||registeredLibraryOriginal(c,sha)}
+    }
+    internal fun reconcileProjectedDescriptor(c:Context,sha:String):NexusPersonalUnderstanding.Work? =
+        verifiedDescriptorObservation(c,sha)?.let{reconcile(c,it)}
+    fun verifiedLibraryDescriptor(c:Context,sha:String):NexusPersonalUnderstanding.Work? =
+        verifiedDescriptorObservation(c,sha)?.work
     @JvmStatic fun markLibraryChanged(c:Context,sha:String){
         runCatching{NexusLibraryPreferenceProjection.mark(c,sha);nudge(c)}
     }
@@ -86,12 +142,9 @@ internal object NexusPreferenceEvidence {
             NexusPersonalUnderstanding.recordRating(c,work,score,id,time)
         }else NexusPersonalUnderstanding.recordFeatureRating(c,work,facet("owner-quality-dimension",dimension,dimension),score,id,time)
     }
-    private fun correction(c:Context,work:NexusPersonalUnderstanding.Work,id:String,time:Long){
-        NexusPersonalUnderstanding.correctDescriptor(c,work,id,time)
-    }
     fun suggestion(c:Context,sha:String,stillCurrent:()->Boolean={true}):String{
         if(!digest.matches(sha))return "Suggested rating: unknown"
-        val work=descriptor(c,sha)
+        val work=reconcile(c,descriptorObservation(c,sha))
         val estimate=NexusLibraryPreferenceProjection.estimate(c,work)?:return "Suggested rating: unknown"
         check(stillCurrent()){"Selected original changed"}
         NexusPreferencePredictionJournal.remember(c,work,estimate)
@@ -105,7 +158,7 @@ internal object NexusPreferenceEvidence {
         val c=context.applicationContext
         CorePreferenceEvidence.port=object:CorePreferenceEvidence.Port{
             override fun prediction(work:CorePreferenceEvidence.Work):CorePreferenceEvidence.Prediction?{
-                val actual=descriptor(c,work.sha,work)
+                val actual=reconcile(c,descriptorObservation(c,work.sha,work))
                 val estimate=NexusPersonalUnderstanding.predict(c,actual)?:return null
                 if(estimate.confidence>=0.5)NexusPreferencePredictionJournal.remember(c,actual,estimate)
                 val calibration=NexusPreferencePredictionJournal.attenuation(c,actual.domain,estimate)
@@ -113,7 +166,7 @@ internal object NexusPreferenceEvidence {
                     estimate.revision,estimate.confidence*(calibration?.factor?:1.0),calibration?.cohorts)
             }
             override fun projection(work:CorePreferenceEvidence.Work):CorePreferenceEvidence.Projection{
-                val actual=descriptor(c,work.sha,work)
+                val actual=reconcile(c,descriptorObservation(c,work.sha,work))
                 val prediction=NexusPersonalUnderstanding.predict(c,actual)?.let{
                     CorePreferenceEvidence.Prediction(it.rating,it.confidence,it.support,it.revision)
                 }
@@ -145,13 +198,15 @@ internal object NexusPreferenceEvidence {
             override fun nudge()=NexusPreferenceEvidence.nudge(c)
             override fun record(event:CorePreferenceEvidence.OwnerEvent)=NexusPreferenceEvidence.record(c,event.work.sha,event.score,event.time,event.dimension,descriptor(c,event.work.sha))
             override fun correct(work:CorePreferenceEvidence.Work,revision:Long,observedAt:Long){
-                val actual=descriptor(c,work.sha,work)
-                correction(c,actual,"core-descriptor:${work.sha}:$revision:$observedAt:${hash(actual.toString())}",observedAt)
+                // Re-read the current exact consensus, including all
+                // source-current aliases, rather than replaying an obsolete
+                // image's tags over a corrected shared identity.
+                reconcile(c,descriptorObservation(c,work.sha,work))
             }
         }
     }
     private fun bindRatedDescriptor(c:Context,db:android.database.sqlite.SQLiteDatabase,sha:String,score:Int,time:Long,work:NexusPersonalUnderstanding.Work){
-        if(work.domain!="Library")correction(c,work,"registry-descriptor:$sha:$time:${hash(work.toString())}",time)
+        if(work.domain!="Library")reconcile(c,descriptorObservation(c,sha))
         if(work.domain=="Books"&&score>=0)NexusLiteraryStudy.request(c,sha)
         if(score>=0)NexusLocalMediaPreference.queue(c,sha,work.domain)
         if(work.domain=="Audio"){
@@ -276,7 +331,7 @@ internal object NexusPreferenceEvidence {
                 if(stop())return progress
                 val work=descriptor(c,e.sha)
                 if(work.domain!="Library"){
-                    correction(c,work,"registry-late-descriptor:${e.sha}:${e.retry}:${hash(work.toString())}",now)
+                    reconcile(c,descriptorObservation(c,e.sha))
                     if(work.domain=="Books")NexusLiteraryStudy.request(c,e.sha)
                     if(work.domain=="Audio")queueAcoustic(db,e.sha,e.time)
                     NexusLocalMediaPreference.queue(c,e.sha,work.domain)

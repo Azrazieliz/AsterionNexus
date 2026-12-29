@@ -61,6 +61,34 @@ internal object NexusDownloadPreferenceFixture {
             db.release(chosen)
             check(!db.requestProjectReference(unknown.id,"unverified-project","version","missing view"))
         }
+        // Exact retained feedback must follow a corrected source projection,
+        // not continue teaching both the obsolete and corrected attribution.
+        val sourceDomain="Books"
+        fun f(k:String,v:String)=Understanding.Facet("observed",k,v)
+        val oldCreator=f("author","Old attribution")
+        val currentCreator=f("author","Verified attribution")
+        val preserved=f("genre","adventure")
+        val independent=Understanding.Facet("narrative","viewpoint","first person")
+        val exact=Understanding.Work(sourceDomain,"sha:"+"9".repeat(64),"verified-family",listOf(oldCreator,preserved),mapOf("scope" to "evening"))
+        Understanding.recordRating(context,exact,0,"fixture-descriptor-rated",now+1)
+        Understanding.recordFeatureRating(context,exact,preserved,91,"fixture-feature-rated",now+2)
+        Understanding.recordObservedFacets(context,exact.identity,sourceDomain,listOf(independent),
+            "fixture-independent-index","verified-index-receipt","fixture-independent-observation",now+3)
+        val before=Understanding.revision(context)
+        val replacement=exact.copy(facets=listOf(currentCreator),context=emptyMap())
+        val effective=checkNotNull(Understanding.reconcileRetainedDescriptor(context,replacement,setOf("observed" to "author"),"fixture-current-source"))
+        val terms=Understanding.dependencyTerms(context,effective)
+        check(terms.none{it.contains("old attribution")}&&terms.any{it.contains("verified attribution")}&&terms.any{it.contains("first person")}&&terms.any{it.contains("adventure")})
+        check(effective.context["scope"]=="evening"&&Understanding.ownerRating(context,exact)==0)
+        val changed=Understanding.changedDependencies(context,sourceDomain.lowercase(),before,"",100)
+        check(changed.any{it.contains("old attribution")}&&changed.any{it.contains("verified attribution")})
+        val after=Understanding.revision(context)
+        check(Understanding.reconcileRetainedDescriptor(context,replacement,setOf("observed" to "author"),"fixture-current-source")==effective)
+        check(Understanding.revision(context)==after&&Understanding.ratingHistory(context,exact).getJSONArray("history").length()==1)
+        val unseenCorrection=exact.copy(identity="sha:"+"8".repeat(64))
+        check(Understanding.reconcileRetainedDescriptor(context,unseenCorrection,setOf("observed" to "author"),"fixture-unseen-source")==null)
+        check(Understanding.revision(context)==after)
+
         // Independent, prior predictions and genuine feedback events in
         // the isolated journal; errors are stratified by preforecast
         // familiarity, never by knowledge learned after the judgement.

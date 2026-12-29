@@ -32,6 +32,11 @@ internal object NexusDownloadV11Preference {
         "relationship" to "relationship","composition" to "composition","title" to "title",
         "arrangement" to "arrangement","narrativePerspective" to "narrativePerspective",
         "bookKind" to "bookKind","bookFormat" to "bookFormat","form" to "form","language" to "language")
+    /** Exact scope of publisher metadata parsed below. A corrected retained
+     * source can remove a formerly supplied field without discarding other
+     * independent evidence or treating the omission as a dislike. */
+    internal fun descriptorFacetKeys():Set<Pair<String,String>> =
+        keys.values.map{canonical->(if(canonical in setOf("character","series"))"subject"else "observed") to canonical.lowercase(Locale.ROOT)}.toSet()
     fun facets(raw:String):List<Understanding.Facet>{
         val metadata=json(raw)
         return keys.flatMap{(key,canonical)->when(val item=metadata.opt(key)){

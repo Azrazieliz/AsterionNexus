@@ -405,6 +405,11 @@ internal object NexusOriginalInitiative {
             signal.cancel();throw OperationCanceledException()
         }
         if(work.has("derivedBrief"))validateDerivedSource(c,work,signal)
+        work.optJSONObject("geometryReferenceRefit")?.let{proof->
+            require(work.getString("profile")=="E03"&&work.optString("geometryRepairOf").isNotBlank())
+            val job=checkNotNull(NexusGeometryJobs.read(c,jobId));val request=job.getJSONObject("request")
+            require(request.getString("originalRepairOf")==work.getString("geometryRepairOf")&&p.same(request.getJSONObject("referenceRefit"),proof))
+        }
         if(work.has("projectVisualSource")){
             val source=checkNotNull(work.optJSONObject("referenceOriginal"))
             val exact=E04Original.read(source);val proof=work.getJSONObject("projectVisualSource")
@@ -1463,11 +1468,22 @@ internal object NexusOriginalInitiative {
                     val priorJob=checkNotNull(NexusGeometryJobs.read(c,w.getString("geometryRepairOf")))
                     val previous=checkNotNull(NexusGeometryJobs.result(c,priorJob,signal,false))
                     val earlier=w.getJSONObject("geometryStudy")
-                    val focus=w.getJSONObject("geometryDefect")
-                    val comparison=observed?.let{NexusOriginalGeometryCorrection.compare(earlier,it,focus,q.getString("seed"))}
+                    val refit=w.optJSONObject("geometryReferenceRefit")
+                    val comparison=observed?.let{
+                        if(refit!=null){
+                            val priorPlan=NexusGeometryReferenceRepair.plan(NexusOriginalGeometryCorrection.retainedStudio(c,previous,signal))
+                            require(priorPlan!=null&&p.same(priorPlan,refit)&&p.same(q.getJSONObject("referenceRefit"),refit))
+                            val alternative=try{NexusOriginalGeometryCorrection.retainedStudio(c,saved,signal)}
+                            catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();null}
+                            if(alternative==null){
+                                failure(c,w,"geometry-native-reference-witness-unavailable",JSONObject().put("output",saved.sha).put("plan",p.digest(refit)))
+                                null
+                            }else NexusOriginalGeometryCorrection.compareReference(earlier,it,refit,alternative,q.getString("seed"))
+                        }else NexusOriginalGeometryCorrection.compare(earlier,it,w.getJSONObject("geometryDefect"),q.getString("seed"))
+                    }
                     if(comparison!=null){
                         w.put("geometryCorrectionComparison",comparison)
-                        if(!comparison.optBoolean("selected"))failure(c,w,"geometry-native-local-defect-unresolved",comparison)
+                        if(!comparison.optBoolean("selected"))failure(c,w,if(refit!=null)"geometry-native-reference-defect-unresolved" else "geometry-native-local-defect-unresolved",comparison)
                     }
                     finalOutput=if(comparison?.optBoolean("selected")==true)saved else previous
                     if(!geometryReferenceConsumed(c,w,finalOutput,signal)){
@@ -1475,8 +1491,12 @@ internal object NexusOriginalInitiative {
                     }
                 }else if(observed!=null){
                     val defect=NexusGeometryLabDiagnosis.select(observed)
+                    val refit=if(defect==null&&!w.has("explicitBrief")&&!w.has("requiredOriginal")&&!w.has("projectVisualSource")&&!q.has("originalReferences")){
+                        try{NexusGeometryReferenceRepair.plan(NexusOriginalGeometryCorrection.retainedStudio(c,saved,signal))}
+                        catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();null}
+                    }else null
                     w.put("geometryStudy",observed);put(c,w)
-                    if(defect!=null){
+                    if(defect!=null||refit!=null){
                         val refs=q.getJSONArray("knowledge")
                         val exact=(0 until refs.length()).map{i->
                             val ref=refs.getJSONObject(i);val pin=NexusPrivateReviewSource.parse(c,Uri.parse(ref.getString("uri")))
@@ -1484,16 +1504,17 @@ internal object NexusOriginalInitiative {
                             require(row.getString("manifestChunk")==ref.getString("manifest")&&NexusKnowledgeFiles.binding(row)==pin)
                             NexusKnowledgeFiles.requireStudySelection(c,row);row
                         }
-                        val corrected=NexusOriginalGeometryCorrection.correction(q.getString("instruction"),defect)
+                        val corrected=if(defect!=null)NexusOriginalGeometryCorrection.correction(q.getString("instruction"),defect) else q.getString("instruction")
                         val candidate=try{NexusGeometryJobs.enqueue(c,w.getString("project"),exact,signal,instruction=corrected,
                             originals=q.optJSONArray("originalReferences")?.let{refs->List(refs.length()){E04Original.read(refs.getJSONObject(it))}}?:emptyList(),
                             originalInitiative=w.getString("id"),originalRepairOf=id,originalProducer=binding(c,w,"producer"),
-                            authoredReferenceSource=w.optJSONObject("projectVisualSource")?.let{p.digest(it)})}
+                            authoredReferenceSource=w.optJSONObject("projectVisualSource")?.let{p.digest(it)},referenceRefit=refit)}
                         catch(e:OperationCanceledException){throw e}
                         catch(e:Exception){w.put("geometryCorrectionUnavailable",e.message.orEmpty().take(400));null}
                         if(candidate!=null){
-                            w.put("geometryRepairOf",id).put("geometryDefect",defect).put("job",candidate)
-                            phase(c,w,"await-output","Measured local geometry defect; matched native correction dispatched")
+                            w.put("geometryRepairOf",id).put("job",candidate)
+                            if(refit!=null)w.put("geometryReferenceRefit",refit) else w.put("geometryDefect",checkNotNull(defect))
+                            phase(c,w,"await-output",if(refit!=null)"Measured camera-view insufficiency; exact already-owned signed view alternative dispatched" else "Measured local geometry defect; matched native correction dispatched")
                             return true
                         }
                     }

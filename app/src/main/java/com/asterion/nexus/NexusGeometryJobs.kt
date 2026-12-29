@@ -51,23 +51,32 @@ internal object NexusGeometryJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request)
             .result.get(30,TimeUnit.SECONDS)
     }
-    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal,reviewJob:String?=null,instruction:String="",originals:List<E04Original> = emptyList(),originalInitiative:String?=null,originalRepairOf:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null):String{
+    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal,reviewJob:String?=null,instruction:String="",originals:List<E04Original> = emptyList(),originalInitiative:String?=null,originalRepairOf:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null,referenceRefit:JSONObject?=null):String{
         require((rows.isNotEmpty()||reviewJob==null&&(instruction.isNotBlank()||originals.isNotEmpty()))&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
         require((reviewJob==null||originals.isEmpty())&&originals.distinctBy{it.sha}.size==originals.size)
         require((originalInitiative==null)==(originalProducer==null))
         if(authoredReferenceSource!=null)require(p.sha.matches(authoredReferenceSource)&&originalInitiative!=null&&originals.size==1)
+        if(referenceRefit!=null){require(originalRepairOf!=null&&originalInitiative!=null&&originals.isEmpty()&&authoredReferenceSource==null);NexusGeometryReferenceRepair.validate(referenceRefit)}
         val repair=originalRepairOf?.let{parentId->
             require(p.uuid.matches(parentId)&&originalInitiative!=null)
             val row=checkNotNull(read(c,parentId));val before=row.getJSONObject("request")
             require(row.getString("state")=="complete"&&before.optString("originalInitiative")==originalInitiative&&before.getString("project")==project.orEmpty())
             require(before.optString("authoredReferenceSource")==authoredReferenceSource.orEmpty())
+            if(referenceRefit!=null){
+                require(before.optString("instruction")==instruction&&!before.has("originalReferences")&&!before.has("referenceRefit"))
+                val retained=checkNotNull(result(c,row,signal,false))
+                val exact=NexusGeometryReferenceRepair.plan(NexusOriginalGeometryCorrection.retainedStudio(c,retained,signal))
+                require(exact!=null&&p.same(exact,referenceRefit))
+            }
             before
         }
-        val id=if(originalRepairOf!=null)UUID.nameUUIDFromBytes(p.utf8("original-geometry-repair/"+originalInitiative+"/"+originalRepairOf+"/"+p.digest(instruction))).toString()
+        val id=if(originalRepairOf!=null)UUID.nameUUIDFromBytes(p.utf8("original-geometry-repair/"+originalInitiative+"/"+originalRepairOf+"/"+p.digest(instruction)+(referenceRefit?.let{"/"+p.digest(it)}?:""))).toString()
             else originalInitiative?:UUID.randomUUID().toString()
         originalInitiative?.let{initiative->
             require(p.uuid.matches(initiative)&&reviewJob==null&&instruction.isNotBlank())
             read(c,id)?.let{row->val q=row.getJSONObject("request")
+                val retainedRefit=q.optJSONObject("referenceRefit")
+                require(if(referenceRefit==null)retainedRefit==null else retainedRefit!=null&&p.same(retainedRefit,referenceRefit))
                 require(q.optString("originalInitiative")==initiative&&q.optString("instruction")==instruction&&q.getString("project")==project.orEmpty()&&
                     q.optString("originalRepairOf")==originalRepairOf.orEmpty()&&q.optString("authoredReferenceSource")==authoredReferenceSource.orEmpty()&&q.getString("producer")==NexusPrivateReviewSource.uri(c,checkNotNull(originalProducer)).toString())
                 return id
@@ -81,6 +90,7 @@ internal object NexusGeometryJobs {
             JSONObject().put("uri",NexusPrivateReviewSource.uri(c,source).toString())
                 .put("manifest",row.getString("manifestChunk"))
         })
+        if(referenceRefit!=null)require(p.canonical(knowledge)==p.canonical(checkNotNull(repair).getJSONArray("knowledge")))
         val request=JSONObject().put("id",id).put("producer",NexusPrivateReviewSource.uri(c,producer).toString())
             .put("knowledge",knowledge).put("project",project.orEmpty()).put("seed",repair?.getString("seed")?:originalInitiative?:UUID.randomUUID().toString())
         originalInitiative?.let{request.put("originalInitiative",it)}
@@ -89,6 +99,7 @@ internal object NexusGeometryJobs {
         if(instruction.isNotBlank()&&reviewJob==null)request.put("instruction",instruction)
         if(originals.isNotEmpty())request.put("originalReferences",JSONArray(originals.map{it.json()}))
         authoredReferenceSource?.let{request.put("authoredReferenceSource",it)}
+        referenceRefit?.let{request.put("referenceRefit",it)}
         val row=JSONObject().put("schema","nexus.geometry-job/1").put("id",id).put("request",request)
             .put("requestDigest",p.digest(request)).put("generation",1L).put("state","queued")
             .put("message","Queued").put("updated",System.currentTimeMillis())
@@ -217,7 +228,7 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
                     val originals=q.optJSONArray("originalReferences")?.let{a->List(a.length()){E04Original.read(a.getJSONObject(it))}}?:emptyList()
                     val produced=NexusGeometryProduction.run(c,q.getString("project"),rows,q.getString("seed"),signal,
                         pin,id,row.getString("requestDigest"),::progress,q.optString("instruction"),originals,
-                        q.optString("authoredReferenceSource").takeIf{it.isNotBlank()})
+                        q.optString("authoredReferenceSource").takeIf{it.isNotBlank()},q.has("originalInitiative"),q.optJSONObject("referenceRefit"))
                     require(NexusGeometryJobs.result(c,row,signal,cleanup=false)==produced)
                     produced
                 }

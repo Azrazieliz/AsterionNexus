@@ -108,9 +108,10 @@ internal object NexusGeometryProduction {
     }
     fun run(c:Context,project:String?,selectedRows:List<JSONObject>,seed:String,signal:CancellationSignal,
             pin:NexusPrivateReviewSource.Binding,outputId:String,requestDigest:String,
-            progress:(String)->Unit,instruction:String="",originals:List<E04Original> = emptyList(),authoredReferenceSource:String?=null):NexusIntegratedResults.Saved{
+            progress:(String)->Unit,instruction:String="",originals:List<E04Original> = emptyList(),authoredReferenceSource:String?=null,observeReferenceFit:Boolean=false,referenceRefit:JSONObject?=null):NexusIntegratedResults.Saved{
         require(pin.profile=="E03"&&pin.kind=="integrated"&&p.uuid.matches(outputId)&&p.sha.matches(requestDigest))
         if(authoredReferenceSource!=null)require(p.sha.matches(authoredReferenceSource)&&originals.size==1)
+        if(referenceRefit!=null)require(observeReferenceFit&&originals.isEmpty()&&authoredReferenceSource==null)
         val rows=selected(c,selectedRows,project)
         require(rows.isNotEmpty()||instruction.isNotBlank()||originals.isNotEmpty())
         require(NexusOrdinaryVisualEdition.open(c,"E03",signal)==pin){"The selected Geometry edition changed"}
@@ -144,9 +145,10 @@ internal object NexusGeometryProduction {
                 // The selected Character's canonical original can now enter
                 // the acquired reference graph directly. The signed decoder's
                 // actual view page count controls this, never a UI limit.
+                if(referenceRefit!=null)require(role.referenceShape!=null)
                 if(originals.isNotEmpty())require(role.referenceShape!=null){"This retained Geometry edition has no acquired reference-image input. The selected originals remain retained; train or select a reference-capable edition."}
                 val references=if(rows.isEmpty()&&originals.isEmpty())null else role.referenceShape?.let{shape->
-                    NexusGeometryReferenceViews.prepare(c,rows,shape,signal,originals,pin,native,authoredReferenceSource)}
+                    NexusGeometryReferenceViews.prepare(c,rows,shape,signal,originals,pin,native,authoredReferenceSource,referenceRefit)}
                 if(references!=null&&references.references.length()>0)inputs.put("canonicalReferences",references.references)
                 val referenceRole=if(authoredReferenceSource==null)"owner-selected-original" else NexusProjectVisualReference.ROLE
                 val supplied=references?.selected?.let{a->(0 until a.length()).count{a.getJSONObject(it).optString("sourceRole")==referenceRole}}?:0
@@ -172,24 +174,32 @@ internal object NexusGeometryProduction {
                     p.sha.matches(artifact.getString("sha256")))
                 procedure?.advanceObserved("construct-model",JSONObject().put("artifactSha256",artifact.getString("sha256")).put("operation",role.operation),
                     JSONObject().put("artifactBytes",artifact.getLong("size")).put("modelAvailable",true),::methodPlan)
-                val observedProjectReference=authoredReferenceSource?.let{sourceDigest->
+                fun observedConstruction(pointer:String):JSONObject?{
                     val objects=response.getJSONArray("objects")
-                    val construction=(0 until objects.length()).map(objects::getJSONObject).single{it.optString("type")=="owned:E03-construction"}
+                    val construction=(0 until objects.length()).map(objects::getJSONObject).singleOrNull{it.optString("type")=="owned:E03-construction"}?:return null
                     require(construction.getString("namespace")==pin.namespace&&construction.getString("revision")==pin.revision)
-                    val pointer="/payload/canonicalAppearanceReferences";val objectId=construction.getString("object")
+                    val objectId=construction.getString("object")
                     val query=JSONObject().put("method","nativeQuery").put("operation","get").put("kind","objects")
                         .put("namespace",pin.namespace).put("revision",pin.revision).put("id",objectId).put("pointer",pointer)
                     for(flag in listOf("hostView","outputView"))if(construction.has(flag))query.put(flag,construction.get(flag))
                     val reply=JSONObject(native.request(query.toString()));val records=reply.getJSONArray("records")
                     require(reply.getBoolean("complete")&&reply.getString("namespace")==pin.namespace&&reply.getString("revision")==pin.revision&&records.length()==1)
                     val record=records.getJSONObject(0)
-                    require(record.getString("id")==objectId&&record.getString("pointer")==pointer&&record.getBoolean("present"))
-                    val observed=record.getJSONObject("value")
-                    require(NexusProjectVisualReference.nativeGeometryMatches(observed,checkNotNull(references).selected,sourceDigest)){
-                        "The native editable construction did not observe the selected project source"}
-                    JSONObject().put("object",objectId).put("namespace",pin.namespace).put("revision",pin.revision)
-                        .put("observed",observed).put("inputDigest",binding.getString("inputsDigest"))
+                    require(record.getString("id")==objectId&&record.getString("pointer")==pointer)
+                    if(!record.getBoolean("present"))return null
+                    return JSONObject().put("object",objectId).put("namespace",pin.namespace).put("revision",pin.revision)
+                        .put("observed",record.getJSONObject("value")).put("inputDigest",binding.getString("inputsDigest"))
                 }
+                val observedProjectReference=authoredReferenceSource?.let{sourceDigest->
+                    val proof=checkNotNull(observedConstruction("/payload/canonicalAppearanceReferences"))
+                    require(NexusProjectVisualReference.nativeGeometryMatches(proof.getJSONObject("observed"),checkNotNull(references).selected,sourceDigest)){
+                        "The native editable construction did not observe the selected project source"}
+                    proof
+                }
+                val referenceFitWitness=if(observeReferenceFit&&originals.isEmpty()&&(references?.selected?.length()?:0)>=3){
+                    try{observedConstruction("/payload/acquiredReferenceRefinement")}
+                    catch(e:android.os.OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();null}
+                }else null
                 response.put("geometryStudio",JSONObject().put("schema","nexus.geometry-studio/1")
                     .put("operation",role.operation).put("seed",seed).put("knowledge",prepared?.evidence?:JSONArray())
                     .put("job",outputId).put("requestDigest",requestDigest)
@@ -204,7 +214,10 @@ internal object NexusGeometryProduction {
                             put("projectReferenceUse",use.put("authoredReferenceSource",authoredReferenceSource).put("ownerSelected",false))
                             put("projectNativeReferenceProof",checkNotNull(observedProjectReference))
                         }
-                    }}
+                    }
+                        referenceFitWitness?.let{put("acquiredReferenceFitWitness",it)}
+                        referenceRefit?.let{put("ownedViewRepair",it)}
+                    }
                     .put("typedOnlyCharacterReferencesDueToViewCapacity",references?.typedOnly?:JSONArray()).put("independentQualityVerified",false))
                 progress("Retaining the verified GLB")
                 NexusIntegratedResults.retain(c,pin,native,response.toString(),signal,delivery,

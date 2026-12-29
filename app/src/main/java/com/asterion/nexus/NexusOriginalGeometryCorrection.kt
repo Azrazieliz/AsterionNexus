@@ -24,6 +24,37 @@ internal object NexusOriginalGeometryCorrection {
                 signal::throwIfCanceled,grant.maximumStoreBytes,grant.resources.getLong("memory_bytes")/8)
         }.put("outputSha256",saved.sha)
     }
+    /** Reopen the exact retained native result, including its verified bound
+     * construction observation. Not a metadata-only reference proposal. */
+    fun retainedStudio(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):JSONObject{
+        val (exact,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,saved));require(exact==saved&&saved.profile=="E03")
+        NexusIntegratedResults.verify(file,saved,signal);NexusIntegratedResults.geometryState(c,saved,signal)
+        val receipt=java.io.File(file.parentFile,"receipt.json");require(receipt.isFile&&NexusJournalWire.admitLocal(receipt.length()))
+        val digest=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(receipt.readBytes()))
+        val native=NexusIntegratedResults.evolutionReceipt(c,saved.id,digest,signal).getJSONObject("nativeResult")
+        val studio=native.getJSONObject("geometryStudio")
+        studio.optJSONObject("acquiredReferenceFitWitness")?.let{proof->
+            val objects=native.getJSONArray("objects")
+            require(proof.getString("revision")==saved.revision&&proof.getString("namespace")==saved.namespace&&
+                proof.getString("inputDigest")==native.getJSONObject("inputBinding").getString("inputsDigest")&&
+                (0 until objects.length()).map(objects::getJSONObject).any{it.optString("type")=="owned:E03-construction"&&it.optString("object")==proof.getString("object")})
+        }
+        return studio
+    }
+    fun compareReference(earlier:JSONObject,alternative:JSONObject,reference:JSONObject,nativeStudio:JSONObject,seed:String):JSONObject{
+        require(earlier.getString("schema")=="nexus.geometry-trial-observation/2"&&alternative.getString("schema")=="nexus.geometry-trial-observation/2")
+        val source=earlier.getString("outputSha256");val digest=p.digest(earlier)
+        fun candidate(row:JSONObject)=JSONObject().put("sourceSha256",source).put("seed",seed).put("sourceObservationDigest",digest).put("observation",row)
+        val observed=NexusGeometryLabDiagnosis.compare(candidate(earlier),candidate(alternative),null)
+        val noMissingSurface=alternative.getLong("unmeasuredPrimitives")<=earlier.getLong("unmeasuredPrimitives")&&
+            alternative.getLong("trianglePrimitives")>=earlier.getLong("trianglePrimitives")&&alternative.getLong("activeNodes")>=earlier.getLong("activeNodes")&&
+            (earlier.getDouble("localSurfaceArea")==0.0||alternative.getDouble("localSurfaceArea")>0.0)
+        val used=runCatching{NexusGeometryReferenceRepair.useful(reference,nativeStudio)}.getOrDefault(false)
+        return observed.put("noMissingMeasuredSurface",noMissingSurface).put("nativeObservedReferenceImprovement",used)
+            .put("selected",observed.getBoolean("noObservedRegression")&&noMissingSurface&&used)
+            .put("previous",source).put("candidate",alternative.getString("outputSha256"))
+            .put("independentQualityAccepted",false).put("differentReferenceRostersPreventDirectErrorComparison",true)
+    }
     fun correction(direction:String,defect:JSONObject):String{
         val problem=when(defect.getString("defect")){
             "zero-area-face"->"Resolve measured zero-area triangles using non-collinear coherent surface construction."

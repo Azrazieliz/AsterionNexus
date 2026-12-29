@@ -241,7 +241,7 @@ internal object NexusLibraryPreferenceProjection {
                 try {
                     // Only existing independently verified Registry/device or
                     // Download publication evidence permits this derivative.
-                    val work=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha)
+                    val work=NexusPreferenceEvidence.reconcileProjectedDescriptor(c,sha)
                     val terms=work?.takeUnless{visual(c,it)}?.let{NexusPersonalUnderstanding.dependencyTerms(c,it)}
                     val dep=if(terms==null)0 else NexusPersonalUnderstanding.dependencyRevision(c,checkNotNull(work))
                     val estimate=if(terms==null)null else NexusPersonalUnderstanding.predict(c,checkNotNull(work))

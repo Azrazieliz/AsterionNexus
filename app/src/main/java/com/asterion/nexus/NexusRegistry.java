@@ -107,7 +107,7 @@ public final class NexusRegistry {
         private void createPreferenceEvidence(SQLiteDatabase db){
             boolean schema=false;
             try(Cursor c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='preference_schema_state'",null)){schema=c.moveToFirst();}
-            if(schema){try(Cursor c=db.rawQuery("SELECT 1 FROM preference_schema_state WHERE version=7",null)){if(c.moveToFirst())return;}}
+            if(schema){try(Cursor c=db.rawQuery("SELECT 1 FROM preference_schema_state WHERE version=8",null)){if(c.moveToFirst())return;}}
             else db.execSQL("CREATE TABLE IF NOT EXISTS preference_schema_state(version INTEGER PRIMARY KEY)");
             createDeviceContentProofs(db);
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_owner_events(id INTEGER PRIMARY KEY AUTOINCREMENT,sha256 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -1 AND 100),observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0,UNIQUE(sha256,observed_at,score))");
@@ -145,6 +145,23 @@ public final class NexusRegistry {
                 db.execSQL("CREATE TRIGGER IF NOT EXISTS pref_library_"+table+"_delete AFTER DELETE ON "+table+
                     " BEGIN INSERT OR REPLACE INTO preference_library_dirty(sha) VALUES(OLD.sha256); END");
             }
+            // A verified remote move/path reclassification can change a
+            // previously rated nonvisual work's factual domain. Track the
+            // affected originals, not every file in every destination.
+            // The ordinary registration uses INSERT OR REPLACE. Inspect the
+            // predecessor before replacement so re-verifying the same path
+            // does not generate another entire descriptor projection.
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS pref_library_location_insert BEFORE INSERT ON remote_locations "+
+                "WHEN NEW.verified_at>0 AND NOT EXISTS(SELECT 1 FROM remote_locations r WHERE r.account=NEW.account "+
+                "AND r.fs_id=NEW.fs_id AND r.sha256=NEW.sha256 AND r.path=NEW.path AND r.verified_at>0) "+
+                "BEGIN INSERT OR REPLACE INTO preference_library_dirty(sha) SELECT sha256 FROM remote_locations WHERE account=NEW.account AND fs_id=NEW.fs_id AND sha256<>NEW.sha256 AND verified_at>0; "+
+                "INSERT OR REPLACE INTO preference_library_dirty(sha) VALUES(NEW.sha256); END");
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS pref_library_location_update AFTER UPDATE OF sha256,account,path,verified_at ON remote_locations "+
+                "WHEN OLD.sha256 IS NOT NEW.sha256 OR OLD.account IS NOT NEW.account OR OLD.path IS NOT NEW.path OR (OLD.verified_at>0) IS NOT (NEW.verified_at>0) "+
+                "BEGIN INSERT OR REPLACE INTO preference_library_dirty(sha) VALUES(OLD.sha256); "+
+                "INSERT OR REPLACE INTO preference_library_dirty(sha) VALUES(NEW.sha256); END");
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS pref_library_location_delete AFTER DELETE ON remote_locations "+
+                "WHEN OLD.verified_at>0 BEGIN INSERT OR REPLACE INTO preference_library_dirty(sha) VALUES(OLD.sha256); END");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_acoustic_pending(sha TEXT PRIMARY KEY,observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0)");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_cloud_owner_events(id INTEGER PRIMARY KEY AUTOINCREMENT,source_key TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -1 AND 100),observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0,UNIQUE(source_key,score,observed_at))");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_cloud_aliases(source_key TEXT PRIMARY KEY,event_id TEXT NOT NULL,observed_at INTEGER NOT NULL)");
@@ -157,7 +174,7 @@ public final class NexusRegistry {
             // Exact availability is an observation about custody, not taste. A
             // separate revision token survives a racing projection or restart.
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_original_available(revision INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL UNIQUE,retry_after INTEGER NOT NULL DEFAULT 0)");
-            db.execSQL("INSERT OR REPLACE INTO preference_schema_state(version) VALUES(7)");
+            db.execSQL("INSERT OR REPLACE INTO preference_schema_state(version) VALUES(8)");
         }
         private void createFileRatings(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS file_ratings(sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64),score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100),updated_at INTEGER NOT NULL)");

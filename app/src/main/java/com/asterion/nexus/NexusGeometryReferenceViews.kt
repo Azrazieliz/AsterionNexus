@@ -145,6 +145,39 @@ internal object NexusGeometryReferenceViews {
         }
     }
     data class Result(val references:JSONArray,val selected:JSONArray,val decisions:JSONArray,val typedOnly:JSONArray)
+    private fun signedView(c:Context,reader:Reader,source:Original,pin:NexusPrivateReviewSource.Binding,group:String,
+                           shape:NexusGeometryProduction.ReferenceShape,envelope:Long,signal:CancellationSignal):NexusGeometryViewCoverage.View<JSONObject>{
+        val rgba=reader.project(c,source,shape.width,shape.height,envelope,signal);val projection=NexusAnimationSequence.sha(rgba)
+        val receipt=JSONObject().put("characterSha256",group).put("sourceResourceSha256",source.digest).apply{if(source.canonical)put("canonicalResourceSha256",source.digest)}
+            .put("sourceRole",if(source.canonical)"signed-canonical" else "signed-original-reference-custody").put("resource",source.resource)
+            .put("revision",pin.revision).put("namespace",pin.namespace).put("sourceBytes",source.bytes).put("projectionSha256",projection).put("independentWorldCalibration",false)
+        return NexusGeometryViewCoverage.View(group,source.digest,projection,source.canonical,rgba,receipt)
+    }
+    private fun refitKnowledge(c:Context,rows:List<JSONObject>,shape:NexusGeometryProduction.ReferenceShape,plan:JSONObject,signal:CancellationSignal):Result{
+        NexusGeometryReferenceRepair.validate(plan)
+        val previous=plan.getJSONArray("previous");require(previous.length()<=shape.views)
+        val group=previous.getJSONObject(0).getString("characterSha256")
+        val row=rows.single{it.optString("profile")=="K01"&&it.optBoolean("visual")&&it.getString("sha256")==group}
+        val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
+        val envelope=NexusSurveyCapacity.canonicalPixels(NexusKnowledgeFiles.admission(c,pin).resources.getLong("work"))
+        val selected=JSONArray();val references=JSONArray();val decisions=JSONArray();val area=Math.multiplyExact(shape.width,shape.height)
+        NexusVisualKnowledge.read(c,pin,signal){native->
+            val reader=Reader(native,pin,row);val sources=reader.originals(true)
+            for(i in 0 until previous.length()){
+                signal.throwIfCanceled()
+                val digest=if(i==plan.getInt("replace"))plan.getString("replacementSha")else previous.getJSONObject(i).getString("sourceResourceSha256")
+                val source=sources.single{it.digest==digest&&codec(it.mime)!=null}
+                val view=signedView(c,reader,source,pin,group,shape,envelope,signal)
+                require(NexusGeometryReferenceRepair.matches(i,view.value,plan)){"Exact signed retained Geometry reference no longer matches corrective roster"}
+                val values=JSONArray();for(channel in 0..3)for(i in 0 until area){if(i%4096==0)signal.throwIfCanceled();values.put((view.rgba[4*i+channel].toInt() and 255)/127.5-1.0)}
+                selected.put(view.value);references.put(JSONObject().put("source",view.value).put("media",JSONObject().put("shape",JSONArray(listOf(1,4,shape.height,shape.width))).put("values",values)))
+                decisions.put(JSONObject().put("characterSha256",group).put("sourceSha256",digest).put("projectionSha256",view.projection)
+                    .put("sourceRole",view.value.getString("sourceRole")).put("usedInFinalReferenceTensor",true)
+                    .put("decision",if(i==plan.getInt("replace"))"owned-source-repair" else "preserved-exact-view"))
+            }
+        }
+        return Result(references,selected,decisions,JSONArray(rows.filter{it.optString("profile")=="K01"&&it.optBoolean("visual")&&it.getString("sha256")!=group}.map{it.getString("sha256")}))
+    }
     private fun prepareKnowledge(c:Context,rows:List<JSONObject>,shape:NexusGeometryProduction.ReferenceShape,signal:CancellationSignal):Result{
         val candidates=rows.filter{it.optString("profile")=="K01"&&it.optBoolean("visual")};val decisions=JSONArray();val typed=JSONArray();val eligible=candidates.take(shape.views)
         val bank=NexusGeometryViewCoverage<JSONObject>(shape.views,shape.width,shape.height,eligible.size,signal::throwIfCanceled)
@@ -152,9 +185,9 @@ internal object NexusGeometryReferenceViews {
         for(row in eligible){val pin=NexusKnowledgeFiles.binding(row);val group=row.getString("sha256");val envelope=NexusSurveyCapacity.canonicalPixels(NexusKnowledgeFiles.admission(c,pin).resources.getLong("work"))
             NexusVisualKnowledge.read(c,pin,signal){native->val reader=Reader(native,pin,row);for(source in reader.originals(shape.views>eligible.size)){
                 signal.throwIfCanceled();if(codec(source.mime)==null){decisions.put(JSONObject().put("characterSha256",group).put("sourceSha256",source.digest).put("decision","unsupported-native-still-format"));continue}
-                val rgba=reader.project(c,source,shape.width,shape.height,envelope,signal);val projection=NexusAnimationSequence.sha(rgba)
-                val receipt=JSONObject().put("characterSha256",group).put("sourceResourceSha256",source.digest).apply{if(source.canonical)put("canonicalResourceSha256",source.digest)}.put("sourceRole",if(source.canonical)"signed-canonical" else "signed-original-reference-custody").put("resource",source.resource).put("revision",pin.revision).put("namespace",pin.namespace).put("sourceBytes",source.bytes).put("projectionSha256",projection).put("independentWorldCalibration",false)
-                val action=bank.offer(NexusGeometryViewCoverage.View(group,source.digest,projection,source.canonical,rgba,receipt));decisions.put(JSONObject().put("characterSha256",group).put("sourceSha256",source.digest).put("decision",action))
+                val view=signedView(c,reader,source,pin,group,shape,envelope,signal)
+                val action=bank.offer(view);decisions.put(JSONObject().put("characterSha256",group).put("sourceSha256",source.digest)
+                    .put("projectionSha256",view.projection).put("sourceRole",view.value.getString("sourceRole")).put("decision",action))
             }}
         }
         val references=JSONArray();val selected=JSONArray();val area=Math.multiplyExact(shape.width,shape.height);val retained=bank.views
@@ -203,8 +236,9 @@ internal object NexusGeometryReferenceViews {
         }
     }
     fun prepare(c:Context,rows:List<JSONObject>,shape:NexusGeometryProduction.ReferenceShape,signal:CancellationSignal,
-                originals:List<E04Original> = emptyList(),producer:NexusPrivateReviewSource.Binding?=null,native:NativePackage?=null,authoredReferenceSource:String?=null):Result{
+                originals:List<E04Original> = emptyList(),producer:NexusPrivateReviewSource.Binding?=null,native:NativePackage?=null,authoredReferenceSource:String?=null,referenceRefit:JSONObject?=null):Result{
         if(authoredReferenceSource!=null)require(p.sha.matches(authoredReferenceSource)&&originals.size==1)
+        if(referenceRefit!=null){require(originals.isEmpty()&&authoredReferenceSource==null);return refitKnowledge(c,rows,shape,referenceRefit,signal)}
         if(originals.isEmpty())return prepareKnowledge(c,rows,shape,signal)
         require(originals.map{it.sha}.distinct().size==originals.size)
         require(shape.views>0)

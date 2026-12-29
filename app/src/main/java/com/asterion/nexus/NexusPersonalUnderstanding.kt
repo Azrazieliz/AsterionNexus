@@ -579,6 +579,51 @@ internal object NexusPersonalUnderstanding {
             if(effective)merge(db,w,r,observedAt,true)
         }
     }
+    /** Reconcile only an already retained exact work when a current
+     * factual source replaces its own descriptor fields. A projection does
+     * not create a new work/evidence population or revive an owner rating.
+     * Preserve unrelated fields, contextual judgments and independent
+     * representations/observed authorities. Preflight reads avoid starting
+     * write transactions for the millions of unlabelled catalogue items. */
+    internal fun reconcileRetainedDescriptor(c:Context,work:Work,ownedFields:Set<Pair<String,String>>,
+                                              receipt:String):Work? {
+        val w=canonical(work.copy(representations=emptyList()));val id=workKey(w)
+        require(id.startsWith("sha:")&&receipt.isNotBlank())
+        if(w.domain=="library")return null // unresolved is not a contrary fact
+        fun previous(db:SQLiteDatabase)=db.rawQuery("SELECT base_descriptor,changed,stamp FROM works WHERE id=?",arrayOf(id)).use{r->
+            if(r.moveToFirst())Triple(work(JSONObject(r.getString(0))),r.getLong(1),r.getLong(2))else null
+        }
+        fun replacement(prior:Work):Work {
+            val fields=ownedFields.map{norm(it.first) to norm(it.second)}.toSet()
+            val retainedFields=prior.facets.map{it.role to it.key}.toSet()
+            // An unreviewed publisher's visual identity may fill a missing
+            // field but cannot displace a previously retained canonical one.
+            val supported=w.facets.filter{(it.role to it.key) in fields||(it.role to it.key) !in retainedFields}
+            return canonical(w.copy(facets=(prior.facets.filter{(it.role to it.key) !in fields}+supported),
+                cohort=preserveCohort(id,prior.cohort,w.cohort),context=prior.context+w.context))
+        }
+        val checked=read(c,::previous)?:return null
+        if(replacement(checked.first)==checked.first)return checked.first
+        return write(c){db->
+            val old=previous(db)?:return@write null
+            val next=replacement(old.first)
+            if(next==old.first)return@write old.first
+            val slot="descriptor:"+id
+            val descriptorStamp=db.rawQuery("SELECT stamp FROM slot_state WHERE slot=?",arrayOf(slot)).use{q->
+                if(q.moveToFirst())q.getLong(0)else 0L
+            }
+            val stamp=maxOf(System.currentTimeMillis(),old.third,descriptorStamp)
+            val payload=workJson(next)
+            val event="retained-descriptor:"+sha(id+":"+old.second+":"+payload.toString()+":"+receipt)
+            // Submit through the same revisioned correction mechanism. It
+            // retracts old training dependencies and refreshes exact ordinal
+            // and feature associations; no score is inserted.
+            submit(c,event,stamp,"descriptor",slot,next.domain,id,null,payload.put("observedSource",receipt)){current,r,effective->
+                if(effective)merge(current,next,r,stamp,true)
+            }
+            next
+        }
+    }
     fun recordObservedFacets(c:Context,workIdentity:String,domain:String,facets:List<Facet>,
         authority:String,receipt:String,eventId:String,observedAt:Long):Long {
         require(authority.isNotBlank()&&receipt.isNotBlank())
