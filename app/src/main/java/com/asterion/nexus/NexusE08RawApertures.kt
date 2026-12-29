@@ -406,6 +406,46 @@ internal object NexusE08RawApertures{
             };null
         }
     }
+    /** Named independent assertions are distinct from reviewed owner
+     * teaching. Use the same exact learned field and signed native source
+     * transport, without creating an owner-review row or changing weights. */
+    fun namedHead(c:Context):JSONObject?=parent(c)
+    fun namedField(c:Context,head:JSONObject,source:StandaloneRuntime.E08SemanticOriginal,extent:JSONArray,signal:CancellationSignal):JSONObject{
+        val maximum=NexusJournalWire.request.toLong()
+        NexusVisualLessonVault.enforceBoundaries(c,setOf(source.sha),emptySet(),signal)
+        NexusCreatorPersonalVault.enforceBoundaries(c,setOf(source.sha),emptySet(),signal)
+        return acquireField(c,head,source,extent,signal,maximum)
+    }
+    fun namedCachedField(c:Context,head:JSONObject,source:StandaloneRuntime.E08SemanticOriginal,extent:JSONArray,signal:CancellationSignal):JSONObject?=
+        cachedField(c,head,source,extent,signal)
+    /** The ordinary Core original remains staged and SHA-verified. Compute
+     * the learned field once for all named model queries; no second download. */
+    fun namedQueryField(c:Context,head:JSONObject,file:File,sha:String,bytes:Long,extent:JSONArray,
+                        signal:CancellationSignal,currentOriginal:()->Unit):JSONObject?{
+        currentOriginal()
+        val source=StandaloneRuntime.e08SemanticOriginal(sha,Long.MAX_VALUE)
+        source?.takeIf{it.bytes==bytes}?.let{cachedField(c,head,it,extent,signal)}?.let{return it}
+        if(file.canonicalFile!=file||file.length()!=bytes||bytes<=0||bytes>(NexusJournalWire.request-8192L)/2)return null
+        val raw=file.readBytes()
+        require(raw.size.toLong()==bytes&&p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))==sha)
+        val original=JSONObject().put("source",sha).put("codec",codec(raw)).put("extent",extent).put("recognition",p.hex(raw))
+        val result=NexusCreatorTraining.rawRecognitionApertures(c,head,JSONObject()
+            .put("schema","asterion.e08-raw-aperture-extract/1").put("canonicalWrite",false).put("originals",JSONArray().put(original)),signal)
+        currentOriginal()
+        val field=result.getJSONObject("fieldPage")
+        require(field.getString("source")==sha&&p.same(JSONObject().put("extent",field.getJSONArray("extent")),JSONObject().put("extent",extent)))
+        // Ordinary closed-set queries can reuse the same verified field
+        // when local storage admits it. This cache is not semantic evidence.
+        if(source!=null&&source.bytes==bytes&&StandaloneRuntime.e08SemanticOriginalCurrent(source)){
+            val target=fieldFile(c,head,sha)
+            if(NexusPhoneBudget.spendable(target.baseFile.parentFile!!)>p.utf8(result.toString()).size.toLong()+4096L){
+                try{NexusPhoneReview.save(target,result,maximumBytes=NexusJournalWire.request)}
+                catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(_:java.io.IOException){signal.throwIfCanceled()}
+            }
+        }
+        return field
+    }
     fun analyze(c:Context,uri:Uri,signal:CancellationSignal):JSONObject{
         val record=NexusPhoneReview.load(store(c),maximumBytes=NexusJournalWire.request.toLong()+1024)?:error("No partial semantic model. Train from existing reviewed Library apertures first.")
         require(current(c,record,signal)){"Reviewed evidence or raw visual checkpoint changed. Train this partial model again."}

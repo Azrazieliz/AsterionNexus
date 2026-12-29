@@ -539,6 +539,16 @@ internal object CoreOwnerArtworkEvidence {
             result.add("Review-only local contrast · "+row.getString("term")+" · original "+bounds.getLong(0)+", "+bounds.getLong(1)+
                 " · "+bounds.getLong(2)+" × "+bounds.getLong(3))
         }
+        val open=evidence.optJSONObject("groundedOpenConcepts")?.takeIf{
+            it.optString("schema")=="nexus.core-grounded-open-concept-evidence/1"&&it.optBoolean("provisionalOnly")&&
+                it.opt("canonicalWrite")==false&&it.opt("automaticFilingAuthority")==false
+        }?.optJSONArray("regions")
+        for(i in 0 until (open?.length()?:0)){
+            val row=open!!.getJSONObject(i)
+            val bounds=row.getJSONArray("sourceBounds")
+            result.add("Independently named local concept · "+row.getString("name")+" · Review-only · original "+
+                bounds.getLong(0)+", "+bounds.getLong(1)+" · "+bounds.getLong(2)+" × "+bounds.getLong(3))
+        }
         return result
     }
 

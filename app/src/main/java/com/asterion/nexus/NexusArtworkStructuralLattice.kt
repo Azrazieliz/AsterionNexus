@@ -158,7 +158,7 @@ internal object NexusArtworkStructuralLattice{
     fun render(native:NativePackage,dir:File,parent:File,target:File,width:Int,height:Int,pin:NexusPrivateReviewSource.Binding,
                spec:JSONObject,construction:JSONObject,seed:String,parentSha:String,steps:Int,workId:String,jniBytes:Long,
                phase:NexusArtworkPlan.Phase,instruction:String,rules:JSONArray,regional:JSONArray,styleFrame:JSONObject?,
-               relation:Boolean,spatial:Boolean,hybrid:Boolean,active:Set<String>?,signal:CancellationSignal,
+               relation:Boolean,spatial:Boolean,hybrid:Boolean,completeDirection:Boolean,active:Set<String>?,signal:CancellationSignal,
                request:()->JSONObject,verifyRoute:(JSONObject)->Unit,progress:(String)->Unit):JSONObject?{
         if(spec.optString("artworkParentStructure")!=SCHEMA)return null
         require(phase in setOf(NexusArtworkPlan.Phase.IDENTITY_GEOMETRY,NexusArtworkPlan.Phase.MATERIAL_LIGHT)&&steps>0&&p.sha.matches(parentSha))
@@ -169,7 +169,7 @@ internal object NexusArtworkStructuralLattice{
         val scope=JSONObject().put("schema",SCHEMA).put("work",workId).put("producer",pin.revision).put("head",spec.getString("artworkHead"))
             .put("parent",parentSha).put("construction",p.digest(construction)).put("seed",seed).put("steps",steps).put("phase",phase.wire)
             .put("instructionSha256",p.digest(instruction)).put("rulesSha256",p.digest(p.canonical(rules))).put("regionalSha256",p.digest(p.canonical(regional)))
-            .put("styleFrameSha256",styleFrame?.let(p::digest)?:JSONObject.NULL).put("relationalContext",relation).put("spatialContext",spatial).put("hybrid",hybrid)
+            .put("styleFrameSha256",styleFrame?.let(p::digest)?:JSONObject.NULL).put("relationalContext",relation).put("spatialContext",spatial).put("hybrid",hybrid).put("completeDirection",completeDirection)
             .put("specialists",active?.let{JSONArray(it.sorted())}?:JSONObject.NULL)
             .put("visibleFrame",JSONArray(listOf(width,height))).put("frame",JSONArray(listOf(g.frameW,g.frameH)))
             .put("grid",JSONArray(listOf(1,g.channels,g.h,g.w))).put("macroField",NexusArtworkLattice.GLOBAL_BAND)
@@ -290,7 +290,10 @@ internal object NexusArtworkStructuralLattice{
             if(active!=null)NexusPhoneReview.load(routeReceipt)?.let{row->
                 require(row.getString("key")==stateKey);exactRoute=row.getJSONObject("answer").also(verifyRoute)
             }
-            val initial=storedState?.takeIf{active==null||it.step==0||exactRoute!=null}
+            val directionFile=AtomicFile(File(root,"direction.signed"))
+            var directionProof=if(completeDirection)NexusPhoneReview.load(directionFile)?.takeIf{it.optString("key")==stateKey}?.optJSONObject("proof") else null
+            directionProof?.let{NexusArtworkDirection.verify(instruction,JSONObject().put("artworkCompleteDirection",it))}
+            val initial=storedState?.takeIf{(active==null||it.step==0||exactRoute!=null)&&(!completeDirection||it.step==0||directionProof!=null)}
                 ?:NexusArtworkLattice.State(0,NexusArtworkLattice.noise(g,p.digest("$seed/$SCHEMA/$parentSha"),signal::throwIfCanceled))
             fun velocity(at:NexusArtworkLattice.Tile,state:FloatArray,time:Float,whole:Boolean):FloatArray{
                 val actualSource=NexusArtworkLattice.wire(if(whole)wholeSource else g.slice(source,at))
@@ -298,6 +301,7 @@ internal object NexusArtworkStructuralLattice{
                 val lattice=shapeRow("velocity",actualState).put("time",time.toDouble())
                 if(whole)lattice.put("wholeFrameVelocity",NexusArtworkLattice.GLOBAL_BAND)
                 val q=base(at,"velocity").put("instruction",instruction).put("knowledge",rules).put("artworkConstruction",construction).put("artworkLattice",lattice)
+                if(completeDirection)q.put("artworkCompleteDirection",NexusArtworkDirection.SCHEMA)
                 if(relation)q.put("artworkRelationalContext",NexusArtworkGlobalField.RELATIONAL_CONTEXT)
                 if(spatial){q.put("artworkScopedContext",NexusArtworkGlobalField.SCOPED_CONTEXT);if(hybrid)q.put("artworkHybridSubjectContext",NexusArtworkGlobalField.HYBRID_SUBJECT_CONTEXT)}
                 val conditionedSha=if(whole)wholeDigest else sourceSha
@@ -309,6 +313,12 @@ internal object NexusArtworkStructuralLattice{
                 if(whole){
                     require(proof.getString("wholeFrameVelocity")==NexusArtworkLattice.GLOBAL_BAND&&p.canonical(proof.getJSONArray("wholeFrame"))==p.canonical(scope.getJSONArray("frame")));globalCalls++
                 }else{require(!proof.has("wholeFrameVelocity"));localCalls++}
+                if(completeDirection){
+                    if(directionProof==null){
+                        val current=NexusArtworkDirection.verify(instruction,answer)
+                        directionProof=current;NexusPhoneReview.save(directionFile,JSONObject().put("key",stateKey).put("proof",current))
+                    }else require(p.same(checkNotNull(directionProof),answer.getJSONObject("artworkCompleteDirection"))){"E_INTEGRITY: literal context course changed between structural windows"}
+                }
                 if(relation)require(answer.getJSONObject("artworkRelationalContext").getBoolean("actualAcquiredEncoderExecuted"))
                 if(spatial)require(binding.getJSONObject("subjectContext").getBoolean("globalRelationsRetained"))
                 verifyRoute(answer)
@@ -363,6 +373,7 @@ internal object NexusArtworkStructuralLattice{
                 .put("macroVelocity",NexusArtworkLattice.GLOBAL_BAND).put("sameStateAndTime",true).put("actualNativeSourceConditioning",true)
                 .put("artisticAcceptance","unreviewed").also{row->
                     exactRoute?.let{row.put("specialistReceipt",it)}
+                    directionProof?.let{row.put("actualCompleteDirection",it)}
                     styleFrame?.let{row.put("actualGlobalStyleRankWindows",g.tiles.size).put("styleFrameSha256",p.digest(it))}
                 }
             saveRoute("shared",proof)

@@ -530,6 +530,7 @@ internal object NexusProgressiveCanvas {
             if(artwork.parentSharedDetail&&artwork.sharedIndependentDetail&&artwork.independentDetailFlow&&artwork.renderingProtocol=="coverage-native/2")
                 record.put("artworkParentDetailProtocol",NexusArtworkParentDetail.SCHEMA)
             if(artwork.sharedStructuralRefinement&&artwork.renderingProtocol=="coverage-native/2")record.put("artworkParentStructureProtocol",NexusArtworkStructuralLattice.SCHEMA)
+            if(artwork.completeDirection&&artwork.renderingProtocol=="coverage-native/2")record.put("artworkCompleteDirectionProtocol",NexusArtworkDirection.SCHEMA)
             if(artwork.globalContextFusion&&artwork.globalBandVelocity&&artwork.renderingProtocol=="coverage-native/2")
                 record.put("artworkGlobalBandProtocol",NexusArtworkGlobalField.BAND)
             if(artwork.lateGlobalRefinement&&record.has("artworkGlobalFieldProtocol"))record.put("artworkLateGlobalProtocol","asterion.artwork-late-global-field/1")
@@ -1250,6 +1251,8 @@ internal object NexusProgressiveCanvas {
                         return if(phase<=minOf(tw,th))phase.toInt() else 1
                     }
                     fun relationalContext(q:JSONObject){
+                        if(record.has("artworkCompleteDirectionProtocol")&&spec.optString("artworkCompleteDirection")==NexusArtworkDirection.SCHEMA)
+                            q.put("artworkCompleteDirection",NexusArtworkDirection.SCHEMA)
                         if(record.has("artworkRelationalContextProtocol")&&spec.optString("artworkRelationalContext")==NexusArtworkGlobalField.RELATIONAL_CONTEXT&&q.has("artworkConstruction"))
                             q.put("artworkRelationalContext",NexusArtworkGlobalField.RELATIONAL_CONTEXT)
                         if(q.has("artworkRelationalContext")&&record.has("artworkScopedContextProtocol")&&spec.optString("artworkScopedContext")==NexusArtworkGlobalField.SCOPED_CONTEXT&&
@@ -1260,6 +1263,18 @@ internal object NexusProgressiveCanvas {
                             tentativeSupport?.let{support->q.put("artworkTentativeSubjectSupport",support)
                                 .put("artworkTentativeParentSha256",support.getString("candidateSha256"))}
                         }
+                    }
+                    fun verifyLiteralDirection(q:JSONObject,answer:JSONObject){
+                        if(q.has("artworkCompleteDirection")){
+                            val prior=record.optJSONObject("artworkLastCompleteDirectionObservation")
+                            val actual=answer.getJSONObject("artworkCompleteDirection")
+                            if(prior==null||!p.same(prior,actual)){
+                                val proof=NexusArtworkDirection.verify(q.getString("instruction"),answer)
+                                // Actual successful native flow, never a requested
+                                // policy or a claim that the artwork obeys it.
+                                record.put("artworkLastCompleteDirectionObservation",proof)
+                            }else require(prior.getString("suppliedInstructionSha256")==p.digest(q.getString("instruction")))
+                        }else require(!answer.has("artworkCompleteDirection"))
                     }
                     fun verifyRelationalContext(expected:Boolean,answer:JSONObject){
                         if(expected){
@@ -1349,6 +1364,7 @@ internal object NexusProgressiveCanvas {
                             if(artwork!=null)require(r.getString("artworkHead")==spec.getString("artworkHead")&&r.getString("artworkPhase")==q.getString("artworkPhase")&&
                                 (if(textureCodec)r.optBoolean("artworkTextureCodec")&&r.optBoolean("artworkTexturePacked")==packedTexture&&r.getInt("artworkSteps")==0 else artwork.steps==null||r.getInt("artworkSteps")==artwork.steps)&&
                                 (artwork.renderingProtocol=="legacy/1"||r.getString("artworkCompositor")==artwork.renderingProtocol))
+                            verifyLiteralDirection(q,r)
                             verifyRelationalContext(q.has("artworkRelationalContext"),r)
                             observeLatentDetail(q,r);observeIndependentDetail(q,r)
                             if(q.has("artworkScopedContext")){
@@ -1357,7 +1373,7 @@ internal object NexusProgressiveCanvas {
                                 val active=scope.getLong("activeApertures")
                                 require(scope.getString("schema")==NexusArtworkGlobalField.SCOPED_CONTEXT&&global>0&&scoped>=0&&skipped>=0&&active in 0L..scoped&&
                                     Math.addExact(global,scoped)==scope.getLong("actualFlowPages")&&Math.addExact(Math.addExact(global,scoped),skipped)==total&&
-                                    total==r.getJSONObject("artworkRelationalContext").getLong("totalPages")&&p.canonical(scope.getJSONArray("grid"))==p.canonical(spec.getJSONArray("latent"))&&
+                                    total==NexusArtworkDirection.completeContextPages(r)&&p.canonical(scope.getJSONArray("grid"))==p.canonical(spec.getJSONArray("latent"))&&
                                     p.sha.matches(scope.getString("weightsSha256"))&&NexusArtworkGlobalField.scopedOwnershipObserved(scope,scoped)&&scope.getBoolean("globalRelationsRetained"))
                                 val tentative=q.optJSONObject("artworkTentativeSubjectSupport")
                                 if(tentative!=null){
@@ -1801,7 +1817,7 @@ internal object NexusProgressiveCanvas {
                                     val global=scope.getLong("globalPages");val local=scope.getLong("scopedPages");val skipped=scope.getLong("noExclusiveSupportPages");val active=scope.getLong("activeApertures")
                                     require(scope.getString("schema")==NexusArtworkGlobalField.FOUNDATION_SUBJECT_CONTEXT&&p.canonical(scope.getJSONObject("frameBinding"))==p.canonical(subjectScope)&&
                                         global>0&&local>=0&&skipped>=0&&active in 0L..local&&Math.addExact(global,local)==scope.getLong("actualFlowPages")&&
-                                        Math.addExact(Math.addExact(global,local),skipped)==scope.getLong("sourcePages")&&scope.getLong("sourcePages")==answer.getJSONObject("artworkRelationalContext").getLong("totalPages")&&
+                                        Math.addExact(Math.addExact(global,local),skipped)==scope.getLong("sourcePages")&&scope.getLong("sourcePages")==NexusArtworkDirection.completeContextPages(answer)&&
                                         p.canonical(scope.getJSONArray("grid"))==p.canonical(spec.getJSONArray("latent"))&&p.sha.matches(scope.getString("weightsSha256"))&&scope.getBoolean("sourceFreeVelocity")&&
                                         scope.getBoolean("authoredScopeOnly")&&NexusArtworkGlobalField.scopedOwnershipObserved(scope,local)&&scope.getBoolean("globalRelationsRetained"))
                                     scopedVelocityCalls=Math.addExact(scopedVelocityCalls,1);scopedPages=Math.addExact(scopedPages,local);activeSubjectApertures=Math.addExact(activeSubjectApertures,active)
@@ -1819,7 +1835,7 @@ internal object NexusProgressiveCanvas {
                                 progress("Global composition · shared integration ${state.step}/$steps")
                             },overviewVelocity=if(wholeField){state,time->
                                 val (q,hash)=observation(NexusArtworkLattice.Tile(0,0),state,"velocity",time,true)
-                                val answer=JSONObject(native.request(q.toString()));requireSpecialistRoute(answer)
+                                val answer=JSONObject(native.request(q.toString()));requireSpecialistRoute(answer);verifyLiteralDirection(q,answer)
                                 val receipt=checked(answer,hash,"velocity")
                                 require(receipt.getDouble("time").toFloat()==time&&receipt.getString("wholeFrameVelocity")==NexusArtworkLattice.GLOBAL_BAND&&
                                     p.canonical(receipt.getJSONArray("wholeFrame"))==p.canonical(JSONArray(listOf(g.frameW,g.frameH))))
@@ -1828,7 +1844,7 @@ internal object NexusProgressiveCanvas {
                             }else null){tile,state,time->
                                 val (q,hash)=observation(tile,state,"velocity",time)
                                 val answer=JSONObject(native.request(q.toString()))
-                                requireSpecialistRoute(answer)
+                                requireSpecialistRoute(answer);verifyLiteralDirection(q,answer)
                                 val receipt=checked(answer,hash,"velocity")
                                 require(receipt.getDouble("time").toFloat()==time&&!receipt.has("wholeFrameVelocity"))
                                 NexusArtworkLattice.parse(receipt.getString("velocity"),g.nativeCount)
@@ -2015,6 +2031,7 @@ internal object NexusProgressiveCanvas {
                             approved?.let{q.put("progressiveFrame",it.wire())}
                             val crop=NexusArtworkFraming.candidates(tw,th,width,height,true).first()
                             fun verified(answer:JSONObject):Pair<ByteArray,JSONObject>{
+                                verifyLiteralDirection(q,answer)
                                 verifyRelationalContext(q.has("artworkRelationalContext"),answer)
                                 val proof=answer.getJSONObject("artworkPhysicalFoundation")
                                 require(answer.getString("revision")==pin.revision&&answer.getString("artworkHead")==spec.getString("artworkHead")&&
@@ -2306,7 +2323,8 @@ internal object NexusProgressiveCanvas {
                                         val spatial=relation&&record.has("artworkScopedContextProtocol")&&spec.optString("artworkScopedContext")==NexusArtworkGlobalField.SCOPED_CONTEXT
                                         NexusArtworkStructuralLattice.render(native,dir,parent.file,trial.file,width,height,pin,spec,
                                             checkNotNull(nativeArtwork).construction,layoutSeed,parentSha,artwork.steps?:spec.getInt("artworkDefaultSteps"),workId,JNI_REQUEST_BYTES,
-                                            phase,scene.getString("text"),rules,regional,styleFrame,relation,spatial,spatial&&record.has("artworkHybridSubjectContextProtocol"),activeArtworkRoute,
+                                            phase,scene.getString("text"),rules,regional,styleFrame,relation,spatial,spatial&&record.has("artworkHybridSubjectContextProtocol"),
+                                            record.has("artworkCompleteDirectionProtocol")&&spec.optString("artworkCompleteDirection")==NexusArtworkDirection.SCHEMA,activeArtworkRoute,
                                             signal,{request("refine")},::requireSpecialistRoute){message->progress("${phase.label} · $message")}
                                     }else null
                                     val overlap=if(structure==null&&artwork.overlapEvidence&&artwork.renderingProtocol=="coverage-native/2")NexusArtworkOverlapEvidence()else null

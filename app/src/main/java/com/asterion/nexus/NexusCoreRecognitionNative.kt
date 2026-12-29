@@ -737,14 +737,21 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         // second original acquisition. Failure does not block ordinary E08.
         val evidence=base.nativeRecognition?.let(::JSONObject)?:return base
         val families=NexusRawAttributeEvidence.unresolved(evidence)
-        val taxonomy=localTaxonomy?:return base
-        if(families.isEmpty())return base
-        val provisional=try{NexusE08RawApertures.provisional(c,original.file,original.sha,original.bytes,taxonomy,families,signal,current)}
+        val taxonomy=localTaxonomy
+        // Unlike the closed-set family path, an independently named external
+        // concept has no guessed K07 family membership. It may be observed
+        // even on originals where the existing signed traversal abstains.
+        val named=try{NexusGroundedOpenConcepts.query(c,original.file,original.sha,original.bytes,ref,signal,current)}
             catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(_:Exception){signal.throwIfCanceled();current();null}
-        if(provisional==null)return base
+        val provisional=if(families.isEmpty()||taxonomy==null)null else
+            try{NexusE08RawApertures.provisional(c,original.file,original.sha,original.bytes,taxonomy,families,signal,current)}
+            catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();current();null}
+        if(provisional==null&&named==null)return base
         current()
-        evidence.put("provisionalLocalAttributes",provisional)
+        provisional?.let{evidence.put("provisionalLocalAttributes",it)}
+        named?.let{evidence.put("groundedOpenConcepts",it)}
         return base.copy(receiptSha=p.digest(evidence),nativeRecognition=evidence.toString())
     }
 

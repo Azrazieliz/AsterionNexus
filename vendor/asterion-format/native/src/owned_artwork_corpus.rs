@@ -457,6 +457,18 @@ fn ordinary_terms(context:&Value,b:&mut Budget<'_>)->Result<Vec<String>>{
     }
     Ok(terms)
 }
+/// Versioned ordinary continuation retains every exact selected label;
+/// it does not use the historical single-window fitting/truncation policy.
+/// The serving page course measures it against the actual signed tokenizer.
+pub(crate) fn ordinary_full_direction(context:&Value,program:&Value,b:&mut Budget<'_>)->Result<Option<String>>{
+    let marker=&program["artworkCorpusFlowProjection"];
+    if marker["schema"]!=PROJECTION&&marker["schema"]!=REALISTIC_PROJECTION{return Ok(None);}
+    let terms=ordinary_terms(context,b)?;
+    if terms.is_empty(){return Ok(if marker["allowUnlabeled"]==true{Some(String::new())}else{None});}
+    let bytes=terms.iter().try_fold(0u64,|sum,v|sum.checked_add(v.len()as u64+2).ok_or("E_LIMIT: complete literal direction"))?;
+    if bytes>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: complete literal direction labels".into())}
+    b.charge(bytes,0)?;Ok(Some(terms.join("; ")))
+}
 pub(crate) fn ordinary_direction(context:&Value,program:&Value,b:&mut Budget<'_>)->Result<Option<String>>{
     let marker=&program["artworkCorpusFlowProjection"];
     if marker["schema"]!=PROJECTION&&marker["schema"]!=REALISTIC_PROJECTION{return Ok(None);}

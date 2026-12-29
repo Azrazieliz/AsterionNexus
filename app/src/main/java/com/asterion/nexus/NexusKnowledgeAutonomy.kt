@@ -233,13 +233,13 @@ internal object NexusKnowledgeAutonomy {
             }
             if(domainTurn==3&&NexusOriginalCharacterDesign.runSlice(c,signal))return true
             if(domainTurn==4){
-                val unlabeledTurn=turns.getBoolean("unlabeledTaxonomyTurn",false)
-                check(turns.edit().putBoolean("unlabeledTaxonomyTurn",!unlabeledTurn).commit())
-                fun unlabeled()=try{NexusE08RawApertures.investigateUnlabeled(c,signal)}catch(cancel:OperationCanceledException){throw cancel}
+                val turn=turns.getInt("namedTaxonomyTurn",0)%3
+                check(turns.edit().putInt("namedTaxonomyTurn",(turn+1)%3).commit())
+                fun safe(work:()->Boolean)=try{work()}catch(cancel:OperationCanceledException){throw cancel}
                     catch(_:Exception){signal.throwIfCanceled();false}
-                val advanced=if(unlabeledTurn)unlabeled()||NexusObservedTaxonomyDiscovery.runSlice(c,signal)
-                    else NexusObservedTaxonomyDiscovery.runSlice(c,signal)||unlabeled()
-                if(advanced)return true
+                val work=listOf<()->Boolean>({NexusObservedTaxonomyDiscovery.runSlice(c,signal)},
+                    {NexusE08RawApertures.investigateUnlabeled(c,signal)},{NexusGroundedOpenConcepts.runSlice(c,signal)})
+                if((0..2).any{safe(work[(turn+it)%3])})return true
             }
             if(domainTurn==5&&NexusUnknownSubjectDiscovery.runSlice(c,signal))return true
             return LocalDatabase(c).use{db->

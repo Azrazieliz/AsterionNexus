@@ -2150,9 +2150,9 @@ internal object NexusCreatorTraining {
             require(actual.getString("requestSha256")==parent.getString("requestSha256")&&
                 actual.getString("checkpointSha256")==parent.getString("checkpointSha256"))
             val journal=Journal(c,id,signal=signal);val request=journal.read(0);val last=journal.read(STEPS)
-            val paged=observation.optString("schema") in setOf("asterion.e08-raw-aperture-paged-fit/1","asterion.e08-raw-unlabeled-paged-study/1")
+            val paged=observation.optString("schema") in setOf("asterion.e08-raw-aperture-paged-fit/1","asterion.e08-raw-unlabeled-paged-study/1","asterion.e08-grounded-open-concept-fit/1")
             require(observation.optString("schema") in setOf("asterion.e08-raw-aperture-fit/1","asterion.e08-raw-aperture-query/1","asterion.e08-raw-aperture-local-review/1","asterion.e08-raw-unlabeled-paged-study/1",
-                "asterion.e08-raw-aperture-extract/1","asterion.e08-raw-aperture-paged-fit/1")&&
+                "asterion.e08-raw-aperture-extract/1","asterion.e08-raw-aperture-paged-fit/1","asterion.e08-grounded-open-concept-fit/1")&&
                 observation.get("canonicalWrite")==false&&paged==(pages!=null&&preparePage!=null))
             val maximum=NexusCreatorSpans.maximum(request.json())
             val payload=p.copy(observation).put("rawRequestSha256",actual.getString("requestSha256"))

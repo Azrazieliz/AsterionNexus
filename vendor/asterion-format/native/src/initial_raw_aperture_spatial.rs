@@ -418,6 +418,47 @@ pub(super) fn held_contrast_qualified(term:&Value)->bool{
     improved&&groups.len()>=2&&term["eligibleForTentativeRegions"]==true&&term["calibrated"]==false&&term["canonicalWrite"]==false&&
         term["fitOnlyModeComparison"]["heldLabelsUsed"]==false
 }
+/// Compare two frozen, source-qualified models on the same independently
+/// held observed region. Do not select by aggregate alone: one retained
+/// held region losing correct support blocks a competitive replacement.
+pub(super) fn compare_named_held(old:&Value,new:&Value,original:&Original,b:&mut Budget<'_>)->Result<Value>{
+    if !original.held||original.reviews.len()!=1||!held_contrast_qualified(old)||!held_contrast_qualified(new)||
+        old["term"]!=new["term"]||old["term"]!=original.reviews[0].term{
+        return Err("E_EVIDENCE: exact named held contrast comparison".into())
+    }
+    let c=cells(&original.field,b)?;
+    let parse=|term:&Value|->Result<Contrast>{
+        let valid=|row:&Vec<f64>|row.len()==c.channels&&row.iter().all(|v|v.is_finite());
+        let centroid=serde_json::from_value::<Option<Vec<f64>>>(term["positive"].clone())?
+            .zip(serde_json::from_value::<Option<Vec<f64>>>(term["negative"].clone())?);
+        if centroid.as_ref().is_some_and(|(p,n)|!valid(p)||!valid(n)){return Err("E_SHAPE: prior named direction".into())}
+        let modes=if term["fitOnlyModeComparison"]["selected"]=="independent-group-modes"{
+            let p:Vec<Vec<f64>>=serde_json::from_value(term["positiveModes"].clone())?;
+            let n:Vec<Vec<f64>>=serde_json::from_value(term["negativeModes"].clone())?;
+            if p.is_empty()||n.is_empty()||p.iter().chain(&n).any(|v|!valid(v)){return Err("E_SHAPE: prior named modes".into())}
+            Some((p,n))
+        }else{None};
+        if centroid.is_none()&&modes.is_none(){return Err("E_EVIDENCE: retained named model is empty".into())}
+        Ok(Contrast{centroid,modes,fit_comparison:Value::Null})
+    };
+    let need=value_bytes(old,b.limits.memory_bytes,0)?.checked_add(value_bytes(new,b.limits.memory_bytes,0)?)
+        .ok_or("E_LIMIT: competitive directions")?;
+    if need>b.limits.memory_bytes.saturating_sub(c.resident){return Err("E_RESOURCE_EXHAUSTED: competitive named directions".into())}
+    let old_model=parse(old)?;let new_model=parse(new)?;
+    let review=&original.reviews[0];if review.counts.len()!=c.cells.len(){return Err("E_SHAPE: held named region support".into())}
+    let mut before=Score::default();let mut after=Score::default();
+    let work=old_model.work(c.channels)?.checked_add(new_model.work(c.channels)?).ok_or("E_LIMIT: competitive named work")?;
+    for (row,count) in c.cells.iter().zip(review.counts.iter()){
+        if *count==0{continue;}
+        b.charge(work,0)?;
+        before.add(*count,sign(old_model.margin(row)),None,review.positive)?;
+        after.add(*count,sign(new_model.margin(row)),None,review.positive)?;
+    }
+    if before.known==0||before.known!=after.known{return Err("E_EVIDENCE: actual nonempty held named support".into())}
+    Ok(json!({"source":original.sha,"qualificationGroup":original.group,"positive":review.positive,
+        "observedPixels":before.known,"incumbentCorrect":before.local,"candidateCorrect":after.local,
+        "nonRegressed":after.local>=before.local,"improved":after.local>before.local}))
+}
 pub(super) fn suggest_for_terms(model:&Value,edition:&str,sha:&str,group:&str,field:&Tensor,extent:[u64;2],
                               selected:Option<&BTreeSet<String>>,b:&mut Budget<'_>)->Result<Value>{
     if model["schema"]!=SCHEMA||model["edition"]!=edition||model["heldLabelsConsumedByFit"]!=false||

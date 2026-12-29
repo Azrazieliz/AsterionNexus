@@ -277,6 +277,122 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
             "canonicalWrite":false,"automaticFilingAuthority":false});
         b.output(&reply)?;return Ok(serde_json::to_vec(&reply)?)
     }
+    // Independent named source annotations use their actual bounded
+    // rectangles and verified public attestations, not owner-review rows,
+    // a signed K07 term or the encoder's own predictions. Partitioned
+    // streamed local statistics remain on the existing acquired field.
+    if payload["schema"]=="asterion.e08-grounded-open-concept-fit/1"{
+        let term=operative::field(payload,"term")?;
+        if !term.strip_prefix("OPEN0").is_some_and(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'))){
+            return Err("E_TYPE: separate grounded open concept identity".into())
+        }
+        let concept=operative::field(payload,"concept")?;
+        if concept.is_empty()||payload["scope"]!="subject"{return Err("E_SCOPE: external semantic assertion".into())}
+        let mut attested=Vec::new();let mut custody_bytes=0u64;let mut fit=BTreeSet::<String>::new();
+        let mut hp=BTreeSet::<String>::new();let mut hn=BTreeSet::<String>::new();
+        let mut fp=BTreeSet::<String>::new();let mut fn_=BTreeSet::<String>::new();
+        let mut fit_issuers=BTreeSet::<String>::new();let mut held_issuers=BTreeSet::<String>::new();
+        let mut fit_publishers=BTreeSet::<String>::new();let mut held_publishers=BTreeSet::<String>::new();
+        let model=spatial::acquire_streamed(originals,&edition,b,|descriptor,b|{
+            let page=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(custody_bytes),|b|read_original_page(&work.root,descriptor,b))?;
+            let bytes=value_bytes(&page,b.limits.memory_bytes.saturating_sub(custody_bytes),0)?;
+            b.with_memory_cap(b.limits.memory_bytes.saturating_sub(bytes).saturating_sub(custody_bytes),|b|{
+                let sha=digest(&page["source"])?;let group=digest(&page["qualificationGroup"])?;
+                let held=match page["partition"].as_str(){Some("study")=>false,Some("held")=>true,_=>return Err("E_SCOPE: external source partition".into())};
+                let a=&page["independentAssertion"];
+                let positive=a["positive"].as_bool().ok_or("E_EVIDENCE: explicit external polarity")?;
+                let proof=digest(&page["attestationSha256"])?;let issuer=digest(&page["annotationPublicKey"])?;
+                let publisher=operative::field(&page,"publisher")?;
+                if group>sha||a["schema"]!="asterion.independent-visual-region-assertion/1"||a["scope"]!="subject"||
+                    a["observation"]!="direct-independent-region-annotation"||a["originalSha256"]!=sha||a["concept"]!=concept||
+                    a["extent"]!=page["extent"]||page.get("reviews").is_some()||page.get("recognition").is_some(){
+                    return Err("E_EVIDENCE: exact external assertion and original field required".into())
+                }
+                let extent:[u64;2]=serde_json::from_value(page["extent"].clone())?;
+                let bounds:[u64;4]=serde_json::from_value(a["bounds"].clone())?;
+                if extent.contains(&0)||bounds==[0,0,extent[1],extent[0]]{return Err("E_EVIDENCE: specific bounded source region".into())}
+                let field=decode_field(&page["cachedField"],extent,sha,&edition,shape,b)?;
+                let field_bytes=(field.values.len()as u64).checked_mul(4).ok_or("E_LIMIT: external original field")?;
+                let counts=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(field_bytes),|b|query_counts(&a["bounds"],extent,shape[2],shape[3],b))?;
+                if held{
+                    held_issuers.insert(issuer.to_owned());held_publishers.insert(publisher.to_owned());
+                    if positive{hp.insert(group.to_owned());}else{hn.insert(group.to_owned());}
+                }else{
+                    fit_issuers.insert(issuer.to_owned());fit_publishers.insert(publisher.to_owned());
+                    fit.insert(group.to_owned());if positive{fp.insert(group.to_owned());}else{fn_.insert(group.to_owned());}
+                }
+                let receipt=json!({"source":sha,"qualificationGroup":group,"attestationSha256":proof,"annotationPublicKey":issuer,
+                    "publisher":publisher,"partition":page["partition"],"positive":positive,"originalBounds":bounds});
+                let retained=value_bytes(&receipt,b.limits.memory_bytes,0)?.checked_add(1024+publisher.len() as u64)
+                    .ok_or("E_LIMIT: external source receipt")?;
+                if retained>b.limits.memory_bytes.saturating_sub(field_bytes).saturating_sub((counts.len()as u64).saturating_mul(8)){
+                    return Err("E_RESOURCE_EXHAUSTED: exact external source receipts".into())
+                }
+                custody_bytes=custody_bytes.checked_add(retained).ok_or("E_LIMIT: external receipt custody")?;
+                attested.push(receipt);
+                Ok(spatial::Original{sha:sha.into(),group:group.into(),held,field,
+                    reviews:vec![spatial::Review{term:term.into(),positive,counts:Arc::<[u64]>::from(counts)}]})
+            })
+        })?;
+        let held=hp.union(&hn).cloned().collect::<BTreeSet<_>>();
+        if [hp.len(),hn.len(),fp.len(),fn_.len()].iter().any(|n|*n<2)||!hp.is_disjoint(&hn)||!fp.is_disjoint(&fn_)||
+            !fit.is_disjoint(&held)||!fit_issuers.is_disjoint(&held_issuers)||!fit_publishers.is_disjoint(&held_publishers){
+            return Err("E_EVIDENCE: separate source, annotator and publisher controls for both polarities".into())
+        }
+        let model_bytes=value_bytes(&model,b.limits.memory_bytes.saturating_sub(custody_bytes),0)?;
+        let mut competition=Value::Null;
+        if let Some(incumbent)=payload.get("incumbent").filter(|v|!v.is_null()){
+            let prior=&incumbent["spatialModel"];
+            if prior["edition"]!=edition||prior["schema"]!="asterion.e08-reviewed-spatial-contrast/1"||
+                prior["heldLabelsConsumedByFit"]!=false||prior["canonicalWrite"]!=false{
+                return Err("E_SCOPE: current prior independent named model".into())
+            }
+            let old=prior["terms"].as_array().filter(|v|v.len()==1).and_then(|v|v.first()).ok_or("E_EVIDENCE: prior named contrast")?;
+            let new=model["terms"].as_array().filter(|v|v.len()==1).and_then(|v|v.first());
+            let prior_fit=incumbent["fitGroups"].as_array().ok_or("E_EVIDENCE: prior exact fitted groups")?
+                .iter().map(|v|digest(v).map(str::to_owned)).collect::<Result<BTreeSet<_>>>()?;
+            if !prior_fit.is_disjoint(&held){return Err("E_EVIDENCE: prior fitting overlaps current held controls".into())}
+            let prior_held=incumbent["heldGroups"].as_array().ok_or("E_EVIDENCE: prior exact held groups")?
+                .iter().map(|v|digest(v).map(str::to_owned)).collect::<Result<BTreeSet<_>>>()?;
+            if !prior_held.is_subset(&held){return Err("E_EVIDENCE: prior held controls not preserved".into())}
+            let mut rows=Vec::new();let mut comparison_bytes=0u64;
+            if let Some(new)=new.filter(|t|spatial::held_contrast_qualified(t)){
+                // Reopen only actual held immutable feature pages; no
+                // original decoding, network access or fitting here.
+                for descriptor in originals.iter().filter(|d|d["partition"]=="held"){
+                    b.check()?;
+                    let available=b.limits.memory_bytes.saturating_sub(model_bytes).saturating_sub(custody_bytes).saturating_sub(comparison_bytes);
+                    let page=b.with_memory_cap(available,|b|read_original_page(&work.root,descriptor,b))?;
+                    let memory=value_bytes(&page,available,0)?;
+                    let row=b.with_memory_cap(available.saturating_sub(memory),|b|{
+                        let sha=digest(&page["source"])?;let group=digest(&page["qualificationGroup"])?;
+                        let extent:[u64;2]=serde_json::from_value(page["extent"].clone())?;
+                        let field=decode_field(&page["cachedField"],extent,sha,&edition,shape,b)?;
+                        let bytes=(field.values.len()as u64).checked_mul(4).ok_or("E_LIMIT: held named field memory")?;
+                        let counts=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(bytes),|b|query_counts(&page["independentAssertion"]["bounds"],extent,shape[2],shape[3],b))?;
+                        let original=spatial::Original{sha:sha.into(),group:group.into(),held:true,field,reviews:vec![spatial::Review{
+                            term:term.into(),positive:page["independentAssertion"]["positive"].as_bool().ok_or("E_EVIDENCE: held external polarity")?,
+                            counts:Arc::<[u64]>::from(counts)}]};
+                        let resident=original.resident()?;
+                        b.with_memory_cap(b.limits.memory_bytes.saturating_sub(resident),|b|spatial::compare_named_held(old,new,&original,b))
+                    })?;
+                    comparison_bytes=comparison_bytes.checked_add(value_bytes(&row,available,0)?).ok_or("E_LIMIT: held comparisons")?;
+                    rows.push(row);
+                }
+            }
+            let selected=rows.len()==held.len()&&rows.iter().all(|r|r["nonRegressed"]==true)&&rows.iter().any(|r|r["improved"]==true);
+            competition=json!({"sameActualHeldRegions":rows,"candidateSelected":selected,"priorHeldGroupsPreserved":true,
+                "priorFittedGroupsExcluded":true,"heldLabelsConsumedByFit":false});
+        }
+        let reply=json!({"schema":"asterion.e08-raw-aperture-concepts/1","basis":BASIS,"edition":edition,
+            "rawRequestSha256":hash(raw_request),"rawCheckpointSha256":hash(previous),"sourcePayloadSha256":hash(payload_raw),
+            "groundedConcept":concept,"spatialModel":model,"sourceAttestations":attested,"competitiveComparison":competition,
+            "heldGroupWitnesses":{(term):{"positiveHeld":hp,"negativeHeld":hn,"fit":fit}},
+            "jointPagedOriginalCount":originals.len(),"reviewOnly":true,"calibrated":false,"canonicalWrite":false,
+            "automaticFilingAuthority":false,"semanticAuthority":"independent-source-attestations-not-K07",
+            "heldEncoderUnseenEstablished":false,"ownerReviewEstablished":false});
+        b.output(&reply)?;return Ok(serde_json::to_vec(&reply)?)
+    }
     if payload["schema"]=="asterion.e08-raw-aperture-local-review/1"{
         if originals.len()!=1{return Err("E_SCOPE: one observed original for local attribute review".into())}
         let original=&originals[0];let sha=digest(&original["source"])?;let group=digest(&original["qualificationGroup"])?;

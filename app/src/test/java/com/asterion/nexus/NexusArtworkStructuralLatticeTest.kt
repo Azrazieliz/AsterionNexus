@@ -29,9 +29,9 @@ class NexusArtworkStructuralLatticeTest{
             val result=NexusArtworkStructuralLattice.compose(g,3,1,true,parent,target,{}){index,y,row->
                 assertEquals(0,y);windows[index].copyInto(row)
             }
-            assertEquals(1,result.getJSONObject("nativeWindowOverlap").getLong("overlapContributions"))
+            assertEquals(1L,result.getJSONObject("nativeWindowOverlap").getLong("overlapContributions"))
             assertTrue(result.getJSONObject("nativeWindowOverlap").getDouble("linearRgbDisagreementRms")>0)
-            assertEquals(0,result.getLong("changedAlphaSamples"));assertEquals(-128,target.readBytes()[7].toInt())
+            assertEquals(0L,result.getLong("changedAlphaSamples"));assertEquals(-128,target.readBytes()[7].toInt())
             assertThrows(IllegalArgumentException::class.java){
                 NexusArtworkStructuralLattice.compose(g,3,1,true,parent,target,{}){index,_,row->
                     windows[index].copyInto(row);row[3]=0

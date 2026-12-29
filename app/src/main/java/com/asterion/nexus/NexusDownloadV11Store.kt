@@ -994,6 +994,41 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         publicArtworkPublications(sha,bytes).mapNotNull{row->
             NexusDepictionIndependence.parse(row.current)?.takeIf{it==NexusDepictionIndependence.parse(row.retained)}
         }.distinct().singleOrNull()
+    /** Exact already-owned candidates only. Annotation metadata cannot
+     * request a transfer, alter acquisition, or stand in for the retained
+     * publication receipt. Page by immutable object id; refresh cycles can
+     * discover source amendments without ever rescanning image bytes. */
+    internal data class NamedRegionOriginal(val id:Long,val sha:String,val bytes:Long)
+    internal fun namedRegionOriginals(after:Long,limit:Int):List<NamedRegionOriginal>{
+        require(after>=0&&limit>0)
+        val account=currentBrowser();if(account.isBlank())return emptyList()
+        return query(readableDatabase,"""SELECT DISTINCT o.id,o.sha,o.bytes
+            FROM objects o JOIN bindings b ON b.object_id=o.id JOIN works w ON w.id=b.work_id JOIN members m
+            ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version JOIN sources s ON s.id=w.source_id AND s.module=w.module
+            WHERE o.id>? AND o.valid=1 AND o.verified_at>0 AND b.verified_at>0 AND o.account=?
+            AND w.module='Artworks' AND o.module='Artworks' AND w.inventory=1 AND w.removed=0 AND m.active=1 AND m.removed=0
+            AND m.mime LIKE 'image/%' AND s.enabled=1 AND instr(w.metadata,?)>0 ORDER BY o.id LIMIT ?""",
+            listOf(after.toString(),account,NexusNamedRegionSource.FIELD,limit.toString())){row->
+            NamedRegionOriginal(row.s("id").toLong(),row.s("sha"),row.s("bytes").toLong())
+        }
+    }
+    internal data class NamedRegionClaim(val claim:NexusNamedRegionSource.Claim,val publisher:String,val publication:String,
+        val lineage:NexusDepictionIndependence.Lineage)
+    internal fun namedRegionClaims(sha:String,bytes:Long,trust:JSONObject):List<NamedRegionClaim> =
+        publicArtworkPublications(sha,bytes).flatMap{row->
+            val actual=row.current.optJSONArray(NexusNamedRegionSource.FIELD)?:return@flatMap emptyList()
+            val old=row.retained.optJSONArray(NexusNamedRegionSource.FIELD)?:return@flatMap emptyList()
+            val lineage=NexusDepictionIndependence.parse(row.current)?.takeIf{it==NexusDepictionIndependence.parse(row.retained)}
+                ?:return@flatMap emptyList()
+            val previous=(0 until old.length()).mapNotNull{old.optJSONObject(it)}.map(NexusCorpusProtocol::digest).toSet()
+            (0 until actual.length()).mapNotNull{i->
+                val envelope=actual.optJSONObject(i)?:return@mapNotNull null
+                if(NexusCorpusProtocol.digest(envelope) !in previous)return@mapNotNull null
+                val claim=NexusNamedRegionSource.verify(envelope,trust,row.publisher,sha,bytes)?:return@mapNotNull null
+                NamedRegionClaim(claim,row.publisher,row.publication,lineage)
+            }
+        }.distinctBy{it.claim.receipt to it.publication}
+
     fun work(workId:String):Work? = query(readableDatabase,"SELECT * FROM works WHERE id=?",listOf(workId)){work(readableDatabase,it)}.singleOrNull()
     fun select(workId:String,memberIds:List<String>?=null)=tx{db->
         val w=query(db,"SELECT * FROM works WHERE id=?",listOf(workId)){work(db,it)}.single()
