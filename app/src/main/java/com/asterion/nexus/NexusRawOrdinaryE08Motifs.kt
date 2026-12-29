@@ -1,0 +1,407 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import com.ailm.android.runtime.LocalDatabase
+import com.ailm.android.runtime.StandaloneRuntime
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * First-use E08 uses the very same unsupervised native motif fitting and
+ * held observation as mature E08, but from a frozen acquired raw pyramid.
+ * Its ordinary Library input is a pointer to an existing signed training
+ * overview, not another original download or labelled/semantic curriculum.
+ * Raw and qualified region feature spaces are NEVER mixed.
+ */
+internal object NexusRawOrdinaryE08Motifs {
+    private val p=NexusCorpusProtocol
+    private val common=NexusOrdinaryE08Motifs
+    private fun rows(a:JSONArray)=List(a.length(),a::getJSONObject)
+    private fun exists(db:SQLiteDatabase)=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_e08_raw_motif_sample'",null).use{it.moveToFirst()}
+    private fun install(db:SQLiteDatabase){
+        if(exists(db)){
+            db.execSQL("CREATE TABLE IF NOT EXISTS nx_e08_raw_motif_recovery(scope TEXT PRIMARY KEY,after_image INTEGER NOT NULL)")
+            return
+        }
+        db.beginTransactionNonExclusive();try{
+            db.execSQL("CREATE TABLE IF NOT EXISTS nx_e08_raw_motif_recovery(scope TEXT PRIMARY KEY,after_image INTEGER NOT NULL)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_raw_motif_sample(scope TEXT NOT NULL,image INTEGER NOT NULL,sha TEXT NOT NULL,bytes INTEGER NOT NULL,
+                revision TEXT NOT NULL,job TEXT NOT NULL,request_sha TEXT NOT NULL,PRIMARY KEY(scope,image)) WITHOUT ROWID""")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_raw_motif_basis(scope TEXT NOT NULL,basis TEXT NOT NULL,head TEXT NOT NULL,
+                frontier INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,PRIMARY KEY(scope,basis)) WITHOUT ROWID""")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_raw_motif_pending(scope TEXT NOT NULL,basis TEXT NOT NULL,image INTEGER NOT NULL,
+                due INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,basis,image)) WITHOUT ROWID""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_raw_motif_due ON nx_e08_raw_motif_pending(scope,basis,due,image)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_raw_motif_projection(scope TEXT NOT NULL,basis TEXT NOT NULL,image INTEGER NOT NULL,
+                pin TEXT NOT NULL,projection TEXT NOT NULL,job TEXT NOT NULL,done INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,basis,image)) WITHOUT ROWID""")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_raw_motif_source_band(scope TEXT NOT NULL,basis TEXT NOT NULL,partition TEXT NOT NULL,
+                band INTEGER NOT NULL,bucket INTEGER NOT NULL,image INTEGER NOT NULL,PRIMARY KEY(scope,basis,partition,band,bucket,image)) WITHOUT ROWID""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_raw_motif_source_image ON nx_e08_raw_motif_source_band(scope,basis,image)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_raw_motif(scope TEXT NOT NULL,basis TEXT NOT NULL,id TEXT NOT NULL,model TEXT NOT NULL,
+                a INTEGER NOT NULL,z INTEGER NOT NULL,held INTEGER,held_pin TEXT,held_match TEXT,PRIMARY KEY(scope,basis,id)) WITHOUT ROWID""")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_raw_motif_band(scope TEXT NOT NULL,basis TEXT NOT NULL,band INTEGER NOT NULL,bucket INTEGER NOT NULL,id TEXT NOT NULL,
+                PRIMARY KEY(scope,basis,band,bucket,id)) WITHOUT ROWID""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_raw_motif_band_id ON nx_e08_raw_motif_band(scope,basis,id)")
+            for(column in listOf("a","z","held"))db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_raw_motif_fit_$column ON nx_e08_raw_motif(scope,basis,$column)")
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    data class Sample(val image:Int,val sha:String,val bytes:Long,val revision:String,val job:String,val request:String)
+    /** A pointer is enrolled only by the actual raw curriculum. The native
+     * sample and original/pixel digests will be reopened before it is used. */
+    @Synchronized fun enroll(c:Context,scope:String,image:Int,sha:String,bytes:Long,revision:String,job:String,request:String){
+        require(image>0&&bytes>0&&listOf(scope,sha,revision,request).all(p.sha::matches)&&p.uuid.matches(job))
+        LocalDatabase(c).use{local->
+            val db=local.writableDatabase;install(db)
+            val s=Sample(image,sha,bytes,revision,job,request)
+            if(!current(s)||sample(db,scope,image)==s)return@use
+            db.beginTransactionNonExclusive();try{
+                db.execSQL("INSERT OR REPLACE INTO nx_e08_raw_motif_sample VALUES(?,?,?,?,?,?,?)",arrayOf(scope,image,sha,bytes,revision,job,request))
+                db.execSQL("""INSERT OR REPLACE INTO nx_e08_raw_motif_pending(scope,basis,image,due)
+                    SELECT scope,basis,?,0 FROM nx_e08_raw_motif_basis WHERE scope=?""",arrayOf(image,scope))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+    }
+    private fun sample(db:SQLiteDatabase,scope:String,image:Int):Sample?=db.rawQuery(
+        "SELECT sha,bytes,revision,job,request_sha FROM nx_e08_raw_motif_sample WHERE scope=? AND image=?",arrayOf(scope,image.toString())).use{r->
+        if(r.moveToFirst())Sample(image,r.getString(0),r.getLong(1),r.getString(2),r.getString(3),r.getString(4))else null
+    }
+    private fun current(s:Sample):Boolean{
+        val live=StandaloneRuntime.nexusRatingSource(s.image)?:return false
+        return StandaloneRuntime.e08RawSampleCurrent(s.image,s.sha,s.bytes)&&
+            (p.digest(s.image.toString()+":"+live.toString())==s.revision||
+                live.sha256==s.sha&&p.digest(s.image.toString()+":"+live.copy(sha256=null).toString())==s.revision)
+    }
+    private fun permitted(c:Context,roots:Set<String>,signal:CancellationSignal)=try{
+        NexusVisualLessonVault.enforceBoundaries(c,roots,emptySet(),signal)
+        NexusCreatorPersonalVault.enforceBoundaries(c,roots,emptySet(),signal);true
+    }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();false}
+    private fun basis(head:JSONObject)=p.digest(head.getString("requestSha256")+":"+head.getString("checkpointSha256"))
+    private data class Basis(val key:String,val head:JSONObject,val frontier:Int)
+    private fun banks(db:SQLiteDatabase,scope:String)=db.rawQuery("SELECT basis,head,frontier FROM nx_e08_raw_motif_basis WHERE scope=? ORDER BY created DESC,basis",
+        arrayOf(scope)).use{r->buildList{while(r.moveToNext())add(Basis(r.getString(0),JSONObject(r.getString(1)),r.getInt(2)))}}
+    /** Only legacy missing sample pointers need a single exact Library
+     * overview recovery. This scan reads roster metadata, not media.
+     * New ordinary Train sources enrol their already acquired samples. */
+    private fun recoverRoster(c:Context,db:SQLiteDatabase,scope:String):Boolean{
+        if(!NexusE08VisualTraining.ordinaryRawComplete(c))return false
+        val after=db.rawQuery("SELECT after_image FROM nx_e08_raw_motif_recovery WHERE scope=?",arrayOf(scope)).use{r->if(r.moveToFirst())r.getInt(0)else 0}
+        if(after<0)return false
+        val page=StandaloneRuntime.e08RawVerifiedPage(after,NexusE08VisualTraining.ordinaryRawAccount(c),128)
+        db.beginTransactionNonExclusive();try{
+            for(source in page.originals){
+                if(sample(db,scope,source.imageId)!=null)continue
+                val live=StandaloneRuntime.nexusRatingSource(source.imageId)?:continue
+                if(!StandaloneRuntime.e08SemanticOriginalCurrent(source))continue
+                db.execSQL("INSERT OR IGNORE INTO nx_e08_raw_motif_sample VALUES(?,?,?,?,?,?,?)",arrayOf(scope,source.imageId,source.sha,source.bytes,
+                    p.digest(source.imageId.toString()+":"+live.toString()),"exact-library-recovery",source.sha))
+                db.execSQL("""INSERT OR IGNORE INTO nx_e08_raw_motif_pending(scope,basis,image)
+                    SELECT scope,basis,? FROM nx_e08_raw_motif_basis WHERE scope=?""",arrayOf(source.imageId,scope))
+            }
+            db.execSQL("INSERT OR REPLACE INTO nx_e08_raw_motif_recovery VALUES(?,?)",arrayOf(scope,if(page.complete)-1 else page.after))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return !page.complete||page.originals.isNotEmpty()
+    }
+    private fun select(c:Context,db:SQLiteDatabase,scope:String):Basis?{
+        val current=NexusE08VisualTraining.head(c)?:return null
+        val existing=banks(db,scope).filter{b->NexusCreatorTraining.ordinaryRawHeadPresent(c,b.head)}
+        // Freeze one exact raw checkpoint during the ongoing Library
+        // curriculum. Never compare a vector from one evolving encoder with
+        // a different checkpoint. When the visual pass completes we may
+        // learn a new bank; the valid earlier bank is not overwritten.
+        val head=existing.firstOrNull()?.takeUnless{NexusE08VisualTraining.ordinaryRawComplete(c)&&it.key!=basis(current)}
+        if(head!=null)return head
+        val key=basis(current)
+        db.execSQL("INSERT OR IGNORE INTO nx_e08_raw_motif_basis(scope,basis,head,created) VALUES(?,?,?,?)",
+            arrayOf(scope,key,current.toString(),System.currentTimeMillis()))
+        return banks(db,scope).first{it.key==key}
+    }
+    private fun seed(db:SQLiteDatabase,scope:String,b:Basis){
+        if(b.frontier<0)return
+        val added=db.rawQuery("SELECT image FROM nx_e08_raw_motif_sample WHERE scope=? AND image>? ORDER BY image LIMIT 128",
+            arrayOf(scope,b.frontier.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
+        db.beginTransactionNonExclusive();try{
+            for(image in added)db.execSQL("INSERT OR IGNORE INTO nx_e08_raw_motif_pending(scope,basis,image) VALUES(?,?,?)",arrayOf(scope,b.key,image))
+            db.execSQL("UPDATE nx_e08_raw_motif_basis SET frontier=? WHERE scope=? AND basis=?",arrayOf(added.lastOrNull()?:-1,scope,b.key))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    private fun held(group:String)=p.digest("e08-ordinary-local-holdout/1:$group").substring(0,8).toLong(16)%4==0L
+    private fun locator(live:StandaloneRuntime.NexusRatingSource)=p.digest(
+        if(live.account!=null&&live.remoteId!=null)"remote:${live.account}:${live.remoteId}"else "locator:${live.uri}")
+    private fun pin(s:Sample,overview:JSONObject,projection:JSONObject):JSONObject{
+        val group=StandaloneRuntime.e08ReviewSourceFamily(s.sha)
+        val live=checkNotNull(StandaloneRuntime.nexusRatingSource(s.image))
+        return JSONObject().put("source",s.sha).put("group",group).put("raster",p.digest("raw-sampled-view:"+overview.getString("pixelSha256")))
+            .put("location",locator(live)).put("projectionDigest",p.digest(projection)).put("partition",if(held(group))"held" else "study")
+    }
+    private data class Projection(val sample:Sample,val pin:JSONObject,val value:JSONObject,val done:Boolean){
+        fun wire()=p.copy(pin).put("projection",value)
+    }
+    private fun projection(db:SQLiteDatabase,scope:String,basis:String,id:Int):Projection?{
+        val s=sample(db,scope,id)?:return null
+        val result=db.rawQuery("SELECT pin,projection,job,done FROM nx_e08_raw_motif_projection WHERE scope=? AND basis=? AND image=?",
+            arrayOf(scope,basis,id.toString())).use{r->
+            if(!r.moveToFirst()||r.getString(2)!=s.job)null else Projection(s,JSONObject(r.getString(0)),JSONObject(r.getString(1)),r.getInt(3)!=0)
+        }?:return null
+        return result.takeIf{current(s)&&it.pin.getString("source")==s.sha&&
+            it.pin.getString("group")==StandaloneRuntime.e08ReviewSourceFamily(s.sha)&&
+            StandaloneRuntime.nexusRatingSource(s.image)?.let{live->it.pin.getString("location")==locator(live)}==true&&
+            it.pin.getString("projectionDigest")==p.digest(it.value)&&common.validProjection(it.value)}
+    }
+    private fun remove(db:SQLiteDatabase,scope:String,basis:String,image:Int){
+        db.execSQL("""DELETE FROM nx_e08_raw_motif_band WHERE scope=? AND basis=? AND id IN (
+            SELECT id FROM nx_e08_raw_motif WHERE scope=? AND basis=? AND (a=? OR z=?))""",arrayOf(scope,basis,scope,basis,image,image))
+        db.execSQL("DELETE FROM nx_e08_raw_motif WHERE scope=? AND basis=? AND (a=? OR z=?)",arrayOf(scope,basis,image,image))
+        db.execSQL("UPDATE nx_e08_raw_motif SET held=NULL,held_pin=NULL,held_match=NULL WHERE scope=? AND basis=? AND held=?",arrayOf(scope,basis,image))
+        db.execSQL("DELETE FROM nx_e08_raw_motif_source_band WHERE scope=? AND basis=? AND image=?",arrayOf(scope,basis,image))
+        db.execSQL("DELETE FROM nx_e08_raw_motif_projection WHERE scope=? AND basis=? AND image=?",arrayOf(scope,basis,image))
+    }
+    private fun candidates(db:SQLiteDatabase,scope:String,basis:String,partition:String,buckets:Set<Pair<Int,Int>>,pivot:Int):List<Int>{
+        val ranks=hashMapOf<Int,Int>()
+        for((band,bucket) in buckets){
+            val args=arrayOf(scope,basis,partition,band.toString(),bucket.toString(),pivot.toString())
+            var n=0
+            db.rawQuery("""SELECT image FROM nx_e08_raw_motif_source_band WHERE scope=? AND basis=? AND partition=? AND band=? AND bucket=? AND image>=?
+                ORDER BY image LIMIT 8""",args).use{r->while(r.moveToNext()){n++;val id=r.getInt(0);ranks[id]=(ranks[id]?:0)+1}}
+            if(n<8)db.rawQuery("""SELECT image FROM nx_e08_raw_motif_source_band WHERE scope=? AND basis=? AND partition=? AND band=? AND bucket=? AND image<?
+                ORDER BY image LIMIT ?""",args+(8-n).toString()).use{r->while(r.moveToNext()){val id=r.getInt(0);ranks[id]=(ranks[id]?:0)+1}}
+        }
+        return ranks.entries.sortedWith(compareByDescending<Map.Entry<Int,Int>>{it.value}.thenBy{it.key}).map{it.key}
+    }
+    private data class Mode(val id:String,val model:JSONObject,val a:Int,val z:Int,val held:Int?,val heldPin:JSONObject?,val heldMatch:JSONObject?){
+        fun wire()=JSONObject().put("id",id).put("model",model)
+    }
+    private fun mode(db:SQLiteDatabase,scope:String,basis:String,id:String):Mode?=db.rawQuery(
+        "SELECT model,a,z,held,held_pin,held_match FROM nx_e08_raw_motif WHERE scope=? AND basis=? AND id=?",arrayOf(scope,basis,id)).use{r->
+        if(!r.moveToFirst())null else Mode(id,JSONObject(r.getString(0)),r.getInt(1),r.getInt(2),if(r.isNull(3))null else r.getInt(3),
+            if(r.isNull(4))null else JSONObject(r.getString(4)),if(r.isNull(5))null else JSONObject(r.getString(5)))
+    }
+    private fun liveMode(c:Context,db:SQLiteDatabase,scope:String,basis:String,m:Mode,qualified:Boolean,signal:CancellationSignal):Boolean{
+        val a=projection(db,scope,basis,m.a)?:return false
+        val z=projection(db,scope,basis,m.z)?:return false
+        val pins=rows(m.model.getJSONArray("fit"))
+        if(!common.validModel(m.model)||p.digest(m.model)!=m.id||pins.size!=2||!p.same(pins[0],a.pin)||!p.same(pins[1],z.pin)||
+            !common.disjoint(a.pin,z.pin))return false
+        val roots=mutableSetOf(a.sample.sha,z.sample.sha)
+        if(m.held==null)return !qualified&&permitted(c,roots,signal)
+        val h=projection(db,scope,basis,m.held)?:return false
+        roots.add(h.sample.sha)
+        return m.heldPin?.let{p.same(it,h.pin)}==true&&common.disjoint(a.pin,h.pin)&&common.disjoint(z.pin,h.pin)&&
+            common.validMatch(m.heldMatch,m.id)&&permitted(c,roots,signal)
+    }
+    private fun modes(db:SQLiteDatabase,scope:String,basis:String,buckets:Set<Pair<Int,Int>>,pivot:String,qualified:Boolean):List<String>{
+        val ranks=hashMapOf<String,Int>();val only=if(qualified)" AND m.held IS NOT NULL"else ""
+        for((band,bucket) in buckets){
+            val args=arrayOf(scope,basis,band.toString(),bucket.toString(),pivot)
+            var taken=0
+            val base="""FROM nx_e08_raw_motif_band b JOIN nx_e08_raw_motif m ON m.scope=b.scope AND m.basis=b.basis AND m.id=b.id
+                WHERE b.scope=? AND b.basis=? AND b.band=? AND b.bucket=? $only"""
+            db.rawQuery("SELECT b.id $base AND b.id>=? ORDER BY b.id LIMIT 16",args).use{r->
+                while(r.moveToNext()){taken++;val id=r.getString(0);ranks[id]=(ranks[id]?:0)+1}}
+            if(taken<16)db.rawQuery("SELECT b.id $base AND b.id<? ORDER BY b.id LIMIT ?",args+(16-taken).toString()).use{r->
+                while(r.moveToNext()){val id=r.getString(0);ranks[id]=(ranks[id]?:0)+1}}
+        }
+        return ranks.entries.sortedWith(compareByDescending<Map.Entry<String,Int>>{it.value}.thenBy{it.key}).map{it.key}
+    }
+    private fun run(c:Context,b:Basis,operation:String,originals:JSONArray,signal:CancellationSignal,extra:(JSONObject)->Unit={}):JSONObject{
+        val payload=JSONObject().put("schema","asterion.e08-raw-ordinary-$operation/1").put("canonicalWrite",false).put("originals",originals)
+        extra(payload)
+        return NexusCreatorTraining.rawRecognitionApertures(c,b.head,payload,signal).also{
+            require(it.getString("rawCheckpointSha256")==b.head.getString("checkpointSha256")&&it.get("heldEncoderUnseenEstablished")==false)
+        }
+    }
+    private fun observe(c:Context,b:Basis,source:JSONObject,phase:String,models:List<Mode>,signal:CancellationSignal):List<JSONObject>{
+        if(models.isEmpty())return emptyList()
+        fun compare(batch:List<Mode>):List<JSONObject>{
+            if(batch.isEmpty())return emptyList()
+            return try{
+                rows(run(c,b,"observe",JSONArray().put(source),signal){
+                    it.put("phase",phase).put("models",JSONArray(batch.map(Mode::wire)))
+                }.getJSONObject("ordinaryMotifs").getJSONArray("matches"))
+            }catch(cancel:OperationCanceledException){throw cancel}
+            catch(failure:Exception){
+                signal.throwIfCanceled()
+                // The exact same fitted modes survive a resource-bound
+                // request split. No extra original reads or refitting.
+                if(batch.size==1||failure.message?.let{it.contains("E_RESOURCE")||it.contains("E_BUDGET")}!=true)throw failure
+                val middle=batch.size/2
+                compare(batch.subList(0,middle))+compare(batch.subList(middle,batch.size))
+            }
+        }
+        return compare(models)
+    }
+    private fun qualify(c:Context,db:SQLiteDatabase,scope:String,b:Basis,h:Projection,models:List<Mode>,signal:CancellationSignal){
+        require(h.pin.getString("partition")=="held"&&current(h.sample))
+        val eligible=models.filter{it.held==null&&liveMode(c,db,scope,b.key,it,false,signal)}
+        for(hit in observe(c,b,h.wire(),"held",eligible,signal)){
+            val m=eligible.single{it.id==hit.getString("id")}
+            require(common.validMatch(hit,m.id)&&current(h.sample)&&liveMode(c,db,scope,b.key,m,false,signal))
+            db.execSQL("UPDATE nx_e08_raw_motif SET held=?,held_pin=?,held_match=? WHERE scope=? AND basis=? AND id=? AND held IS NULL",
+                arrayOf(h.sample.image,h.pin.toString(),hit.toString(),scope,b.key,m.id))
+        }
+    }
+    /** One targeted source step, resuming from the compact projection on
+     * interruption. Each individual unavailable sample is deferred, not a
+     * global stall. The sample is from ordinary already studied originals. */
+    @Synchronized fun runSlice(c:Context,signal:CancellationSignal):Boolean=LocalDatabase(c).use{local->
+        val db=local.writableDatabase
+        if(NexusE08VisualTraining.head(c)==null)return@use false
+        install(db)
+        val scope=NexusE08VisualTraining.ordinaryRawScope(c)
+        val b=select(c,db,scope)?:return@use false
+        val recovered=recoverRoster(c,db,scope)
+        seed(db,scope,b)
+        val image=db.rawQuery("SELECT image FROM nx_e08_raw_motif_pending WHERE scope=? AND basis=? AND due<=? ORDER BY due,image LIMIT 1",
+            arrayOf(scope,b.key,System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getInt(0)else null}?:return@use recovered
+        fun finish(){
+            db.execSQL("DELETE FROM nx_e08_raw_motif_pending WHERE scope=? AND basis=? AND image=?",arrayOf(scope,b.key,image))
+        }
+        val s=sample(db,scope,image)
+        if(s==null||!current(s)||!permitted(c,setOf(s.sha),signal)){
+            db.beginTransactionNonExclusive();try{remove(db,scope,b.key,image);finish();db.setTransactionSuccessful()}finally{db.endTransaction()};return@use true
+        }
+        try{
+            signal.throwIfCanceled()
+            NexusPhoneBudget.exclusive(c,signal){
+                fun check(){signal.throwIfCanceled();require(scope==NexusE08VisualTraining.ordinaryRawScope(c)&&current(s)&&sample(db,scope,image)==s)}
+                check()
+                val old=projection(db,scope,b.key,image)
+                if(old?.done==true){finish();return@exclusive}
+                val source=old?:run{
+                    val overview=if(s.job=="exact-library-recovery"){
+                        StandaloneRuntime.withE08RawVerifiedOriginal(StandaloneRuntime.E08SemanticOriginal(s.image,s.sha,s.bytes),signal){file->
+                            val (w,h)=NexusE08VisualSamples.extent(file,signal)
+                            val rgb=NexusE08VisualSamples.aperture(file,w,h,NexusE08VisualApertures.Rect(0,0,w,h))
+                            val px=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(rgb))
+                            JSONObject().put("source",s.sha).put("pixelSha256",px).put("extent",JSONArray().put(h).put(w)).put("overviewRgb",p.hex(rgb))
+                        }
+                    }else NexusCreatorTraining.ordinaryRawOverview(c,s.job,s.request,s.sha,signal)
+                        ?:error("No retained whole-source sample in the exact raw curriculum")
+                    val actual=run(c,b,"project",JSONArray().put(overview),signal).getJSONObject("ordinaryMotifs")
+                    require(actual.getString("source")==s.sha&&actual.getString("pixelSha256")==overview.getString("pixelSha256"))
+                    val value=actual.getJSONObject("projection");require(common.validProjection(value))
+                    check()
+                    val data=Projection(s,pin(s,overview,value),value,false)
+                    require(NexusPhoneBudget.spendable(c.noBackupFilesDir)>p.utf8(value.toString()).size.toLong()*4+4096)
+                    db.beginTransactionNonExclusive();try{
+                        remove(db,scope,b.key,image)
+                        db.execSQL("INSERT INTO nx_e08_raw_motif_projection(scope,basis,image,pin,projection,job) VALUES(?,?,?,?,?,?)",
+                            arrayOf(scope,b.key,image,data.pin.toString(),value.toString(),s.job))
+                        for((band,bucket) in common.bands(value))db.execSQL("INSERT INTO nx_e08_raw_motif_source_band VALUES(?,?,?,?,?,?)",
+                            arrayOf(scope,b.key,data.pin.getString("partition"),band,bucket,image))
+                        db.setTransactionSuccessful()
+                    }finally{db.endTransaction()}
+                    data
+                }
+                val buckets=common.bands(source.value)
+                if(source.pin.getString("partition")=="held"){
+                    val eligible=modes(db,scope,b.key,buckets,p.digest("raw-held:"+s.sha),false).asSequence().mapNotNull{mode(db,scope,b.key,it)}.take(32).toList()
+                    qualify(c,db,scope,b,source,eligible,signal)
+                }else{
+                    val existing=modes(db,scope,b.key,buckets,p.digest("raw-study:"+s.sha),true).asSequence().mapNotNull{mode(db,scope,b.key,it)}
+                        .filter{liveMode(c,db,scope,b.key,it,true,signal)}.take(24).toList()
+                    val represented=observe(c,b,source.wire(),"study",existing,signal).map{it.getInt("region")}.toSet()
+                    val pivot=(p.digest(s.sha).substring(0,8).toLong(16) and Int.MAX_VALUE.toLong()).toInt()
+                    val other=candidates(db,scope,b.key,"study",buckets,pivot).asSequence().filter{it!=image}.mapNotNull{projection(db,scope,b.key,it)}
+                        .firstOrNull{common.disjoint(it.pin,source.pin)&&permitted(c,setOf(it.sample.sha,s.sha),signal)}
+                    if(other!=null){
+                        val fitted=run(c,b,"fit",JSONArray().put(other.wire()).put(source.wire()),signal).getJSONObject("ordinaryMotifs")
+                        val newModes=mutableListOf<Mode>()
+                        for(model in rows(fitted.getJSONArray("models"))){
+                            if(model.getJSONArray("fitRows").getInt(1) in represented)continue
+                            val pins=rows(model.getJSONArray("fit"));require(common.validModel(model)&&pins.size==2&&p.same(pins[0],other.pin)&&p.same(pins[1],source.pin))
+                            check();require(current(other.sample))
+                            val key=p.digest(model)
+                            db.beginTransactionNonExclusive();try{
+                                db.execSQL("INSERT OR IGNORE INTO nx_e08_raw_motif(scope,basis,id,model,a,z) VALUES(?,?,?,?,?,?)",
+                                    arrayOf(scope,b.key,key,model.toString(),other.sample.image,image))
+                                for((band,bucket) in common.bands(model.getString("direction")))db.execSQL("INSERT OR IGNORE INTO nx_e08_raw_motif_band VALUES(?,?,?,?,?)",arrayOf(scope,b.key,band,bucket,key))
+                                db.setTransactionSuccessful()
+                            }finally{db.endTransaction()}
+                            newModes.add(checkNotNull(mode(db,scope,b.key,key)))
+                        }
+                        // Reuse a held source's projection against every
+                        // candidate in one native request, not one full
+                        // checkpoint re-open per fitted local direction.
+                        val heldBuckets=newModes.flatMap{common.bands(it.model.getString("direction"))}.toSet()
+                        val heldSources=candidates(db,scope,b.key,"held",heldBuckets,pivot).asSequence()
+                            .mapNotNull{projection(db,scope,b.key,it)}.filter{common.disjoint(it.pin,source.pin)&&
+                                common.disjoint(it.pin,other.pin)&&permitted(c,setOf(s.sha,other.sample.sha,it.sample.sha),signal)}.take(3)
+                        for(h in heldSources){
+                            val pending=newModes.mapNotNull{mode(db,scope,b.key,it.id)}.filter{it.held==null}
+                            if(pending.isEmpty())break
+                            qualify(c,db,scope,b,h,pending,signal)
+                        }
+                    }
+                }
+                check()
+                db.beginTransactionNonExclusive();try{
+                    db.execSQL("UPDATE nx_e08_raw_motif_projection SET done=1 WHERE scope=? AND basis=? AND image=? AND job=?",arrayOf(scope,b.key,image,s.job))
+                    finish();db.setTransactionSuccessful()
+                }finally{db.endTransaction()}
+            }
+            true
+        }catch(cancel:OperationCanceledException){throw cancel}
+        catch(_:Exception){signal.throwIfCanceled();db.execSQL("UPDATE nx_e08_raw_motif_pending SET due=? WHERE scope=? AND basis=? AND image=?",
+            arrayOf(System.currentTimeMillis()+30*60*1000L,scope,b.key,image));false}
+    }
+    /** First-use recognition actually consumes this ordinary learned local
+     * vocabulary. The selected original is staged by the existing Analyze
+     * flow; capture only the model's real overview input, once. */
+    fun analyze(c:Context,uri:Uri,signal:CancellationSignal):JSONObject{
+        val head=NexusE08VisualTraining.head(c)?:error("Train the ordinary visual encoder first.")
+        val maximum=(NexusJournalWire.request.toLong()-8192)/2
+        return NexusIdentificationEvidence.capture(c,uri,c.cacheDir.canonicalFile,maximum,signal){file,source->
+            val (w,h)=NexusE08VisualSamples.extent(file,signal)
+            val sha=source.getString("sha256")
+            val sampled=NexusE08VisualSamples.aperture(file,w,h,NexusE08VisualApertures.Rect(0,0,w,h))
+            require(NexusOriginalStore.matches(file,source.getLong("size"),sha){signal.throwIfCanceled()})
+            val px=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(sampled))
+            val overview=JSONObject().put("source",sha).put("pixelSha256",px).put("extent",JSONArray().put(h).put(w)).put("overviewRgb",p.hex(sampled))
+            LocalDatabase(c).use{local->
+                val db=local.readableDatabase;val scope=NexusE08VisualTraining.ordinaryRawScope(c)
+                val eligible=if(exists(db))banks(db,scope).filter{b->db.rawQuery("SELECT 1 FROM nx_e08_raw_motif WHERE scope=? AND basis=? AND held IS NOT NULL LIMIT 1",
+                    arrayOf(scope,b.key)).use{it.moveToFirst()}}else emptyList()
+                // Best available verified historical raw bank remains usable
+                // while a new frozen raw vocabulary is being acquired.
+                val chosen=(eligible+Basis(basis(head),head,-1)).distinctBy(Basis::key)
+                var failure:Exception?=null
+                for(b in chosen){
+                    signal.throwIfCanceled()
+                    try{
+                        val result=run(c,b,"project",JSONArray().put(overview),signal)
+                        val actual=result.getJSONObject("ordinaryMotifs")
+                        val value=actual.getJSONObject("projection")
+                        require(common.validProjection(value)&&actual.getString("pixelSha256")==px&&actual.getString("source")==sha)
+                        val query=JSONObject().put("source",sha).put("group",StandaloneRuntime.e08ReviewSourceFamily(sha))
+                            .put("raster",p.digest("raw-sampled-view:"+px)).put("location",p.digest("direct-original:"+sha))
+                            .put("projectionDigest",p.digest(value)).put("partition","query").put("projection",value)
+                        val models=if(exists(db))modes(db,scope,b.key,common.bands(value),p.digest("raw-query:"+sha),true).asSequence()
+                            .mapNotNull{mode(db,scope,b.key,it)}.filter{liveMode(c,db,scope,b.key,it,true,signal)}.take(32).toList()else emptyList()
+                        val proposals=observe(c,b,query,"query",models,signal).mapNotNull{hit->
+                            val m=models.singleOrNull{it.id==hit.getString("id")}?:return@mapNotNull null
+                            if(!common.validMatch(hit,m.id)||m.heldPin?.let{common.disjoint(query,it)}!=true||!liveMode(c,db,scope,b.key,m,true,signal))return@mapNotNull null
+                            val region=rows(value.getJSONArray("regions")).singleOrNull{it.getInt("region")==hit.getInt("region")}?:return@mapNotNull null
+                            p.copy(hit).put("sourceBounds",region.getJSONArray("sourceBounds")).put("heldTransferObserved",true)
+                                .put("semanticLabelEstablished",false).put("canonicalWrite",false)
+                        }
+                        return@use JSONObject().put("original",source).put("interpretation","review-only-raw-ordinary-motifs")
+                            .put("rawReview",JSONObject().put("edition",result.getString("edition")).put("rawCheckpointSha256",b.head.getString("checkpointSha256"))
+                                .put("ordinaryMotifs",JSONArray(proposals)).put("ordinaryRegionCount",value.getJSONArray("regions").length())
+                                .put("heldEncoderUnseenEstablished",false).put("semanticLabelEstablished",false).put("canonicalWrite",false))
+                            .put("canonicalWrite",false)
+                    }catch(cancel:OperationCanceledException){throw cancel}
+                    catch(e:Exception){signal.throwIfCanceled();failure=e}
+                }
+                throw (failure?:IllegalStateException("No retained ordinary raw visual checkpoint."))
+            }
+        }
+    }
+}

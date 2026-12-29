@@ -170,6 +170,9 @@ internal object NexusE08VisualTraining {
             store.get(key,"source")?.let(::JSONObject)?.optString("sha")==sha
     }
     fun head(c:Context):JSONObject?=parentSelection(c)?.pin
+    internal fun ordinaryRawScope(c:Context)=scope(c).key
+    internal fun ordinaryRawAccount(c:Context)=scope(c).account
+    internal fun ordinaryRawComplete(c:Context)=complete(c,scope(c).key)
     fun enrolledTier(c:Context):String?=Store(c).use{store->
         val key=scope(c).key
         store.get(key,"capacityTier")?:if(store.get(key,"head")!=null||store.get(key,"active")!=null)"historic" else null
@@ -223,7 +226,7 @@ internal object NexusE08VisualTraining {
                 .setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
         WorkManager.getInstance(c).enqueueUniqueWork(WORK+key,if(again)ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,job)
     }
-    private fun acquire(c:Context,scope:Scope,store:Store,sha:String,bytes:Long,file:File?,revision:String,signal:CancellationSignal,
+    private fun acquire(c:Context,scope:Scope,store:Store,sha:String,bytes:Long,file:File?,revision:String,imageId:Int,signal:CancellationSignal,
                         current:()->Unit):StandaloneRuntime.E08RawDisposition?{
         val key=scope.key
         val old=store.get(key,"active")?.let(::JSONObject)?.takeIf{it.optString("sha")==sha&&it.optLong("bytes")==bytes&&it.optString("sourceRevision")==revision}
@@ -308,6 +311,14 @@ internal object NexusE08VisualTraining {
                 fun retain(terminal:JSONObject,pixels:Set<String>):StandaloneRuntime.E08RawDisposition{
                     boundary()
                     val completed=position?.let{it.copy(next=minOf(it.total,Math.addExact(it.next,4L)))}
+                    // The initial actual global/overview sample is already
+                    // in this signed ordinary curriculum. Enrol a pointer,
+                    // not another retained original or additional transfer,
+                    // before advancing the raw encoder cursor.
+                    if((position?.next?:0L)==0L&&terminal.optString("job")==id)try{
+                        NexusRawOrdinaryE08Motifs.enroll(c,key,imageId,sha,bytes,revision,id,terminal.getString("requestSha256"))
+                    }catch(cancel:android.os.OperationCanceledException){throw cancel}
+                    catch(_:Exception){signal.throwIfCanceled()} // The existing raw encoder acquisition is independently usable.
                     val finished=store.complete(key,sha,terminal,mode,completed,pixels)
                     if(finished&&mode>=3){
                         val source=spool(c,key,sha)
@@ -366,9 +377,9 @@ internal object NexusE08VisualTraining {
             }
             val mode=prefs.getInt("$key:apertures",1)
             val order=prefs.getLong("$key:order",-1L);val id=prefs.getInt("$key:image",0)
-            var revision:String?=null
+            var revision:String?=null;var imageId=0
             StandaloneRuntime.trainE08RawSlice(order,id,scope.account,signal,{image,pin->
-                revision=p.digest("$image:"+pin.toString())
+                imageId=image;revision=p.digest("$image:"+pin.toString())
                 store.seenSource(key,checkNotNull(revision),mode)||pin.sha256?.let{store.seen(key,it,mode)||NexusE08SemanticBootstrap.reserved(c,it)}==true
             },{pin,current->
                 val source=checkNotNull(revision);val active=store.get(key,"active")?.let(::JSONObject)
@@ -376,12 +387,12 @@ internal object NexusE08VisualTraining {
                 val sha=active?.optString("sha")
                 if(active==null||sha==null||!p.sha.matches(sha)||active.optString("sourceRevision")!=source||
                     active.optLong("bytes")!=pin.bytes||pin.sha256!=null&&pin.sha256!=sha)null
-                else acquire(c,scope,store,sha,active.getLong("bytes"),null,source,signal,current).also{outcome->
+                else acquire(c,scope,store,sha,active.getLong("bytes"),null,source,imageId,signal,current).also{outcome->
                     if(outcome==StandaloneRuntime.E08RawDisposition.COMPLETE)store.bind(key,source,sha,mode)
                 }
             }){original,current->
                 val source=checkNotNull(revision)
-                val outcome=checkNotNull(acquire(c,scope,store,original.sha,original.bytes,original.file,source,signal,current))
+                val outcome=checkNotNull(acquire(c,scope,store,original.sha,original.bytes,original.file,source,imageId,signal,current))
                 if(outcome==StandaloneRuntime.E08RawDisposition.COMPLETE)store.bind(key,source,original.sha,mode)
                 outcome
             }
@@ -408,6 +419,13 @@ class NexusE08VisualTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
             val next=NexusE08VisualTraining.run(applicationContext,key,signal)?:run{
                 if(NexusE08VisualTraining.complete(applicationContext,key)){
                     NexusE08RawApertures.afterRaw(applicationContext,signal)
+                    // The initial ordinary vocabulary can start from the
+                    // already signed global views with no semantic lessons.
+                    // Further exact sample slices are the autonomy lane's
+                    // independent durable responsibility.
+                    try{NexusRawOrdinaryE08Motifs.runSlice(applicationContext,signal)}
+                    catch(cancel:android.os.OperationCanceledException){throw cancel}
+                    catch(_:Exception){signal.throwIfCanceled()}
                     NexusE08SemanticBootstrap.enqueue(applicationContext)
                 }
                 return Result.success()
@@ -419,6 +437,9 @@ class NexusE08VisualTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 // This separate feature bank can learn partial owner
                 // semantics before complete decoder/geometry supervision.
                 NexusE08RawApertures.afterRaw(applicationContext,signal)
+                try{NexusRawOrdinaryE08Motifs.runSlice(applicationContext,signal)}
+                catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(_:Exception){signal.throwIfCanceled()}
                 NexusE08SemanticBootstrap.enqueue(applicationContext)
             }
             Result.success()

@@ -469,8 +469,10 @@ internal object NexusE08RawApertures{
         return field
     }
     fun analyze(c:Context,uri:Uri,signal:CancellationSignal):JSONObject{
-        val record=NexusPhoneReview.load(store(c),maximumBytes=NexusJournalWire.request.toLong()+1024)?:error("No partial semantic model. Train from existing reviewed Library apertures first.")
-        require(current(c,record,signal)){"Reviewed evidence or raw visual checkpoint changed. Train this partial model again."}
+        // First-use ordinary self-supervised vocabulary is an independent
+        // real raw-encoder path, not contingent on owner-labelled apertures.
+        val record=NexusPhoneReview.load(store(c),maximumBytes=NexusJournalWire.request.toLong()+1024)
+        if(record==null||!current(c,record,signal))return NexusRawOrdinaryE08Motifs.analyze(c,uri,signal)
         val head=checkNotNull(parent(c))
         val model=record.getJSONObject("result").getJSONObject("model")
         val maximum=(NexusJournalWire.request-p.utf8(model.toString()).size-8192L)/2

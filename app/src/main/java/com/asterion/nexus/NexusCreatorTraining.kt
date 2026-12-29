@@ -2158,7 +2158,8 @@ internal object NexusCreatorTraining {
             val journal=Journal(c,id,signal=signal);val request=journal.read(0);val last=journal.read(STEPS)
             val paged=observation.optString("schema") in setOf("asterion.e08-raw-aperture-paged-fit/1","asterion.e08-raw-unlabeled-paged-study/1","asterion.e08-grounded-open-concept-fit/1")
             require(observation.optString("schema") in setOf("asterion.e08-raw-aperture-fit/1","asterion.e08-raw-aperture-query/1","asterion.e08-raw-aperture-local-review/1","asterion.e08-raw-unlabeled-paged-study/1",
-                "asterion.e08-raw-aperture-extract/1","asterion.e08-raw-aperture-paged-fit/1","asterion.e08-grounded-open-concept-fit/1")&&
+                "asterion.e08-raw-aperture-extract/1","asterion.e08-raw-aperture-paged-fit/1","asterion.e08-grounded-open-concept-fit/1",
+                "asterion.e08-raw-ordinary-project/1","asterion.e08-raw-ordinary-fit/1","asterion.e08-raw-ordinary-observe/1")&&
                 observation.get("canonicalWrite")==false&&paged==(pages!=null&&preparePage!=null))
             val maximum=NexusCreatorSpans.maximum(request.json())
             val payload=p.copy(observation).put("rawRequestSha256",actual.getString("requestSha256"))
@@ -2535,6 +2536,54 @@ internal object NexusCreatorTraining {
                 request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optJSONObject(NexusE08PairedGrowth.FIELD)?.let{row.put(NexusE08PairedGrowth.FIELD,p.copy(it))}
             }
     }
+    internal fun ordinaryRawHeadPresent(c:Context,head:JSONObject):Boolean{
+        val id=head.optString("job")
+        if(!p.uuid.matches(id))return false
+        val root=File(c.noBackupFilesDir.canonicalFile,"nexus-creator-components/$id")
+        if(root.canonicalFile!=root||!root.isDirectory)return false
+        return listOf("0.signed","$STEPS.signed").all{name->
+            val f=File(root,name)
+            f.canonicalFile==f&&(f.isFile||File(f.path+".bak").isFile)
+        }
+    }
+
+    /** Reuse one actual global view already retained by the ordinary raw
+     * curriculum. Only the exact signed request and its enrolled sample page
+     * can supply this compact view. No new original transfer or persistent
+     * full original copy; the acquired encoder may project it later. */
+    internal fun ordinaryRawOverview(c:Context,id:String,requestSha:String,sha:String,signal:CancellationSignal):JSONObject?=
+        NexusCreatorDrafts(c,id).exclusive{
+            val journal=Journal(c,id,signal=signal)
+            val approved=journal.read(0)
+            require(this.sha(approved.raw)==requestSha)
+            val request=approved.json()
+            visualTopology(request)
+            val originals=request.getJSONObject("authority").getJSONArray("originals")
+            require(originals.length()==1&&originals.getString(0)==sha)
+            val windows=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getJSONArray("visualWindows")
+            val index=(0 until windows.length()).firstOrNull{i->
+                val w=windows.getJSONObject(i);val e=w.getJSONArray("orientedExtent");val r=w.getJSONArray("rect")
+                w.getString("originalSha256")==sha&&w.getInt("phase")==0&&r.length()==4&&r.getInt(0)==0&&r.getInt(1)==0&&
+                    r.getInt(2)==e.getInt(0)&&r.getInt(3)==e.getInt(1)
+            }?:return@exclusive null
+            val descriptor=request.getJSONArray("samples").getJSONObject(index)
+            val row=if(descriptor.has("sampleSha256")){
+                val bytes=NexusCreatorSpans.observed(c.noBackupFilesDir.canonicalFile,id,descriptor.getString("sampleSha256"))
+                require(bytes.size.toLong()==descriptor.getLong("sampleBytes")&&this.sha(bytes)==descriptor.getString("sampleSha256"))
+                JSONObject(bytes.toString(Charsets.UTF_8))
+            }else descriptor
+            signal.throwIfCanceled()
+            require(row.getJSONArray("evidence").length()==1&&row.getJSONArray("evidence").getString(0)==sha)
+            val fields=row.getJSONObject("fields");require(fields.getInt("window")==index)
+            val tensor=fields.getJSONObject("originalRgb")
+            require(tensor.getJSONArray("shape").toString()=="[1,3,64,64]"&&tensor.getString("dtype")=="f32le")
+            val values=tensor.getJSONArray("values");require(values.length()==3*64*64)
+            val raw=ByteArray(values.length()){i->values.getInt(i).also{n->require(n in 0..255&&values.getDouble(i)==n.toDouble())}.toByte()}
+            val w=windows.getJSONObject(index);val px=this.sha(raw);require(px==w.getString("pixelSha256"))
+            val extent=w.getJSONArray("orientedExtent")
+            JSONObject().put("source",sha).put("pixelSha256",px).put("extent",JSONArray().put(extent.getInt(1)).put(extent.getInt(0)))
+                .put("overviewRgb",p.hex(raw))
+        }
     private fun advanceVisualParent(c:Context,approved:JSONObject,journal:Journal,request:Signed,previous:Signed?,signal:CancellationSignal,full:Boolean=false):ByteArray{
         val source=approved.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
         val wanted=source.getJSONObject(if(full)"visualInitialization" else "visualParent")

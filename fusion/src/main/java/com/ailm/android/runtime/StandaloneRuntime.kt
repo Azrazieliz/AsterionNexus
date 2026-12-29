@@ -2026,6 +2026,58 @@ object StandaloneRuntime {
     /** Initial E08 visual learning uses the same verified catalogue and exact
      * original reader even when E08 has no acquired semantic edition yet.
      * The callback cannot acquire filing authority or mutate Library rows. */
+    /** Raw curriculum can establish the exact original digest while the
+     * independent Library fingerprint is still pending. The unchanged
+     * account-bound verified revision remains usable for its already-signed
+     * sampled overview; no new source or locator is inferred. */
+    /** Legacy raw curricula may not have retained a global sample pointer.
+     * Page only currently verified authorized Library originals; a caller
+     * can recover the missing compact observation once, without re-reading
+     * every source whose ordinary raw sample already exists. */
+    data class E08RawVerifiedPage(val after:Int,val originals:List<E08SemanticOriginal>,val complete:Boolean)
+    fun e08RawVerifiedPage(after:Int,account:String?,limit:Int):E08RawVerifiedPage{
+        ensureInitialized();require(after>=0&&limit>0)
+        val db=database.readableDatabase
+        return db.rawQuery("""SELECT i.image_id,i.size_bytes,f.sha256
+            FROM fusion_image_fingerprints f JOIN images i ON i.image_id=f.image_id
+            WHERE i.image_id>? AND ${FusionArtworkOrder.currentFingerprint} AND i.active=1 AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
+            ORDER BY i.image_id LIMIT ?""",arrayOf(after.toString(),limit.toString())).use{rows->
+            var frontier=after;var count=0
+            val accepted=buildList{while(rows.moveToNext()){
+                val image=rows.getInt(0);val size=rows.getLong(1);val sha=rows.getString(2)
+                frontier=image;count++
+                val pin=nexusRatingSource(image)
+                if(pin?.sha256==sha&&pin.bytes==size&&size>0&&(pin.account==null||pin.account==account)&&
+                    !nexusArtworkCatalogStore().hasSourceConflict(image))add(E08SemanticOriginal(image,sha,size))
+            }}
+            E08RawVerifiedPage(frontier,accepted,count<limit)
+        }
+    }
+
+    /** Scoped exact staging for a missing legacy raw overview; do not keep
+     * the full original or duplicate its bytes in managed local storage. */
+    fun <T> withE08RawVerifiedOriginal(source:E08SemanticOriginal,signal:android.os.CancellationSignal,block:(File)->T):T{
+        ensureInitialized();signal.throwIfCanceled();require(e08SemanticOriginalCurrent(source))
+        val pin=checkNotNull(nexusRatingSource(source.imageId))
+        val record=repository.getImageRecordsByIds(listOf(source.imageId)).single()
+        require(record.uri==pin.uri&&record.sizeBytes==source.bytes)
+        val staged=stageAiImageSource(source.imageId,pin.uri,record.filename,source.bytes,exactReview=true,cancellation=signal)
+        val file=staged.file?:error("The exact ordinary Library original is temporarily unavailable")
+        try{
+            require(staged.sha256==source.sha&&file.length()==source.bytes&&pin.matchesRevision(nexusRatingSource(source.imageId))&&e08SemanticOriginalCurrent(source))
+            signal.throwIfCanceled()
+            return block(file).also{
+                signal.throwIfCanceled();require(pin.matchesRevision(nexusRatingSource(source.imageId))&&e08SemanticOriginalCurrent(source))
+            }
+        }finally{file.delete()}
+    }
+
+    fun e08RawSampleCurrent(image:Int,sha:String,bytes:Long):Boolean{
+        val live=nexusRatingSource(image)?:return false
+        if(live.bytes!=bytes||bytes<=0||nexusArtworkCatalogStore().hasSourceConflict(image))return false
+        if(live.sha256!=null)return live.sha256==sha
+        return live.account!=null&&live.remoteId!=null&&live.path!=null&&!live.checksum.isNullOrBlank()
+    }
     data class E08RawOriginal(val file:File,val sha:String,val bytes:Long)
     enum class E08RawDisposition { COMPLETE, CONTINUE, EXCLUDED }
     fun trainE08RawSlice(afterOrder:Long,afterId:Int,account:String?,signal:android.os.CancellationSignal,
@@ -2069,7 +2121,7 @@ object StandaloneRuntime {
                     null->Unit
                 }
             }
-            val staged=stageAiImageSource(item.imageId,pin.uri,record.filename,bytes,exactReview=true)
+            val staged=stageAiImageSource(item.imageId,pin.uri,record.filename,bytes,exactReview=true,cancellation=signal)
             val file=staged.file?:return E08LearningSlice(order,id,false,true,false,"Waiting for the exact Library original.")
             try{
                 current()

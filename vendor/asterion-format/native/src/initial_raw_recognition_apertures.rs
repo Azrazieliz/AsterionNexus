@@ -238,6 +238,53 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
     let source=Parameters{work:&work,saved:Some(&saved),seed:&checked.recipe["seed"],declarations:&checked.parameters};
     let edition=hash(&serde_json::to_vec(&json!({"basis":BASIS,"request":hash(raw_request),"checkpoint":hash(previous),"graph":graph["outputs"],"shape":shape}))?);
     let originals=payload["originals"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact actual reviewed source population")?;
+    if matches!(payload["schema"].as_str(),Some("asterion.e08-raw-ordinary-project/1"|"asterion.e08-raw-ordinary-fit/1"|"asterion.e08-raw-ordinary-observe/1")){
+        // Independent, first-use visual vocabulary. All actions are pinned
+        // to the same actual acquired raw pyramid; never a high-level
+        // qualified E08 prerequisite or a synthetic semantic observation.
+        let mut numeric=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
+        let result=match payload["schema"].as_str().unwrap(){
+            "asterion.e08-raw-ordinary-project/1"=>{
+                let cell=originals.first().filter(|_|originals.len()==1).ok_or("E_SCOPE: one exact raw overview")?;
+                let sha=digest(&cell["source"])?;
+                let extent:[u64;2]=serde_json::from_value(cell["extent"].clone())?;
+                if extent.contains(&0){return Err("E_SHAPE: actual ordinary overview extent".into())}
+                let dims:[usize;4]=serde_json::from_value(graph["inputs"]["image"]["shape"].clone())?;
+                if dims[0]!=1||dims[1]!=3{return Err("E_SHAPE: actual raw encoder input".into())}
+                let length=dims.iter().try_fold(1usize,|x,&v|x.checked_mul(v)).ok_or("E_LIMIT: current encoder input")?;
+                let rgb=operative::field(cell,"overviewRgb")?;
+                if rgb.len()!=length.checked_mul(2).ok_or("E_LIMIT: current encoder RGB")?||rgb.len()as u64>numeric.max_bytes{
+                    return Err("E_SHAPE: exact retained ordinary RGB view".into())
+                }
+                numeric.reserve((length as u64).checked_mul(5).ok_or("E_LIMIT: ordinary RGB")?)?;
+                let mut raw=Vec::with_capacity(length);
+                for pair in rgb.as_bytes().chunks_exact(2){
+                    numeric.charge(1,c)?;
+                    if !pair.iter().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f')){return Err("E_TYPE: raw overview bytes".into())}
+                    raw.push(u8::from_str_radix(std::str::from_utf8(pair)?,16)?);
+                }
+                if hash(&raw)!=digest(&cell["pixelSha256"])?{return Err("E_INTEGRITY: retained ordinary overview changed".into())}
+                let values=raw.into_iter().map(|x|f32::from(x)/127.5-1.).collect();
+                let input=Tensor::new(dims.to_vec(),values)?;
+                let fields=owned_inference::execute(&graph,&BTreeMap::from([("image".to_owned(),input)]),&source,&mut numeric,c)?;
+                let field=fields.into_iter().find(|(name,_)|name=="field").ok_or("E_MODEL: actual acquired raw field")?.1;
+                if field.shape.as_slice()!=shape.as_slice(){return Err("E_SHAPE: actual learned raw field changed".into())}
+                numeric.reserve(field.bytes()?)?;
+                json!({"source":sha,"pixelSha256":cell["pixelSha256"],"projection":concepts::ordinary_motifs::project_field(&field,extent,&mut numeric,c)?})
+            },
+            "asterion.e08-raw-ordinary-fit/1"=>concepts::ordinary_motifs::fit(&json!({"sources":originals}),&mut numeric,c)?,
+            _=>{
+                let source=originals.first().filter(|_|originals.len()==1).ok_or("E_SCOPE: ordinary query source")?;
+                concepts::ordinary_motifs::observe(&json!({"phase":payload["phase"],"source":source,"models":payload["models"]}),&mut numeric,c)?
+            }
+        };
+        b.record_observed(numeric.work,0,false)?;
+        let reply=json!({"schema":"asterion.e08-raw-aperture-concepts/1","basis":BASIS,"edition":edition,
+            "rawRequestSha256":hash(raw_request),"rawCheckpointSha256":hash(previous),"sourcePayloadSha256":hash(payload_raw),
+            "ordinaryMotifs":result,"reviewOnly":true,"calibrated":false,"canonicalWrite":false,"automaticFilingAuthority":false,
+            "heldEncoderUnseenEstablished":false});
+        b.output(&reply)?;return Ok(serde_json::to_vec(&reply)?)
+    }
     if payload["schema"]=="asterion.e08-raw-aperture-extract/1"{
         if originals.len()!=1{return Err("E_SCOPE: one actual original per independently retained field page".into())}
         let original=&originals[0];let sha=digest(&original["source"])?;

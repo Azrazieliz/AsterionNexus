@@ -36,7 +36,7 @@ internal object NexusOrdinaryE08Motifs {
             require(validProjection(it))
         }
 
-    private fun validProjection(v:JSONObject):Boolean{
+    internal fun validProjection(v:JSONObject):Boolean{
         val d=v.optInt("dimension",0);val n=v.optInt("sourceRegionRows",0)
         if(v.optString("schema")!=PROJECTION||v.optString("encoding")!="relative-symmetric-int8/1"||d<2||d>Int.MAX_VALUE/2||n<=0||
             v.opt("semanticLabelEstablished")!=false||v.opt("canonicalWrite")!=false)return false
@@ -212,7 +212,7 @@ internal object NexusOrdinaryE08Motifs {
         val middle=models.size/2
         return permittedMotifs(c,models.subList(0,middle),signal)+permittedMotifs(c,models.subList(middle,models.size),signal)
     }
-    private fun disjoint(a:JSONObject,b:JSONObject):Boolean{
+    internal fun disjoint(a:JSONObject,b:JSONObject):Boolean{
         if(listOf("source","group","raster","location","projectionDigest").any{a.getString(it)==b.getString(it)})return false
         val x=a.optString("perceptualHash");val y=b.optString("perceptualHash")
         if(x.isNotEmpty()&&x.length==y.length){
@@ -225,7 +225,7 @@ internal object NexusOrdinaryE08Motifs {
     private fun byte(v:String,i:Int)=v.substring(2*i,2*i+2).toInt(16).toByte().toInt()
     /** Deterministic angular hash is only a locality index. Actual complete
      * quantized directions, not hash collisions, are compared by native. */
-    private fun bands(direction:String):Set<Pair<Int,Int>>{
+    internal fun bands(direction:String):Set<Pair<Int,Int>>{
         val d=direction.length/2;require(d>=2)
         return (0 until 6).map{band->
             var bucket=0
@@ -237,7 +237,7 @@ internal object NexusOrdinaryE08Motifs {
             band to bucket
         }.toSet()
     }
-    private fun bands(projection:JSONObject)=rows(projection.getJSONArray("regions")).flatMap{bands(it.getString("direction"))}.toSet()
+    internal fun bands(projection:JSONObject)=rows(projection.getJSONArray("regions")).flatMap{bands(it.getString("direction"))}.toSet()
     private fun remove(db:SQLiteDatabase,scope:String,image:Int){
         db.execSQL("""DELETE FROM nx_ordinary_motif_support WHERE scope=? AND (image=? OR id IN (
             SELECT id FROM nx_ordinary_motif WHERE scope=? AND (a=? OR z=?)))""",arrayOf(scope,image,scope,image,image))
@@ -268,7 +268,7 @@ internal object NexusOrdinaryE08Motifs {
     private fun motif(db:SQLiteDatabase,scope:String,id:String):Motif?=db.rawQuery("SELECT model,a,z,held,held_pin,held_match FROM nx_ordinary_motif WHERE scope=? AND id=?",
         arrayOf(scope,id)).use{r->if(!r.moveToFirst())null else Motif(id,JSONObject(r.getString(0)),r.getInt(1),r.getInt(2),
             if(r.isNull(3))null else r.getInt(3),if(r.isNull(4))null else JSONObject(r.getString(4)),if(r.isNull(5))null else JSONObject(r.getString(5)))}
-    private fun validModel(model:JSONObject)=model.optString("schema")==MODEL&&model.opt("heldConsumedByFit")==false&&
+    internal fun validModel(model:JSONObject)=model.optString("schema")==MODEL&&model.opt("heldConsumedByFit")==false&&
         model.opt("semanticLabelEstablished")==false&&model.opt("canonicalWrite")==false&&model.optDouble("cutoff",Double.NaN).let{it in 0.0..1.0}&&
         model.optDouble("fitMinimum",Double.NaN)>model.optDouble("cutoff",Double.NaN)&&model.optDouble("fitCompetition",Double.NaN)<model.optDouble("cutoff",Double.NaN)
     private fun current(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,m:Motif,requireHeld:Boolean):Boolean{
@@ -283,7 +283,7 @@ internal object NexusOrdinaryE08Motifs {
         return h.partition=="held"&&m.heldPin?.let{p.same(it,h.pin)}==true&&disjoint(a.pin,h.pin)&&disjoint(z.pin,h.pin)&&
             current(db,ref,h)&&validMatch(m.heldMatch,m.id)
     }
-    private fun validMatch(hit:JSONObject?,id:String):Boolean{
+    internal fun validMatch(hit:JSONObject?,id:String):Boolean{
         if(hit==null||hit.optString("id")!=id||hit.optInt("region",-1)<0)return false
         val a=hit.optDouble("similarity",Double.NaN);val z=hit.optDouble("cutoff",Double.NaN)
         val w=hit.optDouble("wholeControl",Double.NaN);val local=hit.optDouble("localControl",Double.NaN)

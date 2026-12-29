@@ -106,6 +106,18 @@ internal object NexusE08DirectEvidence {
 
     fun lines(record:JSONObject):List<String> = buildList{
         val body=record.getJSONObject("evidence")
+        if(body.optString("interpretation")=="review-only-raw-ordinary-motifs"){
+            val result=body.getJSONObject("rawReview")
+            val motifs=result.getJSONArray("ordinaryMotifs")
+            add("First-use ordinary visual vocabulary · "+result.getInt("ordinaryRegionCount")+" actual learned feature apertures")
+            for(i in 0 until motifs.length()){
+                val row=motifs.getJSONObject(i);val b=row.getJSONArray("sourceBounds")
+                add("Recurring visual pattern · "+row.getString("id").take(12)+" · "+b.getLong(0)+", "+b.getLong(1)+" · "+b.getLong(2)+" × "+b.getLong(3))
+            }
+            if(motifs.length()==0)add("No independently source-held recurring visual match yet.")
+            add("These are unnamed visual matches on the acquired raw encoder. No calibrated identity, local semantic label, or filing decision.")
+            return@buildList
+        }
         if(body.optString("interpretation")=="review-only-raw-aperture"){
             val spatial=body.getJSONObject("rawReview").optJSONArray("tentativeSpatialReview")
             val local=if(spatial==null)emptyList() else (0 until spatial.length()).flatMap{i->

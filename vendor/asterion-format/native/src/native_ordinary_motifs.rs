@@ -79,6 +79,66 @@ pub(crate) fn project(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         "regions":out,"semanticLabelEstablished":false,"canonicalWrite":false}))
 }
 
+/// Raw acquired pyramid has a dense field rather than a qualified subject
+/// partition. Pool actual native feature cells into complete spatial
+/// apertures, then split above-median textured blocks for more detail.
+/// This is a local learned representation, not a source image size limit
+/// or a claim that the resulting apertures segment semantic objects.
+pub(crate) fn project_field(field:&crate::owned_inference::Tensor,extent:[u64;2],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let [one,d,h,w]=field.shape.as_slice()else{return Err("E_SHAPE: ordinary raw learned field".into())};
+    let (d,h,w)=(*d,*h,*w);
+    if *one!=1||d<2||h==0||w==0||extent.contains(&0){return Err("E_SHAPE: ordinary raw learned field".into())}
+    // Every raw feature cell contributes; block width is in the actual
+    // feature lattice. Detail selection is based on measured latent
+    // residual, not semantic annotations or a fixed maximum source size.
+    let block=4usize;
+    let mut coarse=Vec::new();
+    let mut residuals=Vec::new();
+    let bytes=(h as u64).checked_mul(w as u64).and_then(|v|v.checked_mul(32)).and_then(|v|v.checked_add((d as u64).checked_mul(32)?)).ok_or("E_LIMIT: raw aperture basis")?;
+    b.reserve(bytes)?;
+    let value=|channel:usize,y:usize,x:usize|f64::from(field.values[channel*h*w+y*w+x]);
+    for y in (0..h).step_by(block){for x in (0..w).step_by(block){
+        let bottom=(y+block).min(h);let right=(x+block).min(w);
+        let mut variance=0.;
+        let count=(bottom-y)*(right-x);
+        for channel in 0..d{
+            let(mut sum,mut sq)=(0.,0.);
+            for yy in y..bottom{for xx in x..right{let v=value(channel,yy,xx);sum+=v;sq+=v*v;}}
+            variance+=(sq/count as f64-(sum/count as f64).powi(2)).max(0.);
+        }
+        b.charge((d as u64).checked_mul(count as u64).ok_or("E_LIMIT: raw feature variance")?,c)?;
+        coarse.push(([x,y,right,bottom],variance));residuals.push(variance);
+    }}
+    residuals.sort_by(f64::total_cmp);
+    let median=*residuals.get(residuals.len()/2).ok_or("E_EVIDENCE: ordinary raw aperture basis")?;
+    let mut regions=Vec::new();let mut region=0usize;
+    for ([x,y,right,bottom],variance) in coarse{
+        let detail=variance>median&&variance>0.&&(right-x>2||bottom-y>2);
+        let stride=if detail{2}else{block};
+        for yy in (y..bottom).step_by(stride){for xx in (x..right).step_by(stride){
+            let y1=(yy+stride).min(bottom);let x1=(xx+stride).min(right);
+            let mut direction=vec![0.;d];
+            let count=(y1-yy)*(x1-xx);
+            for channel in 0..d{for jy in yy..y1{for jx in xx..x1{direction[channel]+=value(channel,jy,jx);}}}
+            b.charge((d as u64).checked_mul(count as u64).ok_or("E_LIMIT: raw aperture projection")?,c)?;
+            if let Some(wire)=encode(&direction){
+                // Cell coverage mapped to actual oriented original space.
+                // This is a feature aperture only, never a subject mask.
+                let map=|i:usize,extent:u64,grid:usize|((i as u128*extent as u128)/grid as u128)as u64;
+                let x0=map(xx,extent[1],w);let y0=map(yy,extent[0],h);
+                let xe=map(x1,extent[1],w);let ye=map(y1,extent[0],h);
+                if xe>x0&&ye>y0{
+                    b.reserve((d as u64).checked_mul(2).and_then(|v|v.checked_add(512)).ok_or("E_LIMIT: raw aperture result")?)?;
+                    regions.push(json!({"region":region,"direction":wire,"sourceBounds":[x0,y0,xe-x0,ye-y0]}));
+                }
+            }
+            region=region.checked_add(1).ok_or("E_LIMIT: raw aperture rows")?;
+        }}
+    }
+    Ok(json!({"schema":PROJECTION,"encoding":"relative-symmetric-int8/1","dimension":d,"sourceRegionRows":region,
+        "regions":regions,"sourceExtent":extent,"fieldExtent":[h,w],"semanticLabelEstablished":false,"canonicalWrite":false}))
+}
+
 struct Rows { d:usize, local:Vec<(usize,Vec<f64>)>, whole:Option<Vec<f64>> }
 impl Rows {
     fn read(v:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
