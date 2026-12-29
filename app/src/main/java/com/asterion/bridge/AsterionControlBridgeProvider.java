@@ -372,8 +372,15 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
             evidence.put("preview_cache",com.openlocal.office.core.FgDerivedPreviewCache.statistics());
             JSONObject video = videoFlowEvidence(ctx);
             evidence.put("videoflow", video)
-                .put("engine_telemetry_available",
-                    video.optBoolean("stored_queue_counts_verified", false));
+                .put("engine_telemetry_available",false);
+            video.put("scope","historical_legacy_engine");
+            try {
+                JSONObject nativeDownloads=NexusSignedDownloads.nativeEvidence(ctx);
+                evidence.put("native_download",nativeDownloads)
+                    .put("engine_telemetry_available",nativeDownloads.optBoolean("stored_queue_counts_verified",false));
+            } catch(Exception unavailable){
+                evidence.put("native_download",new JSONObject().put("status","unavailable").put("live_workers_verified",false));
+            }
             try {
                 JSONObject automation=com.ailm.android.runtime.StandaloneRuntime.bridgeAutomationEvidence(ctx);
                 evidence.put("automation",automation)
@@ -424,12 +431,13 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
             actions.put(new JSONObjectBuilder().put("name","capabilities").put("intent","capabilities.read")
                 .put("module","diagnostics").build());
             actions.put(new JSONObjectBuilder().put("name",NexusSignedDownloads.ACTION).put("intent","download")
-                .put("module","downloader").build());
+                .put("module","downloader").put("payload_fields",new JSONArray().put("url").put("module"))
+                .put("receiving_module_required_when_ambiguous",true).build());
             JSONArray knowledge = new JSONArray()
                 .put(new JSONObjectBuilder().put("category","data_format").put("id","downloader.https")
-                    .put("description","Submit the original HTTPS URL with the signed download action. Nexus owns its durable acquisition receipt.").build())
+                    .put("description","Submit the exact public HTTPS work URL and receiving Nexus module with the signed download action. Native agents own the durable one-off receipt; ambiguous URL-only requests require owner selection.").build())
                 .put(new JSONObjectBuilder().put("category","limit").put("id","downloader.peer")
-                    .put("description","The Control app requires local Nexus peer approval. Status exposes available byte counts. Cancellation can stop a queued request.").build());
+                    .put("description","Local owner peer approval and the same verified permanent account are required. Status reflects native verified members; cancellation withdraws only this request, not the original or another acquisition.").build());
             return reply(new JSONObjectBuilder().put("pack_version",2).put("actions",actions)
                 .put("knowledge",knowledge).build());
         }

@@ -37,14 +37,25 @@ object AsterionPeerTrust {
         for(pkg in c.packageManager.getPackagesForUid(uid).orEmpty()){
             if(!allowedPackage(pkg))continue
             val digest=signature(c,pkg)?:continue
-            val approved=prefs(c).getString("approved_"+pkg,null)==digest ||
-                c.packageManager.checkSignatures(c.packageName,pkg)==
-                    PackageManager.SIGNATURE_MATCH
+            val approved=!prefs(c).getBoolean("denied_"+pkg,false)&&(prefs(c).getString("approved_"+pkg,null)==digest ||
+                c.packageManager.checkSignatures(c.packageName,pkg)==PackageManager.SIGNATURE_MATCH)
             if(!approved)prefs(c).edit().putString("pending_"+pkg,digest).apply()
             return Peer(pkg,digest,approved)
         }
         return null
     }
+    /** Recheck a durable request against the currently installed peer,
+     * without manufacturing a new pending approval while a worker runs. */
+    internal fun currentApproved(c:Context,pkg:String,expected:String):Boolean=runCatching{
+        if(!allowedPackage(pkg)||prefs(c).getBoolean("denied_"+pkg,false)||signature(c,pkg)!=expected)return@runCatching false
+        // The Control endpoint pins the current owner certificate; historical
+        // signing-chain membership alone cannot extend that authority.
+        if(pkg=="com.asterion.control"){
+            val certs=c.packageManager.getPackageInfo(pkg,PackageManager.GET_SIGNING_CERTIFICATES).signingInfo?.apkContentsSigners
+            if(certs==null||certs.size!=1||MessageDigest.getInstance("SHA-256").digest(certs.single().toByteArray()).joinToString(""){"%02x".format(it.toInt() and 255)}!=expected)return@runCatching false
+        }
+        prefs(c).getString("approved_"+pkg,null)==expected||c.packageManager.checkSignatures(c.packageName,pkg)==PackageManager.SIGNATURE_MATCH
+    }.getOrDefault(false)
     fun pending(c:Context):List<Peer> =
         prefs(c).all.entries.filter{it.key.startsWith("pending_")}.mapNotNull{entry->
             val pkg=entry.key.removePrefix("pending_")
@@ -58,13 +69,13 @@ object AsterionPeerTrust {
     fun approve(c:Context,peer:Peer){
         require(signature(c,peer.pkg)==peer.digest){"App certificate changed"}
         prefs(c).edit().putString("approved_"+peer.pkg,peer.digest)
-            .remove("pending_"+peer.pkg).apply()
+            .remove("pending_"+peer.pkg).remove("denied_"+peer.pkg).apply()
         InterAppDownloadDb(c).use{it.approve(peer.pkg)}
         AsterionDownloadWorker.schedule(c)
     }
     fun revoke(c:Context,pkg:String){
-        prefs(c).edit().remove("approved_"+pkg).apply()
-        InterAppDownloadDb(c).use{it.freeze(pkg)}
+        prefs(c).edit().remove("approved_"+pkg).putBoolean("denied_"+pkg,true).apply()
+        try{InterAppDownloadDb(c).use{it.freeze(pkg)}}finally{if(pkg=="com.asterion.control")NexusSignedDownloads.revokeNative(c)}
     }
     fun render(a:Activity,parent:LinearLayout){
         val ui=NocturneDesign

@@ -3,8 +3,13 @@ package com.azrael.pixivdumpsync
 import android.app.DownloadManager
 import android.content.Context
 import org.json.JSONObject
+import com.asterion.nexus.NexusControlDownloadAuthority
+import com.asterion.nexus.NexusDownloadV11Runtime
+import com.asterion.nexus.NexusDownloadV11Store
+import com.asterion.nexus.NexusCorpusProtocol
+import com.openlocal.office.core.FgPermanentStorage
 
-/** Asterion Control submits to the owning Downloader queue. URLs stay in its existing vault. */
+/** Signed Control one-offs enter the ordinary native Download agents. Previous legacy receipts are queried/cancelled only; no new legacy engine is started. */
 internal object NexusSignedDownloads {
     const val ACTION = "download.enqueue"
     private const val CONTROL = "com.asterion.control"
@@ -16,58 +21,127 @@ internal object NexusSignedDownloads {
             reason?.let { put("reason", it) }
         }
 
-    private fun approved(context: Context, uid: Int): Boolean {
-        val caller = AsterionPeerTrust.verifiedCaller(context, uid)
-        return caller?.pkg == CONTROL && caller.approved
+    private fun approved(context:Context,uid:Int):AsterionPeerTrust.Peer? =
+        AsterionPeerTrust.verifiedCaller(context,uid)?.takeIf{it.pkg==CONTROL&&it.approved}
+
+    private fun receipts(context:Context)=context.getSharedPreferences("nexus_control_downloader_receipts_v1",Context.MODE_PRIVATE)
+    private fun pendingKey(id:String)="native-pending:$id"
+    private fun pending(context:Context,id:String):JSONObject?=receipts(context).getString(pendingKey(id),null)?.let{JSONObject(it)}
+    private fun hold(context:Context,id:String,urlHash:String,reason:String):JSONObject{
+        val row=JSONObject().put("urlSha256",urlHash).put("reason",reason)
+        check(receipts(context).edit().putString(pendingKey(id),row.toString()).commit())
+        return result(id,true,"awaiting_approval",reason)
     }
 
-    private fun receipts(context: Context) =
-        context.getSharedPreferences("nexus_control_downloader_receipts_v1", Context.MODE_PRIVATE)
-
-    @JvmStatic
-    fun submit(context: Context, uid: Int, id: String, raw: String): JSONObject = synchronized(lock) {
-        if (!browserId.matches(id) || raw.length > 4096)
-            return@synchronized result(id, false, "rejected", "invalid_browser_download_request")
-        if (!approved(context, uid))
-            return@synchronized result(id, false, "rejected", "nexus_download_peer_approval_required")
-        val payload = runCatching { JSONObject(raw) }.getOrNull()
-            ?: return@synchronized result(id, false, "rejected", "invalid_download_payload")
-        val url = payload.optString("url")
-        if (payload.length() != 1 || url.length > 3500 || !url.startsWith("https://") || !SearchRanking.validUrl(url))
-            return@synchronized result(id, false, "rejected", "verified_https_original_required")
-        val hash = AsterionDownloadIPC.identifier(url, "ASSETS", CONTROL)
-        val prefs = receipts(context)
-        val previous = prefs.getString(id, null)
-        if (previous != null) {
-            if (previous != hash) return@synchronized result(id, false, "rejected", "request_id_collision")
-            return@synchronized report(context, id, hash)
+    @JvmStatic fun submit(context:Context,uid:Int,id:String,raw:String):JSONObject=synchronized(lock){
+        val policy=NexusControlDownloadAuthority
+        if(!browserId.matches(id)||raw.length>4096)return@synchronized result(id,false,"rejected","invalid_browser_download_request")
+        val peer=approved(context,uid)?:return@synchronized result(id,false,"rejected","nexus_download_peer_approval_required")
+        val payload=runCatching{JSONObject(raw)}.getOrNull()?:return@synchronized result(id,false,"rejected","invalid_download_payload")
+        if(payload.keys().asSequence().toSet() !in setOf(setOf("url"),setOf("url","module"))||payload.opt("url") !is String||
+            (payload.has("module")&&payload.opt("module") !is String))return@synchronized result(id,false,"rejected","invalid_download_payload")
+        val url=payload.getString("url")
+        if(url.length>3500||!url.startsWith("https://")||!SearchRanking.validUrl(url))return@synchronized result(id,false,"rejected","verified_https_original_required")
+        val urlHash=NexusCorpusProtocol.digest(url)
+        val legacy=receipts(context).getString(id,null)
+        if(legacy!=null){
+            if(legacy!=AsterionDownloadIPC.identifier(url,"ASSETS",CONTROL))return@synchronized result(id,false,"rejected","request_id_collision")
+            return@synchronized report(context,id,legacy)
         }
-        // Seal the binding before handing work to the owning queue. An uncertain
-        // interruption is queried, never replayed through the same request ID.
-        if (!prefs.edit().putString(id, hash).commit())
-            return@synchronized result(id, false, "rejected", "download_receipt_storage_unavailable")
-        try {
-            InterAppDownloadDb(context).use { db ->
-                check(db.enqueue(url, "ASSETS", "", CONTROL, approved = true) == hash)
+        val oldPending=pending(context,id)
+        if(oldPending!=null&&oldPending.getString("urlSha256")!=urlHash)return@synchronized result(id,false,"rejected","request_id_collision")
+        if(oldPending?.optString("reason")=="cancelled")return@synchronized result(id,true,"cancelled")
+        val nativeId=policy.id(id)
+        try{
+            NexusDownloadV11Store(context).use{store->
+                val existing=store.controlRequest(nativeId)
+                if(existing!=null){
+                    val original=policy.facts(existing)
+                    if(original.getString("urlSha256")!=urlHash||original.getString("signer")!=peer.digest||
+                        (payload.has("module")&&payload.getString("module")!=existing.module))
+                        return@synchronized result(id,false,"rejected","request_id_collision")
+                    if(existing.enabled)runCatching{NexusDownloadV11Runtime.kick(context)}
+                    return@synchronized nativeReport(context,id,store,existing)
+                }
+                // A credential-bearing URL is not silently persisted in the
+                // native catalogue or replayed without the owner reviewing
+                // its exact original through Nexus's existing ingress.
+                if(!policy.publicExact(url))return@synchronized hold(context,id,urlHash,"public_exact_url_required_review_in_nexus")
+                val module=if(payload.has("module"))payload.getString("module") else policy.infer(url)
+                if(module==null)return@synchronized hold(context,id,urlHash,"receiving_module_required")
+                if(module=="Torrents")return@synchronized hold(context,id,urlHash,"receiving_member_selection_required")
+                if(module !in store.modules())return@synchronized hold(context,id,urlHash,"receiving_module_unavailable")
+                val owner=FgPermanentStorage.current(context)?:return@synchronized hold(context,id,urlHash,"verified_permanent_account_required")
+                val requested=policy.objective(id,url,module,peer.digest,owner.browser)
+                val admitted=store.registerControlRequest(requested)
+                receipts(context).edit().remove(pendingKey(id)).apply()
+                // The durable objective, not a process-local enqueue result,
+                // is the authority. Ordinary persistent wake recovers a
+                // killed or interrupted call without a second request.
+                runCatching{NexusDownloadV11Runtime.kick(context)}
+                return@synchronized nativeReport(context,id,store,admitted)
             }
-            AsterionDownloadWorker.schedule(context)
-            report(context, id, hash)
-        } catch (_: Exception) {
-            result(id, false, "outcome_unknown", "query_existing_downloader_receipt")
-        }
+        }catch(_:Exception){return@synchronized result(id,false,"outcome_unknown","query_existing_native_download_receipt")}
     }
 
-    @JvmStatic
-    fun operation(context: Context, uid: Int, id: String, cancel: Boolean): JSONObject? = synchronized(lock) {
-        if (!browserId.matches(id)) return@synchronized null
-        val hash = receipts(context).getString(id, null) ?: return@synchronized null
-        if (!approved(context, uid))
-            return@synchronized result(id, false, "rejected", "nexus_download_peer_approval_required")
-        val cancelled = cancel && AsterionDownloadWorker.cancelQueued(context, hash, CONTROL)
-        report(context, id, hash).apply {
-            if (cancel && !cancelled && optString("status") != "cancelled")
-                put("reason", "engine_already_running_or_terminal")
+    @JvmStatic fun operation(context:Context,uid:Int,id:String,cancel:Boolean):JSONObject?=synchronized(lock){
+        if(!browserId.matches(id))return@synchronized null
+        val policy=NexusControlDownloadAuthority
+        val peer=approved(context,uid)
+        val legacy=receipts(context).getString(id,null)
+        if(legacy!=null){
+            if(peer==null)return@synchronized result(id,false,"rejected","nexus_download_peer_approval_required")
+            // Legacy receipts remain independently recoverable even when a
+            // native catalogue migration is currently unavailable.
+            val cancelled=cancel&&AsterionDownloadWorker.cancelQueued(context,legacy,CONTROL)
+            return@synchronized report(context,id,legacy).apply{if(cancel&&!cancelled&&optString("status")!="cancelled")put("reason","legacy_engine_already_running_or_terminal")}
         }
+        NexusDownloadV11Store(context).use{store->
+            val native=store.controlRequest(policy.id(id))
+            if(native!=null){
+                if(peer==null||policy.facts(native).getString("signer")!=peer.digest)return@synchronized result(id,false,"rejected","nexus_download_peer_approval_required")
+                if(cancel&&store.status(policy.workId(native.id)).state!="complete"&&store.stopControlRequest(native.id))policy.note(context,native.id,"cancelled")
+                if(!cancel&&native.enabled)runCatching{NexusDownloadV11Runtime.kick(context)}
+                return@synchronized nativeReport(context,id,store,checkNotNull(store.controlRequest(native.id)))
+            }
+        }
+        val previous=pending(context,id)
+        if(previous!=null){
+            if(peer==null)return@synchronized result(id,false,"rejected","nexus_download_peer_approval_required")
+            if(cancel){receipts(context).edit().putString(pendingKey(id),previous.put("reason","cancelled").toString()).commit();return@synchronized result(id,true,"cancelled")}
+            val reason=previous.getString("reason")
+            return@synchronized if(reason=="cancelled")result(id,true,"cancelled") else result(id,true,"awaiting_approval",reason)
+        }
+        null
+    }
+
+    internal fun revokeNative(c:Context)=synchronized(lock){
+        val policy=NexusControlDownloadAuthority
+        NexusDownloadV11Store(c).use{store->store.controlRequests().filter{it.enabled}.forEach{request->
+            if(store.stopControlRequest(request.id))policy.note(c,request.id,"cancelled")
+        }}
+    }
+    @JvmStatic fun nativeEvidence(c:Context):JSONObject=NexusDownloadV11Store(c).use{it.controlBridgeEvidence()}
+    private fun nativeReport(c:Context,id:String,store:NexusDownloadV11Store,request:NexusDownloadV11Store.Objective):JSONObject{
+        val policy=NexusControlDownloadAuthority;val state=store.status(policy.workId(request.id));val note=policy.note(c,request.id)
+        val status=when{
+            state.state=="complete"&&state.inventoryComplete->"completed"
+            !request.enabled&&note in setOf("cancelled","original_removed")->"cancelled"
+            !request.enabled->"awaiting_approval"
+            !policy.current(c,request)->"needs_auth"
+            state.state=="in-progress"->"running"
+            else->"queued"
+        }
+        val reason=when{
+            status=="awaiting_approval"->note?.takeIf{it in setOf("selection_required","exact_original_unresolved")}?:"native_request_stopped_outcome_unconfirmed"
+            status=="cancelled"&&note=="original_removed"->note
+            status=="needs_auth"->"permanent_account_or_peer_authority_unavailable"
+            status=="queued"&&state.state=="unknown"->"resolving_exact_original"
+            status=="queued"&&state.error!=null->"native_retry_pending"
+            else->null
+        }
+        return result(id,true,status,reason).put("engine_receipt",policy.workId(request.id)).put("architecture","native-download-v11")
+            .put("bytes_received",state.stagedBytes).put("members_total",state.total).put("members_verified",state.verified)
     }
 
     private fun report(context: Context, id: String, hash: String): JSONObject {

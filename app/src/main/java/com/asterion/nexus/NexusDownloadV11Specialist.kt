@@ -65,20 +65,24 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         if(source.module=="3D Assets"&&runCatching{java.net.URI(source.url).host.equals("db.bepis.moe",true)}.getOrDefault(false))
             return cards(source,cursor,query,stop)
         val page=NexusDownloadV11Web.discover(context,source,scope,cursor,query,stop)
-        val works=page.works.flatMap{work->
+        val processed=page.works.map{work->
             active(stop)
-            when(source.module){
+            work to when(source.module){
                 "Books"->listOf(bookInventory(context,source,work,stop))
                 "Audio"->recordings(source,work)
                 "Games","3D Assets"->listOf(packageInventory(source,work))
                 else->listOf(work)
             }
         }
+        val works=processed.flatMap{it.second}
         val completed=works.filter{it.completeInventory}.flatMap{
             val m=metadata(it.metadata)
-            listOf(m.optString("workUrl"),m.optString("volumeSourceSelection")).filter(String::isNotBlank)
+            listOf(m.optString("workUrl"),m.optString("catalogueLocator"),m.optString("volumeSourceSelection")).filter(String::isNotBlank)
         }.toSet()
-        return NexusDownloadV11Web.acceptSpecialistCompletion(page.copy(works=works.distinctBy{it.id}),completed)
+        val failed=processed.filter{(raw,converted)->raw.completeInventory&&
+            (converted.isEmpty()||converted.any{!it.completeInventory})}.map{it.first}
+        val resolved=NexusDownloadV11Web.acceptSpecialistCompletion(page.copy(works=works.distinctBy{it.id}),completed)
+        return NexusDownloadV11Web.reopenSpecialistFailures(resolved,failed)
     }
 
     /** Exact source-declared related works only. A citation or generic
@@ -303,7 +307,8 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             when{
                 NovelEpubParser.supportedSeries(address)->"written"
                 BookEntryPolicy.series(address)->"illustrated"
-                work.members.size==1&&ext(work.members.single().name)=="txt"->"written"
+                work.members.isNotEmpty()&&work.members.all{ext(it.name) in setOf("epub","txt")}->"written"
+                work.members.isNotEmpty()&&work.members.all{ext(it.name) in setOf("zip","cbz")}->"illustrated"
                 else->""
             }
         }
@@ -354,8 +359,18 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         catch(e:java.util.concurrent.CancellationException){throw e}
         catch(e:Exception){active(stop);return normalized.copy(completeInventory=false,
             metadata=m.put("inventoryPending",e.message.orEmpty().take(240)).toString())}
-        if(mode.isBlank()||address.isBlank()||work.members.any{ext(it.name) in setOf("epub","zip","cbz","pdf","txt")})return normalized
-        if(mode !in setOf("written","illustrated"))return normalized.copy(completeInventory=false)
+        if(address.isBlank())return normalized.copy(completeInventory=false)
+        val physical=work.members.filter{ext(it.name) in setOf("epub","zip","cbz","pdf","txt")}
+        if(physical.isNotEmpty()){
+            val types=physical.map{ext(it.name)}.toSet()
+            val supported=physical.size==work.members.size&&
+                (types==setOf("pdf")&&physical.size==1||types==setOf("txt")&&physical.size==1||
+                    types==setOf("epub")||types.all{it in setOf("zip","cbz")})
+            return if(supported)normalized else normalized.copy(completeInventory=false,
+                metadata=m.put("inventoryPending","Book original and companion/edition roster remains unresolved").toString())
+        }
+        if(mode !in setOf("written","illustrated"))return normalized.copy(completeInventory=false,
+            metadata=m.put("inventoryPending","Publisher book classification and complete title inventory remain unresolved").toString())
         val stable=stableBookTitle(normalized,source,address,mode)
         return try{
             val entries=if(mode=="illustrated")comic(c,stable,address,stop) else if(NovelEpubParser.supportedSeries(address))novel(c,stable,address,m.optString("language",site.optString("language")),stop)

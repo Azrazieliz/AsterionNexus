@@ -26,7 +26,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
                       val retryAt:Long=0,val stagedBytes:Long=0,val inventoryComplete:Boolean=false,
                       val selectedTotal:Int=0,val selectedVerified:Int=0,val selectionComplete:Boolean=false)
-    data class Claim(val work:Work,val source:Source,val token:String,val expires:Long,val referenceOnly:Boolean=false)
+    data class Claim(val work:Work,val source:Source,val token:String,val expires:Long,val referenceOnly:Boolean=false,val controlOnly:Boolean=false)
     data class Objective(val id:String,val module:String,val subject:String,val aliases:List<String>,
                          val scope:String,val action:String,val metadata:String="{}",val enabled:Boolean=true)
     data class Stage(val path:String,val bytes:Long,val sha256:String)
@@ -421,7 +421,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val own=row.optString("ledgerEpoch").takeIf{it.matches(Regex("[0-9a-f]{64}"))}
         val sections=row.optJSONObject("sections")
         return setOfNotNull(own)+(sections?.keys()?.asSequence()?.flatMap{
-            cursorEpochs(sections.optJSONObject(it)?.optString("cursor")).asSequence()
+            val child=sections.optJSONObject(it)
+            if(child?.optBoolean("complete")==true)emptySequence()else cursorEpochs(child?.optString("cursor")).asSequence()
         }?.toSet()?:emptySet())
     }
     private fun writePosition(db:SQLiteDatabase,sourceId:String,module:String,scope:Scope,query:String?,next:Position,previous:String?=null){
@@ -1426,7 +1427,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     }
     private fun linkObjective(db:SQLiteDatabase,workId:String,o:Objective,reference:Boolean=false){
         requireCurrentObjective(db,o)
-        require((o.action=="maintain"||reference&&o.action=="current-reference")&&o.module!="Games")
+        require((o.action=="maintain"||reference&&o.action=="current-reference")&&o.module!="Games"||
+            o.action==NexusControlDownloadAuthority.ACTION&&workId==NexusControlDownloadAuthority.workId(o.id)&&NexusControlDownloadAuthority.current(app,o))
         require(query(db,"SELECT module FROM works WHERE id=?",listOf(workId)){it.s("module")}.single()==o.module)
         val revision=objectiveRevision(o)
         // v2 rows acquire their first exact revision upon a live association.
@@ -1436,9 +1438,15 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     }
     fun attachObjective(workId:String,objective:Objective)=tx{db->linkObjective(db,workId,objective)}
     fun attachObjective(workId:String,objectiveId:String)=tx{db->linkObjective(db,workId,checkNotNull(objective(db,objectiveId)))}
+    private fun controlObjective(db:SQLiteDatabase,workId:String):Objective?=query(db,
+        """SELECT o.* FROM objective_works a JOIN objectives o ON o.id=a.objective_id AND o.revision=a.objective_revision
+            WHERE a.work_id=? AND o.enabled=1 AND o.action='control-exact'""",listOf(workId),::objective).singleOrNull()
+    private fun controlAuthorized(db:SQLiteDatabase,workId:String):Boolean=controlObjective(db,workId)?.let{
+        NexusControlDownloadAuthority.workId(it.id)==workId&&NexusControlDownloadAuthority.current(app,it)
+    }==true
     private fun hasActiveObjective(db:SQLiteDatabase,workId:String,referenceAllowed:Boolean=false)=query(db,
         """SELECT a.work_id FROM objective_works a JOIN objectives o ON o.id=a.objective_id
-            AND o.revision=a.objective_revision WHERE a.work_id=? AND o.enabled=1 AND (o.action='maintain' OR (?='yes' AND o.action='current-reference')) LIMIT 1""",
+            AND o.revision=a.objective_revision WHERE a.work_id=? AND o.enabled=1 AND (o.action IN ('maintain','control-exact') OR (?='yes' AND o.action='current-reference')) LIMIT 1""",
         listOf(workId,if(referenceAllowed)"yes" else "no")){it.s("work_id")}.isNotEmpty()
     /** E03's existing native geometry input is an exact raster original,
      * not a package, catalogue preview or arbitrary remote URL. A current
@@ -1629,7 +1637,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             LEFT JOIN claims c ON c.work_id=w.id WHERE w.module=? AND w.removed=0 AND w.retry_at<=? AND c.token IS NULL
             AND NOT EXISTS(SELECT 1 FROM claims cc WHERE cc.identity=w.identity AND cc.edition=w.edition AND cc.module=w.module)
             AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0
-                AND (w.explicit=1 OR m.explicit=1 OR (s.enabled=1 AND (
+                AND (w.explicit=1 OR m.explicit=1 OR EXISTS(SELECT 1 FROM objective_works ca JOIN objectives co ON co.id=ca.objective_id
+                    AND co.revision=ca.objective_revision WHERE ca.work_id=w.id AND co.enabled=1 AND co.action='control-exact') OR (s.enabled=1 AND (
                     (w.auto_allowed=1 AND (m.eligible_auto=1 OR (COALESCE(m.destination,w.module)=w.module AND EXISTS(
                         SELECT 1 FROM storage_decisions d WHERE d.source_id=w.source_id AND d.module=w.module AND d.acceptable=1 AND d.account=?))))
                     OR (COALESCE(m.destination,w.module)<>'Games' AND EXISTS(
@@ -1691,11 +1700,12 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val auto=src.enabled&&(!flags.optBoolean("transient")||flags.optBoolean("autonomous"))&&
                 query(db,"SELECT auto_allowed FROM works WHERE id=?",listOf(w.id)){it.b("auto_allowed")}.single()
             val objectiveActive=src.enabled&&hasActiveObjective(db,w.id,referenceAllowed)
+            val control=controlAuthorized(db,w.id)
             val storageAllowed=auto&&storageDecision(db,w.sourceId,w.module)?.acceptable==true
             val allowed=w.members.filter{m->current[m.id]?.let{
                 (m.method!="torrent"||m.destinationModule!=null)&&!it.removed&&(it.explicit||w.explicit||
                     auto&&(eligible(db,w,m,false,preferenceCurrent)||storageAllowed&&(m.destinationModule?:w.module)==w.module)||
-                    objectiveActive&&(m.destinationModule?:w.module)!="Games")
+                    objectiveActive&&(m.destinationModule?:w.module)!="Games"||control&&(m.destinationModule?:w.module)==w.module)
             }==true}
             val missing=allowed.filter{current.getValue(it.id).verified.not()}
             if(missing.isEmpty())return@tx null
@@ -1722,18 +1732,21 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 db.insertOrThrow("claim_members",null,values("token" to token,"member_id" to m.id,
                     "version" to current.getValue(m.id).version,"sha" to sha(m.sha256),"bytes" to m.bytes))
             }
-            Claim(w.copy(members=claimable,completeInventory=w.completeInventory&&claimable.size==w.members.size),src,token,expiry,referenceOnly)
+            val controlOnly=control&&!w.explicit&&claimable.any{!current.getValue(it.id).explicit}
+            Claim(w.copy(members=claimable,completeInventory=w.completeInventory&&claimable.size==w.members.size),src,token,expiry,referenceOnly,controlOnly)
     }
     private fun isCurrent(db:SQLiteDatabase,c:Claim):Boolean=
         query(db,"""SELECT c.token FROM claims c JOIN works w ON w.id=c.work_id
             WHERE c.work_id=? AND c.token=? AND c.expires>? AND c.revision=w.revision AND w.removed=0""",
-            listOf(c.work.id,c.token,System.currentTimeMillis().toString())){it.s("token")}.isNotEmpty()
+            listOf(c.work.id,c.token,System.currentTimeMillis().toString())){it.s("token")}.isNotEmpty()&&
+            (!c.controlOnly||controlObjective(db,c.work.id)?.let{NexusControlDownloadAuthority.facts(it).getString("account")==currentBrowser()}==true)
     fun isCurrent(claim:Claim)=isCurrent(readableDatabase,claim)
     fun refreshClaimAuthority(claim:Claim,recheckPreference:Boolean=true):Boolean {
         val projection=runCatching{if(recheckPreference)updatePreference(claim.work.id)else false}
         val references=recheckCurrentReferences(claim.work.module)
         tx{db->
             fenceObjectiveClaims(db,claim.work.id,claim.work.id in references)
+            if(claim.controlOnly&&!controlAuthorized(db,claim.work.id))db.delete("claims","token=?",arrayOf(claim.token))
             if(projection.isFailure&&isCurrent(db,claim)){
                 val current=work(claim.work.id)?:return@tx
                 val state=states(db,current.id)
@@ -1988,7 +2001,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 WHERE w.module=? AND w.removed=0 AND w.retry_at>?
                 AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0
                     AND (m.method<>'torrent' OR m.destination IS NOT NULL)
-                    AND (w.explicit=1 OR m.explicit=1 OR (s.enabled=1 AND (
+                    AND (w.explicit=1 OR m.explicit=1 OR EXISTS(SELECT 1 FROM objective_works ca JOIN objectives co ON co.id=ca.objective_id
+                    AND co.revision=ca.objective_revision WHERE ca.work_id=w.id AND co.enabled=1 AND co.action='control-exact') OR (s.enabled=1 AND (
                         (w.auto_allowed=1 AND (m.eligible_auto=1 OR (COALESCE(m.destination,w.module)=w.module AND EXISTS(
                             SELECT 1 FROM storage_decisions d WHERE d.source_id=w.source_id AND d.module=w.module
                             AND d.acceptable=1 AND d.account=?))))
@@ -2149,6 +2163,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     fun recordOutputs(claim:Claim,outputs:List<Published>){
         tx{db->
         require(isCurrent(db,claim)&&outputs.isNotEmpty())
+        if(claim.controlOnly)require(controlAuthorized(db,claim.work.id)&&outputs.all{it.receipt.account==currentBrowser()}){"Control request authority or permanent account changed"}
         if(claim.referenceOnly){
             val expected=claim.work.members.single()
             val output=outputs.single()
@@ -2723,7 +2738,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             JOIN works w ON w.id=c.work_id LEFT JOIN sources s ON s.id=w.source_id AND s.module=w.module
             LEFT JOIN members m ON m.work_id=w.id AND m.id=cm.member_id AND m.version=cm.version
             WHERE cm.token=? AND (m.id IS NULL OR m.active=0 OR m.removed=1 OR NOT(
-                w.explicit=1 OR m.explicit=1 OR (COALESCE(s.enabled,0)=1 AND (
+                w.explicit=1 OR m.explicit=1 OR EXISTS(SELECT 1 FROM objective_works ca JOIN objectives co ON co.id=ca.objective_id
+                    AND co.revision=ca.objective_revision WHERE ca.work_id=w.id AND co.enabled=1 AND co.action='control-exact') OR (COALESCE(s.enabled,0)=1 AND (
                     (w.auto_allowed=1 AND (m.eligible_auto=1 OR (COALESCE(m.destination,w.module)=w.module AND EXISTS(
                         SELECT 1 FROM storage_decisions d WHERE d.source_id=w.source_id AND d.module=w.module AND d.acceptable=1 AND d.account=?))))
                     OR (COALESCE(m.destination,w.module)<>'Games' AND EXISTS(
@@ -2731,6 +2747,47 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                         AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND (o.action='maintain' OR (?='yes' AND o.action='current-reference'))))))))
             LIMIT 1""",listOf(token,currentBrowser(),if(referenceAllowed)"yes"else "no")){it.getInt(0)}.isNotEmpty()
         if(unauthorized)db.delete("claims","token=?",arrayOf(token))
+    }
+    /** Exact signed peer requests use a separate objective authority, not
+     * the owner's explicit selection bit or a global removal tombstone. */
+    /** Diagnostics attest persisted native leases/objectives, not that a
+     * worker is actually alive. No provider URLs, paths or account IDs. */
+    internal fun controlBridgeEvidence():JSONObject{
+        val db=readableDatabase
+        val leases=JSONObject();val objectives=JSONObject()
+        for((module,count) in query(db,"SELECT module,COUNT(*) AS n FROM claims WHERE expires>? GROUP BY module",listOf(System.currentTimeMillis().toString())){it.s("module") to it.n("n")})leases.put(module,count)
+        for((module,count) in query(db,"SELECT module,COUNT(*) AS n FROM objectives WHERE enabled=1 GROUP BY module",emptyList()){it.s("module") to it.n("n")})objectives.put(module,count)
+        return JSONObject().put("architecture","native-download-v11").put("durable_leases",leases).put("enabled_objectives",objectives)
+            .put("stored_queue_counts_verified",true).put("live_workers_verified",false)
+    }
+    internal fun controlRequest(id:String):Objective?=objective(readableDatabase,id)?.takeIf{it.action==NexusControlDownloadAuthority.ACTION}
+    internal fun controlRequests():List<Objective> = query(readableDatabase,"SELECT * FROM objectives WHERE action='control-exact' AND enabled=1",emptyList(),::objective)
+    internal fun registerControlRequest(request:Objective):Objective=tx{db->
+        NexusControlDownloadAuthority.facts(request)
+        require(request.enabled&&NexusControlDownloadAuthority.bound(app,request)&&request.module in modules())
+        val prior=objective(db,request.id)
+        if(prior!=null){require(prior.copy(enabled=true)==request){"Signed Control request ID collision"};prior}
+        else{putObjective(db,request);request}
+    }
+    internal fun admitControlWork(request:Objective,source:Source,work:Work)=tx{db->
+        requireCurrentObjective(db,request);require(NexusControlDownloadAuthority.current(app,request))
+        val authority=NexusControlDownloadAuthority.facts(request)
+        require(source.id==NexusControlDownloadAuthority.sourceId(request.id)&&source.module==request.module&&!source.enabled&&
+            source.url==authority.getString("exactWorkUrl")&&json(source.metadata).optBoolean("transient")&&
+            work.id==NexusControlDownloadAuthority.workId(request.id)&&work.sourceId==source.id&&work.module==request.module&&
+            work.completeInventory&&work.members.isNotEmpty()&&!work.explicit&&!work.followed&&!work.required&&
+            work.members.all{it.destinationModule==null||it.destinationModule==request.module})
+        val previous=this.source(db,source.id,source.module)
+        if(previous==null)putSource(db,source)else require(previous==source){"Control source binding changed"}
+        val retained=query(db,"SELECT * FROM works WHERE id=?",listOf(work.id)){this.work(db,it)}.singleOrNull()
+        require(retained==null||retained.copy(explicit=false,score=work.score)==work){"Exact Control work changed after admission"}
+        if(retained==null)putWork(db,work,false)
+        linkObjective(db,work.id,request)
+    }
+    internal fun stopControlRequest(id:String):Boolean=tx{db->
+        val request=objective(db,id)?:return@tx false
+        if(request.action!=NexusControlDownloadAuthority.ACTION||!request.enabled)return@tx false
+        putObjective(db,request.copy(enabled=false));true
     }
     fun objectiveCurrent(expected:Objective):Boolean = expected.enabled&&objective(readableDatabase,expected.id)==expected
     /** Internal one-shot recovery may stop its own objective only if the
@@ -2766,6 +2823,11 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     }
     fun putObjective(objective:Objective)=tx{db->
         require(objective.action!="current-reference"||!objective.enabled&&this.objective(db,objective.id)?.action=="current-reference")
+        val prior=this.objective(db,objective.id)
+        if(objective.action==NexusControlDownloadAuthority.ACTION||objective.id.startsWith("control-browser:")||prior?.action==NexusControlDownloadAuthority.ACTION)
+            require(prior!=null&&prior.action==NexusControlDownloadAuthority.ACTION&&objective==prior.copy(enabled=false)){
+                "Signed Control download is an immutable one-off request; it may only be stopped"
+            }
         putObjective(db,objective)
     }
     private fun putObjective(db:SQLiteDatabase,objective:Objective){

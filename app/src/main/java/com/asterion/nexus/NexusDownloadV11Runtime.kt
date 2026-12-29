@@ -668,6 +668,58 @@ internal object NexusDownloadV11Runtime {
             android.util.Log.w("NexusDownload","Discovery deferred for ${s.id.take(12)}: ${e.javaClass.simpleName}");false
         }
     }
+    /** Exact signed browser intent: observe only the specified work. The
+     * native agent owns all actual retrieval, verification and publication.
+     * Its independent request-scoped authority can be withdrawn without
+     * recording the media as removed or disturbing another user's work. */
+    private fun controlExact(c:Context,objective:NexusDownloadV11Store.Objective,key:String,now:Long,stop:()->Boolean):Boolean{
+        val policy=NexusControlDownloadAuthority;val facts=policy.facts(objective);val p=prefs(c)
+        fun defer(delay:Long){p.edit().putLong(key,System.currentTimeMillis()+delay).apply()}
+        if(!policy.current(c,objective)){defer(60_000L);return false}
+        val workId=policy.workId(objective.id)
+        NexusDownloadV11Store(c).use{store->
+            if(!store.objectiveCurrent(objective))return false
+            val existing=store.work(workId)
+            if(existing!=null){
+                // The exact roster remains immutable for this one-off even
+                // if the publisher subsequently edits its current listing.
+                val state=store.status(workId).state
+                if(state=="complete"||state=="removed"){
+                    if(store.completeObjective(objective)&&state=="removed")policy.note(c,objective.id,"original_removed")
+                    defer(RELEASE_POLL_MS);return true
+                }
+                defer(30_000L);return false
+            }
+        }
+        val url=facts.getString("exactWorkUrl")
+        val source=transient(url,objective.module,URI(url).host.orEmpty()).let{raw->raw.copy(id=policy.sourceId(objective.id),
+            metadata=json(raw.metadata).put("controlRequest",objective.id).toString(),enabled=false)}
+        val liveStop={stop()||Thread.currentThread().isInterrupted||!policy.current(c,objective)||
+            !NexusDownloadV11Store(c).use{it.objectiveCurrent(objective)}}
+        return try{
+            checkActive(liveStop)
+            val observed=adapter(source).discover(c,source,Scope.SEARCH,null,url,liveStop)
+            // No singleton fallback or heuristic similarity may turn a
+            // signed original URL into permission for another work.
+            fun exact(address:String)=policy.sameExact(address,url)
+            val matching=observed.works.filter{w->w.completeInventory&&w.members.isNotEmpty()&&w.module==objective.module&&
+                w.kind!="torrent"&&w.members.all{it.destinationModule==null||it.destinationModule==objective.module}&&
+                (exact(json(w.metadata).optString("workUrl"))||exact(w.identity)||w.members.size==1&&exact(w.members.single().url))}
+            if(matching.size!=1){
+                if(matching.size>1||observed.complete){
+                    if(NexusDownloadV11Store(c).use{it.completeObjective(objective)})
+                        policy.note(c,objective.id,if(matching.size>1)"selection_required" else "exact_original_unresolved")
+                }else{policy.note(c,objective.id,"resolving");defer(60_000L)}
+                return false
+            }
+            val selected=matching.single();val work=selected.copy(id=workId,sourceId=source.id,explicit=false,followed=false,required=false,
+                metadata=json(selected.metadata).put("controlRequest",objective.id).put("controlAccount",facts.getString("account")).toString())
+            checkActive(liveStop)
+            NexusDownloadV11Store(c).use{it.admitControlWork(objective,source,work)}
+            defer(30_000L);true
+        }catch(e:InterruptedException){throw e}catch(_:Exception){defer(60_000L);false}
+    }
+
     /** A recurring acquisition objective may find useful sources beyond the
      * registered catalogue. A search result is not an original; only an
      * adapter's complete observed work can become an eligible acquisition.
@@ -679,6 +731,7 @@ internal object NexusDownloadV11Runtime {
         val probe=transient("https://www.bing.com/",module,"Objective discovery")
         val key=pollKey(probe,Scope.OBJECTIVE,objective.id);val p=prefs(c);val now=System.currentTimeMillis()
         if(now<p.getLong(key,0L))return false
+        if(objective.action==NexusControlDownloadAuthority.ACTION)return controlExact(c,objective,key,now,stop)
         if(objective.action==NexusDownloadV11WatchPolicy.ACTION)return discoveryWatch(c,objective,key,now,stop)
         val term=objectiveTerm(c,objective,key)
         val objectiveMeta=json(objective.metadata)
@@ -1367,7 +1420,7 @@ internal object NexusDownloadV11Runtime {
             // workspace; a newer claimant must not lose its inputs.
             check(store.isCurrent(claim));dir.deleteRecursively()
             val full=store.finish(claim)
-            if(full&&w.module=="Books"&&!claim.referenceOnly){
+            if(full&&w.module=="Books"&&!claim.referenceOnly&&!claim.controlOnly){
                 for(target in NexusDownloadV11Specialist.relatedTargets(w)){
                     val id="related:"+digest(w.identity+"\u0000"+target.module+"\u0000"+target.relation+"\u0000"+target.address)
                     if(store.objectives(target.module).none{it.id==id})store.putObjective(NexusDownloadV11Store.Objective(id,target.module,target.title,
@@ -1376,7 +1429,7 @@ internal object NexusDownloadV11Runtime {
                 }
                 nudge.set(true)
             }
-            if(full&&w.module=="Artworks"&&!claim.referenceOnly){
+            if(full&&w.module=="Artworks"&&!claim.referenceOnly&&!claim.controlOnly){
                 if(runCatching{NexusDownloadV11Artworks.afterOwned(c,claim.source,w,agentStop)}.getOrDefault(false))
                     store.markCompletedMarker(claim.source.id,w.id)
             }

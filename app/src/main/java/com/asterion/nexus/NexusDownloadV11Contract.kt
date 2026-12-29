@@ -23,7 +23,11 @@ internal object NexusDownloadV11Contract {
     data class LedgerKey(val kind:String,val key:String)
     data class LedgerDelta(val epoch:String,val rows:List<LedgerRow>,val removed:List<LedgerKey>)
     data class Page(val works:List<Work>,val nextCursor:String?,val complete:Boolean,
-                    val ledger:List<LedgerDelta> = emptyList())
+                    val ledger:List<LedgerDelta> = emptyList(),
+                    /** Terminal source proof available to a receiving
+                     * specialist before this page commits. Not an active
+                     * continuation unless specialist inventory is unresolved. */
+                    val resumeEvidence:String? = null)
     data class Output(val file:File,val name:String,val mime:String,val module:String,val memberIds:List<String>,
                       val relativePath:String=name,val metadata:String="{}")
     interface Adapter {

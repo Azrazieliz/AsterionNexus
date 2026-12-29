@@ -606,6 +606,7 @@ internal object NexusDownloadV11Web : Adapter {
         // the work key midway through a pending page.
         val declared=card.url
         card.id?.let{data.put("catalogueIdentity",it)}
+        data.put("catalogueLocator",declared)
         val publisherVersion=entities.firstNotNullOfOrNull{opt(it,"version")}
         val edition=publisherVersion?:opt(r,"edition")?:"source-original"
         // A selected publisher's explicit stable work identifier and exact
@@ -829,7 +830,7 @@ internal object NexusDownloadV11Web : Adapter {
         state.put("detailTurns",JSONArray(detailTurns))
         val delta=ledger.finish()
         val complete=opt(state,"next")==null&&ledger.pendingCount==0L&&!blocked
-        return Page(works.filter{scope!=Scope.SEARCH||matchQuery(it,query)},if(complete)null else state.toString(),complete,listOf(delta))
+        return Page(works.filter{scope!=Scope.SEARCH||matchQuery(it,query)},if(complete)null else state.toString(),complete,listOf(delta),if(complete)state.toString()else null)
         }
     }
 
@@ -873,10 +874,11 @@ internal object NexusDownloadV11Web : Adapter {
         val continuation=progress.optJSONObject(section)?.let{opt(it,"cursor")}
         val scoped=source.copy(metadata=JSONObject(source.metadata).apply{remove("entryUrls");put("entryUrl",section)}.toString())
         val page=discoverSection(context,scoped,scope,continuation,query,stop)
-        progress.put(section,JSONObject().put("cursor",page.nextCursor?:JSONObject.NULL).put("complete",page.complete))
+        progress.put(section,JSONObject().put("cursor",page.nextCursor?:page.resumeEvidence?:JSONObject.NULL).put("complete",page.complete))
         state.put("lastSection",section)
         val complete=sections.all{progress.optJSONObject(it)?.optBoolean("complete")==true}
-        return Page(page.works,if(complete&&scope!=Scope.HISTORY)null else state.toString(),complete,page.ledger)
+        return Page(page.works,if(complete&&scope!=Scope.HISTORY)null else state.toString(),complete,page.ledger,
+            if(complete)state.toString()else null)
     }
 
     private fun discoverSection(context:Context,source:Source,scope:Scope,cursor:String?,query:String?,stop:()->Boolean):Page{
@@ -1059,7 +1061,7 @@ internal object NexusDownloadV11Web : Adapter {
             .put("declaredTotal",declaredTotal?:JSONObject.NULL).put("totalConflict",totalConflict)
         val delta=ledger.finish()
         val complete=opt(state,"next")==null&&ledger.pendingCount==0L&&!listingBlocked
-        return Page(workRows.values.filter{scope!=Scope.SEARCH||exactSelection!=null||matchQuery(it,query)},if(complete)null else state.toString(),complete,listOf(delta))
+        return Page(workRows.values.filter{scope!=Scope.SEARCH||exactSelection!=null||matchQuery(it,query)},if(complete)null else state.toString(),complete,listOf(delta),if(complete)state.toString()else null)
         }
     }
 
@@ -1076,7 +1078,7 @@ internal object NexusDownloadV11Web : Adapter {
             val selectedCursor=opt(entry,"cursor")?:return page
             val updated=acceptSpecialistCompletion(Page(page.works,selectedCursor,false,page.ledger),completedUrls)
             if(updated.nextCursor==selectedCursor)return page
-            entry.put("cursor",updated.nextCursor?:JSONObject.NULL).put("complete",updated.complete)
+            entry.put("cursor",updated.nextCursor?:updated.resumeEvidence?:JSONObject.NULL).put("complete",updated.complete)
             // We cannot independently infer whether the complete current
             // source roster has additional unvisited sections. The next
             // ordinary discovery pass will close the wrapper when all end.
@@ -1098,7 +1100,7 @@ internal object NexusDownloadV11Web : Adapter {
             state.put("detailTurns",JSONArray((0 until turns.length()).map(turns::getString).filterNot{it in completedKeys}))
             val complete=opt(state,"next")==null&&count==0L
             return page.copy(nextCursor=if(complete)null else state.toString(),complete=complete,
-                ledger=page.ledger.map{if(it.epoch==epoch)updated else it})
+                ledger=page.ledger.map{if(it.epoch==epoch)updated else it},resumeEvidence=if(complete)state.toString()else null)
         }
         if(!state.has("pending")||!state.has("binding"))return page
         val rows=state.getJSONArray("pending")
@@ -1110,7 +1112,50 @@ internal object NexusDownloadV11Web : Adapter {
         entries.filter{it.getString("url") in completedUrls}.forEach{resolved.add(digest(it.getString("url")))}
         state.put("resolvedCards",JSONArray(resolved.toList())).put("pending",pending)
         val complete=opt(state,"next")==null&&pending.length()==0
-        return page.copy(nextCursor=if(complete)null else state.toString(),complete=complete)
+        return page.copy(nextCursor=if(complete)null else state.toString(),complete=complete,resumeEvidence=if(complete)state.toString()else null)
+    }
+
+    /** A generic attachment roster can be physically complete while its
+     * receiving specialist finds a missing book-volume, incompatible game
+     * dependency or unresolved recording identity. Keep its exact observed
+     * card pending instead of losing it at the end of source history. */
+    internal fun reopenSpecialistFailures(page:Page,failed:List<Work>):Page{
+        if(failed.isEmpty())return page
+        val cursor=page.nextCursor?:page.resumeEvidence?:return page.copy(complete=false)
+        val state=runCatching{JSONObject(cursor)}.getOrNull()?:return page.copy(complete=false)
+        if(state.optString("schema")=="nexus-web-sections/1"){
+            val sections=state.optJSONObject("sections")?:return page.copy(complete=false)
+            val chosen=opt(state,"lastSection")?:return page.copy(complete=false)
+            val entry=sections.optJSONObject(chosen)?:return page.copy(complete=false)
+            val child=opt(entry,"cursor")?:return page.copy(complete=false)
+            val reopened=reopenSpecialistFailures(Page(page.works,child,false,page.ledger),failed)
+            entry.put("cursor",reopened.nextCursor?:child).put("complete",false)
+            return page.copy(nextCursor=state.toString(),complete=false,ledger=reopened.ledger,resumeEvidence=null)
+        }
+        val epoch=state.optString("ledgerEpoch")
+        val delta=page.ledger.singleOrNull{it.epoch==epoch}?:return page.copy(complete=false)
+        val rows=delta.rows.toMutableList()
+        val removed=delta.removed.toMutableSet()
+        var pending=state.getLong("pendingCount")
+        var seq=state.getLong("ledgerSequence")
+        for(work in failed){
+            val data=JSONObject(work.metadata)
+            val url=data.optString("catalogueLocator").ifBlank{data.optString("workUrl")}
+            if(!safe(url))continue
+            val resolved=digest(url)
+            val found=rows.indexOfFirst{it.kind=="resolvedCards"&&it.key==resolved}
+            if(found<0)continue
+            rows.removeAt(found);removed+=NexusDownloadV11Contract.LedgerKey("resolvedCards",resolved)
+            removed.remove(NexusDownloadV11Contract.LedgerKey("pending",url))
+            val card=JSONObject().put("url",url).put("title",work.title)
+                .put("id",data.optString("catalogueIdentity")).put("cover",data.optString("cover"))
+            seq=Math.addExact(seq,1L);pending=Math.addExact(pending,1L)
+            rows+=NexusDownloadV11Contract.LedgerRow("pending",url,card.toString(),seq,System.currentTimeMillis()+60_000L)
+        }
+        state.put("ledgerSequence",seq).put("pendingCount",pending)
+        val changed=delta.copy(rows=rows,removed=removed.toList())
+        return page.copy(nextCursor=state.toString(),complete=false,
+            ledger=page.ledger.map{if(it.epoch==epoch)changed else it},resumeEvidence=null)
     }
 
     private fun currentLocator(context:Context,source:Source,member:Member,stop:()->Boolean):String{
