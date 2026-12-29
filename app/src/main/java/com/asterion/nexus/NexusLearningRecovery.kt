@@ -45,8 +45,10 @@ internal object NexusLearningRecovery {
             receipt.getBoolean("historicalParameterValuesPreserved")&&!receipt.getBoolean("complete")&&
             !receipt.getBoolean("accepted")&&!receipt.getBoolean("empiricallyQualified"))
         val portable=receipt.getBoolean("optimizerHistoryPreserved")
-        require(receipt.getString("recoveryClass")==if(portable)"verified-embedded-weights-exact-optimizer"
-            else "verified-embedded-weights-new-optimizer")
+        val composite=receipt.getJSONArray("sourceLineage").optJSONObject(0)?.has("voiceAcousticSuccessor")==true
+        require(receipt.getString("recoveryClass")==if(composite&&portable)"verified-composite-voice-exact-optimizer"
+            else if(portable)"verified-embedded-weights-exact-optimizer" else "verified-embedded-weights-new-optimizer")
+        if(composite)require(portable&&receipt.getString("profile")=="E06")
         if(portable)reenrollment(receipt.getJSONObject("reenrollment"),receipt.getJSONArray("sourceLineage").getJSONObject(0))
         return portable
     }
@@ -59,7 +61,6 @@ internal object NexusLearningRecovery {
         return portable
     }
     fun recover(c:Context,profile:String,job:String,spans:File,enrolledKey:PublicKey,maximum:Long,signal:CancellationSignal):ByteArray{
-        NexusCreatorSpans.review(c,profile,job,maximum,signal)
         val current=checkNotNull(NexusIntegratedExecutables.current(c,profile,signal)){
             "No authenticated embedded learned edition is available for recovery"
         }
@@ -68,6 +69,22 @@ internal object NexusLearningRecovery {
         val expected=File(File(base,job),"spans")
         require(NexusCorpusProtocol.uuid.matches(job)&&spans==expected&&spans.canonicalFile==expected)
         require(spans.isDirectory||spans.mkdirs()||spans.isDirectory)
+        val composite=profile=="E06"&&NexusIntegratedExecutables.operationalJournal(c,profile)?.has("voiceAcousticSuccessor")==true
+        if(composite){
+            // Exact local two-journal continuation. The native operation
+            // independently validates and shares both row banks under the
+            // target storage grant; do not silently reset moments from a
+            // single embedded file if its second authority is unavailable.
+            val actual=origin(c,current,signal)
+            val raw=NexusCreatorTraining.recoverVoiceSuccessor(c,current,actual,job,spans,enrolledKey,maximum,signal)
+            val receipt=NexusJournalWire.decode(raw,NexusJournalWire.progress)
+            require(requireReceipt(receipt)&&receipt.getString("sourceRevision")==current.binding.revision&&
+                receipt.getString("job")==job&&receipt.getLong("maximumStorageBytes")==maximum)
+            NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,job,maximum,signal)
+            NexusIntegratedExecutables.recoveredOrigin(c,current.binding,receipt,signal)
+            return raw
+        }
+        NexusCreatorSpans.review(c,profile,job,maximum,signal)
         val portable=NexusPortableLearning.prepare(c,current,job,spans,enrolledKey,maximum,signal)
         if(portable==null)NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,job,maximum,signal)
         val grant=JSONObject().put("schema",if(portable==null)"asterion.embedded-learning-recovery-grant/1"

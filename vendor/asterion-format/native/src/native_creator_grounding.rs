@@ -855,7 +855,11 @@ fn ground_authored_motion_policy(decoded:&Value,context:&Value,composed:bool,b:&
         let receipt=if composed{crate::native_program::creator_semantics::enact_composed_motion(&mut candidate,context,b,c)?}else{crate::native_program::creator_semantics::enact_authored_motion(&mut candidate,context,b,c)?};
         if matches!(receipt["state"].as_str(),Some("source-derived-owned-finite-operation"|"source-derived-owned-composed-operation")){
             let raw=row["value"].take();let tree=creator_tree::type_proposal(&candidate)?;
-            row["preEnactmentTree"]=raw;row["value"]=tree;
+            // Preserve the actual earliest decode if an independently
+            // source-derived bridge was already completed before motion
+            // enactment. Do not retain native additions as model targets.
+            if row.get("preEnactmentTree").is_none(){row["preEnactmentTree"]=raw;}
+            row["value"]=tree;
         }
         if receipt.is_object(){row["authoredMotionEnactment"]=receipt;}
     }Ok(out)

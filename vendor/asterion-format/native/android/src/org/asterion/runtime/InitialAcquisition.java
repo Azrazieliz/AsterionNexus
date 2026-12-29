@@ -396,6 +396,33 @@ public final class InitialAcquisition {
         return voiceSuccessor(fullRequest,fullSignature,fullCheckpoint,fullProof,fullRoot,fullMaximum,
                 acousticRequest,acousticSignature,acousticCheckpoint,acousticProof,acousticRoot,acousticMaximum,key,namespace,epoch,0,null,plan);
     }
+    /** Materialize the exact composite masters + both Adam moments under
+     * an isolated fresh job. The result is a signed warm origin candidate,
+     * not a historical completed full acquisition. */
+    public static byte[] recoverVoiceSuccessorStored(byte[] fullRequest,byte[] fullSignature,byte[] fullCheckpoint,byte[] fullProof,
+            File fullRoot,long fullMaximum,byte[] acousticRequest,byte[] acousticSignature,byte[] acousticCheckpoint,byte[] acousticProof,
+            File acousticRoot,long acousticMaximum,PublicKey key,File target,long maximum,String job,String namespace,String revision,String model) throws IOException {
+        if(fullRoot==null||acousticRoot==null||target==null||!fullRoot.isAbsolute()||!acousticRoot.isAbsolute()||!target.isAbsolute()||
+                !fullRoot.equals(fullRoot.getCanonicalFile())||!acousticRoot.equals(acousticRoot.getCanonicalFile())||
+                !target.equals(target.getCanonicalFile())||!fullRoot.isDirectory()||!acousticRoot.isDirectory()||!target.isDirectory()||
+                target.equals(fullRoot)||target.equals(acousticRoot)||fullRoot.equals(acousticRoot)||maximum< (4L<<20)||
+                maximum>9_007_199_254_740_991L||job==null||namespace==null||revision==null||model==null)
+            throw new IOException("E_PERMISSION: isolated exact composite Voice recovery work required");
+        try{
+            byte[] signer=fingerprint(key);
+            byte[] f=checked(fullRequest,fullSignature,requestLimit(),key),z=checked(fullCheckpoint,fullProof,progressLimit(),key);
+            byte[] a=checked(acousticRequest,acousticSignature,requestLimit(),key),b=checked(acousticCheckpoint,acousticProof,progressLimit(),key);
+            admitCopy(f.length+z.length+a.length+b.length);
+            System.loadLibrary("asterion_store");
+            return voiceSuccessorRecovery0(f,z,fullRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8),fullMaximum,
+                a,b,acousticRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8),acousticMaximum,signer,
+                target.getAbsolutePath().getBytes(StandardCharsets.UTF_8),maximum,job.getBytes(StandardCharsets.UTF_8),
+                namespace.getBytes(StandardCharsets.UTF_8),revision.getBytes(StandardCharsets.UTF_8),model.getBytes(StandardCharsets.UTF_8));
+        }catch(GeneralSecurityException ex){throw new IOException("E_PERMISSION: exact composite Voice recovery enrollment",ex);}
+    }
+    private static native byte[] voiceSuccessorRecovery0(byte[] full,byte[] fullCheckpoint,byte[] fullPath,long fullMaximum,
+            byte[] acoustic,byte[] acousticCheckpoint,byte[] acousticPath,long acousticMaximum,byte[] signer,byte[] target,long maximum,
+            byte[] job,byte[] namespace,byte[] revision,byte[] model);
     private static native byte[] voiceSuccessor0(byte[] full,byte[] fullCheckpoint,byte[] fullPath,long fullMaximum,
             byte[] acoustic,byte[] acousticCheckpoint,byte[] acousticPath,long acousticMaximum,byte[] signer,
             byte[] namespace,long epoch,long maximum,java.io.OutputStream pack,byte[] verificationPlan);

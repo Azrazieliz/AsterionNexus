@@ -157,7 +157,99 @@ fn derive(full:&mut Reopened,donor:&Acoustic,journal:JournalBudget,b:&mut Budget
     Ok(selected)
 }
 
-enum Action{Inspect,Lower{namespace:String,epoch:u64,maximum:u64},Verify{namespace:String,epoch:u64,plan:Vec<u8>}}
+/// A distinct warm bank in a new private learning job. The exact source
+/// rows are shared by content address; fallback copies are bounded and
+/// independently verified. No full cursor or new supervision is copied.
+fn materialize(full:&Reopened,donor:&Acoustic,selected:&BTreeSet<String>,target:&Grant,job:&str,
+    namespace:&str,revision:&str,model:&str,journal:JournalBudget,b:&mut Budget<'_>,c:&AtomicBool)->Result<Vec<u8>>{
+    use std::io::Write;
+    use crate::native_session::acquisition_storage;
+    let namespace:crate::neutral::NamespaceId=namespace.parse()?;
+    let revision:Digest=revision.parse()?;
+    let model:Digest=model.parse()?;
+    let _:crate::neutral::NamespaceId=job.parse()?;
+    if model.to_string()!=full.row["modelRevision"]||revision==Digest::default()||target.verify||
+        job==full.request["job"]||job==donor.request["job"]||namespace.to_string()==job||
+        target.root.parent().and_then(|p|p.parent())!=full.work.root.parent().and_then(|p|p.parent()){
+        return Err("E_SCOPE: exact separately signed candidate and distinct private continuation work".into())
+    }
+    let work=target.open(&json!({"job":job}),b)?;
+    let full_rows=full.proof["checkpoint"]["parameters"].as_object().ok_or("E_MODEL: full Voice source rows")?;
+    let donor_rows=donor.proof["checkpoint"]["parameters"].as_object().ok_or("E_MODEL: acoustic source rows")?;
+    let mut rows=serde_json::Map::new();
+    let mut refs=BTreeMap::<String,(&Work,&Value)>::new();
+    for(name,original) in full_rows{
+        b.branch()?;
+        let (source,row)=if selected.contains(name){(&donor.work,donor_rows.get(name).ok_or("E_MODEL: selected acoustic row")?)}else{(&full.work,original)};
+        for slot in ["tensor","first","second"]{
+            for reference in row[slot]["nativeSpans"].as_array().ok_or("E_INTEGRITY: complete merged numerical slot")?{
+                b.branch()?;
+                let key=operative::field(reference,"sha256")?.to_owned();
+                if let Some((_,other))=refs.get(&key){if *other!=reference{return Err("E_INTEGRITY: composite native page alias".into());}}
+                else{refs.insert(key,(source,reference));}
+            }
+        }
+        rows.insert(name.clone(),row.clone());
+    }
+    let mut footprint=work.storage_footprint(b)?.bytes;
+    // The logical grant covers all pages even if they can share one inode.
+    for (source,reference) in refs.values(){
+        b.branch()?;
+        let destination=span_path(&work.root,reference)?;
+        let count=reference["bytes"].as_u64().ok_or("E_TYPE: composite page extent")?;
+        if destination.exists(){
+            let info=fs::symlink_metadata(&destination)?;
+            if !info.file_type().is_file()||info.len()!=count{return Err("E_INTEGRITY: existing composite page extent".into())}
+            continue;
+        }
+        footprint=footprint.checked_add(count).filter(|n|*n<=work.storage).ok_or("E_RESOURCE_EXHAUSTED: exact composite work storage")?;
+        let path=span_path(&source.root,reference)?;
+        if acquisition_storage::shareable_span(&path,count)?&&fs::hard_link(&path,&destination).is_ok(){continue}
+        #[cfg(target_os="android")]
+        {let free=fs2::available_space(&work.root)?;
+            if count>free.saturating_sub((64u64<<20).max(free/20)){return Err("E_RESOURCE_EXHAUSTED: composite fallback reaches phone reserve".into());}}
+        let mut input=File::open(&path)?;
+        let mut stage=tempfile::NamedTempFile::new_in(&work.root)?;
+        let mut buffer=[0u8;65536];let mut left=count;
+        while left>0{
+            let n=left.min(buffer.len()as u64)as usize;
+            b.charge(n as u64*2,n as u64)?;
+            input.read_exact(&mut buffer[..n])?;
+            stage.write_all(&buffer[..n])?;left-=n as u64;
+        }
+        if input.read(&mut buffer[..1])?!=0{return Err("E_INTEGRITY: composite fallback source extent changed".into())}
+        stage.as_file().sync_all()?;
+        stage.persist_noclobber(&destination).map_err(|e|e.error)?;
+        // Immutable host-private acquisition page; later verification
+        // does not rely on its name or permissions alone.
+        let mut permissions=fs::metadata(&destination)?.permissions();permissions.set_readonly(true);
+        fs::set_permissions(&destination,permissions)?;
+    }
+    let warm=json!({"parameters":rows});
+    acquisition_storage::verify_retained_checkpoint(&work.root,&warm,b)?;
+    File::open(&work.root)?.sync_all()?;
+    let lineage=&full.row["manifest"]["lineage"];
+    let anchor=&lineage[0];
+    let mut proposal=full.request["proposal"].clone();
+    let tokenizer=proposal["architecture"]["source"]["ownedAssets"]["tokenizer"].clone();
+    proposal["architecture"]["source"]["ownedAssets"]=if tokenizer.is_null(){json!({})}else{json!({"tokenizer":tokenizer})};
+    let receipt=json!({"schema":"asterion.embedded-learning-recovery/1","job":job,"profile":"E06","sourceNamespace":namespace.to_string(),
+        "sourceRevision":revision.to_string(),"modelRevision":model.to_string(),"sourceLineage":lineage,
+        "sourceEvidence":full.row["manifest"]["evidence_roots"],"sourceParameterAcquisition":full.row["manifest"]["parameter_acquisition"],
+        "proposal":proposal,"parameters":warm["parameters"],"maximumStorageBytes":target.maximum,
+        "recoveryClass":super::super::portable_recovery::VOICE_COMPOSITE_CLASS,
+        "optimizerHistoryPreserved":true,"historicalParameterValuesPreserved":true,
+        "optimizer":full.checked.program["policy"]["optimizer"],"historicalApprovalUtf8":null,
+        "reenrollment":{"schema":super::super::portable_recovery::REENROLLMENT,"historicalSignerSha256":anchor["signerSha256"],
+            "enrolledSignerSha256":anchor["signerSha256"],"requestSha256":anchor["requestSha256"],"checkpointSha256":anchor["checkpointSha256"],
+            "historicalJob":anchor["job"],"historicalSteps":full.proof["checkpoint"]["step"],"approvalBinding":anchor["approvalBinding"],
+            "approvalScopeAvailable":false,"approvalScopeSha256":null,"historicalSourceAccessAuthorized":false,"historicalCompletionCopied":false},
+        "empiricallyQualified":false,"accepted":false,"complete":false});
+    document(&receipt,journal.progress,b,c)
+}
+
+enum Action{Inspect,Lower{namespace:String,epoch:u64,maximum:u64},Verify{namespace:String,epoch:u64,plan:Vec<u8>},
+    Recover{target:Grant,job:String,namespace:String,revision:String,model:String}}
 fn run(full_raw:&[u8],full_progress:&[u8],full_grant:&Grant,donor_raw:&[u8],donor_progress:&[u8],donor_grant:&Grant,key:Digest,
     memory:u64,journal:JournalBudget,action:Action,sink:&mut dyn FnMut(&[u8])->Result<()>)->Result<Vec<u8>>{
     if full_grant.root==donor_grant.root||full_grant.root.parent().and_then(|p|p.parent())!=donor_grant.root.parent().and_then(|p|p.parent()){
@@ -173,6 +265,7 @@ fn run(full_raw:&[u8],full_progress:&[u8],full_grant:&Grant,donor_raw:&[u8],dono
     let selected=derive(&mut full,&donor,journal,&mut b,&c)?;
     match action{
         Action::Inspect=>document(&full.row,journal.progress,&mut b,&c),
+        Action::Recover{target,job,namespace,revision,model}=>materialize(&full,&donor,&selected,&target,&job,&namespace,&revision,&model,journal,&mut b,&c),
         Action::Lower{namespace,epoch,maximum}=>bootstrap_lower::compile_voice_successor(
             bootstrap_lower::Acquired{request:&full.request,proof:&full.proof,registry:&full.row,work:&full.work},
             bootstrap_lower::VoiceOverlay{proof:&donor.proof,work:&donor.work,selected:&selected},&namespace,epoch,maximum,sink,&mut b,&c),
@@ -230,6 +323,46 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_voiceSuccess
         Ok(Ok(reply))=>reply,
         failed=>{
             let message=match failed{Ok(Err(e))=>e.to_string(),_=>"E_INTERNAL: Voice successor failed".into()};
+            if !env.exception_check().unwrap_or(true){
+                #[cfg(target_os="android")]
+                crate::android::report_diagnostic(&mut env,&message);
+                #[cfg(not(target_os="android"))]
+                {let _=env.throw_new("java/io/IOException",message);}
+            }
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_voiceSuccessorRecovery0(
+    mut env:JNIEnv,_:JClass,full:JByteArray,full_progress:JByteArray,full_path:JByteArray,full_max:jlong,
+    donor:JByteArray,donor_progress:JByteArray,donor_path:JByteArray,donor_max:jlong,key:JByteArray,
+    target:JByteArray,target_max:jlong,job:JByteArray,namespace:JByteArray,revision:JByteArray,model:JByteArray)->jbyteArray{
+    let result=catch_unwind(AssertUnwindSafe(||->Result<jbyteArray>{
+        let admission=host::begin_learning_admission()?;
+        let journal=JournalBudget::jni(&mut env,admission.memory_limit())?;
+        let bytes=|a:&JByteArray,lo:usize,hi:usize|->Result<Vec<u8>>{
+            if !(lo..=hi).contains(&(env.get_array_length(a)? as usize)){return Err("E_LIMIT: exact Voice recovery envelope".into())}
+            Ok(env.convert_byte_array(a)?)
+        };
+        let full=bytes(&full,1,journal.request)?;let full_progress=bytes(&full_progress,1,journal.progress)?;
+        let donor=bytes(&donor,1,journal.request)?;let donor_progress=bytes(&donor_progress,1,journal.progress)?;
+        let key=Digest(bytes(&key,32,32)?.try_into().map_err(|_|"E_TYPE: enrolled host key digest")?);
+        let full_grant=Grant{root:String::from_utf8(bytes(&full_path,1,4096)?)?.into(),maximum:u64::try_from(full_max)?,verify:true};
+        let donor_grant=Grant{root:String::from_utf8(bytes(&donor_path,1,4096)?)?.into(),maximum:u64::try_from(donor_max)?,verify:true};
+        let action=Action::Recover{target:Grant{root:String::from_utf8(bytes(&target,1,4096)?)?.into(),maximum:u64::try_from(target_max)?,verify:false},
+            job:String::from_utf8(bytes(&job,36,36)?)?,namespace:String::from_utf8(bytes(&namespace,36,36)?)?,
+            revision:String::from_utf8(bytes(&revision,64,64)?)?,model:String::from_utf8(bytes(&model,64,64)?)?};
+        let memory=journal.available(learning_memory(admission.memory_limit()),&[full.len(),full_progress.len(),donor.len(),donor_progress.len()],0)?;
+        let reply=run(&full,&full_progress,&full_grant,&donor,&donor_progress,&donor_grant,key,memory,journal,action,&mut |_|Ok(()))?;
+        JournalBudget::admit_reply(&mut env,reply.len())?;
+        Ok(env.byte_array_from_slice(&reply)?.into_raw())
+    }));
+    match result{
+        Ok(Ok(reply))=>reply,
+        failed=>{
+            let message=match failed{Ok(Err(e))=>e.to_string(),_=>"E_INTERNAL: composite Voice recovery failed".into()};
             if !env.exception_check().unwrap_or(true){
                 #[cfg(target_os="android")]
                 crate::android::report_diagnostic(&mut env,&message);

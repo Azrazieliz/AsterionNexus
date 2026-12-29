@@ -5,6 +5,7 @@ use super::*;
 use crate::native_session::{acquisition_storage,learning_cycle::Work};
 
 pub(super) const CLASS:&str="verified-embedded-weights-exact-optimizer";
+pub(super) const VOICE_COMPOSITE_CLASS:&str="verified-composite-voice-exact-optimizer";
 pub(super) const BASE:&str="asterion.native-portable-recovery-base/1";
 pub(super) const REENROLLMENT:&str="asterion.historical-optimizer-reenrollment/1";
 
@@ -149,6 +150,19 @@ pub(super) fn check_base(base:&Value,request:&Value,signer:&Value)->Result<()>{
     let rows=base["parameters"].as_object().ok_or("E_TYPE: portable parameter origins")?;
     let history=base["sourceParameterAcquisition"].as_object().ok_or("E_TYPE: portable acquired history")?;
     if rows.len()!=catalog.len()||history.len()!=rows.len(){return Err("E_INTEGRITY: portable parameter origin coverage".into())}
+    let acoustic=base["sourceLineage"][0].get("voiceAcousticSuccessor");
+    if let Some(lineage)=acoustic{
+        let selected=lineage["replacedRows"].as_object().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: composite Voice selected parameter origins")?;
+        if request["profile"]!="E06"||lineage["schema"]!="asterion.e06-acoustic-successor/1"||
+            lineage["allOtherRows"]!="exact-full-incumbent"||lineage["mergedCheckpointCreated"]!=false||
+            lineage["fullIndependentComparisonRequired"]!=true||lineage["qualityAccepted"]!=false||
+            lineage["incumbent"]["requestSha256"]!=base["sourceLineage"][0]["requestSha256"]||
+            lineage["incumbent"]["checkpointSha256"]!=base["sourceLineage"][0]["checkpointSha256"]||
+            selected.iter().any(|(wire,pin)|rows.get(wire).is_none_or(|row|
+                row["tensorSha256"]!=pin["tensor"]||row["firstSha256"]!=pin["first"]||row["secondSha256"]!=pin["second"]||row["step"]!=pin["updates"])){
+            return Err("E_INTEGRITY: exact composite Voice optimizer row provenance".into());
+        }
+    }
     for (wire,row) in rows{
         exact(row,&["origin","step","acquisition","tensorSha256","firstSha256","secondSha256"])?;
         let owned=wire.strip_prefix("parameter/").ok_or("E_MODEL: portable canonical parameter")?;
@@ -164,12 +178,15 @@ pub(super) fn check_base(base:&Value,request:&Value,signer:&Value)->Result<()>{
 
 pub(super) fn prepare(receipt:&Value,raw:&[u8],request:&Value,checked:&owned_graph::Checked,signer:&str,
     work:&Work,initial:bool,b:&mut Budget<'_>)->Result<(Value,Value)>{
-    if receipt["schema"]!="asterion.embedded-learning-recovery/1"||receipt["recoveryClass"]!=CLASS||
+    if receipt["schema"]!="asterion.embedded-learning-recovery/1"||!matches!(receipt["recoveryClass"].as_str(),Some(CLASS|VOICE_COMPOSITE_CLASS))||
         receipt["job"]!=request["job"]||receipt["profile"]!=request["profile"]||
         receipt["maximumStorageBytes"]!=request["authority"]["maximumStorageBytes"]||receipt["maximumStorageBytes"]!=work.storage||
         receipt["optimizerHistoryPreserved"]!=true||receipt["historicalParameterValuesPreserved"]!=true||
         receipt["accepted"]!=false||receipt["complete"]!=false||receipt["empiricallyQualified"]!=false{
         return Err("E_PERMISSION: separately verified exact portable optimizer receipt required".into())
+    }
+    if (receipt["recoveryClass"]==VOICE_COMPOSITE_CLASS)!=receipt["sourceLineage"][0].get("voiceAcousticSuccessor").is_some(){
+        return Err("E_INTEGRITY: exact dual-journal Voice recovery class required".into())
     }
     if !super::recovery::same_representation(&receipt["proposal"]["architecture"],&request["proposal"]["architecture"])||
         !refinement::same_moment_dynamics(&receipt["optimizer"],&checked.program["policy"]["optimizer"]){

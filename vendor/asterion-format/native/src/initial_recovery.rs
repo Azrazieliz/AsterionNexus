@@ -50,7 +50,7 @@ pub(super) fn check_base(base:&Value,request:&Value,signer:&Value)->Result<()>{
 
 pub(super) fn prepare(raw:&[u8],request:&Value,checked:&owned_graph::Checked,signer:&str,work:&Work,initial:bool,b:&mut Budget<'_>)->Result<(Value,Value)>{
     let receipt=parse(raw,b)?;
-    if receipt["recoveryClass"]==super::portable_recovery::CLASS{
+    if matches!(receipt["recoveryClass"].as_str(),Some(super::portable_recovery::CLASS|super::portable_recovery::VOICE_COMPOSITE_CLASS)){
         return super::portable_recovery::prepare(&receipt,raw,request,checked,signer,work,initial,b)
     }
     if receipt["schema"]!="asterion.embedded-learning-recovery/1"||receipt["job"]!=request["job"]||

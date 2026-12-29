@@ -2161,6 +2161,17 @@ internal object NexusIntegratedExecutables {
         require(p.uuid.matches(job) && phase in setOf("running", "paused", "interrupted", "failed", "learned"))
         locked(c, profile) { directory ->
             val identity = state(directory, profile)
+            // A private dual-parent Voice is deliberately not activatable
+            // until its compositional recovery and independent evaluation
+            // are established. Do not let that intermediate experimental
+            // candidate indefinitely block a new authorized full lesson.
+            if(profile=="E06"&&phase=="running"){
+                val waiting=identity.optJSONArray("candidates")?:JSONArray()
+                val composite=(0 until waiting.length()).map{waiting.getString(it)}.filter{sha->
+                    read(File(directory,"$sha.json")).optJSONObject("journal")?.has("voiceAcousticSuccessor")==true
+                }
+                for(sha in composite)retire(directory,identity,revision(directory,sha,profile).binding)
+            }
             val prior = identity.optJSONObject("learning")
             if(phase=="running")require((identity.optJSONArray("candidates")?.length()?:0)==0&&prior?.optString("state")!="learned"){
                 "Finish preparing and reviewing the retained candidate before starting another refinement."

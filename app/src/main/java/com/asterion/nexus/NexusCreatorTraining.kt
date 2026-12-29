@@ -359,7 +359,7 @@ internal object NexusCreatorTraining {
                 it.json().getLong("maximumStorageBytes")==maximum)}}
             if(staged(0)!=null||!NexusIntegratedExecutables.hasRetainedState(c,profile))return null
             val prior=NexusIntegratedExecutables.operationalJournal(c,profile)
-            if(prior!=null){
+            if(prior!=null&&!prior.has("voiceAcousticSuccessor")){
                 val intact=try{
                     val origin=if(prior.optBoolean("weightsOnly"))weightParent(c,prior.getString("job"),profile,null,signal)
                         else fullTerminal(c,prior.getString("job"),profile,signal)
@@ -1561,7 +1561,8 @@ internal object NexusCreatorTraining {
         }
         authorize()
         val parentCapacity=if(route.profile=="E09")creatorParentCapacityForReview(c,id,signal)else null
-        if(resumed==null)NexusCreatorSpans.review(c,route.profile,id,maximum,signal,parentCapacity)
+        val composite=route.profile=="E06"&&NexusIntegratedExecutables.operationalJournal(c,"E06")?.has("voiceAcousticSuccessor")==true
+        if(resumed==null&&!composite)NexusCreatorSpans.review(c,route.profile,id,maximum,signal,parentCapacity)
         val drafts = NexusCreatorDrafts(c, id)
         return drafts.exclusive {
             val journal = Journal(c,id,full=route,signal=signal)
@@ -2277,6 +2278,45 @@ internal object NexusCreatorTraining {
             val count=holdout.getJSONArray("samples").length()
             require(it.getJSONArray("after").length()==count&&
                 it.getJSONArray("before").length()==if(holdout.optString("comparisonMode")=="retained-model-only/1")0 else count)
+        }
+    }
+
+    internal fun recoverVoiceSuccessor(c:Context,current:NexusIntegratedExecutables.Revision,origin:JSONObject,job:String,
+        spans:File,enrolled:java.security.PublicKey,maximum:Long,signal:CancellationSignal):ByteArray{
+        require(current.binding.profile=="E06"&&p.uuid.matches(job))
+        val lineage=origin.getJSONArray("lineage").getJSONObject(0).getJSONObject("voiceAcousticSuccessor")
+        val incumbent=lineage.getJSONObject("incumbent");val component=lineage.getJSONObject("component")
+        val fullId=incumbent.getString("job");val donorId=component.getString("job")
+        require(setOf(fullId,donorId,job).size==3)
+        val jobs=listOf(fullId,donorId).sorted()
+        fun <T> leased(i:Int,action:()->T):T=if(i==jobs.size)action()else NexusCreatorDrafts(c,jobs[i]).exclusive{leased(i+1,action)}
+        return leased(0){
+            signal.throwIfCanceled()
+            val full=Journal(c,fullId,full=checkNotNull(NexusFullAcquisition.route("E06")),signal=signal)
+            val a=full.read(0);val step=checkNotNull(NexusGenesisInput.terminal(a.json(),fullId,"E06"))
+            val z=full.enrolledTerminal(step)
+            val donor=Journal(c,donorId,signal=signal);val d=donor.read(0);val w=donor.enrolledTerminal(STEPS)
+            require(full.head()==step&&donor.head()==STEPS&&sha(a.raw)==incumbent.getString("requestSha256")&&sha(z.raw)==incumbent.getString("checkpointSha256")&&
+                sha(d.raw)==component.getString("requestSha256")&&sha(w.raw)==component.getString("checkpointSha256"))
+            require(enrolled.encoded.contentEquals(full.publicKey().encoded)&&enrolled.encoded.contentEquals(donor.publicKey().encoded))
+            val byte=ByteArray::class.java;val long=java.lang.Long.TYPE
+            val types=arrayOf(byte,byte,byte,byte,File::class.java,long,byte,byte,byte,byte,File::class.java,long,
+                java.security.PublicKey::class.java,File::class.java,long,String::class.java,String::class.java,String::class.java,String::class.java)
+            val args=arrayOf<Any>(a.raw,a.proof,z.raw,z.proof,full.spans,NexusCreatorSpans.maximum(a.json()),
+                d.raw,d.proof,w.raw,w.proof,donor.spans,NexusCreatorSpans.maximum(d.json()),enrolled,spans,maximum,job,
+                current.binding.namespace,current.binding.revision,origin.getString("modelRevision"))
+            val runtime=Class.forName("org.asterion.runtime.InitialAcquisition")
+            val raw=runtime.getDeclaredMethod("recoverVoiceSuccessorStored",*types).invoke(null,*args) as ByteArray
+            val result=NexusJournalWire.decode(raw,NexusJournalWire.progress)
+            require(result.getString("recoveryClass")=="verified-composite-voice-exact-optimizer"&&p.same(result.getJSONArray("sourceLineage"),origin.getJSONArray("lineage"))&&
+                p.same(result.getJSONObject("sourceParameterAcquisition"),origin.getJSONObject("parameter_acquisition")))
+            val bank=result.getJSONObject("parameters");val embedded=origin.getJSONObject("parameters")
+            require(bank.length()==embedded.length())
+            for(name in bank.keys()){
+                val actual=bank.getJSONObject(name).getJSONObject("tensor")
+                require(actual.getString("sha256")==embedded.getJSONObject(name.removePrefix("parameter/")).getString("sha256"))
+            }
+            signal.throwIfCanceled();raw
         }
     }
 
