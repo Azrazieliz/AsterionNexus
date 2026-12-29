@@ -910,6 +910,47 @@ internal object NexusVisualKnowledge {
             autonomousStudy=autonomousStudy,beforeCommit=beforeCommit)
     }
 
+    /** Construct only from the actual original finished native GLB. The
+     * independent E09 reader reopens the bytes and repeats the measured
+     * phase analysis; an Android observation is not construction authority. */
+    internal fun createObservedRigCycle(c:Context,creator:NexusPrivateReviewSource.Binding,namespace:String,project:String,
+                                        clip:NexusAnimationGeneralRig.Clip,proof:JSONObject,signal:CancellationSignal,beforeCommit:()->Unit):JSONObject{
+        val observation=proof.getJSONObject("nativeObservation")
+        require(proof.getString("clipSha256")==clip.sha&&proof.getLong("clipBytes")==clip.bytes&&
+            proof.getString("clipReceiptSha256")==p.digest(clip.receipt)&&observation.getString("state")=="observed-repeated-local-phase"&&
+            observation.get("knowledgeIssued")==false&&observation.get("independentlyAccepted")==false&&p.uuid.matches(namespace))
+        val selected=NexusCreatorStudyRoute.open(c,creator,signal)
+        require(selected.binding==creator&&creator.profile=="E09")
+        beforeCommit()
+        val brief="Measured original local rig motion cycle"
+        val query=JSONObject().put("method","nativeVisualStudy").put("expected",creator.revision)
+            .put("derivative","K06").put("target",namespace).put("instruction",brief)
+            .put("sourceSha256",clip.sha).put("sourceBytes",clip.bytes)
+            .put("rigCycleOriginal",JSONObject().put("clip",observation.getInt("clip")).put("frames",observation.getInt("frames"))
+                .put("fps",observation.getInt("fps")).put("observation",observation))
+        val raw=readStudy(c,creator,signal){native->
+            android.os.ParcelFileDescriptor.open(clip.file,android.os.ParcelFileDescriptor.MODE_READ_ONLY).use{fd->
+                native.request(query.put("sourceFd",fd.fd).toString())
+            }
+        }
+        signal.throwIfCanceled()
+        val runtime=Runtime.getRuntime()
+        require(Math.multiplyExact(raw.length.toLong(),24L)<=runtime.maxMemory()-runtime.totalMemory()+runtime.freeMemory()){
+            "Exact signed rig cycle result exceeds current memory; original and observation retained"
+        }
+        val literal=Json.parseToJsonElement(raw).jsonObject
+        val candidate=JSONObject(raw)
+        val comparison=candidate.getJSONObject("comparison")
+        require(candidate.getString("derivative")=="K06"&&candidate.getString("namespace")==namespace&&
+            comparison.getString("schema")=="asterion.measured-rig-cycle-study/1"&&comparison.getString("sourceSha256")==clip.sha&&
+            p.same(comparison.getJSONObject("observation"),observation)&&comparison.get("independentlyAccepted")==false)
+        val provenance=JSONObject().put("schema","nexus.observed-knowledge-study/1").put("namespace",namespace).put("profile","K06")
+            .put("observedRigCycle",proof).put("qualityAccepted",false)
+        beforeCommit()
+        return files.materialize(c,creator,literal,raw,signal,JSONArray(),NexusIntegratedResults.Delivery(creator,project),
+            autonomousStudy=provenance,beforeCommit=beforeCommit)
+    }
+
     internal fun createSignedCreator(c:Context,authority:NexusSignedCreatorTask.Authority,originals:List<Uri>,
                                     signal:CancellationSignal,progress:(String)->Unit):JSONObject{
         val task=authority.task

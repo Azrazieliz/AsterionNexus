@@ -1090,6 +1090,36 @@ fn descriptor(q:&Value,key:&str,write:bool)->Result<std::fs::File>{
 #[cfg(not(unix))]
 fn descriptor(_: &Value,_:&str,_:bool)->Result<std::fs::File>{Err("E_CAPABILITY: general rig descriptor transport is unavailable on this host".into())}
 
+/// E09 reopens the exact host-held original derivative through the same
+/// native GLB parser and assessment as E04. No witness-only construction.
+pub(super) fn retained_cycle_law(q:&Value,b:&mut Budget<'_>,memory:u64,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    use std::io::Read;
+    let mut source=descriptor(q,"sourceFd",false)?;let size=source.metadata()?.len();
+    let expected=crate::operative::field(q,"sourceSha256")?;
+    if size==0||q["sourceBytes"].as_u64()!=Some(size)||size.checked_mul(4).is_none_or(|n|n>memory)||
+        size.checked_mul(2).is_none_or(|n|n>b.limits.output_bytes.saturating_sub(b.output_bytes)){
+        return Err("E_RESOURCE_EXHAUSTED: exact retained rig source and signed result workspace".into());
+    }
+    let mut numeric=Numeric::new(memory,b.limits.work.saturating_sub(b.work));numeric.reserve(size)?;
+    let mut raw=Vec::new();raw.try_reserve_exact(usize::try_from(size)?)?;
+    let mut digest=Sha256::new();let mut remaining=size;let mut block=[0u8;65536];
+    while remaining>0{let n=remaining.min(block.len()as u64)as usize;b.charge(n as u64*8,n as u64)?;source.read_exact(&mut block[..n])?;digest.update(&block[..n]);raw.extend_from_slice(&block[..n]);remaining-=n as u64;}
+    if format!("{:x}",digest.finalize())!=expected||source.metadata()?.len()!=size{return Err("E_INTEGRITY: exact measured source rig changed".into());}
+    numeric.max_work=b.limits.work.saturating_sub(b.work);
+    let mut measured={
+        let glb=gltf::binary::Glb::from_slice(&raw)?;let bin=glb.bin.as_deref().ok_or("E_TYPE: actual original embedded GLB")?;
+        let (doc,j,_)=crate::scene_asset::reopen_editable_glb_document(&raw,&glb.json,bin,None,&mut numeric,c)?;
+        let rig=Rig::read(&doc,&j,bin,&mut numeric,c)?;
+        let mut query=q["rigCycleOriginal"].clone();query["constructLaw"]=json!(true);
+        observed_cycle::observe(&doc,bin,&rig,&query,&mut numeric,c)?
+    };
+    b.record_observed(numeric.work,0,false)?;
+    let mut law=measured.as_object_mut().and_then(|m|m.remove("constructedLaw")).ok_or("E_INCONCLUSIVE: no exact independently readback-supported periodic rig law")?;
+    if measured!=q["rigCycleOriginal"]["observation"]{return Err("E_BINDING: exact retained E04 native curve observation changed".into());}
+    law["sourceSha256"]=json!(expected);law["sourceBytes"]=json!(size);law["sourceClip"]=measured["clip"].clone();
+    law["sourceRigDigest"]=measured["directRigDigest"].clone();
+    Ok((raw,json!({"law":law,"observation":measured})))
+}
 /// The app opens exact private result/output descriptors after verifying the
 /// retained producer and selected source. No filename or external URL enters
 /// native execution. Output writes only to a new empty host-granted stage.

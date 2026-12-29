@@ -14,6 +14,14 @@ use sha2::{Digest as _, Sha256};
 #[path="native_animation_general_rig.rs"]mod general_rig;
 #[path="native_authored_screen_motion.rs"]mod authored_screen;
 
+impl NativeSession{
+    pub(crate) fn retained_rig_cycle_law(&self,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<(Vec<u8>,Value)>{
+        let memory=self.available_memory()?.min(b.limits.memory_bytes);
+        let reservation=self.reserve_external(memory)?;
+        let out=general_rig::retained_cycle_law(q,b,memory,cancel);
+        drop(reservation);out
+    }
+}
 fn positive(v:&Value)->Result<usize>{
     Ok(usize::try_from(v.as_u64().filter(|n|*n>0).ok_or("E_SHAPE: positive Animation dimension")?)?)
 }

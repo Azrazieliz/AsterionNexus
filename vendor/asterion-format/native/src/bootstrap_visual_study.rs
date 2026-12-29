@@ -431,6 +431,61 @@ fn artist_content(em:&mut Emitter<'_>,input:&[Value],brief:&str,report:&Value,me
 }
 
 impl NativeSession{
+    fn rig_cycle_study(&self,q:&Value,target:NamespaceId,brief:&str,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let (raw,observed)=self.retained_rig_cycle_law(q,b,&cancel)?;
+        let law=&observed["law"];let original=&observed["observation"];
+        let mut pack_bytes=Vec::new();let mut sink=|block:&[u8]|->Result<()>{pack_bytes.extend_from_slice(block);Ok(())};
+        let registry=Value::Null;
+        let pack=b.limits.output_bytes.saturating_sub(b.output_bytes)/2;
+        let mut em=new_emitter(target,&registry,pack,&mut sink,b)?;
+        let mut source_chunks=Vec::new();let mut evidence=BTreeSet::new();
+        // Preserve the actual animated original, in independently hashed
+        // source pages. No model or motion is reconstructed for this asset.
+        for page in raw.chunks(1<<20){
+            let chunk=em.chunk(page,b)?;evidence.insert(nonempty(&chunk,"chunk")?.to_owned());source_chunks.push(chunk);
+        }
+        let source_size=raw.len();let source_sha=hash(&raw);drop(raw);
+        let resource=em.object("exact-animated-source","native:resource",json!({"chunks":source_chunks,"size":source_size,
+            "mime":"model/gltf-binary","sha256":source_sha}),b)?;
+        let profile=em.id("asterion.profile");
+        // Resolve the law from the current signed profile, not a separately
+        // mutable host projection. Old finite and raster samplers unchanged.
+        let query=json!({"op":"native.query","request":{"op":"record","fields":{"operation":{"op":"const","value":"get"},
+            "kind":{"op":"const","value":"objects"},"revision":{"op":"const","value":"self"},"id":{"op":"const","value":profile},"limit":{"op":"const","value":1}}}});
+        let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
+            "body":{"op":"let","bindings":[{"name":"profile","value":query}],"body":{"op":"motion.sample-measured-rig-cycle",
+                "law":{"op":"get","value":{"op":"var","name":"profile"},"path":"/records/0/payload/data/motion/observedRigCycle"},"times":{"op":"input","path":"/times"}}}});
+        let op="motion.sample-rig-cycle";
+        let mechanism=em.mechanism(op,program,"native.program",finish::contract("motion",op,&["times"],
+            &["schema","state","periodFrames","sourceFps","sourceSha256","receiverModified","independentlyAccepted","tracks"]),true,b)?;
+        let identity=em.object("motion-identity","native:representation",json!({"title":brief,"purpose":brief,"mechanism":mechanism,"qualityAccepted":false}),b)?;
+        let loop_id=em.object("motion-loop","native:representation",json!({"title":"Exact retained native rig motion","resource":resource,
+            "sourceClip":law["sourceClip"],"periodFrames":law["periodFrames"],"sourceFps":law["sourceFps"],"periodic":true}),b)?;
+        let dynamics=em.object("motion-dynamics","native:representation",json!({"title":"Measured local joint phases","mechanism":mechanism,
+            "scope":"observed-local-rotation-and-translation","observation":original,"contactEstablished":false}),b)?;
+        let comparison=json!({"schema":"asterion.measured-rig-cycle-study/1","observation":original,"sourceSha256":source_sha,
+            "qualityAccepted":false,"independentlyAccepted":false});
+        let data=json!({"motion":{"observedRigCycle":law},"visualStudy":{"schema":"asterion.measured-rig-cycle-study/1","instruction":brief,
+            "creator":self.source.namespace(),"revision":self.source.revision(),"evaluation":comparison,"accepted":false}});
+        let profile_object=em.object("asterion.profile","asterion:profile",json!({"data":data,"operations":em.ops,"content":{
+            "motion.identity":[identity],"motion.loops":[loop_id],"motion.dynamics":[dynamics]}}),b)?;
+        em.exports["asterion.profile"]=json!({"object":profile_object,"contract":finish::contract("motion","profile",&[],&[]),
+            "policy":{"scope":"private","publication":false},"closureRoots":[{"table":"objects","id":profile_object}]});
+        let mut chunks=em.chunks;
+        let mut result=json!({"derivative":"K06","namespace":target.to_string(),"records":em.records,"exports":em.exports,
+            "ownedRoots":em.roots,"evidenceRoots":evidence,"dependencies":[],"comparison":comparison});
+        for chunk in &mut chunks{
+            let i=chunk["offset"].as_u64().ok_or("E_INTEGRITY: rig source pack offset")? as usize;
+            let n=chunk["length"].as_u64().ok_or("E_INTEGRITY: rig source pack length")? as usize;
+            let bytes=pack_bytes.get(i..i+n).ok_or("E_INTEGRITY: exact rig source pack")?;
+            let digits=b"0123456789abcdef";let mut text=String::new();text.try_reserve_exact(n.checked_mul(2).ok_or("E_LIMIT: exact rig source hex")?)?;
+            for page in bytes.chunks(65536){b.charge(page.len()as u64*4,0)?;for &v in page{text.push(digits[(v>>4)as usize]as char);text.push(digits[(v&15)as usize]as char);}}
+            *chunk=json!({"kind":6,"expectedDigest":chunk["expectedDigest"],"expectedSha256":chunk["expectedSha256"],"motionHex":text});
+        }
+        result["chunks"]=json!(chunks);b.output(&result)?;Ok(result)
+    }
+}
+impl NativeSession{
     pub(in crate::native_session) fn visual_study(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let manifest=&self.source.reader.manifest().manifest;
         let independent=q["independentStudy"]==true;
@@ -446,6 +501,13 @@ impl NativeSession{
                 self.source.reader.authority()!=AuthorityState::Authorized||self.source.reader.preserved_sha256().is_none()||self.edit))||
             (!independent&&(manifest.profile!=Some(Profile::Executable(9))||target==manifest.namespace)){
             return Err("E_PERMISSION: current signed Creator or exact read-only Knowledge evolution authority required".into())
+        }
+        if q.get("rigCycleOriginal").is_some(){
+            if profile!="K06"||independent||measurement_only||self.edit||
+                self.source.reader.authority()!=AuthorityState::Authorized||self.source.reader.preserved_sha256().is_none(){
+                return Err("E_PERMISSION: current preserved read-only Creator required for original rig cycle".into());
+            }
+            return self.rig_cycle_study(q,target,brief,b,cancel);
         }
         let profile_id=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed profile")?.object.to_string();
         let root=self.source.record("objects",&profile_id,b)?.ok_or("E_INCOMPLETE: signed receiver profile")?;

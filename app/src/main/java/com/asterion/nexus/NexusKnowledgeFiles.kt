@@ -937,7 +937,7 @@ internal object NexusKnowledgeFiles {
                             }else if(derivative=="K06"){
                                 val exports=metadata.getJSONObject("exports")
                                 require(listOf("motion.evaluate","motion.sample-fields","motion.sample-timeline",
-                                    "motion.sample-observed-interval","motion.respond","motion.sample-authored-timeline").any{exports.has(it)})
+                                    "motion.sample-observed-interval","motion.respond","motion.sample-authored-timeline","motion.sample-rig-cycle").any{exports.has(it)})
                                 val identity=member("/payload/data/motion/identity") as JSONObject
                                 observed.put("title",identity.optString("title").ifBlank{
                                     identity.optString("name").ifBlank{grant.request.getString("identity")}})
@@ -1400,7 +1400,11 @@ internal object NexusKnowledgeFiles {
                             val closure=JSONObject(reopened.request("""{"method":"verifyClosure","semanticTables":true}"""))
                             require(closure.getBoolean("complete"))
                             referenceSources?.verifyReopened(reopened,candidate,signal)
-                            if(parents!=null)NexusVisualKnowledge.checkOperation(reopened,profile)
+                            if(parents!=null){
+                                if(profile=="K06"&&autonomousStudy?.has("observedRigCycle")==true)
+                                    NexusSignedRigMotion.checkPeriodic(reopened,namespace,result.getString("revision"),candidate.getJSONObject("exports"))
+                                else NexusVisualKnowledge.checkOperation(reopened,profile)
+                            }
                             if(writtenSource!=null){
                                 val root=candidate.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
                                 val response=JSONObject(reopened.request(JSONObject().put("method","nativeQuery").put("operation","get")
@@ -1556,7 +1560,14 @@ internal object NexusKnowledgeFiles {
                         val graph=comparison.optJSONObject("relations")
                         row.put("writingRelations",NexusVisualKnowledge.writingRelations(graph))
                             .put("writtenCount",graph?.optJSONArray("originals")?.length()?:0)
-                        if(profile=="K06"){
+                        if(profile=="K06"&&autonomousStudy?.has("observedRigCycle")==true){
+                            val proof=autonomousStudy.getJSONObject("observedRigCycle")
+                            val measured=proof.getJSONObject("nativeObservation")
+                            require(comparison.getString("schema")=="asterion.measured-rig-cycle-study/1"&&p.same(comparison.getJSONObject("observation"),measured)&&
+                                comparison.getString("sourceSha256")==proof.getString("clipSha256")&&comparison.get("independentlyAccepted")==false)
+                            row.put("clockHz",measured.getInt("fps")).put("motionFrames",measured.getJSONObject("phaseEvidence").getInt("periodFrames"))
+                                .put("motionCycle",true).put("motionEvidence","asterion.measured-rig-cycle-study/1")
+                        }else if(profile=="K06"){
                             val motion=comparison.getJSONObject("motion")
                             row.put("clockHz",motion.getInt("clockHz")).put("motionFrames",motion.getJSONArray("phase").length())
                                 .put("motionRegions",motion.optInt("regionMask",65535))

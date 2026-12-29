@@ -10,7 +10,7 @@ import org.json.JSONObject
  * not establish an executable trajectory in E04's receiver coordinate system. */
 internal object NexusMotionAvailability {
     private val fields=listOf("motionCapabilitiesInspected","signedRigMotion","motionCapabilityVersion","motionDriverCount","responsiveMotion","temporalMotion",
-        "visual","motionPhaseIntent","motionPhaseSourceRoot")
+        "visual","motionPhaseIntent","motionPhaseSourceRoot","observedPeriodicRigCycle")
 
     fun current(row:JSONObject):Boolean=row.optBoolean("motionCapabilitiesInspected")&&row.optInt("motionCapabilityVersion")==2&&
         row.optString("motionCapabilitiesManifest").let{it.isNotBlank()&&it==row.optString("manifestChunk")}
@@ -55,8 +55,10 @@ internal object NexusMotionAvailability {
             require(response.getBoolean("complete")&&rows.length()==1&&rows.getJSONObject(0).getString("id")==id)
             if(rows.getJSONObject(0).getBoolean("present"))JSONObject().put("schema",rows.getJSONObject(0).getString("value"))else null
         }else null
+        val periodic=NexusSignedRigMotion.periodicLaw(native,namespace,revision,exports)!=null
         return classify(exports,drivers,attached,study,member("/payload/data/motionPhaseIntent"))
-            .put("signedRigMotion",NexusSignedRigMotion.laws(native,namespace,revision,exports)!=null||
+            .put("observedPeriodicRigCycle",periodic)
+            .put("signedRigMotion",periodic||NexusSignedRigMotion.laws(native,namespace,revision,exports)!=null||
                 exports.has("motion.sample-timeline")&&NexusSignedRigMotion.hasAuthored(drivers)||
                 exports.has("motion.sample-authored-timeline")&&attached?.let(NexusSignedRigMotion::hasAuthored)==true)
     }

@@ -95,6 +95,71 @@ fn assess(curves:&[Curve],frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->
     }
     Ok(None)
 }
+fn law(curves:&[Curve],rig:&Rig,contexts:&Value,period:usize,fps:usize,proof:&Value,b:&mut Numeric,c:&AtomicBool)->Result<Option<Value>>{
+    let mut tracks=Vec::new();
+    for curve in curves{
+        let Some(binding)=rows(contexts)?.iter().find(|r|r["node"]==curve.node as u64)else{return Ok(None)};
+        let joint=&binding["joint"];let slot=rig.joint_index[curve.node].unwrap();
+        let parent=rig.joint_parents[slot].map(|p|rig.joints[p]);
+        if let Some(p)=parent{
+            let Some(parent_binding)=rows(contexts)?.iter().find(|r|r["node"]==p as u64)else{return Ok(None)};
+            if joint["parent"]!=parent_binding["joint"]["joint"]{return Ok(None);}
+        }else if !joint["parent"].is_null(){return Ok(None);}
+        let mut actual_parent=rig.parents[curve.node];
+        while actual_parent!=parent{
+            let Some(p)=actual_parent else{return Ok(None)};
+            if rig.joint_index[p].is_some()||bounded_error(rig.locals[p],identity())>1e-8{return Ok(None);}
+            actual_parent=rig.parents[p];
+        }
+        let rotation_track=curve.kind()=="rotation";
+        let rest=rig.animated[curve.node].unwrap();
+        let value=|frame:f64|->Result<Vec<f64>>{
+            let mut v=curve.at(frame,fps)?;
+            if !rotation_track{for(i,z)in v.iter_mut().enumerate(){*z-=rest.translation[i];}}
+            Ok(v)
+        };
+        let first=value(0.)?;let end=value(period as f64)?;
+        // Do not turn an approximately closed observation into an exact
+        // periodic law by snapping the unknown endpoint. Require the exact
+        // seam, allowing only equivalent quaternion sign representation.
+        if first!=end&&(!rotation_track||first.iter().zip(&end).any(|(a,z)|*a!= -*z)){return Ok(None);}
+        let mut keys=vec![json!({"frame":0,"value":first})];let mut phases=BTreeSet::new();phases.insert(0);phases.insert(period);
+        for &f in &curve.frames{b.charge(96,c)?;phases.insert(f%period);if f>0&&f<period{keys.push(json!({"frame":f,"value":value(f as f64)?}));}}
+        keys.push(json!({"frame":period,"value":end}));
+        let mut domain=joint.clone();domain["restQuaternion"]=joint["restRotation"].clone();
+        domain["quantity"]=json!(if rotation_track{"joint-local-quaternion"}else{"translation-displacement"});
+        let mut track=json!({"system":format!("joint/{}/{}",joint["joint"].as_str().unwrap(),curve.kind()),"node":curve.node,
+            "kind":curve.kind(),"domain":domain,"frame":if rotation_track{"body"}else{"parent-local-xyz"},
+            "units":if rotation_track{"unit-quaternion-xyzw"}else{"m"},"keys":keys});
+        // Independently read the signed representation against original
+        // knot and inter-knot samples in each disjoint observed period.
+        let phases=phases.into_iter().collect::<Vec<_>>();let mut error=0f64;let mut heldout_error=0f64;let mut heldout=0u64;
+        b.charge((curve.frames.len()as u64).checked_mul(96).ok_or("E_LIMIT: observed rig law validation")?,c)?;
+        crate::native_program::rig_cycle_law::validate(&track,period as u64)?;
+        let cycles=proof["observedCompleteCycles"].as_u64().unwrap() as usize;
+        let mut compare=|phase:f64,cycle:usize|->Result<()>{
+            b.charge(256+(curve.frames.len().ilog2() as u64)*64,c)?;
+            let predicted=crate::native_program::rig_cycle_law::interpolate_checked(&track,phase,period as u64)?;
+            let observed=value((cycle*period)as f64+phase)?;
+            let e=if rotation_track{curve.error(&predicted,&observed)}else{
+                predicted.iter().zip(&observed).map(|(a,z)|(a-z).abs()/curve.extent).fold(0.,f64::max)
+            };
+            if cycle==0{error=error.max(e)}else{heldout_error=heldout_error.max(e);heldout+=1;}
+            Ok(())
+        };
+        for cycle in 0..cycles{
+            for &phase in &phases{compare(phase as f64,cycle)?;}
+            for w in phases.windows(2){for u in [0.25,0.5,0.75]{compare(w[0]as f64+u*(w[1]-w[0])as f64,cycle)?;}}
+        }
+        if error>EPS||heldout_error>EPS||heldout==0{return Ok(None);}
+        track["sourceLawReadback"]=json!({"maximumFitError":error,"maximumDisjointPhaseError":heldout_error,"heldoutSamples":heldout,"tolerance":EPS,
+            "independentCapture":false,"exactSeam":true});
+        tracks.push(track);
+    }
+    Ok(Some(json!({"schema":crate::native_program::rig_cycle_law::SCHEMA,"periodFrames":period,"sourceFps":fps,
+        "tracks":tracks,"independentlyAccepted":false,"contactEstablished":false,"scaleMotionEstablished":false,
+        "skinDeformationClosureEstablished":false,"crossBodyApplicabilityEstablished":false})))
+}
 pub(super) fn observe(doc:&gltf::Document,bin:&[u8],rig:&Rig,query:&Value,b:&mut Numeric,c:&AtomicBool)->Result<Value>{
     use gltf::animation::{Property,Interpolation,util::ReadOutputs};
     let ordinal=index(&query["clip"])?;let fps=index(&query["fps"])?;let frames=index(&query["frames"])?;
@@ -145,7 +210,11 @@ pub(super) fn observe(doc:&gltf::Document,bin:&[u8],rig:&Rig,query:&Value,b:&mut
     }
     let mut result=base;
     if let Some(proof)=assess(&curves,frames,fps,b,c)?{
-        result["state"]=json!("observed-repeated-local-phase");result["phaseEvidence"]=proof;
+        result["state"]=json!("observed-repeated-local-phase");result["phaseEvidence"]=proof.clone();
+        if query["constructLaw"]==true{
+            let period=proof["periodFrames"].as_u64().unwrap() as usize;
+            if let Some(measured)=law(&curves,rig,&contexts,period,fps,&proof,b,c)?{result["constructedLaw"]=measured;}
+        }
     }else{result["state"]=json!("no-measured-full-repeated-nonstationary-cycle");}
     Ok(result)
 }

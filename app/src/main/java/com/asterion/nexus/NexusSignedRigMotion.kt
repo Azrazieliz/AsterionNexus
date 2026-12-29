@@ -60,6 +60,96 @@ internal object NexusSignedRigMotion {
         return roster.takeIf{it.length()>0&&it.keys().asSequence().all{key->supported(it.getJSONObject(key))}}
     }
 
+    const val PERIODIC_OP="motion.sample-rig-cycle"
+    private const val PERIODIC_SCHEMA="asterion.measured-local-rig-cycle/1"
+    /** The signed profile owns both measured law and its native operation.
+     * Metadata alone, a loop label or an observation receipt is insufficient. */
+    internal fun periodicLaw(native:NativePackage,namespace:String,revision:String,exports:JSONObject):JSONObject?{
+        if(!exports.has(PERIODIC_OP))return null
+        val root=exports.getJSONObject("asterion.profile").getString("object")
+        val response=JSONObject(native.request(JSONObject().put("method","nativeQuery").put("operation","get")
+            .put("namespace",namespace).put("revision",revision).put("kind","objects").put("id",root)
+            .put("pointer","/payload/data/motion/observedRigCycle").put("limit",1).toString()))
+        val rows=response.getJSONArray("records");require(response.getBoolean("complete")&&rows.length()==1&&rows.getJSONObject(0).getString("id")==root)
+        val law=rows.getJSONObject(0).takeIf{it.getBoolean("present")}?.optJSONObject("value")?:return null
+        require(law.getString("schema")==PERIODIC_SCHEMA&&p.sha.matches(law.getString("sourceSha256"))&&
+            p.sha.matches(law.getString("sourceRigDigest"))&&law.getInt("periodFrames")>=2&&law.getInt("sourceFps")>0&&
+            law.get("independentlyAccepted")==false&&law.get("contactEstablished")==false&&law.get("scaleMotionEstablished")==false&&
+            law.get("skinDeformationClosureEstablished")==false&&law.get("crossBodyApplicabilityEstablished")==false)
+        val tracks=law.getJSONArray("tracks");require(tracks.length()>0)
+        val ids=HashSet<String>()
+        for(i in 0 until tracks.length()){
+            val track=tracks.getJSONObject(i);val domain=track.getJSONObject("domain");val kind=track.getString("kind")
+            require(ids.add(track.getString("system"))&&domain.getString("joint").isNotBlank()&&domain.has("parent")&&
+                track.getJSONObject("sourceLawReadback").getBoolean("exactSeam")&&track.getJSONObject("sourceLawReadback").getLong("heldoutSamples")>0)
+            unit(domain.getJSONArray("restQuaternion"))
+            if(kind=="translation")require(track.getString("frame")=="parent-local-xyz"&&track.getString("units")=="m"&&
+                domain.getString("quantity")=="translation-displacement"&&array(domain.getJSONArray("restTranslation"),3).size==3)
+            else require(kind=="rotation"&&track.getString("frame")=="body"&&track.getString("units")=="unit-quaternion-xyzw"&&domain.getString("quantity")=="joint-local-quaternion")
+        }
+        return law
+    }
+    private fun samplePeriodic(native:NativePackage,law:JSONObject,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal):Map<String,JSONArray>{
+        val period=law.getInt("periodFrames");val sourceFps=law.getInt("sourceFps")
+        if(loop)require(Math.multiplyExact((frames-1).toLong(),sourceFps.toLong())%Math.multiplyExact(period.toLong(),fps.toLong())==0L){
+            "The requested repeating playback clock does not finish at a measured source phase boundary"
+        }
+        val tracks=law.getJSONArray("tracks");val expected=(0 until tracks.length()).map(tracks::getJSONObject).associateBy{it.getString("system")}
+        val out=expected.keys.associateWith{JSONArray()}
+        var offset=0;var tile=128
+        while(offset<frames){
+            signal.throwIfCanceled()
+            val n=minOf(tile,frames-offset)
+            val times=JSONArray((0 until n).map{JSONObject().put("numerator",offset+it).put("denominator",fps)})
+            val result=try{JSONObject(native.request(JSONObject().put("method","nativeInvoke").put("operation",PERIODIC_OP)
+                .put("inputs",JSONObject().put("times",times)).toString())).getJSONObject("result")}
+                catch(e:Exception){signal.throwIfCanceled();if(n>1&&listOf("E_RESOURCE","E_LIMIT","E_BUDGET").any{e.message.orEmpty().contains(it)}){tile=maxOf(1,n/2);continue};throw e}
+            require(result.getString("schema")==PERIODIC_SCHEMA&&result.getString("state")=="measured-local-periodic-sample"&&
+                result.getInt("periodFrames")==period&&result.getInt("sourceFps")==sourceFps&&result.getString("sourceSha256")==law.getString("sourceSha256")&&
+                result.get("receiverModified")==false&&result.get("independentlyAccepted")==false)
+            val rows=result.getJSONArray("tracks");require(rows.length()==expected.size);val seen=HashSet<String>()
+            for(i in 0 until rows.length()){
+                val row=rows.getJSONObject(i);val id=row.getString("system");require(seen.add(id));val track=expected.getValue(id)
+                require(row.getString("kind")==track.getString("kind")&&row.getString("frame")==track.getString("frame")&&row.getString("units")==track.getString("units")&&
+                    p.same(row.getJSONObject("domain"),track.getJSONObject("domain")))
+                val samples=row.getJSONArray("samples");require(samples.length()==n)
+                for(j in 0 until n){
+                    val sample=samples.getJSONObject(j);require(p.same(sample.getJSONObject("time"),times.getJSONObject(j)))
+                    val value=sample.getJSONArray("value");if(track.getString("kind")=="rotation")unit(value)else array(value,3)
+                    out.getValue(id).put(value)
+                }
+            }
+            offset+=n
+        }
+        return out
+    }
+
+    /** Reopen and observe the actual signed periodic sampler before the
+     * new working Knowledge is retained. The source law was separately
+     * measured across the repeated original, not qualified by this check. */
+    internal fun checkPeriodic(native:NativePackage,namespace:String,revision:String,exports:JSONObject){
+        val law=checkNotNull(periodicLaw(native,namespace,revision,exports))
+        val period=law.getInt("periodFrames");val fps=law.getInt("sourceFps")
+        val times=JSONArray(listOf(0,period,Math.multiplyExact(period,2)).map{JSONObject().put("numerator",it).put("denominator",fps)})
+        val result=JSONObject(native.request(JSONObject().put("method","nativeInvoke").put("operation",PERIODIC_OP)
+            .put("inputs",JSONObject().put("times",times)).toString())).getJSONObject("result")
+        require(result.getString("schema")==PERIODIC_SCHEMA&&result.getString("sourceSha256")==law.getString("sourceSha256")&&
+            result.get("receiverModified")==false&&result.get("independentlyAccepted")==false)
+        val tracks=law.getJSONArray("tracks");val expected=(0 until tracks.length()).map(tracks::getJSONObject).associateBy{it.getString("system")}
+        val rows=result.getJSONArray("tracks");require(rows.length()==expected.size);val seen=HashSet<String>()
+        for(i in 0 until rows.length()){
+            val row=rows.getJSONObject(i);val id=row.getString("system");require(seen.add(id));val track=expected.getValue(id)
+            val samples=row.getJSONArray("samples");require(samples.length()==3)
+            val width=if(track.getString("kind")=="rotation")4 else 3
+            val a=array(track.getJSONArray("keys").getJSONObject(0).getJSONArray("value"),width)
+            for(j in 0 until 3){
+                val sample=samples.getJSONObject(j);require(p.same(sample.getJSONObject("time"),times.getJSONObject(j)))
+                val z=array(sample.getJSONArray("value"),width)
+                require(if(width==4)equivalent(a,z)else a.indices.all{a[it]==z[it]})
+            }
+        }
+    }
+
     private data class Clock(val n:BigInteger,val d:BigInteger):Comparable<Clock>{
         init{require(d.signum()>0)}
         override fun compareTo(other:Clock)=n.multiply(other.d).compareTo(other.n.multiply(d))
@@ -210,7 +300,21 @@ internal object NexusSignedRigMotion {
                 val exports=metadata.getJSONObject("exports")
                 val roster=laws(native,pin.namespace,pin.revision,exports)?:JSONObject()
                 val authored=authoredRosters(native,pin,exports)
-                require(roster.length()>0||authored.isNotEmpty())
+                val periodic=periodicLaw(native,pin.namespace,pin.revision,exports)
+                require(roster.length()>0||authored.isNotEmpty()||periodic!=null)
+                if(periodic!=null){
+                    require(roster.length()==0&&authored.isEmpty()){"Measured periodic rig law is a distinct source authority"}
+                    val samples=samplePeriodic(native,periodic,frames,fps,loop,signal)
+                    val tracks=periodic.getJSONArray("tracks")
+                    for(i in 0 until tracks.length()){
+                        val track=tracks.getJSONObject(i);val id=track.getString("system");val kind=track.getString("kind");val domain=track.getJSONObject("domain")
+                        val receiver=bind(domain,rig.getJSONArray("directJointContexts"));val node=receiver.getInt("node")
+                        require(joints.add(node to kind)){"Selected Motion files provide conflicting authority for a single joint"}
+                        rows.put(JSONObject().put("kind",kind).put("node",node).put("joint",receiver.getJSONObject("joint")).put("domain",domain)
+                            .put("source",source).put("system",id).put("operation",PERIODIC_OP).put("frame",track.getString("frame")).put("units",track.getString("units"))
+                            .put("samples",samples.getValue(id)))
+                    }
+                }
                 val origin=roster.keys().asSequence().map{system->
                     clock(roster.getJSONObject(system).getJSONArray("segments").getJSONObject(0).getJSONObject("startClock"))
                 }.minOrNull()
