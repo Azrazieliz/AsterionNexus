@@ -60,11 +60,14 @@ class NexusCharacterNeeds(private val store:LocalDatabase){
         val db=store.writableDatabase;db.beginTransactionNonExclusive()
         try{
             db.compileStatement("""INSERT OR IGNORE INTO nexus_character_need(series,character)
-                SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM nexus_character_knowledge_task WHERE series=? AND character=?)""").use{sql->
+                SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM nexus_character_knowledge_task WHERE series=? AND character=?
+                    AND (namespace IS NOT NULL OR state NOT IN ('awaiting-evidence','waiting-public-source','awaiting-public-authorization')))""").use{sql->
                 for((series,character) in entries){
                     require(series.matches(Regex("SE[0-9]+(?:-[0-9]+)?"))&&character.matches(Regex("CH[0-9]+(?:-[0-9]+)?")))
                     sql.bindString(1,series);sql.bindString(2,character);sql.bindString(3,series);sql.bindString(4,character)
                     sql.executeInsert()
+                    db.execSQL("""UPDATE nexus_character_knowledge_task SET next_attempt=0 WHERE series=? AND character=? AND namespace IS NULL
+                        AND state IN ('awaiting-evidence','waiting-public-source','awaiting-public-authorization')""",arrayOf(series,character))
                 }
             }
             db.setTransactionSuccessful()
@@ -123,6 +126,37 @@ class NexusCharacterNeeds(private val store:LocalDatabase){
             return subjects.isNotEmpty()
         }finally{db.endTransaction()}
     }
+    /** One incremental migration for prior roster-only tasks that were
+     * discharged before the public reference route existed. The actual
+     * canonical provider/watch/source check occurs outside SQL. */
+    fun recoverRosterOnly(limit:Int):Boolean{
+        val db=store.writableDatabase;db.beginTransactionNonExclusive()
+        try{
+            db.execSQL("CREATE TABLE IF NOT EXISTS nx_character_public_frontier(slot INTEGER PRIMARY KEY,series TEXT NOT NULL,character TEXT NOT NULL,complete INTEGER NOT NULL)")
+            db.execSQL("INSERT OR IGNORE INTO nx_character_public_frontier VALUES(1,'','',0)")
+            val cursor=db.rawQuery("SELECT series,character,complete FROM nx_character_public_frontier WHERE slot=1",null).use{
+                check(it.moveToFirst());Triple(it.getString(0),it.getString(1),it.getInt(2)!=0)
+            }
+            if(cursor.third){db.setTransactionSuccessful();return false}
+            val rows=db.rawQuery("""SELECT series,character FROM nexus_character_knowledge_task
+                WHERE namespace IS NULL AND state='awaiting-evidence'
+                AND (series>? OR (series=? AND character>?)) ORDER BY series,character LIMIT ?""",
+                arrayOf(cursor.first,cursor.first,cursor.second,limit.toString())).use{r->buildList{
+                    while(r.moveToNext())add(r.getString(0) to r.getString(1))
+                }}
+            for((series,character) in rows)
+                db.execSQL("INSERT OR IGNORE INTO nexus_character_need(series,character) VALUES(?,?)",arrayOf(series,character))
+            val last=rows.lastOrNull()?: (cursor.first to cursor.second)
+            db.execSQL("UPDATE nx_character_public_frontier SET series=?,character=?,complete=? WHERE slot=1",
+                arrayOf<Any>(last.first,last.second,if(rows.size<limit)1 else 0))
+            db.setTransactionSuccessful();return rows.isNotEmpty()
+        }finally{db.endTransaction()}
+    }
+    fun stillCurrent(need:Need):Boolean=store.readableDatabase.rawQuery(
+        """SELECT 1 FROM nexus_character_need q LEFT JOIN nexus_character_knowledge_task t
+            ON t.series=q.series AND t.character=q.character
+           WHERE q.sequence=? AND q.series=? AND q.character=? AND t.namespace IS NULL""",
+        arrayOf(need.event.toString(),need.series,need.character)).use{it.moveToFirst()}
     fun next():Need?=store.readableDatabase.rawQuery("""SELECT q.series,q.character,q.sequence,t.namespace
         FROM nexus_character_need q LEFT JOIN nexus_character_knowledge_task t
           ON t.series=q.series AND t.character=q.character

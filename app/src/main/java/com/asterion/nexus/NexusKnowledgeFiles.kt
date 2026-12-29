@@ -1212,15 +1212,25 @@ internal object NexusKnowledgeFiles {
                 "K01"->{
                     val identity=payload.getJSONObject("data").getJSONObject("character").getJSONObject("identity")
                     require(identity.getString("canonicalForm")==referenceSources.identity){"The constructed Character identity differs from the selected identity"}
-                    if(referenceSources.originalDesign!=null){
+                    referenceSources.publicRosterProof?.let{proof->
+                        require(proof.getString("schema")=="nexus.autonomous-public-roster-character/1"&&
+                            proof.getString("character")==referenceSources.identity&&
+                            proof.get("independentlyAccepted")==false&&proof.get("personalApproval")==false&&
+                            referenceSources.evidence.size==2&&referenceSources.evidence.any{it.publicProof!=null}&&
+                            exports.has("character.appearance")&&exports.has("character.compare")&&proof.getJSONArray("sources").length()==2&&
+                            (0 until proof.getJSONArray("sources").length()).map{proof.getJSONArray("sources").getJSONObject(it).getString("sha256")}.toSet()==
+                                referenceSources.evidence.map{it.sha}.toSet())
+                    }
+                    if(referenceSources.originalDesign!=null||referenceSources.publicRosterProof!=null){
                         val declared=identity.opt("series")
                         val series=when(declared){
                             is String->declared
                             is JSONObject->listOf("name","canonicalId","code").map{declared.optString(it)}.firstOrNull{it.isNotBlank()}
                             else->null
                         }
-                        require(identity.optString("name")==referenceSources.title&&series==referenceSources.series){
-                            "Native Character must preserve the authored name and project-local series"
+                        require(identity.optString("name")==referenceSources.title&&
+                            (series==referenceSources.series||referenceSources.publicRosterProof?.let{it.getString("series")==series}==true)){
+                            "Native Character must preserve the declared name and series"
                         }
                     }
                 }
@@ -1283,6 +1293,10 @@ internal object NexusKnowledgeFiles {
                         discovery.put("autonomousLibraryCharacter",JSONObject().put("schema","nexus.autonomous-library-character/1")
                             .put("canonicalIdentity",source.identity).put("sourceOriginals",JSONArray(source.evidence.map{it.sha}))
                             .put("independentlyAccepted",false))
+                    }
+                    referenceSources?.publicRosterProof?.let{proof->
+                        require(profile=="K01"&&proof.get("independentlyAccepted")==false&&proof.get("personalApproval")==false)
+                        discovery.put("autonomousPublicRosterCharacter",p.copy(proof))
                     }
                     referenceSources?.originalDesign?.let{proof->
                         require(profile=="K01"&&!proof.getBoolean("ownerAccepted")&&!proof.getBoolean("independentIdentityAccepted"))
@@ -1468,6 +1482,10 @@ internal object NexusKnowledgeFiles {
                             .put("referenceCount",source.evidence.size)
                         if(source.observedLibrary)row.put("autonomousLibrarySource",true)
                             .put("sourceOriginals",JSONArray(source.evidence.map{it.sha}))
+                        source.publicRosterProof?.let{proof->
+                            row.put("autonomousPublicRosterSource",true).put("publicRosterProof",p.copy(proof))
+                                .put("sourceOriginals",JSONArray(source.evidence.map{it.sha})).put("personalApproval",false)
+                        }
                         source.originalDesign?.let{proof->
                             row.put("authoredOriginalDesign",true).put("originalProjectIdentity",p.copy(proof))
                                 .put("sourceOriginals",JSONArray(source.evidence.map{it.sha})).put("personalApproval",false)

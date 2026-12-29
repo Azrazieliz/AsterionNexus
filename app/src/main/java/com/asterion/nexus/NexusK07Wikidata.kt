@@ -201,6 +201,51 @@ internal object NexusK07Wikidata {
         }
     }
 
+    /** Exact structured subject lookup for a previously signed provider
+     * binding. No label search or inferred visual attribution is involved. */
+    data class PinnedCharacter(val member:Member,val sources:List<Source>)
+    internal fun reverseMembership(row:JSONObject,work:String):Boolean {
+        val claims=row.optJSONObject("claims")?.optJSONArray("P1441")?:return false
+        return (0 until claims.length()).any{i->
+            val statement=claims.optJSONObject(i)?:return@any false
+            if(statement.optString("rank") !in setOf("normal","preferred"))return@any false
+            val snak=statement.optJSONObject("mainsnak")?:return@any false
+            val data=snak.optJSONObject("datavalue")?:return@any false
+            val value=data.optJSONObject("value")?:return@any false
+            snak.optString("property")=="P1441"&&snak.optString("snaktype")=="value"&&
+                data.optString("type")=="wikibase-entityid"&&value.optString("entity-type")=="item"&&value.optString("id")==work
+        }
+    }
+    internal fun exactMembership(document:JSONObject,sha:String,work:String,character:String,relation:String):Boolean{
+        val entities=document.optJSONObject("entities")
+        if(entities==null)return membershipPage(document,sha).any{it.id==character&&it.relation==relation}
+        return when(relation){
+            "P674"->entities.optJSONObject(work)?.takeIf{it.optString("id")==work}?.let{directMemberships(it,sha).any{m->m.id==character}}==true
+            "P1441"->entities.optJSONObject(character)?.takeIf{it.optString("id")==character}?.let{reverseMembership(it,work)}==true
+            else->false
+        }
+    }
+    fun pinnedCharacter(c:Context,workId:String,characterId:String,locale:String,signal:CancellationSignal):PinnedCharacter?{
+        val work=work(c,emptySet(),locale,checkedId(workId),signal)
+        val claims=entity(c,listOf(checkedId(characterId)),locale,signal,includeClaims=true)
+        val row=claims.json.getJSONObject("entities").optJSONObject(characterId)?.takeIf{it.optString("id")==characterId&&!it.has("missing")}?:return null
+        val named=names(row,locale)?:return null
+        val member=work.directMembers.singleOrNull{it.id==characterId}
+        val membership=if(member!=null){
+            val sha=member.sha
+            val file=File(root(c),sha+".json")
+            require(file.canonicalFile==file&&file.isFile)
+            val bytes=file.readBytes();require(NexusCreatorIntake.hash(bytes)==sha)
+            Source(JSONObject(bytes.toString(Charsets.UTF_8)),sha,bytes)
+        }else if(reverseMembership(row,workId))claims else return null
+        val relation=if(member!=null)"P674" else "P1441"
+        require(exactMembership(membership.json,membership.sha,workId,characterId,relation))
+        val source=JSONObject().put("provider","wikidata").put("work",workId).put("workLabel",work.name)
+            .put("character",characterId).put("relationship",relation).put("responseSha256",membership.sha)
+            .put("labelSha256",claims.sha).put("characterRevision",row.optLong("lastrevid"))
+        return PinnedCharacter(Member(characterId,named.first,named.second,source),listOf(membership,claims))
+    }
+
     /** Reopen exact public membership/label receipts and acquire the actual
      * attributed claims for the selected character, not a generated biography. */
     fun characterSources(c:Context,member:Member,locale:String,signal:CancellationSignal):List<Source>{
@@ -212,8 +257,8 @@ internal object NexusK07Wikidata {
             val bytes=file.readBytes();require(NexusCreatorIntake.hash(bytes)==sha)
             Source(JSONObject(bytes.toString(Charsets.UTF_8)),sha,bytes)
         }
-        val membership=membershipPage(sources[0].json,sources[0].sha)
-        require(membership.any{it.id==member.id&&it.relation==member.source.getString("relationship")})
+        require(exactMembership(sources[0].json,sources[0].sha,checkedId(member.source.getString("work")),member.id,
+            member.source.getString("relationship")))
         val labels=sources[1].json.getJSONObject("entities").getJSONObject(member.id)
         require(names(labels,locale)?.first==member.name)
         val claims=api(c,mapOf("action" to "wbgetentities","ids" to checkedId(member.id),
@@ -222,7 +267,7 @@ internal object NexusK07Wikidata {
         return sources+claims
     }
 
-    data class ImageSource(val url:String,val title:String,val mime:String,val size:Long,val metadata:Source)
+    data class ImageSource(val url:String,val title:String,val mime:String,val size:Long,val metadata:Source,val sha1:String)
     /** A P18 identifies a concrete attributed source; a search result or
      * unrelated visual similarity never establishes Character identity. Only
      * actual Commons file metadata is retained with the original. */
@@ -231,10 +276,12 @@ internal object NexusK07Wikidata {
         val statements=row.optJSONObject("claims")?.optJSONArray("P18")?:org.json.JSONArray()
         return (0 until statements.length()).mapNotNull{index->
             val statement=statements.getJSONObject(index)
-            if(statement.optString("rank")=="deprecated")return@mapNotNull null
-            val filename=statement.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.opt("value") as? String?:return@mapNotNull null
+            if(statement.optString("rank") !in setOf("normal","preferred"))return@mapNotNull null
+            val snak=statement.optJSONObject("mainsnak")?:return@mapNotNull null
+            if(snak.optString("property")!="P18"||snak.optString("snaktype")!="value")return@mapNotNull null
+            val filename=snak.optJSONObject("datavalue")?.opt("value") as? String?:return@mapNotNull null
             val response=call(c,COMMONS,mapOf("action" to "query","titles" to "File:"+filename,
-                "prop" to "imageinfo","iiprop" to "url|size|mime|extmetadata","format" to "json","formatversion" to "2"),signal)
+                "prop" to "imageinfo","iiprop" to "url|size|mime|sha1|extmetadata","format" to "json","formatversion" to "2"),signal)
             val pages=response.json.getJSONObject("query").getJSONArray("pages")
             if(pages.length()!=1)return@mapNotNull null
             val page=pages.getJSONObject(0)
@@ -249,7 +296,9 @@ internal object NexusK07Wikidata {
             val mime=info.optString("mime");val size=info.optLong("size")
             if(parsed.protocol!="https"||parsed.host!="upload.wikimedia.org"||parsed.userInfo!=null||
                 !parsed.path.startsWith("/wikipedia/commons/")||!mime.startsWith("image/")||size<=0)return@mapNotNull null
-            ImageSource(url,page.getString("title"),mime,size,response)
+            val sha1=info.optString("sha1").lowercase(Locale.ROOT)
+            if(!NexusPublicCharacterEvidence.validProviderSha1(sha1))return@mapNotNull null
+            ImageSource(url,page.getString("title"),mime,size,response,sha1)
         }.distinctBy{it.url}
     }
 

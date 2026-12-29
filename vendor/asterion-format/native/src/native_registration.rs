@@ -108,8 +108,13 @@ impl NativeSession{
             source["manifestChunk"]!=reader.manifest().chunk_digest()?.to_string(){return Err("E_IDENTITY: exact retained K01 revision required".into());}
         crate::native_storage::authorize(reader.manifest(),&self.trust,budget)?;
         let discovery=projection(&manifest.discovery)?;let auto=&discovery["autonomousLibraryCharacter"];
-        if auto["schema"]!="nexus.autonomous-library-character/1"||auto["canonicalIdentity"]!=request["canonicalId"]||
-            auto["independentlyAccepted"]!=false||!auto["sourceOriginals"].as_array().is_some_and(|rows|rows.iter().any(|row|row==sha)){
+        let public=&discovery["autonomousPublicRosterCharacter"];
+        let library_source=auto["schema"]=="nexus.autonomous-library-character/1"&&auto["canonicalIdentity"]==request["canonicalId"]&&
+            auto["independentlyAccepted"]==false&&auto["sourceOriginals"].as_array().is_some_and(|rows|rows.iter().any(|row|row==sha));
+        let public_source=public["schema"]=="nexus.autonomous-public-roster-character/1"&&public["character"]==request["canonicalId"]&&
+            public["independentlyAccepted"]==false&&public["personalApproval"]==false&&
+            public["sources"].as_array().is_some_and(|rows|rows.len()==2&&rows.iter().any(|row|row["sha256"]==sha));
+        if !library_source&&!public_source{
             return Err("E_PERMISSION: only signed, unaccepted autonomous source Character is eligible".into());
         }
         let profile=PackageSnapshot::new(reader).record("objects",object,budget)?.ok_or("E_MISSING: actual K01 profile")?;

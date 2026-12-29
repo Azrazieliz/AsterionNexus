@@ -1985,11 +1985,54 @@ internal object NexusPersonalUnderstanding {
                 .put("temporalEvolution",temporalTrend(candidates.map{DatedEffect(it.effect,it.firstStamp,it.stamp,it.refs,it.cohorts)},10.0))
     }
     private data class Contrast(val effect:Double,val refs:List<String>,val stamp:Long,val shared:List<Facet>,val firstStamp:Long,val cohorts:Set<String>)
-    private fun contrast(db:SQLiteDatabase,domain:String,f:Facet,ctx:Map<String,String>):List<Contrast>{
+    private fun observedValue(w:Work,f:Facet):String?=w.facets.filter{it.role==f.role&&it.key==f.key}
+        .map{it.value}.distinct().singleOrNull()
+    private fun comparableOriginal(w:Work)=w.identity.startsWith("sha:")&&rawSha.matches(w.identity.substring(4))
+    /** Exact already-expressed ordinal choices address that pair, not a
+     * general preference or the reason for the choice. Never suppress
+     * a new context, changed facet attribution, or subsequently re-rated pair. */
+    internal fun addressedCalibrationPair(f:Facet,context:Map<String,String>,first:Work,other:Work,
+        latestRatingAt:Long,comparedAt:Long,comparedContext:Map<String,String>,preferred:Work,alternative:Work):Boolean {
+        if(!comparableOriginal(first)||!comparableOriginal(other)||first.domain!=other.domain||
+            first.cohort==other.cohort||comparedAt<=0||comparedAt<latestRatingAt||
+            canonicalContext(context)!=canonicalContext(comparedContext))return false
+        if(setOf(first.identity,other.identity)!=setOf(preferred.identity,alternative.identity)||
+            preferred.domain!=first.domain||alternative.domain!=first.domain)return false
+        val current=mapOf(first.identity to observedValue(first,f),other.identity to observedValue(other,f))
+        val historical=mapOf(preferred.identity to observedValue(preferred,f),alternative.identity to observedValue(alternative,f))
+        return current==historical&&current.values.none{it==null}&&current.values.toSet().size==2&&f.value in current.values
+    }
+    private fun pairAddressed(db:SQLiteDatabase,domain:String,f:Facet,ctx:Map<String,String>,
+                              first:Work,other:Example,firstEvent:String,latestAt:Long):Boolean {
+        if(!comparableOriginal(first)||!comparableOriginal(other.work))return false
+        // The comparison must be newer than both actual rating events,
+        // not an old decision from before a changed owner judgment. Exact
+        // pair index avoids scanning any other owner's evidence.
+        return db.rawQuery("""SELECT e.stamp,e.payload FROM comparison_works a
+            JOIN comparison_works b ON a.event=b.event JOIN events e ON e.id=a.event
+            WHERE a.work=? AND b.work=? AND e.kind='comparison' AND e.active=1 AND e.domain=?
+            AND e.stamp>=? AND e.revision>(SELECT MAX(revision) FROM events WHERE id IN (?,?))""",
+            arrayOf(workKey(first),workKey(other.work),domain,latestAt.toString(),firstEvent,other.event)).use{r->
+                while(r.moveToNext()){
+                    val p=JSONObject(r.getString(1))
+                    val scope=p.getJSONObject("context").let{j->j.keys().asSequence().associateWith{j.getString(it)}}
+                    if(addressedCalibrationPair(f,ctx,first,other.work,latestAt,r.getLong(0),scope,
+                        work(p.getJSONObject("preferred")),work(p.getJSONObject("other"))))return@use true
+                }
+                false
+            }
+    }
+    private fun contrast(db:SQLiteDatabase,domain:String,f:Facet,ctx:Map<String,String>,
+                         question:Boolean=false,includeAddressed:Boolean=false):List<Contrast>{
         val rows=db.rawQuery("""SELECT e.id,MAX(e.stamp),e.score,w.descriptor FROM facts z JOIN works w ON z.work=w.id
             JOIN events e ON w.id=e.work AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL
-            WHERE z.domain=? AND z.term=? GROUP BY w.cohort ORDER BY MAX(e.stamp) DESC,w.cohort LIMIT 16""",arrayOf(domain,term(f))).use{q->
-            buildList{while(q.moveToNext()){val w=work(JSONObject(q.getString(3)));if(contextApplies(w.context,ctx))add(Triple(w,q.getInt(2),q.getString(0) to q.getLong(1)))}}
+            WHERE z.domain=? AND z.term=? ${if(question)"AND substr(w.id,1,4)='sha:' AND length(w.id)=68"else ""}
+            GROUP BY w.cohort ORDER BY MAX(e.stamp) DESC,w.cohort LIMIT 16""",arrayOf(domain,term(f))).use{q->
+            buildList{while(q.moveToNext()){
+                val w=work(JSONObject(q.getString(3)))
+                if(contextApplies(w.context,ctx)&&observedValue(w,f)==f.value&&(!question||comparableOriginal(w)))
+                    add(Triple(w,q.getInt(2),q.getString(0) to q.getLong(1)))
+            }}
         }
         val comparisons=mutableListOf<Pair<String,Contrast>>()
         for((w,score,receipt) in rows){
@@ -1997,21 +2040,24 @@ internal object NexusPersonalUnderstanding {
             if(related.isEmpty())continue
             val alternatives=examples(db,w.copy(facets=related,representations=emptyList()))
             val matched=alternatives.filter{other->
-                other.work.facets.any{it.role==f.role&&it.key==f.key&&it.value!=f.value}&&contextApplies(other.work.context,ctx)&&
+                observedValue(other.work,f)?.let{it!=f.value}==true&&contextApplies(other.work.context,ctx)&&
+                    (!question||comparableOriginal(other.work))&&
                     related.intersect(other.work.facets.toSet()).size>=max(1,related.size*2/3)
-            }.maxByOrNull{other->related.intersect(other.work.facets.toSet()).size}?:continue
+            }.sortedWith(compareByDescending<Example>{other->related.intersect(other.work.facets.toSet()).size}.thenBy{it.event})
+                .firstOrNull{other->!question||includeAddressed||
+                    !pairAddressed(db,domain,f,ctx,w,other,receipt.first,max(receipt.second,other.observedAt))}?:continue
             comparisons+=w.cohort to Contrast((score-matched.score).toDouble(),listOf(receipt.first,matched.event),max(receipt.second,matched.observedAt),
                 related.intersect(matched.work.facets.toSet()).toList(),min(receipt.second,matched.observedAt),setOf(w.cohort,matched.work.cohort))
         }
         return comparisons.distinctBy{it.first}.map{it.second}.distinctBy{it.refs.sorted()}
     }
-    fun calibrationCandidates(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50):JSONObject=read(c){db->
+    fun calibrationCandidates(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50,includeAddressed:Boolean=false):JSONObject=read(c){db->
         val d=norm(domain);val ctx=canonicalContext(context);val n=limit.coerceIn(1,100)
         val terms=db.rawQuery("SELECT term FROM knowledge_terms WHERE domain=? ORDER BY term LIMIT ? OFFSET ?",
             arrayOf(d,(n+1).toString(),offset.coerceAtLeast(0).toString())).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
         val candidates=terms.take(n).mapNotNull{k->
             val f=parseTerm(k);if(isProposition(f))return@mapNotNull null
-            val matches=contrast(db,d,f,ctx)
+            val matches=contrast(db,d,f,ctx,question=true,includeAddressed=includeAddressed)
             if(matches.size<2||matches.none{it.effect>10}||matches.none{it.effect< -10})return@mapNotNull null
             val pair=matches.filter{it.effect>10}.flatMap{a->matches.filter{b->b.effect< -10&&
                 a.cohorts.intersect(b.cohorts).isEmpty()&&a.refs.toSet().intersect(b.refs.toSet()).isEmpty()&&

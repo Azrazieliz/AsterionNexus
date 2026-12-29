@@ -118,7 +118,7 @@ internal object NexusPreferencePeer {
             }
             p.CALIBRATION->{
                 val query=p.calibration(request);val scope=query.scope
-                val row=current(c,scope,model.calibrationCandidates(c,scope.domain,scope.context,scope.offset,scope.limit))
+                val row=current(c,scope,model.calibrationCandidates(c,scope.domain,scope.context,scope.offset,scope.limit,includeAddressed=query.voluntary))
                 // Explicit owner-requested reopening is consultation only:
                 // never erase dismissal, issue an unsolicited offer or create
                 // another receipt. Genuine comparisons use their own protocol.

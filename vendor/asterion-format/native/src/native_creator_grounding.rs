@@ -396,7 +396,8 @@ fn character_reference_evaluation(candidate:&Value,source:&Value,b:&mut Budget,c
         matched.push(row);
     }
     Ok(json!({"schema":"asterion.creator-character-candidate-reference-evaluation/1","state":"measured-conditional-source-consistency",
-        "ownerSelectedIdentity":source["ownerSelectedIdentity"],"withheldOriginal":source["withheldOriginal"],
+        "ownerSelectedIdentity":source["ownerSelectedIdentity"],"selectedIdentity":source["selectedIdentity"],
+        "selectionOrigin":source["selectionOrigin"],"withheldOriginal":source["withheldOriginal"],
         "fitOriginals":source["fitOriginals"],"sourceHoldoutAgreementCount":source["agreementCount"],"sourceHoldoutDifferenceCount":source["differenceCount"],
         "candidateRoleComparisons":matched,"fitPredictionMatches":fit_matches,"withheldProjectionMatches":holdout_matches,
         "bothMatches":both_matches,"unresolvedRoleMappings":unresolved,

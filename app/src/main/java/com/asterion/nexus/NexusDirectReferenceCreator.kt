@@ -21,9 +21,9 @@ internal object NexusDirectReferenceCreator {
     private val p=NexusCorpusProtocol
     private const val PAGE=1 shl 20
     data class Source(val file:File,val name:String,val sha:String,val mime:String,val bytes:Long,
-                      val observation:JSONObject,val pages:List<JSONObject>,val provenance:String="owner-selected-original",val publicProof:JSONObject?=null,val decodedAudio:File?=null)
+                      val observation:JSONObject,val pages:List<JSONObject>,val provenance:String="owner-selected-original",val publicProof:JSONObject?=null,val decodedAudio:File?=null,val localSha1:ByteArray?=null)
     class Sources internal constructor(val title:String,val profile:String,val series:String?,val identity:String?,
-                                      val evidence:List<Source>,val written:List<JSONObject>,val observedLibrary:Boolean=false,val originalDesign:JSONObject?=null,val recheck:()->Unit={}){
+                                      val evidence:List<Source>,val written:List<JSONObject>,val observedLibrary:Boolean=false,val originalDesign:JSONObject?=null,val recheck:()->Unit={},val publicRosterProof:JSONObject?=null){
         val roots get()=evidence.flatMap{source->source.pages.map{it.getString("expectedDigest")}}
         private fun descriptor(source:Source)=JSONArray(source.pages.map{page->JSONObject()
             .put("chunk",page.getString("expectedDigest")).put("kind",6).put("bytes",page.getLong("length"))})
@@ -149,7 +149,7 @@ internal object NexusDirectReferenceCreator {
                 .put("observedOpeningSamples",samples[i])}))
     }
 
-    private fun acquire(c:Context,uri:Uri,dir:File,ordinal:Int,profile:String,maximum:Long,signal:CancellationSignal,verifiedLibrary:Boolean=false,verifiedGenerated:Boolean=false):Source{
+    private fun acquire(c:Context,uri:Uri,dir:File,ordinal:Int,profile:String,maximum:Long,signal:CancellationSignal,verifiedLibrary:Boolean=false,verifiedGenerated:Boolean=false,checksumPublicMatch:Boolean=false):Source{
         require(uri.scheme=="content"&&(!uri.authority.isNullOrBlank()))
         val library=uri.authority==c.packageName+".library"
         val known=if(library)NexusLibraryProvider.selectedOriginal(c,uri).also{
@@ -162,6 +162,7 @@ internal object NexusDirectReferenceCreator {
         val stage=File(dir,"source-"+ordinal).canonicalFile;require(stage.parentFile==dir)
         val pages=ArrayList<JSONObject>()
         val full=MessageDigest.getInstance("SHA-256")
+        val providerMatch=if(checksumPublicMatch)MessageDigest.getInstance("SHA-1")else null
         var count=0L
         NexusVisualKnowledge.studyOriginal(c,uri,signal,true){original,expected->
             require(original.length() in 1..maximum&&original.length()<=NexusPhoneBudget.spendable(dir))
@@ -174,7 +175,7 @@ internal object NexusDirectReferenceCreator {
                     if(n==0)break
                     require(n.toLong()<=maximum-count)
                     val exact=if(n==block.size)block else block.copyOf(n)
-                    out.write(exact);full.update(exact)
+                    out.write(exact);full.update(exact);providerMatch?.update(exact)
                     pages.add(JSONObject().put("kind",6).put("offset",count).put("length",n)
                         .put("expectedDigest",NexusDirectWrittenCreator.chunkHash(exact)).put("expectedSha256",NexusCreatorIntake.hash(exact)))
                     count+=n
@@ -203,7 +204,7 @@ internal object NexusDirectReferenceCreator {
                     NexusPersonalAcousticPreference.retain(c,expected,count,observation,receipt,allowUnrated=true,texture=acousticTexture)
                 }catch(e:android.os.OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled()}
             }
-            return@studyOriginal Source(stage,name,expected,mime,count,observation,pages,decodedAudio=decoded)
+            return@studyOriginal Source(stage,name,expected,mime,count,observation,pages,decodedAudio=decoded,localSha1=providerMatch?.digest())
         }.let{return it}
     }
 
@@ -243,7 +244,8 @@ internal object NexusDirectReferenceCreator {
         val connection=url.openConnection() as java.net.HttpURLConnection
         connection.instanceFollowRedirects=false;connection.connectTimeout=20000;connection.readTimeout=25000
         connection.setRequestProperty("User-Agent","AsterionNexus/1.0 (owner-selected Character evidence)")
-        val full=MessageDigest.getInstance("SHA-256");val pages=ArrayList<JSONObject>();var count=0L
+        val full=MessageDigest.getInstance("SHA-256");val provider=MessageDigest.getInstance("SHA-1")
+        val pages=ArrayList<JSONObject>();var count=0L
         signal.setOnCancelListener{connection.disconnect()}
         try{
             require(connection.responseCode==200&&connection.contentType?.substringBefore(';')==picture.mime)
@@ -256,7 +258,7 @@ internal object NexusDirectReferenceCreator {
                     var n=0
                     while(n<limit){val got=input.read(block,n,limit-n);require(got>0);n+=got}
                     val exact=if(n==block.size)block else block.copyOf(n)
-                    out.write(exact);full.update(exact)
+                    out.write(exact);full.update(exact);provider.update(exact)
                     pages.add(JSONObject().put("kind",6).put("offset",count).put("length",n)
                         .put("expectedDigest",NexusDirectWrittenCreator.chunkHash(exact)).put("expectedSha256",NexusCreatorIntake.hash(exact)))
                     count+=n
@@ -264,17 +266,36 @@ internal object NexusDirectReferenceCreator {
                 require(input.read()==-1);out.fd.sync()
             }}
         }finally{signal.setOnCancelListener(null);connection.disconnect()}
+        require(NexusPublicCharacterEvidence.sameSha1(picture.sha1,provider.digest())){"Attributed Commons original checksum changed"}
         val sha=p.hex(full.digest())
         return Source(stage,picture.title,sha,picture.mime,count,
             NexusVisualKnowledge.sample(stage,sha,signal,true,false,null,null,c,fullResolution=true),pages,"wikimedia-commons-attributed-original",
-            JSONObject().put("url",picture.url).put("title",picture.title).put("metadataSha256",picture.metadata.sha))
+            JSONObject().put("url",picture.url).put("title",picture.title).put("metadataSha256",picture.metadata.sha).put("publicSha1",picture.sha1))
     }
 
+    class InsufficientPublicCharacterEvidence(val sourceSet:String?=null):Exception("No two distinct current attributed Character originals were available")
+    data class PublicRosterPlan(val binding:NexusPublicCharacterEvidence.Binding,val watch:String,val writer:String,val locale:String){
+        fun proof()=JSONObject().put("schema","nexus.autonomous-public-roster-character/1")
+            .put("series",binding.series).put("character",binding.character).put("work",binding.work)
+            .put("providerCharacter",binding.external).put("sourceRecordDigest",binding.sourceRecordDigest)
+            .put("taxonomyNamespace",binding.taxonomyNamespace).put("watch",watch).put("writer",writer)
+            .put("independentlyAccepted",false).put("personalApproval",false)
+    }
     fun run(c:Context,profile:String,title:String,brief:String,series:String?,identity:String?,
             originals:List<Uri>,character:NexusDirectCharacterLookup.Member?,selected:NexusPrivateReviewSource.Binding?,
-            project:String,signal:CancellationSignal,libraryRoots:Map<Uri,String>?=null,originalDesign:JSONObject?=null,projectComposition:List<Pair<E04Original,String>>?=null,recheck:()->Unit={}):JSONObject=NexusIntegratedExecutables.learningLease(c,"E09"){
+            project:String,signal:CancellationSignal,libraryRoots:Map<Uri,String>?=null,originalDesign:JSONObject?=null,projectComposition:List<Pair<E04Original,String>>?=null,publicRoster:PublicRosterPlan?=null,publicRosterLocalProof:JSONObject?=null,previousPublicSourceSet:String?=null,recheck:()->Unit={}):JSONObject=NexusIntegratedExecutables.learningLease(c,"E09"){
         NexusPhoneBudget.exclusive(c,signal){
             require(profile in setOf("K01","K03","K04","K05")&&title.isNotBlank()&&(profile=="K01"||originals.isNotEmpty()||projectComposition!=null))
+            publicRoster?.let{plan->
+                require(profile=="K01"&&originals.size<=1&&originalDesign==null&&projectComposition==null&&
+                    title==plan.binding.name&&series==plan.binding.seriesName&&identity==plan.binding.character&&
+                    character?.indexed?.let{NexusPublicCharacterEvidence.binding(it)}==plan.binding)
+                if(originals.isEmpty())require(libraryRoots==null&&publicRosterLocalProof==null)else{
+                    val proof=checkNotNull(publicRosterLocalProof)
+                    require(libraryRoots?.get(originals.single())==proof.getString("sha256")&&p.sha.matches(proof.getString("proof"))&&
+                        proof.getString("series")==plan.binding.series&&proof.getString("character")==plan.binding.character)
+                }
+            }
             projectComposition?.let{refs->require(profile=="K03"&&selected!=null&&originals.isEmpty()&&libraryRoots==null&&originalDesign==null&&
                 refs.size==2&&refs.map{it.first.sha}.distinct().size==2&&refs.map{it.second}.distinct().size==2&&refs.all{p.sha.matches(it.second)})}
             require(profile!="K01"||!series.isNullOrBlank()&&!identity.isNullOrBlank())
@@ -297,8 +318,9 @@ internal object NexusDirectReferenceCreator {
             NexusPortableStage.open(c.cacheDir.canonicalFile,signal::throwIfCanceled).use{lease->
                 var remaining=maximum
                 val publicEvidence=ArrayList<NexusK07Wikidata.Source>()
+                var rosterProof:JSONObject?=null
                 val refs=originals.distinct().mapIndexed{index,uri->
-                    acquire(c,uri,lease.directory,index,profile,remaining,signal,libraryRoots!=null,originalDesign!=null).also{
+                    acquire(c,uri,lease.directory,index,profile,remaining,signal,libraryRoots!=null,originalDesign!=null,publicRoster!=null).also{
                         remaining-=it.bytes
                         require(libraryRoots==null||it.sha==libraryRoots[uri]){"Recognized original changed"}
                     }.let{if(originalDesign!=null)it.copy(provenance="verified-authored-original-project-design") else if(libraryRoots==null)it else it.copy(provenance="verified-library-original")}
@@ -312,8 +334,46 @@ internal object NexusDirectReferenceCreator {
                         val raw=p.utf8(p.canonical(row))
                         publicEvidence.add(NexusK07Wikidata.Source(row,NexusCreatorIntake.hash(raw),raw))
                     }
-                    val locale=java.util.Locale.getDefault().language
-                    val public=if(libraryRoots!=null)null else character.publicMember?:try{
+                    val locale=publicRoster?.locale?:java.util.Locale.getDefault().language
+                    if(publicRoster!=null){
+                        recheck()
+                        // The current exact roster task identifies the missing
+                        // visual evidence. Do not fetch a speculative reference
+                        // collection, search by a guessed name or enlarge the
+                        // existing source grant.
+                        val observed=NexusK07Wikidata.pinnedCharacter(c,publicRoster.binding.work,publicRoster.binding.external,locale,signal)
+                            ?:throw InsufficientPublicCharacterEvidence()
+                        publicEvidence.addAll(observed.sources)
+                        val pictures=NexusK07Wikidata.characterImages(c,observed.member,observed.sources.last(),signal)
+                            .distinctBy{it.sha1}.filterNot{picture->refs.any{ref->ref.localSha1?.let{NexusPublicCharacterEvidence.sameSha1(picture.sha1,it)}==true}}
+                        val sourceSet=p.digest(JSONObject().put("character",observed.member.id)
+                            .put("ownedSources",JSONArray(refs.map{it.sha}))
+                            .put("sources",JSONArray(pictures.map{picture->picture.sha1+":"+picture.size}.sorted())))
+                        if(pictures.size<2-refs.size||sourceSet==previousPublicSourceSet)throw InsufficientPublicCharacterEvidence(sourceSet)
+                        var capacityLimited=false
+                        for(picture in pictures){
+                            recheck()
+                            if(picture.size>remaining){capacityLimited=true;continue}
+                            val source=acquirePublic(c,picture,lease.directory,refs.size,remaining,signal)
+                            if(refs.any{it.sha==source.sha||!NexusPublicCharacterEvidence.distinct(it.observation.getString("rgba"),source.observation.getString("rgba"))}){
+                                source.file.delete();continue
+                            }
+                            refs.add(source);remaining-=source.bytes;publicEvidence.add(picture.metadata)
+                            if(refs.size==2)break
+                        }
+                        if(refs.size!=2){
+                            if(capacityLimited)error("Current reference source set exceeds acquired storage allowance")
+                            throw InsufficientPublicCharacterEvidence(sourceSet)
+                        }
+                        recheck()
+                        rosterProof=publicRoster.proof().put("membership",p.copy(observed.member.source))
+                            .put("sources",JSONArray(refs.map{ref->
+                                (ref.publicProof?.let{p.copy(it).put("kind","attributed-public-original")}
+                                    ?:p.copy(checkNotNull(publicRosterLocalProof)).put("kind","verified-library-original"))
+                                    .put("sha256",ref.sha)
+                            }))
+                    }
+                    val public=if(libraryRoots!=null||publicRoster!=null)null else character.publicMember?:try{
                         val work=NexusK07Wikidata.work(c,setOf(character.series),locale,null,signal)
                         NexusK07Wikidata.findCharacter(c,work,character.name,locale,signal).singleOrNull()
                     }catch(stop:android.os.OperationCanceledException){throw stop}
@@ -339,6 +399,7 @@ internal object NexusDirectReferenceCreator {
                 val journal=NexusDirectCreationJournal.open(c,pin,profile,project,JSONObject()
                     .put("title",title).put("briefSha256",p.digest(sourceText)).put("identity",identity?:JSONObject.NULL)
                     .put("references",JSONArray(uniqueRefs.map{it.sha})).put("publicEvidence",JSONArray(publicEvidence.map{it.sha}.distinct())).apply{originalDesign?.let{put("authoredProjectDefinition",p.digest(it))}
+                        rosterProof?.let{put("autonomousPublicRoster",p.digest(it))}
                         projectComposition?.let{pairs->put("compositionWorkGroups",JSONArray(pairs.map{pair->JSONObject().put("sha",pair.first.sha).put("work",pair.second)}))}},signal)
                 journal.completed(c,pin,profile,project,signal)?.let{return@use it}
                 val target=journal.namespace
@@ -354,7 +415,7 @@ internal object NexusDirectReferenceCreator {
                         .put("native",observed.put("claimsCanonicalTruth",false))
                 }
                 val author=p.utf8(sourceText)
-                evidence.put(row(NexusCreatorIntake.hash(author),author.size.toLong(),"text/plain",if(originalDesign!=null)"authored-original-project-definition" else if(libraryRoots==null)"owner-authored-reference-brief" else if(profile=="K05")"verified-library-performer-attribution" else "library-identity-observation",
+                evidence.put(row(NexusCreatorIntake.hash(author),author.size.toLong(),"text/plain",if(originalDesign!=null)"authored-original-project-definition" else if(rosterProof!=null)"autonomous-signed-public-roster-goal" else if(libraryRoots==null)"owner-authored-reference-brief" else if(profile=="K05")"verified-library-performer-attribution" else "library-identity-observation",
                     JSONObject().put("modality","text").put("observations",JSONArray().put(JSONObject().put("selection",JSONObject().put("text",sourceText))))))
                 for(ref in uniqueRefs){
                     val original=row(ref.sha,ref.bytes,ref.mime,ref.provenance,
@@ -379,6 +440,13 @@ internal object NexusDirectReferenceCreator {
                     evidence.put(row(source.sha,raw.size.toLong(),"application/json",if(source.json.has("taxonomyRevision"))"signed-local-index-observation" else "wikidata-structured-public-evidence",
                         JSONObject().put("epistemic","attributed-public-source").put("observations",JSONArray().put(source.json))))
                 }
+                rosterProof?.let{proof->
+                    val raw=p.utf8(p.canonical(proof));require(raw.size.toLong()<=remaining);remaining-=raw.size
+                    written.add(NexusDirectWrittenCreator.chunkRow(raw))
+                    evidence.put(row(NexusCreatorIntake.hash(raw),raw.size.toLong(),"application/json","autonomous-public-roster-construction",
+                        JSONObject().put("epistemic","externally-attributed-working-reference-not-independent-identity")
+                            .put("observations",JSONArray().put(proof))))
+                }
                 originalDesign?.let{proof->
                     val raw=p.utf8(p.canonical(proof));require(raw.size.toLong()<=remaining);remaining-=raw.size
                     written.add(NexusDirectWrittenCreator.chunkRow(raw))
@@ -392,6 +460,11 @@ internal object NexusDirectReferenceCreator {
                     .put("optionalArtworkObservation",NexusDirectWrittenCreator.themeArtworkObservation())
                 else goals.put("selectedIdentity",identity?:title)
                 if(series!=null)goals.put("series",series)
+                if(profile=="K01"){
+                    if(rosterProof!=null)goals.put("referenceSelectionOrigin","autonomous-signed-public-roster")
+                    else if(originalDesign!=null)goals.put("referenceSelectionOrigin","autonomous-original-project")
+                    else if(libraryRoots!=null)goals.put("referenceSelectionOrigin","autonomous-library-observation")
+                }
                 val objective=JSONObject().put("namespace",target).put("identity",if(profile=="K01")checkNotNull(identity) else title)
                     .put("profile_contract",NexusDirectWrittenCreator.contract(profile)).put("goals",goals)
                     .put("export_policy",JSONObject().put("scope","private").put("publication",false)).put("constraints",JSONObject())
@@ -411,7 +484,9 @@ internal object NexusDirectReferenceCreator {
                 val raw=journal.result(signal,{NexusVisualKnowledge.read(c,pin,signal){reader->
                     val specialistRoute=journal.textSpecialistRoute(pin){NexusTextSpecialistRouting.plan(reader,pin)}
                     specialistRoute?.let{inputs.put("textSpecialistRoute",it)}
-                    NexusDirectCreatorPerception.open(c,pin,signal,reader,specialistRoute)?.let{perception->
+                    val acquiredPerception=NexusDirectCreatorPerception.open(c,pin,signal,reader,specialistRoute)
+                    require(rosterProof==null||acquiredPerception!=null){"Current acquired Creator does not interpret attributed Character images"}
+                    acquiredPerception?.let{perception->
                         // Reference observations take priority over the brief in a reference construction.
                         val themeObservations=if(profile=="K03")perception.themeEvidence(NexusCreatorIntake.hash(author),sourceText,uniqueRefs)else null
                         val characterObservations=if(profile=="K01")perception.characterImages(uniqueRefs)else null
@@ -419,6 +494,8 @@ internal object NexusDirectReferenceCreator {
                         for((i,ref) in uniqueRefs.withIndex()){
                             signal.throwIfCanceled()
                             val acquired=themeObservations?.second?.get(i)?:characterObservations?.get(i)?:artistObservations?.get(i)?:perception.image(ref)
+                            if(rosterProof!=null)require(NexusPublicCharacterEvidence.wholeObservation(acquired,ref.sha,pin.revision,
+                                ref.observation.getInt("width"),ref.observation.getInt("height"))){"Attributed Character requires actual complete original interpretation"}
                             evidence.getJSONObject(i+1).getJSONObject("native").put("learnedInterpretation",acquired)
                         }
                         evidence.getJSONObject(0).getJSONObject("native").put("learnedInterpretation",
@@ -429,7 +506,7 @@ internal object NexusDirectReferenceCreator {
                 }},{validate(it)})
                 val native=validate(raw)
                 recheck()
-                val sources=Sources(title,profile,series,identity,uniqueRefs,written,libraryRoots!=null&&originalDesign==null,originalDesign,recheck)
+                val sources=Sources(title,profile,series,identity,uniqueRefs,written,libraryRoots!=null&&originalDesign==null&&publicRoster==null,originalDesign,recheck,rosterProof)
                 val assembled=NexusDirectWrittenCreator.assembleEvidence(native,profile,written,sources.roots)
                 NexusKnowledgeFiles.materialize(c,pin,assembled,raw,signal,
                     delivery=NexusIntegratedResults.Delivery(pin,project),referenceSources=sources).also(journal::finish)

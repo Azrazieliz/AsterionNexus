@@ -737,8 +737,11 @@ pub(crate) fn character_reference_synthesis(context:&Value,b:&mut Budget,c:&Atom
         let extent=crate::native_program::value_bytes(&row,b.max_bytes,0)?;b.reserve(extent.checked_add(256).ok_or("E_LIMIT: Character heldout evidence")?)?;
         roles.push(row);
     }
+    let origin=goals["referenceSelectionOrigin"].as_str().filter(|v|matches!(*v,
+        "autonomous-signed-public-roster"|"autonomous-library-observation"|"autonomous-original-project"));
     Ok(Some(json!({"schema":"asterion.creator-character-reference-synthesis/1","state":"conditional-acquired-role-holdout",
-        "ownerSelectedIdentity":goals["selectedIdentity"],"withheldOriginal":heldout,
+        "selectedIdentity":goals["selectedIdentity"],"selectionOrigin":origin.unwrap_or("owner-selected-reference"),
+        "ownerSelectedIdentity":if origin.is_some(){Value::Null}else{goals["selectedIdentity"].clone()},"withheldOriginal":heldout,
         "fitOriginals":observed_fit.iter().map(|(root,_,_,_)|*root).collect::<Vec<_>>(),
         "roles":roles,"fitVariations":fit_variations,"comparableRoles":comparable,"agreementCount":consistent,"differenceCount":differing,
         "holdoutSelection":"lexicographically-last-original-root-before-role-inspection",
@@ -1100,6 +1103,14 @@ fn structure_policy(mut context:Value,cross_original:bool,b:&mut Budget,c:&Atomi
         assert_eq!(witness["fitVariations"][0]["role"],"/costume");
         assert_eq!(witness["fitVariations"][0]["fitAlternatives"].as_array().unwrap().len(),2);
         assert_eq!(witness["sameIdentityEstablished"],false);
+        assert_eq!(witness["ownerSelectedIdentity"],"owner-ref");
+        let mut autonomous=context.clone();
+        autonomous["task"]["objective"]["goals"]["referenceSelectionOrigin"]=json!("autonomous-signed-public-roster");
+        let autonomous_witness=character_reference_synthesis(&autonomous,&mut b,&cancel)?.unwrap();
+        assert_eq!(autonomous_witness["selectedIdentity"],"owner-ref");
+        assert_eq!(autonomous_witness["selectionOrigin"],"autonomous-signed-public-roster");
+        assert!(autonomous_witness["ownerSelectedIdentity"].is_null());
+        assert_eq!(autonomous_witness["sameIdentityEstablished"],false);
         assert_eq!(structured["task"]["evidence"][0]["native"]["learnedInterpretation"],context["task"]["evidence"][0]["native"]["learnedInterpretation"]);
         let mut alias=context.clone();alias["task"]["evidence"][1]["groups"]=json!(["2".repeat(64),"3".repeat(64)]);
         let witness=character_reference_synthesis(&alias,&mut b,&cancel)?.unwrap();
