@@ -146,11 +146,12 @@ internal class FusionPreferenceReview(
                     score=prior.score
                 } else {
                     val metadata=runCatching { JSONObject(row.getString(3).orEmpty()) }.getOrNull() ?: continue
-                    val hasLocal=metadata.optBoolean("precision_overall_set",false)
-                    val reapproval=metadata.optBoolean(ArtworkAutomaticEvidence.REAPPROVAL,false)
+                    val signedLocal=ArtworkAutomaticEvidence.hasCurrentOwnerScale(metadata)
+                    val hasLocal=signedLocal&&metadata.optBoolean("precision_overall_set",false)
+                    val reapproval=signedLocal&&metadata.optBoolean(ArtworkAutomaticEvidence.REAPPROVAL,false)
                     val localScore=if(hasLocal&&row.getType(4)==Cursor.FIELD_TYPE_INTEGER&&row.getLong(4) in -100L..100L)
                         ArtworkAutomaticEvidence.currentOwnerScore(metadata,row.getInt(4)) else null
-                    val localStamp=metadata.optLong("precision_overall_updated_at_ms",0)
+                    val localStamp=if(signedLocal)metadata.optLong("precision_overall_updated_at_ms",0) else 0L
                     val local=if(!reapproval&&(localScore!=null||(!hasLocal&&localStamp>0)))
                         CorePreferenceEvidence.OwnerJudgement(localScore,localStamp) else null
                     val shared=if(row.getString(10)?.matches(originalSha)==true)retainedOwnerJudgement(db,cursor,row.getString(1)) else null
@@ -164,8 +165,9 @@ internal class FusionPreferenceReview(
                         source="manual"
                         if(!ArtworkDeletionSuggestionPolicy.eligible(score,threshold,samples,0,0,true))continue
                     } else {
-                        // A stale/corrupt legacy manual approval never
-                        // authorizes an automated suggestion by itself.
+                        // A corrupt current signed claim must be resolved. An
+                        // obsolete imported rating is not a current claim and
+                        // cannot prevent an independently supported suggestion.
                         if(hasLocal&&local==null&&shared==null)continue
                         val suggestion=if(row.getString(10)?.matches(originalSha)==true)
                             retainedSuggestion(db,cursor,row.getString(1),checkNotNull(edition)) else null

@@ -3,6 +3,7 @@ package com.asterion.nexus;
 import android.content.Context;
 import android.os.ParcelFileDescriptor;
 import com.openlocal.office.core.SeekableZip;
+import com.openlocal.office.core.SdocxTextProjection;
 import org.xmlpull.v1.XmlPullParser;
 import java.io.*;
 import java.util.*;
@@ -27,7 +28,7 @@ public final class NexusOfficeTextStream implements Closeable {
     private int count;
     private boolean closed;
     private NexusOfficeTextStream(Context c)throws IOException{scratch=new NexusSpreadsheetStream.Scratch(c,"office-text-sessions");}
-    public static boolean supported(String kind){return kind!=null&&Set.of("pptx","odt","ods","odp").contains(kind);}
+    public static boolean supported(String kind){return kind!=null&&Set.of("pptx","odt","ods","odp","sdocx").contains(kind);}
     public static NexusOfficeTextStream open(Context c,ParcelFileDescriptor descriptor,long expected,
             NexusSpreadsheetStream.StreamSource fallback,String kind)throws Exception{
         if(!supported(kind)){if(descriptor!=null)descriptor.close();throw new IOException("No streaming document adapter for this format");}
@@ -40,7 +41,9 @@ public final class NexusOfficeTextStream implements Closeable {
             // member; no partial projection is shown before parser EOF.
             NexusSpreadsheetStream.withZip(result.scratch,descriptor,expected,fallback,zip->{
                 try(FileOutputStream file=new FileOutputStream(projection);DataOutputStream out=new DataOutputStream(new BufferedOutputStream(file,64*1024))){
-                    if(kind.equals("pptx"))result.slides(zip,out);else result.opendocument(zip,out,kind);
+                    if(kind.equals("pptx"))result.slides(zip,out);
+                    else if(kind.equals("sdocx"))SdocxTextProjection.read(zip,value->result.append(out,value));
+                    else result.opendocument(zip,out,kind);
                     out.flush();file.getFD().sync();
                 }
             });

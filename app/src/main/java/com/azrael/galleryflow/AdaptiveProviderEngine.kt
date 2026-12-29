@@ -88,6 +88,9 @@ internal class AdaptiveProviderEngine(
     private val requestedArea:String?=null,
     private val sameProvider: (String) -> Boolean
 ) {
+    private var catalogueContinuation:((Document)->Continuation)?=null
+    internal fun useCatalogueContinuation(observe:(Document)->Continuation)=apply{catalogueContinuation=observe}
+
     private fun allowed(recipe:AdaptiveRecipe):Boolean=
         requestedArea==null||com.azrael.pixivdumpsync.AdaptiveProviderRouting.accepts(
             requestedArea,recipe.kind,recipe.fileArea)
@@ -440,7 +443,8 @@ internal class AdaptiveProviderEngine(
         // or a pending load-more control. Retain the publisher's evidence,
         // not the full HTTP document, for this exact rendering only.
         fun cursor(catalog:Boolean)=try{
-            continuation(page,catalog,sameProvider)
+            if(catalog)catalogueContinuation?.invoke(page)?:continuation(page,true,sameProvider)
+            else continuation(page,false,sameProvider)
         }catch(_:AdapterException){Continuation(blocked=true)}
         beforeRender[rendered]=PageProof(advertisedCounts(page),cursor(false),cursor(true))
         return rendered
@@ -869,7 +873,8 @@ internal class AdaptiveProviderEngine(
     }
 
     private fun next(page:Document,catalog:Boolean):Continuation{
-        val current=continuation(page,catalog,sameProvider)
+        val current=if(catalog)catalogueContinuation?.invoke(page)?:continuation(page,true,sameProvider)
+            else continuation(page,false,sameProvider)
         val proof=beforeRender[page]?:return current
         val original=if(catalog)proof.listing else proof.album
         if(original.blocked||original.explicitEnd&&current.address!=null||

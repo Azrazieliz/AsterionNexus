@@ -117,4 +117,32 @@ class NexusDownloadV11WebTest {
         assertTrue(runCatching{NexusDownloadV11Web.finiteSegments(raw.removeSuffix("#EXT-X-ENDLIST"),url)}.isFailure)
         assertTrue(runCatching{NexusDownloadV11Web.finiteSegments(raw.replace("#EXTINF:3.0,","#EXT-X-KEY:METHOD=AES-128\n#EXTINF:3.0,"),url)}.isFailure)
     }
+    @Test fun unfamiliarObservedCursorRemainsBoundToRegisteredFeedAcrossResumption(){
+        val root="https://publisher.example.org/catalogue?tag=one&tag=two"
+        val source=NexusDownloadV11Contract.Source("one",root,"Publisher","Artworks")
+        val first="$root&resumeMark=A%2Fb%3D"
+        val second="$root&resumeMark=next"
+        val initial=NexusDownloadV11CataloguePagination(root,null)
+        fun observe(body:String,address:String,scope:NexusDownloadV11CataloguePagination)=
+            NexusDownloadV11Web.publisherCatalogueContinuation(Jsoup.parse(body,address),source,scope)
+        assertEquals(first,observe("<a rel='next' href='$first'>Next</a>",root,initial).address)
+        assertEquals("resumeMark",initial.observedKey(root,first))
+        val resumed=NexusDownloadV11CataloguePagination(root,"resumeMark")
+        assertTrue(resumed.admitsCurrent(first))
+        assertEquals(second,observe("<button data-next-cursor='present' data-next-url='$second'>More</button>",first,resumed).address)
+        assertEquals("resumeMark",resumed.observedKey(first,second))
+        for(target in listOf("https://publisher.example.org/catalogue?tag=two&tag=one&resumeMark=next",
+            "$root&otherMark=next","$root&resumeMark=next&extra=1","$root&resumeMark=",
+            "https://different.example.org/catalogue?tag=one&tag=two&resumeMark=next")){
+            assertTrue(target,observe("<a rel='next' href='$target'>Next</a>",first,resumed).blocked)
+            assertNull(resumed.observedKey(first,target))
+        }
+        assertTrue(observe("<a href='$first'>Next</a>",root,initial).blocked)
+        assertTrue(observe("<button data-next-cursor='unbound'>More</button>",root,initial).blocked)
+        assertTrue(observe("<a rel='next' href='$first'>Next</a><button data-next-url='$second'>More</button>",root,initial).blocked)
+        assertTrue(observe("<a rel='next' href='$root&token=secret'>Next</a>",root,initial).blocked)
+        assertEquals(first,observe("""<script type='application/ld+json'>{"@type":"CollectionPage","url":"$root","nextPage":"$first"}</script>""",root,initial).address)
+        assertTrue(initial.knownSuccessor(root,"$root&page=2"))
+    }
+
 }

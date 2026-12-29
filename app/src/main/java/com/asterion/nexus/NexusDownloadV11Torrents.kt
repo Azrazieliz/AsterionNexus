@@ -290,17 +290,22 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
                 ledger.removePending(candidate.id);ledger.remember("resolvedCards",candidate.id)
             }
             val next=state.optString("next").takeIf{it.isNotBlank()&&it!="null"}
-            val ready=ledger.firstPending()?.let(::card)
+            val pagination=NexusDownloadV11CataloguePagination(source.url,state.optString("publisherCursorKey").takeIf(String::isNotBlank))
+            // Bound detail work independently of the listing frontier.
+            // A continually replenished descriptor backlog cannot starve
+            // discovery of the remaining publisher pages.
+            val ready=if(next==null||state.optBoolean("detailTurn"))ledger.firstPending()?.let(::card)else null
+            state.put("detailTurn",false)
             var listingBlocked=false
             if(ready!=null)inspectCard(ready)
             else if(next!=null){
-                require(AdaptiveProviderUrl.samePublisher(source.url,next)&&GalleryListing.retainable(next))
+                require(AdaptiveProviderUrl.samePublisher(source.url,next)&&GalleryListing.retainable(next)&&pagination.admitsCurrent(next))
                 val doc=NexusDownloadV11Web.publisherCataloguePage(c,source,next,stop){genericCards(it,source).isNotEmpty()}
                 val cards=genericCards(doc,source)
                 val pageKey=key(next)
                 val explicit=transient&&AdaptiveProviderUrl.sameSelection(source.url,next)
                 val continuation=if(explicit)AdaptiveProviderEngine.Continuation(explicitEnd=cards.isNotEmpty())
-                    else NexusDownloadV11Web.publisherCatalogueContinuation(doc,source)
+                    else NexusDownloadV11Web.publisherCatalogueContinuation(doc,source,pagination)
                 val repeat=ledger.has("visitedPages",pageKey)
                 if(!repeat){
                     for(item in cards){
@@ -309,6 +314,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
                     }
                 }
                 val following=continuation.address
+                val opaqueKey=following?.takeUnless{pagination.knownSuccessor(next,it)}?.let{pagination.observedKey(next,it)}
                 // An unrecognized or empty listing is never complete.
                 val declared=doc.select("[data-total-torrents]").filter{it.closest(excluded)==null}
                     .mapNotNull{it.attr("data-total-torrents").toLongOrNull()}.distinct()
@@ -317,15 +323,19 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
                 if(count==null&&declared.size==1)state.put("declaredTotal",declared.single())
                 val exactCount=!state.optBoolean("totalConflict")&&state.optLong("declaredTotal",-1L)==ledger.observedCount
                 listingBlocked=repeat||continuation.blocked||cards.isEmpty()&&!exactCount||
-                    following!=null&&(!AdaptiveProviderEngine.paginationSibling(source.url,following)||ledger.has("visitedPages",key(following)))||
+                    following!=null&&(!(pagination.knownSuccessor(next,following)||opaqueKey!=null)||ledger.has("visitedPages",key(following)))||
                     following==null&&!(continuation.explicitEnd||exactCount||scope!=NexusDownloadV11Contract.Scope.HISTORY)&&!explicit||
                     following==null&&state.has("declaredTotal")&&!exactCount
-                if(!listingBlocked){ledger.remember("visitedPages",pageKey);state.put("next",following?:JSONObject.NULL)}
+                if(!listingBlocked){
+                    ledger.remember("visitedPages",pageKey);state.put("next",following?:JSONObject.NULL)
+                    if(following!=null&&opaqueKey!=null)state.put("publisherCursorKey",opaqueKey)
+                }
                 // A user paste/search sees the actual first descriptor
                 // immediately; a registered history commits its frontier
                 // before making any separate detail request.
                 if(transient||scope==NexusDownloadV11Contract.Scope.SEARCH)
                     cards.forEach{item->if(ledger.has("pending",item.id))inspectCard(item)}
+                else state.put("detailTurn",ledger.pendingCount>0L)
             }
             val delta=ledger.finish()
             val complete=!listingBlocked&&state.optString("next").let{it.isBlank()||it=="null"}&&ledger.pendingCount==0L

@@ -14,10 +14,16 @@ internal object ArtworkAutomaticEvidence {
     private val fields = listOf("aesthetic_score", "aesthetic_model_source", "automatic_artwork_rating",
         "automatic_rating_origin", "artwork_visual_features_v1")
 
+    /** A retired 0–100 profile imported after the one-time schema reset is
+     * not a signed owner decision. In particular its old clear clock must
+     * never supersede a real signed Library judgement. */
+    fun hasCurrentOwnerScale(metadata:JSONObject):Boolean =
+        metadata.optString("precision_overall_scale")==PersonalRating.SCHEMA
+
     /** A preserved owner score is still displayed, but it does not endorse
      * the replacement's visual evidence until the owner rates it again. */
     fun currentOwnerScore(metadata:JSONObject,stored:Int):Int? {
-        if(!PersonalRating.isScore(stored)||!metadata.optBoolean("precision_overall_set",false)||metadata.optString("precision_overall_scale")!=PersonalRating.SCHEMA||
+        if(!PersonalRating.isScore(stored)||!metadata.optBoolean("precision_overall_set",false)||!hasCurrentOwnerScale(metadata)||
             metadata.optBoolean(REAPPROVAL,false))return null
         if(metadata.has("precision_overall_score")){
             val declared=metadata.opt("precision_overall_score") as? Number?:return null

@@ -8669,8 +8669,11 @@ object StandaloneRuntime {
                 arrayOf(imageId.toString())).use{row->
                 if(!row.moveToFirst())null else JSONObject(row.getString(0).orEmpty().ifBlank{"{}"})
             }
-            json!=null&&!json.optBoolean("precision_overall_set",false)&&
-                !json.has("precision_overall_updated_at_ms")&&sourceCheck()
+            // Only a current signed decision (including explicit clear)
+            // can prevent adoption. Historical unsigned imports are inert;
+            // do not let an old clock hide a later exact Library rating.
+            json!=null&&(!ArtworkAutomaticEvidence.hasCurrentOwnerScale(json)||
+                !json.optBoolean("precision_overall_set",false)&&!json.has("precision_overall_updated_at_ms"))&&sourceCheck()
         }
 
     private fun setArtworkRatingChecked(imageId: Int, score: Int, observedAt:Long?=null, sourceCheck:(()->Boolean)?): Boolean {

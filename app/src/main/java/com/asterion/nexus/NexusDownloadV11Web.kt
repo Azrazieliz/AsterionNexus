@@ -84,13 +84,13 @@ internal object NexusDownloadV11Web : Adapter {
      * observed publisher navigation. No endpoint, cursor value or URL
      * template is invented. Conflicting DOM or structured next links
      * leave coverage unresolved. */
-    internal fun structuredNext(doc:Document,publisher:String):AdaptiveProviderEngine.Continuation?{
+    private fun typedNextDeclarations(doc:Document):List<String>{
         val selected=structured(doc).filter{row->
             val rowTypes=types(row)
             rowTypes.any{it in setOf("ItemList","CollectionPage","ItemPage","WebPage","ImageGallery")}&&
                 subject(row)?.let{stable(doc.location(),it)}?.let{AdaptiveProviderUrl.sameSelection(doc.location(),it)}==true
         }.flatMap{listOf(it)+objects(it.opt("mainEntity"))}
-        val declarations=selected.flatMap{row->
+        return selected.flatMap{row->
             val raw=row.opt("nextPage")
             when(raw){
                 is String->listOf(raw)
@@ -101,10 +101,14 @@ internal object NexusDownloadV11Web : Adapter {
                 else->emptyList()
             }
         }
+    }
+    internal fun structuredNext(doc:Document,publisher:String,
+                                sibling:(String,String)->Boolean={a,b->AdaptiveProviderEngine.paginationSibling(a,b)}):AdaptiveProviderEngine.Continuation?{
+        val declarations=typedNextDeclarations(doc)
         if(declarations.isEmpty())return null
         val links=declarations.map{stable(doc.location(),it)}
         val selectedNext=links.distinct().singleOrNull()
-        if(selectedNext==null||!samePublisher(publisher,selectedNext)||!AdaptiveProviderEngine.paginationSibling(doc.location(),selectedNext))
+        if(selectedNext==null||!samePublisher(publisher,selectedNext)||!sibling(doc.location(),selectedNext))
             return AdaptiveProviderEngine.Continuation(blocked=true)
         val explicitControls=doc.select("a[rel~=next],link[rel~=next],[data-next-url]").filter{
             it.closest(excludedSelector+",[hidden],[disabled],[aria-disabled=true]")==null
@@ -114,15 +118,40 @@ internal object NexusDownloadV11Web : Adapter {
         if(explicitControls.any{!AdaptiveProviderUrl.sameSelection(selectedNext,it)})return AdaptiveProviderEngine.Continuation(blocked=true)
         return AdaptiveProviderEngine.Continuation(selectedNext)
     }
-    private fun observedContinuation(doc:Document,source:Source,catalogue:Boolean):AdaptiveProviderEngine.Continuation{
-        val native=AdaptiveProviderEngine.continuation(doc,catalogue,{samePublisher(source.url,it)})
-        val structured=structuredNext(doc,source.url)?:return native
+    /** A custom key is considered only for a precise publisher declaration
+     * on this actual selected page; ordinary labels, templates, bare cursor
+     * tokens and unrelated cards never introduce custom pagination scope. */
+    private fun explicitlyObservedNext(doc:Document):String?{
+        fun visible(e:Element)=e.closest("aside,.related,.recommended,.recommendations,.preview,.trailer,.ads,.advertisement,[data-ad],.carousel,.slider,[hidden],[disabled],[aria-disabled=true],.disabled")==null
+        val controls=doc.select("a[rel],link[rel]").filter{visible(it)&&it.attr("rel").split(Regex("\\s+")).any{role->role.equals("next",true)}}
+        val cursorControls=doc.select("button[data-next-url],a[data-next-url],[role=button][data-next-url]").filter{control->
+            visible(control)&&(control.attr("data-next-cursor").isNotBlank()||control.attr("data-has-more").lowercase() in setOf("true","1"))
+        }
+        val authority=controls.flatMap{c->listOf(c.attr("href"),c.attr("data-next-url")).filter(String::isNotBlank)}+
+            cursorControls.map{it.attr("data-next-url")}.filter(String::isNotBlank)+typedNextDeclarations(doc)
+        if(authority.isEmpty())return null
+        // Other actual pager declarations must not contradict a newly
+        // learned unknown successor, even when they have no rel attribute.
+        val raw=authority+doc.select("[data-next-url]").filter(::visible).map{it.attr("data-next-url")}.filter(String::isNotBlank)
+        return raw.map{stable(doc.location(),it)}.distinct().singleOrNull()
+    }
+    private fun observedContinuation(doc:Document,source:Source,catalogue:Boolean,
+                                     pagination:NexusDownloadV11CataloguePagination?=null):AdaptiveProviderEngine.Continuation{
+        val declared=if(catalogue&&pagination!=null)explicitlyObservedNext(doc)else null
+        val sibling:(String,String)->Boolean={here,target->
+            if(pagination==null)AdaptiveProviderEngine.paginationSibling(here,target)
+            else pagination.knownSuccessor(here,target)||
+                declared!=null&&AdaptiveProviderUrl.sameSelection(declared,target)&&pagination.observedKey(here,target)!=null
+        }
+        val native=AdaptiveProviderEngine.continuation(doc,catalogue,{samePublisher(source.url,it)},sibling=sibling)
+        val structured=structuredNext(doc,source.url,sibling)?:return native
         if(structured.blocked||native.explicitEnd||native.address!=null&&!AdaptiveProviderUrl.sameSelection(native.address,structured.address))
             return AdaptiveProviderEngine.Continuation(blocked=true)
         return structured
     }
-    private fun improvePagination(context:Context,source:Source,doc:Document,r:JSONObject,catalogue:Boolean,stop:()->Boolean):Document{
-        val original=observedContinuation(doc,source,catalogue)
+    private fun improvePagination(context:Context,source:Source,doc:Document,r:JSONObject,catalogue:Boolean,stop:()->Boolean,
+                                  pagination:NexusDownloadV11CataloguePagination?=null):Document{
+        val original=observedContinuation(doc,source,catalogue,pagination)
         if(!original.blocked)return doc
         val initial=if(catalogue)cards(doc,source,r).map{it.url}.toSet()
             else members(doc,r,subjects(doc)).map{it.key}.toSet()
@@ -134,7 +163,7 @@ internal object NexusDownloadV11Web : Adapter {
                 observed.containsAll(initial)
             }
         }catch(e:Exception){active(stop);null}?:return doc
-        val improved=observedContinuation(rendered,source,catalogue)
+        val improved=observedContinuation(rendered,source,catalogue,pagination)
         // Do not discard any positively observed original or card while
         // resolving a browser-generated next control.
         return if(!improved.blocked&&improved.address!=null)rendered else doc
@@ -230,7 +259,8 @@ internal object NexusDownloadV11Web : Adapter {
     }
     internal fun publisherCataloguePage(c:Context,source:Source,address:String,stop:()->Boolean,
                                         ready:(Document)->Boolean)=page(c,source,address,stop,ready)
-    internal fun publisherCatalogueContinuation(doc:Document,source:Source)=observedContinuation(doc,source,true)
+    internal fun publisherCatalogueContinuation(doc:Document,source:Source,pagination:NexusDownloadV11CataloguePagination?=null)=
+        observedContinuation(doc,source,true,pagination)
     // A weak unchanged static shell should not trigger a second browser
     // observation on every wake. This is only a temporary negative hint,
     // never an admission, a permanent skip or a completion witness.
@@ -275,7 +305,7 @@ internal object NexusDownloadV11Web : Adapter {
     private fun supplement(context:Context,source:Source,address:String,root:String,doc:Document,
                            found:List<Card>,recipes:NexusDownloadV11RecipeMemory.Session,
                            total:Long?,observedCount:Long,observedBefore:(String)->Boolean,initial:AdaptiveProviderEngine.Continuation,
-                           stop:()->Boolean):Supplement?{
+                           stop:()->Boolean,pagination:NexusDownloadV11CataloguePagination):Supplement?{
         val saved=recipes.candidates().filter{it.listingSelector!=null}
         if(saved.isEmpty())return null
         val transport=transport(context,source,stop)
@@ -317,7 +347,9 @@ internal object NexusDownloadV11Web : Adapter {
             override fun rendered(url:String)=if(AdaptiveProviderUrl.sameSelection(address,url))null else transport.rendered(url)
         }
         val probe=AdaptiveProbePass(evidence,{!stop()})
-        val engine=AdaptiveProviderEngine(probe,null,{samePublisher(source.url,it)})
+        val engine=AdaptiveProviderEngine(probe,null,{samePublisher(source.url,it)}).useCatalogueContinuation{page->
+            observedContinuation(page,source,true,pagination)
+        }
         var combined:AdaptiveCatalog?=null
         val covered=generic.toMutableSet()
         for(route in useful){
@@ -934,6 +966,7 @@ internal object NexusDownloadV11Web : Adapter {
         val retained=cursor?.let{JSONObject(it)}
         if(retained!=null)require(retained.getString("binding")==binding){"Catalogue continuation belongs to another request"}
         val state=retained?:JSONObject().put("binding",binding).put("next",root).put("seen",JSONArray()).put("pending",JSONArray())
+        val pagination=NexusDownloadV11CataloguePagination(root,opt(state,"publisherCursorKey"))
         fun restoreCard(row:JSONObject)=Card(row.getString("url"),row.getString("title"),opt(row,"id"),opt(row,"cover"))
         fun cardJson(card:Card)=JSONObject().put("url",card.url).put("title",card.title).put("id",card.id).put("cover",card.cover)
         NexusDownloadV11CatalogueLedger(context,state){it.getString("url")}.use{ledger->
@@ -964,7 +997,9 @@ internal object NexusDownloadV11Web : Adapter {
         if(selectedDetail!=null){
             inspectCard(restoreCard(selectedDetail))
         }else if(address!=null){
-            require(samePublisher(source.url,address)&&safe(address))
+            require(samePublisher(source.url,address)&&safe(address)&&pagination.admitsCurrent(address)){
+                "Catalogue continuation no longer belongs to the registered selection"
+            }
             val direct=mime(address)
             if(direct!=null&&address==root){
                 val title=pathLeaf(address).substringBeforeLast('.').ifBlank{source.title}
@@ -981,7 +1016,7 @@ internal object NexusDownloadV11Web : Adapter {
                     structured(observed).any{"ItemList" in types(it)&&opt(it,"numberOfItems")=="0"}||
                     NexusDownloadV11Rendered.positiveEvidence(observed)
             }
-            val doc=if(exactSelection==null&&opt(r,"nextSelector")==null)improvePagination(context,source,observedPage,r,true,stop)else observedPage
+            val doc=if(exactSelection==null&&opt(r,"nextSelector")==null)improvePagination(context,source,observedPage,r,true,stop,pagination)else observedPage
             var found=if(exactSelection!=null)listOf(Card(address,doc.title().ifBlank{source.title})) else cards(doc,source,r)
             var learnedNext:AdaptiveProviderEngine.Continuation?=if(exactSelection!=null)AdaptiveProviderEngine.Continuation(explicitEnd=true) else null
             if(found.isEmpty()&&members(doc,r,subjects(doc)).isNotEmpty()){
@@ -995,6 +1030,7 @@ internal object NexusDownloadV11Web : Adapter {
                 // mechanism as an inspection method, not its old DB/queue.
                 val adaptive=try{
                     AdaptiveProviderEngine(AdaptiveProbePass(transport(context,source,stop),{!stop()}),null,{samePublisher(source.url,it)})
+                        .useCatalogueContinuation{page->observedContinuation(page,source,true,pagination)}
                         .catalog(address,recipes.candidates(),continuation=address!=root)
                 }catch(e:Exception){active(stop);throw IOException("Publisher catalogue structure could not be established",e)}
                 active(stop);recipes.catalogue(adaptive)
@@ -1010,9 +1046,9 @@ internal object NexusDownloadV11Web : Adapter {
                     val links=doc.select(selector).mapNotNull{stable(doc.location(),it.attr("href"))}.distinct()
                     if(links.size>1)AdaptiveProviderEngine.Continuation(blocked=true)
                     else AdaptiveProviderEngine.Continuation(links.singleOrNull(),explicitEnd=links.isEmpty()&&r.optBoolean("completeHistory"))
-                }?:observedContinuation(doc,source,true)
+                }?:observedContinuation(doc,source,true,pagination)
                 val count=declaredCatalogueCounts(doc).singleOrNull()?:declaredTotal
-                val additional=supplement(context,source,address,root,doc,found,recipes,count,ledger.observedCount,{ledger.has("observedWorks",it)},genericNext,stop)
+                val additional=supplement(context,source,address,root,doc,found,recipes,count,ledger.observedCount,{ledger.has("observedWorks",it)},genericNext,stop,pagination)
                 if(additional!=null){
                     val learned=additional.catalog
                     if(learned!=null){
@@ -1045,9 +1081,17 @@ internal object NexusDownloadV11Web : Adapter {
                     val links=doc.select(selector).mapNotNull{stable(doc.location(),it.attr("href"))}.distinct()
                     if(links.size>1)AdaptiveProviderEngine.Continuation(blocked=true)
                     else AdaptiveProviderEngine.Continuation(links.singleOrNull(),explicitEnd=links.isEmpty()&&r.optBoolean("completeHistory"))
-                }?:observedContinuation(doc,source,true)
+                }?:observedContinuation(doc,source,true,pagination)
                 listingBlocked=next.blocked
-                val following=next.address?.takeIf{samePublisher(source.url,it)&&safe(it)&&AdaptiveProviderEngine.paginationSibling(root,it)}
+                val opaqueKey=next.address?.takeUnless{pagination.knownSuccessor(address,it)}?.let{target->pagination.observedKey(address,target)}?.takeIf{
+                    // A legacy explicit selector is not evidence that an
+                    // unknown key is a pagination parameter. Ordinary
+                    // observed/learned continuations already checked the
+                    // actual declaration in their exact document.
+                    opt(r,"nextSelector")==null
+                }
+                val following=next.address?.takeIf{samePublisher(source.url,it)&&safe(it)&&
+                    (pagination.knownSuccessor(address,it)||opaqueKey!=null)}
                 if(next.address!=null&&(following==null||ledger.has("visitedPages",digest(following))||following==address))listingBlocked=true
                 // A missing Next link alone is not proof of an exhaustive
                 // history. A complete item count, publisher's explicit end,
@@ -1064,6 +1108,7 @@ internal object NexusDownloadV11Web : Adapter {
                     ledger.remember("visitedPages",pageKey)
                     ledger.remember("seen",signature)
                     state.put("next",following?:JSONObject.NULL)
+                    if(following!=null&&opaqueKey!=null)state.put("publisherCursorKey",opaqueKey)
                 }
             }
             if(listingBlocked){
