@@ -584,6 +584,7 @@ internal object NexusArtworkTrainingSetup {
         if(labFocus!=null)identity.put("geometryLabFocus",labFocus).put("geometryFocusedCourse","geometry-retained-bank-active-role-only/1").put("geometryFocusedSourceRoles",JSONArray(courseRoles.sorted()))
         val roleBalanced=lab==null&&labFocus==null
         if(roleBalanced)identity.put("geometryRoleCoverage","exact-role-population-single-pass/1")
+        if(roleBalanced&&parentRequest!=null)identity.put("geometryRetainedMaterialFlow","geometry-retained-material-codec/1")
         val id=p.digest(identity);val job="geometry-"+id;val family=NexusAcquisitionReceipts.identity(seed.namespace,seed.revision,job,seed.file.name)
         if(NexusNativeAcquisitionJobs.hasTrainingHistory(c,family))return State.ALREADY_STARTED
         if(resumePrepared(c,id,identity,approved,seed.file,seed.namespace,signal))return State.PREPARED
@@ -608,6 +609,7 @@ internal object NexusArtworkTrainingSetup {
         val goals=JSONObject().put("schema","asterion.e03-native-corpus-objective/1").put("corpora",corpora).put("steps",steps).put("numericalSeed",numericalSeed).put("stepsPerCheckpoint",1)
             .put("learningRate",rate).put("weightDecay",decay).put("gradientClip",clip).put("maximumSampleBytes",sampleBytes).put("device","native")
         if(roleBalanced)goals.put("geometryRoleCoverage","exact-role-population-single-pass/1")
+        if(roleBalanced&&parentRequest!=null)goals.put("geometryRetainedMaterialFlow","geometry-retained-material-codec/1")
         if(labFocus!=null)goals.put("geometryFocusedCourse","geometry-retained-bank-active-role-only/1").put("geometryFocusedSourceRoles",JSONArray(courseRoles.sorted()))
         val request=JSONObject().put("derivative","E03").put("namespace",target).put("identity","Geometry").put("mode","original")
             .put("architectureOperation",seed.profile.getString("architecture")).put("constructionOperation",seed.profile.getString("construction")).put("acquisitionOperation","asterion.acquire.architecture")

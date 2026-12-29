@@ -754,15 +754,27 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             // this mode. Only a host-authenticated, replayed E03 corpus
             // recipe can retain a complete already acquired bank while
             // omitting unavailable/unneeded teaching audiences.
-            if policy!="geometry-retained-bank-active-role-only/1"||slice.is_none()||storage.is_none()||
+            let material=policy==crate::owned_geometry_corpus_flow::RETAINED_CODEC_POLICY&&
+                recipe["refinementFocus"]=="new-components-only/1"&&recipe["refinementGraphs"]==json!(["surface-flow"])&&
+                stages.len()==1&&stages[0]["graph"]=="surface-flow"&&recipe["retainedSurfaceCodec"]["schema"]==crate::owned_geometry_corpus_flow::RETAINED_CODEC_POLICY;
+            let defect=policy=="geometry-retained-bank-active-role-only/1"&&
+                recipe["refinementFocus"]=="source-bound-local-geometry-defect/1";
+            if !(material||defect)||slice.is_none()||storage.is_none()||
                 program["source"]!="owned-architecture-corpus"||program["architecture"]["profile"]!="E03"||
-                recipe["refinementFocus"]!="source-bound-local-geometry-defect/1"||focused.is_empty()||
-                !focused.is_subset(&needed)||omitted.is_empty()||transfer.is_some()||
+                focused.is_empty()||!focused.is_subset(&needed)||omitted.is_empty()||transfer.is_some()||
                 parameter_checkpoint["parameters"].as_object().is_none_or(|rows|
                     rows.keys().collect::<BTreeSet<_>>()!=trainable.iter().collect::<BTreeSet<_>>()||
-                    rows.values().any(|row|row["step"].as_u64().unwrap_or(0)==0||
-                        row["acquisition"]["updates"].as_u64().unwrap_or(0)==0||
-                        !["tensor","first","second"].iter().all(|key|row[*key]["nativeSpans"].is_array()))){
+                    rows.iter().any(|(name,row)|{
+                        let acquired=row["step"].as_u64().unwrap_or(0)>0&&row["acquisition"]["updates"].as_u64().unwrap_or(0)>0;
+                        // Fresh independently admitted material specialist
+                        // slots are initialized at clock zero under the
+                        // verified growth roster. No inactive row may be
+                        // initialized or claimed as learned.
+                        let newly_selected=material&&focused.contains(name)&&row["step"]==0&&row["acquisition"]["updates"]==0&&
+                            row["acquisition"]["evidence"].as_array().is_some_and(Vec::is_empty)&&
+                            row["acquisition"]["objectives"].as_array().is_some_and(Vec::is_empty);
+                        !(acquired||newly_selected)||!["tensor","first","second"].iter().all(|key|row[*key]["nativeSpans"].as_array())
+                    })){
                 return Err("E_PERMISSION: omitted Geometry roles require exact complete previously acquired private bank".into());
             }
             // These are retained rows, not executable stage dependencies.

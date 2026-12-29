@@ -2920,7 +2920,21 @@ impl NativeSession{
             else{domain_growth::exact_successor(&base,&expanded,&expanded,b)?};
         let mut combined=earlier_fresh.clone();combined.extend(new_slots.iter().cloned());
         let sparse_course=if state["request"].get("incrementalParent").is_some(){
-            Some(sparse_specialist_course(&base,&mut expanded,&combined,b)?)
+            let mut course=sparse_specialist_course(&base,&mut expanded,&combined,b)?;
+            // This measured material-field growth actually consumes only
+            // original embedded atlases. Prior codec weights and coordinate
+            // chart were acquired and inherited under the exact signed bank;
+            // executing a dummy codec observation would teach nothing.
+            if state["request"]["derivative"]=="E03"&&family.as_deref()==Some("material-field")&&earlier_fresh.is_empty()&&
+                state["request"]["architectureObjective"]["goals"]["geometryRetainedMaterialFlow"]==crate::owned_geometry_corpus_flow::RETAINED_CODEC_POLICY&&
+                state["incrementalLineage"]["retainedTextureCodec"].is_object(){
+                if course["activeRoles"]==json!(["surface-flow"])&&crate::owned_geometry_corpus_flow::compatible_chart(
+                    &expanded["architecture"],&state["incrementalLineage"]["retainedTextureCodec"],b)?{
+                    let bank=observed.get("surface-flow").ok_or("E_EVIDENCE: actual material originals")?;
+                    crate::owned_geometry_corpus_flow::material_course(&mut expanded,&mut course,bank,b)?;
+                }
+            }
+            Some(course)
         }else{None};
         let actual=declared_parameters(&expanded)?;
         let new_parameters=actual.checked_sub(current).ok_or("E_INTEGRITY: positive actual specialist expansion")?;
@@ -3094,6 +3108,20 @@ impl NativeSession{
                 checked.recipe["exclusiveParameters"]=json!(selected);
                 checked.recipe["refinementFocus"]=json!("new-components-only/1");
                 checked.recipe["refinementGroup"]=json!(group);
+                if growth["sparseCourse"]["executionPolicy"]==crate::owned_geometry_corpus_flow::RETAINED_CODEC_POLICY{
+                    if state["request"]["derivative"]!="E03"||growth["family"]!="material-field"||growth["growthKind"]!="native-domain"||
+                        state["request"]["architectureObjective"]["goals"]["geometryRetainedMaterialFlow"]!=crate::owned_geometry_corpus_flow::RETAINED_CODEC_POLICY||
+                        growth["packedParameters"].as_array().is_none_or(|v|!v.is_empty()){
+                        return Err("E_INTEGRITY: actual measured material-field retained codec authority".into());
+                    }
+                    if !crate::owned_geometry_corpus_flow::compatible_chart(&checked.program["architecture"],&state["incrementalLineage"]["retainedTextureCodec"],b)?{
+                        return Err("E_INTEGRITY: material specialist changed inherited codec graph or projection".into());
+                    }
+                    let actual=checked.recipe["exclusiveParameters"].as_array().ok_or("E_MODEL: material updates")?.iter()
+                        .map(|v|v.as_str().map(str::to_owned).ok_or("E_TYPE: material parameter")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
+                    crate::owned_geometry_corpus_flow::material_recipe(&mut checked.recipe,&growth["sparseCourse"],
+                        &state["incrementalLineage"]["retainedTextureCodec"],&actual,&state["proposalCorpora"]["surface-flow"],b)?;
+                }
                 if growth["growthKind"]=="packed-detail"{
                     let selected=growth["plan"].as_array().ok_or("E_MODEL: exact packed growth route")?.iter()
                         .map(|row|json!({"id":row["id"],"optionalSpecialist":true})).collect::<Vec<_>>();
@@ -3413,6 +3441,13 @@ impl NativeSession{
             geometry_lab_focus::validate(request)?;
             geometry_lab_focus::active_only(request)?;
             geometry_lab_focus::bind_sources(request,&configuration,None)?;
+            if let Some(policy)=request["architectureObjective"]["goals"].get("geometryRetainedMaterialFlow"){
+                if derivative!="E03"||request["mode"]!="original"||policy!=crate::owned_geometry_corpus_flow::RETAINED_CODEC_POLICY||
+                    request.get("incrementalParent").is_none()||request.get("geometryLabFocus").is_some()||
+                    request["architectureObjective"]["goals"]["geometryRoleCoverage"]!="exact-role-population-single-pass/1"{
+                    return Err("E_PERMISSION: exact ordinary inherited Geometry material course".into());
+                }
+            }
             animation_replay_focus::bind_source(request,&configuration)?;
             if let Some(growth)=request.get("specialistCapacityGrowth"){
                 let valid=match derivative{
@@ -3623,6 +3658,11 @@ impl NativeSession{
                 }
             }
             if state["request"]["derivative"]=="E03"{
+                if state["request"]["architectureObjective"]["goals"]["geometryRetainedMaterialFlow"]==crate::owned_geometry_corpus_flow::RETAINED_CODEC_POLICY{
+                    if let Some(proof)=crate::owned_geometry_corpus_flow::codec_dependency(&effective_proposal(&prior)["architecture"],checkpoint,b)?{
+                        state["incrementalLineage"]["retainedTextureCodec"]=proof;
+                    }
+                }
                 let retained=crate::owned_geometry_hierarchy_evidence::inherited(&prior["consumedCorpus"]["geometryHierarchyTeachers"],
                     &prior["incrementalLineage"]["retainedGeometryHierarchyTeachers"],checkpoint);
                 if retained.as_object().is_some_and(|rows|!rows.is_empty()){state["incrementalLineage"]["retainedGeometryHierarchyTeachers"]=retained;}
@@ -3963,7 +4003,14 @@ impl NativeSession{
             };
             if growth["sparseCourse"].is_object(){
                 let mut selected=fresh.clone();selected.extend(deep.iter().cloned());
-                let course=sparse_specialist_course(base,&mut rebuilt,&selected,b)?;
+                let mut course=sparse_specialist_course(base,&mut rebuilt,&selected,b)?;
+                if growth["sparseCourse"]["executionPolicy"]==crate::owned_geometry_corpus_flow::RETAINED_CODEC_POLICY{
+                    if state["request"]["derivative"]!="E03"||growth["family"]!="material-field"||!fresh.is_empty()||
+                        state["incrementalLineage"]["retainedTextureCodec"].is_null(){
+                        return Err("E_INTEGRITY: exact inherited material dependency course".into());
+                    }
+                    crate::owned_geometry_corpus_flow::material_course(&mut rebuilt,&mut course,&state["proposalCorpora"]["surface-flow"],b)?;
+                }
                 if course!=growth["sparseCourse"]||rebuilt!=*next{return Err("E_INTEGRITY: exact resource-efficient focused curriculum changed".into());}
             }else if hierarchical&&rebuilt!=*next{return Err("E_INTEGRITY: exact scene branch or original acquisition course changed".into());}
             if json!(deep)!=growth["deepParameters"]||deep.iter().any(|name|fresh.contains(name)){
