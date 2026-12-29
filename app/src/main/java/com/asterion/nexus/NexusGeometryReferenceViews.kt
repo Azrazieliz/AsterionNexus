@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import android.content.Context
+import java.io.File
 import android.os.CancellationSignal
 import org.json.JSONArray
 import org.json.JSONObject
@@ -85,6 +86,37 @@ internal object NexusGeometryReferenceViews {
     }
     /** Use only actual signed original resources whose digest was also
      * independently observed by the selected K01 study. */
+    /** Reopen exact already-owned bytes embedded in a selected signed
+     * Character study. No public acquisition or fabricated reference view. */
+    fun recoverExactEmbedded(c:Context,row:JSONObject,sha:String,bytes:Long,signal:CancellationSignal):E04Original?{
+        val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
+        require(pin.profile=="K01"&&p.sha.matches(sha)&&bytes>0)
+        return NexusVisualKnowledge.read(c,pin,signal){native->
+            val reader=Reader(native,pin,row)
+            val actual=reader.originals(true).singleOrNull{it.digest==sha&&it.bytes==bytes&&codec(it.mime)!=null}?:return@read null
+            require(NexusPhoneBudget.spendable(c.cacheDir)>=bytes){"Exact embedded original staging unavailable"}
+            val temporary=File.createTempFile("geometry-exact-reference-",".source",c.cacheDir)
+            try{
+                temporary.outputStream().use{output->
+                    var start=0L
+                    while(start<bytes){
+                        signal.throwIfCanceled()
+                        val end=minOf(bytes,Math.addExact(start,65536L))
+                        val response=JSONObject(native.request(reader.query("readResource").put("id",actual.resource).put("start",start).put("end",end).toString()))
+                        require(response.getString("namespace")==pin.namespace&&response.getString("revision")==pin.revision&&response.getString("resource")==actual.resource&&
+                            response.getString("sha256")==sha&&response.getLong("start")==start&&response.getLong("end")==end)
+                        val raw=response.get("bytes")
+                        val values=if(raw is JSONArray)raw else (raw as JSONObject).getJSONArray("nativeBytes")
+                        require(values.length().toLong()==end-start)
+                        val block=ByteArray(values.length()){i->values.getInt(i).also{require(it in 0..255)}.toByte()}
+                        output.write(block);start=end
+                    }
+                }
+                signal.throwIfCanceled()
+                E04Original.captureExact(c,android.net.Uri.fromFile(temporary),sha,bytes,signal)
+            }finally{temporary.delete()}
+        }
+    }
     fun artworkOriginals(c:Context,row:JSONObject,observed:Set<String>,side:Int,signal:CancellationSignal):JSONArray{
         val pin=NexusKnowledgeFiles.binding(row)
         val envelope=NexusSurveyCapacity.canonicalPixels(NexusKnowledgeFiles.admission(c,pin).resources.getLong("work"))

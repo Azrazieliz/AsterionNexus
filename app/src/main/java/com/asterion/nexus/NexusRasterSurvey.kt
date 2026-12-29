@@ -42,6 +42,12 @@ internal object NexusRasterSurvey {
         }
         return p.hex(digest.digest())
     }
+    /** A possible owned private source is enough to suppress a new
+     * discretionary download until its exact availability is resolved. */
+    fun possibleOriginal(c:Context,digest:String):Boolean{
+        require(p.sha.matches(digest))
+        return File(root(c),digest+".source").exists()
+    }
     fun original(c:Context,digest:String,signal:CancellationSignal,review:Boolean=false):File{
         require(p.sha.matches(digest))
         return File(root(c,review),digest+".source").also{
@@ -75,8 +81,9 @@ internal object NexusRasterSurvey {
     }
 
     fun capture(c:Context,uri:Uri,signal:CancellationSignal,limit:Long=Long.MAX_VALUE,review:Boolean=false,
-                expectedOriginalSha:String?=null,beforeRetain:((File)->Unit)?=null):File{
+                expectedOriginalSha:String?=null,beforeRetain:((File)->Unit)?=null,repairDamagedExact:Boolean=false):File{
         require(!review||beforeRetain==null)
+        require(!repairDamagedExact||(!review&&expectedOriginalSha!=null&&p.sha.matches(expectedOriginalSha)))
         val dir=root(c,review)
         val tmp=File.createTempFile("capture-",".partial",dir)
         try{
@@ -115,6 +122,15 @@ internal object NexusRasterSurvey {
             val target=File(dir,"$key.source")
             synchronized(this){
                 if(!target.exists())require(tmp.renameTo(target))
+                else if(repairDamagedExact){
+                    require(target.canonicalFile==target.absoluteFile&&target.isFile)
+                    if(hash(target,signal)!=key){
+                        // Only the already verified exact expected original
+                        // may atomically repair damaged app-private custody.
+                        signal.throwIfCanceled()
+                        java.nio.file.Files.move(tmp.toPath(),target.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                    }
+                }
                 val fd=android.system.Os.open(dir.path,android.system.OsConstants.O_RDONLY,0)
                 try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
             }

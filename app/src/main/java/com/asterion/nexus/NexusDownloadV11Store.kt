@@ -1156,19 +1156,74 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         """SELECT a.work_id FROM objective_works a JOIN objectives o ON o.id=a.objective_id
             AND o.revision=a.objective_revision WHERE a.work_id=? AND o.enabled=1 AND (o.action='maintain' OR (?='yes' AND o.action='current-reference')) LIMIT 1""",
         listOf(workId,if(referenceAllowed)"yes" else "no")){it.s("work_id")}.isNotEmpty()
-    /** Bind a current specific construction need to one exact existing
-     * source work. It is not a subscription or a permanent taste signal. */
+    /** E03's existing native geometry input is an exact raster original,
+     * not a package, catalogue preview or arbitrary remote URL. A current
+     * owner-signed objective must name every part of this source identity. */
+    private fun referenceMember(db:SQLiteDatabase,w:Work,memberId:String,hash:String,bytes:Long):Member?{
+        if(w.module !in setOf("Artworks","Cosplays")||!w.completeInventory||w.members.size!=1||
+            hash!=sha(hash)||bytes<=0L||isRemovedOriginal(hash,bytes))return null
+        val m=w.members.single()
+        if(m.id!=memberId||m.sha256?.lowercase()!=hash||m.bytes!=bytes||
+            m.mime.lowercase() !in setOf("image/png","image/jpeg","image/webp","image/tiff","image/x-ms-bmp","image/bmp")||
+            m.method.startsWith("torrent",true)||(m.destinationModule!=null&&m.destinationModule!=w.module))return null
+        val source=source(db,w.sourceId,w.module)?:return null
+        if(!source.enabled||states(db,w.id)[m.id]?.removed!=false)return null
+        val live=query(db,"SELECT id FROM works WHERE id=? AND removed=0",listOf(w.id)){it.s("id")}.isNotEmpty()
+        if(!live)return null
+        return m
+    }
+    fun referenceCatalogueMatches(workId:String,memberId:String,sha256:String,bytes:Long):Boolean{
+        val candidate=work(workId)?:return false
+        return referenceMember(readableDatabase,candidate,memberId,sha256,bytes)!=null
+    }
+    /** A proof is scoped to the current account and exact bytes. It is an
+     * owned candidate, not a fresh readback or authorization to assume that
+     * an unavailable source is missing. */
+    fun projectReferenceReceipt(workId:String,memberId:String,sha256:String,bytes:Long):Receipt?{
+        val account=currentBrowser()
+        if(account.isBlank()||sha(sha256)!=sha256||bytes<=0L||isRemovedOriginal(sha256,bytes))return null
+        val registry=NexusRegistry(app)
+        // The acquired exact original remains usable by the frozen native
+        // project even if the historical catalogue description has changed.
+        val known=registry.retainedResultIndex().use{h->
+            h.readableDatabase.rawQuery("""SELECT r.account,r.path,r.fs_id,r.bytes,r.sha256,r.remote_md5
+                FROM remote_locations r JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id
+                    AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5
+                WHERE r.account=? AND r.sha256=? AND r.bytes=? AND r.verified_at>0 AND p.verified_at>0
+                ORDER BY p.verified_at DESC LIMIT 1""",arrayOf(account,sha256,bytes.toString())).use{c->
+                if(c.moveToNext())Receipt(c.getString(0),c.getString(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5)) else null
+            }
+        }
+        if(known!=null)return known
+        if(!referenceCatalogueMatches(workId,memberId,sha256,bytes))return null
+        return lookupReceipts(sha256,bytes).firstOrNull{it.account==account}
+    }
+    private fun knownOwnedReference(hash:String,bytes:Long,account:String):Boolean{
+        require(account.isNotBlank())
+        if(lookupReceipts(hash,bytes).any{it.account==account})return true
+        // Historic exact registrations or stale proofs are uncertainty about
+        // availability, NEVER a reason to redownload. Local and external
+        // device sources are checked without network I/O.
+        val registry=NexusRegistry(app)
+        if(registry.voiceStudySources(hash,account).any{it.length==bytes})return true
+        return registry.retainedResultIndex().use{h->
+            h.readableDatabase.rawQuery("""SELECT 1 FROM remote_locations WHERE account=? AND sha256=? AND bytes=?
+                UNION ALL SELECT 1 FROM device_content_proofs WHERE sha256=? AND bytes=? LIMIT 1""",
+                arrayOf(account,hash,bytes.toString(),hash,bytes.toString())).use{it.moveToFirst()}
+        }
+    }
+    /** Bind only the exact frozen current native requirement. No permanent
+     * subscription, multi-member acquisition or implicit need expansion. */
     fun requestProjectReference(workId:String,project:String,revision:String,detail:String):Boolean{
         val candidate=work(workId)?:return false
-        if(candidate.module in setOf("Games","Unassigned","Torrents")||!candidate.completeInventory||candidate.members.isEmpty())return false
-        if(!runCatching{referenceNeeded(candidate,project,revision,detail)}.getOrDefault(false))return false
+        val need=runCatching{referenceNeeded(candidate,project,revision)}.getOrNull()?:return false
         return tx{db->
             val row=query(db,"SELECT * FROM works WHERE id=? AND removed=0",listOf(workId)){work(db,it)}.singleOrNull()?:return@tx false
-            if(row!=candidate)return@tx false
-            if(query(db,"SELECT enabled FROM sources WHERE id=? AND module=?",listOf(row.sourceId,row.module)){it.b("enabled")}.singleOrNull()!=true)return@tx false
+            if(row!=candidate||referenceMember(db,row,need.getString("member"),need.getString("sha256"),need.getLong("bytes"))==null)return@tx false
             val manifest=referenceRoster(row)
             val facts=JSONObject().put("project",project).put("projectRevision",revision).put("detail",detail)
-                .put("exactWork",workId).put("roster",manifest)
+                .put("exactWork",workId).put("roster",manifest).put("member",need.getString("member"))
+                .put("sha256",need.getString("sha256")).put("bytes",need.getLong("bytes"))
             val o=Objective("reference:"+digest(project,revision,workId),row.module,row.title,emptyList(),
                 "current-work","current-reference",facts.toString())
             putObjective(db,o)
@@ -1176,24 +1231,17 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             true
         }
     }
-    private fun referenceRoster(w:Work)=digest(w.id,w.identity,w.edition,JSONArray(w.members.map(::memberVersion)))
-    private fun referenceNeeded(w:Work,project:String,revision:String,detail:String):Boolean{
-        // Only a live native creative objective can assert a specific
-        // necessity. Status and owned exact originals are independently
-        // checked here; the creative authority checks useful alternatives.
-        val required=NexusOriginalInitiative.isExactReferenceNeed(app,project,revision,w.id)
-        if(!required)return false
+    private fun referenceRoster(w:Work)=digest(w.id,w.sourceId,w.identity,w.edition,JSONArray(w.members.map(::memberVersion)))
+    private fun referenceNeeded(w:Work,project:String,revision:String):JSONObject?{
+        val required=NexusOriginalInitiative.exactReferenceNeed(app,project,revision,w.id)?:return null
+        if(required.optString("work")!=w.id)return null
+        val hash=required.optString("sha256")
+        val bytes=required.optLong("bytes",-1)
+        if(referenceMember(readableDatabase,w,required.optString("member"),hash,bytes)==null)return null
         val account=currentBrowser()
         check(account.isNotBlank()){"Current Library account is temporarily unavailable"}
-        val owned=w.members.all{m->
-            val sha=m.sha256;val size=m.bytes
-            sha!=null&&size!=null&&size>0&&lookupReceipts(sha,size).any{it.account==account}
-        }||query(readableDatabase,"""SELECT DISTINCT m.id FROM members m JOIN bindings b ON b.work_id=m.work_id AND
-            b.member_id=m.id AND b.version=m.version JOIN objects o ON o.id=b.object_id
-            WHERE m.work_id=? AND m.active=1 AND m.removed=0 AND o.account=? AND o.valid=1 AND o.verified_at>0 AND b.verified_at>0""",
-            listOf(w.id,account)){it.s("id")}.toSet()==w.members.map{it.id}.toSet()
-        return NexusDownloadPreferenceChoice.projectNeedsOriginal(NexusDownloadPreferenceChoice.ReferenceNeed(project,revision,detail,w.id,
-            required,required,owned))
+        if(knownOwnedReference(hash,bytes,account))return null
+        return required
     }
     fun recheckCurrentReferences(module:String):Set<String>{
         val allowed=linkedSetOf<String>()
@@ -1205,8 +1253,11 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             for(o in requirements){
                 val facts=json(o.metadata)
                 val valid=runCatching{candidate!=null&&candidate.completeInventory&&
-                    referenceRoster(candidate)==facts.optString("roster")&&referenceNeeded(candidate,facts.optString("project"),
-                        facts.optString("projectRevision"),facts.optString("detail"))}.getOrNull()
+                    referenceRoster(candidate)==facts.optString("roster")&&
+                    referenceNeeded(candidate,facts.optString("project"),facts.optString("projectRevision"))?.let{need->
+                        need.optString("member")==facts.optString("member")&&need.optString("sha256")==facts.optString("sha256")&&
+                            need.optLong("bytes",-1)==facts.optLong("bytes",-2)
+                    }==true}.getOrNull()
                 if(valid==true)justified=true
                 else if(valid==false)completeObjective(o)
                 // Transient authority/readback failure remains a pending
@@ -1814,6 +1865,12 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     fun recordOutputs(claim:Claim,outputs:List<Published>){
         tx{db->
         require(isCurrent(db,claim)&&outputs.isNotEmpty())
+        if(claim.referenceOnly){
+            val expected=claim.work.members.single()
+            val output=outputs.single()
+            require(output.memberIds==listOf(expected.id)&&output.receipt.sha256.equals(expected.sha256,true)&&
+                output.receipt.bytes==expected.bytes&&output.receipt.account==currentBrowser()){"Current project requires the exact original bytes"}
+        }
         val current=states(db,claim.work.id)
         val allIds=outputs.flatMap{it.memberIds}.toSet()
         require(allIds.isNotEmpty())

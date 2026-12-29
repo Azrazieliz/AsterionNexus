@@ -66,6 +66,14 @@ internal object NexusPersistentIntent {
      * resurrect a canceled generation. Producer phase updates do not alter
      * the owner's revision. */
     fun mutate(c:Context,request:NexusIntentContract.Mutation):JSONObject{
+        // Admission is a catalogue point lookup, not an acquisition. Keep it
+        // outside the objective write transaction because the Download store
+        // also rechecks objective authorization while holding its own claim.
+        // Exact idempotent mutation replay still works if a source changed.
+        request.definition?.scope?.optJSONObject("requiredOriginal")?.let{q->
+            val replay=read(c){db->db.rawQuery("SELECT 1 FROM event WHERE id=?",arrayOf(request.event)).use{it.moveToFirst()}}
+            if(!replay)requireCataloguedOriginal(c,contract.requiredOriginal(q))
+        }
         val result=write(c){db->
             val command=JSONObject().put("id",request.id).put("expectedRevision",request.expectedRevision).put("action",request.action)
                 .apply{request.definition?.let{put("definition",it.wire())}}
@@ -135,6 +143,11 @@ internal object NexusPersistentIntent {
             }
         }
     }
+    private fun requireCataloguedOriginal(c:Context,exact:NexusIntentContract.RequiredOriginal){
+        require(NexusDownloadV11Store(c).use{it.referenceCatalogueMatches(exact.work,exact.member,exact.sha256,exact.bytes)}){
+            "REQUIRED_ORIGINAL_NOT_CATALOGUED_OR_UNSUPPORTED"
+        }
+    }
     private fun next(c:Context,kind:String):JSONObject?=read(c){db->db.rawQuery("""SELECT body FROM objective WHERE kind=? AND due<=?
         AND desired='active' ORDER BY CASE origin WHEN 'explicit' THEN 0 ELSE 1 END,due,updated LIMIT 1""",
         arrayOf(kind,System.currentTimeMillis().toString())).use{if(it.moveToFirst())JSONObject(it.getString(0))else null}}
@@ -146,6 +159,17 @@ internal object NexusPersistentIntent {
     private fun executionBound(row:JSONObject,revision:String):Boolean=
         row.getLong("generation").toString()==revision&&row.getString("desired")=="active"&&
             !row.has("expectedReplacement")&&row.optString("workId")==deterministicWork(row)
+    /** This is the exact current signed owner intent, not the producer's
+     * claim that an unspecific reference might help. Never authorize a
+     * reference until the exact generation's deterministic work is bound. */
+    fun requiredOriginal(c:Context,id:String,revision:String):JSONObject?=read(c){db->
+        val row=load(db,id)?:return@read null
+        if(!executionBound(row,revision)||row.optString("origin")!="explicit"||row.optBoolean("ownerAdoptedInference")||
+            row.optString("kind")!="creative"||row.optString("mode")!="once")return@read null
+        val scope=row.getJSONObject("definition").getJSONObject("scope")
+        if(scope.optString("profile")!="E03")return@read null
+        scope.optJSONObject("requiredOriginal")?.let{contract.requiredOriginal(it).wire()}
+    }
     fun mayExecute(c:Context,id:String,revision:String):Boolean{
         val row=read(c){db->load(db,id)}?:return false
         if(!executionBound(row,revision))return false
@@ -290,7 +314,7 @@ internal object NexusPersistentIntent {
         }
         if(work==null){
             val started=try{if(row.has("evidence")&&(row.optString("origin")=="inferred"||row.optBoolean("ownerAdoptedInference")))NexusOriginalInitiative.enqueueInferredObjective(c,id,generation,scope.getString("profile"),scope.getString("brief"),signal,row.getJSONObject("evidence").toString())
-                else NexusOriginalInitiative.enqueueObjective(c,id,generation,scope.getString("profile"),scope.getString("brief"),scope.optString("project").takeIf{it.isNotEmpty()},signal,scope.optString("writingKind").takeIf{it.isNotEmpty()})
+                else NexusOriginalInitiative.enqueueObjective(c,id,generation,scope.getString("profile"),scope.getString("brief"),scope.optString("project").takeIf{it.isNotEmpty()},signal,scope.optString("writingKind").takeIf{it.isNotEmpty()},scope.optJSONObject("requiredOriginal"))
             }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){deferred(c,row,"producer-unavailable",15);return false}
             require(started==deterministicWork(row))
             val replacement=row.optJSONObject("expectedReplacement")

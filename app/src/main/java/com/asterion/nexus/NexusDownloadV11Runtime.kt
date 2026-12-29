@@ -1277,6 +1277,11 @@ internal object NexusDownloadV11Runtime {
                         val output=if(w.module=="Books")NexusDownloadV11BookReplacement.prepare(c,store,w,prepared,files,
                             hashes+mapOf(prepared.file.canonicalFile to sha),groupDir,stop,retainedPages)else NexusDownloadV11MediaReplacement.prepare(c,store,w,prepared,sha,groupDir,stop)
                         check(!store.isRemovedOriginal(sha,output.file.length())){"This exact output was deliberately removed"}
+                        if(claim.referenceOnly){
+                            val expected=w.members.single()
+                            require(output.memberIds==listOf(expected.id)&&output.file==canonical.file&&
+                                sha.equals(expected.sha256,true)&&output.file.length()==expected.bytes){"Current project requires the exact original bytes, not a derivative"}
+                        }
                         val receipt=try{deliverExact(c,store,claim,w,output,sha,stop,authority)}
                         catch(e:Exception){if(e !is SharedContentPending&&e !is InterruptedException)delivering.set(true);throw e}
                         check(receipt.sha256.equals(sha,true)&&receipt.bytes==output.file.length()){"Published original does not match verified output"}
@@ -1324,7 +1329,7 @@ internal object NexusDownloadV11Runtime {
                 }
                 nudge.set(true)
             }
-            if(full&&w.module=="Artworks"){
+            if(full&&w.module=="Artworks"&&!claim.referenceOnly){
                 if(runCatching{NexusDownloadV11Artworks.afterOwned(c,claim.source,w,agentStop)}.getOrDefault(false))
                     store.markCompletedMarker(claim.source.id,w.id)
             }

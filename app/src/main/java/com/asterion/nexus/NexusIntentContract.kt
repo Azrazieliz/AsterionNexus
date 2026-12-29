@@ -25,6 +25,14 @@ internal object NexusIntentContract {
         fun wire()=JSONObject().put("kind",kind).put("mode",mode).put("scope",scope).apply{intervalMs?.let{put("intervalMs",it)}}
     }
     data class Mutation(val id:String,val event:String,val expectedRevision:Long,val action:String,val definition:Definition?)
+    data class RequiredOriginal(val work:String,val member:String,val sha256:String,val bytes:Long){
+        fun wire()=JSONObject().put("work",work).put("member",member).put("sha256",sha256).put("bytes",bytes)
+    }
+    fun requiredOriginal(row:JSONObject):RequiredOriginal {
+        expect(row,setOf("work","member","sha256","bytes"))
+        fun exact(key:String)=string(row,key,64).also{require(it.matches(Regex("[0-9a-f]{64}")))}
+        return RequiredOriginal(exact("work"),exact("member"),exact("sha256"),number(row,"bytes",1,Long.MAX_VALUE))
+    }
     fun definition(row:JSONObject):Definition{
         expect(row,setOf("kind","mode","scope"),setOf("intervalMs"))
         val kind=string(row,"kind",20).also{require(it in kinds)}
@@ -33,11 +41,18 @@ internal object NexusIntentContract {
         val result=when(kind){
             "creative"->{
                 require(mode in setOf("once","recurring"))
-                expect(scope,setOf("profile","brief"),setOf("project","writingKind"))
+                expect(scope,setOf("profile","brief"),setOf("project","writingKind","requiredOriginal"))
                 val profile=string(scope,"profile",3).also{require(it in creative)}
                 val brief=string(scope,"brief",16000)
                 JSONObject().put("profile",profile).put("brief",brief).apply{
                     if(scope.has("project"))put("project",id(scope,"project"))
+                    if(scope.has("requiredOriginal")){
+                        // Specific current owner-requested work only. A
+                        // recurring objective cannot become a standing
+                        // authorization to acquire disliked references.
+                        require(profile=="E03"&&mode=="once")
+                        put("requiredOriginal",requiredOriginal(scope.getJSONObject("requiredOriginal")).wire())
+                    }
                     if(scope.has("writingKind")){
                         require(profile=="E07");put("writingKind",string(scope,"writingKind",30).also{require(it in setOf("light-novel","lyrics","game-script"))})
                     }

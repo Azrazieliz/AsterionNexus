@@ -26,6 +26,24 @@ internal data class E04Original(val sha:String,val bytes:Long,val width:Int,val 
             inJustDecodeBounds=true;BitmapFactory.decodeFile(file.path,this)
             require(outWidth>0&&outHeight>0&&outMimeType?.startsWith("image/")==true){"Choose a decodable original illustration"}
         }
+        /** Reference acquisition is exact by owner-selected bytes, not a
+         * similar file or replacement at the same catalogue URL. */
+        fun reopenExact(c:Context,sha:String,bytes:Long,signal:CancellationSignal):E04Original{
+            val file=NexusRasterSurvey.original(c,sha,signal)
+            require(file.length()==bytes)
+            val d=dimensions(file)
+            return E04Original(sha,bytes,d.outWidth,d.outHeight,checkNotNull(d.outMimeType))
+        }
+        fun captureExact(c:Context,uri:Uri,sha:String,bytes:Long,signal:CancellationSignal):E04Original{
+            require(NexusCorpusProtocol.sha.matches(sha)&&bytes>0)
+            require(NexusPhoneBudget.spendable(c.noBackupFilesDir)>=bytes){"Free space for the exact required original"}
+            val file=NexusRasterSurvey.capture(c,uri,signal,bytes,expectedOriginalSha=sha,beforeRetain={
+                require(it.length()==bytes);dimensions(it)
+            },repairDamagedExact=true)
+            require(file.length()==bytes)
+            val d=dimensions(file);signal.throwIfCanceled()
+            return E04Original(sha,bytes,d.outWidth,d.outHeight,checkNotNull(d.outMimeType))
+        }
         fun capture(c:Context,uri:Uri,signal:CancellationSignal):E04Original{
             val allowance=NexusPhoneBudget.spendable(c.noBackupFilesDir)
             require(allowance>0){"Free space for the selected original illustration"}
