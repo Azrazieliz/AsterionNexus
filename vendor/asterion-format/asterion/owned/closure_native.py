@@ -397,7 +397,7 @@ def _measured_element_export(inputs,contract):
     return record(object=element_mechanism,contract=const(contract),policy=get(inputs,"/objective/export_policy"),closureRoots=roots)
 
 
-def direct_constructor_context():
+def direct_constructor_context(derivative=None):
     """Present construction evidence once. Native custody/authority still
     consumes the complete original input, not a shortened source. The
     learned context does not need duplicate host receipts, chunk-page
@@ -410,12 +410,23 @@ def direct_constructor_context():
         compare("ne",at(var("entry"),const(0)),const("referenceCustody"))),
         "entry",at(var("entry"),const(0)),at(var("entry"),const(1)))
     objective=get(inputs,"/objective")
+    extra={}
+    if derivative=="K05":
+        # Ordinary measured Artist source analysis needs the exact
+        # whole-recording binding and disjoint recording groups, not the
+        # binary-page manifest. The compact projection used to remove
+        # both, making the real native fit inaccessible in ordinary use.
+        custody=get(observations,"/referenceCustody",None)
+        semantic=branch(kind_is(custody,"object"),merge(semantic,record(referenceCustody=record(
+            schema=get(custody,"/schema"),sha256=get(custody,"/sha256"),mime=get(custody,"/mime"),size=get(custody,"/size")))),semantic)
+        extra={"groups":get(source,"/groups",[]),"provenance":record(
+            attributedRecordingProof=get(source,"/provenance/attributedRecordingProof",None))}
     return function([],record(
         objective=record(identity=get(objective,"/identity"),goals=get(objective,"/goals",{}),
             constraints=get(objective,"/constraints",{})),
         evidence=map_(get(inputs,"/evidence"),"source",record(root=get(source,"/root"),
             sha256=get(source,"/sha256"),mime=get(source,"/mime"),bytes=get(source,"/bytes"),
-            sourceKind=get(source,"/provenance/kind",None),native=semantic))))
+            sourceKind=get(source,"/provenance/kind",None),native=semantic,**extra))))
 
 
 def direct_reference_custody_functions():
@@ -704,7 +715,7 @@ def full_file_program(namespace, plan, operations):
         "body":compare("ne",at(var("entry"),const(0)),const("inductionCheckpoints"))},
         "entry",at(var("entry"),const(0)),at(var("entry"),const(1)))
     if plan.get("direct_context_projection") is True:
-        functions["closure.direct-context"]=direct_constructor_context()
+        functions["closure.direct-context"]=direct_constructor_context(derivative)
         decoder_task=call("closure.direct-context")
     if derivative in ("K01","K02","K03","K04","K05","K06"):
         from ..knowledge_providers import measured_knowledge_evolution_declaration
@@ -864,13 +875,16 @@ def full_file_program(namespace, plan, operations):
             require(measured_unique,measured_update,"reserved-native-measured-Knowledge-evolution-role"),proposal)))
     finite_motion_setup=[]
     artist_voice_setup=[]
+    artist_dynamics_setup=[]
     observed_fit_setup=[]
     if derivative in ("K03","K04"):
         from .observed_knowledge_profile import observed_fit_setup as install_observations
         observed_fit_setup=install_observations(derivative)
     if derivative=="K05":
         from .artist_reconstruction_profile import artist_voice_setup as install_artist_voice
+        from .artist_dynamics_enrollment import enrollment_setup as install_artist_dynamics
         artist_voice_setup=install_artist_voice()
+        artist_dynamics_setup=install_artist_dynamics()
     if derivative=="K06":
         from ..knowledge_motion_native_finite import (FIT_KIND as FINITE_MOTION_FIT,OPERATION as FINITE_MOTION_OPERATION,
             PROGRAM_ROLE as FINITE_MOTION_ROLE,contract as finite_motion_contract,program as finite_motion_program)
@@ -1396,6 +1410,7 @@ def full_file_program(namespace, plan, operations):
         *(written_methodology_lowering() if derivative=="K02" and plan.get("direct_context_projection") and not standalone else []),
         *finite_motion_setup,
         *artist_voice_setup,
+        *artist_dynamics_setup,
         *observed_fit_setup,
         *knowledge_evolution_setup,
         ("fit_uses",map_(get(proposal,"/mechanisms"),"mechanism",record(key=get(var("mechanism"),"/key"),

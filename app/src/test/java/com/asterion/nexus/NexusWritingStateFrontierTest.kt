@@ -28,4 +28,10 @@ class NexusWritingStateFrontierTest {
         assertNotEquals(NexusWritingStateFrontier.track("a".repeat(64),claim("knows","Mira")),
             NexusWritingStateFrontier.track("a".repeat(64),claim("knows","Mira","dream")))
     }
+    @Test fun repetitiveLaterAssertionsDoNotEvictActualTransitionAndEarlierOpposition(){
+        val rows=listOf(row(1),row(2,claim("forgets","Mira")),row(3,claim("discovers","Mira")),row(4,claim("knows","Mira")),
+            row(5,claim("knows","Mira")),row(6,claim("knows","Mira")),row(7))
+        val f=NexusWritingStateFrontier{16L shl 20}
+        assertEquals(listOf(2,3,5,6),f.select(7,{rows[it-1]},setOf(1,7),16384))
+    }
 }

@@ -1456,8 +1456,24 @@ internal object NexusKnowledgeFiles {
                                 val response=JSONObject(reopened.request(JSONObject().put("method","nativeQuery").put("operation","get")
                                     .put("kind","objects").put("id",root).put("pointer","/payload/data/artistReferenceDynamics").put("limit",1).toString()))
                                 val entries=response.getJSONArray("records")
-                                if(response.getBoolean("complete")&&entries.length()==1&&entries.getJSONObject(0).getString("id")==root&&entries.getJSONObject(0).getBoolean("present"))
-                                    artistReferenceDynamics=NexusArtistReferenceDynamics.compact(entries.getJSONObject(0).optJSONObject("value"),referenceSources.evidence.map{it.sha}.toSet())!=null
+                                if(response.getBoolean("complete")&&entries.length()==1&&entries.getJSONObject(0).getString("id")==root&&entries.getJSONObject(0).getBoolean("present")){
+                                    val report=entries.getJSONObject(0).optJSONObject("value")
+                                    artistReferenceDynamics=NexusArtistReferenceDynamics.compact(report,referenceSources.evidence.map{it.sha}.toSet())!=null
+                                    if(candidate.getJSONObject("exports").has("artist.acoustic-dynamics")){
+                                        require(artistReferenceDynamics&&report!=null)
+                                        val active=checkNotNull(NexusArtistReferenceDynamics.operative(reopened,namespace,result.getString("revision"),
+                                            report,candidate.getJSONObject("exports")))
+                                        require(active.getString("artistIdentity")==referenceSources.identity)
+                                        val initial=report.getJSONArray("metrics")
+                                        val measured=active.getJSONArray("metrics")
+                                        require(initial.length()==measured.length()&&(0 until initial.length()).all{i->
+                                            initial.getJSONObject(i).getString("metric")==measured.getJSONObject(i).getString("metric")&&
+                                                kotlin.math.abs(initial.getJSONObject(i).getDouble("fitMedian")-
+                                                    measured.getJSONObject(i).getDouble("estimate"))<=1e-12
+                                        }){"Native reopened Artist estimate differs from its original measured teaching fit"}
+                                    }
+                                }else require(!candidate.getJSONObject("exports").has("artist.acoustic-dynamics"))
+
                                 val semantic=JSONObject(reopened.request(JSONObject().put("method","nativeQuery").put("operation","get")
                                     .put("kind","objects").put("id",root).put("pointer","/payload/data/artistAcquiredDescriptions").put("limit",1).toString()))
                                 val semanticRows=semantic.getJSONArray("records")

@@ -283,7 +283,7 @@ internal object NexusDirectReferenceCreator {
     }
     fun run(c:Context,profile:String,title:String,brief:String,series:String?,identity:String?,
             originals:List<Uri>,character:NexusDirectCharacterLookup.Member?,selected:NexusPrivateReviewSource.Binding?,
-            project:String,signal:CancellationSignal,libraryRoots:Map<Uri,String>?=null,originalDesign:JSONObject?=null,projectComposition:List<Pair<E04Original,String>>?=null,publicRoster:PublicRosterPlan?=null,publicRosterLocalProof:JSONObject?=null,previousPublicSourceSet:String?=null,originalArtist:JSONObject?=null,autonomousComposition:JSONObject?=null,attributedLibraryRoster:JSONObject?=null,pinnedRosterEvidence:NexusK07Wikidata.PinnedCharacter?=null,unknownObservation:JSONObject?=null,recheck:()->Unit={}):JSONObject=NexusIntegratedExecutables.learningLease(c,"E09"){
+            project:String,signal:CancellationSignal,libraryRoots:Map<Uri,String>?=null,originalDesign:JSONObject?=null,projectComposition:List<Pair<E04Original,String>>?=null,publicRoster:PublicRosterPlan?=null,publicRosterLocalProof:JSONObject?=null,previousPublicSourceSet:String?=null,originalArtist:JSONObject?=null,autonomousComposition:JSONObject?=null,attributedLibraryRoster:JSONObject?=null,pinnedRosterEvidence:NexusK07Wikidata.PinnedCharacter?=null,unknownObservation:JSONObject?=null,artistRecordingEvidence:JSONObject?=null,recheck:()->Unit={}):JSONObject=NexusIntegratedExecutables.learningLease(c,"E09"){
         NexusPhoneBudget.exclusive(c,signal){
             require(profile in setOf("K01","K03","K04","K05")&&title.isNotBlank()&&(profile=="K01"||originals.isNotEmpty()||projectComposition!=null))
             publicRoster?.let{plan->
@@ -312,6 +312,17 @@ internal object NexusDirectReferenceCreator {
             }
             require(profile!="K01"||!series.isNullOrBlank()&&!identity.isNullOrBlank())
             if(libraryRoots!=null)require(profile in setOf("K01","K05")&&libraryRoots.keys==originals.toSet()&&libraryRoots.values.all(p.sha::matches))
+            artistRecordingEvidence?.let{proof->
+                require(profile=="K05"&&originalArtist==null&&libraryRoots!=null&&identity!=null&&p.sha.matches(identity)&&
+                    proof.getString("schema")=="nexus.attributed-recording-fit-roster/1"&&proof.getString("artistIdentity")==identity&&
+                    !proof.getBoolean("independentlyAccepted"))
+                val rows=proof.getJSONArray("recordings").let{a->(0 until a.length()).map(a::getJSONObject)}
+                require(rows.size>=3&&rows.size==libraryRoots.size&&rows.map{it.getString("sourceSha256")}.toSet()==libraryRoots.values.toSet()&&
+                    rows.map{it.getString("recording")}.distinct().size==rows.size&&rows.map{it.getString("work")}.distinct().size==rows.size&&
+                    rows.all{row->row.getString("identity")==identity&&row.getString("recording").isNotBlank()&&
+                        row.getString("publisherScope").isNotBlank()&&p.sha.matches(row.getString("attributionProof"))&&
+                        row.getString("work")==p.digest(JSONObject().put("identity",identity).put("recording",row.getString("recording")))})
+            }
             originalArtist?.let{proof->
                 NexusOriginalArtistVoice.validateProof(proof)
                 val definition=proof.getJSONObject("definition")
@@ -446,6 +457,7 @@ internal object NexusDirectReferenceCreator {
                         rosterProof?.let{put("autonomousPublicRoster",p.digest(it))}
                         unknownObservation?.let{put("autonomousUnknownCharacter",p.digest(it))}
                         originalArtist?.let{put("authoredOriginalArtist",p.digest(it))}
+                        artistRecordingEvidence?.let{put("attributedRecordingRoster",p.digest(it))}
                         autonomousComposition?.let{put("authoredProjectComposition",p.digest(it))}
                         projectComposition?.let{pairs->put("compositionWorkGroups",JSONArray(pairs.map{pair->JSONObject().put("sha",pair.first.sha).put("work",pair.second)}))}},signal)
                 journal.completed(c,pin,profile,project,signal)?.let{return@use it}
@@ -478,6 +490,14 @@ internal object NexusDirectReferenceCreator {
                         original.getJSONArray("groups").put(pair.second)
                         original.getJSONObject("provenance").put("sourceWork",pair.second)
                         autonomousComposition?.let{original.getJSONObject("provenance").put("authoredProjectComposition",p.digest(it))}
+                    }
+                    artistRecordingEvidence?.let{proof->
+                        val recordings=proof.getJSONArray("recordings")
+                        val record=(0 until recordings.length()).map(recordings::getJSONObject)
+                            .single{it.getString("sourceSha256")==ref.sha}
+                        original.getJSONArray("groups").put(record.getString("work"))
+                        original.getJSONObject("native").put("attributedRecording",record)
+                        original.getJSONObject("provenance").put("attributedRecordingProof",record.getString("attributionProof"))
                     }
                     originalArtist?.let{proof->
                         val sources=proof.getJSONArray("sources")
@@ -528,6 +548,7 @@ internal object NexusDirectReferenceCreator {
                 if(profile=="K03")goals.put("textualTheme",true).put("authoredConceptSha256",NexusCreatorIntake.hash(author))
                     .put("optionalArtworkObservation",NexusDirectWrittenCreator.themeArtworkObservation())
                 else goals.put("selectedIdentity",identity?:title)
+                artistRecordingEvidence?.let{goals.put("artistRecordingRoster",it).put("referenceSelectionOrigin","autonomous-verified-recording-attribution")}
                 if(series!=null)goals.put("series",series)
                 if(profile=="K01"){
                     if(rosterProof!=null)goals.put("referenceSelectionOrigin","autonomous-signed-public-roster")

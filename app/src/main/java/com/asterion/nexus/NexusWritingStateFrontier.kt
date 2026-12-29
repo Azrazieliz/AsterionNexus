@@ -14,7 +14,7 @@ internal class NexusWritingStateFrontier(private val available:()->Long) {
         private val predicates=setOf("knows","learns","discovers","forgets")
         private val actors=setOf("character","person","agent","speaker","recipient")
         private val p=NexusCorpusProtocol
-        internal data class Track(val key:String,val actor:String)
+        internal data class Track(val key:String,val actor:String,val transition:Boolean,val knowledgeEffect:Boolean)
         internal fun track(parser:String,claim:JSONObject):Track?{
             if(claim.optString("commitment")!="asserted"||!claim.isNull("speaker"))return null
             val atom=claim.optJSONObject("atom")?:return null
@@ -28,10 +28,13 @@ internal class NexusWritingStateFrontier(private val available:()->Long) {
                 !(matter.optString("entity").isNotBlank()||p.sha.matches(matter.optString("claim"))||
                     matter.has("literal")&&!matter.isNull("literal")&&matter.get("literal") !is JSONObject&&matter.get("literal") !is org.json.JSONArray))return null
             val actorKey=p.digest(JSONObject().put("parser",parser).put("scope",scope).put("actor",actor))
-            return Track(p.digest(JSONObject().put("parser",parser).put("scope",scope).put("typedArguments",args)),actorKey)
+            val effect=if(predicate=="knows")!atom.getBoolean("negative") else predicate!="forgets"
+            return Track(p.digest(JSONObject().put("parser",parser).put("scope",scope).put("typedArguments",args)),actorKey,
+                predicate!="knows",effect)
         }
     }
-    private data class History(val actor:String,var previous:Int?=null,var latest:Int)
+    private data class History(val actor:String,var previous:Int?=null,var latest:Int,
+        var lastTransition:Int?=null,var lastKnown:Int?=null,var lastUnknown:Int?=null)
     private val byTrack=linkedMapOf<String,History>()
     private var through=0
     private var lastSha=""
@@ -58,18 +61,21 @@ internal class NexusWritingStateFrontier(private val available:()->Long) {
                 for(i in 0 until claims.length()){
                     val actual=track(parser,claims.getJSONObject(i))?:continue
                     recent+=actual.actor
-                    val old=byTrack[actual.key]
-                    if(old==null){
+                    val old=byTrack[actual.key]?:run{
                         if((byTrack.size+1)*640L>available()/32){exhausted=true;return emptyList()}
-                        byTrack[actual.key]=History(actual.actor,latest=section)
-                    }else if(old.latest!=section){old.previous=old.latest;old.latest=section}
+                        History(actual.actor,latest=section).also{byTrack[actual.key]=it}
+                    }
+                    if(old.latest!=section){old.previous=old.latest;old.latest=section}
+                    if(actual.transition)old.lastTransition=section
+                    if(actual.knowledgeEffect)old.lastKnown=section else old.lastUnknown=section
                 }
             }
             activeActors=recent
             through=section;lastSha=row.getString("literalSha256")
         }
-        // Whole evidence groups: prior and latest observed sections are
-        // admitted together when possible. A later source is never treated
+        // Whole evidence groups retain the latest explicit transition and
+        // opposing state variants even after many repeated assertions.
+        // They are admitted together when possible. A later source is never treated
         // as a state change merely because another wasn't recalled.
         val selected=linkedSetOf<Int>();var remaining=budget
         val costs=hashMapOf<Int,Long>()
@@ -79,7 +85,8 @@ internal class NexusWritingStateFrontier(private val available:()->Long) {
         }
         val ordered=byTrack.values.sortedWith(compareByDescending<History>{it.actor in activeActors}.thenByDescending{it.latest}.thenBy{it.actor})
         for(track in ordered){
-            val group=listOfNotNull(track.previous,track.latest).distinct().filter{it !in included&&it !in selected}
+            val group=listOfNotNull(track.previous,track.latest,track.lastTransition,track.lastKnown,track.lastUnknown)
+                .distinct().filter{it !in included&&it !in selected}
             val amount=group.fold(0L){total,section->Math.addExact(total,cost(section))}
             if(amount<=remaining){selected+=group;remaining-=amount}
         }

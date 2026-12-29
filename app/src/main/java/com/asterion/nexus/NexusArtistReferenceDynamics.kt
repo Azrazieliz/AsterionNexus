@@ -35,6 +35,34 @@ internal object NexusArtistReferenceDynamics {
         return JSONObject().put("fitOriginals",JSONArray(roster)).put("withheldOriginal",held).put("dynamics",accepted)
             .put("measurement","frame-weighted relative RMS normalized by strongest original interval")
     }
+    private const val ACCESSOR="artist.acoustic-dynamics"
+    private const val STATE="asterion.k05-owned-recording-dynamics/1"
+    /** Reopen and execute the signed accessor. The original fitted report
+     * is immutable comparison evidence; the current signed file-owned
+     * estimates, not stale fit medians, guide ordinary E05 production. */
+    internal fun operative(native:org.asterion.runtime.NativePackage,namespace:String,revision:String,
+                           report:JSONObject,exports:JSONObject):JSONObject?{
+        if(!exports.has(ACCESSOR))return null
+        require(exports.has("knowledge.reconcile")&&exports.has("knowledge.evolve.measured-domain"))
+        val source=report.getJSONObject("recordingFitEvidence")
+        require(source.getString("schema")=="asterion.creator-artist-ordinary-acoustic-enrollment/1"&&
+            !source.getBoolean("independentlyAccepted")&&!source.getBoolean("artistIdentityEstablished")&&source.getBoolean("fitExcludedHoldout"))
+        val reply=JSONObject(native.request(JSONObject().put("method","nativeInvoke").put("operation",ACCESSOR).put("inputs",JSONObject()).toString()))
+        require(reply.getString("namespace")==namespace&&reply.getString("revision")==revision)
+        val current=reply.getJSONObject("result").getJSONObject("dynamics")
+        require(current.getString("schema")==STATE&&current.getString("artistIdentity")==source.getString("artistIdentity")&&
+            current.getString("scope")=="relative-rms-original-level-aggregate"&&!current.getBoolean("independentlyAccepted"))
+        val values=current.getJSONArray("metrics")
+        val expected=listOf("quietRelativeRms","medianRelativeRms","strongRelativeRms")
+        require(values.length()==expected.size)
+        val numbers=List(values.length()){i->
+            val row=values.getJSONObject(i)
+            require(row.getString("metric")==expected[i]&&row.getLong("sourceMeasurements")>=2&&row.getLong("retainedControls")>=1)
+            row.getDouble("estimate").also{require(it.isFinite()&&it in 0.0..1.0)}
+        }
+        require(numbers[0]<=numbers[1]&&numbers[1]<=numbers[2])
+        return current
+    }
     fun source(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject{
         require(accepts(row))
         val pin=NexusKnowledgeFiles.binding(row)
@@ -53,8 +81,20 @@ internal object NexusArtistReferenceDynamics {
             val roster=read("/payload/data/referenceCustody") as JSONArray
             val roots=(0 until roster.length()).map{roster.getJSONObject(it).getString("source")}.toSet()
             val report=read("/payload/data/artistReferenceDynamics") as JSONObject
-            checkNotNull(compact(report,roots)).put("source",pin.sha).put("revision",pin.revision)
+            val result=checkNotNull(compact(report,roots)).put("source",pin.sha).put("revision",pin.revision)
                 .put("namespace",pin.namespace).put("manifestChunk",row.getString("manifestChunk"))
+            operative(native,pin.namespace,pin.revision,report,manifest.getJSONObject("exports"))?.let{current->
+                val observed=current.getJSONArray("metrics")
+                val dynamics=result.getJSONArray("dynamics")
+                for(i in 0 until dynamics.length()){
+                    val field=dynamics.getJSONObject(i)
+                    val value=(0 until observed.length()).map(observed::getJSONObject).single{it.getString("metric")==field.getString("metric")}
+                    field.put("operativeEstimate",value.getDouble("estimate"))
+                        .put("sourceMeasurements",value.getLong("sourceMeasurements")).put("retainedControls",value.getLong("retainedControls"))
+                }
+                result.put("operativeLaw",current)
+            }
+            result
         }
     }
     private val descriptions=mapOf(
@@ -126,8 +166,11 @@ internal object NexusArtistReferenceDynamics {
         val parts=List(values.length()){i->
             val row=values.getJSONObject(i);val range=row.getJSONArray("fitRange")
             val metric=when(row.getString("metric")){"quietRelativeRms"->"quiet";"medianRelativeRms"->"middle";else->"strong"}
-            val held=if(row.has("withheldValue"))", held "+row.getDouble("withheldValue").toString() else ""
-            metric+" "+row.getDouble("fitMedian")+" range "+range.getDouble(0)+"–"+range.getDouble(1)+held
+            // Withheld originals are comparisons, never compositional
+            // targets. Evolved fields are signed operative estimates;
+            // the immutable initial range is evidence, not a clamp.
+            val estimate=if(row.has("operativeEstimate"))row.getDouble("operativeEstimate")else row.getDouble("fitMedian")
+            metric+" "+estimate+" (initial observed range "+range.getDouble(0)+"–"+range.getDouble(1)+")"
         }
         val guidance="\nSelected Artist original acoustic dynamics, relative energy only, optional variation: "+parts.joinToString("; ")+"."
         return if(p.utf8(brief).size.toLong()+p.utf8(guidance).size<=capacity.toLong()-2)brief+guidance else brief

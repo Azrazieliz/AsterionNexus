@@ -375,7 +375,7 @@ impl NativeSession{
             if proposal["state"]!="guarded-native-proposal"||proposal["published"]!=false||proposal["entry"]!=id{return Err("E_INTEGRITY: actual owned K07 maintenance did not produce its exact guarded entry patch".into());}
             let patch:operative::conversation::Patch=serde_json::from_value(proposal["patch"].clone())?;
             let snapshot=taxonomy.patch_snapshot(&patch,b)?;
-            let staged=operative::conversation::stage_patch(&snapshot,&patch,&NativeEditAuthority{session:&taxonomy,cancel:cancel.clone()},b)?;
+            let staged=operative::conversation::stage_patch(&snapshot,&patch,&NativeEditAuthority{session:&taxonomy,cancel:cancel.clone(),artist_recording_measurement:false},b)?;
             let memory=b.limits.memory_bytes;
             let committed=journal.collection_effect(call,b,|b|taxonomy.publish(&staged["snapshot"],&patch.expected_revision,b));b.limits.memory_bytes=memory;let committed=committed?;
             if committed["status"]!="committed"||committed["namespace"]!=configuration["taxonomy"]["namespace"]{return Err("E_INTEGRITY: actual K07 canonical association did not publish".into());}

@@ -269,20 +269,67 @@ mod theme_light_learning;
 /// performance transfer, pitch, melody or a matched before/after pair.
 /// Fit only a declared relative-RMS acoustic field, with new source groups
 /// selected before measuring and a new recording never taught to the fit.
+const ARTIST_ACOUSTIC_SCHEMA:&str="asterion.k05-owned-recording-dynamics/1";
+const ARTIST_RECORDING_POLICY:&str="asterion.k05-independent-recording-dynamics/1";
+const ARTIST_METRICS:[&str;3]=["quietRelativeRms","medianRelativeRms","strongRelativeRms"];
+fn artist_recording_work(identity:&str,recording:&str)->Result<String>{
+    operative::digest("knowledge-artist-recording-work/1",&json!([identity,recording]))
+}
+fn enrolled_artist(knowledge:&Value)->Option<&Value>{
+    let state=&knowledge["acousticDynamics"];
+    (state["schema"]==ARTIST_ACOUSTIC_SCHEMA).then_some(state)
+}
+fn relative_rms(value:&Value)->Result<f64>{
+    let n=number(value)?;
+    if !(0. ..=1.).contains(&n){return Err("E_RANGE: relative acoustic aggregate".into())}
+    Ok(n)
+}
+fn exact_artist_path(field:&Value,metric:&str,namespace:&str)->bool{
+    field["authority"]==namespace&&field["pointer"]==format!("/acousticDynamics/{metric}")&&
+        field["measurementLearning"]["kind"]=="artist-acoustics"&&field["measurementLearning"]["units"]=="relative-rms"&&
+        field["measurementLearning"]["reportPointer"]==format!("/artistReferenceDynamics/{metric}")&&
+        field["measurementLearning"]["independentRecordingPolicy"]==ARTIST_RECORDING_POLICY
+}
 fn observed_artist_changes(profile:&str,knowledge:&Value,input:&Value,evidence:&Value,budget:&mut Budget<'_>)->Result<Value>{
     if profile!="K05"{return Err("E_SCOPE: ordinary artist acoustic observation".into());}
     let namespace=operative::field(input,"knowledgeNamespace")?;
     let revision=operative::field(input,"knowledgeRevision")?;
     let identity=hash(&input["artistIdentity"])?;
+    let enrolled=enrolled_artist(knowledge);
+    if enrolled.is_some_and(|state|state["identity"]!=identity){
+        return Err("E_SCOPE: ordinary recording study belongs to another attributed Artist".into())
+    }
     let allowed=evidence.as_array().ok_or("E_EVIDENCE: ordinary recording evidence")?.iter().map(hash).collect::<Result<BTreeSet<_>>>()?;
     let originals=input["recordings"].as_array().filter(|v|v.len()>=3).ok_or("E_EVIDENCE: separate artist teaching and comparison recordings")?;
-    let mut keys=BTreeSet::new();let mut works=BTreeSet::new();let mut readings=Vec::new();
+    let mut keys=BTreeSet::new();let mut works=BTreeSet::new();let mut readings=Vec::new();let mut recordings=BTreeMap::new();
+    let mut retained_roots=BTreeSet::new();let mut retained_recordings=BTreeSet::new();
+    if let Some(state)=enrolled{
+        for metric in ARTIST_METRICS{
+            for row in state[metric]["measurements"].as_array().into_iter().flatten(){
+                retained_roots.insert(hash(&row["sourceSha256"])?);
+                retained_recordings.insert(operative::field(row,"recording")?);
+            }
+            for row in state[metric]["independentOriginalComparisons"].as_array().into_iter().flatten(){
+                retained_roots.insert(hash(&row["heldOriginal"])?);
+                retained_recordings.insert(operative::field(row,"recording")?);
+            }
+        }
+        // Every originally reserved recording stays independent even if
+        // a particular quantile had incomplete source coverage.
+        let roster=&state["sourceRoster"];
+        for row in roster["fit"].as_array().into_iter().flatten().chain(std::iter::once(&roster["held"])){
+            retained_roots.insert(hash(&row["source"])?);
+            retained_recordings.insert(operative::field(row,"recording")?);
+        }
+    }
     for row in originals{
         budget.branch()?;
         let root=hash(&row["sha256"])?;let work=operative::field(row,"recording")?;
-        if row["identity"]!=identity||!allowed.contains(root)||!keys.insert(root)||!works.insert(work)||work.is_empty(){
-            return Err("E_EVIDENCE: distinct attributed recording identities".into());
+        if row["identity"]!=identity||!allowed.contains(root)||!keys.insert(root)||!works.insert(work)||work.is_empty()||
+            retained_roots.contains(root)||retained_recordings.contains(work){
+            return Err("E_EVIDENCE: distinct new attributed recording identities".into());
         }
+        recordings.insert(root,work);
         let total=row["frames"].as_u64().filter(|n|*n>0).ok_or("E_EVIDENCE: complete recording frame count")?;
         let intervals=row["intervals"].as_array().filter(|a|!a.is_empty()).ok_or("E_EVIDENCE: complete acoustic distribution")?;
         let mut weighted=Vec::new();let mut n=0u64;let mut max=0.0f64;
@@ -317,6 +364,7 @@ fn observed_artist_changes(profile:&str,knowledge:&Value,input:&Value,evidence:&
         let rule=&definition["measurementLearning"];
         if definition["authority"]!=namespace||rule["kind"]!="artist-acoustics"||rule["units"]!="relative-rms"{continue}
         let Some(i)=rule["reportPointer"].as_str().and_then(metric)else{continue};
+        if enrolled.is_some()&&!exact_artist_path(definition,ARTIST_METRICS[i],namespace){continue}
         let prior=knowledge.pointer(operative::field(definition,"pointer")?).ok_or("E_REFERENT: measured artist field")?;
         let Some(old)=prior["estimate"].as_f64().filter(|v|(0. ..=1.).contains(v))else{continue};
         // No reused held control may enter a later training population.
@@ -334,7 +382,7 @@ fn observed_artist_changes(profile:&str,knowledge:&Value,input:&Value,evidence:&
     }
     let converted=json!({"schema":"asterion.knowledge-measured-batch/1","knowledgeNamespace":namespace,
         "knowledgeRevision":revision,"measurements":rows});
-    let proposed=changes(profile,knowledge,&converted,evidence,budget)?;
+    let proposed=measured_rows_changes(profile,knowledge,&converted,evidence,budget,true)?;
     let mut retained=Vec::new();
     for mut change in proposed.as_array().cloned().unwrap_or_default(){
         let field=operative::field(&change,"field")?.to_owned();
@@ -352,15 +400,211 @@ fn observed_artist_changes(profile:&str,knowledge:&Value,input:&Value,evidence:&
             m["metric"]==["quietRelativeRms","medianRelativeRms","strongRelativeRms"][i]&&m["heldValue"].as_f64()
                 .is_some_and(|v|(new-v).abs()>(old-v).abs()+1e-10))){continue}
         let mut controls=prior_controls;
-        controls.push(json!({"heldOriginal":held,"observed":value,"before":old,"after":new,"artistIdentity":identity,
-            "fitExcludedHoldout":true,"independentlyAccepted":false}));
+        let mut control=json!({"heldOriginal":held,"observed":value,"before":old,"after":new,"artistIdentity":identity,
+            "fitExcludedHoldout":true,"independentlyAccepted":false});
+        if enrolled.is_some(){
+            let recording=recordings.get(held).ok_or("E_EVIDENCE: exact held recording attribution")?;
+            control["recording"]=json!(recording);
+            control["recordingWork"]=json!(artist_recording_work(identity,recording)?);
+            let previous=change["expected"]["measurements"].as_array().ok_or("E_INTEGRITY: retained artist measures")?.len();
+            let samples=change["replacement"]["measurements"].as_array_mut().ok_or("E_TYPE: successor artist measures")?;
+            for sample in samples.iter_mut().skip(previous){
+                let recording=recordings.get(hash(&sample["sourceSha256"])?).ok_or("E_EVIDENCE: actual new recording attribution")?;
+                sample["recording"]=json!(recording);
+                sample["recordingWork"]=json!(artist_recording_work(identity,recording)?);
+            }
+        }
+        controls.push(control);
         change["replacement"]["independentOriginalComparisons"]=json!(controls);
         // An older edition whose declared schema cannot retain the
         // independent controls must keep its existing operative estimate.
         if !crate::owned_decode::valid(&change["replacement"],&fields.get(&field).ok_or("E_SCOPE: signed artist field changed")?["schema"]){continue}
         retained.push(change);
     }
+    // Individually improving coordinates cannot cross the quiet/middle/
+    // strong ordering of the same relative RMS distribution. Select the
+    // best actually held-tested noncrossing combination of the at most
+    // three independently retained candidates, never invent a value.
+    if let Some(state)=enrolled{
+        let mut candidates=Vec::new();
+        for change in &retained{
+            let field=operative::field(change,"field")?;
+            if let Some(i)=ARTIST_METRICS.iter().position(|metric|field==format!("artist-acoustic/{metric}")){
+                let old=relative_rms(&change["expected"]["estimate"])?;
+                let new=relative_rms(&change["replacement"]["estimate"])?;
+                let gain=(old-observed[i]).abs()-(new-observed[i]).abs();
+                candidates.push((i,new,gain,change.clone()));
+            }
+        }
+        let base=[relative_rms(&state[ARTIST_METRICS[0]]["estimate"])?,
+            relative_rms(&state[ARTIST_METRICS[1]]["estimate"])?,
+            relative_rms(&state[ARTIST_METRICS[2]]["estimate"])?];
+        let(mut best,mut best_gain)=(0usize,0.0);
+        for mask in 1usize..(1usize<<candidates.len()){
+            budget.branch()?;
+            let mut next=base;let mut gain=0.;
+            for (j,(i,value,improved,_)) in candidates.iter().enumerate(){if mask&(1<<j)!=0{next[*i]=*value;gain+=*improved;}}
+            if next[0]<=next[1]&&next[1]<=next[2]&&gain>best_gain{best=mask;best_gain=gain;}
+        }
+        retained=candidates.into_iter().enumerate().filter_map(|(j,(_,_,_,change))|(best&(1<<j)!=0).then_some(change)).collect();
+    }
     Ok(json!(retained))
+}
+
+/// Validate and enact only the actual independent acoustic update. The
+/// compiler signs the catalog, field schemas and this operation together;
+/// neither a host-proposed estimate nor a generic edit can manufacture
+/// source measurements. Reconcile the top-level projection with the
+/// authoritative profile record consumed by ordinary signed reads.
+pub(crate) fn reconcile_artist_acoustics(before:&Value,candidate:&Value,profile:&str,namespace:&str,strict:bool,
+    budget:&mut Budget<'_>)->Result<Value>{
+    fn profile_row<'a>(snapshot:&'a Value,id:&str)->Result<&'a Value>{
+        snapshot["objects"].get(id).or_else(||snapshot["objects"].as_array().and_then(|rows|rows.iter().find(|row|row["id"]==id)))
+            .ok_or_else(||"E_INTEGRITY: exact Artist profile reconciliation record missing".into())
+    }
+    fn same_except(a:&Value,z:&Value,key:&str)->bool{
+        a.as_object().zip(z.as_object()).is_some_and(|(a,z)|a.len()==z.len()&&
+            a.iter().all(|(name,value)|name==key||z.get(name)==Some(value)))
+    }
+    fn exact_value(a:f64,z:f64)->bool{(a-z).abs()<=1e-12}
+    fn insert_record<'a>(root:&'a str,recording:&'a str,control:bool,roots:&mut BTreeMap<&'a str,(&'a str,bool)>,
+        recordings:&mut BTreeMap<&'a str,(&'a str,bool)>)->Result<()>{
+        if roots.get(root).is_some_and(|v|*v!=(recording,control))||recordings.get(recording).is_some_and(|v|*v!=(root,control)){
+            return Err("E_EVIDENCE: acoustic teaching and controls must be disjoint independent recording works".into())
+        }
+        roots.insert(root,(recording,control));recordings.insert(recording,(root,control));Ok(())
+    }
+    if before["namespace"]!=namespace||candidate["namespace"]!=namespace||before["revision"]!=candidate["revision"]||
+        before["profile"]!="K05"||candidate["profile"]!="K05"{
+        return Err("E_SCOPE: exact own Artist revision reconciliation".into())
+    }
+    let old_row=profile_row(before,profile)?;let next_row=profile_row(candidate,profile)?;
+    let old_data=&old_row["payload"]["data"];let next_data=&next_row["payload"]["data"];
+    let old=&old_data["artist"];let next=&next_data["artist"];
+    let left=enrolled_artist(old).ok_or("E_SCOPE: signed ordinary acoustic law missing")?;
+    let right=enrolled_artist(next).ok_or("E_SCOPE: successor ordinary acoustic law missing")?;
+    let identity=hash(&left["identity"])?;
+    let original_report=&old_data["artistReferenceDynamics"];
+    let original=&original_report["recordingFitEvidence"];
+    let roster=&left["sourceRoster"];
+    let original_fit=roster["fit"].as_array().filter(|rows|rows.len()>=2).ok_or("E_INTEGRITY: original attributed acoustic teaching roster")?;
+    let original_held=&roster["held"];
+    if original["schema"]!="asterion.creator-artist-ordinary-acoustic-enrollment/1"||original["artistIdentity"]!=identity||
+        original["fitMeasurements"]!=roster["fit"]||original["heldMeasurement"]!=*original_held||
+        original["fitExcludedHoldout"]!=true||original["independentlyAccepted"]!=false||
+        next_data["artistReferenceDynamics"]!=*original_report{
+        return Err("E_INTEGRITY: ordinary acoustic field must retain the exact signed initial fit and withheld evidence".into())
+    }
+    if right["identity"]!=identity||right["schema"]!=ARTIST_ACOUSTIC_SCHEMA||right["sourceRoster"]!=left["sourceRoster"]||
+        right["scope"]!="relative-rms-original-level-aggregate"||right["independentlyAccepted"]!=false||
+        left["scope"]!=right["scope"]||left["independentlyAccepted"]!=false||
+        left.as_object().is_none_or(|old|right.as_object().is_none_or(|new|old.len()!=new.len()||
+            old.iter().any(|(key,value)|!ARTIST_METRICS.contains(&key.as_str())&&new.get(key)!=Some(value)))){
+        return Err("E_INTEGRITY: attributed recording provenance and acoustic schema cannot be replaced".into())
+    }
+    if strict&&(!same_except(old_row,next_row,"payload")||!same_except(&old_row["payload"],&next_row["payload"],"data")||
+        !same_except(old_data,next_data,"artist")||!same_except(old,next,"acousticDynamics")||
+        !same_except(&before["objects"],&candidate["objects"],profile)||
+        ["assertions","relations","mechanisms","content","operations"].into_iter().any(|key|before[key]!=candidate[key])){
+        return Err("E_SCOPE: this standalone native reconciliation owns only the measured relative acoustic fields".into())
+    }
+    let mut measurements=BTreeMap::new();let mut recording_works=BTreeMap::new();let mut changes=Vec::new();let mut estimates=[0.;3];
+    for (i,metric) in ARTIST_METRICS.iter().enumerate(){
+        budget.branch()?;
+        let field_id=format!("artist-acoustic/{metric}");
+        let declaration=&next["editableFields"][&field_id];
+        if !exact_artist_path(declaration,metric,namespace)||old["editableFields"][&field_id]!=*declaration{
+            return Err("E_SCOPE: unchanged signed acoustic field contract required".into())
+        }
+        let prior=&left[*metric];let successor=&right[*metric];
+        if !crate::owned_decode::valid(prior,&declaration["schema"])||!crate::owned_decode::valid(successor,&declaration["schema"]){
+            return Err("E_TYPE: actual measured acoustic field violates own schema".into())
+        }
+        let old_estimate=relative_rms(&prior["estimate"])?;let estimate=relative_rms(&successor["estimate"])?;estimates[i]=estimate;
+        let old_samples=prior["measurements"].as_array().ok_or("E_TYPE: retained acoustics teaching")?;
+        let samples=successor["measurements"].as_array().ok_or("E_TYPE: measured acoustics teaching")?;
+        let old_controls=prior["independentOriginalComparisons"].as_array().ok_or("E_TYPE: retained acoustic comparison")?;
+        let controls=successor["independentOriginalComparisons"].as_array().ok_or("E_TYPE: measured acoustic comparison")?;
+        if samples.len()<old_samples.len()||controls.len()<old_controls.len()||
+            !old_samples.iter().zip(samples).all(|(a,z)|a==z)||!old_controls.iter().zip(controls).all(|(a,z)|a==z){
+            return Err("E_INTEGRITY: retained independent acoustic source observations cannot be overwritten".into())
+        }
+        if samples.len()<original_fit.len()||controls.is_empty(){
+            return Err("E_INTEGRITY: retained original attributed acoustic measurements missing".into())
+        }
+        for (initial,row) in original_fit.iter().zip(samples){
+            if initial["source"]!=row["sourceSha256"]||initial["recording"]!=row["recording"]||
+                !exact_value(relative_rms(&initial["relativeRms"][i])?,relative_rms(&row["value"])?){
+                return Err("E_INTEGRITY: initial acoustic teaching differs from signed native source fit".into())
+            }
+        }
+        let initial=&controls[0];
+        let initial_estimate=relative_rms(&original_report["metrics"][i]["fitMedian"])?;
+        if initial["initialReferenceComparison"]!=true||initial["heldOriginal"]!=original_held["source"]||
+            initial["recording"]!=original_held["recording"]||
+            !exact_value(relative_rms(&initial["observed"])?,relative_rms(&original_held["relativeRms"][i])?)||
+            !exact_value(relative_rms(&initial["before"])?,initial_estimate)||
+            !exact_value(relative_rms(&initial["after"])?,initial_estimate){
+            return Err("E_INTEGRITY: initial acoustic control cannot become a fitted or rewritten measurement".into())
+        }
+        let mut sample_ids=BTreeSet::new();let mut sample_roots=BTreeSet::new();let mut control_roots=BTreeSet::new();
+        for row in samples{
+            budget.branch()?;
+            let root=hash(&row["sourceSha256"])?;let recording=operative::field(row,"recording")?;
+            let work=operative::digest("knowledge-study-source-work/1",&json!([root]))?;
+            let id=operative::digest("knowledge-observed-measurement/1",&json!([namespace,field_id,"artist-acoustics","relative-rms",root,
+                work,format!("/artistReferenceDynamics/{metric}")]))?;
+            if row["work"]!=work||row["id"]!=id||row["sourceRoots"]!=json!([root])||row["teachingRoots"]!=json!([root])||
+                row["recordingWork"]!=artist_recording_work(identity,recording)?||
+                !sample_ids.insert(id)||!sample_roots.insert(root){return Err("E_INTEGRITY: exact independent relative acoustic teaching roster".into())}
+            relative_rms(&row["value"])?;
+            insert_record(root,recording,false,&mut measurements,&mut recording_works)?;
+        }
+        for row in controls{
+            budget.branch()?;
+            let root=hash(&row["heldOriginal"])?;let recording=operative::field(row,"recording")?;
+            if row["artistIdentity"]!=identity||row["recordingWork"]!=artist_recording_work(identity,recording)?||
+                row["fitExcludedHoldout"]!=true||row["independentlyAccepted"]!=false||!control_roots.insert(root){
+                return Err("E_EVIDENCE: exact withheld recording comparison".into())
+            }
+            relative_rms(&row["observed"])?;relative_rms(&row["before"])?;relative_rms(&row["after"])?;
+            insert_record(root,recording,true,&mut measurements,&mut recording_works)?;
+        }
+        // Repeat the independent equal-work estimator from the actual
+        // accumulated, noninvertible per-original measurements.
+        let refit=relative_rms(&fit("artist-acoustics",samples,budget)?)?;
+        if !exact_value(refit,estimate){return Err("E_NUMERIC: acoustic estimate differs from native source population".into())}
+        if successor!=prior{
+            if samples.len()<old_samples.len()+2||controls.len()!=old_controls.len()+1{
+                return Err("E_EVIDENCE: acoustic evolution requires new distinct teaching and exactly one held measurement".into())
+            }
+            for control in old_controls{
+                let observed=relative_rms(&control["observed"])?;
+                if (estimate-observed).abs()>(old_estimate-observed).abs()+1e-10{
+                    return Err("E_INCONCLUSIVE: previous acoustic comparison regressed".into())
+                }
+            }
+            let control=controls.last().ok_or("E_EVIDENCE: new acoustic comparison")?;
+            let held=relative_rms(&control["observed"])?;
+            if control["initialReferenceComparison"]==true||!exact_value(relative_rms(&control["before"])?,old_estimate)||
+                !exact_value(relative_rms(&control["after"])?,estimate)||(estimate-held).abs()+1e-10>=(old_estimate-held).abs(){
+                return Err("E_INCONCLUSIVE: candidate failed fresh independent acoustic comparison".into())
+            }
+            changes.push(json!({"field":field_id,"before":old_estimate,"after":estimate,"heldOriginal":control["heldOriginal"],
+                "sourceMeasurements":samples.len(),"retainedControls":controls.len(),"qualityAccepted":false}));
+        }
+    }
+    if estimates[0]>estimates[1]||estimates[1]>estimates[2]{
+        return Err("E_CONFLICT: relative RMS quantiles must preserve distribution order".into())
+    }
+    let live=crate::native_program::value_bytes(candidate,budget.limits.memory_bytes,0)?;
+    budget.charge(live.div_ceil(16)+1,0)?;
+    let mut reconciled=candidate.clone();
+    reconciled["data"]=next_data.clone();
+    reconciled["artist"]=next.clone();
+    Ok(json!({"complete":true,"valid":true,"candidate":reconciled,"witnesses":changes,
+        "constructionAuthority":namespace,"scope":"same-independent-file-artist-acoustic-reconciliation",
+        "identityEstablished":false,"qualityAccepted":false}))
 }
 
 pub(crate) fn changes(profile:&str,knowledge:&Value,input:&Value,evidence:&Value,budget:&mut Budget<'_>)->Result<Value>{
@@ -370,6 +614,9 @@ pub(crate) fn changes(profile:&str,knowledge:&Value,input:&Value,evidence:&Value
     if input["schema"]==crate::knowledge_methodology_alternatives::SCHEMA{return crate::knowledge_methodology_alternatives::changes(profile,knowledge,input,evidence,budget);}
     if input["schema"]=="asterion.k02-independent-transfer-trials/1"{return methodology_trials::changes(profile,knowledge,input,evidence,budget);}
     if input["schema"]=="asterion.k03-independent-light-calibration/1"{return theme_light_learning::changes(profile,knowledge,input,evidence,budget);}
+    measured_rows_changes(profile,knowledge,input,evidence,budget,false)
+}
+fn measured_rows_changes(profile:&str,knowledge:&Value,input:&Value,evidence:&Value,budget:&mut Budget<'_>,artist_recording:bool)->Result<Value>{
     let sources=evidence.as_array().ok_or("E_EVIDENCE: retained observation references")?;
     let allowed=sources.iter().map(hash).collect::<Result<BTreeSet<_>>>()?;
     let production=input["schema"]=="nexus.knowledge-production-observation/1";
@@ -389,6 +636,7 @@ pub(crate) fn changes(profile:&str,knowledge:&Value,input:&Value,evidence:&Value
     let mut changes=Vec::new();
     for (field,definition) in owner_fields{
         let Some(rule)=definition.get("measurementLearning")else{continue};
+        if rule["independentRecordingPolicy"]==ARTIST_RECORDING_POLICY&&!artist_recording{continue}
         if definition["authority"]!=namespace{continue}
         let kind=operative::field(rule,"kind")?;
         let units=operative::field(rule,"units")?;

@@ -296,7 +296,9 @@ impl NativeSession{
             preconditions,protected,reconciliation,effects,retention:"local".into(),
             interpreted_intent:"Evolve the selected independent Knowledge using its own native reconstruction law".into()};
         let snapshot=self.patch_snapshot(&patch,b)?;
-        let staged=operative::conversation::stage_patch(&snapshot,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone()},b)?;
+        let artist_recording_measurement=domain=="artist"&&request["operation"]=="learn"&&request["law"]=="measured-domain"&&
+            request["observations"]["schema"]=="asterion.k05-independent-recording-dynamics/1";
+        let staged=operative::conversation::stage_patch(&snapshot,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone(),artist_recording_measurement},b)?;
         let id=operative::field(&staged,"patchId")?.to_owned();
         let impact_pin=json!({"namespace":namespace,"revision":expected});
         let staged_objects=&staged["snapshot"]["objects"];

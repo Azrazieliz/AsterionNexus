@@ -36,6 +36,27 @@ fn descriptor(original:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<[f64;3
     values.sort_by(|a,z|a.0.total_cmp(&z.0));
     Ok(Some([10,50,90].map(|q|(weighted_quantile(&values,total,q)/strongest).clamp(0.0,1.0))))
 }
+fn digest(v:&Value)->Option<&str>{
+    v.as_str().filter(|s|s.len()==64&&s.bytes().all(|n|n.is_ascii_digit()||matches!(n,b'a'..=b'f')))
+}
+// The host's existing Library recording attribution reconciles exact
+// recording ID and file-tag credit. This is custody of that observation,
+// not proof of a singer's identity or learned vocal replication.
+fn attributed_roster<'a>(goals:&'a Value,allowed:&BTreeSet<&str>)->Option<(&'a str,BTreeMap<&'a str,&'a Value>)>{
+    let source=&goals["artistRecordingRoster"];
+    let identity=digest(&source["artistIdentity"])?;
+    if source["schema"]!="nexus.attributed-recording-fit-roster/1"||source["independentlyAccepted"]!=false||
+        goals["selectedIdentity"]!=identity||goals["referenceSelectionOrigin"]!="autonomous-verified-recording-attribution"{return None}
+    let mut roster=BTreeMap::new();let mut works=BTreeSet::new();let mut recordings=BTreeSet::new();
+    for row in source["recordings"].as_array()?{
+        let root=digest(&row["sourceSha256"])?;let work=digest(&row["work"])?;
+        let recording=row["recording"].as_str().filter(|v|!v.is_empty())?;
+        if row["identity"]!=identity||digest(&row["attributionProof"]).is_none()||
+            row["publisherScope"].as_str().is_none_or(str::is_empty)||!allowed.contains(root)||
+            !works.insert(work)||!recordings.insert(recording)||roster.insert(root,row).is_some(){return None}
+    }
+    (roster.len()>=3&&roster.len()==allowed.len()).then_some((identity,roster))
+}
 fn groups(row:&Value,root:&str)->Option<BTreeSet<String>>{
     let entries=row["groups"].as_array()?;
     let groups=entries.iter().map(|g|g.as_str().map(str::to_owned)).collect::<Option<BTreeSet<_>>>()?;
@@ -47,7 +68,8 @@ pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opti
     let Some(roots)=goals["referenceRoots"].as_array()else{return Ok(None)};
     let allowed=roots.iter().map(Value::as_str).collect::<Option<BTreeSet<_>>>();
     let Some(allowed)=allowed.filter(|a|a.len()==roots.len())else{return Ok(None)};
-    let mut originals=BTreeMap::new();let mut repeated=BTreeSet::new();
+    let attribution=attributed_roster(goals,&allowed);
+    let mut originals=BTreeMap::new();let mut repeated=BTreeSet::new();let mut attributed=BTreeMap::new();
     for row in context["task"]["evidence"].as_array().into_iter().flatten(){
         b.charge(1,c)?;
         let Some(root)=row["root"].as_str().filter(|r|allowed.contains(r)&&r.len()==64&&r.bytes().all(|n|n.is_ascii_digit()||matches!(n,b'a'..=b'f')))else{continue};
@@ -56,6 +78,15 @@ pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opti
             custody["schema"]!="asterion.creator-reference-custody/1"||custody["sha256"]!=root||
             custody["mime"]!=row["mime"]||custody["size"]!=row["bytes"]||row["bytes"].as_u64().unwrap_or(0)==0{continue}
         let Some(groups)=groups(row,root)else{continue};
+        if let Some((_,roster))=&attribution{
+            if let Some(record)=roster.get(root){
+                let witness=&native["attributedRecording"];
+                if witness==*record&&row["provenance"]["attributedRecordingProof"]==record["attributionProof"]&&
+                    record["work"].as_str().is_some_and(|work|groups.contains(work)){
+                    attributed.insert(root,*record);
+                }
+            }
+        }
         let mut audio=native["observations"].as_array().into_iter().flatten().filter(|v|v["schema"]=="asterion.creator-acoustic-observation/1");
         let Some(original)=audio.next()else{continue};if audio.next().is_some(){continue}
         if originals.insert(root,(groups,original)).is_some(){repeated.insert(root);}
@@ -87,15 +118,58 @@ pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opti
         metrics.push(json!({"metric":name,"fitMedian":center,"fitObservedRange":[min,max],"heldValue":holdout,
             "heldAbsoluteError":holdout.map(|v|(v-center).abs()),"heldOutsideFitRange":holdout.map(|v|v<min||v>max)}));
     }
+    let enrollment=attribution.and_then(|(identity,_)|{
+        let held_value=held_value?;
+        let held_record=attributed.get(held)?;
+        let rows=fit_roots.iter().zip(&measured).map(|(root,value)|{
+            let record=attributed.get(root)?;
+            Some(json!({"source":root,"recording":record["recording"],"recordingWork":record["work"],
+                "attributionProof":record["attributionProof"],"relativeRms":value}))
+        }).collect::<Option<Vec<_>>>()?;
+        Some(json!({"schema":"asterion.creator-artist-ordinary-acoustic-enrollment/1","artistIdentity":identity,
+            "fitMeasurements":rows,"heldMeasurement":{"source":held,"recording":held_record["recording"],
+                "recordingWork":held_record["work"],"attributionProof":held_record["attributionProof"],"relativeRms":held_value},
+            "sourceScope":"distinct verified recording attribution and complete original-level aggregate observations",
+            "fitExcludedHoldout":true,"artistIdentityEstablished":false,"independentlyAccepted":false}))
+    });
     Ok(Some(json!({"schema":"asterion.creator-artist-dynamics-synthesis/1","fitSources":fit_roots,"withheldSource":held,
         "metrics":metrics,"fitOriginalsEquallyWeighted":true,"intervalWeights":"decoded-frame-count",
         "gainNormalization":"original-strongest-interval-rms","fitExcludedHoldout":true,"holdoutSelection":"source-root-order-before-descriptors",
         "sourceAudioPreserved":true,"artistIdentityEstablished":false,"musicalTempoEstablished":false,
-        "independentLearnedConstructionVerified":false,"canonicalTruth":false})))
+        "independentLearnedConstructionVerified":false,"canonicalTruth":false,"recordingFitEvidence":enrollment})))
 }
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn typed_recording_enrollment_requires_disjoint_actual_attribution_and_holdout()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(64<<20,1_000_000);
+        let identity="d".repeat(64);
+        let mut roster=Vec::new();let mut rows=Vec::new();
+        for (i,key) in ["a","b","c"].iter().enumerate(){
+            let root=key.repeat(64);let work=format!("{:x}",i+4).repeat(64);
+            let attribution=json!({"sourceSha256":root,"recording":format!("recording-{i}"),"identity":identity,
+                "publisherScope":"fixture-scope","work":work,"attributionProof":"e".repeat(64)});
+            roster.push(attribution.clone());
+            rows.push(json!({"root":root,"sha256":root,"mime":"audio/wav","bytes":100,
+                "groups":[root,work],"provenance":{"attributedRecordingProof":"e".repeat(64)},"native":{
+                    "referenceCustody":{"schema":"asterion.creator-reference-custody/1","sha256":root,"size":100,"mime":"audio/wav"},
+                    "attributedRecording":attribution,"observations":[{"schema":"asterion.creator-acoustic-observation/1",
+                        "sampleRate":1000,"frames":1000,"intervals":[{"frames":700,"rms":0.2+i as f64*0.1},{"frames":300,"rms":0.8}]}]}}));
+        }
+        let mut q=json!({"task":{"objective":{"goals":{"referenceConstruction":true,"artistVoiceRequired":true,
+            "referenceRoots":rows.iter().map(|r|r["root"].clone()).collect::<Vec<_>>(),
+            "selectedIdentity":identity,"referenceSelectionOrigin":"autonomous-verified-recording-attribution",
+            "artistRecordingRoster":{"schema":"nexus.attributed-recording-fit-roster/1","artistIdentity":identity,
+                "independentlyAccepted":false,"recordings":roster}}},"evidence":rows}});
+        let report=summarize(&q,&mut b,&cancel)?.unwrap();
+        let fit=&report["recordingFitEvidence"];
+        assert_eq!(fit["fitMeasurements"].as_array().unwrap().len(),2);
+        assert_eq!(fit["heldMeasurement"]["source"],"c".repeat(64));
+        assert_eq!(fit["independentlyAccepted"],false);
+        q["task"]["evidence"][1]["native"]["attributedRecording"]["recording"]=json!("recording-0");
+        assert!(summarize(&q,&mut b,&cancel)?.unwrap()["recordingFitEvidence"].is_null());
+        Ok(())
+    }
     #[test]fn gain_invariance_frame_weighting_and_disjoint_heldout()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,1_000_000);
         let row=|id:&str,gain:f64,quiet:f64|{

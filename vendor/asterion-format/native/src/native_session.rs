@@ -2199,7 +2199,7 @@ impl NativeSession {
                 if !self.edit{return Err("E_PERMISSION: host candidate write grant".into());}
                 let patch:operative::conversation::Patch=serde_json::from_value(q["patch"].clone())?;
                 let snapshot=self.patch_snapshot(&patch,&mut b)?;
-                let staged=operative::conversation::stage_patch(&snapshot,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone()},&mut b)?;
+                let staged=operative::conversation::stage_patch(&snapshot,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone(),artist_recording_measurement:false},&mut b)?;
                 let id=operative::field(&staged,"patchId")?.to_owned();self.staged.insert(id,staged.clone());
                 let mut result=staged;result["budget"]=b.receipt();Ok(result)
             }
@@ -2209,7 +2209,7 @@ impl NativeSession {
                 let recorded=self.staged.get(id).ok_or("E_CONTEXT: staged native patch unavailable")?;
                 let patch:operative::conversation::Patch=serde_json::from_value(recorded["patch"].clone())?;
                 let snapshot=self.patch_snapshot(&patch,&mut b)?;
-                let staged=operative::conversation::stage_patch(&snapshot,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone()},&mut b)?;
+                let staged=operative::conversation::stage_patch(&snapshot,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone(),artist_recording_measurement:false},&mut b)?;
                 let mut result=self.publish(&staged["snapshot"],&patch.expected_revision,&mut b)?;
                 result["patchId"]=json!(id);result["budget"]=b.receipt();Ok(result)
             }
@@ -2732,7 +2732,7 @@ impl NativeSession {
                     "answer":published["answer"],"revision":published["revision"],"result":published}));
             }else if let operative::conversation::Interpretation::Edit{patch}=operation{
                 let selected=self.patch_snapshot(&patch,budget)?;
-                let staged=operative::conversation::stage_patch(&selected,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone()},budget)?;
+                let staged=operative::conversation::stage_patch(&selected,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone(),artist_recording_measurement:false},budget)?;
                 self.staged.insert(id.clone(),staged);
                 return Ok(json!({"resolution":id,"record":result,"state":"awaiting-authorization","patch":patch,
                     "answer":{"text":patch.interpreted_intent},"revision":self.source.revision()}));
@@ -2783,7 +2783,7 @@ impl NativeSession {
         let operative::conversation::Interpretation::Edit{patch}=operation else{return Err("E_CONTEXT: not a resolved edit".into());};
         if q.get("patch").is_some_and(|submitted|serde_json::to_value(&patch).is_ok_and(|recorded|*submitted!=recorded)){return Err("E_CONTEXT: submitted patch differs from recorded interpretation".into());}
         let snapshot=self.patch_snapshot(&patch,budget)?;
-        let authority=NativeEditAuthority{session:self,cancel:cancel.clone()};
+        let authority=NativeEditAuthority{session:self,cancel:cancel.clone(),artist_recording_measurement:false};
         let staged=operative::conversation::stage_patch(&snapshot,&patch,&authority,budget)?;
         let candidate=operative::field(&staged,"patchId")?.to_owned();
         self.staged.insert(candidate.clone(),staged.clone());
@@ -2921,10 +2921,22 @@ impl NativeSession {
     }
 }
 
-struct NativeEditAuthority<'a>{session:&'a NativeSession,cancel:Arc<AtomicBool>}
+struct NativeEditAuthority<'a>{session:&'a NativeSession,cancel:Arc<AtomicBool>,artist_recording_measurement:bool}
 impl operative::conversation::EditAuthority for NativeEditAuthority<'_>{
     fn authorize(&self,c:&operative::conversation::Change)->Result<()>{
-        if self.session.signing.is_none()||c.authority!=self.session.source.namespace(){return Err("E_AUTHORITY: proposition edit owner".into());}Ok(())
+        if self.session.signing.is_none()||c.authority!=self.session.source.namespace(){return Err("E_AUTHORITY: proposition edit owner".into());}
+        let manifest=&self.session.source.reader.manifest().manifest;
+        const PATH:&str="/payload/data/artist/acousticDynamics";
+        if manifest.exports.contains_key("artist.acoustic-dynamics")&&c.kind=="objects"&&
+            manifest.exports.get("asterion.profile").is_some_and(|root|root.object.to_string()==c.id)&&
+            (c.pointer==PATH||c.pointer.strip_prefix(PATH).is_some_and(|tail|tail.starts_with('/'))||
+                PATH.strip_prefix(&c.pointer).is_some_and(|tail|tail.starts_with('/'))){
+            if !self.artist_recording_measurement||!["quietRelativeRms","medianRelativeRms","strongRelativeRms"].iter()
+                .any(|metric|c.pointer==format!("{PATH}/{metric}")){
+                return Err("E_EVIDENCE: enrolled Artist acoustic history can change only through exact independent recording learning".into())
+            }
+        }
+        Ok(())
     }
     fn reconcile(&self,before:&Value,staged:&Value,affected:&BTreeSet<String>,required:&BTreeSet<String>,budget:&mut Budget<'_>)->Result<Value>{
         let input_memory=crate::native_program::value_bytes(before,budget.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(staged,budget.limits.memory_bytes,0)?)

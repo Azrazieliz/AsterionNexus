@@ -171,6 +171,15 @@ internal object NexusObservedArtistDiscovery {
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
+        fun markRecordings(group:String,recordings:Set<String>){
+            if(recordings.isEmpty())return
+            val db=writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                for(recording in recordings){require(recording.isNotBlank())
+                    db.execSQL("UPDATE recordings SET observed=1 WHERE identity=? AND recording=?",arrayOf(group,recording))}
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
         fun wake(namespace:String){writableDatabase.execSQL("UPDATE artists SET state='candidate',not_before=0 WHERE namespace=? AND state IN ('awaiting-signer','awaiting-compatible-law')",arrayOf(namespace))}
         fun finish(group:String,state:String,namespace:String?,detail:String,delay:Long){
             writableDatabase.execSQL("UPDATE artists SET state=?,namespace=coalesce(?,namespace),detail=?,not_before=? WHERE identity=?",
@@ -267,9 +276,18 @@ internal object NexusObservedArtistDiscovery {
         val ns=retained.getString("namespace")
         val own=studyAuthority(c,retained,signal)
         store.mark(group.key,own.roots)
-        // Migration and interruption can rediscover existing signed roots.
-        // Re-select after exact recovery, not a purported new study.
-        if(group.rows.any{it.receipt.sha256 in own.roots}){
+        val retainedRecordings=linkedSetOf<String>()
+        (own.control as? JSONObject)?.optJSONObject("recordingFitEvidence")?.let{proof->
+            if(proof.optString("artistIdentity")==group.key&&proof.optBoolean("fitExcludedHoldout")){
+                proof.optJSONArray("fitMeasurements")?.let{rows->for(i in 0 until rows.length())
+                    rows.getJSONObject(i).optString("recording").takeIf{it.isNotBlank()}?.let(retainedRecordings::add)}
+                proof.optJSONObject("heldMeasurement")?.optString("recording")?.takeIf{it.isNotBlank()}?.let(retainedRecordings::add)
+            }
+        }
+        store.markRecordings(group.key,retainedRecordings)
+        // Migration and interruption can rediscover existing signed roots
+        // or a different encoding of the same originally credited work.
+        if(group.rows.any{it.receipt.sha256 in own.roots||it.recording in retainedRecordings}){
             store.finish(group.key,"candidate",ns,"Recovered exact signed original coverage",0);return true
         }
         val descriptor=NexusKnowledgeEvolution.describe(c,retained,signal)
@@ -278,14 +296,20 @@ internal object NexusObservedArtistDiscovery {
         fields?.keys()?.asSequence()?.forEach{field->
             val value=fields.getJSONObject(field).optJSONObject("value")?:return@forEach
             value.optJSONArray("measurements")?.let{rows->for(i in 0 until rows.length()){
-                val measured=rows.getJSONObject(i).optJSONArray("sourceRoots")?:continue
+                val measure=rows.getJSONObject(i)
+                measure.optString("recording").takeIf{it.isNotBlank()}?.let(retainedRecordings::add)
+                val measured=measure.optJSONArray("sourceRoots")?:continue
                 for(j in 0 until measured.length())measured.getString(j).takeIf(p.sha::matches)?.let(studied::add)
             }}
-            value.optJSONArray("independentOriginalComparisons")?.let{rows->for(i in 0 until rows.length())
-                rows.getJSONObject(i).optString("heldOriginal").takeIf(p.sha::matches)?.let(studied::add)}
+            value.optJSONArray("independentOriginalComparisons")?.let{rows->for(i in 0 until rows.length()){
+                val control=rows.getJSONObject(i)
+                control.optString("heldOriginal").takeIf(p.sha::matches)?.let(studied::add)
+                control.optString("recording").takeIf{it.isNotBlank()}?.let(retainedRecordings::add)
+            }}
         }
         store.mark(group.key,studied)
-        if(group.rows.any{it.receipt.sha256 in studied}){
+        store.markRecordings(group.key,retainedRecordings)
+        if(group.rows.any{it.receipt.sha256 in studied||it.recording in retainedRecordings}){
             store.finish(group.key,"candidate",ns,"Recovered exact signed acquired recording evidence",0);return true
         }
         val available=descriptor.optJSONObject("evolutionOperations")?.has("measured-domain")==true&&fields!=null&&
@@ -376,8 +400,20 @@ internal object NexusObservedArtistDiscovery {
             val brief=JSONObject().put("kind","observed individual credited vocal performer")
                 .put("performer",group.name).put("publisherScopedIdentity",group.key)
                 .put("recordingEvidence",JSONArray(group.rows.map{it.credit})).toString()
+            // Distinct publisher recording IDs already agreed with the
+            // verified recording-level attribution; byte differences or
+            // filenames alone cannot establish independent acoustic works.
+            val recordings=JSONObject().put("schema","nexus.attributed-recording-fit-roster/1")
+                .put("artistIdentity",group.key).put("independentlyAccepted",false)
+                .put("recordings",JSONArray(originals.map{(_,e)->
+                    JSONObject().put("sourceSha256",e.receipt.sha256).put("recording",e.recording)
+                        .put("identity",e.group).put("publisherScope",e.credit.getString("publisher"))
+                        .put("attributionProof",p.digest(e.credit)).put("work",p.digest(JSONObject()
+                            .put("identity",e.group).put("recording",e.recording)))
+                }))
             val row=NexusDirectReferenceCreator.run(c,"K05",group.name,brief,null,group.key,originals.map{it.first},
-                null,null,"",signal,originals.associate{it.first to it.second.receipt.sha256},recheck=::current)
+                null,null,"",signal,originals.associate{it.first to it.second.receipt.sha256},
+                artistRecordingEvidence=recordings,recheck=::current)
             require(row.optString("profile")=="K05"&&row.optString("directReferenceIdentity")==group.key)
             store.mark(group.key,originals.map{it.second.receipt.sha256}.toSet())
             store.finish(group.key,"candidate",row.getString("namespace"),"Native signed Artist closure; actual vocal utility not independently established",0)
