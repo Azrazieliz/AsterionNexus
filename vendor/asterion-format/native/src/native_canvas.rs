@@ -12,7 +12,7 @@ use super::*;
 #[path="artwork_physical_packed.rs"] mod physical_packed;
 #[path="artwork_scoped_context.rs"] mod scoped_context;
 #[path="artwork_structural_lattice.rs"] mod structural_lattice;
-#[path="artwork_literal_direction.rs"] mod literal_direction;
+#[path="artwork_literal_direction.rs"] pub(super) mod literal_direction;
 use sha2::{Digest as _,Sha256};
 
 const REFINEMENT:&str="asterion.canvas-refinement/2";
@@ -733,7 +733,14 @@ impl NativeSession{
         }
         if q["mode"]=="inspect"{if relational_available{config["artworkRelationalContext"]=json!(crate::native_session::initial_acquisition::RELATIONAL_PAGES);config["artworkScopedContext"]=json!(scoped_context::SCHEMA);config["artworkHybridSubjectContext"]=json!(scoped_context::HYBRID);}
             if subject_available{config["artworkFoundationSubjectContext"]=json!(scoped_context::FOUNDATION);}
-            if literal_available{config["artworkCompleteDirection"]=json!(literal_direction::SCHEMA);}return Ok(config)}
+            if literal_available{
+                config["artworkCompleteDirection"]=json!(literal_direction::SCHEMA);
+                let context=self.canvas_program(&op("context"),b)?;
+                if context["artworkCorpusFlowProjection"]["selfSupervision"]["ordinaryCompositionControls"]==crate::owned_artwork_corpus::composition::POLICY&&
+                    context["artworkCompositionControls"]["schema"]==crate::owned_artwork_corpus::composition::POLICY{
+                    config["artworkCompositionControls"]=context["artworkCompositionControls"].clone();
+                }
+            }return Ok(config)}
         if q["mode"]=="artworkPhysicalReference"{
             if !studio||artwork.is_some()||correction{return Err("E_SCOPE: authored Artwork physical reference observation".into());}
             let dimensions=q["physicalCanvas"].as_array().filter(|v|v.len()==2).ok_or("E_SHAPE: exact physical reference canvas")?;
@@ -1015,6 +1022,38 @@ impl NativeSession{
             }else{result};
             b.output(&result)?;return Ok(result);
         }
+        if q["mode"]=="artworkCompositionObservation"{
+            if !studio||artwork.is_some()||correction||q["width"]!=json!(w)||q["height"]!=json!(h){
+                return Err("E_SCOPE: exact source-free Artwork composition projection".into())
+            }
+            let context=self.canvas_program(&op("context"),b)?;
+            let vocabulary=&context["artworkCompositionControls"];
+            if context["artworkCorpusFlowProjection"]["selfSupervision"]["ordinaryCompositionControls"]!=crate::owned_artwork_corpus::composition::POLICY||
+                vocabulary["schema"]!=crate::owned_artwork_corpus::composition::POLICY{
+                return Err("E_UNAVAILABLE: genuine ordinary composition source course is not acquired".into())
+            }
+            let [left,top,fw,fh]:[usize;4]=serde_json::from_value(q["fittedRegion"].clone())?;
+            if fw==0||fh==0||left.checked_add(fw).is_none_or(|v|v>w)||top.checked_add(fh).is_none_or(|v|v>h){
+                return Err("E_SHAPE: exact observed candidate fitted extent".into())
+            }
+            let n=w.checked_mul(h).ok_or("E_LIMIT: actual composition observation raster")?;
+            let workspace=(n as u64).checked_mul(48).and_then(|v|v.checked_add((w as u64).checked_mul(96)?))
+                .and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: actual composition observation workspace")?;
+            if workspace>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: exact composition observation pixels".into())}
+            let _held=self.reserve_external(workspace)?;
+            let rgba=bytes(operative::field(q,"rgba")?,n.checked_mul(4).ok_or("E_LIMIT: composition observation RGBA")?)?;
+            let values=(0..4).flat_map(|k|rgba.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
+            let shape=vec![1,4,h,w];let mut area=vec![0f32;n*4];
+            for k in 0..4{for y in top..top+fh{b.check()?;area[k*n+y*w+left..k*n+y*w+left+fw].fill(1.);}}
+            let media=crate::owned_inference::Tensor::new(shape.clone(),values)?;
+            let valid=crate::owned_inference::Tensor::new(shape,area)?;
+            let mut answer=crate::owned_artwork_corpus::composition::review_observation(&q["controls"],vocabulary,&media,&valid,b)?;
+            answer["revision"]=json!(self.source.revision());answer["artworkHead"]=json!(label);
+            answer["projectionRgbaSha256"]=json!(format!("{:x}",Sha256::digest(&rgba)));
+            answer["projectionResolution"]=q["width"].as_u64().zip(q["height"].as_u64()).map(|(x,y)|json!([x,y])).unwrap_or(Value::Null);
+            answer["fittedRegion"]=q["fittedRegion"].clone();
+            b.output(&answer)?;return Ok(answer)
+        }
         if q["mode"]=="artworkPreferenceObservation"{
             if !studio||artwork.is_some()||correction||q["width"]!=json!(w)||q["height"]!=json!(h){
                 return Err("E_SCOPE: exact acquired Artwork encoder observation".into());
@@ -1232,6 +1271,12 @@ impl NativeSession{
             if semantic["schema"]!=independent_detail::SEMANTIC_POLICY{return Err("E_MODEL: actual semantic detail declaration".into());}
             let width=usize::try_from(semantic["width"].as_u64().ok_or("E_MODEL: actual semantic detail width")?)?;
             let construction=&q["artworkConstruction"];let mut cue=independent_detail::cues(construction,true,false);
+            if let Some(requested)=q.get("artworkDetailCompositionControls"){
+                // Only those exact owner/project controls that both real
+                // source-free and highband courses demonstrably consumed.
+                let context=self.canvas_program(&op("context"),b)?;
+                cue.extend(crate::owned_artwork_corpus::composition::detail_cues(requested,&context["artworkCompositionControls"])?);
+            }
             let crop=if let Some(parent)=parent_detail{
                 // Parent detail has an exact top-left original pixel frame,
                 // not Foundation's center-first aspect crop. Translate

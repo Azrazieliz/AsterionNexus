@@ -49,11 +49,11 @@ internal object NexusWritingIntake {
         return text
     }
 
-    private fun lines(role: String, text: String): List<List<String>> {
+    private fun lines(role: String, text: String, narrative: Boolean = false): List<List<String>> {
         // Split fields for acquisition only. The retained study is always the
         // exact original including CRLF, accents and any final newline.
         val fields = text.replace("\r\n", "\n").removeSuffix("\n").split('\n')
-        val width = if (role == "language") 2 else 3
+        val width = when { role=="language"->2; narrative&&role=="narrative"->4; else->3 }
         valid(fields.size in width..4 * width && fields.size % width == 0,
             "Use 1 to 4 records in $role, each with $width lines.")
         fields.forEachIndexed { index, value ->
@@ -72,9 +72,10 @@ internal object NexusWritingIntake {
 
     /** Complete teacher forcing, not next-byte component study. Every
      * supervised target is an observed field; truth is never guessed. */
-    private fun pages(records: List<List<List<String>>>, hashes: List<String>, validateOnly: Boolean = false): JSONArray {
+    private fun pages(records: List<List<List<String>>>, hashes: List<String>, validateOnly: Boolean = false,
+                      narrative: Boolean = false): JSONArray {
         val samples = JSONArray()
-        fun emit(i: Int, role: Int, roots: List<Int>, answer: String, vararg context: Pair<String, String>) {
+        fun emit(i: Int, role: Int, roots: List<Int>, answer: String, vararg context: Pair<String, String>, partialTarget:Boolean=false) {
             valid(context.none { it.second == answer },
                 "Record ${i + 1} repeats the answer in its input. Use a distinct observed answer.")
             if (role == 6) valid(answer in labels,
@@ -89,7 +90,10 @@ internal object NexusWritingIntake {
             } else {
                 val output = bytes(answer)
                 fields.put("tokens", field(listOf(1) + output))
-                    .put("targets", field(output + 2, target = true))
+                    // A source-derived partial parser has no observed
+                    // claim roster, modality or speaker. Mask them rather
+                    // than training a fake empty list, invented fact or EOS.
+                    .put("targets", field(if(partialTarget)output else output + 2, target = true))
             }
             samples.put(JSONObject().put("stage", "stage-$role")
                 .put("evidence", JSONArray(roots.map { hashes[it] }.sorted())).put("fields", fields))
@@ -107,7 +111,8 @@ internal object NexusWritingIntake {
                 3 -> emit(i, role, listOf(1, 3), edit[1], "brief_tokens" to plan[0], "source_text" to edit[0])
                 4 -> emit(i, role, listOf(1, 2, 3), edit[2], "brief_tokens" to plan[0],
                     "source_text" to edit[1], "conflict" to witness[0])
-                5 -> emit(i, role, listOf(0, 1), plan[2], "source_text" to language[1])
+                5 -> emit(i, role, listOf(0, 1), if(narrative)plan[3] else plan[2],
+                    "source_text" to language[1], partialTarget=narrative)
                 6 -> emit(i, role, listOf(1, 2), witness[2], "brief_tokens" to witness[0],
                     "plan_tokens" to plan[2], "statement_tokens" to witness[1])
             }
@@ -167,9 +172,14 @@ internal object NexusWritingIntake {
         val texts = studies.mapIndexed { i, role -> decode(role, raw[i]) }
         val hashes = texts.map { p.digest(it) }
         valid(hashes.distinct().size == 4, "Two roles have the same original. Choose distinct studies.")
-        val records = studies.mapIndexed { i, role -> lines(role, texts[i]) }
+        // The extra exact masked-span field is private to a versioned
+        // source-derived lesson. The old manual and V1 course wire is
+        // unchanged, including outstanding signed continuations.
+        val narrative=boundaries.startsWith(NexusWritingNarrativeLesson.BOUNDARY)
+        val records = studies.mapIndexed { i, role -> lines(role, texts[i],narrative) }
         valid(records.map { it.size }.distinct().size == 1, "The four originals need the same number of records.")
-        return Bank(pin(refs, hashes, boundaries, records[0].size,maximum,graph), texts, pages(records, hashes))
+        if(narrative)for(i in records[0].indices)require(records[1][i][3]==NexusWritingNarrativeLesson.parserPrefix(records[0][i][1]))
+        return Bank(pin(refs, hashes, boundaries, records[0].size,maximum,graph), texts, pages(records, hashes,narrative=narrative))
     }
 
     fun inspect(refs: List<String>, raw: List<ByteArray>, boundaries: String,

@@ -64,11 +64,16 @@ internal object NexusObservedPreferenceRegressor {
         }
 
         companion object {
-            fun fit(rows:List<Observation>):Model?{
+            fun fit(rows:List<Observation>):Model?=fitMinimum(rows,8)
+            /** A deliberately fixed small-cohort fit. Only the provisional
+             * leave-one-cohort-out route may use it; ordinary qualified
+             * regression keeps its original independent population. */
+            internal fun fitSmall(rows:List<Observation>):Model?=fitMinimum(rows,2)
+            private fun fitMinimum(rows:List<Observation>,minimum:Int):Model?{
                 val width=rows.firstOrNull()?.values?.size?:return null
                 if(width==0||rows.any{it.values.size!=width||it.values.any{v->!v.isFinite()}||it.score !in 0..100})return null
                 val grouped=rows.distinctBy{it.event}.groupBy{it.cohort}.toSortedMap()
-                if(grouped.size<8)return null
+                if(grouped.size<minimum)return null
                 val scale=DoubleArray(width){i->rows.maxOf{abs(it.values[i])}.takeIf{it>0}?:1.0}
                 // Each independent cohort has equal normalization influence,
                 // even when one has many versions or related observations.

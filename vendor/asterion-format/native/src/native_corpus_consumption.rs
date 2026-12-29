@@ -131,7 +131,7 @@ fn read_page(session:&NativeSession,work:&Work,state:&Value,reference:&Value,b:&
     resident.shrink(crate::native_program::value_bytes(&page,b.limits.memory_bytes,0)?)?;
     if page["schema"]!=SCHEMA||page["job"]!=state["id"]||page["scope"]!=state["scope"]||page["requestDigest"]!=state["requestDigest"]||
         page["sourceRevision"]!=state["baseline"]||page["firstStep"]!=reference["firstStep"]||page["endStep"]!=reference["endStep"]||
-        page["authoredSpatialMotion"]!=reference["authoredSpatialMotion"]||page["authoredMetricTravel"]!=reference["authoredMetricTravel"]||page["geometryHierarchyTeachers"]!=reference["geometryHierarchyTeachers"]||page["articulatedHierarchyTeachers"]!=reference["articulatedHierarchyTeachers"]||page["semanticDetailTeacher"]!=reference["semanticDetailTeacher"]{
+        page["authoredSpatialMotion"]!=reference["authoredSpatialMotion"]||page["authoredMetricTravel"]!=reference["authoredMetricTravel"]||page["geometryHierarchyTeachers"]!=reference["geometryHierarchyTeachers"]||page["articulatedHierarchyTeachers"]!=reference["articulatedHierarchyTeachers"]||page["semanticDetailTeacher"]!=reference["semanticDetailTeacher"]||page["ordinaryCompositionTeachers"]!=reference["ordinaryCompositionTeachers"]||page["ordinaryCompositionDetailTeachers"]!=reference["ordinaryCompositionDetailTeachers"]{
         return Err("E_INTEGRITY: committed consumed corpus page is outside its exact signed acquisition scope".into());
     }
     Ok((page,resident))
@@ -143,6 +143,8 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
     let mut records=Vec::new();let mut reservations=Vec::new();let mut projected=0u64;
     let mut spatial_teacher=previous["authoredSpatialMotion"].clone();let mut travel_teacher=previous["authoredMetricTravel"].clone();
     let mut hierarchy=previous["geometryHierarchyTeachers"].clone();let mut articulated=previous["articulatedHierarchyTeachers"].clone();let mut semantic_detail=previous["semanticDetailTeacher"].clone();
+    let mut composition_teachers=previous["ordinaryCompositionTeachers"].clone();
+    let mut composition_detail_teachers=previous["ordinaryCompositionDetailTeachers"].clone();
     let (start,end)=completed_occurrences_admitted(recipe,batch,before,result,b,Some(admission),|name,cursor,ordinal,step,sample,b|{
         exact_hex(sample,"sampleDigest")?;
         let groups=sample["groups"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_INTEGRITY: consumed source work groups")?;
@@ -186,6 +188,8 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
         if let Some(teacher)=crate::owned_artwork_corpus::stochastic_detail::actual_teacher(sample,graph,step,&result["checkpoint"])?{
             semantic_detail=teacher;
         }
+        crate::owned_artwork_corpus::composition::record_consumed(&mut composition_teachers,sample,graph,step,&result["checkpoint"],b)?;
+        crate::owned_artwork_corpus::composition::record_detail_consumed(&mut composition_detail_teachers,sample,graph,step,&result["checkpoint"],b)?;
         let corpus=operative::field(sample,"corpus")?;
         let size=crate::native_program::value_bytes(&sample["groups"],b.limits.memory_bytes,0)?
             .checked_add(crate::native_program::value_bytes(&sample["evidence"],b.limits.memory_bytes,0)?)
@@ -219,6 +223,8 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
     if hierarchy.is_object(){page["geometryHierarchyTeachers"]=hierarchy.clone();}
     if articulated.is_object(){page["articulatedHierarchyTeachers"]=articulated.clone();}
     if semantic_detail.is_object(){page["semanticDetailTeacher"]=semantic_detail.clone();}
+    if composition_teachers.is_object(){page["ordinaryCompositionTeachers"]=composition_teachers.clone();}
+    if composition_detail_teachers.is_object(){page["ordinaryCompositionDetailTeachers"]=composition_detail_teachers.clone();}
     let (scratch,encoded)=crate::native_program::canonical_extent(&page,b.limits.memory_bytes,0)?;
     let _encoding=session.reserve_external(scratch.checked_mul(2).and_then(|n|n.checked_add(encoded)).ok_or("E_LIMIT: consumed corpus page encoding")?)?;
     b.charge(encoded.checked_mul(4).ok_or("E_LIMIT: consumed corpus page encoding and integrity work")?,0)?;
@@ -260,6 +266,8 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
     if hierarchy.is_object(){head["geometryHierarchyTeachers"]=hierarchy;}
     if articulated.is_object(){head["articulatedHierarchyTeachers"]=articulated;}
     if semantic_detail.is_object(){head["semanticDetailTeacher"]=semantic_detail;}
+    if composition_teachers.is_object(){head["ordinaryCompositionTeachers"]=composition_teachers;}
+    if composition_detail_teachers.is_object(){head["ordinaryCompositionDetailTeachers"]=composition_detail_teachers;}
     Ok(head)
 }
 

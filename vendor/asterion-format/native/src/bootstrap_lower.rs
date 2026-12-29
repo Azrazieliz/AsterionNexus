@@ -326,7 +326,7 @@ fn object<'a>(row: &'a Value, k: &str) -> Result<&'a serde_json::Map<String, Val
         .ok_or_else(|| format!("E_INCOMPLETE: {k}").into())
 }
 
-#[path="bootstrap_writing_library_teacher.rs"] mod writing_library_teacher;
+#[path="bootstrap_writing_library_teacher.rs"] pub(super) mod writing_library_teacher;
 fn studies(request: &Value,b:&mut Budget<'_>) -> Result<Value> {
     let source = &request["proposal"]["architecture"]["source"];
     let writing = &source["ownedAssets"]["initialWriting"];
@@ -1788,7 +1788,17 @@ pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
     if source_memory<limit*16{return Err("E_RESOURCE_EXHAUSTED: full sound definition workspace".into());}
     let mut raw=Vec::new();
     let tier=q.get("soundCapacityEdition").and_then(Value::as_str);
-    let (source,required_storage,required_memory)=match tier{
+    // The intent curriculum owns exactly the existing v10 native graphs.
+    // Reuse the bundled immutable definition rather than adding enormous
+    // redundant assets or silently altering any historical seed.
+    let archive=match tier{
+        Some("nexus.sound.orchestral.v11")=>Some("nexus.sound.orchestral.v10"),
+        Some("nexus.sound.studio.v11")=>Some("nexus.sound.studio.v10"),
+        Some("nexus.sound.concert.v11")=>Some("nexus.sound.concert.v10"),
+        Some("nexus.sound.symphonic.v11")=>Some("nexus.sound.symphonic.v10"),
+        _=>tier,
+    };
+    let (source,required_storage,required_memory)=match archive{
         None=>(include_bytes!("sound_training_seed.json.gz").as_slice(),0,0),
         Some("nexus.sound.orchestral.v10")=>(include_bytes!("sound_training_seed_orchestral_v10.json.gz").as_slice(),40u64*9_087_993_602,2u64<<30),
         Some("nexus.sound.orchestral.v9")=>(include_bytes!("sound_training_seed_orchestral_v9.json.gz").as_slice(),40u64*9_087_993_602,2u64<<30),
@@ -1832,7 +1842,20 @@ pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
     flate2::read::GzDecoder::new(source).take(limit+1).read_to_end(&mut raw)?;
     if raw.len()as u64>limit{return Err("E_LIMIT: bundled sound source definition".into());}
     let mut definition=super::parse(&raw,b)?;
-    if definition["profile"]!="E05"||tier.is_some_and(|id|definition["capacityEdition"]!=id){return Err("E_INTEGRITY: bundled sound source profile".into());}
+    if definition["profile"]!="E05"||archive.is_some_and(|id|definition["capacityEdition"]!=id){return Err("E_INTEGRITY: bundled sound source profile".into());}
+    if let Some(id)=tier.filter(|_|tier!=archive){
+        let architecture=nonempty(&definition,"architecture")?.to_owned();
+        let program=definition["programs"].as_array_mut().and_then(|rows|rows.iter_mut().find(|r|r["operation"]==architecture))
+            .ok_or("E_MODEL: actual bundled Sound architecture provider")?;
+        let source=program.pointer_mut("/program/body/bindings/1/value/args/0/value").ok_or("E_MODEL: actual bundled Sound source curriculum")?;
+        if source["soundCapacityEdition"]!=archive.unwrap()||source.get("soundIntentCurriculum").is_some()||
+            source["soundTimbreLanguage"]!=crate::owned_sound_corpus::timbre_language::POLICY||
+            source["soundWholeForm"]!=crate::owned_sound_corpus::whole_form::POLICY{
+            return Err("E_INTEGRITY: exact Sound intent source predecessor".into());
+        }
+        source["soundCapacityEdition"]=json!(id);source["soundIntentCurriculum"]=json!(crate::owned_sound_corpus::production_curriculum::INTENT_POLICY);
+        definition["capacityEdition"]=json!(id);
+    }
     let progressive_base=progressive_corpus_offer(q,&definition)?;
     relocate(&mut definition,namespace,"","");
     let mut packed=Vec::<u8>::new();

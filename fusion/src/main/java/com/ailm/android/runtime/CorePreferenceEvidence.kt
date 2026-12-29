@@ -10,6 +10,9 @@ object CorePreferenceEvidence {
     data class OwnerEvent(val work:Work,val score:Int?,val time:Long,val dimension:String?=null)
     interface Port {
         fun prediction(work:Work):Prediction?
+        /** An actual display may expose supported provisional evidence
+         * without entering the discard-candidate projection. */
+        fun predictionDisplay(work:Work):Prediction?=prediction(work)
         fun projection(work:Work):Projection
         fun changed(domain:String,since:Long,after:String,limit:Int):List<String>
         fun revision():Long
@@ -21,7 +24,7 @@ object CorePreferenceEvidence {
         fun correct(work:Work,revision:Long,observedAt:Long)
     }
     data class Prediction(val score:Int,val confidence:Double,val examples:Int,val revision:Long,
-        val displayedConfidence:Double=confidence,val calibrationCohorts:Int?=null)
+        val displayedConfidence:Double=confidence,val calibrationCohorts:Int?=null,val provisional:Boolean=false)
     data class Projection(val domain:String,val terms:Set<String>,val prediction:Prediction?)
     data class OwnerJudgement(val score:Int?,val observedAt:Long)
     /** The new typed-axis dependency includes predecessor indexes that

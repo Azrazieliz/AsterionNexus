@@ -23,6 +23,38 @@ pub(crate) fn slice_ceiling(architecture:&Value,recipe:&Value,checkpoint:&Value,
     Ok(Some((end-position).min(maximum)))
 }
 
+/// Rebalance ordinary E03 visits by the independently admitted role's
+/// actual population, not by the largest role's count. The current native
+/// acquisition journal supplies exact counts for each signed corpus. This
+/// changes no graph, objective, optimizer, or original source.
+pub(crate) fn configure_role_coverage(request:&Value,observed:&Value,recipe:&mut Value,maximum:u64,b:&mut Budget<'_>)->Result<()>{
+    let goals=&request["architectureObjective"]["goals"];
+    let Some(policy)=goals.get("geometryRoleCoverage")else{return Ok(());};
+    if request["derivative"]!="E03"||request["mode"]!="original"||goals["schema"]!="asterion.e03-native-corpus-objective/1"||
+        policy!="exact-role-population-single-pass/1"||request.get("geometryLabFocus").is_some(){
+        return Err("E_SCOPE: exact ordinary Geometry role coverage grant".into());}
+    let actual=["geometry","reference-reconstruction","native-surface","solid-depth-construction",
+        "reference-correspondence","native-conditioning","surface-codec","surface-flow"];
+    let banks=observed.as_object().filter(|v|v.len()==actual.len()).ok_or("E_INTEGRITY: exact Geometry role populations")?;
+    let stages=recipe["stages"].as_array_mut().filter(|v|v.len()==actual.len()).ok_or("E_MODEL: actual complete Geometry role roster")?;
+    let mut total=0u64;let mut seen=std::collections::BTreeSet::new();
+    for row in stages{
+        b.branch()?;
+        let corpus=operative::field(row,"corpus")?.to_owned();
+        if !actual.contains(&corpus.as_str())||row["graph"]!=corpus||!seen.insert(corpus.clone()){
+            return Err("E_INTEGRITY: actual distinct Geometry role binding".into());
+        }
+        let count=banks.get(&corpus).and_then(|v|v["count"].as_u64()).filter(|n|*n>0)
+            .ok_or("E_INTEGRITY: actual independent original role count")?;
+        total=total.checked_add(count).filter(|n|*n<=maximum).ok_or("E_RESOURCE: authorized original role coverage")?;
+        row["weight"]=json!(count);
+    }
+    if goals["steps"].as_u64()!=Some(total)||recipe["steps"].as_u64()!=Some(total){
+        return Err("E_INTEGRITY: ordinary Geometry course must match its actual admitted original populations".into());
+    }
+    Ok(())
+}
+
 fn record(shape:&[usize],values:Vec<f32>)->Value{json!({"shape":shape,"dtype":"f32le","values":values})}
 pub(crate) fn derive(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn CheckpointStorage,
     rows:&mut BTreeMap<(String,u64),Arc<Value>>,maximum:u64,b:&mut Budget<'_>)->Result<u64>{
@@ -77,4 +109,27 @@ pub(crate) fn derive(architecture:&Value,checked:&Checked,checkpoint:&Value,stor
         if bytes>maximum{return Err("E_RESOURCE_EXHAUSTED: actual E03 texture flow sample extent".into());}
         held=held.checked_add(bytes).filter(|n|*n<=b.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: actual geometry flow sample batch")?;
     }Ok(held)
+}
+
+#[cfg(test)]mod role_coverage_tests{
+    use super::*;
+    #[test]fn ordinary_unequal_roles_receive_exact_population_not_repeated_maximum()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let roles=["geometry","reference-reconstruction","native-surface","solid-depth-construction",
+            "reference-correspondence","native-conditioning","surface-codec","surface-flow"];
+        let counts=[12u64,5,20,3,7,9,2,2];let total=counts.iter().sum::<u64>();
+        let observed=Value::Object(roles.iter().zip(counts)
+            .map(|(role,count)|(role.to_string(),json!({"count":count}))).collect());
+        let request=json!({"derivative":"E03","mode":"original",
+            "architectureObjective":{"goals":{"schema":"asterion.e03-native-corpus-objective/1",
+                "geometryRoleCoverage":"exact-role-population-single-pass/1","steps":total}}});
+        let mut recipe=json!({"steps":total,"stages":roles.iter().map(|role|json!({
+            "name":role,"graph":role,"corpus":role,"weight":1})).collect::<Vec<_>>()});
+        configure_role_coverage(&request,&observed,&mut recipe,total,&mut b)?;
+        let actual=recipe["stages"].as_array().unwrap().iter().map(|s|s["weight"].as_u64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(actual,counts);
+        assert!(configure_role_coverage(&request,&observed,&mut recipe,total-1,&mut b).is_err());
+        Ok(())
+    }
 }

@@ -229,8 +229,14 @@ pub(crate) fn semantic_field(width:usize,lh:usize,lw:usize,cues:&[Cue],window:[u
     }}
     Ok((crate::native_kernels::compact_f32_record(&[1,width,lh,lw],features)?,crate::native_kernels::compact_f32_record(&[1,1,lh,lw],support)?,active))
 }
-pub(crate) fn training_semantics(codec:&Value,construction:&Value,whole:bool,local:bool,b:&mut Budget<'_>)->Result<(Value,Value,usize)>{
-    let(g,_)=grid(codec)?;semantic_field(semantic_width(g)?,g.lh,g.lw,&cues(construction,whole,local),[0,0,g.w,g.h],[g.w,g.h],b)
+pub(crate) fn training_semantics(codec:&Value,construction:&Value,whole:bool,local:bool,ordinary_controls:&[String],b:&mut Budget<'_>)->Result<(Value,Value,usize)>{
+    let(g,_)=grid(codec)?;let mut cues=cues(construction,whole,local);
+    // Exact measurable whole-image appearance controls work even when no
+    // Character/scene attribution is present. The same acquired highband
+    // field receives them as independent global appearance cues, not as
+    // guessed semantic identities. Existing authored/reviewed cues remain.
+    cues.extend(ordinary_controls.iter().map(|term|Cue{term:term.clone(),bounds:None}));
+    semantic_field(semantic_width(g)?,g.lh,g.lw,&cues,[0,0,g.w,g.h],[g.w,g.h],b)
 }
 fn radiance_inputs(g:Grid)->BTreeMap<String,Value>{
     let desc=json!({"shape":[1,3,g.lh,g.lw],"dtype":"f32le"});

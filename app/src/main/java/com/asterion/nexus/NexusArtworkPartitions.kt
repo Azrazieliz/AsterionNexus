@@ -548,12 +548,20 @@ internal object NexusArtworkPartitions {
     private fun voiceHistory(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE IF NOT EXISTS voice_acoustic_history(account TEXT NOT NULL,sha TEXT NOT NULL,checkpoint TEXT NOT NULL,PRIMARY KEY(account,sha))")
         db.execSQL("CREATE TABLE IF NOT EXISTS voice_acoustic_heads(account TEXT NOT NULL,topology TEXT NOT NULL,job TEXT NOT NULL,request TEXT NOT NULL,checkpoint TEXT NOT NULL,PRIMARY KEY(account,topology))")
+        // Preserve the compact lineage; it cannot supply incompatible
+        // studio tensor shapes. The new representation is independently
+        // cumulative with its own coverage.
+        db.execSQL("CREATE TABLE IF NOT EXISTS voice_studio_acoustic_history(account TEXT NOT NULL,sha TEXT NOT NULL,checkpoint TEXT NOT NULL,PRIMARY KEY(account,sha))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS voice_studio_acoustic_heads(account TEXT NOT NULL,topology TEXT NOT NULL,job TEXT NOT NULL,request TEXT NOT NULL,checkpoint TEXT NOT NULL,PRIMARY KEY(account,topology))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS voice_acoustic_short(account TEXT NOT NULL,sha TEXT NOT NULL,frames INTEGER NOT NULL,PRIMARY KEY(account,sha))")
         db.execSQL("CREATE INDEX IF NOT EXISTS voice_assets_node ON assets(plan,node,ordinal)")
     }
     /** Share the existing source-work grouping and its role history, not the
      * E05 model. Only actually verified construction originals can contribute
      * to the raw Voice component; a held-out source never becomes teaching. */
-    @Synchronized fun voiceAcousticBatch(c:Context,parentJob:JSONObject,account:String,signal:CancellationSignal):VoiceBatch{
+    @Synchronized fun voiceAcousticBatch(c:Context,parentJob:JSONObject,account:String,signal:CancellationSignal,
+                                         studio:Boolean=false,onlyStudioShort:Boolean=false,pinned:VoiceBatch?=null):VoiceBatch{
+        require(!studio||!onlyStudioShort)
         require(parentJob.optBoolean("soundOriginalPreparation")&&parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole"))
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
@@ -562,7 +570,7 @@ internal object NexusArtworkPartitions {
             val parent=store.requireObservedAdmission(client,inventory,snapshot)
             val plan=build(c,store,inventory,snapshot,parent,null,NexusArtworkTrainingSetup.soundSelection(),signal)
             if(plan.phase<5)return VoiceBatch(null,emptyList(),false,"Grouping verified audio originals by independent source work…")
-            current(c,plan)
+            current(c,plan);pinned?.let{require(it.plan==plan.id&&it.entries.isNotEmpty())}
             val selected=Database(c).use{helper->val db=helper.writableDatabase;voiceHistory(db)
                 // Retain role assignments before the first actual learning
                 // request, including the independent non-training roles.
@@ -570,7 +578,40 @@ internal object NexusArtworkPartitions {
                     val conflict=db.rawQuery("SELECT 1 FROM history h JOIN nodes n ON n.id=h.node JOIN components v ON v.plan=n.plan AND v.root=n.component_root WHERE n.plan=? AND h.role<>v.role LIMIT 1",arrayOf(plan.id)).use{it.moveToFirst()}
                     require(!conflict);db.execSQL("INSERT OR IGNORE INTO history(node,role) SELECT n.id,v.role FROM nodes n JOIN components v ON v.plan=n.plan AND v.root=n.component_root WHERE n.plan=?",arrayOf(plan.id))
                 }
-                db.rawQuery("SELECT a.ordinal,a.id,n.value FROM assets a JOIN nodes n ON n.plan=a.plan AND n.id=a.node JOIN components v ON v.plan=a.plan AND v.root=a.root WHERE a.plan=? AND a.grouped=1 AND v.role='construction' AND n.kind='sha' AND NOT EXISTS(SELECT 1 FROM voice_acoustic_history h WHERE h.account=? AND h.sha=n.value) AND NOT EXISTS(SELECT 1 FROM assets b WHERE b.plan=a.plan AND b.node=a.node AND b.grouped=1 AND b.ordinal<a.ordinal) ORDER BY a.ordinal LIMIT 16",arrayOf(plan.id,account)).use{r->buildList{while(r.moveToNext())add(Triple(r.getLong(0),r.getString(1),r.getString(2)))}}
+                if(pinned!=null){
+                    // Coverage may have advanced immediately before a crash.
+                    // Revalidate the exact historical batch against this current
+                    // immutable construction partition, not a new selection.
+                    return@use pinned.entries.map{entry->
+                        val ordinal=entry.getLong("ordinal");val id=entry.getString("assetId");val sha=entry.getString("sha256")
+                        require(db.rawQuery("""SELECT 1 FROM assets a JOIN nodes n ON n.plan=a.plan AND n.id=a.node
+                            JOIN components v ON v.plan=a.plan AND v.root=a.root
+                            WHERE a.plan=? AND a.ordinal=? AND a.id=? AND n.value=? AND a.grouped=1 AND v.role='construction' AND n.kind='sha'""",
+                            arrayOf(plan.id,ordinal.toString(),id,sha)).use{it.moveToFirst()})
+                        Triple(ordinal,id,sha)
+                    }
+                }
+                val history=if(studio)"voice_studio_acoustic_history" else "voice_acoustic_history"
+                val required=if(studio)NexusVoiceLibraryFoundation.STUDIO_FRAMES else NexusVoiceLibraryFoundation.COMPACT_FRAMES
+                // New originals first. Previously compact-studied originals can
+                // contribute once to this incompatible enlarged foundation;
+                // ordinary subsequent visits do not replay them blindly.
+                val order=if(studio)"CASE WHEN EXISTS(SELECT 1 FROM voice_acoustic_history old WHERE old.account=? AND old.sha=n.value) THEN 1 ELSE 0 END,a.ordinal" else "a.ordinal"
+                val shortOnly=if(onlyStudioShort)"AND EXISTS(SELECT 1 FROM voice_acoustic_short q WHERE q.account=? AND q.sha=n.value AND q.frames<${NexusVoiceLibraryFoundation.STUDIO_FRAMES})" else ""
+                val noDuplicate=if(!studio)"AND NOT EXISTS(SELECT 1 FROM voice_studio_acoustic_history h2 WHERE h2.account=? AND h2.sha=n.value)" else ""
+                val args=mutableListOf(plan.id,account,account,required.toString())
+                if(onlyStudioShort)args.add(account)
+                if(!studio)args.add(account)
+                if(studio)args.add(account)
+                args.add(NexusCreatorCurriculum.STEPS.toString())
+                db.rawQuery("""SELECT a.ordinal,a.id,n.value FROM assets a JOIN nodes n ON n.plan=a.plan AND n.id=a.node
+                    JOIN components v ON v.plan=a.plan AND v.root=a.root
+                    WHERE a.plan=? AND a.grouped=1 AND v.role='construction' AND n.kind='sha'
+                    AND NOT EXISTS(SELECT 1 FROM $history h WHERE h.account=? AND h.sha=n.value)
+                    AND NOT EXISTS(SELECT 1 FROM voice_acoustic_short q0 WHERE q0.account=? AND q0.sha=n.value AND q0.frames<?)
+                    $shortOnly $noDuplicate
+                    AND NOT EXISTS(SELECT 1 FROM assets b WHERE b.plan=a.plan AND b.node=a.node AND b.grouped=1 AND b.ordinal<a.ordinal)
+                    ORDER BY $order LIMIT ?""",args.toTypedArray()).use{r->buildList{while(r.moveToNext())add(Triple(r.getLong(0),r.getString(1),r.getString(2)))}}
             }
             val entries=selected.map{(ordinal,id,sha)->
                 signal.throwIfCanceled();val exact=store.selectedAssets(inventory,snapshot,ordinal,1).getJSONObject(0)
@@ -580,6 +621,7 @@ internal object NexusArtworkPartitions {
                 JSONObject().put("ordinal",ordinal).put("assetId",id).put("sha256",sha)
                     .put("bytes",exact.getLong("originalBytes")).put("sourceRevision",observed.getString("sourceRevision"))
             }
+            if(pinned!=null)require(entries.size==pinned.entries.size&&entries.zip(pinned.entries).all{(actual,previous)->p.same(actual,previous)})
             current(c,plan);NexusNativePreparation.requireLiveConnection(c,parentJob,true)
             return VoiceBatch(plan.id,entries,entries.isEmpty(),if(entries.isEmpty())"No new construction audio originals remain." else "Verified construction audio selected for native acoustic learning.")
         }}
@@ -647,29 +689,40 @@ internal object NexusArtworkPartitions {
         db.rawQuery("SELECT job,request,checkpoint FROM voice_acoustic_heads WHERE account=? AND topology=?",arrayOf(account,topology)).use{r->
             if(r.moveToFirst())JSONObject().put("job",r.getString(0)).put("requestSha256",r.getString(1)).put("checkpointSha256",r.getString(2))else null
         }
-    private fun latestVoiceHead(db:SQLiteDatabase,account:String):NexusVoiceIntake.Parent?=
-        db.rawQuery("SELECT job,request,checkpoint FROM voice_acoustic_heads WHERE account=? ORDER BY rowid DESC LIMIT 1",arrayOf(account)).use{r->
-            if(r.moveToFirst())NexusVoiceIntake.Parent(r.getString(0),r.getString(1),r.getString(2))else null
-        }
-    @Synchronized fun latestVoiceAcousticParent(c:Context,account:String):NexusVoiceIntake.Parent?=
-        Database(c).use{helper->val db=helper.writableDatabase;voiceHistory(db);latestVoiceHead(db,account)}
+    private fun latestVoiceHead(db:SQLiteDatabase,account:String,studio:Boolean=false):NexusVoiceIntake.Parent?{
+        val heads=if(studio)"voice_studio_acoustic_heads" else "voice_acoustic_heads"
+        return db.rawQuery("SELECT job,request,checkpoint FROM $heads WHERE account=? ORDER BY rowid DESC LIMIT 1",arrayOf(account)).use{r->
+            if(r.moveToFirst())NexusVoiceIntake.Parent(r.getString(0),r.getString(1),r.getString(2))else null}
+    }
+    @Synchronized fun latestVoiceAcousticParent(c:Context,account:String,studio:Boolean=false):NexusVoiceIntake.Parent?=
+        Database(c).use{helper->val db=helper.writableDatabase;voiceHistory(db);latestVoiceHead(db,account,studio)}
+    @Synchronized fun voiceAcousticShort(c:Context,account:String,sha:String,frames:Long){
+        require(p.sha.matches(sha)&&frames in 0L until NexusVoiceLibraryFoundation.STUDIO_FRAMES)
+        Database(c).use{helper->val db=helper.writableDatabase;voiceHistory(db);transaction(db){
+            val prior=db.rawQuery("SELECT frames FROM voice_acoustic_short WHERE account=? AND sha=?",arrayOf(account,sha)).use{r->if(r.moveToFirst())r.getLong(0)else null}
+            require(prior==null||prior==frames){"The actual acoustic projection clock changed."}
+            db.execSQL("INSERT OR IGNORE INTO voice_acoustic_short(account,sha,frames) VALUES(?,?,?)",arrayOf(account,sha,frames))
+        }}
+    }
     @Synchronized fun voiceAcousticHead(c:Context,account:String,topology:String):JSONObject?{
         require(p.sha.matches(topology))
         return Database(c).use{helper->val db=helper.writableDatabase;voiceHistory(db);voiceHead(db,account,topology)}
     }
-    @Synchronized fun voiceAcousticComplete(c:Context,account:String,entries:List<JSONObject>,terminal:JSONObject){
+    @Synchronized fun voiceAcousticComplete(c:Context,account:String,entries:List<JSONObject>,terminal:JSONObject,studio:Boolean=false){
         val topology=terminal.getString("topology");val checkpoint=terminal.getString("checkpointSha256");val job=terminal.getString("job");val request=terminal.getString("requestSha256")
         require(listOf(topology,checkpoint,request).all(p.sha::matches)&&p.uuid.matches(job)&&entries.isNotEmpty())
+        val history=if(studio)"voice_studio_acoustic_history" else "voice_acoustic_history"
+        val heads=if(studio)"voice_studio_acoustic_heads" else "voice_acoustic_heads"
         Database(c).use{helper->val db=helper.writableDatabase;voiceHistory(db);transaction(db){
-            val previous=latestVoiceHead(db,account)?.wire();val parent=terminal.optJSONObject("parent")
+            val previous=latestVoiceHead(db,account,studio)?.wire();val parent=terminal.optJSONObject("parent")
             val next=JSONObject().put("job",job).put("requestSha256",request).put("checkpointSha256",checkpoint)
             if(previous==null||!p.same(previous,next)){
                 require((previous==null&&parent==null)||(previous!=null&&parent!=null&&p.same(previous,parent))){"The cumulative acoustic component head changed. Retained the previous learning state."}
-                db.execSQL("INSERT OR REPLACE INTO voice_acoustic_heads(account,topology,job,request,checkpoint) VALUES(?,?,?,?,?)",arrayOf(account,topology,job,request,checkpoint))
+                db.execSQL("INSERT OR REPLACE INTO $heads(account,topology,job,request,checkpoint) VALUES(?,?,?,?,?)",arrayOf(account,topology,job,request,checkpoint))
             }
             for(row in entries){
                 val sha=row.getString("sha256");require(p.sha.matches(sha))
-                db.execSQL("INSERT OR IGNORE INTO voice_acoustic_history(account,sha,checkpoint) VALUES(?,?,?)",arrayOf(account,sha,checkpoint))
+                db.execSQL("INSERT OR IGNORE INTO $history(account,sha,checkpoint) VALUES(?,?,?)",arrayOf(account,sha,checkpoint))
             }
         }}
     }

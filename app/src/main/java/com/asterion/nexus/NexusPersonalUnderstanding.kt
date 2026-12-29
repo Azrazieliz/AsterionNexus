@@ -20,7 +20,8 @@ internal object NexusPersonalUnderstanding {
     // Not an owner evidence revision. A new qualifying implementation
     // changes derivative estimates even if the owner has not judged another
     // original; ordinary caches must recognize that change independently.
-    const val PREDICTION_GENERATION="preference-model-20261229-reviewed-character-attribution-v2"
+    const val PREDICTION_GENERATION="preference-model-20261229-small-cohort-native-contrasts-v3"
+    const val PROVISIONAL_FAMILY="native-small-cohort-provisional"
     data class Facet(val role:String,val key:String,val value:String)
     data class Representation(val space:String,val revision:String,val sourceSha256:String,
         val values:List<Double>,val receipt:String)
@@ -1094,6 +1095,37 @@ internal object NexusPersonalUnderstanding {
         val args=if(space==null)arrayOf(d)else arrayOf(d,"representation:"+sha(space+"\u001f"+revision))
         db.rawQuery(query,args).use{q->q.moveToFirst();q.getLong(0).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()}
     }
+    /** An evidence-driven study grant: a small population qualifies only
+     * via fixed pre-fit representation choice and independent cross-fitted
+     * genuine owner judgments. Ordinary full-population policy is unchanged.
+     * This never observes an unrated original or creates a rating itself. */
+    fun studyPopulationReady(c:Context,domain:String,space:String?=null,revision:String?=null):Boolean{
+        val n=ratedSupport(c,domain,space,revision)
+        if(n>=8)return true
+        if(n<3)return false
+        val samples=read(c){db->
+            val d=norm(domain)
+            val sql=if(space==null)"""SELECT w.descriptor,e.score,MIN(e.id),e.stamp FROM works w
+                JOIN events e ON e.work=w.id AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL
+                WHERE w.domain=? AND EXISTS(SELECT 1 FROM facts f WHERE f.work=w.id AND f.term LIKE 'representation:%')
+                GROUP BY w.cohort ORDER BY w.cohort""" else """SELECT w.descriptor,e.score,MIN(e.id),e.stamp FROM facts f JOIN works w ON f.work=w.id
+                JOIN events e ON e.work=w.id AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL
+                WHERE f.domain=? AND f.term=? GROUP BY w.cohort ORDER BY w.cohort"""
+            val args=if(space==null)arrayOf(d)else arrayOf(d,"representation:"+sha(space+"\u001f"+revision))
+            db.rawQuery(sql,args).use{q->
+                // A cohort may own many copies/depictions. Only one exact
+                // current representative rated work per cohort is needed for
+                // this eligibility check; never walk its entire pixel set.
+                val representative=linkedMapOf<String,Example>()
+                while(q.moveToNext()){
+                    val w=work(JSONObject(q.getString(0)))
+                    if(w.representations.isNotEmpty()&&w.context.isEmpty())representative.putIfAbsent(w.cohort,Example(w,q.getInt(1),q.getString(2),q.getLong(3)))
+                }
+                representative.values.toList()
+            }
+        }
+        return Transfer.canStudyEarly(samples,space,revision)
+    }
     /** Bounded current owner-rated complete-book representation population,
      * using retained observation receipts only. No book text, re-parsing,
      * invented labels or cross-revision comparison. Fit outside the DB. */
@@ -1823,6 +1855,90 @@ internal object NexusPersonalUnderstanding {
             synchronized(observedFits){observedFits[cacheKey]=fit}
             return fit
         }
+        private data class SmallFit(val model:NexusObservedPreferenceRegressor.Model,val error:Double,
+                                    val baseline:Double,val evaluated:Int)
+        private val smallFits=object:LinkedHashMap<String,SmallFit?>(16,0.75f,true){
+            override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,SmallFit?>?)=size>48
+        }
+
+        /** Before there are enough independent rated originals for nested
+         * model selection, use one fixed regularized nonlinear model. Select
+         * the representation by coverage BEFORE looking at the ratings;
+         * each leave-one-cohort-out prediction fits only the other cohorts.
+         * This is provisional evidence, never sealed qualification. */
+        private fun smallFit(rows:List<Example>,key:Space):SmallFit?{
+            val samples=rows.mapNotNull{row->representation(row.work,key)?.let{
+                NexusObservedPreferenceRegressor.Observation(row.work.cohort,row.event,row.score,it.values)
+            }}
+            val groups=samples.distinctBy{it.event}.groupBy{it.cohort}
+            if(groups.size !in 3..7)return null
+            val stable=sha("small-native-regression/1:"+key.toString()+samples.joinToString("\u001e"){
+                it.event+":"+it.score+":"+it.cohort+":"+JSONArray(it.values).toString()
+            })
+            synchronized(smallFits){if(smallFits.containsKey(stable))return smallFits[stable]}
+            val errors=groups.mapNotNull{(withheld,held)->
+                val others=groups.filterKeys{it!=withheld}
+                val training=others.values.flatten()
+                val model=NexusObservedPreferenceRegressor.Model.fitSmall(training)?:return@mapNotNull null
+                val neutral=others.values.map{group->group.map{it.score}.average()}.average()
+                val paired=held.mapNotNull{item->model.predict(item.values)?.let{predicted->
+                    abs(predicted.rating-item.score) to abs(neutral-item.score)
+                }}
+                if(paired.isEmpty())null else paired.map{it.first}.average() to paired.map{it.second}.average()
+            }
+            val baseline=errors.sumOf{it.second}
+            val error=errors.sumOf{it.first}
+            val accepted=if(errors.size>=3&&errors.size*2>=groups.size&&baseline>0.0&&error<baseline*0.95)
+                NexusObservedPreferenceRegressor.Model.fitSmall(samples)?.let{SmallFit(it,error/errors.size,baseline/errors.size,errors.size)}
+                else null
+            synchronized(smallFits){smallFits[stable]=accepted}
+            return accepted
+        }
+        private fun smallEstimate(query:Work,rows:List<Example>,revision:Long):Estimate?{
+            if(rows.map{it.work.cohort}.distinct().size !in 3..7||query.representations.isEmpty())return null
+            val contexts=rows.groupBy{it.work.context}.entries.filter{contextApplies(it.key,query.context)}.mapNotNull{entry->
+                val ordered=query.representations.map{r->Triple(r,space(r),entry.value.filter{
+                    representation(it.work,space(r))!=null
+                }.map{it.work.cohort}.distinct().size)}.sortedWith(compareByDescending<Triple<Representation,Space,Int>>{it.third}
+                    .thenBy{it.second.id}.thenBy{it.second.revision})
+                ordered.firstOrNull{it.third>=3}?.let{entry to it}
+            }.sortedWith(compareByDescending<Pair<Map.Entry<Map<String,String>,List<Example>>,Triple<Representation,Space,Int>>>{it.first.key.size}
+                .thenByDescending{it.second.third}.thenBy{JSONObject(it.first.key.toSortedMap()).toString()})
+            val chosen=contexts.firstOrNull()?:return null
+            val scope=chosen.first.key
+            if(contexts.any{other->other.first.key!=scope&&other.first.key.size==scope.size&&
+                !contextApplies(other.first.key,scope)&&!contextApplies(scope,other.first.key)})return null
+            val (r,key,_)=chosen.second
+            val fit=smallFit(chosen.first.value,key)?:return null
+            val predicted=fit.model.predict(r.values)?:return null
+            // A small population can guide exploration and show a useful
+            // forecast, but cannot independently justify a discard
+            // suggestion or a confident discretionary exclusion.
+            val confidence=(fit.evaluated.toDouble()/(fit.evaluated+8.0)*
+                min(1.0,predicted.weight/3.0)*(1.0-fit.error/50.0).coerceIn(0.0,1.0)*
+                (if(scope==query.context)1.0 else 0.75)).coerceAtLeast(0.0)
+            return Estimate(predicted.rating.roundToInt().coerceIn(0,100),confidence,revision,predicted.support,
+                "Provisional exact native representation regression: %d independent cross-fitted cohorts, mean error %.1f (neutral %.1f); not yet sealed qualification".format(
+                    Locale.ROOT,fit.evaluated,fit.error,fit.baseline),predicted.references,family=PROVISIONAL_FAMILY)
+        }
+
+        /** Only already rated and represented evidence is examined. When a
+         * small model actually transfers across held-out cohorts, factual
+         * local study of unrated originals can become useful before the
+         * ordinary eight-cohort nested qualification. No source fetching. */
+        internal fun canStudyEarly(rows:List<Example>,spaceId:String?,revision:String?):Boolean{
+            if(rows.map{it.work.cohort}.distinct().size !in 3..7)return false
+            val scope=rows.filter{it.work.context.isEmpty()}
+            val bank=scope.flatMap{row->row.work.representations.filter{
+                spaceId==null||it.space==spaceId&&it.revision==revision
+            }.map{space(it) to row.work.cohort}}.groupBy({it.first},{it.second})
+            // Do not try each bank until something passes. Choose coverage
+            // from actual independent originals with no rating-based tuning.
+            val key=bank.entries.sortedWith(compareByDescending<Map.Entry<Space,List<String>>>{it.value.distinct().size}
+                .thenBy{it.key.id}.thenBy{it.key.revision}).firstOrNull{it.value.distinct().size>=3}?.key?:return false
+            return smallFit(scope,key)!=null
+        }
+
         private fun observedEstimate(query:Work,rows:List<Example>,revision:Long):Estimate?{
             // A richer query can match several independent owner scopes.
             // Never pool incomparable contexts into a new absolute score.
@@ -1861,7 +1977,7 @@ internal object NexusPersonalUnderstanding {
         fun predict(query:Work,rows:List<Example>,revision:Long,pairs:List<OrdinalExample> = emptyList(),
             features:List<FeatureConstraint> = emptyList(),crossMedia:List<Example> = emptyList()):Estimate? {
             val eligible=rows.filter{it.work.identity!=query.identity&&it.work.cohort!=query.cohort&&compatible(query,it.work)}.sortedBy{it.event}
-            val selected=qualify(eligible)?:return observedEstimate(query,eligible,revision)
+            val selected=qualify(eligible)?:return observedEstimate(query,eligible,revision)?:smallEstimate(query,eligible,revision)
             // A qualified interaction still abstains if this particular
             // work has incomplete/ambiguous cells. Use the independently
             // qualified predecessor when available, not invented contrasts.

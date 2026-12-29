@@ -16,6 +16,15 @@ internal object NexusWritingCloudTraining {
         require(NexusWritingLibrarySamples.STEPS==NexusCreatorCurriculum.STEPS&&NexusWritingLibrarySamples.CHECKPOINT==NexusCreatorCurriculum.CHECKPOINT)
         active();val account=scope.account
         val consent=NexusArtworkTrainingSetup.writingConsent(c,account)?:return NexusWritingTraining.Status("Start Train to authorize private Writing learning.")
+        // Do not postpone every higher-order Writer competency until the
+        // last byte of a potentially enormous catalogue. A bounded full-role
+        // course can start with ordinary acquired windows now; when a
+        // candidate awaits independent review, continue useful language
+        // acquisition without replacing the current best Writer.
+        if(NexusWritingLibraryTeacher.ready(c,account)){
+            val lesson=NexusWritingLibraryTeacher.advance(c,account,signal,active)
+            return if(!lesson.pending&&lesson.review)lesson.copy(pending=true,progressed=true)else lesson
+        }
         val review=NexusNativePreparation.review(c,scope)
         val observed=review.observation?:return NexusWritingTraining.Status("Waiting for the retained Library catalogue…",true)
         val prior=NexusNativePreparation.records(c).firstOrNull{row->row.optBoolean("writingOriginalPreparation")&&!row.has("artworkPartitionRole")&&

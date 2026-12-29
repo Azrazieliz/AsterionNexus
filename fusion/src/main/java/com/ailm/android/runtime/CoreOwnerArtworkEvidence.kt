@@ -549,6 +549,20 @@ internal object CoreOwnerArtworkEvidence {
             result.add("Independently named local concept · "+row.getString("name")+" · Review-only · original "+
                 bounds.getLong(0)+", "+bounds.getLong(1)+" · "+bounds.getLong(2)+" × "+bounds.getLong(3))
         }
+        val recurring=evidence.optJSONObject("ordinaryVisualMotifs")?.takeIf{
+            it.optString("schema")=="nexus.core-ordinary-motif-evidence/1"&&it.optBoolean("provisionalOnly")&&
+                it.opt("semanticLabelEstablished")==false&&it.opt("canonicalWrite")==false&&it.opt("automaticFilingAuthority")==false
+        }?.optJSONArray("observations")
+        for(i in 0 until (recurring?.length()?:0)){
+            val row=recurring!!.getJSONObject(i)
+            if(row.opt("heldTransferObserved")!=true||row.opt("semanticLabelEstablished")!=false)continue
+            val key=row.optString("id")
+            if(key.length!=64)continue
+            // A stable visual-vocabulary cue can prioritize comparing these
+            // regions during ordinary Review, without asking the owner to
+            // supply a label for each image or pretending it is a new tag.
+            result.add("Recurring visual pattern · region "+(row.optInt("region")+1)+" · "+key.take(12)+" · unnamed")
+        }
         return result
     }
 

@@ -26,8 +26,11 @@ pub(super) fn pages(source:&str,program:&Value,b:&mut Budget<'_>)->Result<Vec<Pa
     if !available(program){return Err("E_MODEL: actual acquired literal visual context required".into());}
     let port=operative::field(binding,"token_input")?;
     let capacity=program["encoder"]["inputs"][port]["shape"][1].as_u64().ok_or("E_MODEL: actual visual literal capacity")? as usize;
+    page_ranges(source,&program["tokenizer"],capacity,b)
+}
+fn page_ranges(source:&str,tokenizer:&Value,capacity:usize,b:&mut Budget<'_>)->Result<Vec<Page>>{
     if capacity<3{return Err("E_MODEL: usable literal visual context capacity".into());}
-    let tokenizer=&program["tokenizer"];let cancel=b.cancellation();
+    let cancel=b.cancellation();
     let mut numeric=crate::owned_inference::Budget::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
     let outcome=(||->Result<Vec<Page>>{
         let full=crate::owned_decode::literal_observed_tokens(source.as_bytes(),tokenizer,&mut numeric,cancel)?;
@@ -100,6 +103,24 @@ pub(super) fn pages(source:&str,program:&Value,b:&mut Budget<'_>)->Result<Vec<Pa
     outcome
 }
 
+/// Ordinary acquisition uses the exact same literal segmentation as
+/// serving. A signed context width only bounds one window, not the set of
+/// source observations that can eventually enter the acquired graph.
+pub(crate) fn selected_training_page(source:&str,tokenizer:&Value,capacity:usize,visit:u64,b:&mut Budget<'_>)->Result<(Value,Value)>{
+    let rows=page_ranges(source,tokenizer,capacity,b)?;
+    if rows.is_empty(){return Err("E_INTEGRITY: no exact literal acquisition pages".into())}
+    let index=(visit%rows.len()as u64)as usize;let page=rows[index];
+    let actual=&source[page.start..page.end];
+    let stop=b.cancellation();
+    let mut numeric=crate::owned_inference::Budget::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
+    let tokens=crate::owned_decode::literal_observed_tokens(actual.as_bytes(),tokenizer,&mut numeric,stop);
+    b.record_observed(numeric.work,0,false)?;
+    let mut tokens=tokens?;
+    if tokens.len()!=page.tokens||tokens.len()>capacity{return Err("E_INTEGRITY: exact literal acquisition page token extent".into())}
+    tokens.resize(capacity,0);
+    Ok((json!({"shape":[1,capacity],"dtype":"int32","values":tokens}),
+        json!({"page":page.wire(source),"selectedPage":index,"pages":rows.len()})))
+}
 #[cfg(test)]mod tests{
     use super::*;
     #[test]fn literal_pages_preserve_exact_unicode_and_cover_ordered_source()->Result<()>{

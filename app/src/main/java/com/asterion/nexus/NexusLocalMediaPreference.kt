@@ -36,8 +36,8 @@ internal object NexusLocalMediaPreference {
         else->null
     }
     fun supportedDomains(c:Context):Set<String> = buildSet {
-        for(domain in videoDomains)if(NexusPersonalUnderstanding.ratedSupport(c,domain,VIDEO,VIDEO_REV)>=8)add(domain)
-        if(NexusPersonalUnderstanding.ratedSupport(c,"3d assets",GEOMETRY,GEOMETRY_REV)>=8)add("3d assets")
+        for(domain in videoDomains)if(NexusPersonalUnderstanding.studyPopulationReady(c,domain,VIDEO,VIDEO_REV))add(domain)
+        if(NexusPersonalUnderstanding.studyPopulationReady(c,"3d assets",GEOMETRY,GEOMETRY_REV))add("3d assets")
     }
     fun queue(c:Context,sha:String,domain:String,restored:Boolean=false){
         if(!p.sha.matches(sha))return

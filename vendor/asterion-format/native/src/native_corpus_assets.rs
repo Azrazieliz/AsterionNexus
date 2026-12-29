@@ -478,6 +478,15 @@ impl NativeSession{
         // to reconstruct another graph or invent the inference parameters.
         if crate::owned_artwork_corpus::enabled(architecture)?{
             let heads=crate::native_session::initial_acquisition::artwork_corpus_publication_heads(architecture,b)?;
+            let mut composition_vocabulary=if crate::owned_artwork_corpus::composition::enabled(&architecture["source"]["imageProfile"]){
+                crate::owned_artwork_corpus::composition::vocabulary(&state["consumedCorpus"]["ordinaryCompositionTeachers"],
+                    &state["incrementalLineage"]["retainedOrdinaryCompositionTeachers"],&state["acquisitionCheckpoint"],b)?
+            }else{None};
+            if let Some(vocabulary)=composition_vocabulary.as_mut(){if !defer_semantic&&detail::semantic(&architecture["source"]["imageProfile"]){
+                vocabulary["trainedDetailVocabulary"]=crate::owned_artwork_corpus::composition::detail_vocabulary(
+                    &state["consumedCorpus"]["ordinaryCompositionDetailTeachers"],&state["incrementalLineage"]["retainedOrdinaryCompositionDetailTeachers"],
+                    &state["acquisitionCheckpoint"],b)?;
+            }}
             let workspace=crate::native_program::value_bytes(&heads,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: actual Artwork production projection")?;
             let _head_workspace=self.reserve_external(workspace)?;
             for(name,head)in heads.as_object().ok_or("E_MODEL: actual acquired Artwork production roster")?{
@@ -499,6 +508,9 @@ impl NativeSession{
                         *value=json!({"ownedAsset":key});
                     }
                 }
+                if name=="context"{if let Some(vocabulary)=&composition_vocabulary{
+                    program["artworkCompositionControls"]=vocabulary.clone();
+                }}
                 let entry=format!("artwork-production/{name}");
                 graphs.insert(format!("{model}/{entry}"),json!({"program":graph,"contract":head["contract"],"model":model,
                     "architecture":operative::digest("native-owned-architecture",architecture)?,

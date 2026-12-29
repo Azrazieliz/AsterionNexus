@@ -142,9 +142,9 @@ internal object NexusLibraryPreferenceProjection {
      * factual descriptors, not training from an unrated work's prediction. */
     private fun studyDomains(c:Context):Set<String> = buildSet {
         addAll(NexusLocalMediaPreference.supportedDomains(c))
-        if(NexusPersonalUnderstanding.ratedSupport(c,"Books")>=8)add("books")
-        if(NexusPersonalUnderstanding.ratedSupport(c,"Audio",NexusPersonalAcousticPreference.SPACE,
-                NexusPersonalAcousticPreference.REVISION)>=8)add("audio")
+        if(NexusPersonalUnderstanding.studyPopulationReady(c,"Books"))add("books")
+        if(NexusPersonalUnderstanding.studyPopulationReady(c,"Audio",NexusPersonalAcousticPreference.SPACE,
+                NexusPersonalAcousticPreference.REVISION))add("audio")
     }
     private fun requestStudy(c:Context,sha:String,domain:String){
         val work=NexusPersonalUnderstanding.Work(domain,"sha:$sha")

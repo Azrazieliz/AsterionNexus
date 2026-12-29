@@ -54,7 +54,7 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
     if matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02")){
         if let Some(fields)=effective_proposal(state)["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"].as_object(){
             let markers=["latentSubpixelDecoder","latentDetailEndpoint","independentDetailFlow","detailConditionCourse","detailSemanticCondition","detailRadianceEndpoint","subjectPartitionFields","globalSceneGrid",
-                "hierarchicalCoarseVelocity","hierarchicalFineVelocity"].into_iter()
+                "hierarchicalCoarseVelocity","hierarchicalFineVelocity","ordinaryCompositionControls"].into_iter()
                 .filter_map(|name|fields.get(name).map(|value|(name.to_owned(),value.clone()))).collect::<serde_json::Map<_,_>>();
             result["visualCurriculum"]=Value::Object(markers);
             if fields.get("detailSemanticCondition").is_some(){
@@ -193,7 +193,7 @@ fn check_incremental_topology(old:&Value,new:&Value)->Result<()> {
     // already migrated v8 numerical lineage on the following course.
     if a["profile"]=="E05"&&["soundCapacityEdition","soundHarmonicLanguage","soundObservedMacroLanguage",
         "soundArrangementLanguage","soundRhythmicClock","soundCausalProductionCurriculum",
-        "soundAcousticMacroForecast","soundAcousticForecast","soundWholeForm","soundTimbreLanguage"].iter().any(|key|a["source"].get(*key)!=z["source"].get(*key)){
+        "soundAcousticMacroForecast","soundAcousticForecast","soundWholeForm","soundTimbreLanguage","soundIntentCurriculum"].iter().any(|key|a["source"].get(*key)!=z["source"].get(*key)){
         return Err("E_MODEL: Sound curriculum changed; exact native semantic successor required".into());
     }
     let stage_semantics=|q:&Value|{let mut rows=q["acquisition"]["stages"].clone();
@@ -262,15 +262,18 @@ fn sound_curriculum_successor(base:&Value,recorded:Option<&str>,b:&mut Budget<'_
     let Some(edition)=source["soundCapacityEdition"].as_str()else{return Ok(None);};
     let (family,version)=if let Some(family)=edition.strip_suffix(".v7"){(family,7)}
         else if let Some(family)=edition.strip_suffix(".v8"){(family,8)}
-        else if let Some(family)=edition.strip_suffix(".v9"){(family,9)}else{return Ok(None);};
+        else if let Some(family)=edition.strip_suffix(".v9"){(family,9)}
+        else if let Some(family)=edition.strip_suffix(".v10"){(family,10)}else{return Ok(None);};
     if !matches!(family,"nexus.sound.studio"|"nexus.sound.concert"|"nexus.sound.symphonic"|"nexus.sound.orchestral"){return Ok(None);}
-    let latest=format!("{family}.v10");
+    let latest=format!("{family}.v11");
     let next_edition=recorded.unwrap_or(&latest);
     let next_version=if next_edition==format!("{family}.v8"){8}
         else if next_edition==format!("{family}.v9"){9}
-        else if next_edition==latest{10}else{0};
+        else if next_edition==format!("{family}.v10"){10}
+        else if next_edition==latest{11}else{0};
     if next_version<=version{return Err("E_INTEGRITY: exact forward-only Sound curriculum identity".into());}
-    if source.get("soundTimbreLanguage").is_some()||
+    if source.get("soundIntentCurriculum").is_some()||
+        (if version<10{source.get("soundTimbreLanguage").is_some()}else{source["soundTimbreLanguage"]!=crate::owned_sound_corpus::timbre_language::POLICY})||
         (if version<9{source.get("soundWholeForm").is_some()}else{source["soundWholeForm"]!=crate::owned_sound_corpus::whole_form::POLICY})||
         (if version==7{source.get("soundHarmonicLanguage").is_some()}else{source["soundHarmonicLanguage"]!=crate::owned_sound_corpus::harmonic_language::POLICY})||
         source["soundObservedMacroLanguage"]!=crate::owned_sound_corpus::macro_language::POLICY||
@@ -286,6 +289,7 @@ fn sound_curriculum_successor(base:&Value,recorded:Option<&str>,b:&mut Budget<'_
     next["architecture"]["source"]["soundHarmonicLanguage"]=json!(crate::owned_sound_corpus::harmonic_language::POLICY);
     if next_version>=9{next["architecture"]["source"]["soundWholeForm"]=json!(crate::owned_sound_corpus::whole_form::POLICY);}
     if next_version>=10{next["architecture"]["source"]["soundTimbreLanguage"]=json!("asterion.sound-observed-timbre-language/1");}
+    if next_version>=11{next["architecture"]["source"]["soundIntentCurriculum"]=json!(crate::owned_sound_corpus::production_curriculum::INTENT_POLICY);}
     Ok(Some(next))
 }
 /// Retain the already approved visits of the actual new teaching graphs.
@@ -2435,6 +2439,35 @@ impl NativeSession{
                 }
             }
         }
+        let mut ordinary_composition_applied=false;
+        if image{
+            let extension=match crate::owned_artwork_corpus::composition::construct(&base,b){
+                Ok(value)=>value,
+                Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                    interior_deferred=Some(error.to_string());None
+                },
+                Err(error)=>return Err(error),
+            };
+            if let Some(candidate)=extension{
+                let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+                let checked=(||->Result<()>{
+                    if !crate::owned_artwork_corpus::composition::exact_successor(&base,&candidate,b)?.is_empty(){
+                        return Err("E_INTEGRITY: ordinary composition supervision must preserve learned parameters".into());
+                    }
+                    self.admit_corpus_proposal(configuration,profile,&enrollment,&candidate,b)?;Ok(())
+                })();
+                match checked{
+                    Ok(())=>{
+                        let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
+                        receipt["ordinaryCompositionSupervision"]=json!({"schema":crate::owned_artwork_corpus::composition::POLICY,
+                            "learnedParametersUnchanged":true,"servingHeadsUnchanged":true,"qualityVerified":false});
+                        base=candidate;ordinary_composition_applied=true;
+                    }
+                    Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>interior_deferred=Some(error.to_string()),
+                    Err(error)=>return Err(error)
+                }
+            }
+        }
         if image&&state["request"].get("incrementalParent").is_some()&&earlier_fresh.is_empty()&&
             state["request"].get("specialistCapacityGrowth").is_some(){
             let extension=match crate::owned_artwork_corpus::stochastic_detail::construct_radiance(&base,b){
@@ -2592,7 +2625,7 @@ impl NativeSession{
                     "coarseParentTeacherApplied":refinement_applied,"typedObservationTeacherApplied":typed_observation_applied,
                     "relationalTypedTeacherApplied":relational_typed_applied,"reviewedSpatialTeacherApplied":reviewed_spatial_applied,
                     "radianceTeacherApplied":radiance_applied,"foundationTeacherApplied":foundation_applied,
-                    "foundationNativeContextTeacherApplied":foundation_context_applied,"preciseNumericTeacherApplied":precise_numeric_applied,"subjectPartitionTeacherApplied":subject_partition_applied,"plan":plan,"baseProposalDigest":base_digest,
+                    "foundationNativeContextTeacherApplied":foundation_context_applied,"preciseNumericTeacherApplied":precise_numeric_applied,"subjectPartitionTeacherApplied":subject_partition_applied,"ordinaryCompositionTeacherApplied":ordinary_composition_applied,"plan":plan,"baseProposalDigest":base_digest,
                     "newParameters":combined,"deepParameters":new_slots,"packedParameters":earlier_fresh,
                     "previousDeclaredParameters":current,"actualDeclaredParameters":actual,"target":actual,
                     "branchMasterAndMomentBytes":params.checked_mul(20).ok_or("E_LIMIT: hierarchical numerical storage")?,
@@ -2739,7 +2772,7 @@ impl NativeSession{
         let flow_count=base["architecture"]["programs"].as_object().into_iter().flat_map(|m|m.values())
             .flat_map(|graph|graph["nodes"].as_array().into_iter().flatten()).filter_map(|row|row["attrs"]["optionalSpecialist"].as_str())
             .collect::<BTreeSet<_>>().len().saturating_sub(packed_count);
-        let packed_available=image&&!refinement_applied&&!typed_observation_applied&&!relational_typed_applied&&!reviewed_spatial_applied&&!radiance_applied&&!foundation_applied&&!foundation_context_applied&&!precise_numeric_applied&&!subject_partition_applied&&packing.get("interiorWeight").is_some();
+        let packed_available=image&&!refinement_applied&&!typed_observation_applied&&!relational_typed_applied&&!reviewed_spatial_applied&&!radiance_applied&&!foundation_applied&&!foundation_context_applied&&!precise_numeric_applied&&!subject_partition_applied&&!ordinary_composition_applied&&packing.get("interiorWeight").is_some();
         if demand_packed==Some(true)&&!packed_available{return Ok((retained(),retention,None,Some("The measured packed-detail role retains its existing teacher until its exact packed route is available".into())));}
         let packed_growth=packed_available&&demand_packed.unwrap_or(interior_applied||packed_count<=flow_count);
         let (channels,positions,packed_factor)=if packed_growth{
@@ -2847,6 +2880,7 @@ impl NativeSession{
         if foundation_context_applied{record["foundationNativeContextTeacherApplied"]=json!(true);}
         if precise_numeric_applied{record["preciseNumericTeacherApplied"]=json!(true);}
         if subject_partition_applied{record["subjectPartitionTeacherApplied"]=json!(true);}
+        if ordinary_composition_applied{record["ordinaryCompositionTeacherApplied"]=json!(true);}
         if demand{record["demandDrivenExperiment"]=json!(true);}
         Ok((Some(expanded),retention,Some(record),None))
     }
@@ -2998,6 +3032,14 @@ impl NativeSession{
                     }
                 }else{super::initial_acquisition::configure_sparse_specialist_training(&mut checked,&growth["plan"],b)?;}
             }
+        }
+        // A newly authorized ordinary E03 course uses one visit per
+        // actually admitted construction original in each role. Sparse
+        // specialist growth retains its own measured teaching schedule.
+        if state.get("specialistGrowthLineage").is_none()&&state["request"]["architectureObjective"]["goals"].get("geometryRoleCoverage").is_some(){
+            let maximum=configuration["graphAcquisition"]["maximumScheduleWeight"].as_u64()
+                .ok_or("E_RESOURCE: authorized Geometry role coverage schedule")?;
+            crate::owned_geometry_corpus_flow::configure_role_coverage(&state["request"],&state["proposalCorpora"],&mut checked.recipe,maximum,b)?;
         }
         Ok(checked)
     }
@@ -3487,6 +3529,16 @@ impl NativeSession{
                     &prior["consumedCorpus"]["semanticDetailTeacher"],&prior["incrementalLineage"]["retainedSemanticDetailTeacher"],checkpoint){
                     state["incrementalLineage"]["retainedSemanticDetailTeacher"]=teacher;
                 }
+                let retained=crate::owned_artwork_corpus::composition::retained(&prior["consumedCorpus"]["ordinaryCompositionTeachers"],
+                    &prior["incrementalLineage"]["retainedOrdinaryCompositionTeachers"],checkpoint,b)?;
+                if retained.as_object().is_some_and(|m|!m.is_empty()){
+                    state["incrementalLineage"]["retainedOrdinaryCompositionTeachers"]=retained;
+                }
+                let retained=crate::owned_artwork_corpus::composition::retained_detail(&prior["consumedCorpus"]["ordinaryCompositionDetailTeachers"],
+                    &prior["incrementalLineage"]["retainedOrdinaryCompositionDetailTeachers"],checkpoint,b)?;
+                if retained.as_object().is_some_and(|m|!m.is_empty()){
+                    state["incrementalLineage"]["retainedOrdinaryCompositionDetailTeachers"]=retained;
+                }
             }
             if state["request"]["derivative"]=="E03"{
                 let retained=crate::owned_geometry_hierarchy_evidence::inherited(&prior["consumedCorpus"]["geometryHierarchyTeachers"],
@@ -3659,6 +3711,12 @@ impl NativeSession{
                     if !crate::owned_artwork_corpus::typed_observation::exact_subject_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: subject partition changed learned slots".into());}
                     base=teacher;
                 }
+                if wish["ordinaryCompositionControls"]==crate::owned_artwork_corpus::composition::POLICY&&
+                    base.pointer(path).and_then(|v|v.get("ordinaryCompositionControls"))!=Some(&wish["ordinaryCompositionControls"]){
+                    let teacher=crate::owned_artwork_corpus::composition::construct(&base,b)?.ok_or("E_INTEGRITY: recorded ordinary composition teacher unavailable")?;
+                    if !crate::owned_artwork_corpus::composition::exact_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: ordinary composition teacher changed learned slots".into());}
+                    base=teacher;
+                }
                 if let Some(proof)=state["topologyRetention"].get("detailRadianceCourse"){
                     let capacity=crate::owned_artwork_corpus::stochastic_detail::radiance_capacity(&base,b)?;
                     let mut next=crate::owned_artwork_corpus::stochastic_detail::construct_radiance(&base,b)?.ok_or("E_INTEGRITY: recorded original radiance teacher unavailable")?;
@@ -3737,9 +3795,12 @@ impl NativeSession{
                 let numeric=if image&&growth["preciseNumericTeacherApplied"]==true{
                     crate::owned_artwork_corpus::typed_observation::construct_numeric(&context,b)?.ok_or("E_INTEGRITY: recorded precise numeric teacher unavailable")?
                 }else{context};
-                derived=if image&&growth["subjectPartitionTeacherApplied"]==true{
+                let subject=if image&&growth["subjectPartitionTeacherApplied"]==true{
                     crate::owned_artwork_corpus::typed_observation::construct_subject(&numeric,b)?.ok_or("E_INTEGRITY: recorded subject partition unavailable")?
                 }else{numeric};
+                derived=if image&&growth["ordinaryCompositionTeacherApplied"]==true{
+                    crate::owned_artwork_corpus::composition::construct(&subject,b)?.ok_or("E_INTEGRITY: recorded ordinary composition teacher unavailable")?
+                }else{subject};
                 let digest=operative::digest_metered("native-progressive-image-base-proposal",&derived,&mut |n|b.charge(n,0))?;
                 if growth["baseProposalDigest"]!=digest{return Err("E_INTEGRITY: exact reconstructed image specialist base proposal".into());}
                 &derived

@@ -115,7 +115,7 @@ impl SurveyGroups{
     }
 }
 
-pub(crate) fn fit(bank:&Value,role:&str,prior:&Value,b:&mut Budget<'_>)->Result<(Option<Field>,Value)>{
+pub(crate) fn fit(bank:&Value,role:&str,prior:&Value,previous:&Value,b:&mut Budget<'_>)->Result<(Option<Field>,Value)>{
     let rows=bank.as_array().filter(|r|!r.is_empty()).ok_or("E_LIMIT: invalid raster collection")?;
     let paired=role=="K02";let style=role=="K04";let bins=if style{4}else{16};
     let mut ids=BTreeSet::new();let mut clusters=SurveyGroups::new(if paired{128}else{64});
@@ -183,8 +183,65 @@ pub(crate) fn fit(bank:&Value,role:&str,prior:&Value,b:&mut Budget<'_>)->Result<
     let mut report=json!({"originals":rows.len(),"pixels":pixels,"independentGroups":accepted.len(),
         "nearDuplicates":duplicates,"focus":focus,"supported":0,"conflicts":[]});
     if accepted.len()<3||!matches!(role,"K02"|"K03"|"K04"){return Ok((None,report))}
+    let all_indices=accepted.iter().map(|r|r.0).collect::<Vec<_>>();
+    // The full-resolution detail bank is append-only. A retained final
+    // comparison is not allowed to become a training original simply
+    // because new works appeared at the end of the bank.
+    let mut previous_controls=BTreeSet::<String>::new();
+    let previous_count=if style{previous["surveys"].as_array().map_or(0,Vec::len)}else{0};
+    if previous_count>0{
+        let old=&previous["evaluation"]["survey"];
+        if let Some(roots)=old["styleDetailPartition"]["heldRoots"].as_array(){
+            for root in roots{
+                let root=root.as_str().ok_or("E_EVIDENCE: exact retained style detail control")?;
+                if !rows[..previous_count].iter().any(|r|r["sha256"]==root)||!previous_controls.insert(root.into()){
+                    return Err("E_EVIDENCE: changed retained style detail controls".into())
+                }
+            }
+        }else if let Some(i)=old["selectionIndex"].as_u64(){
+            // The earlier signed study did not retain an explicit roster.
+            // Recover only the actual selected source, never infer labels
+            // or re-designate any earlier teaching row.
+            if i>=previous_count as u64{return Err("E_EVIDENCE: retained style selection index".into())}
+            previous_controls.insert(crate::operative::field(&rows[i as usize],"sha256")?.to_owned());
+            // Legacy fits skipped an unavailable moment vector. Their
+            // actual last available row was therefore potentially another
+            // original, independently recoverable from the signed order
+            // and exact recorded duplicate exclusions. Reserve it too.
+            let excluded=old["nearDuplicates"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect::<BTreeSet<_>>();
+            for (name,qualified) in [("lift",old["lift"]["distinct"].as_u64().unwrap_or(0)>=3),
+                ("chromaLift",old["chromaLift"]["redGreen"]["distinct"].as_u64().unwrap_or(0)>=3||
+                    old["chromaLift"]["blueGreen"]["distinct"].as_u64().unwrap_or(0)>=3)]{
+                if qualified{
+                    if let Some((_,row))=rows[..previous_count].iter().enumerate().rev().find(|(j,row)|
+                        !excluded.contains(&(*j as u64))&&row.get(name).is_some()){
+                        previous_controls.insert(crate::operative::field(row,"sha256")?.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    let old_indices=all_indices.iter().copied().filter(|&i|rows[i]["sha256"].as_str().is_some_and(|s|previous_controls.contains(s))).collect::<BTreeSet<_>>();
+    if old_indices.len()!=previous_controls.len(){return Err("E_EVIDENCE: a retained style detail control lost its distinct source".into())}
+    if style&&previous_count>0{
+        accepted.retain(|(i,_)|!old_indices.contains(i));
+        if accepted.len()<3||accepted.last().is_none_or(|(i,_)|*i<previous_count){
+            let retained=prior.pointer("/structure/field").map(|v|serde_json::from_value::<Field>(v.clone())).transpose()?;
+            report["styleDetailPartition"]=json!({"schema":"asterion.k04-detail-partition/1","heldRoots":previous_controls,
+                "newDistinctControl":false,"earlierControlsNonRegressed":true,"newControlImproved":false});
+            return Ok((retained,report))
+        }
+    }
     let (check,train)=accepted.split_last().ok_or("E_INCOMPLETE: regional comparison")?;
     report["selectionIndex"]=json!(check.0);
+    if style{
+        let mut held=previous_controls.clone();
+        let selection_root=crate::operative::field(&rows[check.0],"sha256")?;
+        held.insert(selection_root.to_owned());
+        let fit_roots=train.iter().map(|r|rows[r.0]["sha256"].clone()).collect::<Vec<_>>();
+        report["styleDetailPartition"]=json!({"schema":"asterion.k04-detail-partition/1","heldRoots":held,"selectedRoot":selection_root,
+            "fitRoots":fit_roots,"newDistinctControl":true,"priorControlsUsedForFitting":false});
+    }
     let mut estimates=vec![None;bins];let mut conflicts=Vec::new();
     for j in 0..bins{
         let mut v=train.iter().filter_map(|r|r.1[j]).collect::<Vec<_>>();
@@ -216,7 +273,7 @@ pub(crate) fn fit(bank:&Value,role:&str,prior:&Value,b:&mut Budget<'_>)->Result<
         model
     }else{None};
     let illumination=if matches!(role,"K03"|"K04"){
-        let (study,observation)=illumination::learn(rows,&indices,role,prior,b)?;
+        let (study,observation)=illumination::learn(rows,if style{&all_indices}else{&indices},role,prior,b)?;
         report["illumination"]=observation;
         study
     }else{None};
@@ -225,9 +282,41 @@ pub(crate) fn fit(bank:&Value,role:&str,prior:&Value,b:&mut Budget<'_>)->Result<
         let (law,evidence)=crate::visual_structure::contour::fit_original(rows,&indices,old,b)?;
         report["nativeContour"]=evidence;law
     }else{None};
-    let (program,selection)=induction::discover(rows,indices,role,prior,b)?;
+    // Preserve the induction program's separately recorded held works
+    // across editions too. They remain the final two comparison rows of
+    // that program, irrespective of how much new source data arrived.
+    let induction_indices=if style{
+        let old=previous["evaluation"]["survey"]["induction"]["selection"].as_array();
+        let mut order=indices.clone();
+        if let Some(old)=old{
+            let retained=old.iter().map(|r|->Result<usize>{
+                let root=crate::operative::field(r,"source")?;
+                all_indices.iter().copied().find(|&i|rows[i]["sha256"]==root).ok_or_else(||"E_EVIDENCE: prior regional program control changed".into())
+            }).collect::<Result<Vec<_>>>()?;
+            if retained.len()==2&&retained[0]!=retained[1]{
+                order.retain(|i|!retained.contains(i));order.extend(retained);
+            }
+        }
+        order
+    }else{indices};
+    let (program,selection)=induction::discover(rows,induction_indices,role,prior,b)?;
     report["induction"]=selection;
-    Ok((Some(Field{estimates,lift,chroma_lift,native_contour,program,illumination}),report))
+    let field=Field{estimates,lift,chroma_lift,native_contour,program,illumination};
+    if style{
+        let previous_field=prior.pointer("/structure/field").map(|v|serde_json::from_value::<Field>(v.clone())).transpose()?;
+        let controls=old_indices.iter().map(|&i|&rows[i]).collect::<Vec<_>>();
+        let (safe,comparison)=crate::visual_lift::retained_controls(&controls,
+            previous_field.as_ref().and_then(|f|f.lift.as_ref()),field.lift.as_ref(),
+            previous_field.as_ref().and_then(|f|f.chroma_lift.as_ref()),field.chroma_lift.as_ref(),b)?;
+        let supported=|report:&Value|report["directions"].as_array().is_some_and(|rows|rows.iter().any(|r|
+            r["decision"]=="updated"&&r["generalization"]["finalControlPassed"]==true));
+        let gain=supported(&report["lift"])||supported(&report["chromaLift"]["redGreen"])||supported(&report["chromaLift"]["blueGreen"]);
+        report["styleDetailPartition"]["earlierControlsNonRegressed"]=json!(safe);
+        report["styleDetailPartition"]["newControlImproved"]=json!(gain);
+        report["styleDetailPartition"]["earlierControlComparisons"]=comparison;
+        if !safe{return Ok((previous_field,report))}
+    }
+    Ok((Some(field),report))
 }
 
 fn measure(v:&[Rgb],i:usize,w:usize,h:usize)->(Rgb,f64,usize){
@@ -330,6 +419,37 @@ mod survey_index_tests{
         assert!(groups.insert(row.clone(),&mut b)?);
         b.limits.work=b.work;
         assert!(groups.insert(row,&mut b).is_err());
+        Ok(())
+    }
+}
+
+
+#[cfg(test)]mod source_partitions{
+    use super::*;
+    #[test]fn ordinary_style_retakes_do_not_consume_previous_control()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let rows=(0..7).map(|i|{
+            // Distinct exact source descriptors, not actual image fixtures or
+            // artistic quality claims. Only exercise immutable split logic.
+            let cells=vec![[1.,0.04*i as f64,0.2,0.3,0.2,0.2,0.01,0.1,0.,0.,0.1,0.1,0.1,0.1];16];
+            json!({"schema":"asterion.raster-survey/1","width":64,"height":64,"covered":4096,
+                "sha256":format!("{:064x}",i+1),"coverageDigest":format!("{:064x}",i+17),"cells":cells})
+        }).collect::<Vec<_>>();
+        let old=rows[..4].to_vec();
+        let(_,first)=fit(&json!(old),"K04",&Value::Null,&Value::Null,&mut b)?;
+        let prior=json!({"surveys":old,"evaluation":{"survey":first}});
+        let(_,next)=fit(&json!(rows),"K04",&Value::Null,&prior,&mut b)?;
+        let partition=&next["styleDetailPartition"];
+        let fit=partition["fitRoots"].as_array().unwrap();
+        let held=partition["heldRoots"].as_array().unwrap();
+        assert_eq!(held.len(),2);
+        assert!(held.iter().any(|r|r==&rows[3]["sha256"]));
+        assert!(held.iter().any(|r|r==&rows[6]["sha256"]));
+        assert!(fit.iter().all(|r|!held.contains(r)));
+        assert_eq!(partition["newDistinctControl"],true);
+        let(_,duplicate)=fit(&json!(old),"K04",&Value::Null,&prior,&mut b)?;
+        assert_eq!(duplicate["styleDetailPartition"]["newDistinctControl"],false);
         Ok(())
     }
 }

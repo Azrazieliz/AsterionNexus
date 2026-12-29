@@ -691,6 +691,28 @@ fn translation_metrics(rig:&Rig,doc:&gltf::Document,b:&mut Numeric,c:&AtomicBool
     Ok(json!(scales.iter().map(|(&node,&scale)|json!({"node":node,"metric":scale})).collect::<Vec<_>>()))
 }
 fn produce_direct(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    let initial_memory=b.live_bytes;let initial_work=b.work;
+    match produce_direct_once(raw,plan,frames,fps,closed,b,c){
+        Err(error)if plan["schema"]==direct_actions::SCHEMA&&plan["transitionPolicy"]==direct_actions::TRANSITION&&
+            error.to_string().starts_with("E_EVIDENCE: direct learned motion introduced an unresolved actual skinned-face collapse")=>{
+            // A proposed eased blend is not independent physical truth. If
+            // actual skin checks reject it, retain the previous endpoint
+            // bridge algorithm as a whole-clip alternative, never splice
+            // individually valid poses from unrelated candidates. Charge
+            // the failed candidate's real work; retry only with actual grant.
+            b.live_bytes=initial_memory;
+            if b.max_work.saturating_sub(b.work)<b.work.saturating_sub(initial_work){return Err(error);}
+            let mut fallback=plan.clone();fallback.as_object_mut().unwrap().remove("transitionPolicy");
+            let (bytes,mut witness)=produce_direct_once(raw,&fallback,frames,fps,closed,b,c)?;
+            witness["motion"]["actualTransitionCompetitor"]=json!({"requested":direct_actions::TRANSITION,
+                "selected":"endpoint-only-bridge","easedCandidatePassedSkinChecks":false,
+                "completeFallbackSkinChecksRequired":true,"independentMotionQualityVerified":false});
+            Ok((bytes,witness))
+        }
+        result=>result
+    }
+}
+fn produce_direct_once(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     use crate::{owned_spatial_rotation as learned,owned_spatial_translation as travel};
     if frames<2||fps==0||!matches!(plan["schema"].as_str(),Some(learned::MARKER|direct_actions::SCHEMA)){return Err("E_CLOCK: actual learned spatial action".into());}
     let actual_sha=format!("{:x}",Sha256::digest(raw));if plan["sourceSha256"]!=actual_sha{return Err("E_BINDING: direct learned animation source changed".into());}

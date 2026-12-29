@@ -367,6 +367,7 @@ fn check_fields(row: &Value, maximum: u64, b: &mut Budget<'_>) -> Result<()> {
 // The application may narrow this policy in its signed proposal, never widen
 // it. This entry is a bounded component curriculum, not a bulk model import.
 fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
+    bootstrap_lower::writing_library_teacher::admit(request,b)?;
     recognition_supervision::admit_batch(request,b)?;
     if visual_pretraining::selected(request){visual_pretraining::admit(request,b)?;}
     if refinement::raw_writing_component(request){refinement::admit_writing_component(request)?;}

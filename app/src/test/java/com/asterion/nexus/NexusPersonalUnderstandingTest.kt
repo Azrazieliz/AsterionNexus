@@ -20,6 +20,19 @@ class NexusPersonalUnderstandingTest {
         assertTrue(prediction.support>=2)
         assertEquals(99L,prediction.revision)
     }
+    @Test fun earlyExactNativeTransferRemainsProvisionalAndAbstainsWithoutIndependentEvidence(){
+        val rows=(1..6).map{i->NexusPersonalUnderstanding.Example(measured(i,i%2==0),
+            if(i%2==0)92 else 14,"rated-$i")}
+        val q=measured(21,true).let{w->w.copy(representations=w.representations.map{it.copy(values=listOf(1.0,0.04))})}
+        val estimate=NexusPersonalUnderstanding.Transfer.predict(q,rows,4L)
+        assertNotNull(estimate)
+        assertEquals(NexusPersonalUnderstanding.PROVISIONAL_FAMILY,estimate!!.family)
+        assertTrue(estimate.rating>50)
+        assertTrue(estimate.confidence in 0.0..0.49)
+        assertTrue(estimate.evidenceReferences.all{ref->rows.any{it.event==ref}})
+        assertNull(NexusPersonalUnderstanding.Transfer.predict(q,rows.take(2),4L))
+        assertNull(NexusPersonalUnderstanding.Transfer.predict(q,rows.map{it.copy(work=it.work.copy(cohort="one-original"))},4L))
+    }
     @Test fun qualitativeOwnerFactsRetainScopedDenialHistoryAndNeverNumericTaste() {
         val fact=NexusPersonalUnderstanding.Facet("values","working principle","Prefer deliberate depth")
         fun stated(id:String,stamp:Long,affirmed:Boolean,scope:Map<String,String>,active:Boolean=true)=

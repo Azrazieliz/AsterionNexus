@@ -19,6 +19,7 @@ internal class NexusCreatorAcoustics {
         val prefix: FloatArray, val following: FloatArray,val projection:JSONObject?=null
     )
     private val windows = ArrayList<Window>()
+    private val descriptors = ArrayList<NexusVoiceWindowSelection.Descriptor>()
     private val stride = 4
     private val width = 8
 
@@ -48,7 +49,7 @@ internal class NexusCreatorAcoustics {
      * Only measured intervals are used; no silence, continuation or phone
      * labels are invented. The input's original/decoded clocks stay signed. */
     fun captureObserved(expected:String,frames:Long,projection:JSONObject,count:Int,check:()->Unit,
-                        read:(Long)->Float,emit:(List<Number>,List<Number>)->Unit){
+                        read:(Long)->Float,emit:(List<Number>,List<Number>)->Unit,diverse:Boolean=false){
         val hz=48_000
         require(p.sha.matches(expected)&&frames>=32&&count in 1..NexusCreatorCurriculum.STEPS)
         require(projection.getString("originalSha256")==expected&&projection.getLong("observedFrames")==frames&&
@@ -60,7 +61,11 @@ internal class NexusCreatorAcoustics {
         fun sample(at:Long):Float{require(at in 0 until frames);return read(at).also{require(it.isFinite()&&it in -1f..1f)}}
         for(i in 0 until count){
             check();require(windows.size<NexusCreatorCurriculum.STEPS)
-            val selected=NexusVoiceWindowSelection.choose(first,span,n,count,i,check,::sample)
+            val selected=if(diverse){
+                val chosen=NexusVoiceWindowSelection.chooseDiverse(first,span,n,count,i,descriptors,check,::sample)
+                descriptors.add(chosen.descriptor)
+                NexusVoiceWindowSelection.Choice(chosen.split,chosen.witness)
+            }else NexusVoiceWindowSelection.choose(first,span,n,count,i,check,::sample)
             val split=selected.split;val base=split-16
             // The context/prediction tensors still use only their exact
             // adjacent windows. A separate observed interval retains honest

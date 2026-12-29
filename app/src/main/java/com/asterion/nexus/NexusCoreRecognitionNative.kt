@@ -419,8 +419,54 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             true
         }catch(cancel:android.os.OperationCanceledException){throw cancel}
         catch(_:Exception){signal.throwIfCanceled();current();false}
+        // Preserve actual local native embeddings before aggregation into
+        // subject/image means. Ordinary unlabeled Library originals can
+        // now contribute an independent visual vocabulary, without needing
+        // a reviewed aperture or a separately signed annotation. Keep this
+        // compact directional encoding with the immutable observation.
+        if(allowed)try{
+            learned.put("ordinaryRegions",NexusOrdinaryE08Motifs.project(native,pin.revision,features))
+        }catch(cancel:android.os.OperationCanceledException){throw cancel}
+        catch(_:Exception){signal.throwIfCanceled();current()}
         return learned.put("learningAllowed",allowed)
     }
+
+    /** A single ordinary study session reuses the already completed native
+     * perception task for legacy receipts. No new import, original decode,
+     * inference, semantic annotation or preference determination. */
+    fun <T> ordinaryMotifSession(ref:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal,current:()->Unit,
+        block:(NativePackage,String,(String,JSONObject)->JSONObject?)->T):T=
+        open(ref,signal,current){native,pin,_,_,_->
+            fun replay(proof:String,evidence:JSONObject):JSONObject?{
+                current()
+                require(p.digest(evidence)==proof&&evidence.optString("schema")=="nexus.core-native-recognition/1")
+                val original=evidence.getJSONObject("original");val task=evidence.getString("task");val id=evidence.getString("object")
+                val result=try{JSONObject(native.request(JSONObject().put("method","derivativeTask").put("operation","result")
+                    .put("task",task).toString()))}
+                catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(failure:Exception){
+                    signal.throwIfCanceled();current()
+                    if(failure.message?.contains("E_UNAVAILABLE")==true)return null
+                    throw failure
+                }
+                val witness=NexusNativeRecognitionReview.witness(result,task,pin.namespace,pin.revision)
+                require(p.same(witness,evidence.getJSONObject("checkpoint")))
+                val outputs=result.getJSONArray("outputs")
+                require((0 until outputs.length()).map(outputs::getJSONObject).count{
+                    it.optString("namespace")==pin.namespace&&it.optString("revision")==pin.revision&&it.opt("outputView")==false&&it.optString("object")==id
+                }==1)
+                require(query(native,pin,id,"/payload/role")=="executable.results"&&query(native,pin,id,"/payload/canonical_write")==false&&
+                    query(native,pin,id,"/payload/traversalComplete")==true&&p.same(query(native,pin,id,"/payload/source") as JSONObject,original))
+                val raster=query(native,pin,id,"/payload/measurements/decodedRasterWitness") as? JSONObject
+                val sha=original.getString("sha256")
+                require(checkNotNull(com.ailm.android.runtime.CoreE08RasterWitness.key(raster,sha))==
+                    com.ailm.android.runtime.CoreE08RasterWitness.key(evidence.optJSONObject("decodedRasterWitness"),sha))
+                current()
+                return NexusOrdinaryE08Motifs.project(native,pin.revision,query(native,pin,id,"/payload/observations/features") as JSONObject)
+            }
+            block(native,pin.revision,::replay).also{current()}
+        }
+
     /** Reopen exact retained native recognition custody without refitting or
      * executing E08 again. Owner taxonomy observations can reuse this witness. */
     fun verifyTaxonomyStudySource(ref:CoreOwnerArtworkAnalysis.Ref,proof:String,evidence:JSONObject,
@@ -646,6 +692,16 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                         projected.put("groupCount",0).put("subjects",JSONArray())
                     }else projected
                     evidence.put("learnedFeatures",learned)
+                    // Query acquired ordinary motifs on this exact staged
+                    // view before releasing the already open E08 session.
+                    // This never lowers existing recognition thresholds or
+                    // writes a canonical family/identity.
+                    learned.optJSONObject("ordinaryRegions")?.let{projection->
+                        try{NexusOrdinaryE08Motifs.suggest(c,native,pin.revision,ref,original.sha,original.bytes,rasterWitness,projection,signal)
+                            ?.let{evidence.put("ordinaryVisualMotifs",it)}}
+                        catch(cancel:android.os.OperationCanceledException){throw cancel}
+                        catch(_:Exception){signal.throwIfCanceled();current()}
+                    }
                     if(scopedConcepts!=null){
                         val proposals=NexusE08ConceptEvidence.proposals(native,pin.revision,ref.edition,original.sha,null,
                             learned,signal,conceptModel,retainedProposals,scopedConcepts)

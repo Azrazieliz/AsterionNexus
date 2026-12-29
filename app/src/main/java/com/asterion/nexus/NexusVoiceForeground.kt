@@ -111,11 +111,15 @@ internal class NexusVoiceForeground private constructor(
             }
             val previous=NexusIntegratedExecutables.operationalJournal(c,"E06")
             if(previous!=null&&NexusCreatorTraining.fullVoiceTopology(c,previous.getString("job"),signal)==edition)return null
+            // Preserve a previously independently compared self-training
+            // foundation. Otherwise a studio intake can now start from the
+            // production-compatible ordinary Library acoustic lineage.
+            // Neither makes unlabelled recordings authoritative speech or
+            // performer supervision; those roles still come from this intake.
             NexusSelfTraining.acousticFoundation(c,signal,studio)?.let{return it}
-            if(studio)return null
             val scope=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))?:return null
             if(NexusArtworkTrainingSetup.voiceAcousticConsent(c,scope.account)==null)return null
-            val parent=NexusArtworkPartitions.latestVoiceAcousticParent(c,scope.account)?:return null
+            val parent=NexusArtworkPartitions.latestVoiceAcousticParent(c,scope.account,studio)?:return null
             NexusCreatorDrafts(c,parent.job).exclusive{
                 val actual=NexusCreatorTraining.acousticTerminal(c,parent.job,signal)
                 require(actual.getString("requestSha256")==parent.request&&actual.getString("checkpointSha256")==parent.checkpoint)

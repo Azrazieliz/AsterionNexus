@@ -681,10 +681,13 @@ internal object NexusProgressiveCanvas {
                             plan.getString("revision")==pin.revision)
                         plan.getJSONObject("catalog")
                     }else null
+                    var requestedDetailComposition=emptyList<String>()
                     fun request(mode:String)=JSONObject().put("method","nativeCanvas").put("mode",mode).put("expected",pin.revision).also{q->
                         if(artworkRouting){q.put("artworkStudio",true).put("maximumWireBytes",JNI_REQUEST_BYTES)
                             approved?.grid?.artworkHead?.let{q.put("artworkHead",it)}
                             activeArtworkRoute?.let{q.put("artworkSpecialists",JSONArray(it.sorted()))}
+                            if(mode in setOf("layout","refine")&&requestedDetailComposition.isNotEmpty())
+                                q.put("artworkDetailCompositionControls",JSONArray(requestedDetailComposition))
                             if(mode=="inspect"&&localizer!=null)q.put("artworkSubjectLocalizer",true)
                             if(mode=="inspect"&&artwork!=null&&(previousPublication==null||publishedFlowCatalog!=null))q.put("artworkSpecialistCatalog",true)
                             if(mode=="inspect"&&artwork!=null&&(previousPublication==null||previousPublication.optJSONObject("record")?.optJSONObject("artworkPackedTextureDetail")?.has("specialistMaterialization")==true))
@@ -699,6 +702,13 @@ internal object NexusProgressiveCanvas {
                         }
                     }
                     val spec=JSONObject(native.request(request("inspect").toString()))
+                    val compositionControls=if(artwork?.completeDirection==true&&record.has("artworkCompleteDirectionProtocol")&&
+                        source==null&&measurement==null)NexusArtworkCompositionControls.requested(scene.getString("text"),spec.optJSONObject("artworkCompositionControls"))
+                    else emptyList()
+                    requestedDetailComposition=spec.optJSONObject("artworkCompositionControls")?.optJSONArray("trainedDetailVocabulary")?.let{array->
+                        val supported=(0 until array.length()).map(array::getString).toSet()
+                        compositionControls.filter{it in supported}
+                    }.orEmpty()
                     val procedure=nativeArtwork?.methodologySource?.let{source->
                         NexusMethodologyProduction.VisualExecution(source,checkNotNull(nativeArtwork.construction.optJSONObject("methodologyProcedure")))
                     }
@@ -839,6 +849,22 @@ internal object NexusProgressiveCanvas {
                         answer.put("appliedLinks",scene.getJSONArray("links")).put("observationSampling",sampling)
                             .put("sourceResolution",JSONArray(listOf(layer.w,layer.h)))
                             .put("fullResolutionSceneObservation",sw==layer.w&&sh==layer.h)
+                        // Actual control fidelity on the same aspect-preserving
+                        // native grid as ordinary acquisition. Only explicit
+                        // exposed controls are compared, and never as taste.
+                        if(compositionControls.isNotEmpty()){
+                            NexusArtworkCompositionControls.observe(layer.file,layer.w,layer.h,tw,th,pin,spec.getString("artworkHead"),
+                                compositionControls,JNI_REQUEST_BYTES,signal,{request("artworkCompositionObservation")},{native.request(it)})?.let{
+                                // When actual independent K01/physical/style
+                                // appearance feedback can decide ordering,
+                                // do not turn an ordinary control tie into a
+                                // stronger primary preference. The measured
+                                // observation still belongs to this work.
+                                it.put("comparisonAdmitted",nativeArtwork?.visualReferences?.length()==0&&
+                                    nativeArtwork?.physicalReference==null&&globalStyleRule==null&&subordinateStyle==null)
+                                answer.put("compositionControlObservation",it)
+                            }
+                        }
                         // Release projected rasters before exact-window traversal.
                         q.put("rgba","").remove("referenceRgba");q.remove("editableMask")
                         if(reference!=null){

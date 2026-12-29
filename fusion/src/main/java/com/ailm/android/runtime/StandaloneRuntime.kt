@@ -7970,7 +7970,7 @@ object StandaloneRuntime {
             }
             return label
         }
-        currentPreferenceSuggestion(context,db,imageId,sourceUri,owner)?.let{return checked(it.label)}
+        currentPreferenceSuggestion(context,db,imageId,sourceUri,owner,allowProvisional=true)?.let{return checked(it.label)}
         owner.project().caption()?.let{return checked(it.replace("analyse the exact original","automation pending"))}
         data class Retained(val metadata:String,val source:NexusRatingSource,val reviewedOriginal:Boolean)
         fun retained(): Retained? = db.rawQuery(
@@ -8247,7 +8247,7 @@ object StandaloneRuntime {
                 if(again!=work){db.setTransactionSuccessful();continue}
                 db.delete("core_preference_candidate_terms","image_id=?",arrayOf(image.toString()))
                 if(work!=null&&projection!=null){
-                    val p=projection.prediction?.takeIf{it.confidence>=0.5}
+                    val p=projection.prediction?.takeIf{!it.provisional&&it.confidence>=0.5}
                     db.execSQL("INSERT OR REPLACE INTO core_preference_candidates(image_id,sha,domain,score,confidence,evidence_revision,owner_score) VALUES(?,?,?,?,?,?,?)",
                         arrayOf(image,work.sha,projection.domain,p?.score?:legacy?.score,p?.confidence?:legacy?.visualConfidence?:0.0,p?.revision?:current,manual?.score))
                     for(term in projection.terms)db.execSQL("INSERT OR IGNORE INTO core_preference_candidate_terms(image_id,domain,term) VALUES(?,?,?)",
@@ -8352,10 +8352,12 @@ object StandaloneRuntime {
      * Review. Never parses captions, treats an abstention as zero, or fetches
      * pixels. The selected Analysis evidence is pinned to the exact original. */
     private fun currentPreferenceSuggestion(context:Context,db:SQLiteDatabase,imageId:Int,uri:String,
-                                            owner:OwnerRatingRead,verifySelection:Boolean=true):FusionPreferenceReview.Suggested? {
+                                            owner:OwnerRatingRead,verifySelection:Boolean=true,allowProvisional:Boolean=false):FusionPreferenceReview.Suggested? {
         preferenceWork(db,imageId,uri)?.let{work->
-            CorePreferenceEvidence.port?.prediction(work)?.takeIf{it.confidence>=0.5}?.let{estimate->
-                val uncertainty=estimate.calibrationCohorts?.let{"calibrated confidence · $it independent prior outcomes"}?:"model confidence"
+            val forecast=CorePreferenceEvidence.port?.let{if(allowProvisional)it.predictionDisplay(work)else it.prediction(work)}
+            forecast?.takeIf{!it.provisional&&it.confidence>=0.5||allowProvisional&&it.provisional}?.let{estimate->
+                val uncertainty=if(estimate.provisional)"provisional cross-cohort confidence"
+                    else estimate.calibrationCohorts?.let{"calibrated confidence · $it independent prior outcomes"}?:"model confidence"
                 return FusionPreferenceReview.Suggested(estimate.score,
                     "Suggested personal rating: ${estimate.score}/100 · ${estimate.examples} independent examples · ${(estimate.displayedConfidence*100).toInt()}% $uncertainty",
                     50,estimate.examples,0,estimate.confidence,"owner-preference:${estimate.revision}")

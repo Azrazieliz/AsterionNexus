@@ -1,0 +1,133 @@
+package com.asterion.nexus
+
+import org.json.JSONObject
+
+/**
+ * Exact source-grounded, self-supervised curriculum over two adjacent
+ * presentation windows. Train actual Writer planning/realization/repair
+ * components on varied transition tasks rather than one constant lesson
+ * per book. These observations concern literal organization, not what a
+ * fictional character actually believes or what a human author intended.
+ *
+ * The native acquisition reconstructs this curriculum before learning.
+ * No generated passage or predicted owner preference is used as truth.
+ */
+internal object NexusWritingNarrativeLesson {
+    private val p=NexusCorpusProtocol
+    const val SCHEMA="nexus.writing-library-derived-course/2"
+    const val BOUNDARY="Source-derived transition and masked span studies v2;"
+
+    // Exact runs separated by a small, shared punctuation/whitespace wire.
+    // These are surface fragments, not claims about entities or tokenized
+    // meanings. Unsegmented scripts remain eligible without a dictionary.
+    private val separators=" .,!?:;()[]{}<>\"'\\/|\t\r\n—–…、。！？：；「」『』（）"
+    private fun runs(text:String):List<String>{
+        val result=ArrayList<String>();var start=0;var index=0
+        while(index<text.length){
+            val cp=text.codePointAt(index);val next=index+Character.charCount(cp)
+            if(cp<=0xFFFF&&cp.toChar() in separators){
+                if(index>start)result.add(text.substring(start,index))
+                start=next
+            }
+            index=next
+        }
+        if(index>start)result.add(text.substring(start,index))
+        return result
+    }
+    private fun clip(text:String,tail:Boolean=false):String {
+        // Fit a cue in the existing 256-byte context, not a document cap.
+        var value=text
+        while(p.utf8(value).size>16){
+            value=if(tail)value.substring(Character.charCount(value.codePointAt(0)))
+                else value.substring(0,value.length-Character.charCount(value.codePointBefore(value.length)))
+        }
+        return value
+    }
+    private fun common(left:List<String>,right:List<String>)=left.distinct().filter{it in right}
+    private fun terminal(text:String):String=when(text.codePointBefore(text.length)){
+        '?'.code,0xff1f->"question-mark"
+        '!'.code,0xff01->"exclamation-mark"
+        '.'.code,0x3002->"period"
+        '…'.code->"ellipsis"
+        '"'.code,0x201d,0x300d,0x300f->"closing-quote"
+        else->"open-fragment"
+    }
+    private fun form(text:String)=runs(text).size
+    /** Selection is by rarity of actually observed transition topology.
+     * No invented genre or relevance label. It is only the order in which
+     * independent exact source regions are taught. */
+    fun family(row:JSONObject):String{
+        val a=row.getString("first");val z=row.getString("second")
+        val x=runs(a);val y=runs(z)
+        val repeated=common(x,y).size
+        val ratio=if(y.isEmpty())0 else (4L*repeated/y.distinct().size).toInt()
+        return "${terminal(a)}:${terminal(z)}:${form(a).compareTo(form(z))}:$ratio"
+    }
+    fun information(row:JSONObject):Int{
+        val x=runs(row.getString("first"));val y=runs(row.getString("second"))
+        // Exact rare overlap and new runs both make a useful contrast;
+        // repeated boilerplate contributes no additional diversity.
+        return (x+y).distinct().size+2*common(x,y).size
+    }
+    private fun quote(literal:String):String=buildString{
+        append('"')
+        for(ch in literal){if(ch=='"'||ch=='\\')append('\\');append(ch)}
+        append('"')
+    }
+    /**
+     * Supervise the actual parser's wire prefix and exact scalar-literal
+     * correspondence, then stop BEFORE the unknown claim list. Its tokens
+     * and target mask are independent of discourse-revision targets.
+     * Do not teach empty claims, invented relations, a speaker or modality.
+     */
+    fun parserPrefix(literal:String):String="{\"clauses\":[{\"span\":{\"start\":0,\"end\":${literal.codePointCount(0,literal.length)},\"text\":${quote(literal)}},\"claims\":"
+    private fun damaged(literal:String,prior:String,ordinal:Int):String{
+        val n=literal.codePointCount(0,literal.length)
+        val middle=literal.offsetByCodePoints(0,n/2)
+        val a=literal.substring(0,middle);val b=literal.substring(middle)
+        val proposal=when(ordinal%3){
+            0->b+a
+            1->a+"[gap]"
+            else->clip(prior,true)+b
+        }
+        return if(proposal!=literal&&proposal.isNotBlank())proposal else "[gap]"+literal
+    }
+
+    /** Four role documents. The Narrative record has an additional exact
+     * partial-parser target. No literal is copied to another source or
+     * normalized in the evidence; only the derived exercises use these cues. */
+    fun documents(rows:List<JSONObject>):List<String>{
+        val roles=List(4){mutableListOf<String>()}
+        rows.forEachIndexed{i,row->
+            val a=row.getString("first");val z=row.getString("second")
+            val x=runs(a);val y=runs(z);val repeated=common(x,y)
+            val repeatCue=repeated.maxByOrNull{p.utf8(it).size}?.let{clip(it)}?:""
+            val first=clip(y.firstOrNull()?:z);val last=clip(y.lastOrNull()?:z,true)
+            val previous=clip(x.lastOrNull()?:a,true)
+            val nextNew=y.firstOrNull{it !in x}?.let{clip(it)}?:""
+            val overlap=if(repeated.isEmpty())"no exact shared runs" else "repeat [$repeatCue]"
+            val lead="Continue from [$a]. Plan the next presentation."
+            // Extractive plans learn variable transition structures, not a
+            // constant response or a human-asserted plot summary.
+            val plan="Transition [$previous] to [$first]; $overlap; ending ${terminal(z)}."
+            val revised="Next [$first] toward [$last]; shared ${repeated.size}; new ${y.distinct().count{it !in x}} [$nextNew]; ${z.codePointCount(0,z.length)} scalars; ${terminal(z)}."
+            // The same query template is used for all three labels. Its
+            // truth changes with the actual shown order, or with an omitted
+            // premise, not with a label-associated fixed phrase.
+            val withheld=i%3==2
+            val premise=if(withheld)"Observed complete span [$a]; other complete spans and their locations are unspecified."
+                else "Observed complete earlier span [$a], later span [$z]; other complete spans are unspecified."
+            val (statement,label)=when(i%3){
+                0->"Complete span [$a] precedes complete span [$z]." to "entailed"
+                1->"Complete span [$z] precedes complete span [$a]." to "contradicted"
+                else->"Complete span [$a] precedes complete span [$z]." to "unknown"
+            }
+            roles[0].addAll(listOf(lead,z))
+            roles[1].addAll(listOf(lead,plan,revised,parserPrefix(z)))
+            roles[2].addAll(listOf(premise,statement,label))
+            roles[3].addAll(listOf(damaged(z,a,i),z,"[$a] then [$z]"))
+        }
+        require(roles.flatten().all{p.utf8(it).size<=254&&it.isNotBlank()})
+        return roles.map{it.joinToString("\n")}
+    }
+}

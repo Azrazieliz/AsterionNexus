@@ -12,6 +12,7 @@ use std::sync::atomic::AtomicBool;
 #[path="native_attribute_projection.rs"]mod attribute_projection;
 #[path="native_attribute_aperture.rs"]mod attribute_aperture;
 #[path="native_attribute_identity_transfer.rs"]mod attribute_identity_transfer;
+#[path="native_ordinary_motifs.rs"]pub(crate) mod ordinary_motifs;
 #[path="native_attribute_factor_transfer.rs"]mod attribute_factor_transfer;
 #[path="native_scene_composition.rs"]mod scene_composition;
 #[path="native_reviewed_association.rs"]mod reviewed_association;

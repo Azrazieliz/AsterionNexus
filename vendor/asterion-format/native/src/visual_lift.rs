@@ -191,6 +191,12 @@ pub(crate) fn matched_chromatic(predictor:&ChromaticPredictor,values:&[Value],pa
     Ok(ChromaticCorrection{high,observed,changed})
 }
 pub(crate) fn fit(rows:&[Value],indices:impl Iterator<Item=usize>,prior:Option<&Predictor>,b:&mut Budget<'_>)->Result<(Option<Predictor>,Value)>{
+    let indices=indices.collect::<Vec<_>>();
+    // The designated final source is a real, separate control. Missing
+    // moments cannot silently promote the previous teaching source to it.
+    if indices.last().is_none_or(|&i|rows[i].get("lift").is_none()){
+        return Ok((prior.cloned(),json!({"state":"heldout-moments-unavailable","directions":[],"distinct":0})))
+    }
     let mut studies=Vec::<Moments>::new();
     for index in indices{
         if let Some(m)=rows[index].get("lift"){
@@ -212,6 +218,9 @@ pub(crate) fn opponent(rgb:[f64;3])->[f64;2]{[(rgb[0]-rgb[1]+1.)*0.5,(rgb[2]-rgb
 /// same held-out law selection and retained operator non-regression as
 /// luminance; older sources never supply fabricated chromatic statistics.
 pub(crate) fn fit_chromatic(rows:&[Value],indices:&[usize],prior:Option<&ChromaticPredictor>,b:&mut Budget<'_>)->Result<(Option<ChromaticPredictor>,Value)>{
+    if indices.last().is_none_or(|&i|rows[i].get("chromaLift").is_none()){
+        return Ok((prior.cloned(),json!({"schema":CHROMATIC,"state":"heldout-moments-unavailable"})))
+    }
     let mut studies:[Vec<Moments>;2]=[Vec::new(),Vec::new()];
     for &i in indices{if let Some(raw)=rows[i].get("chromaLift"){
         b.charge(32768,0)?;let [a,z]:[Moments;2]=serde_json::from_value(raw.clone())?;studies[0].push(a);studies[1].push(z);
@@ -221,6 +230,39 @@ pub(crate) fn fit_chromatic(rows:&[Value],indices:&[usize],prior:Option<&Chromat
     let (z,zr)=fit_moments(z,prior.and_then(|p|p.opponents[1].as_ref()),b)?;
     let report=json!({"schema":CHROMATIC,"redGreen":ar,"blueGreen":zr,"actualDistinctSourceStatistics":true});
     Ok(((a.is_some()||z.is_some()).then_some(ChromaticPredictor{opponents:[a,z]}),report))
+}
+/// Earlier withheld originals never re-enter fitting. Measure a proposed
+/// kernel directly on their retained complete sufficient statistics and
+/// compare against the exact prior kernel (or the neutral unmodified law).
+pub(crate) fn retained_controls(rows:&[&Value],old:Option<&Predictor>,next:Option<&Predictor>,
+    old_color:Option<&ChromaticPredictor>,next_color:Option<&ChromaticPredictor>,b:&mut Budget<'_>)->Result<(bool,Value)>{
+    let mut safe=true;let mut records=Vec::new();
+    for row in rows{
+        b.charge(4096,0)?;let mut checks=Vec::new();
+        let mut compare=|channel:&str,raw:&Moments,old:Option<&Predictor>,next:Option<&Predictor>|->Result<()>{
+            for axis in 0..4{
+                let m=unpack(&raw[axis])?;
+                if m[6][6]<=1e-10{continue}
+                let a=old.and_then(|law|law.filters[axis]).unwrap_or([0.;6]);
+                let z=next.and_then(|law|law.filters[axis]).unwrap_or([0.;6]);
+                let prior=loss(&m,&a);let proposed=loss(&m,&z);
+                let pass=proposed.is_finite()&&proposed>=-1e-10&&proposed<=prior+1e-12;
+                safe&=pass;
+                checks.push(json!({"channel":channel,"axis":axis,"priorMse":prior,"candidateMse":proposed,"nonRegressing":pass}));
+            }
+            Ok(())
+        };
+        if let Some(raw)=row.get("lift"){
+            let m:Moments=serde_json::from_value(raw.clone())?;compare("luminance",&m,old,next)?;
+        }
+        if let Some(raw)=row.get("chromaLift"){
+            let m:[Moments;2]=serde_json::from_value(raw.clone())?;
+            for i in 0..2{compare(if i==0{"red-green"}else{"blue-green"},&m[i],
+                old_color.and_then(|v|v.opponents[i].as_ref()),next_color.and_then(|v|v.opponents[i].as_ref()))?;}
+        }
+        records.push(json!({"sha256":row["sha256"],"comparisons":checks}));
+    }
+    Ok((safe,json!(records)))
 }
 // Each full source contributes equally in the fit, and source-specific
 // validation subtracts that source's sufficient statistics rather than

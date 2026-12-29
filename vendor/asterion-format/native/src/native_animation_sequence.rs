@@ -408,6 +408,7 @@ impl NativeSession{
                 "revision":self.source.revision(),"namespace":self.source.namespace(),"travelMetricDigest":rig["directTranslationMetricDigest"],"rasterIkUsed":false,"independentMotionQualityVerified":false});
             if let Some(clock)=action_clock{
                 out["schema"]=json!(general_rig::direct_actions::SCHEMA);out["frames"]=clock["frames"].clone();out["fps"]=clock["fps"].clone();
+                out["transitionPolicy"]=json!(general_rig::direct_actions::TRANSITION);
                 out["actions"]=json!(actions.into_iter().zip(all_tracks).map(|(action,tracks)|json!({
                     "first":action.first,"end":action.end,"instruction":action.text,"tracks":tracks})).collect::<Vec<_>>());
             }else{out["tracks"]=json!(all_tracks.remove(0));}

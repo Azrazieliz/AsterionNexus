@@ -13,7 +13,8 @@ import kotlin.math.sqrt
  */
 internal class NexusCreatorCurriculum(
     private val job: String, private val profile: String,
-    private val approvalBinding: String, private val originals: Int, private val studioAcoustic:JSONObject?=null
+    private val approvalBinding: String, private val originals: Int, private val studioAcoustic:JSONObject?=null,
+    private val diverseAcoustic:Boolean=false
 ) {
     companion object {
         const val STEPS = 16
@@ -380,9 +381,14 @@ internal class NexusCreatorCurriculum(
               emit: (List<Number>, List<Number>) -> Unit) =
         checkNotNull(acoustic).capture(data, sha, count, check, emit)
 
+    internal fun requiredAcousticFrames():Long{
+        require(profile=="E06")
+        return if(studioAcoustic!=null)NexusVoiceLibraryFoundation.STUDIO_FRAMES else NexusVoiceLibraryFoundation.COMPACT_FRAMES
+    }
+
     fun voiceObserved(sha:String,frames:Long,projection:JSONObject,count:Int,check:()->Unit,read:(Long)->Float,
                       emit:(List<Number>,List<Number>)->Unit)=
-        checkNotNull(acoustic).captureObserved(sha,frames,projection,count,check,read,emit)
+        checkNotNull(acoustic).captureObserved(sha,frames,projection,count,check,read,emit,diverseAcoustic)
 
     /** Every selected original contributes at least one independently bound
      * sample. Do not silently drop unsupported inputs or invent negatives. */

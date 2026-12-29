@@ -5,6 +5,7 @@
 use super::*;
 use crate::{owned_spatial_rotation as rotation,owned_spatial_translation as travel};
 pub(crate) const SCHEMA:&str="asterion.e04-direct-learned-action-clock/1";
+pub(crate) const TRANSITION:&str="motion-scaled-ease-rejoin/1";
 #[derive(Clone)]
 pub(crate) struct Action{pub first:usize,pub end:usize,pub text:String}
 /// The actual acquired text context and actual named joint prompt prefix
@@ -61,13 +62,70 @@ pub(crate) fn clock(value:&Value,frames:usize,capacity:usize,prefix:usize)->Resu
     }
     if cursor!=frames||actions.is_empty(){return Err("E_CLOCK: actual complete authored action clock".into());}Ok(actions)
 }
-/// Joining keys changes only transitions before the next observed key, or
+/// Blend between the exact prior endpoint and the actual next learned
+/// curve. The mismatch is measured in orientation or metric-local travel;
+/// the bridge duration derives from that curve's own total movement rather
+/// than a universal transition duration. An easing blend has zero initial
+/// velocity and rejoins the acquired motion with zero blend derivative.
+fn bridge<const N:usize>(
+    keys:&[(f64,[f64;N])],previous:[f64;N],frames:usize,
+    distance:impl Fn([f64;N],[f64;N])->f64,
+    interpolate:impl Fn(&[(f64,[f64;N])],f64)->Result<[f64;N]>,
+    blend:impl Fn([f64;N],[f64;N],f64)->Result<[f64;N]>,
+    b:&mut Numeric,c:&AtomicBool)->Result<Option<(Vec<(f64,[f64;N])>,usize)>>{
+    if frames<2||keys.len()<2{return Err("E_CLOCK: actual learned action bridge extent".into());}
+    let mismatch=distance(previous,keys[0].1);
+    let path=keys.windows(2).map(|p|distance(p[0].1,p[1].1)).sum::<f64>();
+    if !mismatch.is_finite()||!path.is_finite()||mismatch<0.||path<0.{return Err("E_NUMERIC: actual local bridge movement".into());}
+    if mismatch<=1e-12{return Ok(None);}
+    let sample=1./(frames-1)as f64;
+    let end=if path>0.{(mismatch/path).clamp(sample,1.)}else{1.};
+    let frame_count=(end*(frames-1)as f64).ceil().min((frames-1)as f64)as usize;
+    let extent=keys.len().checked_add(frame_count).and_then(|n|n.checked_add(2)).ok_or("E_LIMIT: actual learned continuity keys")?;
+    let bytes=(extent as u64).checked_mul(96+(N as u64)*32).ok_or("E_LIMIT: actual learned continuity workset")?;
+    let work=(extent as u64).checked_mul(240).ok_or("E_LIMIT: actual learned continuity work")?;
+    // A real grant shortage must not discard an otherwise usable direct
+    // action. The prior endpoint-only behavior remains the truthful
+    // fallback, with no smooth-transition claim.
+    if bytes>b.max_bytes.saturating_sub(b.live_bytes)/2||work>b.max_work.saturating_sub(b.work)/2{return Ok(None);}
+    b.reserve(bytes)?;
+    let mut phases=keys.iter().filter(|(phase,_)|*phase<=end).map(|(phase,_)|*phase).collect::<Vec<_>>();
+    for step in 1..=frame_count{let t=step as f64/(frames-1)as f64;if t<end{phases.push(t);}}
+    phases.push(end);phases.sort_by(f64::total_cmp);phases.dedup_by(|a,z|*a==*z);
+    let mut result=Vec::with_capacity(extent);
+    for t in phases{
+        b.charge(240,c)?;
+        let value=if t==0.{previous}else{
+            let u=t/end;let ease=u*u*(3.-2.*u);
+            blend(previous,interpolate(keys,t)?,ease)?
+        };
+        result.push((t,value));
+    }
+    let count=result.len();
+    // The true selected source samples after the bridge remain byte-for-
+    // byte numeric values; do not smear the remainder or invent motion in
+    // channels absent from the source action.
+    result.extend(keys.iter().copied().filter(|(phase,_)|*phase>end));
+    if result.last().map(|(phase,_)|*phase)!=Some(1.)||result.windows(2).any(|p|p[0].0>=p[1].0){
+        return Err("E_CLOCK: actual learned continuity clock".into());
+    }
+    Ok(Some((result,count)))
+}
+fn rotation_distance(a:[f64;4],z:[f64;4])->f64{
+    2.*a.iter().zip(z).map(|(x,y)|x*y).sum::<f64>().abs().clamp(0.,1.).acos()
+}
+fn translation_distance(a:[f64;3],z:[f64;3])->f64{norm(sub(a,z))}
+
+/// Joining keys adapts only the measured local transition prefix, or
 /// rebases a real root's local translation to retain actual relative travel.
 /// All later acquired rotation/child-translation keys remain exact.
 pub(super) fn join(plan:&Value,frames:usize,fps:usize,roots:&BTreeSet<usize>,b:&mut Numeric,c:&AtomicBool)->Result<(Value,Value)>{
     if plan["schema"]!=SCHEMA||index(&plan["frames"])?!=frames||index(&plan["fps"])?!=fps||frames<2||fps==0{
         return Err("E_CLOCK: exact learned action clock binding".into());
     }
+    let ease=match plan.get("transitionPolicy"){
+        None=>false,Some(value)if value==TRANSITION=>true,_=>return Err("E_TYPE: actual learned action transition policy".into())
+    };
     let actions=rows(&plan["actions"])?;let mut cursor=0usize;
     let mut catalogue=BTreeMap::<(usize,String),Value>::new();
     let mut incidence=Vec::<BTreeMap<(usize,String),&Value>>::new();
@@ -90,6 +148,7 @@ pub(super) fn join(plan:&Value,frames:usize,fps:usize,roots:&BTreeSet<usize>,b:&
     }
     if cursor!=frames||catalogue.is_empty(){return Err("E_CLOCK: actual acquired whole action clock".into());}
     let mut tracks=Vec::new();let mut bridges=0usize;let mut held=0usize;let mut rebased=0usize;
+    let mut eased=0usize;let mut eased_keys=0usize;
     let denominator=(frames-1)as f64;
     for ((node,kind),joint)in catalogue{
         let mut keys=Vec::new();let mut previous_rotation=QID;let mut previous_translation=ZERO;
@@ -101,8 +160,17 @@ pub(super) fn join(plan:&Value,frames:usize,fps:usize,roots:&BTreeSet<usize>,b:&
                 let mut local=if let Some(source)=source{rotation::read_keys(&source["curve"])?}
                     else{held+=1;vec![(0.,previous_rotation),(1.,previous_rotation)]};
                 if i>0&&source.is_some(){
-                    let x=local[0].1;if (0..4).map(|k|x[k]*previous_rotation[k]).sum::<f64>().abs()<1.-1e-12{bridges+=1;}
-                    local[0].1=previous_rotation;
+                    let x=local[0].1;
+                    let mismatch=if ease{rotation_distance(x,previous_rotation)>1e-6}
+                        else{(0..4).map(|k|x[k]*previous_rotation[k]).sum::<f64>().abs()<1.-1e-12};
+                    if mismatch{
+                        bridges+=1;
+                        let proposal=if ease{b.with_live_scope(|b|bridge(&local,previous_rotation,end-first,rotation_distance,
+                            rotation::interpolate,rotation::slerp,b,c))?}else{None};
+                        if let Some((next,count))=proposal{
+                            local=next;eased+=1;eased_keys=eased_keys.checked_add(count).ok_or("E_LIMIT: actual rotation transition keys")?;
+                        }else{local[0].1=previous_rotation;}
+                    }else{local[0].1=previous_rotation;}
                 }
                 previous_rotation=local.last().unwrap().1;
                 b.reserve((local.len()as u64).checked_mul(384).ok_or("E_LIMIT: acquired rotation action keys")?)?;
@@ -117,8 +185,15 @@ pub(super) fn join(plan:&Value,frames:usize,fps:usize,roots:&BTreeSet<usize>,b:&
                         for (_,v)in &mut local{*v=add(*v,offset);}
                         local[0].1=previous_translation; // exact boundary under portable rounding
                     }else{
-                        if norm(sub(previous_translation,local[0].1))>0.{bridges+=1;}
-                        local[0].1=previous_translation;
+                        if translation_distance(previous_translation,local[0].1)>(if ease{1e-12}else{0.}){
+                            bridges+=1;
+                            let proposal=if ease{b.with_live_scope(|b|bridge(&local,previous_translation,end-first,translation_distance,
+                                |keys,t|Ok(travel::interpolate(keys,t)),
+                                |a,z,u|Ok(add(a,scale(sub(z,a),u))),b,c))?}else{None};
+                            if let Some((next,count))=proposal{
+                                local=next;eased+=1;eased_keys=eased_keys.checked_add(count).ok_or("E_LIMIT: actual translation transition keys")?;
+                            }else{local[0].1=previous_translation;}
+                        }else{local[0].1=previous_translation;}
                     }
                 }
                 previous_translation=local.last().unwrap().1;
@@ -135,9 +210,14 @@ pub(super) fn join(plan:&Value,frames:usize,fps:usize,roots:&BTreeSet<usize>,b:&
     let intervals=actions.iter().map(|a|->Result<Value>{Ok(json!({"first":a["first"],"end":a["end"],
         "instructionDigest":crate::operative::digest("e04-authored-direct-action/1",&a["instruction"])?,
         "acquiredChannels":a["tracks"].as_array().map_or(0,Vec::len)}))}).collect::<Result<Vec<_>>>()?;
-    Ok((result,json!({"schema":SCHEMA,"frames":frames,"fps":fps,"actions":intervals,
+    let mut witness=json!({"schema":SCHEMA,"frames":frames,"fps":fps,"actions":intervals,
         "continuousEndpointBridges":bridges,"heldUnobservedActionChannels":held,"rootRelativeTravelRebases":rebased,
-        "contactIndependentlyObserved":false,"inventedContactConstraints":false,"independentMotionQualityVerified":false})))
+        "contactIndependentlyObserved":false,"inventedContactConstraints":false,"independentMotionQualityVerified":false});
+    if ease{
+        witness["transitionPolicy"]=json!(TRANSITION);witness["motionScaledEaseRejoinBridges"]=json!(eased);
+        witness["easedTransitionKeys"]=json!(eased_keys);witness["endpointOnlyResourceFallbacks"]=json!(bridges-eased);
+    }
+    Ok((result,witness))
 }
 
 #[cfg(test)]mod tests{
@@ -165,6 +245,20 @@ pub(super) fn join(plan:&Value,frames:usize,fps:usize,roots:&BTreeSet<usize>,b:&
         assert_eq!(witness["contactIndependentlyObserved"],false);
         let mut malformed=plan.clone();malformed["actions"][1]["first"]=json!(5);
         assert!(join(&malformed,12,24,&BTreeSet::from([0]),&mut b,&c).is_err());Ok(())
+    }
+    #[test]fn measured_local_easing_preserves_end_and_acquired_tail_without_instantaneous_jump()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Numeric::new(1<<24,1<<24);
+        let source=[(0.,[0.,0.,0.]),(0.5,[2.,0.,0.]),(1.,[4.,0.,0.])];
+        let (actual,count)=bridge(&source,[-1.,0.,0.],21,translation_distance,
+            |keys,t|Ok(travel::interpolate(keys,t)),|a,z,t|Ok(add(a,scale(sub(z,a),t))),&mut b,&cancel)?.unwrap();
+        assert_eq!(actual[0],(0.,[-1.,0.,0.]));
+        assert!(count>2);
+        // Full path magnitude 4, prior mismatch 1 gives 1/4 bridge.
+        // At that point original path position 1 is reached.
+        assert!(actual.iter().any(|(t,v)|(*t-0.25).abs()<1e-12&&(v[0]-1.).abs()<1e-12));
+        assert!(actual.contains(&source[1])&&actual.contains(&source[2]));
+        let first=actual[1].1[0];assert!((first+1.).abs()<0.2);
+        Ok(())
     }
     #[test]fn actual_unicode_action_text_and_owner_clock_survive_joint_specific_subdivision()->Result<()>{
         let text="Walk through a gate. 空を見て。 Turn left.";

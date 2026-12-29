@@ -449,11 +449,23 @@ pub(super) fn verify(
         return Err("E_PERMISSION: signed progress required for readback".into());
     }
     let mut voice_observations=voice::ObservationMemo::reserve(request,b)?;
-    for row in request["samples"]
+    for (index,row) in request["samples"]
         .as_array()
-        .ok_or("E_TYPE: signed sample index")?
+        .ok_or("E_TYPE: signed sample index")?.iter().enumerate()
     {
         let raw = read(work, row, b)?;
+        if super::bootstrap_lower::writing_library_teacher::selected(request){
+            let records=request["proposal"]["architecture"]["source"]["libraryDerivedWriting"]["rows"].as_array()
+                .filter(|r|!r.is_empty()).ok_or("E_EVIDENCE: exact narrative source records")?.len();
+            let memory=b.limits.memory_bytes.saturating_sub(raw.len()as u64);
+            b.with_memory_cap(memory,|b|{
+                let sample=parse(&raw,b)?;
+                if sample["stage"]!=row["stage"]||sample["evidence"]!=row["evidence"]{
+                    return Err("E_INTEGRITY: narrative sample differs from signed index".into());
+                }
+                super::bootstrap_lower::writing_library_teacher::check_sample(request,index%records,&sample,b)
+            })?;
+        }
         geometry::verify(request, row, &raw, b)?;
         voice::verify_cached(request, row, &raw, &mut voice_observations,b)?;
         animation::verify(request, row, &raw, b)?;
@@ -523,6 +535,7 @@ impl Window {
                 .get(usize::try_from(ordinal)?)
                 .ok_or("E_TYPE: sample ordinal")?;
             let mut sample = read_parsed(&work,item,b)?;
+            super::bootstrap_lower::writing_library_teacher::check_sample(request,usize::try_from(ordinal)?,&sample,b)?;
             geometry::project(request, corpus, &mut sample, b)?;
             voice::project_cached(request, corpus, &mut sample, &mut voice_observations,b)?;
             if matches!(*corpus,"waveform-flow"|"performance"){

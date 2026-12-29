@@ -238,14 +238,14 @@ internal object NexusKnowledgeAutonomy {
             }
             if(domainTurn==3&&NexusOriginalCharacterDesign.runSlice(c,signal))return true
             if(domainTurn==4){
-                val turn=turns.getInt("namedTaxonomyTurn",0)%4
-                check(turns.edit().putInt("namedTaxonomyTurn",(turn+1)%4).commit())
+                val turn=turns.getInt("namedTaxonomyTurn",0)%5
+                check(turns.edit().putInt("namedTaxonomyTurn",(turn+1)%5).commit())
                 fun safe(work:()->Boolean)=try{work()}catch(cancel:OperationCanceledException){throw cancel}
                     catch(_:Exception){signal.throwIfCanceled();false}
                 val work=listOf<()->Boolean>({NexusObservedTaxonomyDiscovery.runSlice(c,signal)},
                     {NexusE08RawApertures.investigateUnlabeled(c,signal)},{NexusGroundedOpenConcepts.runSlice(c,signal)},
-                    {NexusPublicRegionHypothesis.runSlice(c,signal)})
-                if((0..3).any{safe(work[(turn+it)%4])})return true
+                    {NexusPublicRegionHypothesis.runSlice(c,signal)},{NexusOrdinaryE08Motifs.runSlice(c,signal)})
+                if(work.indices.any{safe(work[(turn+it)%work.size])})return true
             }
             if(domainTurn==5&&NexusUnknownSubjectDiscovery.runSlice(c,signal))return true
             return LocalDatabase(c).use{db->

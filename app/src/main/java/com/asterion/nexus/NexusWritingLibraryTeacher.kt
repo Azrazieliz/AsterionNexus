@@ -10,26 +10,56 @@ import org.json.JSONObject
 import java.io.File
 
 /** Full-role self-supervision made from an already verified original
- * projection, not invented author revisions or literary truth. Each
- * immutable original contributes its first eligible literal exercise;
- * ordinary byte-language acquisition continues over every original window. */
+ * projection, not invented author revisions or literary truth. Ordinary
+ * byte-language acquisition continues over every original window. A varied
+ * full-role bank samples informative transition regions from successive
+ * completed batches, and advances without waiting for the whole Library. */
 internal object NexusWritingLibraryTeacher {
     const val SCHEMA="nexus.writing-library-derived-course/1"
     private val p=NexusCorpusProtocol
-    private class Database(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-writing-library-teacher.sqlite",null,1){
+    private class Database(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-writing-library-teacher.sqlite",null,2){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE examples(account TEXT NOT NULL,sha TEXT NOT NULL,projection TEXT NOT NULL,body TEXT NOT NULL,used INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,sha))")
             db.execSQL("CREATE INDEX examples_unused ON examples(account,used,sha)")
+            transitions(db)
         }
-        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int)=error("Unknown Writing teacher evidence schema")
+        private fun transitions(db:SQLiteDatabase){
+            // Exact source-batch identity avoids counting retries twice;
+            // target and literal-pair constraints avoid redundant teaching.
+            // Consumed source bodies are released from this queue: the
+            // actual acquired course retains the exact evidence itself.
+            db.execSQL("""CREATE TABLE transitions(account TEXT NOT NULL,sha TEXT NOT NULL,projection TEXT NOT NULL,
+                batch_start INTEGER NOT NULL,target_start INTEGER NOT NULL,target_end INTEGER NOT NULL,
+                family TEXT NOT NULL,information INTEGER NOT NULL,pair TEXT NOT NULL,body TEXT,
+                used INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,sha,projection,batch_start),
+                UNIQUE(account,sha,projection,target_start),UNIQUE(account,pair))""")
+            db.execSQL("CREATE INDEX transitions_unused ON transitions(account,used,sha,target_start)")
+            db.execSQL("CREATE INDEX transitions_family ON transitions(account,family)")
+            db.execSQL("CREATE TABLE transition_families(account TEXT NOT NULL,family TEXT NOT NULL,total INTEGER NOT NULL,PRIMARY KEY(account,family))")
+            db.execSQL("""CREATE TRIGGER transition_family_added AFTER INSERT ON transitions BEGIN
+                INSERT OR IGNORE INTO transition_families VALUES(NEW.account,NEW.family,0);
+                UPDATE transition_families SET total=total+1 WHERE account=NEW.account AND family=NEW.family;
+                END""")
+            db.execSQL("CREATE TABLE legacy_transitions(account TEXT NOT NULL,sha TEXT NOT NULL,PRIMARY KEY(account,sha))")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){require(old==1&&new==2);transitions(db)}
     }
     private fun clean(s:String)=s.isNotBlank()&&s.none{it.isISOControl()||it=='\uFEFF'||it in '\u202a'..'\u202e'||it in '\u2066'..'\u2069'||it in "\u061c\u200e\u200f"}
     private fun excerpt(raw:ByteArray,tail:Boolean):Pair<String,Int>?{
         val source=String(raw,Charsets.UTF_8);if(!p.utf8(source).contentEquals(raw))return null
-        var text=(if(tail)source.substringAfterLast('\n')else source.substringBefore('\n')).trim()
-        // Each literal must fit the actual existing full-role byte context
-        // together with its paired literal and explicit exercise instruction.
-        // This is not a document-length or total training source limit.
+        // Prefer complete sentences bounded by visible source punctuation.
+        // Fall back to the exact adjoining line when no such segment fits.
+        val boundary=setOf('.','!','?','。','！','？','…','\n')
+        val ranges=ArrayList<IntRange>();var from=0
+        for(i in source.indices)if(source[i] in boundary){
+            if(i+1>from)ranges.add(from until i+1)
+            from=i+1
+        }
+        if(from<source.length)ranges.add(from until source.length)
+        val ordered=if(tail)ranges.asReversed()else ranges
+        val complete=ordered.asSequence().filter{r->source[r.last] in boundary}.map{r->source.substring(r.first,r.last+1).trim()}
+            .firstOrNull{clean(it)&&it.codePointCount(0,it.length)>=2&&p.utf8(it).size<=58}
+        var text=complete?:((if(tail)source.substringAfterLast('\n')else source.substringBefore('\n')).trim())
         while(p.utf8(text).size>58){
             if(tail){val n=Character.charCount(text.codePointAt(0));text=text.substring(n)}
             else{val n=Character.charCount(text.codePointBefore(text.length));text=text.dropLast(n)}
@@ -91,10 +121,109 @@ internal object NexusWritingLibraryTeacher {
         }
         return roles.map{it.joinToString("\n")}
     }
+    private val courseExtent get()=NexusGenesisWriting.STEPS/7
+    private fun pair(row:JSONObject)=p.digest(JSONObject().put("first",row.getString("first")).put("second",row.getString("second")))
+    private fun insert(db:SQLiteDatabase,account:String,batchStart:Long,row:JSONObject){
+        validateRow(row)
+        val src=row.getJSONObject("source")
+        // A changed projection or overlapping target from a historical
+        // bank isn't another source exercise. Keep the existing custody.
+        if(db.rawQuery("""SELECT 1 FROM transitions WHERE account=? AND sha=? AND
+            (projection!=? OR (target_start<? AND target_end>?)) LIMIT 1""",arrayOf(account,
+            src.getString("originalSha256"),src.getString("projectionSha256"),src.getLong("targetEnd").toString(),
+            src.getLong("targetStart").toString())).use{it.moveToFirst()})return
+        db.execSQL("""INSERT OR IGNORE INTO transitions(account,sha,projection,batch_start,target_start,target_end,family,information,pair,body)
+            VALUES(?,?,?,?,?,?,?,?,?,?)""",arrayOf(account,src.getString("originalSha256"),src.getString("projectionSha256"),batchStart,
+                src.getLong("targetStart"),src.getLong("targetEnd"),NexusWritingNarrativeLesson.family(row),
+                NexusWritingNarrativeLesson.information(row),pair(row),p.canonical(row)))
+    }
     fun record(c:Context,account:String,sha:String,projection:String,windows:List<NexusWritingLibrarySamples.Window>){
-        val actual=windows.firstNotNullOfOrNull{observe(it,sha,projection)}?:return
-        Database(c).use{db->db.writableDatabase.execSQL("INSERT OR IGNORE INTO examples(account,sha,projection,body) VALUES(?,?,?,?)",
-            arrayOf(account,sha,projection,p.canonical(actual)))}
+        val choices=windows.mapNotNull{observe(it,sha,projection)}
+        if(choices.isEmpty())return
+        Database(c).use{helper->val db=helper.writableDatabase;db.beginTransaction()
+            try{
+                val batch=windows.first().offset
+                val recorded=db.rawQuery("SELECT 1 FROM transitions WHERE account=? AND sha=? AND projection=? AND batch_start=?",
+                    arrayOf(account,sha,projection,batch.toString())).use{it.moveToFirst()}
+                if(!recorded){
+                    // Select a previously underrepresented literal transition
+                    // from every raw batch. All language windows already
+                    // learned; only this smaller full-role queue is retained.
+                    val scored=choices.mapNotNull{row->
+                        if(db.rawQuery("SELECT 1 FROM transitions WHERE account=? AND pair=?",arrayOf(account,pair(row))).use{it.moveToFirst()})
+                            return@mapNotNull null
+                        val family=NexusWritingNarrativeLesson.family(row)
+                        val seen=db.rawQuery("SELECT total FROM transition_families WHERE account=? AND family=?",arrayOf(account,family))
+                            .use{r->if(r.moveToFirst())r.getLong(0)else 0L}
+                        Triple(row,seen,NexusWritingNarrativeLesson.information(row))
+                    }
+                    val selected=scored.minWithOrNull(compareBy<Triple<JSONObject,Long,Int>>{it.second}
+                        .thenByDescending{it.third}.thenBy{it.first.getJSONObject("source").getLong("targetStart")})?.first
+                    // Do not fill the phone merely to queue redundant
+                    // extractive lessons while an incumbent awaits review.
+                    // Actual source language remains acquired regardless.
+                    if(selected!=null&&NexusPhoneBudget.spendable(c.noBackupFilesDir)>p.utf8(p.canonical(selected)).size.toLong()*16)
+                        insert(db,account,batch,selected)
+                }
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+    }
+    /** The old single-region bank remains intact, including old completed
+     * courses. Reuse its exact already authenticated examples at most once
+     * for the new, distinct role objective, without fetching the work. */
+    private fun migrate(c:Context,account:String){
+        Database(c).use{helper->val db=helper.writableDatabase;db.beginTransaction()
+            try{
+                val old=db.rawQuery("""SELECT e.sha,e.body FROM examples e WHERE e.account=?
+                    AND NOT EXISTS(SELECT 1 FROM legacy_transitions m WHERE m.account=e.account AND m.sha=e.sha)
+                    ORDER BY e.sha LIMIT ?""",arrayOf(account,courseExtent.toString())).use{r->
+                    buildList{while(r.moveToNext())add(r.getString(0) to JSONObject(r.getString(1)))}
+                }
+                for((sha,row) in old){
+                    insert(db,account,row.getJSONObject("source").getLong("targetStart"),row)
+                    db.execSQL("INSERT OR IGNORE INTO legacy_transitions VALUES(?,?)",arrayOf(account,sha))
+                }
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+    }
+    /** Work-balanced selection, then other nonoverlapping exact regions
+     * if there are fewer works than the actual native course can hold.
+     * Each source gets at most one row in the first round, never claiming
+     * same-work regions are independent held-out books. */
+    private fun rows(c:Context,account:String):List<JSONObject>{
+        return Database(c).use{helper->val db=helper.readableDatabase
+            val result=ArrayList<JSONObject>()
+            val selectedWorks=linkedSetOf<String>();val selectedPairs=linkedSetOf<String>()
+            fun takeOne(distinctWork:Boolean):JSONObject?{
+                val excluded=if(distinctWork)selectedWorks else selectedPairs
+                val field=if(distinctWork)"sha" else "pair"
+                val skip=if(excluded.isEmpty())"" else " AND $field NOT IN ("+excluded.joinToString(","){"?"}+")"
+                return db.rawQuery("""SELECT body FROM transitions WHERE account=? AND used=0 AND body IS NOT NULL$skip
+                    ORDER BY target_start,sha LIMIT 1""",(listOf(account)+excluded).toTypedArray()).use{r->
+                    if(r.moveToFirst())JSONObject(r.getString(0))else null
+                }
+            }
+            repeat(courseExtent){
+                val row=takeOne(true)?:takeOne(false)?:return@use result
+                val source=row.getJSONObject("source")
+                selectedWorks.add(source.getString("originalSha256"));selectedPairs.add(pair(row));result.add(row)
+            }
+            result
+        }
+    }
+    private fun readyCourse(c:Context,account:String)=Database(c).use{helper->helper.readableDatabase.rawQuery(
+        "SELECT 1 FROM transitions WHERE account=? AND used=0 LIMIT 1 OFFSET ?",arrayOf(account,(courseExtent-1).toString())).use{it.moveToFirst()}}
+    private fun reviewerPending(c:Context):Boolean{
+        val acquired=NexusIntegratedExecutables.acquisition(c,"E07")
+        val incumbent=NexusIntegratedExecutables.operationalJournal(c,"E07")
+        return NexusIntegratedExecutables.candidates(c,"E07").isNotEmpty()||acquired!=null&&
+            incumbent?.optString("checkpointSha256")!=acquired.optString("checkpointSha256")
+    }
+    internal fun ready(c:Context,account:String):Boolean{
+        if(state(c,account).baseFile.isFile)return true
+        return NexusArtworkPartitions.writingHead(c,account)!=null&&readyCourse(c,account)&&!reviewerPending(c)
     }
     private fun state(c:Context,account:String):AtomicFile{
         require(p.uuid.matches(account))
@@ -103,11 +232,28 @@ internal object NexusWritingLibraryTeacher {
         return AtomicFile(File(dir,"$account.signed"))
     }
     internal fun verify(proof:JSONObject):List<String>{
-        require(proof.getString("schema")==SCHEMA&&p.uuid.matches(proof.getString("account"))&&
+        val schema=proof.getString("schema")
+        require(schema in setOf(SCHEMA,NexusWritingNarrativeLesson.SCHEMA)&&p.uuid.matches(proof.getString("account"))&&
             p.sha.matches(proof.getString("approval"))&&p.sha.matches(proof.getJSONObject("foundation").getString("checkpointSha256")))
         val raw=proof.getJSONArray("rows");val rows=(0 until raw.length()).map(raw::getJSONObject)
-        require(rows.map{it.getJSONObject("source").getString("originalSha256")}.distinct().size==rows.size)
-        return documents(rows)
+        require(rows.size in 1..courseExtent)
+        if(schema==SCHEMA){
+            require(rows.map{it.getJSONObject("source").getString("originalSha256")}.distinct().size==rows.size)
+            return documents(rows)
+        }
+        rows.forEach{row->
+            validateRow(row)
+            require(p.utf8(row.getString("prefix")).size<=NexusWritingLibrarySamples.PREFIX-2&&
+                p.utf8(row.getString("target")).size<=NexusWritingLibrarySamples.TARGET-2&&
+                p.utf8(row.getString("first")).size<=58&&p.utf8(row.getString("second")).size<=58)
+        }
+        require(rows.map(::pair).distinct().size==rows.size)
+        val byRoot=rows.map{it.getJSONObject("source")}.groupBy{it.getString("originalSha256")}
+        for(region in byRoot.values){
+            require(region.map{it.getString("projectionSha256")}.distinct().size==1)
+            require(region.sortedBy{it.getLong("targetStart")}.zipWithNext().all{(a,z)->a.getLong("targetEnd")<=z.getLong("targetStart")})
+        }
+        return NexusWritingNarrativeLesson.documents(rows)
     }
     internal fun requireLive(c:Context,proof:JSONObject,signal:CancellationSignal){
         signal.throwIfCanceled();verify(proof)
@@ -116,6 +262,9 @@ internal object NexusWritingLibraryTeacher {
         require(p.digest(consent)==proof.getString("approval"))
         val current=NexusLibraryNativeTraining.exactSource(account,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
         require(current?.account==account){"The approved Writing Library changed."}
+        val originals=proof.getJSONArray("rows").let{a->(0 until a.length()).map{a.getJSONObject(it).getJSONObject("source").getString("originalSha256")}.toSet()}
+        NexusVisualLessonVault.enforceBoundaries(c,originals,emptySet(),signal)
+        NexusCreatorPersonalVault.enforceBoundaries(c,originals,emptySet(),signal)
     }
     /** The original full-role wire is an ordinary bounded teaching course.
      * Number of courses is not capped: unstudied exact sources remain in
@@ -128,30 +277,25 @@ internal object NexusWritingLibraryTeacher {
             // Do not replace an unreviewed full Writer or abandon its
             // distinct acquired parameters by automatically starting over.
             val acquired=NexusIntegratedExecutables.acquisition(c,"E07")
-            val incumbent=NexusIntegratedExecutables.operationalJournal(c,"E07")
-            if(NexusIntegratedExecutables.candidates(c,"E07").isNotEmpty()||acquired!=null&&
-                incumbent?.optString("checkpointSha256")!=acquired.optString("checkpointSha256"))
+            if(reviewerPending(c))
                 return NexusWritingTraining.Status("The learned Writer is awaiting independent review.",review=true)
             val foundation=NexusArtworkPartitions.writingHead(c,account)
                 ?:return NexusWritingTraining.Status("Waiting for the acquired Library language foundation.")
             val consent=checkNotNull(NexusArtworkTrainingSetup.writingConsent(c,account))
-            // Exact native full-role course has seven roles and STEPS visits.
-            val courseExtent=NexusGenesisWriting.STEPS/7
-            fun unused()=Database(c).use{helper->helper.readableDatabase.rawQuery(
-                "SELECT body FROM examples WHERE account=? AND used=0 ORDER BY sha LIMIT ?",arrayOf(account,courseExtent.toString())).use{r->
-                buildList{while(r.moveToNext())add(JSONObject(r.getString(0)))}
-            }}
-            var rows=unused()
+            // The actual 28-step native course has seven roles, four
+            // aligned records. Independent course revisions are unbounded;
+            // a single book need not wait for another hundreds of thousands.
+            var rows=rows(c,account)
+            if(rows.size<courseExtent){
+                migrate(c,account);rows=rows(c,account)
+            }
             if(rows.isEmpty()){
-                // Old installations may already have completed their raw
-                // pass. Reopen the already authenticated source pages, not
-                // another remote transfer or repeated language training.
                 val recovered=try{NexusCreatorTraining.retainedWritingTeacher(c,foundation,signal)}catch(stop:android.os.OperationCanceledException){throw stop}catch(_:Exception){null}
                 recovered?.let{record(c,account,it.first,it.second,it.third)}
-                rows=unused()
+                rows=rows(c,account)
             }
             if(rows.isEmpty())return NexusWritingTraining.Status("Library language and available derived Writing exercises are current. Professional qualification remains independent.")
-            val proof=JSONObject().put("schema",SCHEMA).put("account",account).put("approval",p.digest(consent))
+            val proof=JSONObject().put("schema",NexusWritingNarrativeLesson.SCHEMA).put("account",account).put("approval",p.digest(consent))
                 .put("foundation",foundation).put("rows",JSONArray(rows))
             val texts=verify(proof)
             val refs=NexusPrivateWritingOriginals.saveDerivedLesson(c,texts,signal).map{it.uri}
@@ -171,8 +315,12 @@ internal object NexusWritingLibraryTeacher {
             val proof=checkNotNull(selection.libraryTeacher)
             val rows=proof.getJSONArray("rows")
             Database(c).use{helper->val db=helper.writableDatabase;db.beginTransaction()
-                try{for(i in 0 until rows.length())db.execSQL("UPDATE examples SET used=1 WHERE account=? AND sha=?",
-                    arrayOf(account,rows.getJSONObject(i).getJSONObject("source").getString("originalSha256")))
+                try{for(i in 0 until rows.length()){
+                    val row=rows.getJSONObject(i)
+                    if(proof.getString("schema")==SCHEMA)
+                        db.execSQL("UPDATE examples SET used=1 WHERE account=? AND sha=?",arrayOf(account,row.getJSONObject("source").getString("originalSha256")))
+                    else db.execSQL("UPDATE transitions SET used=1,body=NULL WHERE account=? AND pair=?",arrayOf(account,pair(row)))
+                }
                     db.setTransactionSuccessful()
                 }finally{db.endTransaction()}
             }

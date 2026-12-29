@@ -16,6 +16,7 @@ import kotlin.math.min
  * compressed originals use the existing private decoder, never the network. */
 internal object NexusVoiceAcousticInput {
     const val RATE=48_000
+    internal class ShortOriginal(val frames:Long,val required:Long):IllegalArgumentException("The verified acoustic original has only $frames of $required required observed frames")
     private val p=NexusCorpusProtocol
     internal fun projectedFrames(frames:Long,rate:Int):Long{
         require(frames>0&&rate in 8000..192000)
@@ -73,6 +74,13 @@ internal object NexusVoiceAcousticInput {
             val layout=directly?:checkNotNull(format(pcm))
             require(layout.channels in 1..64&&layout.rate in 8000..192000){"The actual acoustic layout is unsupported by this component."}
             val frames=projectedFrames(layout.frames,layout.rate)
+            val required=course.requiredAcousticFrames()
+            if(frames<required){
+                // Permanent incompatibility is recorded only for an exact
+                // decoded clock, never for a missing or failed download.
+                current();require(NexusOriginalStore.matches(original,bytes,sha){signal.throwIfCanceled()})
+                throw ShortOriginal(frames,required)
+            }
             val projection=JSONObject().put("schema","nexus.voice-acoustic-observation/1")
                 .put("originalSha256",sha).put("originalBytes",bytes)
                 .put("decodedSha256",if(temporary==null)sha else hash(pcm,signal))

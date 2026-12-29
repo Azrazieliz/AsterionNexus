@@ -22,7 +22,7 @@ pub(crate) fn numeric_enabled(profile:&Value)->bool{
 }
 
 fn literal(v:&Value)->Option<&str>{v.as_str().map(str::trim).filter(|v|!v.is_empty()&&!v.chars().any(char::is_control))}
-fn whole(observation:&Value)->bool{
+pub(super) fn whole(observation:&Value)->bool{
     let w=&observation["window"];
     if w["start"]!=json!([0,0,0]){return false;}
     if observation["artworkScale"]=="overview"&&observation["nativeWindowPreserved"]==false&&w["coordinateSystem"]=="whole-original-aspect-preserving-projection"{

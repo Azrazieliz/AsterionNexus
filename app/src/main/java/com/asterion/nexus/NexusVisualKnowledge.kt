@@ -790,7 +790,7 @@ internal object NexusVisualKnowledge {
      * projection and K03 study source lowering in production and review.
      * No independent target passes through this function. */
     internal fun surveyInputs(c:Context,pin:NexusPrivateReviewSource.Binding,type:String,originals:JSONArray,bank:JSONArray,
-                              uris:List<Uri>,signal:CancellationSignal,review:Boolean,signedDigests:List<String>?=null,progress:(String)->Unit){
+                              uris:List<Uri>,signal:CancellationSignal,review:Boolean,signedDigests:List<String>?=null,reserveLatestStyleControl:Boolean=false,progress:(String)->Unit){
         require(signedDigests==null||signedDigests.size==uris.size)
         require((pin.profile=="E09"&&pin.kind=="integrated"||pin.kind=="knowledge"&&pin.profile==type)&&type in setOf("K01","K02","K03","K04"))
         require(!review||pin.kind=="integrated")
@@ -818,7 +818,12 @@ internal object NexusVisualKnowledge {
         // views for the small acquired head. Every new work contributes
         // to the separate original-resolution mechanism.
         val size=if(type=="K02")2 else 1
+        require(!reserveLatestStyleControl||type=="K04"&&uris.isNotEmpty())
         for(index in NexusSurveyCapacity.wholeViews(bank,first,size,originals.length(),signal)){
+            // In a successor, the old whole-view control stays frozen.
+            // Today's untouched full-resolution style control must not
+            // enter that coarse fitting head through the projection path.
+            if(reserveLatestStyleControl&&index==bank.length()-1)continue
             signal.throwIfCanceled()
             val survey=bank.getJSONObject(index)
             val key=survey.getString("sha256")
@@ -1114,7 +1119,7 @@ internal object NexusVisualKnowledge {
             // regional bank. Preserve their exact derived observations in the
             // separately verified comparison for later predecessor checks.
             val teach=independentCharacter.indices.filter{independentCharacter[it].getString("characterStudyRole")==NexusCharacterVariationStudy.TEACHING}
-            surveyInputs(c,creator.binding,type,originals,bank,teach.map(uris::get),signal,false,teach.map{independentCharacter[it].getString("sha")},progress)
+            surveyInputs(c,creator.binding,type,originals,bank,teach.map(uris::get),signal,false,teach.map{independentCharacter[it].getString("sha")},progress=progress)
             val controls=independentCharacter.indices.filter{it !in teach}
             NexusSurveyCapacity.check(c,type,creator.admission,controls.size.toLong(),signal)
             readStudy(c,creator.binding,signal){session->for(i in controls){
@@ -1128,7 +1133,7 @@ internal object NexusVisualKnowledge {
             }}
         }else if(scalable&&uris.isNotEmpty()){
             surveyInputs(c,creator.binding,type,originals,bank,uris,signal,false,
-                exactOriginals?:signedCreator?.task?.originals?.map{it.sha},progress)
+                exactOriginals?:signedCreator?.task?.originals?.map{it.sha},reserveLatestStyleControl=type=="K04"&&independent&&previous!=null,progress=progress)
         }else for((i,uri) in uris.withIndex()){
             if(type=="K06"&&i%8==0)NexusPhoneBudget.ready(c,signal)
             progress("Reading original ${i+1} of ${uris.size}")
@@ -1191,6 +1196,8 @@ internal object NexusVisualKnowledge {
             request.put("motionRegions",regions).put("motionTransport","exact-hex/1")
         }
         if(bank.length()>0)request.put("surveys",bank)
+        if(type=="K04"&&(autonomousStudy?.has("libraryStyle")==true||prior?.optJSONObject("autonomousStudy")?.has("libraryStyle")==true))
+            request.put("ordinaryLibraryStyleStudy",true)
         if(independentCharacter!=null)request.put("characterStudyEvidence",JSONArray(independentCharacter)).put("characterStudyControls",characterControls)
 
         if(meshes.length()>0)request.put("meshes",meshes)

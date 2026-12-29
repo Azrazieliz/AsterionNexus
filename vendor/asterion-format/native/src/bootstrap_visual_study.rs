@@ -935,7 +935,7 @@ impl NativeSession{
             report["previousChannelMAE"]=json!(baseline);
         }
         if let Some(bank)=q.get("surveys"){
-            let (field,study)=crate::visual_field::fit(bank,profile,&q["predecessor"],b)?;
+            let (field,study)=crate::visual_field::fit(bank,profile,&q["predecessor"],&previous_study,b)?;
             report["survey"]=study;
             structure.field=field;
             if profile=="K02"{
@@ -1020,6 +1020,10 @@ impl NativeSession{
             report["proportions"]=assessment;
             rule["fields"]["proportions"]=json!({"op":"const","value":law});
         }
+        if q["ordinaryLibraryStyleStudy"]==true||previous_study["evaluation"]["ordinaryLibraryStyleStudy"]==true{
+            if profile!="K04"{return Err("E_SCOPE: ordinary Library style study is K04 only".into())}
+            report["ordinaryLibraryStyleStudy"]=json!(true);
+        }
         report["contextWindows"]=json!(coverage);
         if independent{
             if report.get("briefAffinity").is_some(){report["briefAffinity"]=Value::Null;}
@@ -1028,6 +1032,11 @@ impl NativeSession{
                 let z=report["composedChannelMAE"].as_array();
                 a.zip(z).is_none_or(|(a,z)|a.iter().zip(z).all(|(a,z)|z.as_f64().zip(a.as_f64())
                     .is_some_and(|(z,a)|z<=a+1./255.)))
+            }else if profile=="K04"&&report["survey"]["styleDetailPartition"].is_object(){
+                let partition=&report["survey"]["styleDetailPartition"];
+                let ordinary=q["ordinaryLibraryStyleStudy"]==true||previous_study["evaluation"]["ordinaryLibraryStyleStudy"]==true;
+                partition["newDistinctControl"]==true&&partition["earlierControlsNonRegressed"]==true&&
+                    (!ordinary||partition["newControlImproved"]==true)
             }else{profile!="K01"};
             report["independentEvolution"]=json!({"domain":profile,"parent":self.source.revision(),
                 "scope":"measured-domain-refit","purposeAffinity":"not-remeasured",

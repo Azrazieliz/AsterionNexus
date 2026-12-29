@@ -104,7 +104,10 @@ internal data class NexusArtworkPlan(val candidates:Int=3,val steps:Int?=null,va
         // local fine construction preserve the observed hierarchy and avoid
         // rewarding indiscriminate sharpening or contrast increases.
         if(clip!=0 && (phase==Phase.FINAL_COHERENCE || abs(a.getDouble("saturationBoundary")-b.getDouble("saturationBoundary"))>0.03))return clip>0
-        return false
+        // Compare genuinely observed explicit ordinary composition controls
+        // only after required identity, geometry, material and existing
+        // defect criteria are tied. A technical match is not artistry.
+        return NexusArtworkCompositionControls.prefers(a,b)
     }
     fun improvesObservedIdentity(before:JSONObject,after:JSONObject):Boolean{
         fun residuals(row:JSONObject):Map<String,Double>{

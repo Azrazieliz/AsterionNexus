@@ -167,25 +167,30 @@ internal object NexusPreferenceEvidence {
         NexusPreferencePredictionJournal.remember(c,work,estimate)
         val adjustment=NexusPreferencePredictionJournal.attenuation(c,work.domain,estimate)
         val confidence=estimate.confidence*(adjustment?.factor?:1.0)
-        val label=if(adjustment==null)"model confidence" else "calibrated confidence · ${adjustment.cohorts} independent prior outcomes"
+        val label=if(estimate.family==NexusPersonalUnderstanding.PROVISIONAL_FAMILY)"provisional cross-cohort confidence"
+            else if(adjustment==null)"model confidence" else "calibrated confidence · ${adjustment.cohorts} independent prior outcomes"
         return "Suggested personal rating: ${estimate.rating}/100 · ${estimate.support} independent examples · ${(confidence*100).toInt()}% $label"
     }
     @JvmStatic fun nudge(c:Context){if(c.applicationContext is android.app.Application)runCatching{NexusInitiativeWorker.nudge(c,"evidence")}}
     fun install(context:Context){
         val c=context.applicationContext
         CorePreferenceEvidence.port=object:CorePreferenceEvidence.Port{
-            override fun prediction(work:CorePreferenceEvidence.Work):CorePreferenceEvidence.Prediction?{
+            override fun prediction(work:CorePreferenceEvidence.Work):CorePreferenceEvidence.Prediction?=prediction(work,false)
+            override fun predictionDisplay(work:CorePreferenceEvidence.Work):CorePreferenceEvidence.Prediction?=prediction(work,true)
+            private fun prediction(work:CorePreferenceEvidence.Work,display:Boolean):CorePreferenceEvidence.Prediction?{
                 val actual=reconcile(c,descriptorObservation(c,work.sha,work))
                 val estimate=NexusPersonalUnderstanding.predict(c,actual)?:return null
-                if(estimate.confidence>=0.5)NexusPreferencePredictionJournal.remember(c,actual,estimate)
+                val provisional=estimate.family==NexusPersonalUnderstanding.PROVISIONAL_FAMILY
+                if(estimate.confidence>=0.5||display&&provisional)NexusPreferencePredictionJournal.remember(c,actual,estimate)
                 val calibration=NexusPreferencePredictionJournal.attenuation(c,actual.domain,estimate)
                 return CorePreferenceEvidence.Prediction(estimate.rating,estimate.confidence,estimate.support,
-                    estimate.revision,estimate.confidence*(calibration?.factor?:1.0),calibration?.cohorts)
+                    estimate.revision,estimate.confidence*(calibration?.factor?:1.0),calibration?.cohorts,provisional)
             }
             override fun projection(work:CorePreferenceEvidence.Work):CorePreferenceEvidence.Projection{
                 val actual=reconcile(c,descriptorObservation(c,work.sha,work))
                 val prediction=NexusPersonalUnderstanding.predict(c,actual)?.let{
-                    CorePreferenceEvidence.Prediction(it.rating,it.confidence,it.support,it.revision)
+                    CorePreferenceEvidence.Prediction(it.rating,it.confidence,it.support,it.revision,
+                        provisional=it.family==NexusPersonalUnderstanding.PROVISIONAL_FAMILY)
                 }
                 return CorePreferenceEvidence.Projection(actual.domain.lowercase(java.util.Locale.ROOT),
                     NexusPersonalUnderstanding.dependencyTerms(c,actual),prediction)
@@ -386,7 +391,7 @@ internal object NexusPreferenceEvidence {
      * rating or enlarging the independent numerical calibration population. */
     fun studyAllowed(c:Context,work:NexusPersonalUnderstanding.Work,space:String?=null,revision:String?=null):Boolean =
         NexusPersonalUnderstanding.ownerRating(c,work)!=null||NexusPersonalUnderstanding.hasActiveExactComparison(c,work)||
-            NexusPersonalUnderstanding.hasActiveExactFeature(c,work)||NexusPersonalUnderstanding.ratedSupport(c,work.domain,space,revision)>=8
+            NexusPersonalUnderstanding.hasActiveExactFeature(c,work)||NexusPersonalUnderstanding.studyPopulationReady(c,work.domain,space,revision)
 
     fun literaryStudyAllowed(c:Context,sha:String):Boolean{
         val current=verifiedLibraryDescriptor(c,sha)?:return false

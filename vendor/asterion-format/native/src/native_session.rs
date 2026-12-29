@@ -39,6 +39,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="owned_image_resource.rs"]mod image_resource;
 #[path="native_raster_survey.rs"]mod raster_survey;
 #[path="native_canvas.rs"]mod canvas;
+pub(crate) use canvas::literal_direction::selected_training_page as artwork_literal_training_page;
 #[path="native_methodology_bound_execution.rs"]mod methodology_bound_execution;
 #[path="native_nexus_signed_task.rs"]mod nexus_signed_task;
 #[path="native_animation_sequence.rs"]mod animation_sequence;
@@ -1644,6 +1645,9 @@ impl NativeSession {
                     Some("project")=>json!({"embedding":if q["measurements"].is_array(){
                         recognition_concepts::project_measured(&q["features"],&q["regions"],&q["measurements"],&mut numerical,&cancel)?
                     }else{recognition_concepts::project(&q["features"],&q["regions"],&mut numerical,&cancel)?}}),
+                    Some("ordinaryRegionProject")=>recognition_concepts::ordinary_motifs::project(&q,&mut numerical,&cancel)?,
+                    Some("ordinaryMotifFit")=>recognition_concepts::ordinary_motifs::fit(&q,&mut numerical,&cancel)?,
+                    Some("ordinaryMotifObserve")=>recognition_concepts::ordinary_motifs::observe(&q,&mut numerical,&cancel)?,
                     Some("fit")=>{
                         let mut model=recognition_concepts::fit(&q,&mut numerical,&cancel)?;
                         model["producerNamespace"]=json!(self.source.namespace());

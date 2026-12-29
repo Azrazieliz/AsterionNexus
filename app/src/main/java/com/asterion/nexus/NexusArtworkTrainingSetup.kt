@@ -247,7 +247,8 @@ internal object NexusArtworkTrainingSetup {
                 visual.optString("independentDetailFlow")!="exact-original-independent-detail-flow/1"||
                 visual.optString("detailConditionCourse")!="exact-original-detail-coarse-condition-course/1"||
                 visual.optString("detailSemanticCondition")!="exact-reviewed-semantic-detail-conditioning/1"||
-                visual.optString("detailRadianceEndpoint")!="exact-original-highband-linear-light-opponent-endpoint/1"))
+                visual.optString("detailRadianceEndpoint")!="exact-original-highband-linear-light-opponent-endpoint/1"||
+                visual.optString("ordinaryCompositionControls")!=NexusArtworkCompositionControls.SCHEMA))
             return NexusTrainingEvidencePriority.targetedReplayCount(c,prior.job,count)
         return NexusTrainingEvidencePriority.automaticReplayCount(c,prior.job,count,!prior.targetedCourse)
     }
@@ -268,7 +269,8 @@ internal object NexusArtworkTrainingSetup {
         val selected=prior.soundCurriculum?:NexusIndependentSoundSeed.declaredTier(c)
         return selected in setOf("nexus.sound.studio.v7","nexus.sound.concert.v7","nexus.sound.symphonic.v7","nexus.sound.orchestral.v7",
             "nexus.sound.studio.v8","nexus.sound.concert.v8","nexus.sound.symphonic.v8","nexus.sound.orchestral.v8",
-            "nexus.sound.studio.v9","nexus.sound.concert.v9","nexus.sound.symphonic.v9","nexus.sound.orchestral.v9")
+            "nexus.sound.studio.v9","nexus.sound.concert.v9","nexus.sound.symphonic.v9","nexus.sound.orchestral.v9",
+            "nexus.sound.studio.v10","nexus.sound.concert.v10","nexus.sound.symphonic.v10","nexus.sound.orchestral.v10")
     }
     internal fun soundAutomaticReplayCount(c:Context,prior:Prior,count:Long,group:String?=null):Long?=
         if(soundCurriculumNeedsUpgrade(c,prior))NexusTrainingEvidencePriority.targetedReplayCount(c,prior.job,count)
@@ -576,23 +578,32 @@ internal object NexusArtworkTrainingSetup {
         if(parentRequest!=null)identity.put("incrementalParent",parentRequest)
         if(sourceTransition)identity.put("sourceEnrollmentSuccessor",bridge)
         if(labFocus!=null)identity.put("geometryLabFocus",labFocus)
+        val roleBalanced=lab==null&&labFocus==null
+        if(roleBalanced)identity.put("geometryRoleCoverage","exact-role-population-single-pass/1")
         val id=p.digest(identity);val job="geometry-"+id;val family=NexusAcquisitionReceipts.identity(seed.namespace,seed.revision,job,seed.file.name)
         if(NexusNativeAcquisitionJobs.hasTrainingHistory(c,family))return State.ALREADY_STARTED
         if(resumePrepared(c,id,identity,approved,seed.file,seed.namespace,signal))return State.PREPARED
         val trust=trust(seed.admission);val resources=trust.getJSONObject("resources");val store=trust.getLong("maximumStoreBytes");val sampleBytes=resources.getLong("memory_bytes")/4
         val logicalJournal=Math.addExact(store,parentRequest?.getString("job")?.let{parentJournalSpanBytes(c,checkNotNull(parentRevision),it,signal)}?:0L)
-        val steps=Math.multiplyExact(Math.multiplyExact(stages.maxOf{bindings.getJSONObject(it).getLong("selectionCount")},stages.size.toLong()),if(labFocus!=null)1L else 4L)
+        // An ordinary original course visits each independently admitted
+        // role's actual source population once. Previously the largest
+        // population forced smaller texture/rig roles to repeat many times.
+        // Authored local exercises and diagnosed corrective work retain
+        // their independently qualified course policy.
+        val steps=if(roleBalanced)stages.fold(0L){sum,stage->Math.addExact(sum,bindings.getJSONObject(stage).getLong("selectionCount"))}
+            else Math.multiplyExact(Math.multiplyExact(stages.maxOf{bindings.getJSONObject(it).getLong("selectionCount")},stages.size.toLong()),if(labFocus!=null)1L else 4L)
         val optimizer=seed.profile.getJSONObject("optimizer");require(optimizer.getString("kind")=="adamw")
         val rate=optimizer.getDouble("learningRate");val decay=optimizer.getDouble("weightDecay");val clip=optimizer.getDouble("gradientClip");val numericalSeed=id.take(15).toLong(16)
         fun range(v:Double)=JSONArray().put(v).put(v)
         val configuration=JSONObject().put("executionAuthorized",true).put("acquisitionAuthorized",true).put("constructionGrant",true).put("corpora",declarations).put("protectedGroups",JSONArray())
             .put("graphAcquisition",JSONObject().put("architectureLimits",domainArchitectureGrant(seed.profile,resources,store)).put("devices",JSONArray().put("native")).put(NexusTrainingAcceleration.FIELD,NexusTrainingAcceleration.MODE)
-                .put("maximumSteps",steps).put("maximumSampleBytes",sampleBytes).put("maximumStages",stages.size).put("maximumScheduleWeight",if(seed.profile.has("baseArchitectureLimits")||labFocus!=null)steps else stages.size.toLong())
+                .put("maximumSteps",steps).put("maximumSampleBytes",sampleBytes).put("maximumStages",stages.size).put("maximumScheduleWeight",if(seed.profile.has("baseArchitectureLimits")||labFocus!=null||roleBalanced)steps else stages.size.toLong())
                 .put("learningRateRange",range(rate)).put("weightDecayRange",range(decay)).put("gradientClipRange",range(clip)))
             .put("derivatives",JSONArray().put("E03")).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(maxOf(64*MIB,resources.getLong("memory_bytes")/8),store)).put("maximumJournalBytes",logicalJournal).put("acquisitionRollbackGenerations",2)
         preparationCache(configuration,store,stages.maxOf{bindings.getJSONObject(it).getLong("selectionCount")},stages.size)
         val goals=JSONObject().put("schema","asterion.e03-native-corpus-objective/1").put("corpora",corpora).put("steps",steps).put("numericalSeed",numericalSeed).put("stepsPerCheckpoint",1)
             .put("learningRate",rate).put("weightDecay",decay).put("gradientClip",clip).put("maximumSampleBytes",sampleBytes).put("device","native")
+        if(roleBalanced)goals.put("geometryRoleCoverage","exact-role-population-single-pass/1")
         val request=JSONObject().put("derivative","E03").put("namespace",target).put("identity","Geometry").put("mode","original")
             .put("architectureOperation",seed.profile.getString("architecture")).put("constructionOperation",seed.profile.getString("construction")).put("acquisitionOperation","asterion.acquire.architecture")
             .put("architectureObjective",JSONObject().put("goals",goals).put("constraints",JSONObject())).put("constructionObjective",JSONObject().put("namespace",target).put("identity","Geometry")

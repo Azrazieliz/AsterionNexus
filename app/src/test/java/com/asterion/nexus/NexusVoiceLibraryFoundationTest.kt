@@ -1,0 +1,32 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusVoiceLibraryFoundationTest{
+    @Test fun storageReservationUsesActualParameterShapes(){
+        val declarations=JSONObject().put("a",JSONObject().put("shape",JSONArray(listOf(8,16))))
+            .put("b",JSONObject().put("shape",JSONArray(listOf(5))))
+        val template=JSONObject().put("architecture",JSONObject().put("parameters",declarations))
+        assertEquals(40L*(8L*16L+5L),NexusVoiceLibraryFoundation.minimumStorage(template))
+    }
+    @Test fun exactClockThresholdsMatchTheRetainedComponentTensors(){
+        val base=NexusCreatorCurriculum("4b9b7801-45f1-4851-b2aa-e9fb6befa260","E06","b".repeat(64),1)
+        val studio=NexusCreatorCurriculum("4b9b7801-45f1-4851-b2aa-e9fb6befa260","E06","b".repeat(64),1,JSONObject())
+        assertEquals(32L,base.requiredAcousticFrames())
+        assertEquals(2L*4096+2,studio.requiredAcousticFrames())
+    }
+    @Test fun selectedPairsCoverNewAcousticPatternsInsteadOfOnlyHighLevel(){
+        // Deterministic nonmusical numeric observation, no recorded work.
+        val read:(Long)->Float={at->if(at<4000L){if(at%2L==0L)0.8f else -0.8f}
+            else if(at%2L==0L)0.06f else -0.06f}
+        val loud=NexusVoiceWindowSelection.chooseDiverse(300L,2000L,256,1,0,emptyList(),read=read)
+        val diverse=NexusVoiceWindowSelection.chooseDiverse(300L,7000L,256,1,0,listOf(loud.descriptor),read=read)
+        assertTrue(diverse.split>4000L+256L)
+        assertTrue(diverse.descriptor.rms<loud.descriptor.rms)
+        assertFalse(diverse.witness.getBoolean("claimsPhoneme"))
+        assertEquals(1,diverse.witness.getInt("priorSelectedCount"))
+    }
+}

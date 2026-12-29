@@ -22,6 +22,7 @@ const REALISTIC_PROJECTION:&str="asterion.e02-native-corpus-codec-flow/1";
 #[path="owned_artwork_flow_detail.rs"] pub(crate) mod flow_detail;
 #[path="owned_artwork_foundation.rs"] pub(crate) mod foundation;
 #[path="owned_artwork_foundation_context.rs"] pub(crate) mod foundation_context;
+#[path="owned_artwork_composition.rs"] pub(crate) mod composition;
 #[path="owned_artwork_scene_grid.rs"] pub(crate) mod scene_grid;
 #[path="owned_artwork_coarse_velocity.rs"] pub(crate) mod coarse_velocity;
 pub(crate) use coarse_velocity::fine as fine_velocity;
@@ -57,7 +58,7 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     }
     if let Some(policy)=value.get("selfSupervision"){
         let schema=if architecture["profile"]=="E02"{"asterion.e02-same-original-interventions/1"}else{"asterion.e01-same-original-interventions/1"};
-        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=24).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"|"foundationNativeContext"|"globalSceneGrid"|"preciseNumericFields"|"hierarchicalCoarseVelocity"|"hierarchicalFineVelocity"|"subjectPartitionFields"|"latentSubpixelDecoder"|"latentDetailEndpoint"|"independentDetailFlow"|"detailConditionCourse"|"detailSemanticCondition"|"detailRadianceEndpoint"))) ||
+        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=25).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"|"foundationNativeContext"|"globalSceneGrid"|"preciseNumericFields"|"hierarchicalCoarseVelocity"|"hierarchicalFineVelocity"|"subjectPartitionFields"|"latentSubpixelDecoder"|"latentDetailEndpoint"|"independentDetailFlow"|"detailConditionCourse"|"detailSemanticCondition"|"detailRadianceEndpoint"|"ordinaryCompositionControls"))) ||
             policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none()||
             policy.get("localDetail").is_some_and(|v|v!=LOCAL_DETAIL||architecture["source"]["imageProfile"].get("artworkTextureCurriculum").is_none())||
             policy.get("reviewedRegions").is_some_and(|v|v!=reviewed_regions::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
@@ -67,6 +68,8 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
             policy.get("reviewedSpatialFields").is_some_and(|v|v!=typed_observation::SPATIAL_POLICY||policy["typedObservedFields"]!=typed_observation::RELATIONAL_POLICY||policy["regions"]!=true)||
             policy.get("foundationNativeContext").is_some_and(|v|v!=foundation_context::POLICY||policy["reviewedSpatialFields"]!=typed_observation::SPATIAL_POLICY||policy["foundationEndpoint"]!=foundation::POLICY)||
             policy.get("globalSceneGrid").is_some_and(|v|v!=scene_grid::POLICY||policy["foundationNativeContext"]!=foundation_context::POLICY)||
+            policy.get("ordinaryCompositionControls").is_some_and(|v|v!=composition::POLICY||
+                policy["foundationNativeContext"]!=foundation_context::POLICY||policy["preciseNumericFields"]!=typed_observation::NUMERIC_POLICY)||
             policy.get("preciseNumericFields").is_some_and(|v|v!=typed_observation::NUMERIC_POLICY||policy["reviewedSpatialFields"]!=typed_observation::SPATIAL_POLICY||policy["foundationNativeContext"]!=foundation_context::POLICY)||
             policy.get("hierarchicalCoarseVelocity").is_some_and(|v|v!=coarse_velocity::POLICY||policy["globalSceneGrid"]!=scene_grid::POLICY||policy["foundationEndpoint"]!=foundation::POLICY||policy["radiancePyramid"]!=radiance::POLICY)||
             policy.get("hierarchicalFineVelocity").is_some_and(|v|v!=fine_velocity::POLICY||policy["hierarchicalCoarseVelocity"]!=coarse_velocity::POLICY)||
@@ -692,7 +695,16 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                     }else{true};
                     (construction,proof["wholeOriginal"]==true,local)
                 }else{(json!({}),false,false)};
-                let (features,semantic_support,_)=stochastic_detail::training_semantics(codec,&construction,whole,local,b)?;
+                // Ordinary untagged full source images can teach the
+                // conditional fine field, without requiring independent
+                // localized semantic labels. Partial native detail retains
+                // its previous precise local context and ordinary highband.
+                let ordinary_controls=if composition::enabled(&architecture["source"]["imageProfile"])&&typed_observation::whole(original)&&
+                    (original["nativeWindowPreserved"]!=true||config["selfSupervision"]["orientedDetail"]!=orientation::POLICY||
+                     orientation::Orientation::select(&media.shape,&hash,original["selection"]["artworkVisitEpoch"].as_u64().unwrap_or(0))?.is_identity()){
+                        composition::observe(&media,&valid,b)?.map(|v|v.terms).unwrap_or_default()
+                }else{Vec::new()};
+                let (features,semantic_support,_)=stochastic_detail::training_semantics(codec,&construction,whole,local,&ordinary_controls,b)?;
                 let mut semantic_support=tensor_for(&semantic_support,&Value::Null)?;
                 let area=semantic_support.values.len();
                 if area==0||support.values.len()%area!=0{return Err("E_SHAPE: semantic detail exact target support".into());}
@@ -701,7 +713,12 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                     else{semantic_support.values[i]=0.;}}
                 additions.insert(stochastic_detail::SEMANTIC,features);additions.insert(stochastic_detail::SEMANTIC_SUPPORT,record(&semantic_support.shape,semantic_support.values)?);
                 row["artworkIndependentDetailObservation"]["semanticCondition"]=json!({"schema":stochastic_detail::SEMANTIC_POLICY,
-                    "actualSourceCellsWithContext":active,"wholeOriginalContext":whole,"unalignedLocalContextExcluded":!local,"originalTargetUnchanged":true});
+                    "actualSourceCellsWithContext":active,"wholeOriginalContext":whole||!ordinary_controls.is_empty(),"unalignedLocalContextExcluded":!local,"originalTargetUnchanged":true});
+                if !ordinary_controls.is_empty(){
+                    row["artworkIndependentDetailObservation"]["ordinaryCompositionControls"]=json!({"schema":composition::POLICY,
+                        "originalSha256":hash,"literalControls":ordinary_controls,"actualSupportedCells":active,
+                        "claimsCanonicalTruth":false,"qualityAccepted":false});
+                }
             }
             additions.insert(stochastic_detail::VALIDITY,record(&support.shape,support.values)?);
             if stochastic_detail::robust(&architecture["source"]["imageProfile"]){
@@ -763,6 +780,23 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
             return Err("E_INCOMPLETE: actual committed acquired codec required before Artwork flow targets".into());
         }
         let graph=checked.graphs.get(role).ok_or("E_MODEL: actual Artwork vector field")?;
+        // Use the ordinary original's prepared whole frame, never a partial
+        // detail crop incorrectly labeled as global composition. This also
+        // works with no source metadata (unclassified Library artwork).
+        let comp_course=if composition::enabled(&architecture["source"]["imageProfile"])&&
+            row["fields"].get("brief_tokens").is_none(){
+            let native=row["preparation"].as_array().into_iter().flatten().find(|r|r["fields"]["media"]=="/media"&&r["sourceObservation"]["sha256"]==hash)
+                .map(|r|&r["sourceObservation"]).ok_or("E_EVIDENCE: exact ordinary composition original")?;
+            let observed=if typed_observation::whole(native){composition::observe(&media,&valid,b)?}else{None};
+            let tags=if let Some(source)=source_metadata(row,&hash)?{observed_terms(source,b)?}else{Vec::new()};
+            // The seeded course changes both across the actual source
+            // population and across incremental visits; it never relies on
+            // a learned prediction as an independent target.
+            let seed=json!({"schema":composition::POLICY,"checkpoint":checkpoint["step"],"stage":name,"ordinal":ordinal,"original":hash,"seed":checked.recipe["seed"]});
+            let visit=typed_observation::ordinal(&seed)?;
+            let course=composition::course(&tags,observed.as_ref(),visit,config["allowUnlabeled"]==true);
+            Some((observed,course,visit))
+        }else{None};
         let shape=owned_inference::integers(&graph["inputs"]["state"]["shape"])?;
         let elements=owned_inference::extent(&shape)?as u64;
         let remaining=scratch.checked_add(elements.checked_mul(160).ok_or("E_LIMIT: actual Artwork coordinate allocation")?)
@@ -822,11 +856,15 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                     let native=row["preparation"].as_array().into_iter().flatten().find(|r|r["fields"]["media"]=="/media"&&r["sourceObservation"]["sha256"]==hash)
                         .map(|r|&r["sourceObservation"]).ok_or("E_EVIDENCE: exact typed Artwork original receipt")?;
                     let mut proof=json!({"schema":"asterion.artwork-observed-production-typed-fields/1","originalSha256":hash,"claimsCanonicalTruth":false,"state":"intervention-only"});
-                    let construction=if let Some(source)=source_metadata(row,&hash)?{
+                    let mut construction=if let Some(source)=source_metadata(row,&hash)?{
                         let (observed,receipt)=if config["selfSupervision"]["reviewedSpatialFields"]==typed_observation::SPATIAL_POLICY{
                             typed_observation::construction_spatial(construction,source,&hash,native,&media.shape,&mask,b)?
                         }else{typed_observation::construction(construction,source,&hash,native,&media.shape,&mask,b)?};proof=receipt;observed
                     }else{construction};
+                    if let Some((Some(measurement),course,_))=&comp_course{if course.observe_structure{
+                        construction["scene"]["rasterComposition"]=measurement.fields.clone();
+                        proof["ordinaryCompositionControls"]=json!(composition::POLICY);
+                    }}
                     let profile=&architecture["source"]["imageProfile"];let ordinal=typed_observation::ordinal(&seed)?;
                     let(page,index,count)=if config["selfSupervision"]["typedObservedFields"]==typed_observation::RELATIONAL_POLICY{
                         let (page,index,count,bridges)=if config["selfSupervision"]["reviewedSpatialFields"]==typed_observation::SPATIAL_POLICY{
@@ -864,10 +902,16 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
             let mut proof=json!({"schema":foundation_context::POLICY,"originalSha256":hash,"claimsCanonicalTruth":false,"sourcePixelsFedToFlow":false});
             if typed_observation::numeric_enabled(&architecture["source"]["imageProfile"]){proof["numericProjection"]=json!(typed_observation::NUMERIC_POLICY);}
             if typed_observation::subject_enabled(&architecture["source"]["imageProfile"]){proof["subjectPartition"]=json!(typed_observation::SUBJECT_POLICY);}
-            let construction=if let Some(metadata)=source_metadata(row,&hash)?{
+            let mut construction=if comp_course.as_ref().is_some_and(|(_,course,_)|matches!(course.mode,"unconditioned"|"observed-composition")){
+                json!({})
+            }else if let Some(metadata)=source_metadata(row,&hash)?{
                 let (observed,receipt)=typed_observation::construction_spatial(json!({}),metadata,&hash,native,&media.shape,&mask,b)?;
                 proof["actualObservation"]=receipt;observed
             }else{json!({})};
+            if let Some((Some(measurement),course,_))=&comp_course{if course.observe_structure{
+                construction["scene"]["rasterComposition"]=measurement.fields.clone();
+                proof["ordinaryCompositionControls"]=json!(composition::POLICY);
+            }}
             let mut page=if construction.as_object().is_some_and(|m|!m.is_empty()){
                 let tokenizer=crate::native_session::artwork_corpus_tokenizer(architecture,b)?;
                 let seed=json!({"schema":foundation_context::POLICY,"step":checkpoint["step"],"stage":name,"ordinal":ordinal,"original":hash,"seed":checked.recipe["seed"]});
@@ -891,7 +935,21 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
             additions.insert(foundation::VALIDITY,record(&media.shape,mask)?);
         }
         if row["fields"].get("brief_tokens").is_none(){
-            if let Some((brief,proof))=metadata_direction(row,&hash,architecture,graph,b)?{
+            if let Some((measurement,course,visit))=comp_course{
+                if course.terms.is_empty()&&(config["allowUnlabeled"]!=true||
+                    (!foundation::role(role)&&row.get("artworkIntervention").is_none())){
+                    return Err("E_EVIDENCE: actual composition course lacks authorized literal direction".into())
+                }
+                let tokenizer=crate::native_session::artwork_corpus_tokenizer(architecture,b)?;
+                let capacity=graph["inputs"]["brief_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: actual composition literal capacity")?as usize;
+                let literal=course.terms.join("; ");
+                let (brief,selected)=crate::native_session::artwork_literal_training_page(&literal,&tokenizer,capacity,visit,b)?;
+                additions.insert("brief_tokens",brief);
+                let controls=if let Some(measured)=&measurement{composition::complete_controls(&literal,&selected,measured)?}else{Vec::new()};
+                row["artworkDirection"]=json!({"schema":composition::POLICY,"mode":course.mode,"originalSha256":hash,
+                    "actualMeasuredComposition":measurement.map(|v|v.fields),"completeObservedControlClauses":controls,"contextSelection":selected,
+                    "sourcePixelTargetUnchanged":true,"claimsCanonicalTruth":false,"qualityAccepted":false});
+            }else if let Some((brief,proof))=metadata_direction(row,&hash,architecture,graph,b)?{
                 additions.insert("brief_tokens",brief);row["artworkDirection"]=proof;
             }else{
             if config["allowUnlabeled"]!=true||(!matches!(role,"image-flow"|"realistic-image-flow")&&row.get("artworkIntervention").is_none()){
