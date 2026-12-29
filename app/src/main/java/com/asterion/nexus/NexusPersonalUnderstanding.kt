@@ -88,7 +88,7 @@ internal object NexusPersonalUnderstanding {
         val path=app.getDatabasePath(DATABASE_NAME).absolutePath
         return databases.computeIfAbsent(path){Db(app)}
     }
-    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,2) {
+    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,3) {
         init {setWriteAheadLoggingEnabled(true)}
         override fun onCreate(db:SQLiteDatabase) {
             db.execSQL("CREATE TABLE state(revision INTEGER NOT NULL)")
@@ -119,14 +119,127 @@ internal object NexusPersonalUnderstanding {
 
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-            require(oldVersion==1&&newVersion==2){"Unsupported preference evidence migration"}
-            // Leave all evidence and the legacy derived projection intact until
-            // its separately committed conclusion migration succeeds.
+            require(oldVersion in 1..2&&newVersion==3){"Unsupported preference evidence migration"}
+            // Published v1 editions evolved before the schema version
+            // advanced. Add only missing structures; never erase events,
+            // source descriptors, learned observations or owner ratings.
             createEvidenceIdentity(db)
+            db.execSQL("CREATE TABLE IF NOT EXISTS slot_state(slot TEXT PRIMARY KEY,revision INTEGER NOT NULL,stamp INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS rating_aliases(alias TEXT PRIMARY KEY,exact_work TEXT NOT NULL,migration_event TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS event_facts(term TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(term,event))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS comparison_works(work TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(work,event))")
+            db.execSQL("CREATE INDEX IF NOT EXISTS comparison_event ON comparison_works(event)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS knowledge_terms(domain TEXT NOT NULL,term TEXT NOT NULL,family TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(domain,term))")
+            db.execSQL("CREATE INDEX IF NOT EXISTS knowledge_term_revision ON knowledge_terms(revision,domain,term)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS active_owner_ratings ON events(work,score,stamp) WHERE kind='rating' AND active=1 AND score IS NOT NULL")
+            db.execSQL("CREATE INDEX IF NOT EXISTS active_owner_comparisons ON events(id) WHERE kind='comparison' AND active=1")
+            db.execSQL("CREATE INDEX IF NOT EXISTS active_owner_features ON events(id) WHERE kind IN ('statement','feature') AND active=1 AND score IS NOT NULL")
+            // Reconstruct fences from actual stored event timestamps. Earlier
+            // schemas did not retain a separate retraction timestamp: keep
+            // the inactive bit, and use current revision as a conservative
+            // synchronization fence (not a fabricated historical event).
+            db.execSQL("CREATE INDEX IF NOT EXISTS event_slot_chronology ON events(slot,stamp DESC,revision DESC)")
+            db.execSQL("""INSERT OR IGNORE INTO slot_state(slot,revision,stamp)
+                SELECT e.slot,CASE WHEN e.active=1 THEN e.revision ELSE (SELECT revision FROM state) END,e.stamp
+                FROM events e WHERE e.id=(SELECT x.id FROM events x WHERE x.slot=e.slot ORDER BY x.stamp DESC,x.revision DESC LIMIT 1)""")
+            rebuildLegacyComparisons(db)
+            // Direct source evidence and opaque revision bindings were
+            // already genuine persisted events. Rebuild only missing index
+            // links, never synthesize an active owner judgment.
+            db.rawQuery("SELECT id,kind,payload,work FROM events WHERE kind IN ('statement','feature','proposition') OR (kind='rating' AND id LIKE 'cloud-alias-migration:%') ORDER BY revision",null).use{q->
+                while(q.moveToNext()){
+                    val id=q.getString(0);val kind=q.getString(1);val p=JSONObject(q.getString(2))
+                    if(kind=="rating"){
+                        val alias=p.optString("migratedFrom")
+                        if(alias.isNotBlank()){
+                            val exact=q.getString(3);require(exact.startsWith("sha:")&&rawSha.matches(exact.substring(4)))
+                            db.execSQL("INSERT OR IGNORE INTO rating_aliases(alias,exact_work,migration_event) VALUES(?,?,?)",arrayOf(alias,exact,id))
+                            db.rawQuery("SELECT exact_work FROM rating_aliases WHERE alias=?",arrayOf(alias)).use{r->require(r.moveToFirst()&&r.getString(0)==exact)}
+                        }
+                    }else {
+                        val f=facet(p.getJSONObject("facet"))
+                        db.execSQL("INSERT OR IGNORE INTO event_facts(term,event) VALUES(?,?)",arrayOf(term(if(kind=="proposition")propositionFacet(f)else f),id))
+                    }
+                }
+            }
+            // Existing changed terms are the actual persisted dependency
+            // record. Reconstruct the effective family maxima from those,
+            // not from Library ownership or an inferred score.
+            val terms=db.rawQuery("SELECT domain,term,revision FROM changed WHERE term LIKE '[%'",null).use{q->
+                buildList{while(q.moveToNext())add(Triple(q.getString(0),q.getString(1),q.getLong(2)))}
+            }
+            for((domain,k,rev) in terms){
+                val f=parseTerm(k);val related=family(f)
+                db.execSQL("INSERT OR IGNORE INTO knowledge_terms(domain,term,family,revision) VALUES(?,?,?,?)",arrayOf<Any>(domain,k,related,rev))
+                db.execSQL("UPDATE knowledge_terms SET family=?,revision=? WHERE domain=? AND term=? AND revision<?",arrayOf<Any>(related,rev,domain,k,rev))
+                db.execSQL("INSERT OR IGNORE INTO changed(domain,term,revision) VALUES(?,?,?)",arrayOf<Any>(domain,related,rev))
+                db.execSQL("UPDATE changed SET revision=? WHERE domain=? AND term=? AND revision<?",arrayOf<Any>(rev,domain,related,rev))
+            }
+            // The old concluded projection, if present, migrates separately
+            // in prepareKnowledge only after the new file commits.
         }
         private fun createEvidenceIdentity(db:SQLiteDatabase){
-            db.execSQL("CREATE TABLE evidence_identity(id TEXT PRIMARY KEY NOT NULL)")
-            db.execSQL("INSERT INTO evidence_identity(id) VALUES(?)",arrayOf(java.util.UUID.randomUUID().toString()))
+            db.execSQL("CREATE TABLE IF NOT EXISTS evidence_identity(id TEXT PRIMARY KEY NOT NULL)")
+            if(!db.rawQuery("SELECT 1 FROM evidence_identity LIMIT 1",null).use{it.moveToFirst()})
+                db.execSQL("INSERT INTO evidence_identity(id) VALUES(?)",arrayOf(java.util.UUID.randomUUID().toString()))
+        }
+        private data class LegacyPair(val id:String,val oldSlot:String,val slot:String,val a:String,val b:String,
+            val revision:Long,val stamp:Long,val active:Boolean)
+        private fun rebuildLegacyComparisons(db:SQLiteDatabase){
+            val pairs=db.rawQuery("SELECT id,slot,payload,revision,stamp,active FROM events WHERE kind='comparison'",null).use{q->
+                buildList{while(q.moveToNext()){
+                    val p=JSONObject(q.getString(2));val a=workKey(work(p.getJSONObject("preferred")))
+                    val b=workKey(work(p.getJSONObject("other")))
+                    require(a!=b)
+                    val scope=p.optJSONObject("context")?.let{j->canonicalContext(j.keys().asSequence().associateWith{j.getString(it)})}.orEmpty()
+                    val slot="comparison:"+sha(listOf(a,b).sorted().joinToString(":")+JSONObject(scope))
+                    add(LegacyPair(q.getString(0),q.getString(1),slot,a,b,q.getLong(3),q.getLong(4),q.getInt(5)!=0))
+                }}
+            }
+            val changedWorks=linkedSetOf<String>()
+            for((slot,history) in pairs.groupBy{it.slot}){
+                if(history.any{it.oldSlot!=slot}){
+                    val latest=history.maxWithOrNull(compareBy({it.stamp},{it.revision}))!!
+                    val fences=(history.map{it.oldSlot}+slot).distinct().mapNotNull{old->
+                        db.rawQuery("SELECT revision,stamp FROM slot_state WHERE slot=?",arrayOf(old)).use{q->
+                            if(q.moveToFirst())q.getLong(0) to q.getLong(1)else null
+                        }
+                    }
+                    val revision=max(latest.revision,fences.maxOfOrNull{it.first}?:0)
+                    val stamp=max(latest.stamp,fences.maxOfOrNull{it.second}?:0)
+                    db.execSQL("INSERT OR REPLACE INTO slot_state(slot,revision,stamp) VALUES(?,?,?)",arrayOf<Any>(slot,revision,stamp))
+                    for(event in history){
+                        // No previously inactive event is ever reactivated.
+                        // A later actual event (even retracted) supersedes an
+                        // older active event encoded under legacy pair slot.
+                        if(event.active&&event.id!=latest.id){
+                            db.execSQL("UPDATE events SET active=0 WHERE id=?",arrayOf(event.id))
+                            changedWorks+=event.a;changedWorks+=event.b
+                        }
+                        if(event.oldSlot!=slot)db.execSQL("UPDATE events SET slot=? WHERE id=?",arrayOf(slot,event.id))
+                    }
+                }
+                for(event in history){
+                    // These are derived indexes. Rebuild exact pair links
+                    // from the immutable payload and current descriptors,
+                    // not any obsolete historical facet attribution.
+                    db.execSQL("DELETE FROM comparison_works WHERE event=?",arrayOf(event.id))
+                    db.execSQL("DELETE FROM event_facts WHERE event=?",arrayOf(event.id))
+                    for(id in listOf(event.a,event.b)){
+                        db.execSQL("INSERT OR IGNORE INTO comparison_works(work,event) VALUES(?,?)",arrayOf(id,event.id))
+                        last(db,id)?.facets?.forEach{f->db.execSQL("INSERT OR IGNORE INTO event_facts(term,event) VALUES(?,?)",
+                            arrayOf(term(f),event.id))}
+                    }
+                }
+            }
+            // A structural reconciliation may remove a duplicated *active*
+            // ordinal contribution. Invalidate its genuine dependencies with
+            // an internal storage revision only, without an owner event.
+            if(changedWorks.isNotEmpty()){
+                val r=Math.addExact(revision(db),1)
+                changedWorks.forEach{id->last(db,id)?.let{changed(db,it,r)}}
+                db.execSQL("UPDATE state SET revision=?",arrayOf(r))
+            }
         }
     }
     private const val KNOWLEDGE_NAME="nexus-owner-conclusions.sqlite"

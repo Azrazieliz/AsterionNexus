@@ -127,7 +127,6 @@ internal object NexusLibraryPreferenceProjection {
     }
     private fun requestStudy(c:Context,sha:String,domain:String){
         val work=NexusPersonalUnderstanding.Work(domain,"sha:$sha")
-        if(NexusPersonalUnderstanding.ownerRating(c,work)!=null)return
         when(domain){
             "books"->{
                 val registry=NexusRegistry(c)
@@ -139,7 +138,7 @@ internal object NexusLibraryPreferenceProjection {
                 if(registry.findLocation(location,sha)==null)return
                 NexusLiteraryStudy.request(c,sha)
             }
-            "audio"->NexusPreferenceEvidence.queueUnratedAcoustic(c,sha)
+            "audio"->if(NexusPersonalUnderstanding.ownerRating(c,work)==null)NexusPreferenceEvidence.queueUnratedAcoustic(c,sha)
         }
     }
     /** Once a domain first has usable genuine support, visit only its
@@ -188,7 +187,17 @@ internal object NexusLibraryPreferenceProjection {
                     val estimate=if(terms==null)null else NexusPersonalUnderstanding.predict(c,checkNotNull(work))
                     val uncertain=estimate==null||estimate.confidence<0.5
                     val domain=work?.domain?.lowercase(Locale.ROOT)
-                    if(terms!=null&&uncertain&&domain!=null&&domain in study&&!stop())requestStudy(c,sha,domain)
+                    if(terms!=null&&domain!=null&&!stop()){
+                        if(domain=="books"){
+                            // A complete index can change for an existing exact
+                            // book without changing its personal rating. Always
+                            // reconcile previously admitted studies; new studies
+                            // require actual owner judgement or qualified support.
+                            NexusLiteraryStudy.refreshExisting(c,sha)
+                            if(NexusPersonalUnderstanding.ownerRating(c,checkNotNull(work))!=null||
+                                (uncertain&&domain in study))requestStudy(c,sha,domain)
+                        }else if(uncertain&&domain in study)requestStudy(c,sha,domain)
+                    }
                     if(terms!=null&&NexusPersonalUnderstanding.dependencyRevision(c,checkNotNull(work))!=dep)continue
                     db.beginTransactionNonExclusive()
                     try {

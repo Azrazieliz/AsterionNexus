@@ -415,6 +415,35 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         catch(_:Exception){signal.throwIfCanceled();current();false}
         return learned.put("learningAllowed",allowed)
     }
+    /** Reopen exact retained native recognition custody without refitting or
+     * executing E08 again. Owner taxonomy observations can reuse this witness. */
+    fun verifyTaxonomyStudySource(ref:CoreOwnerArtworkAnalysis.Ref,proof:String,evidence:JSONObject,
+                                  signal:CancellationSignal,current:()->Unit):JSONObject =
+        open(ref,signal,current){native,pin,_,_,_->
+            require(p.digest(evidence)==proof&&evidence.getString("schema")=="nexus.core-native-recognition/1")
+            val original=evidence.getJSONObject("original")
+            require(p.sha.matches(original.getString("sha256"))&&original.getLong("size")>0)
+            val task=evidence.getString("task");val id=evidence.getString("object")
+            val result=JSONObject(native.request(JSONObject().put("method","derivativeTask").put("operation","result")
+                .put("task",task).toString()))
+            val witness=NexusNativeRecognitionReview.witness(result,task,pin.namespace,pin.revision)
+            require(p.same(witness,evidence.getJSONObject("checkpoint")))
+            val outputs=result.getJSONArray("outputs")
+            require((0 until outputs.length()).map(outputs::getJSONObject).count{
+                it.optString("namespace")==pin.namespace&&it.optString("revision")==pin.revision&&
+                    it.opt("outputView")==false&&it.optString("object")==id
+            }==1)
+            require(query(native,pin,id,"/payload/role")=="executable.results"&&query(native,pin,id,"/payload/canonical_write")==false&&
+                query(native,pin,id,"/payload/traversalComplete")==true&&p.same(query(native,pin,id,"/payload/source") as JSONObject,original))
+            val raster=query(native,pin,id,"/payload/measurements/decodedRasterWitness") as? JSONObject
+            val key=checkNotNull(com.ailm.android.runtime.CoreE08RasterWitness.key(raster,original.getString("sha256")))
+            require(key==com.ailm.android.runtime.CoreE08RasterWitness.key(evidence.optJSONObject("decodedRasterWitness"),original.getString("sha256")))
+            current()
+            JSONObject().put("source",original).put("proof",proof).put("nativeCheckpoint",witness)
+                .put("producer",pin.namespace).put("producerRevision",pin.revision).put("producerSha256",pin.sha)
+                .put("object",id).put("raster",key)
+        }
+
     fun recoverLearning(ref:CoreOwnerArtworkAnalysis.Ref,retained:CoreOwnerArtworkAnalysis.RetainedLearning,
                         signal:CancellationSignal,current:()->Unit):String? =
         open(ref,signal,current){native,pin,_,_,_->

@@ -144,7 +144,7 @@ internal object NexusKnowledgeAutonomy {
                 catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){false}
             val turns=c.getSharedPreferences("nexus-knowledge-autonomy-turn",Context.MODE_PRIVATE)
             val domainTurn=turns.getInt("domain",0)
-            check(turns.edit().putInt("domain",(domainTurn+1)%4).commit())
+            check(turns.edit().putInt("domain",(domainTurn+1)%5).commit())
             if(domainTurn==1&&NexusObservedKnowledgeDiscovery.runSlice(c,signal))return true
             if(domainTurn==2){
                 val found=try{NexusObservedArtistDiscovery.discover(c,signal)}
@@ -152,6 +152,7 @@ internal object NexusKnowledgeAutonomy {
                 if(NexusObservedArtistDiscovery.runSlice(c,signal)||found)return true
             }
             if(domainTurn==3&&NexusOriginalCharacterDesign.runSlice(c,signal))return true
+            if(domainTurn==4&&NexusObservedTaxonomyDiscovery.runSlice(c,signal))return true
             return LocalDatabase(c).use{db->
                 val needs=NexusCharacterNeeds(db);needs.install()
                 val scanned=needs.discover(128)||observations

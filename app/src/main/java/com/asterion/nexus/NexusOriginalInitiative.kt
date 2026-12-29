@@ -117,7 +117,7 @@ internal object NexusOriginalInitiative {
     }
     private fun chosen(w:JSONObject)=w.getJSONArray("ideas").getJSONObject(w.getInt("selected"))
     private fun authoredBrief(w:JSONObject):String{
-        val idea=w.optString("explicitBrief").takeIf{it.isNotBlank()}?:chosen(w).getString("text")
+        val idea=w.optString("explicitBrief").takeIf{it.isNotBlank()}?:w.optString("derivedBrief").takeIf{it.isNotBlank()}?:chosen(w).getString("text")
         val design=w.optJSONObject("characterDesign")?:return idea
         return design.getString("designInstruction")+"\n"+idea
     }
@@ -361,6 +361,7 @@ internal object NexusOriginalInitiative {
         if(work==null||work.optString("phase")=="await-reference"||work.optString("job")!=jobId||work.getString("producer")!=producerUri){
             signal.cancel();throw OperationCanceledException()
         }
+        if(work.has("derivedBrief"))validateDerivedSource(c,work,signal)
     }
     fun conceptReceipt(c:Context,project:String,conceptId:String,title:String,description:String,signal:CancellationSignal):JSONObject{
         signal.throwIfCanceled()
@@ -531,7 +532,7 @@ internal object NexusOriginalInitiative {
         catch(_:Exception){return JSONObject().put("revision",JSONObject.NULL).put("domain",domain)
             .put("state","unavailable").put("features",JSONArray())}
         val source=snapshot.optJSONArray("conclusions")?:JSONArray()
-        val allowed=setOf("genre","tone","mood","pacing","composition","material","arrangement","instrument","theme","narrative","setting","feature")
+        val allowed=setOf("genre","tone","mood","pacing","composition","material","arrangement","instrument","theme","narrative","narrative-observed","setting","feature")
         val features=JSONArray()
         for(i in 0 until source.length()){
             val f=source.getJSONObject(i)
@@ -880,6 +881,7 @@ internal object NexusOriginalInitiative {
         }
     }
     private fun dispatch(c:Context,w:JSONObject,signal:CancellationSignal):Boolean{
+        if(w.has("derivedBrief"))validateDerivedSource(c,w,signal)
         val profile=w.getString("profile");val project=w.getString("project");val id=w.getString("id")
         if(profile in setOf("E07","E05","E06")){
             phase(c,w,"native-worker","Persistent writing/audio production scheduled")
@@ -889,7 +891,7 @@ internal object NexusOriginalInitiative {
             require(w.getString("project")==design.getString("project"));validateDesignSource(c,design,signal)
         }
         val brief=authoredBrief(w)
-        if(profile in setOf("E01","E02")&&!w.has("explicitBrief")&&!w.optBoolean("themeAttempted")){
+        if(profile in setOf("E01","E02")&&!w.has("explicitBrief")&&!w.has("derivedBrief")&&!w.optBoolean("themeAttempted")){
             try{NexusDirectWrittenCreator.fromAutonomousOriginal(c,"K03",w.getString("title"),chosen(w).getString("text"),project,id,signal)}
             catch(e:OperationCanceledException){throw e}
             catch(e:Exception){w.put("themeUnavailable",e.message.orEmpty().take(400))}
@@ -1128,6 +1130,7 @@ internal object NexusOriginalInitiative {
             powerWatch(c,signal,id).use{
                 NexusBackgroundLearningDemand.observe(c,signal).use{
                     signal.throwIfCanceled()
+                    if(work.has("derivedBrief"))validateDerivedSource(c,work,signal)
                     when(work.getString("profile")){
                         "E07"->writeBook(c,work,signal)
                         "E05","E06"->sound(c,work,signal)
@@ -1149,13 +1152,14 @@ internal object NexusOriginalInitiative {
             throw e
         }
     }
-    private fun continuation(c:Context,profile:String,signal:CancellationSignal):JSONObject?{
+    private fun continuation(c:Context,profile:String,signal:CancellationSignal,derivedOnly:Boolean=false):JSONObject?{
         // Alternate new worlds and earlier continuity. Only exact completed
         // authored prose may be carried forward. This is not owner-approved canon.
-        if(profile !in setOf("E07","E01","E02","E05"))return null
+        if(profile !in (if(derivedOnly)setOf("E01","E02","E03","E04","E05","E06")else setOf("E07","E01","E02","E05")))return null
         val sourceProfile=if(profile=="E05")"E05"else "E07"
         val prior=read(c){db->rows(db,"profile=? AND phase='finished'",arrayOf(sourceProfile),"updated DESC","12")}
         for(item in prior){
+            if(derivedOnly&&(item.has("explicitBrief")||item.has("derivedBrief")||!item.has("selected")||!item.has("ideation")))continue
             val project=item.getString("project")
             if(read(c){db->rows(db,"project=? AND phase NOT IN ('finished','unfinished','withdrawn')",arrayOf(project),limit="1").isNotEmpty()})continue
             val source=item.optJSONObject("result")?:continue
@@ -1169,6 +1173,7 @@ internal object NexusOriginalInitiative {
                     require(registry.retainedOutput(exact)&&exact.length==mix.getLong("bytes"))
                     val plan=checkNotNull(item.optJSONObject("soundPlan"))
                     val direction=plan.getString("brief")
+                    if(derivedOnly)require(direction==authoredBrief(item)&&chosen(item).getBoolean("complete")&&chosen(item).getString("literalSha256")==p.digest(chosen(item).getString("text")))
                     return JSONObject().put("id",item.getString("id")).put("project",project).put("source",source)
                         .put("excerpt",direction).put("excerptSha",p.digest(direction)).put("musicalPlan",plan)
                 }
@@ -1189,6 +1194,51 @@ internal object NexusOriginalInitiative {
             }catch(e:OperationCanceledException){throw e}catch(_:Exception){}
         }
         return null
+    }
+    /** Adapt only an exact prior authored source with the actual domain
+     * producer. No new ideation receipt, owner brief or preference claim. */
+    internal fun derivedDirection(profile:String,excerpt:String):String{
+        require(excerpt.isNotBlank())
+        return when(profile){
+            "E01","E02"->"Create a new original visual interpretation of this retained original story passage, preserving its actual setting and character direction.\n"+excerpt
+            "E03"->"Construct an original editable model of the subject or environment described in this retained original story passage.\n"+excerpt
+            "E04"->"Adapt this retained original passage into a coherent original animated scene, not an external reproduction.\n"+excerpt
+            "E05"->"Develop a distinct new original composition from this earlier authored musical direction only. Do not reproduce its score, recording, lyrics or melody.\n"+excerpt
+            "E06"->excerpt // actual literal authored prose, never read instructions aloud
+            else->error("No independent source adaptation route")
+        }
+    }
+    private fun validateDerivedSource(c:Context,w:JSONObject,signal:CancellationSignal){
+        signal.throwIfCanceled()
+        require(!w.has("explicitBrief")&&!w.has("ideation")&&w.getJSONObject("derivedOrigin").getString("schema")=="nexus.authored-original-adaptation/1")
+        val source=w.getJSONObject("source")
+        val prior=checkNotNull(load(c,source.getString("id")))
+        require(prior.getString("phase")=="finished"&&prior.getString("project")==source.getString("project")&&!prior.has("derivedBrief")&&
+            !prior.has("explicitBrief")&&prior.has("selected")&&prior.has("ideation")&&p.same(prior.getJSONObject("result"),source.getJSONObject("source")))
+        val project=w.optString("project").takeIf{it.isNotBlank()}?:source.getString("project")
+        require(project==source.getString("project"))
+        val profile=w.getString("profile")
+        val excerpt=if(profile=="E05"){
+            require(prior.getString("profile")=="E05")
+            val mix=prior.getJSONObject("result").getJSONObject("mix")
+            val registry=NexusRegistry(c);val row=checkNotNull(registry.findLocation(mix.getLong("location"),mix.getString("sha")))
+            require(registry.retainedOutput(row)&&row.length==mix.getLong("bytes"))
+            val plan=prior.getJSONObject("soundPlan");require(p.same(plan,source.getJSONObject("musicalPlan")))
+            plan.getString("brief").also{require(it==authoredBrief(prior)&&!w.optBoolean("song"))}
+        }else{
+            require(prior.getString("profile")=="E07")
+            val exact=prior.getJSONObject("result")
+            val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content").appendPath("E07")
+                .appendPath(exact.getString("id")).appendPath(exact.getString("file")).build()
+            val (saved,file)=NexusIntegratedResults.resolve(c,uri)
+            require(saved.sha==exact.getString("sha")&&saved.project==project)
+            NexusIntegratedResults.verify(file,saved,signal)
+            val draft=NexusWritingEditorial.open(c,saved,signal)
+            draft.page(source.getInt("section")-1,source.getLong("page"),signal).text
+        }
+        require(excerpt==source.getString("excerpt")&&p.digest(excerpt)==source.getString("excerptSha"))
+        require(w.getString("derivedBrief")==derivedDirection(profile,excerpt)&&
+            w.getJSONObject("derivedOrigin").getString("sourceDigest")==p.digest(source))
     }
     fun advance(c:Context,stop:()->Boolean):Boolean{
         if(stop())return false
@@ -1222,17 +1272,18 @@ internal object NexusOriginalInitiative {
                 .sortedBy{it.second}
             for((profile,history) in available){
                 val pin=try{producer(app,profile,signal)}catch(e:OperationCanceledException){throw e}catch(_:Exception){continue}
-                val ideation=try{producer(app,"E07",signal)}catch(e:OperationCanceledException){throw e}catch(_:Exception){return false}
+                val ideation=try{producer(app,"E07",signal)}catch(e:OperationCanceledException){throw e}catch(_:Exception){null}
                 val previous=read(app){rows(it,"profile=?",arrayOf(profile),"updated DESC","1").singleOrNull()}
                 val explore=previous?.optBoolean("explore")!=true
                 val new=JSONObject().put("id",UUID.randomUUID().toString()).put("profile",profile).put("phase","idea").put("due",0L)
-                    .put("producer",NexusPrivateReviewSource.uri(app,pin).toString()).put("ideation",NexusPrivateReviewSource.uri(app,ideation).toString())
+                    .put("producer",NexusPrivateReviewSource.uri(app,pin).toString())
                     .put("ideas",JSONArray()).put("preference",preference(app,profile)).put("explore",explore)
+                ideation?.let{new.put("ideation",NexusPrivateReviewSource.uri(app,it).toString())}
                 if(profile=="E05"){
-                    val sung=if(explore)false else try{producer(app,"E06",signal);true}catch(e:OperationCanceledException){throw e}catch(_:Exception){false}
+                    val sung=if(explore||ideation==null)false else try{producer(app,"E06",signal);true}catch(e:OperationCanceledException){throw e}catch(_:Exception){false}
                     new.put("song",sung)
                 }
-                if(history>0&&!explore)continuation(app,profile,signal)?.let{context->
+                if(ideation==null||history>0&&!explore)continuation(app,profile,signal,derivedOnly=ideation==null)?.let{context->
                     new.put("source",context)
                     if(profile in setOf("E01","E02")){
                         val identity=context.optJSONObject("workingIdentity")
@@ -1282,6 +1333,17 @@ internal object NexusOriginalInitiative {
                             }
                         }
                     }
+                }
+                if(ideation==null){
+                    val source=new.optJSONObject("source")?:continue
+                    val excerpt=source.getString("excerpt")
+                    if(excerpt.isBlank())continue
+                    val title=excerpt.lineSequence().firstOrNull{it.isNotBlank()}?.trim()?.take(80)?:continue
+                    new.put("derivedBrief",derivedDirection(profile,excerpt))
+                        .put("derivedOrigin",JSONObject().put("schema","nexus.authored-original-adaptation/1")
+                            .put("sourceDigest",p.digest(source)).put("ownerAuthored",false).put("newNativeIdeation",false))
+                        .put("title",title).put("workspaceName",title+" · "+new.getString("id").take(8)).put("phase","workspace")
+                    validateDerivedSource(app,new,signal)
                 }
                 put(app,new);return true
             }

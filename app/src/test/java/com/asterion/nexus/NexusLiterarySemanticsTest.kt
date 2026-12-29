@@ -52,4 +52,17 @@ class NexusLiterarySemanticsTest {
         val legacy=NexusCorpusProtocol.copy(response).also{it.remove("relationships");it.remove("bookSha256")}
         assertNull(NexusLiterarySemantics.report(pin,literal,legacy,book).relationships)
     }
+    @Test fun partialPresencePreservesOnlyObservedTypedFactsNotWholeBookShares(){
+        val pattern=JSONObject().put("predicate","before").put("argumentRoles",JSONArray(listOf("event","event")))
+            .put("commitment","asserted").put("negative",false).put("count",3)
+        val unsupported=NexusCorpusProtocol.copy(pattern).put("predicate","unobserved").put("count",0)
+        val facets=NexusLiterarySemantics.partialFacets(listOf(pattern,unsupported,NexusCorpusProtocol.copy(pattern)))
+        assertEquals(1,facets.size)
+        assertEquals("narrative-observed",facets.single().role)
+        assertTrue(facets.single().key.startsWith("native_partial_claim_presence:"))
+        assertTrue(facets.single().key.contains("before"))
+        assertFalse(facets.single().key.contains("unobserved"))
+        assertFalse(facets.single().value.contains("percent"))
+        assertTrue(NexusLiterarySemantics.partialFacets(emptyList()).isEmpty())
+    }
 }

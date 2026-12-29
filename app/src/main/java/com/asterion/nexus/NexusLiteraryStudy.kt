@@ -35,16 +35,71 @@ internal object NexusLiteraryStudy {
      * already-owned exact Books projection supported by independent ratings
      * elsewhere. Exact SHA is identity, not a synthetic vote. */
     fun request(c:Context,sha:String){
-        require(p.sha.matches(sha))
-        val db=Store(c.applicationContext)
-        try{
-            val row=ContentValues().apply{
-                put("sha",sha);put("phase","pending");put("due",0L);put("updated",System.currentTimeMillis())
-                put("body",JSONObject().put("chapter",0).put("offset",1).toString())
-            }
-            db.writableDatabase.insertWithOnConflict("study",null,row,SQLiteDatabase.CONFLICT_IGNORE)
-        }finally{db.close()}
+        reconcileMeasured(c,sha,true)
         NexusLiterarySemantics.request(c,sha)
+    }
+    /** Existing admitted studies always follow a newly completed exact index,
+     * even when a prediction is already confident. No new study is admitted
+     * through this route. */
+    fun refreshExisting(c:Context,sha:String){
+        if(reconcileMeasured(c,sha,false))NexusLiterarySemantics.request(c,sha)
+    }
+    private data class IndexRevision(val location:Long,val stamp:Long)
+    private fun currentIndex(c:Context,sha:String):IndexRevision?{
+        val current=NexusBookIndex.DB(c.applicationContext).use{h->
+            h.readableDatabase.rawQuery("SELECT source_location,updated FROM books WHERE sha=? AND mime='application/epub+zip' AND state='complete' AND chapter_count>0",arrayOf(sha)).use{
+                if(it.moveToFirst()&&!it.isNull(0))IndexRevision(it.getLong(0),it.getLong(1)) else null
+            }
+        }?:return null
+        if(current.location<=0||current.stamp<=0||NexusRegistry(c).findLocation(current.location,sha)==null)return null
+        return current
+    }
+    private fun fresh()=JSONObject().put("chapter",0).put("offset",1).put("measurementProtocol",2)
+    private fun boundRevision(body:JSONObject):IndexRevision?{
+        val receipt=body.optJSONObject("receipt")
+        val location=body.optLong("sourceLocation").takeIf{it>0}?:receipt?.optLong("sourceLocation")?.takeIf{it>0}
+        val stamp=body.optLong("indexStamp").takeIf{it>0}?:receipt?.optLong("indexStamp")?.takeIf{it>0}
+        return if(stamp!=null&&location!=null)IndexRevision(location,stamp) else null
+    }
+    private fun reset(previous:JSONObject,current:IndexRevision):JSONObject{
+        val next=fresh().put("requestedStamp",current.stamp).put("requestedLocation",current.location)
+        // Clear only the obsolete measured facet authority. Keep independent
+        // owner judgments and semantic facts untouched. Submission is durable
+        // and replayable, even if the previous measurement was submitting.
+        val priorReceipt=previous.optJSONObject("receipt")
+        val priorTime=previous.optLong("receiptStamp")
+        val earlier=previous.optLong("invalidateAt")
+        if(priorTime>0||earlier>0){
+            val stamp=maxOf(System.currentTimeMillis(),Math.addExact(maxOf(priorTime,earlier),1L))
+            val receipt=JSONObject().put("authority",AUTHORITY).put("sourceLocation",current.location)
+                .put("indexStamp",current.stamp).put("observationState","stale-authority-cleared")
+            priorReceipt?.let{receipt.put("supersedes",p.digest(it))}
+            next.put("invalidateAt",stamp).put("invalidationReceipt",receipt)
+        }
+        return next
+    }
+    internal fun revisionChanged(retained:JSONObject,location:Long,stamp:Long):Boolean{
+        val current=IndexRevision(location,stamp)
+        val requested=IndexRevision(retained.optLong("requestedLocation"),retained.optLong("requestedStamp"))
+        val prior=boundRevision(retained)
+        return (prior!=null&&prior!=current)||(prior==null&&requested!=current&&
+                (retained.has("indexStamp")||retained.has("requestedStamp")))
+    }
+    @Synchronized private fun reconcileMeasured(c:Context,sha:String,admit:Boolean):Boolean{
+        require(p.sha.matches(sha))
+        val helper=Store(c.applicationContext)
+        val retained=try{helper.readableDatabase.rawQuery("SELECT body FROM study WHERE sha=?",arrayOf(sha)).use{
+            if(it.moveToFirst())JSONObject(it.getString(0))else null
+        }}finally{helper.close()}
+        if(retained==null){
+            if(admit)save(c,sha,"pending",fresh())
+            return admit
+        }
+        val current=currentIndex(c,sha)?:return true
+        if(revisionChanged(retained,current.location,current.stamp)){
+            save(c,sha,"pending",reset(retained,current))
+        }
+        return true
     }
     internal class Measure(row:JSONObject=JSONObject()){
         var words=row.optLong("words");private set
@@ -135,7 +190,7 @@ internal object NexusLiteraryStudy {
         return if(semantic)NexusLiterarySemantics.advance(app,signal)||advanceMeasured(app,signal)
             else advanceMeasured(app,signal)||NexusLiterarySemantics.advance(app,signal)
     }
-    private fun advanceMeasured(c:Context,signal:CancellationSignal):Boolean{
+    @Synchronized private fun advanceMeasured(c:Context,signal:CancellationSignal):Boolean{
         signal.throwIfCanceled()
         val app=c.applicationContext
         val helper=Store(app)
@@ -167,10 +222,21 @@ internal object NexusLiteraryStudy {
                 save(app,sha,"waiting",body,System.currentTimeMillis()+TimeUnit.HOURS.toMillis(6));return false
             }
             val stamp=book.getLong("indexStamp")
-            if(body.has("indexStamp")&&body.getLong("indexStamp")!=stamp){
+            val current=IndexRevision(location,stamp)
+            if(body.has("indexStamp")&&boundRevision(body)!=current||body.has("requestedStamp")&&
+                IndexRevision(body.optLong("requestedLocation"),body.optLong("requestedStamp"))!=current){
                 // Content projection revision changed while it was being
                 // studied. Never combine unverified old/new measurements.
-                save(app,sha,"pending",JSONObject().put("chapter",0).put("offset",1));return true
+                save(app,sha,"pending",reset(body,current));return true
+            }
+            if(body.has("invalidateAt")&&!body.optBoolean("invalidationSubmitted")){
+                val receipt=body.getJSONObject("invalidationReceipt").put("source",sha)
+                val at=body.getLong("invalidateAt")
+                signal.throwIfCanceled()
+                if(currentIndex(app,sha)!=current)return true
+                NexusPersonalUnderstanding.recordObservedFacets(app,"sha:"+sha,"Books",emptyList(),AUTHORITY,
+                    p.canonical(receipt),"literary-revision-clear:"+p.digest(receipt)+":"+at,at)
+                body.put("invalidationSubmitted",true);save(app,sha,"pending",body);return true
             }
             if(!body.has("indexStamp")){
                 val observed=db.rawQuery("SELECT count(*) FROM chapters WHERE sha=? AND chapter>=0 AND chapter<? AND source_method='native_text' AND coverage IN ('native_text','empty')",
@@ -178,7 +244,7 @@ internal object NexusLiteraryStudy {
                 if(observed!=count){
                     save(app,sha,"waiting",body,System.currentTimeMillis()+TimeUnit.HOURS.toMillis(6));return false
                 }
-                body.put("indexStamp",stamp)
+                body.put("indexStamp",stamp).put("sourceLocation",location)
             }
             if(cursor>=count){
                 require(cursor==count)
@@ -194,15 +260,18 @@ internal object NexusLiteraryStudy {
                 val facets=measure.facets(english)
                 val receipt=JSONObject().put("authority",AUTHORITY).put("source",sha).put("sourceLocation",location).put("indexStamp",stamp)
                     .put("coverage",coverage).put("expected",count).put("declaredEnglish",english).put("measure",measure.json())
+                if(currentIndex(app,sha)!=current){return true}
                 if(facets.isNotEmpty()){
                     val digest=p.digest(receipt)
                     // stamp persists before event submission so interrupted
                     // deliveries retain the same event identity and payload.
-                    val receiptStamp=body.optLong("receiptStamp").takeIf{it>0}?:System.currentTimeMillis()
-                    body.put("receiptStamp",receiptStamp);save(app,sha,"submitting",body)
+                    val receiptStamp=body.optLong("receiptStamp").takeIf{it>0}?:
+                        maxOf(System.currentTimeMillis(),Math.addExact(body.optLong("invalidateAt"),1L))
+                    body.put("receiptStamp",receiptStamp).put("receipt",receipt);save(app,sha,"submitting",body)
                     signal.throwIfCanceled()
+                    if(currentIndex(app,sha)!=current)return true
                     NexusPersonalUnderstanding.recordObservedFacets(app,"sha:"+sha,"Books",facets,AUTHORITY,
-                        p.canonical(receipt),"literary:"+digest,receiptStamp)
+                        p.canonical(receipt),"literary:"+digest+(if(body.optInt("measurementProtocol")>=2)":$receiptStamp" else ""),receiptStamp)
                 }
                 body.put("receipt",receipt);save(app,sha,"done",body);return true
             }
@@ -220,6 +289,7 @@ internal object NexusLiteraryStudy {
                     measure.chapterEnd();body.put("chapter",cursor+1).put("offset",1).put("covered",body.optInt("covered")+1)
                 }else body.put("offset",Math.addExact(offset,length))
             }
+            if(currentIndex(app,sha)!=current)return true
             body.put("measure",measure.json());save(app,sha,"pending",body);return true
         }finally{index.close()}
     }
