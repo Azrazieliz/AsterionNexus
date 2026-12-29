@@ -19,7 +19,7 @@ import kotlin.math.sqrt
  * per-window spectrum, pitch or ordered envelope. No acquisition. */
 internal object NexusVideoAudioStudy {
     const val SCHEMA="nexus.exact-video-acoustic-study/1"
-    fun observe(source:File,sha:String,track:Int,signal:CancellationSignal):JSONObject{
+    fun observe(source:File,sha:String,track:Int,signal:CancellationSignal,recordingOnly:Boolean=false):JSONObject{
         require(NexusCorpusProtocol.sha.matches(sha)&&source.isFile&&source.length()>0)
         val ex=MediaExtractor();var decoder:MediaCodec?=null
         try{
@@ -121,7 +121,7 @@ internal object NexusVideoAudioStudy {
             val declaredAgreement=duration>0&&abs(decodedUs-duration)<=tolerance
             val start=checkNotNull(clockStart);val end=Math.addExact(start,decodedUs)
             val compact=checkNotNull(texture).finish()
-            return JSONObject().put("schema",SCHEMA).put("originalSha256",sha).put("originalBytes",source.length())
+            return JSONObject().put("schema",if(recordingOnly)"nexus.exact-recording-acoustic-study/1"else SCHEMA).put("originalSha256",sha).put("originalBytes",source.length())
                 .put("track",track).put("codec",mime).put("sampleRate",rate).put("channels",channels).put("frames",frames)
                 .put("firstPacketPtsUs",firstPacket).put("lastPacketPtsUs",lastPacket).put("packetCount",packets)
                 .put("decodedStartPtsUs",start).put("decodedEndPtsUs",end).put("declaredDurationUs",duration)

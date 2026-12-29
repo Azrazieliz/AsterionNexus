@@ -189,9 +189,12 @@ internal object NexusComicRelease {
         return RandomAccessFile(lock,"rw").channel.use{channel->
             checkNotNull(channel.tryLock()){"This edition is already being prepared."}.use{
                 val existing=registry.findSourceIdentity(KIND,"device",a.identity)
-                if(existing!=null && registry.localPresent(existing)){
+                if(existing!=null && (registry.localPresent(existing)||registry.recordedEvictionReadSurvivor(existing)!=null)){
                     requireCurrent(app,registry,existing)
-                    check(NexusOriginalStore.matches(registry.original(existing),existing.length,existing.sha256){active(stop)})
+                    if(registry.localPresent(existing))
+                        check(NexusOriginalStore.matches(registry.original(existing),existing.length,existing.sha256){active(stop)})
+                    // A certified cloud-only clean edition remains the exact
+                    // same result. Never recreate its released local archive.
                     return existing
                 }
                 val raw=runCatching{registry.original(draft)}.getOrNull()

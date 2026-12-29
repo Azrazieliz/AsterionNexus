@@ -168,10 +168,20 @@ pub(super) fn source_laws(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<BT
             "conditionalAcquiredRoles":true,"sameIdentityEstablished":false,"physicalDepthEstablished":false,
             "physicalAreaEstablished":false});
         if key.2=="larger"{law["areaMetric"]=json!("projected-aperture-area");}
+        // A one-sided bound remains valid with one fit original. The
+        // stronger finite interval requires two independently acquired fit
+        // groups, measured variation and held evidence inside both bounds.
+        if context["task"]["objective"]["goals"]["themeSpatialIntervalPolicy"]=="asterion.theme-source-spatial-interval/1"&&
+            matches!(key.2.as_str(),"left"|"above"|"larger")&&law["fitOriginalWitnesses"].as_array().is_some_and(|r|r.len()>=2){
+            let maximum=law["fitOriginalWitnesses"].as_array().unwrap().iter().filter_map(|row|row["measuredValue"].as_f64()).fold(f64::NEG_INFINITY,f64::max);
+            if maximum.is_finite()&&maximum>minimum&&law["heldOriginalWitness"]["measuredValue"].as_f64().is_some_and(|v|v<=maximum){
+                law["supportedInterval"]=json!([minimum,maximum]);
+            }
+        }
         if let Some(prior)=results.get(&key){
             // Same semantic directional relation from another text may
             // support different source scope; don't union numerical laws.
-            if prior["minimum"]!=law["minimum"]{conflicts.insert(key);}
+            if prior["minimum"]!=law["minimum"]||prior["supportedInterval"]!=law["supportedInterval"]{conflicts.insert(key);}
         }else{let n=crate::native_program::value_bytes(&law,b.max_bytes,0)?;b.reserve(n+256)?;results.insert(key,law);}
     }
     let opposites=results.keys().filter(|k|results.contains_key(&(k.1.clone(),k.0.clone(),k.2.clone()))).cloned().collect::<BTreeSet<_>>();
@@ -283,17 +293,40 @@ pub(super) fn apply(mut native:Value,layout:&Value,b:&mut Budget,c:&AtomicBool)-
             _=>false,
         };
         if !compatible{continue}
+        // Recompute the finite source range from its signed witnesses.
+        // Transfer only relative aperture geometry; never an absolute
+        // source pose, coordinates, or a specific fit composition.
+        let interval=law["supportedInterval"].as_array().filter(|v|v.len()==2).and_then(|r|{
+            let lo=r[0].as_f64()?;let hi=r[1].as_f64()?;
+            if !matches!(kind,"left"|"above"|"larger")||lo!=minimum||!hi.is_finite()||hi<=lo{return None}
+            let fit=law["fitOriginalWitnesses"].as_array().filter(|v|v.len()>=2)?;
+            let held=&law["heldOriginalWitness"];let hv=held["measuredValue"].as_f64()?;
+            let held_root=held["sourceRoot"].as_str()?;let mut groups=BTreeSet::new();let mut roots=BTreeSet::new();
+            for w in fit.iter().chain(std::iter::once(held)){let root=w["sourceRoot"].as_str()?;
+                if !roots.insert(root){return None}let gs=w["sourceGroups"].as_array()?;if !gs.iter().any(|g|g==root){return None}
+                for g in gs{if !groups.insert(g.as_str()?){return None}}
+                if !(lo..=hi).contains(&w["measuredValue"].as_f64()?){return None}
+            }
+            if !roots.contains(held_root)||!(lo..=hi).contains(&hv)||
+                fit.iter().filter_map(|r|r["measuredValue"].as_f64()).fold(f64::INFINITY,f64::min)!=lo||
+                fit.iter().filter_map(|r|r["measuredValue"].as_f64()).fold(f64::NEG_INFINITY,f64::max)!=hi{return None}
+            let measured=if kind=="larger"{let area=|r:&[f64;4]|(r[2]-r[0])*(r[3]-r[1]);area(first)/area(second)}
+                else{let k=usize::from(kind=="above");(second[k]+second[k+2]-first[k]-first[k+2])*0.5};
+            (lo..=hi).contains(&measured).then_some([lo,hi])
+        });
         // An independently acquired size law is measured from exact
         // projected region rectangles, not from occupied pixel counts.
         // Preserve the owner's authored "larger" operation and use a
         // separate live Scene projection for source-derived extent.
         let projected_kind=if kind=="larger"{"larger-aperture"}else{kind};
         if existing.iter().chain(added.iter()).any(|e:&Value|
-            (e["kind"]==kind||e["kind"]==projected_kind)&&((e["from"]==a&&e["to"]==z)||(e["from"]==z&&e["to"]==a))){continue}
+            (e["kind"]==kind||e["kind"]==projected_kind)&&((e["from"]==z&&e["to"]==a)||
+                (e["from"]==a&&e["to"]==z&&(interval.is_none()||e["sourceSpatialInterval"].is_array())))){continue}
         let id=crate::operative::digest_metered("theme-acquired-source-spatial-relation/1",law,&mut|n|b.charge(n,c))?;
         let mut projected=json!({"id":id,"kind":projected_kind,"from":a,"to":z,"minimum":minimum,
             "sourceEvidence":"conditionally-supported-independent-original-layout","strength":1});
         if projected_kind=="larger-aperture"{projected["areaMetric"]=json!("projected-aperture-area");}
+        if let Some(range)=interval{projected["sourceSpatialInterval"]=json!(range);projected["sourceSpatialMetric"]=json!(if kind=="larger"{"projected-aperture-area-ratio"}else{"projected-aperture-center-separation"}); }
         b.reserve(crate::native_program::value_bytes(&projected,b.max_bytes,0)?+256)?;
         added.push(projected);
     }

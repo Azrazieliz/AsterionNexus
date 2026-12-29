@@ -28,6 +28,12 @@ internal object NexusPersonalAcousticPreference {
      * Receipt retains the digest of aggregate facts rather than source data. */
     internal fun retain(c:Context,sha:String,bytes:Long,observation:JSONObject,sourceReceipt:String,allowUnrated:Boolean=false,texture:List<Double>?=null):Boolean {
         require(p.sha.matches(sha)&&bytes>0&&sourceReceipt.isNotBlank())
+        // Preserve the actual descriptive observation independently of
+        // whether this receiver has any personal preference evidence.
+        texture?.takeIf{it.size==15}?.let{observed->
+            try{NexusOrdinaryAcousticObservation.retainMeasured(c,sha,bytes,observation,sourceReceipt,observed)}
+            catch(_:Exception){/* ordinary descriptive bank may be unavailable; existing preference route remains independent */}
+        }
         val w=work(sha)
         if(NexusPersonalUnderstanding.hasRepresentation(c,w,SPACE,REVISION))return true
         if(NexusPersonalUnderstanding.ownerRating(c,w)==null&&(!allowUnrated||

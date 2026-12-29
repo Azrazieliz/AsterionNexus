@@ -16,7 +16,7 @@ import java.util.UUID
  * dispatcher. Exact worker IDs and generation fences join native outcomes. */
 internal object NexusPersistentIntent {
     private val contract=NexusIntentContract
-    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-persistent-objectives.db",null,2){
+    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-persistent-objectives.db",null,3){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE objective(id TEXT PRIMARY KEY,kind TEXT NOT NULL,origin TEXT NOT NULL,mode TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,desired TEXT NOT NULL,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
             db.execSQL("CREATE INDEX objective_due ON objective(kind,desired,due,origin,updated)")
@@ -25,12 +25,21 @@ internal object NexusPersistentIntent {
             db.execSQL("CREATE TABLE outcome(objective TEXT NOT NULL,generation INTEGER NOT NULL,receipt TEXT NOT NULL,PRIMARY KEY(objective,generation)) WITHOUT ROWID")
             db.execSQL("CREATE TABLE rejected_attempt(objective TEXT NOT NULL,definition TEXT NOT NULL,producer TEXT NOT NULL,ideation TEXT NOT NULL,PRIMARY KEY(objective,definition,producer,ideation)) WITHOUT ROWID")
             db.execSQL("CREATE TABLE interest_scan(profile TEXT PRIMARY KEY,revision INTEGER NOT NULL,offset INTEGER NOT NULL,checked INTEGER NOT NULL,complete INTEGER NOT NULL)")
-            holdReviews(db)
+            holdReviews(db);authority(db)
+        }
+        private fun authority(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE objective_authority(id INTEGER PRIMARY KEY CHECK(id=1),identity TEXT NOT NULL,state_revision INTEGER NOT NULL)")
+            db.execSQL("INSERT INTO objective_authority VALUES(1,?,0)",arrayOf(UUID.randomUUID().toString()))
+            // Every committed objective and outcome change participates in
+            // pagination fences, including autonomous native phase updates.
+            for(table in listOf("objective","outcome"))for(action in listOf("INSERT","UPDATE","DELETE")){
+                db.execSQL("CREATE TRIGGER objective_state_${table}_${action.lowercase()} AFTER $action ON $table BEGIN UPDATE objective_authority SET state_revision=state_revision+1 WHERE id=1; END")
+            }
         }
         private fun holdReviews(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inference_hold_review(objective TEXT PRIMARY KEY,authority TEXT NOT NULL,revision INTEGER NOT NULL) WITHOUT ROWID")
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){require(oldVersion==1&&newVersion==2);holdReviews(db)}
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){require(oldVersion in 1..2&&newVersion==3);if(oldVersion==1)holdReviews(db);authority(db)}
     }
     private inline fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
         val helper=Store(c);try{return block(helper.readableDatabase)}finally{helper.close()}
@@ -40,6 +49,16 @@ internal object NexusPersistentIntent {
             val db=helper.writableDatabase;db.beginTransactionNonExclusive()
             try{val result=block(db);db.setTransactionSuccessful();return result}finally{db.endTransaction()}
         }finally{helper.close()}
+    }
+    private data class Authority(val identity:String,val stateRevision:Long){
+        fun bind(row:JSONObject)=row.put("objectiveAuthority",identity).put("objectiveStateRevision",stateRevision)
+        fun requireExpected(expected:String?,revision:Long?=null){
+            check(expected==null||expected==identity){"OBJECTIVE_AUTHORITY_CONFLICT"}
+            check(revision==null||revision==stateRevision){"OBJECTIVE_REVISION_CONFLICT"}
+        }
+    }
+    private fun authority(db:SQLiteDatabase):Authority=db.rawQuery("SELECT identity,state_revision FROM objective_authority WHERE id=1",null).use{
+        check(it.moveToFirst());Authority(it.getString(0),it.getLong(1)).also{row->require(UUID.fromString(row.identity).toString()==row.identity&&row.stateRevision>=0)}
     }
     private fun load(db:SQLiteDatabase,id:String):JSONObject?=db.rawQuery("SELECT body FROM objective WHERE id=?",arrayOf(id)).use{
         if(it.moveToFirst())JSONObject(it.getString(0))else null
@@ -77,10 +96,11 @@ internal object NexusPersistentIntent {
         // also rechecks objective authorization while holding its own claim.
         // Exact idempotent mutation replay still works if a source changed.
         request.definition?.scope?.optJSONObject("requiredOriginal")?.let{q->
-            val replay=read(c){db->db.rawQuery("SELECT 1 FROM event WHERE id=?",arrayOf(request.event)).use{it.moveToFirst()}}
+            val replay=read(c){db->authority(db).requireExpected(request.expectedAuthority);db.rawQuery("SELECT 1 FROM event WHERE id=?",arrayOf(request.event)).use{it.moveToFirst()}}
             if(!replay)requireCataloguedOriginal(c,contract.requiredOriginal(q))
         }
         val result=write(c){db->
+            authority(db).requireExpected(request.expectedAuthority)
             val command=JSONObject().put("id",request.id).put("expectedRevision",request.expectedRevision).put("action",request.action)
                 .apply{request.definition?.let{put("definition",it.wire())}}
             val oldEvent=db.rawQuery("SELECT objective,body,revision FROM event WHERE id=?",arrayOf(request.event)).use{
@@ -88,7 +108,7 @@ internal object NexusPersistentIntent {
             }
             if(oldEvent!=null){
                 require(oldEvent.first==request.id&&NexusCorpusProtocol.same(JSONObject(oldEvent.second),command))
-                return@write JSONObject().put("objectiveId",request.id).put("revision",oldEvent.third).put("duplicate",true)
+                return@write authority(db).bind(JSONObject().put("objectiveId",request.id).put("revision",oldEvent.third).put("duplicate",true))
             }
             val old=load(db,request.id)
             check((old?.getLong("revision")?:0L)==request.expectedRevision){"OBJECTIVE_REVISION_CONFLICT"}
@@ -138,7 +158,7 @@ internal object NexusPersistentIntent {
             db.insertOrThrow("event",null,ContentValues().apply{
                 put("id",request.event);put("objective",request.id);put("body",command.toString());put("revision",row.getLong("revision"))
             })
-            JSONObject().put("objectiveId",request.id).put("revision",row.getLong("revision")).put("duplicate",false)
+            authority(db).bind(JSONObject().put("objectiveId",request.id).put("revision",row.getLong("revision")).put("duplicate",false))
         }
         // Producer transitions occur via their own worker, not the Binder
         // response. A correction cannot launch a remote action directly.
@@ -148,18 +168,78 @@ internal object NexusPersistentIntent {
         }
         return result
     }
-    fun query(c:Context,q:NexusIntentContract.Query):JSONObject=read(c){db->
-        val rows=if(q.id!=null)listOfNotNull(load(db,q.id)?.takeIf{it.getString("kind")==q.kind}) else db.rawQuery(
-            "SELECT body FROM objective WHERE kind=? ORDER BY updated DESC,id LIMIT ? OFFSET ?",
-            arrayOf(q.kind,(q.limit+1).toString(),q.offset.toString())
-        ).use{r->buildList{while(r.moveToNext())add(JSONObject(r.getString(0)))}}
-        JSONObject().put("schema","nexus.semantic-objectives/1").put("objectives",JSONArray(rows.take(q.limit))).put("nextOffset",if(rows.size>q.limit)q.offset+q.limit else JSONObject.NULL).apply{
-            if(q.id!=null&&rows.isNotEmpty()){
+    private data class Consultation(val authority:Authority,val response:JSONObject,val historical:JSONObject?,val objective:JSONObject?)
+    fun query(c:Context,q:NexusIntentContract.Query):JSONObject{
+        val snapshot=read(c){db->
+            val start=authority(db);start.requireExpected(q.expectedAuthority,q.expectedStateRevision)
+            val rows=if(q.id!=null)listOfNotNull(load(db,q.id)?.takeIf{it.getString("kind")==q.kind}) else db.rawQuery(
+                "SELECT body FROM objective WHERE kind=? ORDER BY updated DESC,id LIMIT ? OFFSET ?",
+                arrayOf(q.kind,(q.limit+1).toString(),q.offset.toString())
+            ).use{r->buildList{while(r.moveToNext())add(JSONObject(r.getString(0)))}}
+            val response=start.bind(JSONObject().put("schema","nexus.semantic-objectives/1").put("objectives",JSONArray(rows.take(q.limit)))
+                .put("nextOffset",if(rows.size>q.limit)q.offset+q.limit else JSONObject.NULL).put("receiptSemantics","historical-observation"))
+            val objective=rows.singleOrNull().takeIf{q.id!=null};var historical:JSONObject?=null
+            if(q.id!=null&&objective!=null){
                 val outcomes=db.rawQuery("SELECT generation,receipt FROM outcome WHERE objective=? ORDER BY generation DESC LIMIT ? OFFSET ?",
                     arrayOf(q.id,(q.limit+1).toString(),q.offset.toString())).use{r->buildList{while(r.moveToNext())add(JSONObject().put("generation",r.getLong(0)).put("receipt",JSONObject(r.getString(1))))}}
-                put("outcomes",JSONArray(outcomes.take(q.limit)));put("outcomeNextOffset",if(outcomes.size>q.limit)q.offset+q.limit else JSONObject.NULL)
+                response.put("outcomes",JSONArray(outcomes.take(q.limit))).put("outcomeNextOffset",if(outcomes.size>q.limit)q.offset+q.limit else JSONObject.NULL)
+                q.consultGeneration?.let{generation->historical=db.rawQuery("SELECT receipt FROM outcome WHERE objective=? AND generation=?",
+                    arrayOf(q.id,generation.toString())).use{if(it.moveToFirst())JSONObject(it.getString(0))else null}}
             }
+            check(authority(db)==start){"OBJECTIVE_REVISION_CONFLICT"}
+            Consultation(start,response,historical,objective)
         }
+        if(q.consultGeneration!=null){
+            val result=if(snapshot.objective==null||snapshot.historical==null)JSONObject().put("state","no-such-retained-outcome")
+                else consult(c,q,snapshot.historical)
+            result.put("generation",q.consultGeneration).put("assessmentAt",System.currentTimeMillis())
+                .put("mediaGrant",false).put("executionStarted",false)
+            // The read-only current result probe must not splice a live
+            // observation into an objective snapshot whose generation or
+            // authority changed while independently consulting custody.
+            read(c){db->check(authority(db)==snapshot.authority){"OBJECTIVE_REVISION_CONFLICT"}}
+            snapshot.response.put("currentResult",result)
+        }
+        return snapshot.response
+    }
+    private fun consult(c:Context,q:NexusIntentContract.Query,receipt:JSONObject):JSONObject{
+        if(q.kind=="creative"){
+            val delivery=receipt.optJSONObject("delivery")?:return JSONObject().put("state","no-verified-delivery")
+            if(!receipt.optBoolean("verifiedRetained")||!receipt.optBoolean("verifiedCloud")||receipt.optString("objective")!=q.id||
+                receipt.optString("objectiveRevision")!=q.consultGeneration.toString()||receipt.optString("phase")!="finished")return JSONObject().put("state","historical-incomplete")
+            val sha=delivery.getString("sha");val bytes=delivery.getLong("bytes");val location=delivery.getLong("location")
+            require(NexusCorpusProtocol.sha.matches(sha)&&bytes>0&&location>0)
+            val output=JSONObject().put("sha256",sha).put("bytes",bytes).put("location",location)
+                .put("producerRevision",receipt.optString("producerRevision")).put("producerSha",receipt.optString("producerSha"))
+            val owner=com.openlocal.office.core.FgPermanentStorage.current(c)?.takeUnless{it.paused||it.expired}
+                ?:return output.put("state","current-account-unavailable")
+            val registry=NexusRegistry(c);val item=registry.findLocation(location,sha)?.takeIf{it.length==bytes}
+                ?:return output.put("state","selected-location-unavailable")
+            val remote=registry.verifiedCloudLocations(sha).filter{it.account==owner.browser&&it.length==bytes}
+            val proven=remote.any{registry.hasVerifiedCloudLocation(it.account,it.fsId,it.path,it.length,it.md5,it.sha256)}
+            val retained=proven&&runCatching{registry.retainedOutput(item)}.getOrDefault(false)
+            val current=com.openlocal.office.core.FgPermanentStorage.current(c)
+            if(current==null||current.browser!=owner.browser||current.generation!=owner.generation||current.paused||current.expired)
+                return output.put("state","current-account-changed")
+            return output.put("state",if(retained)"exact-selected-location-and-current-verified-cloud-custody" else "current-custody-unconfirmed")
+                .put("physicalRemoteReadPerformed",false)
+        }
+        if(!receipt.optBoolean("independentAdmission")||receipt.optInt("independentDownstreamWitnesses")<=0)return JSONObject().put("state","historical-incomplete")
+        val namespace=receipt.getString("namespace");val sha=receipt.getString("sha256");val revision=receipt.getString("revision")
+        require(NexusCorpusProtocol.uuid.matches(namespace)&&NexusCorpusProtocol.sha.matches(sha)&&NexusCorpusProtocol.sha.matches(revision))
+        val result=JSONObject().put("namespace",namespace).put("sha256",sha).put("revision",revision)
+        val head=NexusKnowledgeFiles.current(c,namespace)?:return result.put("state","current-head-unavailable")
+        if(head.getString("sha256")!=sha||head.getString("revision")!=revision)return result.put("state","historical-edition-not-current")
+        // The outcome recorded its original subject. A later correction
+        // to the current objective must not retarget this historical read.
+        val series=receipt.getString("series");val character=receipt.getString("character")
+        require(series.matches(Regex("SE[0-9]+(?:-[0-9]+)?"))&&character.matches(Regex("CH[0-9]+(?:-[0-9]+)?")))
+        val actual=NexusKnowledgeAutonomy.characterStatus(c,series,character)
+        val stillExact=actual.optString("namespace")==namespace&&actual.optString("sha256")==sha&&actual.optString("revision")==revision&&
+            actual.optBoolean("usable")&&!actual.optBoolean("contradicted")&&actual.optBoolean("independentAdmission")&&actual.optInt("independentDownstreamWitnesses")>0
+        val latest=NexusKnowledgeFiles.current(c,namespace)
+        return result.put("state",if(stillExact&&latest!=null&&latest.optString("sha256")==sha&&latest.optString("revision")==revision)
+            "current-independently-admitted-character-edition" else "current-knowledge-unconfirmed")
     }
     private fun requireCataloguedOriginal(c:Context,exact:NexusIntentContract.RequiredOriginal){
         require(NexusDownloadV11Store(c).use{store->listOfNotNull(exact,exact.compositionSupport).all{store.referenceCatalogueMatches(it.work,it.member,it.sha256,it.bytes)}}){

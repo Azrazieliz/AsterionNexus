@@ -1223,6 +1223,27 @@ internal object NexusPersonalUnderstanding {
         }
         true
     }
+    /** Reuse one actual previously retained measured vector, never an owner
+     * rating or inferred subject. The source consumer independently checks
+     * current exact original custody and domain before use. */
+    internal fun retainedMeasuredRepresentation(c:Context,sourceSha:String,space:String,revision:String):Representation?=read(c){db->
+        require(rawSha.matches(sourceSha))
+        val id="sha:"+sourceSha
+        val descriptor=last(db,id)?:return@read null
+        val value=descriptor.representations.singleOrNull{it.space==space&&it.revision==revision&&it.sourceSha256==sourceSha}?:return@read null
+        val authorized=db.rawQuery("SELECT payload FROM events WHERE work=? AND kind='representation' AND active=1",arrayOf(id)).use{r->
+            var found=false
+            while(r.moveToNext()){
+                val proof=JSONObject(r.getString(0)).optJSONObject("representation")?:continue
+                if(proof.optString("sourceSha256")==sourceSha&&proof.optString("space")==space&&proof.optString("revision")==revision&&
+                    proof.optString("receipt")==value.receipt&&proof.optString("vectorDigest")==sha(JSONArray(value.values).toString())){
+                    found=true;break
+                }
+            }
+            found
+        }
+        value.takeIf{authorized}
+    }
     fun hasRepresentation(c:Context,work:Work,space:String,revision:String):Boolean=read(c){db->
         last(db,workKey(canonical(work)))?.representations?.any{it.space==space&&it.revision==revision}==true
     }

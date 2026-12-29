@@ -110,7 +110,22 @@ internal object NexusMediaEditionUpload {
     /** Additional review veto, never an upload grant. Resolve the exact
      * issued location, not the first alias with these bytes. No file read. */
     @JvmStatic fun allowedForPublication(context:Context,item:NexusRegistry.Item):Boolean=when(item.sourceKind){
-        "nexus-translation","nexus-comic-release"->available(context,item)
+        "nexus-translation","nexus-comic-release"->{
+            val registry=NexusRegistry(context)
+            if(registry.localPresent(item))available(context,item)
+            else runCatching{
+                // Read-only retained publication recovery after certified
+                // staging release. Keep private review authority; do not
+                // demand another permanent local copy of the reading file.
+                val exact=checkNotNull(registry.findLocation(item.locationId,item.sha256))
+                check(NexusRegistry.sameDeviceChoice(exact,item)&&registry.recordedEvictionReadSurvivor(item)!=null)
+                when(item.sourceKind){
+                    "nexus-comic-release"->NexusComicRelease.requireCurrent(context,registry,item)
+                    else->if(!NexusTranslationReadingReadiness.readyProse(context,item))acceptedBook(context,registry,item)else Unit
+                }
+                true
+            }.getOrDefault(false)
+        }
         // The worker may also be doing read-only relocation verification
         // after an MP4's temporary bytes were evicted. Check its exact
         // indexed render here; only resolve() and a new send require bytes.

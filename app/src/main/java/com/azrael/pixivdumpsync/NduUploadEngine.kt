@@ -358,7 +358,14 @@ object NduUploadEngine {
                     sweep=queue.advance(sweep,location.fsId)
                     if(registry.cleanupRetryAt(location.sha256)>System.currentTimeMillis())continue
                     val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,location.sha256).toString()
-                    val approval=com.asterion.nexus.NexusRegistry.StagingAuthorization.withExact(
+                    val reading=registry.readingStageLocation(location.sha256)
+                    val approval=if(reading>0L)com.asterion.nexus.NexusRegistry.StagingAuthorization.withReadingEdition(
+                        location,account.scope,reading){knownCloud->
+                        !stopped()&&location.account==account.browserScope&&
+                            NduSettings.browserForReceipt(context,account.scope)==location.account&&
+                            knownCloud.matches(location.account,location.fsId,location.path,location.length,location.md5)&&
+                            queue.exactReadingStagingReceipt(uri,account.scope,location,reading,oneOff)&&!stopped()
+                    }else com.asterion.nexus.NexusRegistry.StagingAuthorization.withExact(
                         location,account.scope){phoneOwned,legacy,shared,knownCloud->
                         var selectedShared:Long?=null
                         !stopped()&&location.account==account.browserScope&&

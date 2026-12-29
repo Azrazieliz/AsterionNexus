@@ -65,7 +65,20 @@ pub(crate) fn correction(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,
     if anchors.len()<2{return Ok(None)}
     b.charge((anchors.len()as u64).checked_mul(anchors.len()as u64).and_then(|v|v.checked_mul(64)).ok_or("E_LIMIT: actual axis-layout constraints")?,0)?;
     let rigid=vec![1.;anchors.len()];
-    let primary=render(construction,knowledge,raw,u,fit,&cropped,&plan,&indices,&anchors,&rigid,&errors,b)?;
+    let mut primary=render(construction,knowledge,raw,u,fit,&cropped,&plan,&indices,&anchors,&rigid,&errors,b)?;
+    // If the exact target would fold/interleave or its actual observations
+    // regress, try an independently source-supported relative translation
+    // before giving up. It is not a new layout imposed on the Theme.
+    if primary.is_none(){
+        let estimated=(n as u64).saturating_mul((plan.regions.len()as u64).saturating_mul(120).saturating_add(512))
+            .saturating_add((w+h)as u64*(anchors.len()as u64*16+32));
+        if estimated<=b.limits.work.saturating_sub(b.work){if let Some(relative)=relative_anchors(&plan,&indices,&anchors,b)?{
+            match render(construction,knowledge,raw,u,fit,&cropped,&plan,&indices,&relative,&rigid,&errors,b){
+                Ok(Some((raster,mut witness)))=>{witness["sourceRelativeIntervalCandidate"]=json!(true);witness["sourceRelativeTargetApertures"]=json!(relative.iter().map(|r|r.target).collect::<Vec<_>>());primary=Some((raster,witness));},
+                Ok(None)=>{},Err(e)if e.to_string().contains("E_RESOURCE_EXHAUSTED")=>{b.check()?;},Err(e)=>return Err(e)
+            }
+        }}
+    }
     let quantum=1./w.min(h)as f64;
     let mut scaled=Vec::with_capacity(anchors.len());
     let mut changed=false;
@@ -107,6 +120,34 @@ pub(crate) fn correction(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,
         return Ok(Some(candidate))
     }
     Ok(primary)
+}
+/// A held-confirmed interval supplies an alternative to moving objects
+/// directly to the single authored centre. Keep the actual arrangement
+/// wherever possible, while progressing toward the authored scene. The
+/// only candidate movement is translation along each actual-to-authored
+/// segment, and every constraint is remeasured after rendering.
+fn relative_anchors(plan:&super::Projection,indices:&[usize],anchors:&[Aperture],b:&mut Budget<'_>)->Result<Option<Vec<Aperture>>>{
+    let mut ranges=[[0.0f64,1.0];2];let mut used=false;
+    for relation in &plan.relations{b.charge((indices.len()as u64).saturating_mul(2).saturating_add(32),0)?;
+        let Some([lo,hi])=relation.source_interval else{continue};
+        if !matches!(relation.kind.as_str(),"left"|"above"){continue}
+        let (Some(a),Some(z))=(indices.iter().position(|i|*i==relation.from),indices.iter().position(|i|*i==relation.to))else{continue};
+        let axis=usize::from(relation.kind=="above");let start=centre(anchors[z].actual)[axis]-centre(anchors[a].actual)[axis];
+        let end=centre(anchors[z].target)[axis]-centre(anchors[a].target)[axis];let slope=end-start;
+        if slope.abs()<1e-12{if !(lo..=hi).contains(&start){return Ok(None)}continue}
+        let x=(lo-start)/slope;let y=(hi-start)/slope;
+        ranges[axis][0]=ranges[axis][0].max(x.min(y));ranges[axis][1]=ranges[axis][1].min(x.max(y));
+        if ranges[axis][0]>ranges[axis][1]+1e-12{return Ok(None)}used=true;
+    }
+    if !used{return Ok(None)}
+    // Reach inside the feasible interval instead of landing on a
+    // quantization-sensitive edge; unconstrained axes use the existing
+    // authored target. The actual warp must still pass all shape/relations.
+    let fraction=std::array::from_fn::<f64,2,_>(|k|if ranges[k]==[0.,1.]{1.}else{(ranges[k][0]+ranges[k][1])*0.5});
+    if fraction.iter().any(|q|!q.is_finite()||!(0. ..=1.).contains(q))||fraction==[1.,1.]{return Ok(None)}
+    let mut out=anchors.to_vec();for ap in &mut out{let a=centre(ap.actual);let z=centre(ap.target);
+        for k in 0..2{let shift=(z[k]-a[k])*fraction[k];ap.target[k]=ap.actual[k]+shift;ap.target[k+2]=ap.actual[k+2]+shift;}}
+    Ok(Some(out))
 }
 fn render(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,fit:[usize;4],cropped:&[u8],plan:&super::Projection,
     indices:&[usize],anchors:&[Aperture],scales:&[f64],errors:&BTreeMap<String,f64>,b:&mut Budget<'_>)->Result<Option<(Vec<u8>,Value)>>{
@@ -156,7 +197,7 @@ fn render(construction:&Value,knowledge:&Value,raw:&[u8],u:usize,fit:[usize;4],c
         for axis in 0..2{let before_extent=a.actual[axis+2]-a.actual[axis];let after_extent=actual[axis+2]-actual[axis];
             if (before_extent*scale-after_extent).abs()>quantum+1e-12{return Ok(None)}
         }
-        witnesses.push(json!({"id":plan.regions[i].id,"actual":a.actual,"authored":a.target,"observedAfter":actual,
+        witnesses.push(json!({"id":plan.regions[i].id,"actual":a.actual,"authored":plan.regions[i].bounds,"observedAfter":actual,
             "translation":[centre(a.target)[0]-centre(a.actual)[0],centre(a.target)[1]-centre(a.actual)[1]],"isotropicScale":scale,"observedPixels":row["pixels"]}));
     }
     Ok(Some((output,json!({"schema":AXIS_LAYOUT,"source":plan.authority,"anchors":witnesses,

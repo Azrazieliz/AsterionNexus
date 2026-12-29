@@ -15,9 +15,15 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Owner review lives beside the existing Offline translation controls. */
 internal class NexusProseReviewDialog(private val activity: Activity, private val uri: Uri) {
+    companion object {
+        private val openReviews=AtomicInteger()
+        @JvmStatic fun activeReview():Boolean=openReviews.get()>0
+    }
+    private val reviewLease=AtomicBoolean(false)
     private var store = NexusProseDecisions(activity,uri)
     private var readerAnchor = false
 
@@ -79,9 +85,19 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
     }
 
     fun show() {
-        dialog.setOnDismissListener { closed.set(true); worker.shutdownNow() }
+        dialog.setOnDismissListener {
+            closed.set(true)
+            worker.shutdownNow()
+            if(reviewLease.compareAndSet(true,false))openReviews.decrementAndGet()
+        }
         dialog.setCanceledOnTouchOutside(false)
-        dialog.show()
+        if(reviewLease.compareAndSet(false,true))openReviews.incrementAndGet()
+        try {
+            dialog.show()
+        } catch(t:Throwable) {
+            if(reviewLease.compareAndSet(true,false))openReviews.decrementAndGet()
+            throw t
+        }
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{leave(true)}
         panel.setBackgroundColor(design.surface)
         panel.addView(ProgressBar(activity))

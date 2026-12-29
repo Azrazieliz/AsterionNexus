@@ -514,6 +514,7 @@ internal object NexusPreferenceEvidence {
                     if(item!=null&&registry.preferenceLocalOriginalAvailable(item)){
                         val work=verifiedLibraryDescriptor(c,sha)
                         if(work!=null&&work.domain.equals("Audio",true)&&item.mime.startsWith("audio/")){
+                            NexusOrdinaryAcousticObservation.noticeLocal(c,item)
                             val space=NexusPersonalAcousticPreference.SPACE
                             val revision=NexusPersonalAcousticPreference.REVISION
                             if(!NexusPersonalUnderstanding.hasRepresentation(c,work,space,revision)&&studyAllowed(c,work,space,revision)){

@@ -1014,6 +1014,22 @@ class NduCloudQueue(context: Context) :
             arrayOf(uri,scope,remote.fsId.toString(),remote.path,remote.length.toString(),remote.md5,remote.sha256)+
                 listOfNotNull(sharedVideoLocation?.toString())).use{it.moveToFirst()}
     }
+    /** A temporary independently issued reading output can release its
+     * local staging only on the exact edition-location publication receipt.
+     * A same-SHA donor, historical unbound job, or ordinary phone picker
+     * upload never supplies this authorization. */
+    internal fun exactReadingStagingReceipt(uri:String,scope:String,remote:com.asterion.nexus.NexusRegistry.RemoteLocation,
+                                            edition:Long,oneOff:Long):Boolean{
+        if(edition<=0||scope.isBlank()||remote.fsId<=0||remote.length<=0||
+            uri!=com.asterion.nexus.NexusLibraryProvider.uriFor(app,remote.sha256).toString())return false
+        return readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? AND state='VERIFIED'"+
+            " AND edition_location=? AND category IN ('books','comics','phone-upload')"+
+            " AND remote_fs_id=? AND remote_path=? AND remote_size=? AND lower(remote_md5)=? AND remote_sha256=?"+
+            " AND NOT ("+invalidReceipt("")+")"+phoneFilter(oneOff)+
+            " AND NOT EXISTS (SELECT 1 FROM jobs pending WHERE pending.content_uri=jobs.content_uri AND "+
+            "(pending.state<>'VERIFIED' OR "+invalidReceipt("pending")+")) LIMIT 1",
+            arrayOf(uri,scope,edition.toString(),remote.fsId.toString(),remote.path,remote.length.toString(),remote.md5,remote.sha256)).use{it.moveToFirst()}
+    }
     /** A manual selection is never silently reported as a new transfer if
      * an earlier request was paused, cancelled or verified. */
     internal fun phonePublication(uri:String,scope:String,name:String,folder:Long):NexusPublication? {

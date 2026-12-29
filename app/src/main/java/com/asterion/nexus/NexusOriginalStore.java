@@ -170,6 +170,22 @@ public final class NexusOriginalStore {
         return adoptPrivateEdition(privateRoot,staged,length,sha,stop);
     }
 
+    /** A clean image-only reading edition has its own private, sealed
+     * release identity and path. Ordinary ZIP and historical CBZ are
+     * permitted here only; the editable draft adapter never accepts a
+     * generic archive or an arbitrary file chosen by its caller. */
+    static VerifiedFile adoptComicReadingRelease(File privateRoot,File noBackup,String identity,
+                boolean ordinary,long length,String sha,java.util.function.BooleanSupplier stop)throws IOException{
+        if(noBackup==null||identity==null||!identity.matches("comic-(?:auto-)?release-v1:[0-9a-f]{64}")||
+                length<=0||sha==null||!sha.matches("[0-9a-f]{64}"))
+            throw new IOException("Invalid clean comic release identity");
+        File staged=new File(new File(new File(noBackup.getCanonicalFile(),"nexus-comic-releases"),
+                sourceKey(identity)),ordinary?"edition.zip":"edition.cbz");
+        if(!staged.equals(staged.getCanonicalFile())||Files.isSymbolicLink(staged.toPath()))
+            throw new IOException("Invalid clean comic release path");
+        return adoptPrivateEdition(privateRoot,staged,length,sha,stop);
+    }
+
     /** Only this name in the private assembly area can ever be moved. A
      * publisher URL or external/provider file is never an adoption path. */
     static File comicCandidate(File noBackup,String request)throws IOException{

@@ -71,12 +71,12 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
             val relative=if(module in setOf("Games","3D Assets"))item.path else name
             val metadata=JSONObject().put("descriptorSha256",sha).put("infohash",manifest.infoHashHex).put("infoDigest",manifest.infoSha256)
                 .put("index",index).put("path",item.path).put("bytes",item.size).put("receiverResolved",module!=null).put("descriptorOrigin",descriptorOrigin).put("descriptorReferer",descriptorReferer)
-                .put("bep52Root",item.piecesRoot?:JSONObject.NULL).put("pieceVerificationRequired",true).put("malwareClearanceClaimed",false)
+                .put("bep52Root",item.piecesRoot?:JSONObject.NULL).put("completeDescriptor",manifest.completeDescriptor).put("pieceVerificationRequired",true).put("malwareClearanceClaimed",false)
             NexusDownloadV11Contract.Member(key(identity+"\n"+index),"torrent://"+manifest.infoHashHex+"/"+index,name,mime(name),
                 item.size,TorrentV11Transport.publishedDigest(c,manifest.infoSha256,index,item.path,item.size,item.piecesRoot),METHOD,metadata.toString(),relative,module)
         }
         val metadata=JSONObject().put("descriptorSha256",sha).put("infohash",manifest.infoHashHex).put("infoDigest",manifest.infoSha256)
-            .put("intendedModule",intended?:JSONObject.NULL).put("workUrl",descriptorOrigin).put("descriptorOnly",true)
+            .put("completeDescriptor",manifest.completeDescriptor).put("intendedModule",intended?:JSONObject.NULL).put("workUrl",descriptorOrigin).put("descriptorOnly",true)
             .put("receiverModules",org.json.JSONArray(members.mapNotNull{it.destinationModule}.distinct()))
             .put("unresolvedReceivers",members.count{it.destinationModule==null})
             .put("transient",json(source.metadata).optBoolean("transient")).put("declaredMemberCount",members.size)
@@ -386,7 +386,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
                           member:NexusDownloadV11Contract.Member,destination:File,stop:()->Boolean):File{
         active(stop);require(member.method==METHOD&&member.destinationModule!=null&&member.destinationModule!="Torrents"){"Choose this member's Library destination"}
         val metadata=json(member.metadata);var sha=metadata.getString("descriptorSha256");val info=metadata.getString("infohash")
-        if(!TorrentV11Transport.descriptor(context,sha).isFile){
+        if(!TorrentV11Transport.metadataAvailable(context,sha)){
             val origin=metadata.getString("descriptorOrigin")
             val resolved=if(origin.startsWith("magnet:",true))TorrentV11Transport.resolveMagnet(context,origin,stop)
                 else if(origin.startsWith("https://"))getDescriptor(context,
@@ -398,7 +398,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
             sha=resolved.first
         }
         val data=TorrentV11Transport.retrieve(context,sha,info,metadata.getInt("index"),stop,
-            metadata.optString("legacyTorrentJob").takeIf{it.isNotBlank()})
+            metadata.optString("legacyTorrentJob").takeIf{it.isNotBlank()},metadata.optString("descriptorOrigin").takeIf{it.startsWith("magnet:",true)})
         require(data.length()==member.bytes&&data.canonicalFile==data)
         val proof=TorrentV11Transport.read(TorrentV11Transport.proof(context,metadata.getString("infoDigest"),metadata.getInt("index")))?:error("Native selected member proof unavailable")
         require(proof.getString("path")==metadata.getString("path")&&proof.getString("infohash")==info&&proof.getBoolean("pieceVerified")&&proof.getBoolean("seedingStopped"))
@@ -429,9 +429,9 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
             if(module !in setOf("Games","3D Assets")||members.size<=1||direct.all{NexusDownloadV11Publication.canPlace(context,work,it)}){
                 result.addAll(direct);continue
             }
-            val metadata=json(work.metadata);val manifest=BencodedTorrentManifest.parse(TorrentV11Transport.descriptor(context,metadata.getString("descriptorSha256")).readBytes())
+            val metadata=json(work.metadata);val manifest=TorrentV11Transport.manifest(context,metadata.getString("descriptorSha256"),metadata.optString("workUrl").takeIf{it.startsWith("magnet:",true)})
             require(manifest.infoSha256==metadata.getString("infoDigest"))
-            val expected=manifest.files.indices.filter{manifest.files[it].size>0&&receivingModule(manifest.files[it].path,intended)==module}.toSet()
+            val expected=manifest.files.indices.filter{manifest.files[it].size>0&&!manifest.files[it].padding&&receivingModule(manifest.files[it].path,intended)==module}.toSet()
             val actual=members.map{json(it.metadata).getInt("index")}.toSet()
             require(actual==expected){"The intended package is incomplete; select all required members or an existing folder"}
             val name=com.azrael.pixivdumpsync.NduTeraboxClient.safeFileName(manifest.name+".zip")

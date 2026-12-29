@@ -546,6 +546,7 @@ internal object NexusDirectReferenceCreator {
                 val goals=JSONObject().put("referenceConstruction",true).put("referenceRoots",JSONArray(uniqueRefs.map{it.sha}))
                     .put("artistVoiceRequired",profile=="K05")
                 if(profile=="K04"&&journal.stylePairwiseRelations)goals.put("stylePairwiseRelationPolicy","asterion.creator-style-paired-role-appearance/1")
+                if(profile=="K03"&&journal.themeSpatialIntervals)goals.put("themeSpatialIntervalPolicy","asterion.theme-source-spatial-interval/1")
                 if(profile=="K03")goals.put("textualTheme",true).put("authoredConceptSha256",NexusCreatorIntake.hash(author))
                     .put("optionalArtworkObservation",NexusDirectWrittenCreator.themeArtworkObservation())
                 else goals.put("selectedIdentity",identity?:title)

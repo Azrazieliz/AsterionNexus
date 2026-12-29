@@ -12,7 +12,7 @@ import java.nio.charset.StandardCharsets
 internal object BencodedTorrentManifest {
     data class Entry(val path:String,val size:Long,val padding:Boolean=false,val piecesRoot:String?=null)
     data class Manifest(val name:String,val files:List<Entry>,val infoHashHex:String,val infoSha256:String,
-        val v1:String?,val v2:String?){
+        val v1:String?,val v2:String?,val completeDescriptor:Boolean=true){
         fun matches(hash:String)=hash==v1||hash==v2
     }
     private fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it)}
@@ -64,7 +64,15 @@ internal object BencodedTorrentManifest {
         }
         require(entries.isNotEmpty())
     }
-    fun parse(bytes:ByteArray):Manifest {
+    fun parse(bytes:ByteArray):Manifest=parse(bytes,true)
+    /** Raw authenticated native magnet info is not a complete .torrent.
+     * Its file roots authorize a chooser; selected transfer must obtain
+     * native piece verification and independently prove the complete root. */
+    fun parseNativeMagnetInfo(raw:ByteArray):Manifest {
+        require(raw.size in 27..8_388_600)
+        return parse("d4:info".toByteArray(StandardCharsets.US_ASCII)+raw+byteArrayOf('e'.code.toByte()),false).also{require(it.v2!=null&&!it.completeDescriptor)}
+    }
+    private fun parse(bytes:ByteArray,completeDescriptor:Boolean):Manifest {
         require(bytes.size in 33..8_388_608){"Torrent descriptor exceeds safe limits"}
         val decoder=Decoder(bytes)
         val root=dictionary(decoder.value(0),"Torrent root is not a dictionary")
@@ -75,7 +83,7 @@ internal object BencodedTorrentManifest {
         val name=part(info["name.utf-8"]?:info["name"])
         val digest=decoder.infoSha256()
         if(version==null){
-            require(info["file tree"]==null){"Unexpected file tree without BEP52 version"}
+            require(completeDescriptor&&info["file tree"]==null){"Unexpected file tree without BEP52 version"}
             val files=v1Files(info,name);validatePaths(files)
             val v1=decoder.infoHashHex();return Manifest(name,files,v1,digest,v1,null)
         }
@@ -84,9 +92,10 @@ internal object BencodedTorrentManifest {
         val piece=info["piece length"] as? Long?:error("Missing BEP52 piece length")
         require(piece>=16384L&&piece<=Int.MAX_VALUE&&piece and (piece-1L)==0L){"Invalid BEP52 piece length"}
         val tree=v2Files(info);validatePaths(tree)
-        verifyLayers(root["piece layers"],tree,piece)
+        if(completeDescriptor)verifyLayers(root["piece layers"],tree,piece)
+        else require(root["piece layers"]==null){"Raw info cannot claim piece-layer authority"}
         val hasV1=info["pieces"]!=null||info["files"]!=null||info["length"]!=null
-        if(!hasV1)return Manifest(name,tree,digest,digest,null,digest)
+        if(!hasV1)return Manifest(name,tree,digest,digest,null,digest,completeDescriptor)
         val pieces=info["pieces"] as? ByteArray?:error("Incomplete hybrid v1 authority")
         require(pieces.size%20==0)
         val legacy=v1Files(info,name);validatePaths(legacy)
@@ -101,7 +110,7 @@ internal object BencodedTorrentManifest {
         var cursor=0L
         for(entry in legacy){if(!entry.padding&&entry.size>0)require(cursor%piece==0L){"Hybrid file is not piece aligned"};cursor=Math.addExact(cursor,entry.size)}
         val files=legacy.map{if(it.padding)it else it.copy(piecesRoot=keys[it.path])}
-        val v1=decoder.infoHashHex();return Manifest(name,files,v1,digest,v1,digest)
+        val v1=decoder.infoHashHex();return Manifest(name,files,v1,digest,v1,digest,completeDescriptor)
     }
     private fun hashPair(left:ByteArray,right:ByteArray)=java.security.MessageDigest.getInstance("SHA-256").let{it.update(left);it.digest(right)}
     /** O(log n) retained digests, including BEP52 zero leaf padding. */

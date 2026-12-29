@@ -14,7 +14,7 @@ pub(super) use axis_layout::{correction as axis_correction,AXIS_LAYOUT};
 pub(super) use regional_style::{correction as style_correction,STYLE_FIELD};
 type Rgb=[f64;3];
 #[derive(Clone)]struct Region{id:String,identity:Option<String>,bounds:[f64;4],swatch:Option<Rgb>,tolerance:f64,geometry_tolerance:f64,plane:bool}
-#[derive(Clone)]struct Relation{id:String,kind:String,from:usize,to:usize,at:Option<usize>,range:[f64;2],strength:f64,preferred:Option<f64>}
+#[derive(Clone)]struct Relation{id:String,kind:String,from:usize,to:usize,at:Option<usize>,range:[f64;2],strength:f64,preferred:Option<f64>,source_interval:Option<[f64;2]>}
 struct Projection{regions:Vec<Region>,relations:Vec<Relation>,authority:Value}
 fn bounds(value:&Value)->Option<[f64;4]>{
     let rows=value.as_array().filter(|v|v.len()==4)?;let mut result=[0.;4];
@@ -95,7 +95,15 @@ fn projection(construction:&Value,knowledge:&Value)->Option<Projection>{
             if kind!="light-ratio"||!regions[from].plane||!regions[to].plane{return None;}
             Some(row["learnedPreferredRatio"].as_f64().filter(|v|v.is_finite()&&*v>0.&&*v>=range[0]&&*v<=range[1])?)
         }else{None};
-        relations.push(Relation{id,kind,from,to,at,range,strength,preferred});
+        let source_interval=if let Some(interval)=row.get("sourceSpatialInterval"){
+            if row["sourceEvidence"]!="conditionally-supported-independent-original-layout"||regions[from].plane||regions[to].plane{return None}
+            let v=interval.as_array().filter(|v|v.len()==2)?;let lo=v[0].as_f64()?;let hi=v[1].as_f64()?;
+            if hi<=lo||!hi.is_finite()||lo!=range[0]||
+                !(matches!(kind.as_str(),"left"|"above")&&row["sourceSpatialMetric"]=="projected-aperture-center-separation"&&hi<=1.||
+                    kind=="larger-aperture"&&row["sourceSpatialMetric"]=="projected-aperture-area-ratio"&&lo>1.){return None}
+            Some([lo,hi])
+        }else{None};
+        relations.push(Relation{id,kind,from,to,at,range,strength,preferred,source_interval});
     }
     Some(Projection{regions,relations,authority:authority.clone()})
 }
@@ -301,7 +309,11 @@ pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[
         b.charge(128,0)?;let a=&moments[relation.from];let z=&moments[relation.to];let visible=!plan.regions[relation.from].plane&&!plan.regions[relation.to].plane&&relation.at.is_none_or(|i|!plan.regions[i].plane);
         let eligible=matches!(relation.kind.as_str(),"focus"|"light-ratio")||visible&&matches!(relation.kind.as_str(),"left"|"above"|"separate-x"|"separate-y"|"larger"|"larger-aperture"|"touch"|"inside-bounds"|"align-x"|"align-y"|"mirror-x"|"mirror-y"|"interpolate-x"|"interpolate-y");
         let anchored=[relation.from,relation.to].into_iter().chain(relation.at).all(|i|plan.regions[i].plane||plan.regions[i].swatch.is_some());
-        let residual=if !eligible||!anchored||a.n==0||z.n==0{None}else{match relation.kind.as_str(){
+        let residual=if !eligible||!anchored||a.n==0||z.n==0{None}else if let Some([lo,hi])=relation.source_interval{
+            if relation.kind=="larger-aperture"{let x=a.aperture_area(n);let y=z.aperture_area(n);Some((lo*y-x).max(x-hi*y).clamp(0.,1.))}
+            else{let axis=usize::from(relation.kind=="above");let gap=centre(z.normalized(w,h))[axis]-centre(a.normalized(w,h))[axis];
+                Some((lo-gap).max(gap-hi).max(0.))}
+        }else{match relation.kind.as_str(){
             "left"=>Some((a.center(w,h)[0]+relation.range[0]-z.center(w,h)[0]).max(0.)),
             "above"=>Some((a.center(w,h)[1]+relation.range[0]-z.center(w,h)[1]).max(0.)),
             "separate-x"|"separate-y"=>{
@@ -346,6 +358,9 @@ pub(super) fn observe(construction:&Value,knowledge:&Value,pixels:&[Rgb],edge:&[
             if let Some(residual)=measured{errors.insert(format!("relation/theme/{}/learned-light-target",key(&relation.id)),residual*relation.strength);}
             witness["learnedPreferredRatio"]=json!(target);witness["learnedTargetResidual"]=json!(measured);
         }
+        if let Some(interval)=relation.source_interval{witness["sourceSpatialInterval"]=json!(interval);
+            if residual.is_some()&&relation.kind!="larger-aperture"{let axis=usize::from(relation.kind=="above");
+                witness["actualApertureCenterSeparation"]=json!(centre(z.normalized(w,h))[axis]-centre(a.normalized(w,h))[axis]);}}
         if relation.kind=="larger-aperture"{
             witness["areaMetric"]=json!("projected-aperture-area");
             if residual.is_some(){witness["actualNormalizedApertureAreas"]=json!([a.aperture_area(n),z.aperture_area(n)]);}

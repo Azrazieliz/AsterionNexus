@@ -17,6 +17,7 @@ internal class NexusDirectCreationJournal private constructor(
 ){
     private val p=NexusCorpusProtocol
     val namespace:String=state.getString("namespace").also{require(p.uuid.matches(it))}
+    val themeSpatialIntervals:Boolean=state.optBoolean("themeSpatialIntervals")
     val stylePairwiseRelations:Boolean=state.optBoolean("stylePairwiseRelations")
     val seed:String=state.getString("seed").also{require(p.sha.matches(it))}
     private val resultFile=AtomicFile(File(dir,"native-result.json"))
@@ -105,7 +106,7 @@ internal class NexusDirectCreationJournal private constructor(
             }
             val state=old?.takeUnless{removed}?:JSONObject().put("identity",identity).put("namespace",UUID.randomUUID().toString()).let{
                 it.put("seed",p.digest(it.getString("namespace")+":"+identity.getString("objectiveSha256")))
-                    .put("stylePairwiseRelations",profile=="K04")
+                    .put("stylePairwiseRelations",profile=="K04").put("themeSpatialIntervals",profile=="K03")
             }.also{NexusPhoneReview.save(control,it)}
             require(p.same(state.getJSONObject("identity"),identity)){"The retained Creator request changed"}
             val maximum=NexusIntegratedExecutables.retained(c,producer).admission.resources.getLong("output_bytes")

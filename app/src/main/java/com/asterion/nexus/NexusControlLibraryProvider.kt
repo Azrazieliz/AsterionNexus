@@ -139,12 +139,13 @@ class NexusControlLibraryProvider : ContentProvider() {
             return try{
                 if(NexusControlCaller.check(app(),uid)!=who)return failure("CALLER_DENIED")
                 val result=asNexus{NexusPreferencePeer.apply(app(),method,raw)}.toString()
+                if(NexusControlCaller.check(app(),uid)!=who)return failure("REVOKED")
                 if(result.toByteArray(Charsets.UTF_8).size>NexusPreferencePeerContract.RESPONSE_BYTES)return failure("PAGE_TOO_LARGE")
                 Bundle().apply{putBoolean("ok",true);putString("result_json",result)}
             }catch(e:IllegalStateException){
                 failure(when(e.message){
                     "PREFERENCE_REVISION_CONFLICT","OBJECTIVE_REVISION_CONFLICT"->"REVISION_CONFLICT"
-                    "PREFERENCE_AUTHORITY_CONFLICT"->"AUTHORITY_CONFLICT"
+                    "PREFERENCE_AUTHORITY_CONFLICT","OBJECTIVE_AUTHORITY_CONFLICT"->"AUTHORITY_CONFLICT"
                     else->"UNREADABLE"
                 })
             }catch(_:Exception){failure("INVALID_REQUEST")}

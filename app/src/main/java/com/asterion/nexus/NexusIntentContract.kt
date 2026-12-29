@@ -24,7 +24,7 @@ internal object NexusIntentContract {
     data class Definition(val kind:String,val mode:String,val scope:JSONObject,val intervalMs:Long?){
         fun wire()=JSONObject().put("kind",kind).put("mode",mode).put("scope",scope).apply{intervalMs?.let{put("intervalMs",it)}}
     }
-    data class Mutation(val id:String,val event:String,val expectedRevision:Long,val action:String,val definition:Definition?)
+    data class Mutation(val id:String,val event:String,val expectedRevision:Long,val action:String,val definition:Definition?,val expectedAuthority:String?=null)
     data class RequiredOriginal(val work:String,val member:String,val sha256:String,val bytes:Long,
                                 val compositionSupport:RequiredOriginal?=null){
         fun wire():JSONObject=JSONObject().put("work",work).put("member",member).put("sha256",sha256).put("bytes",bytes)
@@ -86,12 +86,13 @@ internal object NexusIntentContract {
         return Definition(kind,mode,result,interval)
     }
     fun mutation(row:JSONObject):Mutation{
-        expect(row,setOf("schema","objectiveId","eventId","expectedRevision","action","ownerConfirmed"),setOf("definition"))
+        expect(row,setOf("schema","objectiveId","eventId","expectedRevision","action","ownerConfirmed"),setOf("definition","expectedAuthority"))
         require(row.get("ownerConfirmed")==true)
         val action=string(row,"action",20).also{require(it in mutations)}
         val def=if(action in setOf("create","correct"))definition(row.getJSONObject("definition")) else null
         if(def==null)require(!row.has("definition"))
-        return Mutation(id(row,"objectiveId"),id(row,"eventId"),number(row,"expectedRevision",0,Long.MAX_VALUE-1),action,def)
+        return Mutation(id(row,"objectiveId"),id(row,"eventId"),number(row,"expectedRevision",0,Long.MAX_VALUE-1),action,def,
+            if(row.has("expectedAuthority"))id(row,"expectedAuthority")else null)
     }
     /** A point consultation of the existing autonomous K07/K01 maintenance
      * task. No duplicate semantic queue, optional taste or synthetic approval. */
@@ -101,12 +102,20 @@ internal object NexusIntentContract {
         val character=string(row,"character",100).also{require(it.matches(Regex("CH[0-9]+(?:-[0-9]+)?")))}
         return series to character
     }
-    data class Query(val kind:String,val id:String?,val offset:Int,val limit:Int)
+    data class Query(val kind:String,val id:String?,val offset:Int,val limit:Int,val expectedAuthority:String?=null,
+        val expectedStateRevision:Long?=null,val consultGeneration:Long?=null)
     fun query(row:JSONObject):Query{
-        expect(row,setOf("schema","kind"),setOf("objectiveId","offset","limit"))
+        expect(row,setOf("schema","kind"),setOf("objectiveId","offset","limit","expectedAuthority","expectedStateRevision","consultGeneration"))
         val k=string(row,"kind",20).also{require(it in kinds)}
-        return Query(k,if(row.has("objectiveId"))id(row,"objectiveId")else null,
-            if(row.has("offset"))number(row,"offset",0,(Int.MAX_VALUE-50).toLong()).toInt()else 0,
-            if(row.has("limit"))number(row,"limit",1,50).toInt()else 20)
+        val authority=if(row.has("expectedAuthority"))id(row,"expectedAuthority")else null
+        val revision=if(row.has("expectedStateRevision"))number(row,"expectedStateRevision",0,Long.MAX_VALUE)else null
+        val objective=if(row.has("objectiveId"))id(row,"objectiveId")else null
+        val generation=if(row.has("consultGeneration"))number(row,"consultGeneration",1,Long.MAX_VALUE)else null
+        require(revision==null||authority!=null)
+        // Actual current result consultation is a point read, not another
+        // work request or a grant of access to the underlying original.
+        require(generation==null||objective!=null&&authority!=null&&revision!=null)
+        return Query(k,objective,if(row.has("offset"))number(row,"offset",0,(Int.MAX_VALUE-50).toLong()).toInt()else 0,
+            if(row.has("limit"))number(row,"limit",1,50).toInt()else 20,authority,revision,generation)
     }
 }

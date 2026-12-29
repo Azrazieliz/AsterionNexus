@@ -687,7 +687,7 @@ public final class NexusRegistry {
             if(stopped.getAsBoolean())throw new InterruptedIOException("Translation paused before registration");
             return registerVerified(bytes,title,mime,"nexus-translation","device",
                 NexusOriginalStore.sourceKey(source.sha256+":"+revision+":draft-v2"),
-                !"application/vnd.comicbook+zip".equals(mime),null,source,revision);
+                !"application/vnd.comicbook+zip".equals(mime),null,source,revision,true);
         });
     }
 
@@ -707,15 +707,15 @@ public final class NexusRegistry {
            !title.endsWith(extension)||!title.equals(label(title,""))||title.contains("/")||title.contains("\\"))
             throw new IOException("Invalid independently prepared comic release");
         String key=NexusOriginalStore.sourceKey(identity);
-        File area=new File(app.getNoBackupFilesDir().getCanonicalFile(),"nexus-comic-releases");
-        File staged=new File(new File(area,key),"edition"+extension);
         return NexusPublicationLock.withLock(app.getFilesDir(),()->{
             Item previous=findSourceIdentity(kind,"device",identity);
             if(previous!=null&&(!previous.sha256.equals(digest)||previous.length!=length))
                 throw new IOException("The accepted image-only edition changed");
-            NexusOriginalStore.VerifiedFile bytes=NexusOriginalStore.adoptDraft(privateRoot,staged,length,digest,stopped);
-            if(stopped.getAsBoolean())throw new InterruptedIOException("CBZ registration paused");
-            return registerVerified(bytes,title,mime,kind,"device",key,automatic,null,draft,identity);
+            NexusOriginalStore.VerifiedFile bytes=NexusOriginalStore.adoptComicReadingRelease(privateRoot,app.getNoBackupFilesDir(),identity,ordinary,length,digest,stopped);
+            if(stopped.getAsBoolean())throw new InterruptedIOException("Comic release registration paused");
+            // This is an independently sealed clean reading output, not
+            // the editable lettering archive or an imported owner original.
+            return registerVerified(bytes,title,mime,kind,"device",key,true,null,draft,identity,true);
         });
     }
 
@@ -875,12 +875,12 @@ public final class NexusRegistry {
                 // convert a pre-existing independently retained local copy.
                 boolean recoveredNewAcquisition=inserted!=-1 &&
                     (kind.equals("downloader/comic-selection")||admittedPrivateAcquisition&&
-                        (kind.equals("downloader-direct")||kind.startsWith("downloader/")));
+                        (kind.equals("downloader-direct")||kind.startsWith("downloader/")||kind.equals("nexus-translation")||kind.equals("nexus-comic-release")));
                 if(staging && (bytes.created||recoveredNewAcquisition) && (inserted!=-1 || !hasDeviceLocation(db,bytes.sha256))){
                     db.execSQL("INSERT OR IGNORE INTO publication_staging(sha256) VALUES(?)",new Object[]{bytes.sha256});
                 }else if(!staging&&!kind.equals("nexus-translation")&&!kind.equals("nexus-comic-release")){
-                    // Private review and image-only editions neither create
-                    // nor clear a pre-existing, independent publication hold.
+                    // Private review and independently owned aliases do not
+                    // clear an existing stage through special edition admission.
                     db.delete("publication_staging","sha256=?",new String[]{bytes.sha256});
                 }
                 ContentValues location=new ContentValues();
@@ -2365,6 +2365,7 @@ public final class NexusRegistry {
         default boolean allowsExact(boolean phoneOwned,Set<String> legacy,List<SharedVideoStaging> shared,StagingCloudProof proof){
             return shared.isEmpty()&&allows(phoneOwned,legacy);
         }
+        default boolean allowsReadingEdition(long location,StagingCloudProof proof){return false;}
     }
     public record StagingAuthorization(RemoteLocation selected,String uploadScope,StagingGate gate){
         public StagingAuthorization{
@@ -2380,14 +2381,54 @@ public final class NexusRegistry {
                 }
             });
         }
+        public static StagingAuthorization withReadingEdition(RemoteLocation selected,String uploadScope,long location,
+                java.util.function.Predicate<StagingCloudProof> gate){
+            if(location<=0)throw new IllegalArgumentException("Exact reading edition required");
+            Objects.requireNonNull(gate);
+            return new StagingAuthorization(selected,uploadScope,new StagingGate(){
+                @Override public boolean allows(boolean phoneOwned,Set<String> required){return false;}
+                @Override public boolean allowsReadingEdition(long current,StagingCloudProof proof){return location==current&&gate.test(proof);}
+            });
+        }
     }
     public boolean canReleaseStaging(RemoteLocation remote,StagingAuthorization approval){
         Database helper=new Database(app);
         try{return canReleaseStaging(helper.getReadableDatabase(),remote,approval);}
         finally{helper.close();}
     }
+    /** Stage marker established only by the actual private verified
+     * translation/release handoff. No historical manual edition is promoted
+     * from its name, a matching SHA, or unknown local ownership. */
+    public long readingStageLocation(String sha){
+        requireRatingIdentity(sha);
+        Database helper=new Database(app);
+        try{return readingStageLocation(helper.getReadableDatabase(),sha);}
+        finally{helper.close();}
+    }
+    private long readingStageLocation(SQLiteDatabase db,String sha){
+        if(!isPublicationStaging(db,sha))return 0L;
+        try(Cursor c=db.rawQuery(
+            "SELECT l.id FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
+            "WHERE l.sha256=? AND l.account_key='device' AND "+
+            "((l.source_kind='nexus-translation' AND o.mime IN ('text/plain','application/epub+zip','application/vnd.openxmlformats-officedocument.wordprocessingml.document') "+
+            "AND EXISTS(SELECT 1 FROM content_relations x JOIN locations src ON src.sha256=x.source_sha WHERE x.output_sha=l.sha256 "+
+            "AND x.kind='translated_from' AND src.source_kind NOT IN ('nexus-translation','nexus-comic-release'))) OR "+
+            "(l.source_kind='nexus-comic-release' AND o.mime IN ('application/zip','application/vnd.comicbook+zip') "+
+            "AND EXISTS(SELECT 1 FROM content_relations x JOIN locations src ON src.sha256=x.source_sha JOIN originals draft ON draft.sha256=src.sha256 "+
+            "WHERE x.output_sha=l.sha256 AND x.kind='translated_from' AND x.operation=l.origin_key AND src.source_kind='nexus-translation' "+
+            "AND src.account_key='device' AND draft.mime='application/vnd.comicbook+zip'))) "+
+            "AND (SELECT COUNT(*) FROM content_relations x WHERE x.output_sha=l.sha256 AND x.kind='translated_from')=1 "+
+            "AND NOT EXISTS(SELECT 1 FROM locations alias WHERE alias.sha256=l.sha256 AND alias.id<>l.id AND alias.source_kind<>'cloud-verified') "+
+            "AND NOT EXISTS(SELECT 1 FROM remote_locations pin WHERE pin.sha256=l.sha256 AND pin.pinned=1) "+
+            "AND NOT EXISTS(SELECT 1 FROM content_relations child WHERE child.source_sha=l.sha256) "+
+            "AND NOT EXISTS(SELECT 1 FROM locations src JOIN gallery_route_outbox q ON q.location_id=src.id WHERE src.sha256=l.sha256 AND q.queued_at=0) LIMIT 2",
+            new String[]{sha})){
+            if(!c.moveToFirst())return 0L;
+            long location=c.getLong(0);return c.moveToNext()?0L:location;
+        }
+    }
     private boolean releasableStage(SQLiteDatabase db,String sha){
-        return isPublicationStaging(db,sha)&&publicationEdition(db,sha)==0L;
+        return isPublicationStaging(db,sha)&&(publicationEdition(db,sha)==0L||readingStageLocation(db,sha)>0L);
     }
     private boolean canReleaseStaging(SQLiteDatabase db,RemoteLocation remote,StagingAuthorization approval){
         RemoteLocation selected=approval.selected();
@@ -2395,10 +2436,13 @@ public final class NexusRegistry {
             selected.path.equals(remote.path)&&selected.md5.equals(remote.md5)&&selected.sha256.equals(remote.sha256)&&
             !selected.pinned&&!remote.pinned&&releasableStage(db,remote.sha256)&&
             verifiedLocation(db,remote.account,remote.fsId,remote.path,remote.length,remote.md5,remote.sha256,true)))return false;
+        StagingCloudProof proof=(browser,id,path,bytes,md5)->
+            bytes==remote.length&&verifiedLocation(db,browser,id,path,bytes,md5,remote.sha256,true);
+        long reading=readingStageLocation(db,remote.sha256);
+        if(reading>0L)return !NexusReaderActivity.bookReaderActive()&&!NexusProseReviewDialog.activeReview()&&approval.gate().allowsReadingEdition(reading,proof);
         StagingRequirements required=stagingRequirements(db,remote.sha256);
         return approval.gate().allowsExact(phoneOwnedStage(db,remote.sha256,remote.account,approval.uploadScope()),
-            required.legacy(),required.shared(),(browser,id,path,bytes,md5)->
-                bytes==remote.length&&verifiedLocation(db,browser,id,path,bytes,md5,remote.sha256,true));
+            required.legacy(),required.shared(),proof);
     }
     public boolean isPublicationStaging(String sha){
         Database helper=new Database(app);
@@ -2431,7 +2475,8 @@ public final class NexusRegistry {
             "WHERE r.account=? AND r.fs_id>? AND r.fs_id<=? AND r.pinned=0 AND length(r.remote_md5)=32 AND o.byte_length=r.bytes "+
             "AND NOT EXISTS (SELECT 1 FROM remote_locations pin WHERE pin.sha256=r.sha256 AND pin.pinned=1) "+
             "AND NOT EXISTS (SELECT 1 FROM staging_cleanup c WHERE c.sha256=r.sha256 AND c.retry_after>?) "+
-            "AND NOT EXISTS (SELECT 1 FROM locations held WHERE held.sha256=r.sha256 AND held.source_kind IN ('nexus-translation','nexus-comic-release')) "+
+            "AND NOT EXISTS (SELECT 1 FROM locations held WHERE held.sha256=r.sha256 AND held.source_kind='nexus-translation' "+
+            "AND o.mime NOT IN ('text/plain','application/epub+zip','application/vnd.openxmlformats-officedocument.wordprocessingml.document')) "+
             "AND NOT EXISTS (SELECT 1 FROM locations l JOIN gallery_route_outbox q ON l.id=q.location_id WHERE l.sha256=r.sha256 AND q.queued_at=0) "+
             "AND NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=r.sha256 AND "+
             "(e.state<>'PREPARED' OR e.account<>r.account OR e.fs_id<>r.fs_id OR e.bytes<>r.bytes OR e.remote_md5<>r.remote_md5)) "+
@@ -2525,8 +2570,9 @@ public final class NexusRegistry {
             return c.moveToFirst()?new RemoteLocation(c):null;
         }finally{helper.close();}
     }
-    private void checkEviction(SQLiteDatabase db,Item item,RemoteLocation remote)throws IOException{
-        if(!eligibleForEviction(db,item.sha256))throw new IOException("Pinned or non-acquisition source must be retained");
+    private void checkEviction(SQLiteDatabase db,Item item,RemoteLocation remote,StagingAuthorization approval)throws IOException{
+        if(!eligibleForEviction(db,item.sha256)&&!(approval!=null&&readingStageLocation(db,item.sha256)>0&&canReleaseStaging(db,remote,approval)))
+            throw new IOException("Pinned or non-acquisition source must be retained");
         try(Cursor c=db.rawQuery("SELECT bytes,remote_md5,path FROM remote_locations WHERE account=? AND fs_id=? AND sha256=? AND pinned=0",new String[]{remote.account,Long.toString(remote.fsId),item.sha256})){
             if(!c.moveToFirst()||c.getLong(0)!=item.length||!remote.md5.equals(c.getString(1))||!remote.path.equals(c.getString(2)))
                 throw new IOException("Remote binding changed");
@@ -2554,7 +2600,7 @@ public final class NexusRegistry {
             SQLiteDatabase db=helper.getWritableDatabase();
             db.beginTransaction();
             try{
-                checkEviction(db,item,remote);
+                checkEviction(db,item,remote,approval);
                 if(!canFinishEviction(db,remote,verifiedAt,approval,active))
                     throw new java.io.InterruptedIOException("Cleanup authorization changed; original kept");
                 if(!verifyOriginal(item))throw new IOException("Local bytes failed verification");
@@ -2567,7 +2613,7 @@ public final class NexusRegistry {
             db.beginTransaction();
             try{
                 if(approval!=null&&!releasableStage(db,item.sha256))throw new IOException("Device copy must be retained");
-                checkEviction(db,item,remote);
+                checkEviction(db,item,remote,approval);
                 // Between the two transactions a restore or a replacement
                 // can invalidate PREPARED. Do not remove bytes unless the
                 // journal is still the exact one we could recover after death.
@@ -2600,7 +2646,7 @@ public final class NexusRegistry {
             SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
             try{
                 if(localPresent(item)||!isPublicationStaging(db,item.sha256))throw new IOException("Cleanup recovery eligibility changed");
-                checkEviction(db,item,remote);
+                checkEviction(db,item,remote,approval);
                 ContentValues row=new ContentValues();row.put("state","EVICTED");row.put("verified_at",verifiedAt);
                 if(!canFinishEviction(db,remote,verifiedAt,approval,active))
                     throw new java.io.InterruptedIOException("Cleanup authorization changed; receipt retained");

@@ -894,8 +894,7 @@ object NexusCloudPublication {
         val original=if(phone&&job.editionLocation!=null)registry.findLocation(id,sha) else null
         return EditionLease(job,original){
             val selected=registry.findLocation(id,sha)
-            selected!=null&&(!phone||original!=null&&NexusRegistry.sameDeviceChoice(original,selected)&&
-                (retained!=null||registry.localPresent(selected)))&&
+            selected!=null&&(retained!=null||registry.localPresent(selected))&&(!phone||original!=null&&NexusRegistry.sameDeviceChoice(original,selected))&&
                 uri==NexusLibraryProvider.uriFor(context,sha)&&job.accountScope==account.scope&&
                 editionRoute(selected.sourceKind,selected.mime,job.category,selected.locationId,job.editionLocation,
                     registry.publicationEdition(sha),selected.displayName,job.name)&&

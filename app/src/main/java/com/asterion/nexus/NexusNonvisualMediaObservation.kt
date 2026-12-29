@@ -77,6 +77,14 @@ internal object NexusNonvisualMediaObservation {
     private fun withTextEvidence(c:Context,account:String,pin:FgCloudRevision.Selection,facts:JSONObject):Observation{
         val value=NexusCorpusProtocol.copy(facts)
         value.remove("nativeTextEvidence")
+        if(value.optInt("audioTracks",0)>0&&value.optInt("videoTracks",0)==0){
+            try{
+                NexusOrdinaryAcousticObservation.retainedForSelected(c,account,pin)?.let{audio->
+                    value.put("acousticEvidence",audio)
+                    value.put("relatedAcousticObservations",NexusOrdinaryAcousticObservation.related(c,audio.getString("originalSha256"),pin.size,6))
+                }
+            }catch(_:Exception){/* optional acoustic observation never changes structural routing */}
+        }
         if(value.optString("container") in setOf("epub","pdf")||pin.path.endsWith(".txt",true)||pin.path.endsWith(".docx",true)){
             try{
                 val sha=NexusCloudIdentity.verifiedRegistration(c,NexusCloudOperations.Remote(account,pin.objectId,pin.path,pin.size,checkNotNull(pin.md5)))?.sha256

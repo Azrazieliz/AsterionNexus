@@ -81,7 +81,7 @@ object NexusCloudRetention{
     }
     internal fun verify(context:Context,expected:NexusRegistry.RemoteLocation,stop:()->Boolean):Proof=
         verify(context,expected,stop,false)
-    private fun verify(context:Context,expected:NexusRegistry.RemoteLocation,stop:()->Boolean,interrupted:Boolean):Proof{
+    private fun verify(context:Context,expected:NexusRegistry.RemoteLocation,stop:()->Boolean,interrupted:Boolean,approval:NexusRegistry.StagingAuthorization?=null):Proof{
         val sha=expected.sha256
         val account=expected.account
         val fsId=expected.fsId
@@ -96,7 +96,8 @@ object NexusCloudRetention{
             checkNotNull(registry.evictedLocation(item)?.takeIf{it.account==account&&it.fsId==fsId})
         else{
             check(!missing&&registry.verifyOriginal(item)){"Local original changed"}
-            checkNotNull(registry.cleanupCandidate(sha,account,fsId)){"No authorized cleanup candidate"}
+            if(approval!=null&&registry.canReleaseStaging(expected,approval))expected
+            else checkNotNull(registry.cleanupCandidate(sha,account,fsId)){"No authorized cleanup candidate"}
         }
         check(remote.path==expected.path&&remote.md5==expected.md5&&remote.length==expected.length&&
             remote.sha256==sha&&item.length==expected.length){"Selected surviving copy changed"}
@@ -145,8 +146,9 @@ object NexusCloudRetention{
         val item=registry.find(proof.sha)?:error("Original not registered")
         check(registry.localPresent(item)&&FgTeraboxClient.scopeActive(context,proof.remote.account)&&
             FgTeraboxClient.accounts(context).any{it.scope==proof.remote.account})
-        val candidate=registry.cleanupCandidate(proof.sha,proof.remote.account,proof.remote.fsId)
-            ?:error("Cleanup eligibility changed")
+        val candidate=if(approval!=null&&registry.canReleaseStaging(proof.remote,approval))proof.remote else
+            registry.cleanupCandidate(proof.sha,proof.remote.account,proof.remote.fsId)
+                ?:error("Cleanup eligibility changed")
         check(candidate.path==proof.remote.path&&candidate.md5==proof.remote.md5&&candidate.length==proof.remote.length){"Remote binding changed"}
         ReadBinding(context,candidate,proof.revision)
         registry.evictAfterReadback(item,candidate,proof.verifiedAt,approval,BooleanSupplier{
@@ -165,7 +167,7 @@ object NexusCloudRetention{
                 NexusCloudTreeOrganization.conflicts(context,location.account,listOf(location.path)))return@withFolderLock Unit
             val item=registry.find(location.sha256)?:error("Original not registered")
             val interrupted=!registry.localPresent(item)
-            val proof=verify(context,location,stop,interrupted)
+            val proof=verify(context,location,stop,interrupted,approval)
             NexusCloudPublication.withArtworkIntakeLock(context){
                 if(!stop()&&registry.canReleaseStaging(proof.remote,approval)){
                     if(interrupted)registry.completeInterruptedEviction(item,proof.remote,proof.verifiedAt,approval,

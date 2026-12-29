@@ -48,8 +48,9 @@ object NexusArtworkCatalogBridge {
             // Separately admitted signed E08 frame observations; old image
             // editions make this branch immediately unavailable.
             val frames=NexusVideoFrameAutomation.run(app,scopes,keepGoing,excluded)
-            val retry=listOf(copies.retryAt,frames.retryAt).filter{it>0}.minOrNull()?:0L
-            StandaloneRuntime.LibraryDuplicateSlice(copies.more||frames.more,retry)
+            val audio=NexusOrdinaryAcousticObservation.run(app,scopes,keepGoing,excluded)
+            val retry=listOf(copies.retryAt,frames.retryAt,audio.retryAt).filter{it>0}.minOrNull()?:0L
+            StandaloneRuntime.LibraryDuplicateSlice(copies.more||frames.more||audio.more,retry)
         }
         StandaloneRuntime.installNexusArtworkCatalogPreparation { keepGoing -> prepare(app, keepGoing) }
         StandaloneRuntime.installNexusArtworkCatalogReconciliationProbe { checkFrontier, keepGoing ->
