@@ -354,6 +354,49 @@ pub(crate) fn associate(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         "semanticLabelEstablished":false,"heldUsedByFit":false,"canonicalWrite":false}))
 }
 
+/// A recurring native visual prototype may correlate with a particular
+/// *observation difficulty*, not with a new semantic category. Contrast
+/// against explicitly resolved observations in the same signed scope;
+/// lack of annotation, hidden features and missing candidate coverage are
+/// never negative labels. Fit rankings use study sources, held only gates.
+pub(crate) fn associate_open_context(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let rows=q["contexts"].as_array().ok_or("E_SHAPE: ordinary open observation contexts")?;
+    let mut result=Vec::new();let mut seen=BTreeSet::new();
+    for row in rows{
+        b.charge(1,c)?;
+        let key=digest(&row["context"])?;
+        if !seen.insert(key){return Err("E_EVIDENCE: duplicate observation context".into());}
+        digest(&row["taxonomyDigest"])?;
+        let kind=row["kind"].as_str().ok_or("E_TYPE: open observation kind")?;
+        let state=row["state"].as_str().ok_or("E_TYPE: open observation state")?;
+        let family=row["family"].as_str().ok_or("E_TYPE: open observation family")?;
+        let valid=match(kind,state){
+            ("subject-identity","supported-no-known-match"|"supported-outside-perceptual-domain"|"retained-uncertain")=>family=="CH",
+            ("subject-family","visible-applicable-deferred-review")=>!family.is_empty()&&family!="CH"&&family!="SE",
+            _=>false,
+        };
+        if !valid||row["sameScopeExplicitKnownControl"]!=true{return Err("E_SCOPE: ordinary observation/context control".into());}
+        let totals=&row["totals"];let unresolved=&row["unresolved"];
+        // Count real known-scope controls in both predeclared partitions;
+        // never infer that absent or inapplicable observations are negatives.
+        let sum=|v:&Value,a:&str,z:&str|->Result<u64>{v[a].as_u64().zip(v[z].as_u64()).and_then(|(a,z)|a.checked_add(z)).ok_or_else(||"E_EVIDENCE: context population counts".into())};
+        let study_known=sum(totals,"studyMatch","studyOther")?.checked_sub(sum(unresolved,"studyMatch","studyOther")?).ok_or("E_EVIDENCE: invalid context study controls")?;
+        let held_known=sum(totals,"heldMatch","heldOther")?.checked_sub(sum(unresolved,"heldMatch","heldOther")?).ok_or("E_EVIDENCE: invalid context held controls")?;
+        if study_known<2||held_known<1{continue;}
+        let mut candidate=unresolved.clone();candidate["topic"]=json!(state);
+        let comparison=associate(&json!({"totals":totals,"topics":[candidate]}),b,c)?;
+        if let Some(hit)=comparison["topics"].as_array().and_then(|a|a.first()){
+            result.push(json!({"context":key,"taxonomyDigest":row["taxonomyDigest"],"kind":kind,"family":family,
+                "calibration":row["calibration"],"state":state,"association":hit,"explicitStudyKnownControls":study_known,
+                "explicitHeldKnownControls":held_known,"sourceLevelOnly":true,"heldUsedByFit":false,
+                "semanticNoveltyEstablished":false,"localizedFamilyEstablished":false,"identityAccepted":false,
+                "canonicalWrite":false,"automaticFilingAuthority":false}));
+        }
+    }
+    Ok(json!({"schema":"asterion.e08-ordinary-open-observation-contrast/1","contexts":result,
+        "semanticNoveltyEstablished":false,"heldUsedByFit":false,"canonicalWrite":false}))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;

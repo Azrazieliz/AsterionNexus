@@ -352,7 +352,9 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             FgRounderSources.classify(cloud).matches("book|comic|pdf")?"book-cover":"original-still";
         String prepared=FgDerivedPreviewCache.cloudPreparedIdentity(scope,cloud,id,size,modified,kind,md5);
         String legacy=FgDerivedPreviewCache.cloudIdentity(scope,cloud,id,size,modified,kind);
-        InputStream source=FgDerivedPreviewCache.openCached(getContext(),prepared);
+        String linked=renderedModelThumbnail(cloud)?FgModelPreviewDependencies.cached(getContext(),scope,cloud,id,size,modified,md5):null;
+        InputStream source=linked==null?null:FgDerivedPreviewCache.openCached(getContext(),linked);
+        if(source==null)source=FgDerivedPreviewCache.openCached(getContext(),prepared);
         if(source==null&&!legacy.equals(prepared))source=FgDerivedPreviewCache.openCached(getContext(),legacy);
         if(source==null)throw new IOException("Persistent preview not prepared yet");
         try(InputStream retained=source){
@@ -360,6 +362,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             ParcelFileDescriptor fd=ParcelFileDescriptor.dup(((FileInputStream)retained).getFD());
             try{
                 if(signal!=null)signal.throwIfCanceled();
+                if(linked!=null&&!linked.equals(FgModelPreviewDependencies.cached(getContext(),scope,cloud,id,size,modified,md5)))throw new IOException("Linked preview dependency changed");
                 if(!FgTeraboxClient.retainedScopeActive(getContext(),scope))throw new IOException("Retained preview owner changed");
                 return new AssetFileDescriptor(fd,0,AssetFileDescriptor.UNKNOWN_LENGTH);
             }catch(Exception changed){fd.close();throw changed;}

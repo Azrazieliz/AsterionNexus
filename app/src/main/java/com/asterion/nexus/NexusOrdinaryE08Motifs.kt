@@ -155,6 +155,12 @@ internal object NexusOrdinaryE08Motifs {
             INSERT OR REPLACE INTO nx_ordinary_motif_pending(scope,image,due,ticket)
                 SELECT scope,image,0,proof FROM $TABLE WHERE image=NEW.image_id; END""")
     }
+    private fun installOpenContexts(db:SQLiteDatabase){
+        if(!db.rawQuery("PRAGMA table_info(nx_ordinary_identity_model)",null).use{r->var found=false;while(r.moveToNext())if(r.getString(1)=="open_context_version")found=true;found})
+            db.execSQL("ALTER TABLE nx_ordinary_identity_model ADD COLUMN open_context_version INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_ordinary_open_observation_source(scope TEXT NOT NULL,image INTEGER NOT NULL,
+            proof TEXT NOT NULL,contexts TEXT NOT NULL,PRIMARY KEY(scope,image)) WITHOUT ROWID""")
+    }
     private fun identityInstall(db:SQLiteDatabase){
         if(identityInstalled(db)){
             // A short-lived earlier local schema may have retained the
@@ -163,7 +169,7 @@ internal object NexusOrdinaryE08Motifs {
             // lazily only if their dependencies actually change.
             if(!db.rawQuery("PRAGMA table_info(nx_ordinary_identity_model)",null).use{r->var found=false;while(r.moveToNext())if(r.getString(1)=="statistics")found=true;found})
                 db.execSQL("ALTER TABLE nx_ordinary_identity_model ADD COLUMN statistics TEXT")
-            legacyScanInvalidation(db)
+            legacyScanInvalidation(db);installOpenContexts(db)
             return
         }
         db.beginTransactionNonExclusive();try{
@@ -265,7 +271,7 @@ internal object NexusOrdinaryE08Motifs {
             db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_ordinary_identity_removed AFTER DELETE ON nx_ordinary_motif BEGIN
                 DELETE FROM nx_ordinary_identity_model WHERE scope=OLD.scope AND id=OLD.id;
                 DELETE FROM nx_ordinary_identity_alias WHERE scope=OLD.scope AND id=OLD.id;END""")
-            legacyScanInvalidation(db)
+            legacyScanInvalidation(db);installOpenContexts(db)
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
@@ -407,6 +413,8 @@ internal object NexusOrdinaryE08Motifs {
         // Losing a held view does not erase the still-current fit.
         db.execSQL("UPDATE nx_ordinary_motif SET held=NULL,held_pin=NULL,held_match=NULL WHERE scope=? AND held=?",arrayOf(scope,image))
         db.execSQL("DELETE FROM nx_ordinary_motif_source_band WHERE scope=? AND image=?",arrayOf(scope,image))
+        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_ordinary_open_observation_source'",null).use{it.moveToFirst()})
+            db.execSQL("DELETE FROM nx_ordinary_open_observation_source WHERE scope=? AND image=?",arrayOf(scope,image))
         db.execSQL("DELETE FROM $TABLE WHERE scope=? AND image=?",arrayOf(scope,image))
     }
     private fun retain(db:SQLiteDatabase,scope:String,source:Source,alreadyRetained:Boolean){
@@ -838,12 +846,30 @@ internal object NexusOrdinaryE08Motifs {
     /** Fitted statistics are acquired in the background only when a
      * dependency changes. Foreground retrieval reads the compact result
      * and indexed alias constraints; no owner-labelled population scan. */
-    private data class IdentityFit(val result:JSONObject,val statistics:JSONObject,val hashes:Set<String>)
+    private data class IdentityFit(val result:JSONObject,val statistics:JSONObject,val hashes:Set<String>,val openContextComplete:Boolean)
+    private fun observationContexts(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,source:Source):List<NexusE08OpenObservationContext.State>{
+        val scope=scope(ref)
+        val old=db.rawQuery("SELECT contexts FROM nx_ordinary_open_observation_source WHERE scope=? AND image=? AND proof=?",
+            arrayOf(scope,source.image.toString(),source.proof)).use{r->if(r.moveToFirst())r.getString(0)else null}
+        if(old!=null)return rows(JSONArray(old)).map{NexusE08OpenObservationContext.State.read(it)}
+        val evidence=db.rawQuery("SELECT evidence FROM fusion_native_recognition_evidence WHERE image_id=? AND source_revision=? AND proof=? AND edition=? AND authority=?",
+            arrayOf(source.image.toString(),source.revision,source.proof,ref.edition,ref.authority.toString())).use{r->if(r.moveToFirst())JSONObject(r.getString(0))else null}
+            ?:return emptyList()
+        if(p.digest(evidence)!=source.proof||evidence.optJSONObject("original")?.optString("sha256")!=source.sha)return emptyList()
+        val contexts=NexusE08OpenObservationContext.states(evidence)
+        db.execSQL("INSERT OR REPLACE INTO nx_ordinary_open_observation_source(scope,image,proof,contexts) VALUES(?,?,?,?)",
+            arrayOf(scope,source.image,source.proof,JSONArray(contexts.map{it.wire()}).toString()))
+        return contexts
+    }
+
     private fun identityStatistics(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,m:Motif,protected:Set<String>,
                                    native:NativePackage,revision:String,signal:CancellationSignal):IdentityFit{
         data class Counts(var hit:Long=0,var other:Long=0)
         data class ClassCounts(val study:Counts=Counts(),val hold:Counts=Counts())
         val classes=linkedMapOf<String,ClassCounts>();val topics=linkedMapOf<String,ClassCounts>()
+        data class OpenContrast(val state:NexusE08OpenObservationContext.State,val target:String,
+                                val total:ClassCounts=ClassCounts(),val unresolved:ClassCounts=ClassCounts())
+        val open=linkedMapOf<String,OpenContrast>();val contextNear=hashMapOf<Pair<Int,String>,MutableSet<String>>()
         val ownerNear=hashMapOf<Pair<Int,String>,MutableSet<String>>();val topicNear=hashMapOf<Pair<Int,String>,MutableSet<String>>();val aliases=hashSetOf<String>()
         val study=Counts();val hold=Counts();val topicStudy=Counts();val topicHold=Counts()
         fun recurrent(hash:String,near:Map<Pair<Int,String>,Set<String>>)=hash.isNotEmpty()&&hashBands(hash).any{b->near[b]?.any{prior->nearHash(hash,prior)}==true}
@@ -870,8 +896,23 @@ internal object NexusOrdinaryE08Motifs {
             val identity=r.getString(2);val series=r.getString(3)
             val labels=db.rawQuery("SELECT topic FROM nx_ordinary_motif_source_topic WHERE scope=? AND image=?",arrayOf(scope,source.image.toString()),signal).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
             val owner=identity!=null&&series!=null&&identity.matches(Regex("CH[0-9]+(?:-[0-9]+)?"))&&series.matches(Regex("SE[0-9]+(?:-[0-9]+)?"))
-            if(!owner&&labels.isEmpty())continue
             val held=source.partition=="held";val hit=r.getInt(1)!=0
+            // Do not admit unrelated missing tags or ungrounded family
+            // observations as negatives. Preserve each current signed
+            // observation state, separated by taxonomy/calibration scope.
+            if(!recurrent(hash,contextNear)){
+                val states=observationContexts(db,ref,source)
+                if(states.isNotEmpty()){
+                    remember(hash,contextNear)
+                    for(state in states)for(target in NexusE08OpenObservationContext.targets(state)){
+                        val key=state.key(target)
+                        val contrast=open.getOrPut(key){OpenContrast(state,target)}
+                        add(contrast.total,held,hit)
+                        if(state.state==target)add(contrast.unresolved,held,hit)
+                    }
+                }
+            }
+            if(!owner&&labels.isEmpty())continue
             if(owner&&!recurrent(hash,ownerNear)){
                 remember(hash,ownerNear)
                 // Forms of a Character are not competing people.
@@ -908,13 +949,22 @@ internal object NexusOrdinaryE08Motifs {
         val weakResults=rows(weak.getJSONArray("topics")).map{topic->JSONObject().put("alias",topic.getString("topic")).put("motif",m.id)
             .put("studyLogLikelihoodRatio",topic.getDouble("studySmoothedLogLift")).put("basis","held-publication-topic-contrast")
             .put("association",topic).put("heldUsedByFit",false).put("confidenceCalibrated",false).put("canonicalWrite",false)}
+        val openCounts=JSONArray(open.map{(key,value)->value.state.wire().put("context",key).put("state",value.target)
+            .put("sameScopeExplicitKnownControl",true).put("totals",wire(value.total)).put("unresolved",wire(value.unresolved))})
+        val openContexts=try{
+            val openResult=request(native,revision,"ordinaryMotifOpenContext",JSONObject().put("contexts",openCounts))
+            require(openResult.getString("schema")=="asterion.e08-ordinary-open-observation-contrast/1"&&
+                !openResult.getBoolean("canonicalWrite")&&!openResult.getBoolean("heldUsedByFit")&&!openResult.getBoolean("semanticNoveltyEstablished"))
+            openResult.getJSONArray("contexts")
+        }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();null}
         val sufficient=JSONObject().put("schema","nexus.e08-ordinary-identity-sufficient-statistics/1")
             .put("ownerPopulation",wire(ClassCounts(study,hold))).put("publicationPopulation",totals)
             .put("ownerClasses",JSONArray(classes.map{(id,row)->wire(row).put("identity",id)}))
-            .put("publicationTopics",JSONArray(topics.map{(name,row)->wire(row).put("topic",name)}))
+            .put("publicationTopics",JSONArray(topics.map{(name,row)->wire(row).put("topic",name)})).put("openObservationContexts",openCounts)
         val candidates=JSONObject().put("schema","nexus.e08-ordinary-identity-statistics/1")
             .put("ownerCandidates",JSONArray(ownerResults)).put("publicationCandidates",JSONArray(weakResults))
-        return IdentityFit(candidates,sufficient,aliases)
+            .apply{if(openContexts!=null)put("openObservationContexts",openContexts)}
+        return IdentityFit(candidates,sufficient,aliases,openContexts!=null)
     }
     private fun identitySlice(c:Context,db:SQLiteDatabase,engine:NexusCoreRecognitionNative,ref:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal):Boolean{
         val scope=scope(ref)
@@ -922,7 +972,7 @@ internal object NexusOrdinaryE08Motifs {
             catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();return false}
         val seeded=identitySeed(db,scope)
         val pending=db.rawQuery("""SELECT t.id,t.epoch FROM nx_ordinary_identity_model t JOIN nx_ordinary_motif m ON m.scope=t.scope AND m.id=t.id
-            WHERE t.scope=? AND t.epoch<>t.accepted AND t.due<=? AND m.held IS NOT NULL ORDER BY t.due,t.id LIMIT 1""",
+            WHERE t.scope=? AND (t.epoch<>t.accepted OR t.open_context_version<1) AND t.due<=? AND m.held IS NOT NULL ORDER BY t.due,t.id LIMIT 1""",
             arrayOf(scope,System.currentTimeMillis().toString())).use{r->if(r.moveToFirst())r.getString(0) to r.getLong(1)else null}?:return seeded
         val (id,epoch)=pending;val m=motif(db,scope,id)?:return seeded
         fun check(){
@@ -939,8 +989,9 @@ internal object NexusOrdinaryE08Motifs {
                 check()
                 db.execSQL("DELETE FROM nx_ordinary_identity_alias WHERE scope=? AND id=?",arrayOf(scope,id))
                 for(hash in fit.hashes)for((band,bucket) in hashBands(hash))db.execSQL("INSERT OR IGNORE INTO nx_ordinary_identity_alias VALUES(?,?,?,?,?)",arrayOf(scope,id,band,bucket,hash))
-                db.execSQL("UPDATE nx_ordinary_identity_model SET result=?,statistics=?,accepted=? WHERE scope=? AND id=? AND epoch=?",
-                    arrayOf(fit.result.toString(),fit.statistics.toString(),epoch,scope,id,epoch))
+                db.execSQL("UPDATE nx_ordinary_identity_model SET result=?,statistics=?,accepted=?,open_context_version=?,due=? WHERE scope=? AND id=? AND epoch=?",
+                    arrayOf(fit.result.toString(),fit.statistics.toString(),epoch,if(fit.openContextComplete)1 else 0,
+                        if(fit.openContextComplete)0L else System.currentTimeMillis()+30*60*1000L,scope,id,epoch))
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
             return true
@@ -975,6 +1026,43 @@ internal object NexusOrdinaryE08Motifs {
         return (rows(result.getJSONArray("ownerCandidates"))+rows(result.getJSONArray("publicationCandidates")))
             .map{p.copy(it).put("statisticsEpoch",retained.first)}
     }
+    private fun currentOpenContexts(db:SQLiteDatabase,scope:String,id:String):Pair<Long,List<JSONObject>>?{
+        if(!identityInstalled(db))return null
+        return db.rawQuery("SELECT epoch,result FROM nx_ordinary_identity_model WHERE scope=? AND id=? AND epoch=accepted AND result IS NOT NULL",
+            arrayOf(scope,id)).use{r->
+            if(!r.moveToFirst())null else {
+                val result=JSONObject(r.getString(1))
+                val values=result.optJSONArray("openObservationContexts")?:return@use null
+                r.getLong(0) to rows(values)
+            }
+        }
+    }
+    /** Existing autonomous named K07 investigation may retain an anonymous
+     * motif's held, same-family uncertainty context; the owner's actual
+     * label is still required independently and never inferred here. */
+    fun openFamilyContext(c:Context,db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,sha:String,family:String,signal:CancellationSignal):JSONObject?{
+        if(!identityInstalled(db))return null
+        val protected=rights(c,signal).also{syncRights(db,it)}
+        if(sha in protected)return null
+        val scope=scope(ref)
+        return db.rawQuery("""SELECT s.id,r.image FROM nx_ordinary_motif_support s JOIN $TABLE r ON r.scope=s.scope AND r.image=s.image
+            JOIN nx_ordinary_motif m ON m.scope=s.scope AND m.id=s.id WHERE s.scope=? AND r.sha=? AND s.matched=1 AND m.held IS NOT NULL ORDER BY s.id""",
+            arrayOf(scope,sha),signal).use{r->
+                while(r.moveToNext()){
+                    signal.throwIfCanceled()
+                    val m=motif(db,scope,r.getString(0))?:continue;val source=load(db,scope,r.getInt(1))?:continue
+                    if(!current(db,ref,source)||!current(db,ref,m,true)||permittedMotifs(c,listOf(m),signal).isEmpty())continue
+                    val contexts=currentOpenContexts(db,scope,m.id)?:continue
+                    val keys=observationContexts(db,ref,source).filter{it.family==family&&it.kind=="subject-family"&&it.state=="visible-applicable-deferred-review"}
+                        .map{it.key(it.state)}.toSet()
+                    val hit=contexts.second.firstOrNull{it.optString("context") in keys}?:continue
+                    return@use JSONObject().put("schema","nexus.k07-ordinary-unresolved-family-context/1").put("motif",m.id)
+                        .put("source",source.pin).put("proof",source.proof).put("statisticsEpoch",contexts.first)
+                        .put("contrast",hit).put("localLabelEstablished",false).put("semanticNoveltyEstablished",false)
+                        .put("sourceAlreadyStudied",true).put("canonicalWrite",false)
+                };null
+            }
+    }
     private fun identityCurrent(db:SQLiteDatabase,scope:String,id:String,epoch:Long)=db.rawQuery(
         "SELECT 1 FROM nx_ordinary_identity_model WHERE scope=? AND id=? AND epoch=? AND accepted=epoch AND result IS NOT NULL",
         arrayOf(scope,id,epoch.toString())).use{it.moveToFirst()}
@@ -983,7 +1071,7 @@ internal object NexusOrdinaryE08Motifs {
      * during its existing feature projection; no model-specific original
      * transfer or additional decode. Results remain unlabelled region cues. */
     fun suggest(c:Context,native:NativePackage,revision:String,ref:CoreOwnerArtworkAnalysis.Ref,sha:String,bytes:Long,
-                rasterWitness:JSONObject?,projection:JSONObject,signal:CancellationSignal):JSONObject?=LocalDatabase(c).use{local->
+                rasterWitness:JSONObject?,projection:JSONObject,signal:CancellationSignal,recognitionContext:JSONObject?=null):JSONObject?=LocalDatabase(c).use{local->
         val db=local.readableDatabase;if(!exists(db)||!validProjection(projection))return@use null
         val scope=scope(ref);val group=StandaloneRuntime.e08ReviewSourceFamily(sha)
         val rs=raster(rasterWitness,sha)?:return@use null
@@ -997,6 +1085,7 @@ internal object NexusOrdinaryE08Motifs {
             .filter{m->m.heldPin?.let{disjoint(pin,it)}==true&&current(db,ref,m,true)}.take(32).toList()
         val hits=mutableListOf<JSONObject>()
         val retrievedVotes=mutableListOf<JSONObject>()
+        val queryKeys=recognitionContext?.let(NexusE08OpenObservationContext::queryKeys).orEmpty()
         for(batch in permittedMotifs(c,candidates,signal).chunked(16)){
             signal.throwIfCanceled()
             for(hit in observe(native,revision,p.copy(pin).put("projection",projection),"query",batch).hits){
@@ -1005,7 +1094,15 @@ internal object NexusOrdinaryE08Motifs {
                     val row=p.copy(hit).put("heldSource",m.heldPin!!.getString("source"))
                         .put("heldTransferObserved",true).put("semanticLabelEstablished",false)
                     try{
-                        if(selectionRights!=null)retrievedVotes.addAll(identityVotes(db,scope,m.id,pin,signal))
+                        if(selectionRights!=null){
+                            retrievedVotes.addAll(identityVotes(db,scope,m.id,pin,signal))
+                            if(queryKeys.isNotEmpty()&&independentQuery(db,scope,m.id,pin,signal)){
+                                currentOpenContexts(db,scope,m.id)?.let{(epoch,contexts)->
+                                    val matches=contexts.filter{it.optString("context") in queryKeys}
+                                    if(matches.isNotEmpty())row.put("openObservationContexts",JSONArray(matches)).put("openContextEpoch",epoch)
+                                }
+                            }
+                        }
                         cachedTopics(db,scope,m.id)?.takeIf{it.length()>0}?.let{row.put("associatedPublicationTopics",it)}
                     }
                     catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled()}
@@ -1015,11 +1112,17 @@ internal object NexusOrdinaryE08Motifs {
         }
         val strongest=hits.groupBy{it.getInt("region")}.values.mapNotNull{it.maxByOrNull{r->r.getDouble("margin")}}
         if(strongest.isEmpty())return@use null
-        if(retrievedVotes.isNotEmpty())try{
+        fun clearContexts(){for(row in strongest){row.remove("openObservationContexts");row.remove("openContextEpoch")}}
+        if(retrievedVotes.isNotEmpty()||strongest.any{it.has("openObservationContexts")})try{
             val finalRights=rights(c,signal);syncRights(local.writableDatabase,finalRights)
-            if(finalRights!=selectionRights)retrievedVotes.clear()
-            else retrievedVotes.removeAll{!identityCurrent(db,scope,it.getString("motif"),it.getLong("statisticsEpoch"))}
-        }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();retrievedVotes.clear()}
+            if(finalRights!=selectionRights){retrievedVotes.clear();clearContexts()}
+            else{
+                retrievedVotes.removeAll{!identityCurrent(db,scope,it.getString("motif"),it.getLong("statisticsEpoch"))}
+                for(row in strongest.filter{it.has("openObservationContexts")})if(!identityCurrent(db,scope,row.getString("id"),row.getLong("openContextEpoch"))){
+                    row.remove("openObservationContexts");row.remove("openContextEpoch")
+                }
+            }
+        }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();retrievedVotes.clear();clearContexts()}
         JSONObject().put("schema","nexus.core-ordinary-motif-evidence/1").put("source",sha).put("bytes",bytes)
             .put("producer",ref.edition).put("observations",JSONArray(strongest)).put("identityRetrievalVotes",JSONArray(retrievedVotes)).put("retrievalComplete",false)
             .put("provisionalOnly",true).put("semanticLabelEstablished",false).put("independentlyCalibrated",false)

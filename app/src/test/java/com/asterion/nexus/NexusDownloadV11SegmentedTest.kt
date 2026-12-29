@@ -65,4 +65,24 @@ complete.mp4
         assertTrue(runCatching{NexusDownloadV11Segmented.dashPlan(raw.replace("480000","528000"),url,"en"){false}}.isFailure)
         assertTrue(runCatching{NexusDownloadV11Segmented.dashPlan(raw.replace("d=\"2000\" r=\"1\"","d=\"2000\" r=\"2\""),url,"en"){false}}.isFailure)
     }
+    @Test fun staticDashMultipleExactContiguousEpochsRetainIndependentOriginalRosters(){
+        val d='$';val url="https://media.example.org/album/stream.mpd"
+        fun epoch(id:String,start:String,span:String="PT4S",segmentDuration:Int=2)="""<Period id="$id" start="$start" duration="$span">
+            <AdaptationSet mimeType="video/mp4"><SegmentTemplate timescale="1" duration="$segmentDuration" initialization="$id-v-init.mp4" media="$id-v-${d}Number${d}.m4s"/>
+                <Representation id="video" bandwidth="900000" width="1280" height="720"/></AdaptationSet>
+            <AdaptationSet mimeType="audio/mp4" lang="ja"><SegmentTemplate timescale="1" duration="$segmentDuration" initialization="$id-a-init.mp4" media="$id-a-${d}Number${d}.m4s"/>
+                <Representation id="audio" bandwidth="128000"/></AdaptationSet></Period>"""
+        fun manifest(second:String)="<MPD type='static' mediaPresentationDuration='PT8S'>"+epoch("first","PT0S")+second+"</MPD>"
+        val plan=NexusDownloadV11Segmented.dashPlan(manifest(epoch("second","PT4S")),url,"ja"){false}
+        assertEquals(8.0,plan.duration,0.0)
+        assertEquals(listOf(0L,4000000L),plan.epochs.map{it.startUs})
+        assertEquals(listOf(4000000L,4000000L),plan.epochs.map{it.durationUs})
+        assertEquals(listOf("second-v-init.mp4","second-v-1.m4s","second-v-2.m4s"),plan.epochs[1].video.parts.map{it.url.substringAfterLast('/')})
+        assertEquals("ja",plan.epochs[1].audio?.language)
+        for(invalid in listOf(epoch("second","PT5S"),epoch("second","PT3S"),epoch("second","PT4S","PT3S"),
+            epoch("second","PT4S",segmentDuration=3),epoch("second","PT4S").replace("lang=\"ja\"","lang=\"en\""),
+            epoch("second","PT4S").replace("<AdaptationSet mimeType=\"video/mp4\">","<ContentProtection/><AdaptationSet mimeType=\"video/mp4\">")))
+            assertTrue(runCatching{NexusDownloadV11Segmented.dashPlan(manifest(invalid),url,"ja"){false}}.isFailure)
+    }
+
 }

@@ -28,7 +28,9 @@ internal object NexusDownloadV11Segmented {
     internal data class Part(val url:String,val range:ByteRange?=null,val initialization:Boolean=false)
     internal data class Track(val role:String,val language:String?,val parts:List<Part>,val duration:Double,
                               val format:String,val audioExpected:Boolean=false,val presentationOffset:Pair<Long,Long> = 0L to 1L)
-    internal data class Plan(val video:Track,val audio:Track?,val subtitle:Part?,val identity:String,val duration:Double)
+    internal data class Epoch(val startUs:Long,val durationUs:Long,val video:Track,val audio:Track?)
+    internal data class Plan(val video:Track,val audio:Track?,val subtitle:Part?,val identity:String,val duration:Double,
+                             val epochs:List<Epoch> = emptyList())
     private data class Text(val text:String,val address:String)
     private val attr=Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]+)""")
     private fun attributes(line:String)=attr.findAll(line.substringAfter(':')).associate{it.groupValues[1] to it.groupValues[2].trim('"')}
@@ -335,7 +337,12 @@ internal object NexusDownloadV11Segmented {
         }
         return rows
     }
-    private fun dashTrack(rep:Representation,seconds:Double,stop:()->Boolean):Track{
+    private fun dashTrack(rep:Representation,seconds:Double,stop:()->Boolean,exactPeriodUs:Long?=null):Track{
+        if(exactPeriodUs!=null)for(container in listOf(rep.set,rep.item)){
+            require(children(container,"SegmentTemplate").size<=1&&children(container,"SegmentList").isEmpty()&&children(container,"SegmentBase").isEmpty()){
+                "Ambiguous or unsupported multi-period DASH segment declaration"
+            }
+        }
         val inherited=child(rep.set,"SegmentTemplate");val own=child(rep.item,"SegmentTemplate")
         val list=child(rep.item,"SegmentList")?:child(rep.set,"SegmentList")
         val parts=ArrayList<Part>()
@@ -346,13 +353,17 @@ internal object NexusDownloadV11Segmented {
             val bandwidth=rep.bandwidth.toString()
             val media=attr("media")?:throw IOException("DASH media template is missing")
             val initialization=attr("initialization")?:throw IOException("DASH initialization template is missing")
-            val scale=attr("timescale")?.toLongOrNull()?.takeIf{it>0}?:1L
+            val scale=attr("timescale")?.let{raw->raw.toLongOrNull()?.takeIf{it>0}?:
+                if(exactPeriodUs!=null)throw IOException("Invalid declared DASH period timescale")else 1L}?:1L
             val offset=attr("presentationTimeOffset")?.let{it.toLongOrNull()?.takeIf{n->n>=0}
                 ?:throw IOException("Invalid DASH presentation offset")}?:0L
             presentationOffset=offset to scale
-            var number=attr("startNumber")?.toLongOrNull()?.takeIf{it>=0}?:1L
+            var number=attr("startNumber")?.let{raw->raw.toLongOrNull()?.takeIf{it>=0}?:
+                if(exactPeriodUs!=null)throw IOException("Invalid declared DASH period start number")else 1L}?:1L
+            if(exactPeriodUs!=null)for(container in listOfNotNull(own,inherited))require(children(container,"SegmentTimeline").size<=1){"Ambiguous DASH period timeline"}
             val timeline=child(own,"SegmentTimeline")?:child(inherited,"SegmentTimeline")
-            val ticks=java.math.BigDecimal.valueOf(seconds).multiply(java.math.BigDecimal.valueOf(scale))
+            val ticks=if(exactPeriodUs!=null)java.math.BigDecimal.valueOf(exactPeriodUs).multiply(java.math.BigDecimal.valueOf(scale))
+                .divide(java.math.BigDecimal.valueOf(1_000_000L)) else java.math.BigDecimal.valueOf(seconds).multiply(java.math.BigDecimal.valueOf(scale))
             val extent=try{ticks.longValueExact()}catch(e:ArithmeticException){throw IOException("DASH period does not have an exact integral presentation clock",e)}
             require(extent>0)
             val endOfPeriod=Math.addExact(offset,extent)
@@ -369,9 +380,11 @@ internal object NexusDownloadV11Segmented {
                 val spans=children(timeline,"S");require(spans.isNotEmpty())
                 var cursor=offset
                 for(i in spans.indices){
-                    val row=spans[i];val start=prop(row,"t")?.toLongOrNull()?:cursor
+                    val row=spans[i];val start=prop(row,"t")?.let{raw->raw.toLongOrNull()?:
+                        if(exactPeriodUs!=null)throw IOException("Invalid explicit DASH period segment start")else cursor}?:cursor
                     val step=prop(row,"d")?.toLongOrNull()?.takeIf{it>0}?:throw IOException("Invalid DASH segment span")
-                    val repeats=prop(row,"r")?.toLongOrNull()?:0L
+                    val repeats=prop(row,"r")?.let{raw->raw.toLongOrNull()?:
+                        if(exactPeriodUs!=null)throw IOException("Invalid explicit DASH period repetition")else 0L}?:0L
                     require(start==cursor&&repeats>=-1){"DASH timeline is discontinuous"}
                     val count=if(repeats>=0)Math.addExact(repeats,1) else{
                         val end=spans.getOrNull(i+1)?.let{prop(it,"t")?.toLongOrNull()}?:endOfPeriod
@@ -383,13 +396,15 @@ internal object NexusDownloadV11Segmented {
                 // No trimming or interpolation of a nonzero offset:
                 // the admitted source segments themselves must span the
                 // exact declared period, without preroll or overhang.
-                require(if(offset==0L)cursor>=endOfPeriod else cursor==endOfPeriod){"DASH representation timeline is incomplete or crosses the selected period"}
+                require(if(offset==0L&&exactPeriodUs==null)cursor>=endOfPeriod else cursor==endOfPeriod){"DASH representation timeline is incomplete or crosses the selected period"}
             }else{
                 val step=attr("duration")?.toLongOrNull()?.takeIf{it>0}?:throw IOException("DASH representation lacks a finite segment clock")
+                if(exactPeriodUs!=null)require(extent%step==0L){"Multi-period DASH segment would overhang its exact presentation epoch"}
                 var time=0L
                 while(time<extent){append(time);time=Math.addExact(time,step)}
             }
         }else if(list!=null){
+            require(exactPeriodUs==null){"Multi-period DASH requires explicit segment clock proof for each epoch"}
             require(prop(list,"presentationTimeOffset")?.let{it.toLongOrNull()==0L}!=false){
                 "Nonzero DASH segment-list offset needs an exact source timeline"
             }
@@ -400,6 +415,7 @@ internal object NexusDownloadV11Segmented {
                 parts+=Part(prop(segment,"media")?.let{resolved(rep.address,it)}?:rep.address,dashRange(prop(segment,"mediaRange")))
             }
         }else{
+            require(exactPeriodUs==null){"Multi-period DASH requires explicit segment clock proof for each epoch"}
             // A static representation may be a complete ISO-BMFF resource
             // with its own segment index. Fetch all exact bytes rather than
             // extrapolating from an index-only SegmentBase.
@@ -410,16 +426,10 @@ internal object NexusDownloadV11Segmented {
         require(parts.any{!it.initialization})
         return Track(rep.type,rep.language,parts,seconds,if(parts.any{it.initialization})"fmp4" else "mp4",presentationOffset=presentationOffset)
     }
-    internal fun dashPlan(raw:String,address:String,wantedLanguage:String?,stop:()->Boolean):Plan{
-        val root=document(raw)
-        require(root.localName=="MPD"||root.tagName=="MPD")
-        require(prop(root,"type") in listOf(null,"static")){"Live DASH is not a finite complete work"}
-        require(root.getElementsByTagNameNS("*","ContentProtection").length==0&&root.getElementsByTagName("ContentProtection").length==0){"Protected DASH is not an ordinary clear stream"}
-        val period=children(root,"Period").singleOrNull()?:throw IOException("Only a complete single DASH period is currently supported")
-        require(prop(period,"start") in listOf(null,"PT0S","PT0.0S")){"DASH period has a nonzero offset"}
-        val seconds=duration(prop(period,"duration"))?:duration(prop(root,"mediaPresentationDuration"))
-            ?:throw IOException("No finite DASH duration is declared")
-        val rows=representations(period,base(base(address,root),period))
+    private data class PeriodSelection(val video:Track,val audio:Track?,val subtitle:Part?)
+    private fun selectPeriod(period:Element,address:String,seconds:Double,wantedLanguage:String?,stop:()->Boolean,
+                             exactPeriodUs:Long?=null):PeriodSelection{
+        val rows=representations(period,address)
         val videoSets=rows.filter{it.type=="video"}.groupBy{it.set}.values
         val mainVideo=videoSets.filter{set->set.any{it.primary}}
         val selectedVideo=when{mainVideo.size==1->mainVideo.single();videoSets.size==1->videoSets.single()
@@ -436,10 +446,10 @@ internal object NexusDownloadV11Segmented {
                 children(set,"Representation").any{prop(it,"mimeType")?.startsWith("audio/")==true}
         }
         require(!declaresAudio||chosen!=null){"The complete selected DASH audio format is unsupported"}
-        val audio=chosen?.maxByOrNull{it.bandwidth}?.let{dashTrack(it,seconds,stop)}
+        val audio=chosen?.maxByOrNull{it.bandwidth}?.let{dashTrack(it,seconds,stop,exactPeriodUs)}
         val subtitle=rows.filter{it.type=="text"&&it.language?.lowercase()?.let{lang->lang in setOf("en","eng")||lang.startsWith("en-")}==true}
             .singleOrNull()?.address?.takeIf{java.net.URI(it).path.orEmpty().endsWith(".vtt",true)}?.let{Part(it)}
-        val actualVideo=dashTrack(video,seconds,stop)
+        val actualVideo=dashTrack(video,seconds,stop,exactPeriodUs)
         if(audio!=null){
             // A single shared native mux origin preserves inter-track
             // timing only when both declared source epochs are identical.
@@ -450,7 +460,71 @@ internal object NexusDownloadV11Segmented {
                 "DASH original audio and video use different presentation epochs"
             }
         }
-        return Plan(actualVideo,audio,subtitle,digest(raw),seconds)
+        return PeriodSelection(actualVideo,audio,subtitle)
+    }
+    private fun exactMicros(raw:String?,allowZero:Boolean=false):Long?{
+        if(raw==null)return null
+        val duration=try{Duration.parse(raw)}catch(e:Exception){throw IOException("Invalid declared DASH period clock",e)}
+        require(!duration.isNegative&&duration.nano%1000==0){"DASH presentation is not an exact Android microsecond clock"}
+        val actual=Math.addExact(Math.multiplyExact(duration.seconds,1_000_000L),duration.nano/1000L)
+        require(if(allowZero)actual>=0 else actual>0){"Empty DASH presentation period"}
+        return actual
+    }
+    internal fun dashPlan(raw:String,address:String,wantedLanguage:String?,stop:()->Boolean):Plan{
+        val root=document(raw)
+        require(root.localName=="MPD"||root.tagName=="MPD")
+        require(prop(root,"type") in listOf(null,"static")){"Live DASH is not a finite complete work"}
+        require(root.getElementsByTagNameNS("*","ContentProtection").length==0&&root.getElementsByTagName("ContentProtection").length==0){"Protected DASH is not an ordinary clear stream"}
+        val periods=children(root,"Period")
+        require(periods.isNotEmpty()){"DASH presentation has no declared periods"}
+        val rootBase=base(address,root)
+        if(periods.size==1){
+            val period=periods.single()
+            require(prop(period,"start") in listOf(null,"PT0S","PT0.0S")){"DASH period has a nonzero offset"}
+            val seconds=duration(prop(period,"duration"))?:duration(prop(root,"mediaPresentationDuration"))
+                ?:throw IOException("No finite DASH duration is declared")
+            val selected=selectPeriod(period,base(rootBase,period),seconds,wantedLanguage,stop)
+            return Plan(selected.video,selected.audio,selected.subtitle,digest(raw),seconds)
+        }
+        // Static multiple periods can be independently extracted and remuxed
+        // only with a complete, contiguous, integral declared presentation.
+        // No guessed gap fill, skipped period, external XLink or alternate
+        // source assembly is admitted here.
+        val nodes=root.getElementsByTagName("*")
+        for(i in 0 until nodes.length){
+            val attributes=(nodes.item(i) as Element).attributes
+            for(j in 0 until attributes.length){val attr=attributes.item(j)
+                require(attr.namespaceURI!="http://www.w3.org/1999/xlink"){"External DASH period references are unresolved"}}
+        }
+        val identifiers=periods.mapNotNull{prop(it,"id")}
+        require(identifiers.distinct().size==identifiers.size){"DASH period identifiers conflict"}
+        val total=exactMicros(prop(root,"mediaPresentationDuration"))?:throw IOException("Multi-period DASH lacks its complete declared duration")
+        val starts=periods.map{exactMicros(prop(it,"start"),true)}
+        var cursor=0L
+        val epochs=ArrayList<Epoch>()
+        for(i in periods.indices){
+            active(stop)
+            val period=periods[i];val start=starts[i]?:cursor
+            require(start==cursor){"DASH periods overlap or leave an unresolved presentation gap"}
+            val following=starts.getOrNull(i+1)
+            val duration=exactMicros(prop(period,"duration"))?:
+                (following?:total.takeIf{i==periods.lastIndex})?.let{Math.subtractExact(it,start)}
+                ?:throw IOException("DASH period lacks an exact end")
+            require(duration>0L)
+            cursor=Math.addExact(start,duration)
+            require(cursor<=total&&(following==null||cursor==following)){"DASH period duration conflicts with its declared successor"}
+            val selected=selectPeriod(period,base(rootBase,period),duration/1_000_000.0,wantedLanguage,stop,duration)
+            epochs+=Epoch(start,duration,selected.video,selected.audio)
+        }
+        require(cursor==total){"DASH periods do not cover the complete declared presentation"}
+        val first=epochs.first()
+        require(epochs.all{epoch->(epoch.audio!=null)==(first.audio!=null)&&
+            epoch.audio?.language?.lowercase(java.util.Locale.ROOT)==first.audio?.language?.lowercase(java.util.Locale.ROOT)}){
+            "DASH periods change the selected original audio adaptation"
+        }
+        // Period-specific subtitle timing is not a standalone global VTT.
+        // Unsupported optional subtitles are not spliced or fabricated.
+        return Plan(first.video,first.audio,null,digest("dash-multi/1\n"+address+"\n"+raw),total/1_000_000.0,epochs)
     }
 
     private fun bounds(file:File,part:Part):ByteRange=part.range?.also{require(it.start>=0&&it.length>0&&it.start<=file.length()-it.length)}
@@ -546,9 +620,9 @@ internal object NexusDownloadV11Segmented {
         private val hashes=Array(2){MessageDigest.getInstance("SHA-256")}
         private val clock:NexusEpisodePacketClock=if(expected==null)NexusEpisodePacketClock() else NexusEpisodePacketClock(expected.clock.also{it.endSpan()})
         private val header=ByteArray(5)
-        fun observe(role:Int,time:Long,flags:Int,data:ByteBuffer){
+        fun observe(role:Int,time:Long,flags:Int,data:ByteBuffer,boundary:Boolean=false){
             val n=counts[role];val sync=flags and MediaExtractor.SAMPLE_FLAG_SYNC!=0
-            clock.observe(role,n,time,sync,n%java.lang.Long.highestOneBit(n).ushr(9).coerceAtLeast(256L)==0L)
+            clock.observe(role,n,time,sync,boundary||n%java.lang.Long.highestOneBit(n).ushr(9).coerceAtLeast(256L)==0L)
             counts[role]=Math.addExact(n,1)
             val size=data.remaining()
             header[0]=(size ushr 24).toByte();header[1]=(size ushr 16).toByte();header[2]=(size ushr 8).toByte();header[3]=size.toByte()
@@ -556,6 +630,7 @@ internal object NexusDownloadV11Segmented {
             val digest=hashes[role];digest.update(header);val pos=data.position()
             try{digest.update(data)}finally{data.position(pos)}
         }
+        fun endEpoch(){clock.endSpan()}
         fun verify(){
             val prior=checkNotNull(expected)
             clock.requireComplete()
@@ -658,6 +733,190 @@ internal object NexusDownloadV11Segmented {
             mux?.let{if(started)runCatching{it.stop()};runCatching{it.release()}}
         }
     }
+    /** Exact compressed compatibility for the existing verified AVC/AAC
+     * native remux path. A new initialization is not authorization to splice
+     * a differing decoder configuration, geometry, colour or audio layout. */
+    private fun epochSignature(format:MediaFormat,role:Int):String{
+        val mime=format.getString(MediaFormat.KEY_MIME)
+        require(mime==(if(role==0)"video/avc" else "audio/mp4a-latm")){
+            "Multi-period exact remux currently requires compatible AVC/AAC tracks"
+        }
+        val keys=if(role==0)listOf("width","height","profile","level","rotation-degrees","color-standard","color-range","color-transfer",
+            "pixel-aspect-ratio-width","pixel-aspect-ratio-height","crop-left","crop-right","crop-top","crop-bottom")
+            else listOf("sample-rate","channel-count","channel-mask","profile","aac-profile")
+        if(role==1)for(key in listOf("encoder-delay","encoder-padding"))require(!format.containsKey(key)||format.getInteger(key)==0){
+            "Audio priming/padding needs exact per-period edit-list handling"
+        }
+        val signature=StringBuilder(checkNotNull(mime))
+        for(key in keys)if(format.containsKey(key))signature.append('|').append(key).append('=').append(format.getInteger(key))
+        var csd=0
+        for(index in 0..7){
+            val data=format.getByteBuffer("csd-"+index)?.duplicate()?:continue
+            require(data.hasRemaining()){"Empty decoder configuration"}
+            val hash=MessageDigest.getInstance("SHA-256");hash.update(data);csd++
+            signature.append('|').append(index).append('=').append(hash.digest().joinToString(""){"%02x".format(it.toInt()and 255)})
+        }
+        require(csd>0){"Selected period has no exact decoder configuration"}
+        return signature.toString()
+    }
+    private fun epochRoles(extractor:MediaExtractor):Set<Int>{
+        require(extractor.drmInitData==null){"Protected period initialization is not admitted for clear remux"}
+        val roles=linkedSetOf<Int>()
+        for(i in 0 until extractor.trackCount){
+            val type=extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME)
+            val role=when(type){"video/avc"->0;"audio/mp4a-latm"->1;else->throw IOException("Multi-period source contains an unsupported compressed track")}
+            require(roles.add(role)){"Multi-period source has ambiguous duplicate tracks"}
+        }
+        return roles
+    }
+    private fun epochOriginMatches(origin:Long,offset:Pair<Long,Long>):Boolean{
+        if(origin<0L)return false
+        if(origin<=1000L)return true // actual extractor-normalized period clock
+        val scale=java.math.BigInteger.valueOf(offset.second)
+        val actual=java.math.BigInteger.valueOf(origin)*scale
+        val expected=java.math.BigInteger.valueOf(offset.first)*java.math.BigInteger.valueOf(1_000_000L)
+        return (actual-expected).abs()<=scale*java.math.BigInteger.valueOf(1000L)
+    }
+    /** Each independently verified period is demuxed on its own actual
+     * initialization/clock. Only exact compatible packets then enter the
+     * one MP4 timeline at the declared contiguous period boundary. No
+     * sample trim, synthetic silence/video, speed change or transcoding. */
+    private fun muxEpochs(reader:Reader,plan:Plan,directory:File,output:File,stop:()->Boolean){
+        require(plan.epochs.size>1)
+        if(output.exists())require(output.delete())
+        val clockPaths=Array(2){File(directory,"period-clock-"+it+".bin")}
+        var clocks:Array<java.io.DataOutputStream>?=null
+        var muxer:MediaMuxer?=null;var started=false
+        val witness=Witness();val signatures=linkedMapOf<Int,String>();val outputTracks=linkedMapOf<Int,Int>()
+        val endOfTrack=LongArray(2){-1L}
+        var data=ByteBuffer.allocateDirect(1024*1024)
+        val info=MediaCodec.BufferInfo()
+        try{
+            clocks=Array(2){java.io.DataOutputStream(clockPaths[it].outputStream().buffered())}
+            for(epoch in plan.epochs){
+                active(stop)
+                // Resource seals are shared by exact manifest identity even
+                // when separate periods reference the same initialization.
+                val video=assemble(reader,epoch.video,directory,plan.identity)
+                val audio=epoch.audio?.let{assemble(reader,it,directory,plan.identity)}
+                val sources=ArrayList<Input>()
+                var complete=false
+                try{
+                    val original=selected(video,0)?:throw IOException("DASH period has no video track")
+                    sources+=original
+                    val videoRoles=epochRoles(original.extractor)
+                    if(audio!=null){
+                        require(videoRoles==setOf(0)){"DASH separate audio conflicts with the actual video period tracks"}
+                        val selectedAudio=selected(audio,1)?:throw IOException("DASH period has no selected audio packets")
+                        sources+=selectedAudio
+                        require(epochRoles(selectedAudio.extractor)==setOf(1)){"DASH separate audio resource has unexpected tracks"}
+                    }else if(1 in videoRoles)sources+=selected(video,1)?:throw IOException("DASH multiplexed audio is unavailable")
+                    require(!epoch.video.audioExpected||sources.size==2){"Selected period audio was not recovered"}
+                    val layout=sources.associate{it.role to epochSignature(it.format,it.role)}
+                    if(muxer==null){
+                        signatures.putAll(layout)
+                        val m=MediaMuxer(output.path,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);muxer=m
+                        if(original.format.containsKey("rotation-degrees"))m.setOrientationHint(original.format.getInteger("rotation-degrees"))
+                        sources.forEach{outputTracks[it.role]=m.addTrack(it.format)}
+                        m.start();started=true
+                    }else require(layout==signatures){"DASH periods have incompatible actual decoder configuration or track layout"}
+                    val m=checkNotNull(muxer)
+                    val extent=if(audio!=null)Math.addExact(video.length(),audio.length())else video.length()
+                    GalleryRangePolicy.requireSpace(output.parentFile!!.usableSpace,extent)
+                    val origin=sources.map{it.extractor.sampleTime}.minOrNull()?:throw IOException("Empty DASH period")
+                    require(epochOriginMatches(origin,epoch.video.presentationOffset)){
+                        "Actual DASH period origin contradicts the declared aligned presentation epoch"
+                    }
+                    val first=LongArray(2){-1L};val last=LongArray(2){-1L};val cadence=LongArray(2);val tailDelta=LongArray(2)
+                    for(source in sources){
+                        require(source.format.containsKey(MediaFormat.KEY_DURATION)&&
+                            kotlin.math.abs(source.format.getLong(MediaFormat.KEY_DURATION)-epoch.durationUs)<=1000L){
+                            "Actual period track duration has no exact complete declared coverage"
+                        }
+                    }
+                    while(true){
+                        active(stop)
+                        val input=sources.filter{it.extractor.sampleTrackIndex>=0}.minByOrNull{it.extractor.sampleTime}?:break
+                        val role=input.role;val ex=input.extractor;val size=ex.sampleSize;val flags=ex.sampleFlags
+                        val local=Math.subtractExact(ex.sampleTime,origin)
+                        require(local>=0L&&local<epoch.durationUs&&flags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME)==0){
+                            "DASH source packet falls outside its exact period or is protected/incomplete"
+                        }
+                        val boundary=first[role]<0L
+                        if(boundary){
+                            require(local<=1000L&&(role!=0||flags and MediaExtractor.SAMPLE_FLAG_SYNC!=0)){
+                                "Period must begin at its declared clock on a video random-access point"
+                            }
+                            first[role]=local
+                            if(endOfTrack[role]>=0L)require(kotlin.math.abs(Math.addExact(epoch.startUs,local)-endOfTrack[role])<=1000L){
+                                "Actual adjacent DASH tracks do not share an exact boundary"
+                            }
+                        }else{
+                            val delta=Math.subtractExact(local,last[role]);require(delta>0L){"Non-monotonic period timestamps require a different verified remux"}
+                            if(cadence[role]==0L)cadence[role]=delta
+                            else require(kotlin.math.abs(delta-cadence[role])<=1L){"Variable or missing period packet cadence is not yet independently verified"}
+                            tailDelta[role]=delta
+                        }
+                        last[role]=local
+                        val pts=Math.addExact(epoch.startUs,local)
+                        data=ensureBuffer(data,size);data.clear();require(ex.readSampleData(data,0)==size.toInt())
+                        data.position(0);data.limit(size.toInt())
+                        witness.observe(role,pts,flags,data,boundary);checkNotNull(clocks)[role].writeLong(pts)
+                        info.set(0,size.toInt(),pts,if(flags and MediaExtractor.SAMPLE_FLAG_SYNC!=0)MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                        m.writeSampleData(outputTracks.getValue(role),data,info);ex.advance()
+                    }
+                    for(source in sources){val role=source.role
+                        require(first[role]>=0L&&tailDelta[role]>0L){"Insufficient actual period packets"}
+                        val end=Math.addExact(last[role],tailDelta[role])
+                        require(kotlin.math.abs(end-epoch.durationUs)<=1000L){"Actual track packet cadence cannot prove the complete period end"}
+                        endOfTrack[role]=Math.addExact(epoch.startUs,end)
+                    }
+                    witness.endEpoch();complete=true
+                }finally{
+                    sources.forEach{it.extractor.release()}
+                    // Derived per-period tracks can be recreated from the
+                    // retained exact fragment seals if final mux is paused.
+                    // Avoid keeping every assembled period resident on disk.
+                    if(complete){video.delete();audio?.delete()}
+                }
+            }
+            require(witness.counts[0]>0L&&signatures.keys.all{witness.counts[it]>0L})
+            val m=checkNotNull(muxer);m.stop();started=false;m.release();muxer=null
+            checkNotNull(clocks).forEach{it.close()};clocks=null
+            active(stop)
+            val actual=Witness(witness);val read=MediaExtractor()
+            val expected=Array(2){java.io.DataInputStream(clockPaths[it].inputStream().buffered())}
+            try{
+                read.setDataSource(output.path)
+                require(epochRoles(read)==signatures.keys){"Reopened multi-period MP4 track layout changed"}
+                val roles=(0 until read.trackCount).associateWith{i->
+                    val f=read.getTrackFormat(i);val role=if(f.getString(MediaFormat.KEY_MIME)=="video/avc")0 else 1
+                    require(epochSignature(f,role)==signatures[role]){"Reopened decoder configuration differs"}
+                    val end=plan.epochs.last().let{Math.addExact(it.startUs,it.durationUs)}
+                    require(f.containsKey(MediaFormat.KEY_DURATION)&&kotlin.math.abs(f.getLong(MediaFormat.KEY_DURATION)-end)<=1000L){
+                        "Reopened MP4 track duration differs from complete declared presentation"}
+                    role
+                }
+                roles.keys.forEach(read::selectTrack)
+                while(read.sampleTrackIndex>=0){
+                    active(stop)
+                    val role=roles.getValue(read.sampleTrackIndex);val flags=read.sampleFlags;val size=read.sampleSize
+                    require(flags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME)==0)
+                    val pts=read.sampleTime
+                    require(pts>=0L&&kotlin.math.abs(pts-expected[role].readLong())<=1000L){"Reopened period presentation packet clock differs"}
+                    data=ensureBuffer(data,size);data.clear();require(read.readSampleData(data,0)==size.toInt())
+                    data.position(0);data.limit(size.toInt());actual.observe(role,pts,flags,data);read.advance()
+                }
+                actual.verify();require(expected.all{it.read()==-1}){"Reopened output omitted period packet clocks"}
+            }finally{read.release();expected.forEach{it.close()}}
+            RandomAccessFile(output,"rw").use{it.fd.sync()}
+        }finally{
+            clocks?.forEach{runCatching{it.close()}}
+            muxer?.let{if(started)runCatching{it.stop()};runCatching{it.release()}}
+            clockPaths.forEach{it.delete()}
+        }
+    }
+
     private fun compatibleVtt(text:String,duration:Double):Boolean{
         if(!text.startsWith("WEBVTT")||text.contains('\u0000'))return false
         if(text.lineSequence().any{line->line.startsWith("X-TIMESTAMP-MAP")&&!line.replace(" ","").contains("LOCAL:00:00:00.000,MPEGTS:0")})return false
@@ -685,22 +944,28 @@ internal object NexusDownloadV11Segmented {
         route.checkCurrent()
         val seal=File(destination.parentFile,destination.name+".segmented.json")
         val prior=readReceipt(seal)
+        fun matchesPlan(row:JSONObject)=row.optString("plan")==plan.identity&&
+            (plan.epochs.size<=1||row.optString("epochValidation")=="exact-packet-and-presentation-readback/1"&&row.optInt("epochCount")==plan.epochs.size)
         if(destination.isFile){
-            require(prior!=null&&prior.optString("plan")==plan.identity&&prior.optLong("bytes")==destination.length()&&
+            require(prior!=null&&matchesPlan(prior)&&prior.optLong("bytes")==destination.length()&&
                 prior.optString("sha256")==sha(destination,stop)){"Prior segmented output does not match the selected manifest"}
             return destination
         }
         val dir=File(destination.parentFile,destination.name+".fragment-store")
         require(dir.canonicalFile==dir.absoluteFile&&(dir.isDirectory||dir.mkdirs()))
-        val video=assemble(reader,plan.video,dir,plan.identity)
-        val audio=plan.audio?.let{assemble(reader,it,dir,plan.identity)}
         val part=File(destination.parentFile,destination.name+".segmented.part")
-        if(prior!=null&&prior.optString("plan")==plan.identity&&part.isFile&&prior.optLong("bytes")==part.length()&&prior.optString("sha256")==sha(part,stop)){
+        if(prior!=null&&matchesPlan(prior)&&part.isFile&&prior.optLong("bytes")==part.length()&&prior.optString("sha256")==sha(part,stop)){
             move(part,destination);dir.deleteRecursively();return destination
         }
-        mux(video,audio,plan.audio!=null||plan.video.audioExpected,plan.duration,plan.video.parts.size+(plan.audio?.parts?.size?:0),part,stop,plan.video.presentationOffset)
+        if(plan.epochs.size>1)muxEpochs(reader,plan,dir,part,stop)
+        else{
+            val video=assemble(reader,plan.video,dir,plan.identity)
+            val audio=plan.audio?.let{assemble(reader,it,dir,plan.identity)}
+            mux(video,audio,plan.audio!=null||plan.video.audioExpected,plan.duration,plan.video.parts.size+(plan.audio?.parts?.size?:0),part,stop,plan.video.presentationOffset)
+        }
         active(stop);route.checkCurrent()
         val metadata=JSONObject().put("plan",plan.identity).put("bytes",part.length()).put("sha256",sha(part,stop))
+        if(plan.epochs.size>1)metadata.put("epochValidation","exact-packet-and-presentation-readback/1").put("epochCount",plan.epochs.size)
         // Preserve a compatible existing English standalone VTT as a
         // separately verified companion output. Optional unsupported or
         // absent subtitle tracks never invent new content or block a valid

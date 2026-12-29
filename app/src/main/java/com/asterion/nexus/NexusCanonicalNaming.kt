@@ -131,12 +131,31 @@ internal object NexusCanonicalNaming{
         val ext=extension(name).lowercase(Locale.ROOT)
         require(ext in setOf("glb","gltf","glb.zip","gltf.zip","stl")){"Dependency-sensitive model: retain its original path"}
         if(ext!="stl"){
-            val bytes=c.contentResolver.openInputStream(uri)?.use{input->
-                val out=java.io.ByteArrayOutputStream();val b=ByteArray(131072)
-                while(true){val n=input.read(b);if(n<0)break;if(n==0)continue;require(n<=NexusMesh.MAX_BYTES-out.size()){"Model exceeds dependency verification budget"};out.write(b,0,n)}
-                out.toByteArray()
-            }?:error("Model unavailable")
-            NexusGltfAdmission.verify(NexusGltfBundle.normalize(bytes))
+            val signal=android.os.CancellationSignal()
+            // Naming must prove the selected asset is independently movable,
+            // but must not reject a valid large self-contained file just
+            // because the old compatibility reader had a fixed 48 MiB cap.
+            if(ext=="glb"){
+                val direct=NexusModelInput.directGlb(c,uri,signal)
+                    ?:error("Dependency-sensitive model: retain its original path")
+                NexusGltfAdmission.inspectForViewer(direct.buffer.duplicate(),direct.budget.sourceBytes,
+                    direct.budget.metadataBytes,direct.budget.renderBytes)
+                return
+            }
+            // A packaged model may contain its own internal dependencies.
+            // Never provide a sibling resolver for independent naming of a
+            // standalone glTF: linked originals must remain in their paths.
+            val packaged=if(ext.endsWith(".zip"))NexusGltfPackageSources.load(c,uri,name,null,signal)else null
+            val normalized=packaged?:run{
+                val budget=NexusGltfWorkspace.conversionLimit(c)
+                require(budget>0){"Current dependency verification workspace unavailable"}
+                val remote=if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)NexusCloudOperations.inspectSelected(c,uri)else null
+                if(remote!=null)require(remote.md5.matches(Regex("[0-9a-f]{32}"))){"Model revision lacks a checksum"}
+                val bytes=NexusModelInput.bytes(c,uri,budget,remote?.bytes?:-1L,remote?.md5.orEmpty(),signal)
+                if(remote!=null)require(NexusCloudOperations.inspectSelected(c,uri)==remote){"Model revision changed"}
+                NexusGltfBundle.normalize(bytes)
+            }
+            NexusGltfAdmission.verify(normalized)
         }
     }
     private fun organize(c:Context,uri:Uri,title:String,mime:String,i:Identity):String{

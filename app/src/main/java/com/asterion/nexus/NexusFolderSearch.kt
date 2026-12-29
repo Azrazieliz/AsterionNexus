@@ -826,7 +826,7 @@ internal fun NexusFolderSearch(
 internal fun searchPreview(match:FolderMatch):Bitmap?{
     if(match.directory||(!match.book&&!match.mime.startsWith("image/")&&!match.mime.startsWith("video/")&&!match.mime.startsWith("audio/")&&!NexusMediaPreviews.optionalVisual(match.name)))return null
     val context=LocalContext.current.applicationContext
-    val restored=NexusPreviewRestoration.version(match.uri)
+    val restored=NexusPreviewRestoration.version(match.uri)+":"+NexusMediaPreviews.modelEpoch(match.path)
     val warm=remember(match.version,restored){
         NexusMediaPreviews.cachedCloud(context,match.account.scope,match.path,match.size,
             match.modified,match.objectId,match.book,match.checksum)

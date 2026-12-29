@@ -97,13 +97,17 @@ internal object NexusPdfBookConversion {
             renderer.use{pdf->
                 count=pdf.pageCount
                 require(count>0){"PDF has no pages"}
+                val embedded=if(publicationRaster)NexusPdfNativeRaster.open(c,source,working.dir,checkActive)else null
+                embedded.use{candidateDocument->
+                val document=candidateDocument?.takeIf{it.numberOfPages==count}
                 for(index in 0 until count){
                     checkActive()
                     val number=index+1
                     if(working.recoverPage(number,count,checkActive)!=null)continue
                     if(working.dir.usableSpace<512L*1024*1024)throw IOException("Insufficient PDF conversion space")
                     pdf.openPage(index).use{page->
-                        val (width,height)=if(publicationRaster){
+                        val native=if(publicationRaster)NexusPdfNativeRaster.page(c,document,index,page,checkActive)else null
+                        val (width,height)=if(native!=null)native.bitmap.width to native.bitmap.height else if(publicationRaster){
                             // A PDF is not itself a raster; materialize its complete
                             // page at a declared 300 dpi without silently reducing
                             // resolution to fit old preview-size caps.
@@ -118,13 +122,15 @@ internal object NexusPdfBookConversion {
                             require(blocks.sumOf{it.text.length.toLong()}<=2_000_000L){"PDF page text exceeds the conversion working budget"}
                             NexusPdfReadingOrder.order(blocks,page.width.toDouble())
                         }else NexusPdfReadingOrder.Result(emptyList(),"source-layout-only",false)
-                        val bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
+                        val bitmap=native?.bitmap?:Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
                         val image=working.image(number)
                         val part=File(working.dir,image.name+".part")
                         try{
-                            bitmap.eraseColor(Color.WHITE)
-                            val matrix=Matrix().apply{setScale(width.toFloat()/page.width,height.toFloat()/page.height)}
-                            page.render(bitmap,null,matrix,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            if(native==null){
+                                bitmap.eraseColor(Color.WHITE)
+                                val matrix=Matrix().apply{setScale(width.toFloat()/page.width,height.toFloat()/page.height)}
+                                page.render(bitmap,null,matrix,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            }
                             checkActive()
                             FileOutputStream(part).use{raw->
                                 if(!bitmap.compress(if(format=="EPUB")Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.WEBP_LOSSLESS,100,raw))
@@ -162,12 +168,14 @@ internal object NexusPdfBookConversion {
                             working.retainPage(number,count,org.json.JSONObject()
                                 .put("sourceWidth",page.width).put("sourceHeight",page.height)
                                 .put("rasterWidth",width).put("rasterHeight",height)
-                                .put("renderPolicy",if(publicationRaster)"complete-300dpi-display-v1" else "legacy-preview")
+                                .put("renderPolicy",if(native!=null)NexusPdfNativeRaster.POLICY else if(publicationRaster)"complete-300dpi-display-v1" else "legacy-preview")
+                                .put("embeddedRasterEvidence",native?.evidence?:org.json.JSONObject.NULL)
                                 .put("renderedPixelSha256",pixelSha)
                                 .put("text",org.json.JSONArray(layer.text)).put("readingOrder",layer.method)
                                 .put("reflow",layer.reflow).put("textEvidence",layer.evidence),checkActive)
                         }finally{bitmap.recycle();part.delete()}
                     }
+                }
                 }
             }
             proveInput(source,extent,sourceSha,checkActive)

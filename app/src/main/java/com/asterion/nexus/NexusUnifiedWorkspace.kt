@@ -2995,7 +2995,7 @@ private fun NexusCloudContentTile(
     val mime=entry.mime
     val book=NexusFolderPolicy.visible("Books",entry.path?:entry.title,mime,false)
     val visual=mime.startsWith("image/")||mime.startsWith("video/")||book||(cloud!=null&&(NexusMediaPreviews.optionalVisual(entry.title)||mime.startsWith("audio/")))
-    val revisionKey="${entry.account}:${entry.uri?:entry.path}:${entry.objectId}:${entry.size}:${entry.modified}"
+    val revisionKey="${entry.account}:${entry.uri?:entry.path}:${entry.objectId}:${entry.size}:${entry.modified}:"+NexusMediaPreviews.modelEpoch(entry.path?:entry.title)
     val uri=entry.uri
     val warm=remember(revisionKey,book){
         entry.path?.takeIf{cloud!=null}?.let{

@@ -203,6 +203,17 @@ internal object NexusE08DirectEvidence {
             }.orEmpty()
             add("Recurring visual pattern · region "+(row.optInt("region")+1)+" · "+row.getString("id").take(12)+
                 if(topics.isEmpty())" · unnamed"else " · source-topic associations (not local labels): "+topics.joinToString(", "))
+            val contexts=row.optJSONArray("openObservationContexts")?:JSONArray()
+            for(j in 0 until contexts.length()){
+                val context=contexts.getJSONObject(j);val state=when(context.optString("state")){
+                    "supported-no-known-match"->"completed comparisons found no known identity"
+                    "supported-outside-perceptual-domain"->"outside the calibrated perceptual domain"
+                    "retained-uncertain"->"identity remains uncertain"
+                    "visible-applicable-deferred-review"->"visible "+context.optString("family")+" observation remains unresolved"
+                    else->continue
+                }
+                add("Recurring observation context · "+state+" · held source contrast, not a local label")
+            }
         }
         if(names==null)add("No verified automatic filing decision. Original retained.")
     }

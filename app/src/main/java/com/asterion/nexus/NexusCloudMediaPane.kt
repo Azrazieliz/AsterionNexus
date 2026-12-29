@@ -1484,7 +1484,7 @@ private fun cloudPreviewState(
     allowOriginal:Boolean=true
 ): HomePreview {
     val context = LocalContext.current
-    val restored=NexusPreviewRestoration.version(item.uri)
+    val restored=NexusPreviewRestoration.version(item.uri)+":"+NexusMediaPreviews.modelEpoch(item.path)
     val warm=remember(item.version,book,restored){
         NexusMediaPreviews.cachedCloud(context,item.scope,item.path,item.size,item.modified,item.objectId,book,item.checksum)
     }

@@ -1,5 +1,7 @@
 package com.asterion.nexus
 
+import android.graphics.Bitmap
+
 import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -337,7 +339,17 @@ import kotlinx.coroutines.runInterruptible
                     if(account==null||row.source.kind!="terabox"||e.fsId<=0||kind !in setOf("Image","Video","Book")&&!NexusMediaPreviews.optionalVisual(title)&&!e.mime.startsWith("audio/"))null
                     else NexusMediaPreviews.cachedCloud(c,account,e.path,e.bytes,modified,e.fsId.toString(),book)
                 }
-                NexusSearchOriginal(title,kind,label(row.source),e.path,e.mime,e.bytes,modified,warm,false,
+                val modelEpoch=NexusMediaPreviews.modelEpoch(title)
+                val modelPreview by key(account,row.source.inventory,e.ordinal,modelEpoch){produceState<Bitmap?>(null,account,row.source.inventory,e.ordinal,modelEpoch){
+                    if(account!=null&&row.source.kind=="terabox"&&e.fsId>0&&NexusFilamentPreview.supports(title)){
+                        value=runInterruptible(Dispatchers.IO){
+                            val uri=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account,e.path,e.bytes)
+                            NexusMediaPreviews.cachedCloudDisk(c,uri,size=e.bytes,modified=modified,objectId=e.fsId.toString())
+                        }
+                    }
+                }
+                }
+                NexusSearchOriginal(title,kind,label(row.source),e.path,e.mime,e.bytes,modified,modelPreview?:warm,false,
                     onOpen={
                         if(!busy)selections.select(row)?.let{selection->
                             selectionTasks.launch(start=CoroutineStart.UNDISPATCHED){

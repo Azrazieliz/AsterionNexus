@@ -29,6 +29,7 @@ internal object NexusPreviewPreparation {
     private const val NOW=9562
     private const val RETRY=9563
     private val catalogueChanged=java.util.concurrent.atomic.AtomicBoolean(false)
+    internal val linkedEpoch=kotlinx.coroutines.flow.MutableStateFlow(0L)
     private val readyEpoch=kotlinx.coroutines.flow.MutableStateFlow(0L)
     private val lastSignal=java.util.concurrent.atomic.AtomicLong()
     private fun signalPreviewReady(){
@@ -44,7 +45,7 @@ internal object NexusPreviewPreparation {
     }
     private var running=false
     private var followup=false
-    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,5){
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,6){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(scope TEXT NOT NULL,folder TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,generation INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',ready INTEGER NOT NULL DEFAULT 0,visited INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',next_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,folder))")
@@ -78,8 +79,8 @@ internal object NexusPreviewPreparation {
                 db.execSQL("UPDATE jobs SET revision=-1,path='',state='queued',next_at=0,ready=0,visited=0 WHERE folder='/'")
                 db.execSQL("UPDATE registry_frontier SET cursor=0 WHERE id=1")
             }
-            if(old<5){
-                db.execSQL("CREATE TABLE IF NOT EXISTS legacy_preview_rendered_model_frontiers AS SELECT * FROM jobs WHERE folder='/'")
+            if(old<6){
+                db.execSQL("CREATE TABLE IF NOT EXISTS legacy_preview_linked_model_frontiers AS SELECT * FROM jobs WHERE folder='/'")
                 db.execSQL("UPDATE jobs SET revision=-1,path='',state='queued',next_at=0,ready=0,visited=0 WHERE folder='/'")
                 db.execSQL("UPDATE registry_frontier SET cursor=0 WHERE id=1")
             }
@@ -139,6 +140,7 @@ internal object NexusPreviewPreparation {
         configure(c)
         if(c.getSystemService(JobScheduler::class.java).getPendingJob(PERIODIC)==null)return
         catalogueChanged.set(true)
+        linkedEpoch.value=linkedEpoch.value+1
         request(c,1000L)
     }
     @Synchronized fun beginActivation():Boolean{
@@ -197,7 +199,9 @@ internal object NexusPreviewPreparation {
         val checksum=m.checksum?.takeIf{it.matches(Regex("[0-9a-f]{32}"))}
         val key=FgDerivedPreviewCache.cloudPreparedIdentity(j.scope,m.path,m.objectId,m.size,m.modified,kind,checksum)
         val oldKey=FgDerivedPreviewCache.cloudIdentity(j.scope,m.path,m.objectId,m.size,m.modified,kind)
-        if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key)&&!FgDerivedPreviewCache.hasVerifiedDurable(c,oldKey)){
+        val linked=if(renderedModel)com.openlocal.office.core.FgModelPreviewDependencies.cached(c,j.scope,m.path,m.objectId,m.size,m.modified,checksum) else null
+        if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key)&&!FgDerivedPreviewCache.hasVerifiedDurable(c,oldKey)&&
+            (linked==null||!FgDerivedPreviewCache.hasVerifiedDurable(c,linked))){
             if(renderedModel){
                 if(NexusFilamentPreview.prepareCloud(c,client,m.path,m.name,m.size,m.modified,m.objectId,checksum)==null)return false
             }else if(mesh){
@@ -208,7 +212,9 @@ internal object NexusPreviewPreparation {
                 if(FgRounderOriginalPreviews(c,client).prepareAudioArtwork(m.path,m.size,m.modified,m.objectId,checksum)==null)return false
             }else if(book)NexusBookCovers.load(c,m.uri(),m.name,m.size,m.modified,m.objectId)
             else FgRounderOriginalPreviews(c,client).prepareOriginalPreview(m.path,m.size,m.modified,m.objectId,checksum)
-            if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key))throw IOException("Durable original-quality preview not available yet")
+            val actual=if(renderedModel)com.openlocal.office.core.FgModelPreviewDependencies.cached(c,j.scope,m.path,m.objectId,m.size,m.modified,checksum) else null
+            if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key)&&(actual==null||!FgDerivedPreviewCache.hasVerifiedDurable(c,actual)))throw IOException("Durable original-quality preview not available yet")
+            if(actual!=null)linkedEpoch.value=linkedEpoch.value+1
             signalPreviewReady()
         }
         client.requireScope(j.scope)
@@ -234,7 +240,7 @@ internal object NexusPreviewPreparation {
                     val cover=NexusContentThumbnail.loadChecked(c,item)
                     // Audio with genuinely absent embedded artwork is a valid
                     // terminal observation, not an unsuccessful acquisition.
-                    if(cover!=null&&!FgDerivedPreviewCache.hasVerifiedDurable(c,key))
+                    if(cover!=null&&!(item.sourceKind=="cloud-verified"&&NexusFilamentPreview.supports(item.displayName))&&!FgDerivedPreviewCache.hasVerifiedDurable(c,key))
                         throw IOException("Persistent registered preview unavailable")
                     if(cover!=null)signalPreviewReady()
                 }
@@ -313,6 +319,13 @@ internal object NexusPreviewPreparation {
                         saved.copy(generation=frontier.generation,revision=-1,path="")
                     }else saved
                     state(db,j,"preparing",0)
+                    val dirty=index.dirtyModelPreviews()
+                    if(dirty.size==16)more=true
+                    for(path in dirty){
+                        val item=index.previewExact(j.generation,path)
+                        if(item!=null)db.execSQL("INSERT OR REPLACE INTO retries(scope,folder,path,revision,attempt,retry_at,reason) VALUES(?,?,?,?,0,0,'linked dependency changed')",arrayOf(j.scope,j.folder,path,item.revision))
+                        index.acknowledgeModelPreview(path)
+                    }
                     val due=db.rawQuery("SELECT path,revision,attempt FROM retries WHERE scope=? AND folder=? AND retry_at<=? ORDER BY retry_at,path LIMIT 4",arrayOf(j.scope,j.folder,System.currentTimeMillis().toString())).use{rows->
                         buildList{while(rows.moveToNext())add(Retry(rows.getString(0),rows.getLong(1),rows.getInt(2)))}
                     }

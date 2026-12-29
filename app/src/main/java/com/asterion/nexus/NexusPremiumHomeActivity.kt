@@ -2422,6 +2422,13 @@ internal object NexusContentThumbnail {
             val selected=NexusRegistry(context).findLocation(item.locationId,item.sha256)
                 ?:throw java.io.IOException("Selected catalogue location no longer exists")
             check(selected.accountKey==item.accountKey&&selected.sourceKind==item.sourceKind)
+            if(item.sourceKind=="cloud-verified"&&NexusFilamentPreview.supports(item.displayName)){
+                val exact=NexusRegistry(context).exactVerifiedCloudLocation(item)?:return null
+                val indexed=com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(context,exact.account,exact.path,exact.length)?:return null
+                if(indexed.objectId!=exact.fsId.toString()||indexed.checksum!=exact.md5)return null
+                val uri=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccountVersion(exact.account,exact.path,exact.length,indexed.objectId,indexed.modified,indexed.checksum)
+                return NexusMediaPreviews.cachedCloudDisk(context,uri)
+            }
             if(cachedOnly){
                 if(item.sourceKind=="cloud-verified"&&!com.openlocal.office.core.FgTeraboxClient.scopeActive(context,item.accountKey))return null
                 return com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,identity(item))

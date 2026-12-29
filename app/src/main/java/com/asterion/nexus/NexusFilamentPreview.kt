@@ -21,9 +21,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** Native rendered rest preview, never a texture masquerading as a model.
- * External siblings are not cached under the model checksum alone. Only
- * self-contained models or an exact selected package (all dependencies under
- * its one original revision) are eligible. */
+ * External siblings are never cached under the model checksum alone. A
+ * complete, verified current catalogue roster receives a distinct token;
+ * self-contained models and exact selected packages retain their original key. */
 internal object NexusFilamentPreview{
     const val KIND="filament-rest-preview-v1"
     private val lane=Semaphore(1,true)
@@ -31,7 +31,7 @@ internal object NexusFilamentPreview{
         ".glb.zip",".gltf.zip",".pmx.zip",".pmd.zip").any{name.endsWith(it,true)}
     private class NoPoster:IOException()
     private fun active(){if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Model preview cancelled")}
-    private fun load(c:Context,uri:Uri,name:String):ByteBuffer?{
+    private fun load(c:Context,uri:Uri,name:String,roster:((List<FgCloudRevision.Selection>)->Unit)?=null):ByteBuffer?{
         val signal=CancellationSignal()
         val direct=NexusGltfSources.direct(c,uri,signal)
         val budget=direct?.budget?:NexusGltfWorkspace.direct(c)
@@ -45,11 +45,14 @@ internal object NexusFilamentPreview{
                     val limit=NexusGltfWorkspace.conversionLimit(c)
                     val selected=NexusModelInput.bytes(c,uri,limit,cloud?.bytes?:-1L,cloud?.md5.orEmpty(),signal)
                     if(cloud!=null)check(NexusCloudOperations.inspectSelected(c,uri)==cloud){"Model preview original changed"}
-                    // No sibling resolver. A linked standalone original's
-                    // model hash cannot certify changed external resources.
+                    // Try self-contained first. A linked cloud source is
+                    // accepted only through the roster-aware fallback below.
                     NexusGltfBundle.model(selected,null,null)
                 }
-            }catch(_:NexusGltfEmbedded.MissingResource){return null}
+            }catch(_:NexusGltfEmbedded.MissingResource){
+                if(roster==null||uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY)return null
+                NexusGltfSources.load(c,uri,signal=signal,title=name,roster=roster)
+            }
         }else null
         val source=direct?.buffer?:ByteBuffer.wrap(checkNotNull(bytes))
         val doc=NexusGltfAdmission.inspectForViewer(source,budget.sourceBytes,budget.metadataBytes,budget.renderBytes)
@@ -77,12 +80,12 @@ internal object NexusFilamentPreview{
                 mmd.optInt("boneCount")>0&&!mmd.optBoolean("linearSkin")))return null
         return source
     }
-    fun extract(c:Context,uri:Uri,name:String):Bitmap?{
+    fun extract(c:Context,uri:Uri,name:String,roster:((List<FgCloudRevision.Selection>)->Unit)?=null):Bitmap?{
         if(!supports(name))return null
         if(!lane.tryAcquire())throw IOException("Model preview renderer busy")
         try{
             active()
-            val source=load(c,uri,name)?:return null
+            val source=load(c,uri,name,roster)?:return null
             active()
             // Shared-memory duplication is allowed only within this wake's
             // measured device capacity; the child validates independently.
@@ -163,17 +166,31 @@ internal object NexusFilamentPreview{
         val key=FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,id,size,modified,KIND,md5)
         val selection=FgCloudRevision.Selection(path,id.toLong(),size,modified,md5)
         val uri=FgTeraboxDocumentsProvider.uriForAccountSelection(scope,selection)
-        return try{
-            val pixels=FgDerivedPreviewCache.load(c,key){
-                client.requireScope(scope);selection.requireDetails(client.selectedFileMetadata(path))
-                val image=extract(c,uri,name)
-                try{
-                    client.requireScope(scope);selection.requireDetails(client.selectedFileMetadata(path))
-                    if(image==null)throw NoPoster()
-                    FgDerivedPreviewCache.Produced(image,true)
-                }catch(e:Exception){image?.recycle();throw e}
-            }
-            client.requireScope(scope);pixels
-        }catch(_:NoPoster){null}
+        val existing=com.openlocal.office.core.FgModelPreviewDependencies.cached(c,scope,path,id,size,modified,md5)
+        if(existing!=null){
+            FgDerivedPreviewCache.loadCached(c,existing)?.let{return it}
+        }
+        FgDerivedPreviewCache.loadCached(c,key)?.let{return it}
+        client.requireScope(scope);selection.requireDetails(client.selectedFileMetadata(path))
+        var pins:List<FgCloudRevision.Selection>?=null
+        val image=extract(c,uri,name){pins=it}?:return null
+        try{
+            selection.requireDetails(client.selectedFileMetadata(path))
+            val roster=pins
+            val actualKey=if(roster!=null&&roster.size>1){
+                val fields=roster.sortedBy{it.path}.flatMap{listOf(it.path,it.objectId.toString(),it.size.toString(),it.modified.toString(),checkNotNull(it.md5))}
+                val framed=FgDerivedPreviewCache.identity("linked-model-preview-v1",scope,path,*fields.toTypedArray())
+                val digest=java.security.MessageDigest.getInstance("SHA-256").digest(framed.toByteArray(Charsets.UTF_8)).joinToString(""){ "%02x".format(it.toInt() and 255) }
+                val token=FgDerivedPreviewCache.identity("linked-model-preview-v1",digest)
+                com.openlocal.office.core.FgTeraboxSearchIndex(c,client,scope,null).use{it.admitModelPreview(path,token,roster)}
+                token
+            }else key
+            var consumed=false
+            val pixels=try{FgDerivedPreviewCache.load(c,actualKey){consumed=true;FgDerivedPreviewCache.Produced(image,true)}}finally{if(!consumed)image.recycle()}
+            if(actualKey!=key&&com.openlocal.office.core.FgModelPreviewDependencies.cached(c,scope,path,id,size,modified,md5)!=actualKey)
+                throw IOException("Linked model changed during preview")
+            client.requireScope(scope)
+            return pixels
+        }catch(e:Exception){throw e}
     }
 }

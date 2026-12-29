@@ -7,7 +7,7 @@ type P3=[f64;3]; type P2=[f64;2];
 #[derive(Clone,Copy)]struct Face{p:[P3;3],uv:Option<[P2;3]>,material:usize,component:usize}
 #[derive(Clone,Copy)]struct Pixel{depth:f64,face:usize}
 #[derive(Clone,Copy)]struct Texel{p:P3,face:usize}
-struct View<'a>{w:usize,h:usize,values:&'a[Value],matrix:[[f64;4];3],raster:Vec<Pixel>}
+struct View<'a>{w:usize,h:usize,values:&'a[Value],matrix:[[f64;4];3],raster:Vec<Pixel>,projection:&'a str}
 const NONE:usize=usize::MAX;
 fn edge(a:P2,z:P2,p:P2)->f64{(z[0]-a[0])*(p[1]-a[1])-(z[1]-a[1])*(p[0]-a[0])}
 fn bary(p:[P2;3],q:P2)->Option<P3>{let d=edge(p[0],p[1],p[2]);if d==0.||!d.is_finite(){return None;}
@@ -81,19 +81,166 @@ fn observe<'a>(faces:&[Face],scope:Option<&BTreeSet<usize>>,reference:&'a Value,
             if depth<slot.depth-tolerance{*slot=Pixel{depth,face:index};}else if (depth-slot.depth).abs()<=tolerance&&slot.face!=index{slot.face=NONE;}
         }}
     }
-    Ok(Some(View{w,h,values,matrix,raster}))
+    let projection=reference["source"]["projectionSha256"].as_str().ok_or("E_INTEGRITY: exact reference texture projection")?;
+    Ok(Some(View{w,h,values,matrix,raster,projection}))
 }
-fn sample(view:&View<'_>,texel:Texel)->Option<P3>{
+fn linear_sample(view:&View<'_>,texel:Texel,bounds:bool)->Option<(P3,P3,P3,P2)>{
     let p=projected(texel.p,view.matrix)?;if p[0]<0.||p[1]<0.||p[0]>=(view.w-1)as f64||p[1]>=(view.h-1)as f64{return None;}
     let (x,y)=(p[0].floor()as usize,p[1].floor()as usize);let u=p[0]-x as f64;let v=p[1]-y as f64;let area=view.w*view.h;
-    let mut rgb=[0.;3];
+    let(mut rgb,mut low,mut high)=([0.;3],[0.;3],[0.;3]);
     for (row,wy) in [(y,1.-v),(y+1,v)]{for(col,wx)in[(x,1.-u),(x+1,u)]{
         let i=row*view.w+col;
         // Four actual same-facet opaque samples exclude occlusion,
         // silhouette, UV seam and overlapping-material boundary mixtures.
         if view.raster[i].face!=texel.face||view.values[3*area+i].as_f64()!=Some(1.){return None;}
-        for k in 0..3{let value=view.values[k*area+i].as_f64()?;rgb[k]+=wx*wy*linear((value+1.)*0.5);}
-    }}chroma(rgb)
+        for k in 0..3{let value=(view.values[k*area+i].as_f64()?+1.)*0.5;let weight=wx*wy;
+            rgb[k]+=weight*linear(value);if bounds{low[k]+=weight*linear((value-0.5/255.).max(0.));high[k]+=weight*linear((value+0.5/255.).min(1.));}}
+    }}Some((rgb,low,high,[p[0],p[1]]))
+}
+fn sample(view:&View<'_>,texel:Texel)->Option<P3>{chroma(linear_sample(view,texel,false)?.0)}
+/// Adjacent atlas points may cross a verified continuous coplanar
+/// tessellation edge, never a UV overlap, chart seam or normal break.
+fn continuous_chart_edge(faces:&[Face],a:Texel,z:Texel,au:P2,zu:P2)->bool{
+    if a.face==z.face{return true;}
+    let (a,z)=(&faces[a.face],&faces[z.face]);if a.material!=z.material||a.component!=z.component{return false;}
+    let (Some(av),Some(zv))=(a.uv,z.uv)else{return false;};let(mut matched,mut n)=([(0usize,0usize);2],0usize);
+    for i in 0..3{for j in 0..3{if a.p[i]==z.p[j]&&av[i]==zv[j]{if n==2{return false;}matched[n]=(i,j);n+=1;}}}
+    if n!=2{return false;}
+    let [m0,m1]=matched;if m0.0==m1.0||m0.1==m1.1{return false;}let ai=3-m0.0-m1.0;let zi=3-m0.1-m1.1;
+    let (u,v)=(av[m0.0],av[m1.0]);let sa=edge(u,v,av[ai]);let sz=edge(u,v,zv[zi]);
+    if sa==0.||sz==0.||sa.signum()==sz.signum(){return false;}
+    let (s,t)=(edge(u,v,au),edge(u,v,zu));if s==t||s*t>0.{return false;}let f=s/(s-t);
+    if !(0. ..=1.).contains(&f){return false;}
+    let intersection=[au[0]+(zu[0]-au[0])*f,au[1]+(zu[1]-au[1])*f];
+    let axis=usize::from((v[1]-u[1]).abs()>(v[0]-u[0]).abs());let fraction=(intersection[axis]-u[axis])/(v[axis]-u[axis]);
+    if !(0. ..=1.).contains(&fraction){return false;}
+    let normal=|p:[P3;3]|->Option<P3>{let x: P3=std::array::from_fn(|i|p[1][i]-p[0][i]);let z:P3=std::array::from_fn(|i|p[2][i]-p[0][i]);
+        let v:P3=std::array::from_fn(|i|x[(i+1)%3]*z[(i+2)%3]-x[(i+2)%3]*z[(i+1)%3]);let l=v[0].hypot(v[1]).hypot(v[2]);(l>0.&&l.is_finite()).then(||v.map(|n|n/l))};
+    let (Some(an),Some(zn))=(normal(a.p),normal(z.p))else{return false;};
+    let dot=(0..3).map(|i|an[i]*zn[i]).sum::<f64>();dot>=1.-32.*f64::EPSILON
+}
+/// Relative material variation, not inferred absolute albedo. A local
+/// gradient is observable only when both texels project to different actual
+/// opaque samples of the same visible face. Quantisation uncertainty is
+/// propagated through the bilinear source sample and linear luminance.
+fn luminance(rgb:P3)->f64{rgb[0]*0.2126+rgb[1]*0.7152+rgb[2]*0.0722}
+fn gradient_observation(view:&View<'_>,a:Texel,z:Texel)->Option<[f64;2]>{
+    let (_,al,ah,ap)=linear_sample(view,a,true)?;let (_,zl,zh,zp)=linear_sample(view,z,true)?;
+    if (ap[0]-zp[0]).hypot(ap[1]-zp[1])<1.{return None;}
+    let (al,ah,zl,zh)=(luminance(al),luminance(ah),luminance(zl),luminance(zh));
+    if al<=0.||zl<=0.{return None;}
+    let result=[(al/zh).ln(),(ah/zl).ln()];result.iter().all(|v|v.is_finite()).then_some(result)
+}
+fn interval_error(value:f64,interval:[f64;2])->f64{
+    (value-value.clamp(interval[0],interval[1])).powi(2)
+}
+#[derive(Clone,Copy)]struct ToneEdge{a:usize,z:usize,fit:[f64;2],held:[f64;2],target:f64}
+#[derive(Clone,Copy)]struct ToneCell{rgb:[u8;3],log:f64,degree:u32,delta:f64,next:f64,proposed:[u8;3],next_log:f64}
+impl ToneCell{
+    fn original(rgb:[u8;3],factor:P3)->Option<Self>{
+        let l=luminance(std::array::from_fn(|i|linear(rgb[i]as f64/255.)*factor[i]));
+        if l<=0.||!l.is_finite(){return None;}
+        Some(Self{rgb,log:l.ln(),degree:0,delta:0.,next:0.,proposed:rgb,next_log:l.ln()})
+    }
+    fn scale(&mut self,step:f64,factor:P3){
+        // Never clip or invent a channel. Unrepresentable scaling leaves
+        // the previously admitted chromaticity and intensity intact.
+        let scale=(self.delta*step).exp();let color:[Option<u8>;3]=std::array::from_fn(|i|if factor[i]==0.{Some(self.rgb[i])}else{srgb(linear(self.rgb[i]as f64/255.)*scale)});
+        self.proposed=match color{[Some(a),Some(z),Some(q)]=>[a,z,q],_=>self.rgb};
+        let l=luminance(std::array::from_fn(|i|linear(self.proposed[i]as f64/255.)*factor[i]));
+        if l<=0.||!l.is_finite(){self.proposed=self.rgb;self.next_log=self.log;}else{self.next_log=l.ln();}
+    }
+}
+/// Integrate source-supported gradients over the actual editable chart. No
+/// direct source brightness or image rectangle is pasted. The original
+/// learned luminance anchors the solution and resolves its free additive
+/// constant. Held-out observations are excluded entirely from fitting; they
+/// adjudicate the actual quantised candidate on every supported edge.
+fn tonal_patch(faces:&[Face],atlas:&[Option<Texel>],bytes:&[Value],patch:&mut Vec<(usize,[u8;3])>,w:usize,h:usize,factor:P3,
+    views:&[View<'_>],deadline:u64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let n=atlas.len();if views.len()<3||views.iter().map(|v|v.projection).collect::<BTreeSet<_>>().len()<3{return Ok(Value::Null);}
+    let held=views.last().unwrap();let mut unique=BTreeSet::new();let mut fitting=Vec::new();
+    for view in &views[..views.len()-1]{if view.projection!=held.projection&&view.matrix!=held.matrix&&unique.insert(view.projection)&&
+        !fitting.iter().any(|v:&&View<'_>|v.matrix==view.matrix){fitting.push(view);}}
+    if fitting.len()<2{return Ok(Value::Null);}
+    let memory=(n as u64).checked_mul((std::mem::size_of::<Option<ToneCell>>()+2*std::mem::size_of::<ToneEdge>())as u64).ok_or("E_LIMIT: actual UV relative gradient graph")?;
+    let preparation=(n as u64).saturating_mul(2).saturating_mul((fitting.len()as u64+1).saturating_mul(240).saturating_add(144));
+    if memory>b.max_bytes.saturating_sub(b.live_bytes)||preparation>deadline.saturating_sub(b.work)/2{return Ok(Value::Null);}
+    b.with_live_scope(|b|{
+        b.reserve(memory)?;let mut cells=Vec::with_capacity(n);let mut cursor=0;
+        for (i,t) in atlas.iter().enumerate(){b.charge(16,c)?;
+            if t.is_none()||bytes[i*4+3].as_u64()!=Some(255){cells.push(None);continue;}
+            while cursor<patch.len()&&patch[cursor].0<i{cursor+=1;}
+            let rgb=if cursor<patch.len()&&patch[cursor].0==i{patch[cursor].1}else{
+                let a=|k:usize|bytes[i*4+k].as_u64().and_then(|v|u8::try_from(v).ok());
+                let(Some(r),Some(g),Some(bl))=(a(0),a(1),a(2))else{cells.push(None);continue;};[r,g,bl]};
+            cells.push(ToneCell::original(rgb,factor));
+        }
+        let mut edges=Vec::new();edges.try_reserve_exact(n.checked_mul(2).ok_or("E_LIMIT: editable UV edges")?)?;
+        for y in 0..h{for x in 0..w{let a=y*w+x;let Some(pa)=atlas[a]else{continue;};let Some(ca)=cells[a]else{continue;};
+            for z in [(x+1<w).then(||a+1),(y+1<h).then(||a+w)].into_iter().flatten(){
+                b.charge(128,c)?;let(Some(pz),Some(cz))=(atlas[z],cells[z])else{continue;};
+                let uv=|i:usize|[(i%w)as f64/w as f64+0.5/w as f64,(i/w)as f64/h as f64+0.5/h as f64];
+                if !continuous_chart_edge(faces,pa,pz,uv(a),uv(z)){continue;}
+                let mut fit=[f64::INFINITY,f64::NEG_INFINITY];let mut support=0;
+                // Keep the entire envelopes of distinct source views when
+                // lighting differs. Agreement only authorises moving from
+                // outside *every* source interval toward their shared bound;
+                // contradictory signs therefore cannot invent new contrast.
+                for view in &fitting{b.charge(240,c)?;if let Some(row)=gradient_observation(view,pa,pz){fit=[fit[0].min(row[0]),fit[1].max(row[1])];support+=1;}}
+                if support<2{continue;}
+                b.charge(240,c)?;
+                let Some(observed)=gradient_observation(held,pa,pz)else{continue;};
+                let prior=ca.log-cz.log;
+                // The closest value in the complete source-view envelope
+                // avoids gratuitous amplification of already valid details.
+                let target=prior.clamp(fit[0],fit[1])-prior;
+                edges.push(ToneEdge{a,z,fit,held:observed,target});cells[a].as_mut().unwrap().degree+=1;cells[z].as_mut().unwrap().degree+=1;
+            }
+        }}
+        if edges.is_empty()||edges.iter().all(|e|e.target==0.){return Ok(Value::Null);}
+        // Anchored sparse graph least squares; Jacobi is contractive with
+        // positive prior weight. Stop at quantisation-scale convergence or
+        // actual operation grant (not a per-texture size ceiling).
+        let work=(n as u64).saturating_mul(24).saturating_add((edges.len()as u64).saturating_mul(32));
+        let evaluation=work.saturating_mul(2);let mut iterations=0u64;
+        while work<=deadline.saturating_sub(b.work).saturating_sub(evaluation){
+            b.charge(work,c)?;for cell in cells.iter_mut().flatten(){cell.next=0.;}
+            for e in &edges{let a=cells[e.a].unwrap();let z=cells[e.z].unwrap();cells[e.a].as_mut().unwrap().next+=z.delta+e.target;cells[e.z].as_mut().unwrap().next+=a.delta-e.target;}
+            let mut residual=0f64;
+            for cell in cells.iter_mut().flatten(){let next=cell.next/(1.+cell.degree as f64);residual=residual.max((cell.delta-next).abs());cell.delta=next;}
+            iterations+=1;if residual<0.5/255.{break;}
+        }
+        if iterations==0{return Ok(Value::Null);}
+        b.charge(work,c)?;
+        let prior_fit=edges.iter().map(|e|interval_error(cells[e.a].unwrap().log-cells[e.z].unwrap().log,e.fit)).sum::<f64>();
+        let prior_held=edges.iter().map(|e|interval_error(cells[e.a].unwrap().log-cells[e.z].unwrap().log,e.held)).sum::<f64>();
+        let mut step=1.;
+        while work.saturating_add((n as u64).saturating_mul(16))<=deadline.saturating_sub(b.work){
+            b.charge(work,c)?;for cell in cells.iter_mut().flatten(){cell.scale(step,factor);}
+            let mut fit_error=0.;let mut held_error=0.;let mut changed=0usize;let mut valid=true;
+            for e in &edges{let a=cells[e.a].unwrap();let z=cells[e.z].unwrap();let before=a.log-z.log;let after=a.next_log-z.next_log;
+                let f=interval_error(after,e.fit);let h=interval_error(after,e.held);
+                // An observed edge already within uncertainty cannot be
+                // sacrificed to fit a nearby contrast feature.
+                if f>interval_error(before,e.fit)+1e-12||h>interval_error(before,e.held)+1e-12{valid=false;break;}
+                fit_error+=f;held_error+=h;
+            }
+            for cell in cells.iter().flatten(){if cell.proposed!=cell.rgb{changed+=1;}}
+            if changed==0{break;}
+            if valid&&fit_error<prior_fit&&held_error<prior_held{
+                // Ordered merge retains original chromatic adjustments on
+                // unsupported points and avoids duplicating texel entries.
+                b.charge((n as u64).saturating_mul(16),c)?;let mut updates=Vec::new();updates.try_reserve_exact(n)?;let mut old=0;
+                for(i,cell)in cells.iter().enumerate(){let prior=patch.get(old).filter(|r|r.0==i).map(|r|r.1);if prior.is_some(){old+=1;}
+                    if let Some(cell)=(*cell).filter(|v|v.proposed!=v.rgb){updates.push((i,cell.proposed));}else if let Some(rgb)=prior{updates.push((i,rgb));}}
+                *patch=updates;
+                return Ok(json!({"schema":"asterion.e03-relative-luminance-graph/1","sourceSupportedEdges":edges.len(),"changedTexels":changed,"fitViews":fitting.len(),"iterations":iterations,"acceptedStep":step,"priorFitGradientError":prior_fit,"correctedFitGradientError":fit_error,"priorHeldoutGradientError":prior_held,"correctedHeldoutGradientError":held_error,"absoluteAlbedoEstablished":false}));
+            }
+            step*=0.5;if step==0.{break;}
+        }
+        Ok(Value::Null)
+    })
 }
 fn atlas(faces:&[Face],material:usize,component:usize,w:usize,h:usize,deadline:u64,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Option<Texel>>>>{
     let n=w.checked_mul(h).ok_or("E_LIMIT: actual learned UV atlas extent")?;
@@ -164,6 +311,7 @@ fn refine_scoped(mut asset:Value,references:&Value,proof:&Value,scope:Option<&BT
         let mut views=Vec::new();for(camera,reference)in selected{
             let Some(v)=observe(&faces,scope,reference,camera,deadline,b,c)?else{return Ok(Value::Null)};views.push(v);}
         let mut changes=Vec::new();let mut remaps=Vec::new();
+        let pending_domains=faces.iter().filter(|f|scope.is_none_or(|s|s.contains(&f.component))).map(|f|(f.material,f.component)).collect::<BTreeSet<_>>();
         let original_count=rows(&asset["materials"])?.len();
         let mut domain_ids=rows(&asset["materials"])?.iter().filter_map(|v|v["id"].as_str().map(str::to_owned)).collect::<BTreeSet<_>>();
         for material in 0..original_count{
@@ -184,13 +332,13 @@ fn refine_scoped(mut asset:Value,references:&Value,proof:&Value,scope:Option<&BT
                 // A complete derivative map is allocated only if its
                 // actual source evidence changes at least one texel.
                 if copy_cost>b.max_bytes.saturating_sub(b.live_bytes){break;}
-                let change=b.with_live_scope(|b|->Result<Option<(Vec<(usize,[u8;3])>,f64,f64)>>{
+                let change=b.with_live_scope(|b|->Result<Option<(Vec<(usize,[u8;3])>,f64,f64,Value)>>{
                     let Some(atlas)=atlas(&faces,material,component,w,h,deadline.saturating_sub(work),b,c)?else{return Ok(None)};
                     let patch_bytes=(n as u64).checked_mul(2*std::mem::size_of::<(usize,[u8;3])>()as u64).ok_or("E_LIMIT: actual UV patch support")?;
                     if patch_bytes>b.max_bytes.saturating_sub(b.live_bytes){return Ok(None);}
                     b.reserve(patch_bytes)?;
-                    let mut patch=Vec::new();let mut before=0.;let mut after=0.;let mut fit=Vec::with_capacity(views.len()-1);
-                    for(i,texel)in atlas.into_iter().enumerate(){b.charge(views.len()as u64*96,c)?;let Some(texel)=texel else{continue};
+                    let mut patch=Vec::new();patch.try_reserve_exact(n)?;let mut before=0.;let mut after=0.;let mut fit=Vec::with_capacity(views.len()-1);
+                    for(i,texel)in atlas.iter().copied().enumerate(){b.charge(views.len()as u64*96,c)?;let Some(texel)=texel else{continue};
                         if bytes[i*4+3].as_u64()!=Some(255){continue;}
                         let rgb=|k:usize|bytes[i*4+k].as_u64().and_then(|v|u8::try_from(v).ok());
                         let (Some(r),Some(g),Some(bl))=(rgb(0),rgb(1),rgb(2))else{continue};
@@ -199,14 +347,19 @@ fn refine_scoped(mut asset:Value,references:&Value,proof:&Value,scope:Option<&BT
                         let Some((color,a,z))=correct([r,g,bl],[factor[0],factor[1],factor[2]],&fit,held)else{continue};
                         patch.push((i,color));before+=a;after+=z;
                     }
-                    Ok((!patch.is_empty()).then_some((patch,before,after)))
+                    // Optional contrast work gets its fair share of the actual
+                    // remaining grant; it cannot starve other component domains.
+                    let pending=pending_domains.range((material,component)..).count().max(1)as u64;
+                    let tonal_deadline=b.work.saturating_add(deadline.saturating_sub(b.work)/pending);
+                    let tonal=tonal_patch(&faces,&atlas,bytes,&mut patch,w,h,[factor[0],factor[1],factor[2]],&views,tonal_deadline,b,c)?;
+                    Ok((!patch.is_empty()).then_some((patch,before,after,tonal)))
                 })?;
-                let Some((patch,before,after))=change else{continue};
+                let Some((patch,before,after,tonal))=change else{continue};
                 // Keep an actual retained patch reservation while the
                 // other component proposals are still being measured.
                 let retained=(patch.capacity()as u64).checked_mul(std::mem::size_of::<(usize,[u8;3])>()as u64).ok_or("E_LIMIT: retained UV patch")?;
                 if retained>b.max_bytes.saturating_sub(b.live_bytes){break;}b.reserve(retained)?;
-                proposals.push((component,patch,before,after,retained));
+                proposals.push((component,patch,before,after,tonal,retained));
             }
             if proposals.is_empty(){continue;}
             // Each prepared component owns its own coordinate chart. A
@@ -217,8 +370,8 @@ fn refine_scoped(mut asset:Value,references:&Value,proof:&Value,scope:Option<&BT
             // other edited domains get an independently editable material.
             let replace_original=proposals.len()==components.len();
             let mut detached=BTreeSet::new();let mut first=None;
-            for (ordinal,(component,patch,before,after,retained)) in proposals.into_iter().enumerate(){
-                if replace_original&&ordinal==0{first=Some((component,patch,before,after,retained));continue;}
+            for (ordinal,(component,patch,before,after,tonal,retained)) in proposals.into_iter().enumerate(){
+                if replace_original&&ordinal==0{first=Some((component,patch,before,after,tonal,retained));continue;}
                 if copy_cost>b.max_bytes.saturating_sub(b.live_bytes){b.release(retained);continue;}
                 b.reserve(copy_cost)?;
                 let mut derivative=asset["materials"][material].clone();
@@ -233,22 +386,22 @@ fn refine_scoped(mut asset:Value,references:&Value,proof:&Value,scope:Option<&BT
                 asset["materials"].as_array_mut().unwrap().push(derivative);
                 remap_material(&mut asset["components"][component],material,assigned)?;detached.insert(component);
                 remaps.push(json!({"originalMaterial":material,"component":component,"editableMaterial":assigned}));
-                changes.push(json!({"material":assigned,"sourceMaterial":material,"component":component,"correctedTexels":patch.len(),"priorHeldoutChromaticityError":before,"correctedHeldoutChromaticityError":after}));
+                changes.push(json!({"material":assigned,"sourceMaterial":material,"component":component,"correctedTexels":patch.len(),"priorHeldoutChromaticityError":before,"correctedHeldoutChromaticityError":after,"chromaticityErrorStage":"before-relative-luminance-quantisation","relativeLuminanceGradient":tonal}));
                 b.release(retained);
             }
-            if let Some((component,patch,before,after,retained))=first{
+            if let Some((component,patch,before,after,tonal,retained))=first{
                 // Only modify the shared original index if every other
                 // supported component has actually been detached. If a
                 // resource grant prevented one, keep their original exact.
                 if components.iter().all(|&part|part==component||detached.contains(&part)){
                     apply_patch(&mut asset["materials"][material],&patch)?;
-                    changes.push(json!({"material":material,"sourceMaterial":material,"component":component,"correctedTexels":patch.len(),"priorHeldoutChromaticityError":before,"correctedHeldoutChromaticityError":after}));
+                    changes.push(json!({"material":material,"sourceMaterial":material,"component":component,"correctedTexels":patch.len(),"priorHeldoutChromaticityError":before,"correctedHeldoutChromaticityError":after,"chromaticityErrorStage":"before-relative-luminance-quantisation","relativeLuminanceGradient":tonal}));
                 }
                 b.release(retained);
             }
         }
         Ok(json!({"schema":"asterion.e03-source-bound-uv-chromatic-detail/1","changes":changes,"independentOriginalViews":views.len(),"independentEditableMaterialDomains":remaps,
-            "actualUV0UniqueFaceInteriorOnly":true,"actualProjectiveOcclusionChecked":true,"heldoutExcludedFromFit":true,
+            "localRelativeLuminanceOnlyWithIndependentGradientEvidence":true,"actualUV0UniqueFaceInteriorOnly":true,"actualProjectiveOcclusionChecked":true,"heldoutExcludedFromFit":true,
             "alphaAndOtherMaterialMapsUnchanged":true,"geometryAndUVUnchanged":true,"unsupportedSharedMaterialDomainsRetained":true,"calibratedAlbedoEstablished":false,
             "independentTextureQualityVerified":false}))
     })?;

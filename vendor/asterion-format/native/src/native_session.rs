@@ -1853,6 +1853,7 @@ impl NativeSession {
                     Some("ordinaryMotifFit")=>recognition_concepts::ordinary_motifs::fit(&q,&mut numerical,&cancel)?,
                     Some("ordinaryMotifObserve")=>recognition_concepts::ordinary_motifs::observe(&q,&mut numerical,&cancel)?,
                     Some("ordinaryMotifTopics")=>recognition_concepts::ordinary_motifs::associate(&q,&mut numerical,&cancel)?,
+                    Some("ordinaryMotifOpenContext")=>recognition_concepts::ordinary_motifs::associate_open_context(&q,&mut numerical,&cancel)?,
                     Some("temporalResidualObserve")=>temporal_study::observe(&q,&mut numerical,&cancel)?,
                     Some("temporalResidualFit")=>temporal_study::fit(&q,&mut numerical,&cancel)?,
                     Some("fit")=>{

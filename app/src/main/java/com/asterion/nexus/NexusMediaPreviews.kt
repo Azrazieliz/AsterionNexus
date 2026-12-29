@@ -82,6 +82,7 @@ internal object NexusMediaPreviews {
         finally { decoders.release() }
     }
 
+    @Composable internal fun modelEpoch(path:String):Long = if(NexusFilamentPreview.supports(path))NexusPreviewPreparation.linkedEpoch.collectAsState().value else 0L
     internal fun embeddedPackage(path:String)=com.openlocal.office.core.FgEmbeddedPackagePreview.supported(path)
     internal fun optionalVisual(path:String)=embeddedPackage(path)||NexusMeshPreview.supports(path)||NexusFilamentPreview.supports(path)
     private fun cacheKind(path:String,book:Boolean):String=when{
@@ -134,7 +135,9 @@ internal object NexusMediaPreviews {
                     cacheKind(file.path,book))
             val identity=com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,
                 selected.objectId,selected.size,selected.modified,cacheKind(file.path,book),exact?.md5?:indexed?.checksum)
-            val image=com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,identity)
+            val linked=if(NexusFilamentPreview.supports(file.path))com.openlocal.office.core.FgModelPreviewDependencies.cached(context,file.scope,file.path,selected.objectId,selected.size,selected.modified,exact?.md5?:indexed?.checksum)else null
+            val image=linked?.let{token->com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,token)?.takeIf{com.openlocal.office.core.FgModelPreviewDependencies.cached(context,file.scope,file.path,selected.objectId,selected.size,selected.modified,exact?.md5?:indexed?.checksum)==token}}
+                ?: com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,identity)
                 ?: com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,cache)
                 ?: if(cacheKind(file.path,book)!="visible")null else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
                     com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(file.scope,file.path,

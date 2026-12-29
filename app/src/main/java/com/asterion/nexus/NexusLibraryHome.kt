@@ -1232,7 +1232,7 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
             else->FgTeraboxClient.mime(entry.path)
         }
     }
-    val restored=NexusPreviewRestoration.version(uri)
+    val restored=NexusPreviewRestoration.version(uri)+":"+NexusMediaPreviews.modelEpoch(entry.path)
     val warm=remember(homeMediaKey(entry),restored){
         NexusMediaPreviews.cachedCloud(context,entry.scope,entry.path,entry.size,entry.modified,
             entry.objectId,entry.kind in setOf("book","comic","pdf"),entry.checksum)
@@ -1272,7 +1272,7 @@ internal fun registeredPreview(entry:NexusRegistry.Item):HomePreview{
     val context=LocalContext.current.applicationContext
     val uri=remember(entry.locationId,entry.sha256){NexusLibraryProvider.uriForItem(context,entry)}
     val revision=NexusPreviewRestoration.version(uri)
-    return homePreview(NexusContentThumbnail.identity(entry)+":restore:"+revision,null){publish,_->
+    return homePreview(NexusContentThumbnail.identity(entry)+":restore:"+revision+":"+NexusMediaPreviews.modelEpoch(entry.displayName),null){publish,_->
         while(true){
             val image=kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.loadChecked(context,entry,cachedOnly=true)}
             if(image!=null){publish(image);break}

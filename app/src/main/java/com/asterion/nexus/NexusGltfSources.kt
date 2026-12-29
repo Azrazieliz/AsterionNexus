@@ -29,7 +29,7 @@ internal object NexusGltfSources {
         // revision when a SAF provider supplies no immutable version.
         return NexusModelInput.bytes(context,uri,motionLimit,-1L,"",signal)
     }
-    fun load(context:Context,uri:Uri,chosenTree:Uri?=null,motionUri:Uri?=null,signal:CancellationSignal?=null,title:String?=null):ByteArray{
+    fun load(context:Context,uri:Uri,chosenTree:Uri?=null,motionUri:Uri?=null,signal:CancellationSignal?=null,title:String?=null,roster:((List<com.openlocal.office.core.FgCloudRevision.Selection>)->Unit)?=null):ByteArray{
         signal?.throwIfCanceled()
         val motion=motionUri?.let{motionBytes(context,it,signal)}
         NexusGltfPackageSources.load(context,uri,title,motion,signal)?.let{return it}
@@ -42,6 +42,8 @@ internal object NexusGltfSources {
         val root=selected.path.substringBeforeLast('/',"").ifEmpty{"/"}
         val model=selected.path.substringAfterLast('/')
         val pins=linkedMapOf<String,NexusCloudOperations.Remote>()
+        val revisions=linkedMapOf<String,com.openlocal.office.core.FgCloudRevision.Selection>()
+        val client=com.openlocal.office.core.FgTeraboxClient.forScope(context,selected.scope)
         val resources=hashMapOf<String,ByteArray>()
         var retained=motion?.size?:0
         val limit=NexusGltfWorkspace.conversionLimit(context)
@@ -54,6 +56,13 @@ internal object NexusGltfSources {
             require(expected<0||pin.bytes==expected){"Selected model extent changed"}
             require(!dependency||pin.md5.matches(Regex("[0-9a-f]{32}"))){"Model dependency has no stable checksum"}
             require(pin.bytes<=limit-retained&&512L*(pins.size+1L)<=NexusGltfWorkspace.heapRoom()/8){"Model dependency workspace exceeded"}
+            if(roster!=null){
+                val row=NexusCloudOperations.exactFileDetails(client,selected.scope,path)
+                val revision=com.openlocal.office.core.FgCloudRevision.Selection(path,pin.fsId,pin.bytes,
+                    com.openlocal.office.core.FgCloudRevision.fromProviderSeconds(com.openlocal.office.core.FgCloudRevision.number(row,"server_mtime",-1L)),pin.md5)
+                revision.requireDetails(row)
+                revisions[path]=revision
+            }
             val source=if(dependency)FgTeraboxDocumentsProvider.uriForAccount(pin.account,pin.path,pin.bytes)else uri
             val actual=NexusModelInput.bytes(context,source,limit-retained,pin.bytes,pin.md5,signal)
             require(NexusCloudOperations.inspect(context,pin.account,pin.path)==pin){"Model resource revision changed"}
@@ -75,6 +84,10 @@ internal object NexusGltfSources {
         for(pin in pins.values){
             signal?.throwIfCanceled();checkCancelled()
             require(NexusCloudOperations.inspect(context,pin.account,pin.path)==pin){"Model or dependency changed during opening"}
+        }
+        if(roster!=null){
+            for(revision in revisions.values)revision.requireDetails(NexusCloudOperations.exactFileDetails(client,selected.scope,revision.path))
+            roster(revisions.values.toList())
         }
         return glb
     }

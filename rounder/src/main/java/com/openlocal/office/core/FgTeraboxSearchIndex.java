@@ -11,6 +11,7 @@ import android.os.CancellationSignal;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -57,7 +58,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,16);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,18);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -90,6 +91,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         createCorpusDeltaIndexes(db);
         createDirectoryViews(db);
         createIncomingCatalogue(db);
+        FgModelPreviewDependencies.create(db);
     }
     private static void createDirectoryViews(SQLiteDatabase db){
         db.execSQL("CREATE TABLE directory_revisions(scope TEXT NOT NULL,generation INTEGER NOT NULL,parent TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(scope,generation,parent))");
@@ -218,6 +220,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         if(oldVersion<14)createCorpusDeltaIndexes(db);
         if(oldVersion<15)createDirectoryViews(db);
         if(oldVersion<16)createIncomingCatalogue(db);
+        if(oldVersion<17)FgModelPreviewDependencies.create(db);
+        if(oldVersion<18)FgModelPreviewDependencies.upgrade(db);
     }
     private static final class State {
         int active,building;
@@ -822,6 +826,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             SQLiteStatement queue=db.compileStatement(
                 "INSERT OR IGNORE INTO pending(scope,generation,path,page) VALUES(?,?,?,1)");
             int inserted=0,changed=0,unchanged=0;
+            boolean suspectChanged=false;
             try{
                 for(int i=0;i<rows.length();i++){
                     JSONObject raw=rows.optJSONObject(i);
@@ -850,8 +855,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     }
                     db.execSQL("INSERT OR IGNORE INTO scan_seen(scope,generation,parent,path,page) VALUES(?,?,?,?,?)",
                         new Object[]{scope,generation,parent,path,task.page});
-                    db.delete("suspect_locations","scope=? AND generation=? AND path=?",
-                        new String[]{scope,Integer.toString(generation),path});
+                    if(db.delete("suspect_locations","scope=? AND generation=? AND path=?",
+                        new String[]{scope,Integer.toString(generation),path})>0)suspectChanged=true;
                     String kind=folder?"folder":category(name);
                     String digest=raw.optString("md5","").toLowerCase(Locale.ROOT);
                     if(!digest.matches("[0-9a-f]{32}"))digest="";
@@ -925,6 +930,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     "WHERE o.scope=? AND o.generation=? AND o.parent=? AND NOT EXISTS("+
                     "SELECT 1 FROM scan_seen s WHERE s.scope=o.scope AND s.generation=o.generation AND s.parent=o.parent AND s.path=o.path)",
                     new Object[]{checkedAt,checkedAt+60_000L,scope,generation,task.path});
+                if(android.database.DatabaseUtils.longForQuery(db,"SELECT changes()",null)>0)suspectChanged=true;
                 db.execSQL("DELETE FROM pending WHERE scope=? AND generation=? AND path=?",
                     new Object[]{scope,generation,task.path});
                 db.execSQL("INSERT OR REPLACE INTO directory_checks(scope,path,checked_at,delta_at,delta_watermark) VALUES(?,?,?,?,?)",
@@ -940,7 +946,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 new Object[]{inserted,deferredPageMessage(db,scope,generation),scope,generation});
             metrics(db,scope,inserted,changed,unchanged,0);
             db.setTransactionSuccessful();
-            revisionChanged=revision>=0;
+            revisionChanged=revision>=0||suspectChanged;
         }finally{db.endTransaction();}
         if(revisionChanged)notifyCatalogueChanged();
     }
@@ -1494,6 +1500,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         cloud.requireScope(scope);
         SQLiteDatabase db=getWritableDatabase();
         int inserted=0,changed=0,unchanged=0;
+        boolean suspectChanged=false;
         db.beginTransactionNonExclusive();
         try{
             State latest=state(db,scope);
@@ -1529,8 +1536,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                         ".".equals(name)||"..".equals(name)||path.indexOf('\\')>=0||
                         path.chars().anyMatch(Character::isISOControl)||(!folder&&size<0)||!seen.add(path))
                         throw new IncompleteListing();
-                    db.delete("suspect_locations","scope=? AND generation=? AND path=?",
-                        new String[]{scope,Integer.toString(gen),path});
+                    if(db.delete("suspect_locations","scope=? AND generation=? AND path=?",
+                        new String[]{scope,Integer.toString(gen),path})>0)suspectChanged=true;
                     String kind=folder?"folder":category(name);
                     String digest=raw.optString("md5","").toLowerCase(Locale.ROOT);
                     if(!digest.matches("[0-9a-f]{32}"))digest="";
@@ -1594,7 +1601,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             cloud.requireScope(scope);
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
-        if(inserted+changed>0)notifyCatalogueChanged();
+        if(inserted+changed>0||suspectChanged)notifyCatalogueChanged();
         return inserted+changed;
     }
     /** Verified upload readback is a positive observation, not a recursive scan. */
@@ -1778,6 +1785,19 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         public final long revision;
         public final boolean complete;
         PreviewFrontier(int gen,long revision,boolean complete){this.generation=gen;this.revision=revision;this.complete=complete;}
+    }
+    public void admitModelPreview(String model,String token,List<FgCloudRevision.Selection> pins)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        FgModelPreviewDependencies.admit(getWritableDatabase(),scope,model,token,pins);
+        cloud.requireScope(scope);
+    }
+    public List<String> dirtyModelPreviews()throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        return FgModelPreviewDependencies.dirty(getReadableDatabase(),scope,16);
+    }
+    public void acknowledgeModelPreview(String model)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        FgModelPreviewDependencies.acknowledge(getWritableDatabase(),scope,model);
     }
     /** Cache preparation only consumes the durable catalogue. No ensure(),
      * listing request, reindex or original is triggered by these methods. */
@@ -2603,6 +2623,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             FgTeraboxClient.PathPresence presence=scoped.probePathPresence(scope,candidate.path);
             scoped.requireScope(scope);
             boolean removed=false;
+            boolean restored=false;
             db.beginTransactionNonExclusive();
             try{
                 if(state(db,scope).active!=gen){db.setTransactionSuccessful();return;}
@@ -2618,7 +2639,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                         retireLocation(db,scope,gen,candidate.path);
                         removed=true;
                     }else if(presence==FgTeraboxClient.PathPresence.PRESENT){
-                        db.delete("suspect_locations","scope=? AND generation=? AND path=? AND source_revision=?",args);
+                        restored=db.delete("suspect_locations","scope=? AND generation=? AND path=? AND source_revision=?",args)>0;
                     }else{
                         long delay=Math.min(24L*60*60*1000L,5L*60*1000L*(1L<<Math.min(candidate.attempts,8)));
                         db.execSQL("UPDATE suspect_locations SET attempts=?,retry_at=? WHERE scope=? AND generation=? AND path=? AND source_revision=?",
@@ -2628,7 +2649,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 }
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
-            if(removed)notifyCatalogueChanged();
+            if(removed||restored)notifyCatalogueChanged();
         }
     }
 

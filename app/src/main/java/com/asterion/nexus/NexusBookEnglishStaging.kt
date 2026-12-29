@@ -957,11 +957,11 @@ internal object NexusBookEnglishStaging {
             return Edition(out,sections,maps,passages.models,passages.languages,passages.comparisons,passages.translations,true)
         }
     }
-    /** A PDF classified as an illustrated book retains every native rendered
-     * source page (300 dpi at original PDF point geometry), not a lossy prose
-     * reflow. The original PDF is still the exact verified acquisition.
-     * Rendered pixel equality is not asserted to preserve editable vectors
-     * or intrinsic resolution of every embedded PDF image. */
+    /** A PDF classified as an illustrated book retains every complete page:
+     * exact original embedded raster pixels when the page is provably that
+     * single image and independently renders identically, otherwise a native
+     * 300 dpi display render at its real PDF point geometry. No editable
+     * vector/object fidelity is asserted for the rendered fallback. */
     private fun illustratedPdf(c:Context,source:File,work:File,sourceSha:String,declared:String?,
                                terms:NexusLoreStore.Snapshot,stop:()->Boolean):Edition{
         val converted=com.azrael.pixivdumpsync.NexusPdfBookConversion.convert(c,source,"English illustrated source",
@@ -980,11 +980,22 @@ internal object NexusBookEnglishStaging {
                 if(rows.length()!=evidence.getInt("pageCount"))throw Incomplete("PDF page coverage incomplete")
                 for(i in 0 until rows.length()){
                     active(stop);val row=rows.getJSONObject(i);val path=row.getString("image")
-                    if(row.getInt("page")!=i+1||row.getString("renderPolicy")!="complete-300dpi-display-v1"||
-                        !row.getString("renderedPixelSha256").matches(Regex("[0-9a-f]{64}"))||
+                    val pixelHash=row.getString("renderedPixelSha256")
+                    val native=row.optJSONObject("embeddedRasterEvidence")
+                    val policy=row.getString("renderPolicy")
+                    val dimensions=when(policy){
+                        "complete-300dpi-display-v1"->row.getInt("rasterWidth")==kotlin.math.ceil(row.getInt("sourceWidth")*300.0/72.0).toInt()&&
+                            row.getInt("rasterHeight")==kotlin.math.ceil(row.getInt("sourceHeight")*300.0/72.0).toInt()
+                        com.azrael.pixivdumpsync.NexusPdfNativeRaster.POLICY->native!=null&&
+                            native.optString("policy")==policy&&native.optBoolean("singleFullPagePaint")&&native.optBoolean("allPagePixelsMatched")&&
+                            native.optInt("imageWidth")==row.getInt("rasterWidth")&&native.optInt("imageHeight")==row.getInt("rasterHeight")&&
+                            native.optString("decodedImagePixelSha256")==pixelHash&&native.optString("independentNativePagePixelSha256")==pixelHash&&
+                            native.optString("contentSha256").matches(Regex("[0-9a-f]{64}"))&&native.optString("resourceName").isNotBlank()
+                        else->false
+                    }
+                    if(row.getInt("page")!=i+1||!pixelHash.matches(Regex("[0-9a-f]{64}"))||
                         row.getInt("sourceWidth")<=0||row.getInt("sourceHeight")<=0||
-                        row.getInt("rasterWidth")!=kotlin.math.ceil(row.getInt("sourceWidth")*300.0/72.0).toInt()||
-                        row.getInt("rasterHeight")!=kotlin.math.ceil(row.getInt("sourceHeight")*300.0/72.0).toInt()||
+                        row.getInt("rasterWidth")<=0||row.getInt("rasterHeight")<=0||!dimensions||
                         sourceMap.put(path,row)!=null)throw Incomplete("PDF page geometry or lossless readback was not established")
                 }
             }
@@ -1000,8 +1011,11 @@ internal object NexusBookEnglishStaging {
                     row.getInt("rasterWidth")!=output.getInt("width")||row.getInt("rasterHeight")!=output.getInt("height"))
                     throw Incomplete("The PDF raster/lettering source coverage is incomplete")
                 output.put("pdfPage",row.getInt("page")).put("pdfWidthPoints",row.getInt("sourceWidth"))
-                    .put("pdfHeightPoints",row.getInt("sourceHeight")).put("renderDpi",300)
+                    .put("pdfHeightPoints",row.getInt("sourceHeight")).put("pdfPageRasterPolicy",row.getString("renderPolicy"))
                     .put("sourceRenderedPixelSha256",row.getString("renderedPixelSha256"))
+                val native=row.optJSONObject("embeddedRasterEvidence")
+                if(native!=null)output.put("embeddedRasterEvidence",native).put("intrinsicPageRasterPixelsProven",true)
+                else output.put("renderDpi",300).put("intrinsicPageRasterPixelsProven",false)
             }
             // The private render journal is retained through final local
             // receipt sealing; the Download job releases the entire stage
@@ -1343,7 +1357,12 @@ internal object NexusBookEnglishStaging {
                     catch(_:Exception){active(stop);false}
                 row.put("certifiedComicTextRetained",indexed)
             }
-            if(mime=="application/pdf")row.put("pdfRenderPolicy","complete-300dpi-display-v1").put("intrinsicPdfObjectFidelityProven",false)
+            if(mime=="application/pdf"){
+                val nativePages=(0 until edition.maps.length()).count{edition.maps.getJSONObject(it).optBoolean("intrinsicPageRasterPixelsProven")}
+                row.put("pdfRenderPolicy","native-embedded-raster-or-complete-300dpi-v2")
+                    .put("pdfNativeRasterPages",nativePages).put("pdfFallbackRenderedPages",edition.maps.length()-nativePages)
+                    .put("intrinsicPdfObjectFidelityProven",false)
+            }
             if(pdfAdmission=="written"){
                 val scans=(0 until edition.maps.length()).count{idx->
                     edition.maps.getJSONObject(idx).getJSONObject("readingEvidence").getString("readingAuthority")=="rendered-ocr-only-independent-readback"

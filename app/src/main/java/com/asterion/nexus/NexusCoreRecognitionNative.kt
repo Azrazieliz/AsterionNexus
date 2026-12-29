@@ -697,7 +697,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                     // This never lowers existing recognition thresholds or
                     // writes a canonical family/identity.
                     learned.optJSONObject("ordinaryRegions")?.let{projection->
-                        try{NexusOrdinaryE08Motifs.suggest(c,native,pin.revision,ref,original.sha,original.bytes,rasterWitness,projection,signal)
+                        try{NexusOrdinaryE08Motifs.suggest(c,native,pin.revision,ref,original.sha,original.bytes,rasterWitness,projection,signal,evidence)
                             ?.let{ordinary->
                                 evidence.put("ordinaryVisualMotifs",ordinary)
                                 val candidateTaxonomy=rows.single{it.profile=="K07"}
