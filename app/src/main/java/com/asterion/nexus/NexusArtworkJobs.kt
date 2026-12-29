@@ -126,7 +126,8 @@ internal object NexusArtworkJobs {
             .put("knowledge",knowledge).put("width",w).put("height",h).put("seed",seed).put("project",project.orEmpty())
             .put("plan",requestedPlan.wire()).put("head",checkNotNull(grid.artworkHead)).put("gridWidth",grid.w).put("gridHeight",grid.h)
             .also{if(grid.packedTexture)it.put("packedTexture",true)}
-        originalInitiative?.let{request.put("originalInitiative",it).put("originalBrief",checkNotNull(originalBrief))}
+        originalInitiative?.let{request.put("originalInitiative",it).put("originalBrief",checkNotNull(originalBrief))
+            .put("originalSelection",NexusArtworkOriginalSelection.PROTOCOL)}
         originalRepairOf?.let{request.put("originalRepairOf",it)}
         privateReview?.let{request.put("privateReviewJob",it.job).put("privateReviewGrant",it.targetGrantPin)}
         // Pin only a previously retained exact specialist. Old jobs and
@@ -197,10 +198,18 @@ internal object NexusArtworkJobs {
         val earlier=plan.defects(before.getJSONObject("observed"))
         require(earlier.isNotEmpty()&&plan.defects(actual).isEmpty()){"The actual retained candidate did not resolve the measured construction failure."}
         require(exact.getString("originalInitiative")==q.getString("originalInitiative")&&exact.getString("executable")==before.getString("producer"))
+        val comparison=if(q.optString("originalSelection")==NexusArtworkOriginalSelection.PROTOCOL){
+            val prior=parent.getJSONObject("request")
+            require(q.getInt("width")==prior.getInt("width")&&q.getInt("height")==prior.getInt("height")&&
+                p.canonical(q.getJSONArray("knowledge"))==p.canonical(prior.getJSONArray("knowledge"))&&p.same(q.getJSONObject("plan"),prior.getJSONObject("plan")))
+            NexusSceneGoals.changes(before.getJSONObject("observed"),actual).also{changes->
+                require(changes.getJSONArray("losses").length()==0){"The correction resolves a defect but regresses another actually observed construction property."}
+            }
+        }else null
         row.put("technicalRepair",JSONObject().put("parentJob",parentId).put("prior",before.getString("rgbaSha256"))
             .put("resolvedDefects",JSONArray(earlier)).put("candidate",saved.sha)
             .put("candidateRaster",exact.getJSONObject("artworkFullRaster").getString("rgbaSha256"))
-            .put("independentQualityAccepted",false))
+            .also{receipt->comparison?.let{receipt.put("sceneNonRegression",it)}}.put("independentQualityAccepted",false))
         write(c,row)
     }
     fun result(c:Context,row:JSONObject):NexusIntegratedResults.Saved?{
@@ -314,7 +323,7 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 NexusProgressiveCanvas.run(c,pin,q.optString("originalBrief").takeIf{it.isNotBlank()} ?: if(pin.profile=="E02")"Original realistic photograph" else "Original anime illustration",width,height,q.getString("seed"),knowledge,null,null,signal,
                     approved=frame,project=if(privateReview==null)project else null,artwork=plan,
                     subjectLocalizerDigest=q.optString("subjectLocalizerDigest").takeIf(p.sha::matches),
-                    originalInitiative=initiative,onTechnicalFailure=initiative?.let{{evidence:JSONObject->NexusArtworkJobs.technicalFailure(c,id,generation,evidence)}},
+                    originalInitiative=initiative,originalSelection=q.optString("originalSelection").takeIf{it.isNotBlank()},onTechnicalFailure=initiative?.let{{evidence:JSONObject->NexusArtworkJobs.technicalFailure(c,id,generation,evidence)}},
                     onSaved=if(privateReview==null)({saved=it})else null,privateReview=privateReview,
                     onPrivateSaved=if(privateReview!=null)({privateSaved=it})else null){message->
                     signal.throwIfCanceled()

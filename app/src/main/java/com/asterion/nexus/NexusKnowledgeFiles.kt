@@ -1236,7 +1236,17 @@ internal object NexusKnowledgeFiles {
                 }
                 "K03"->require(exports.has("theme.construct")){"The constructed Theme has no executable scene realization."}
                 "K04"->require(listOf("style.apply","style.construct-passes","style.study").all{exports.has(it)})
-                "K05"->require(listOf("artist.compose","artist.develop","artist.articulate","artist.audition","artist.voice").all{exports.has(it)})
+                "K05"->{
+                    require(listOf("artist.compose","artist.develop","artist.articulate","artist.audition","artist.voice").all{exports.has(it)})
+                    referenceSources.originalArtist?.let{proof->
+                        NexusOriginalArtistVoice.validateProof(proof)
+                        val definition=proof.getJSONObject("definition")
+                        require(definition.getString("project")==delivery.project&&definition.getString("identity")==referenceSources.identity&&
+                            definition.getString("name")==referenceSources.title&&referenceSources.evidence.size==3)
+                        val expected=proof.getJSONArray("sources").let{a->(0 until a.length()).map{a.getJSONObject(it).getJSONObject("source").getString("sha")}.toSet()}
+                        require(expected==referenceSources.evidence.map{it.sha}.toSet())
+                    }
+                }
             }
         }
         if(writtenSource!=null){
@@ -1484,6 +1494,10 @@ internal object NexusKnowledgeFiles {
                             .put("sourceOriginals",JSONArray(source.evidence.map{it.sha}))
                         source.publicRosterProof?.let{proof->
                             row.put("autonomousPublicRosterSource",true).put("publicRosterProof",p.copy(proof))
+                                .put("sourceOriginals",JSONArray(source.evidence.map{it.sha})).put("personalApproval",false)
+                        }
+                        source.originalArtist?.let{proof->
+                            row.put("authoredOriginalVoice",true).put("originalArtistIdentity",p.copy(proof))
                                 .put("sourceOriginals",JSONArray(source.evidence.map{it.sha})).put("personalApproval",false)
                         }
                         source.originalDesign?.let{proof->

@@ -179,21 +179,7 @@ internal object NexusArtworkPhysicalReference {
     /** Pareto comparison of actual acquired scene-relational observations at
      * matching spatial scales and exact visible support. No general artistic
      * score, no comparison where identity/camera/producer/support changed. */
-    fun compareFeedback(a:JSONObject?,b:JSONObject?):Int?{
-        if(a==null||b==null||a.getString("sourceFeatureKey")!=b.getString("sourceFeatureKey")||a.getString("supportSha256")!=b.getString("supportSha256"))return null
-        val aa=a.getJSONArray("levels");val zz=b.getJSONArray("levels");if(aa.length()!=zz.length()||aa.length()==0)return null
-        var gain=false;var loss=false
-        for(i in 0 until aa.length()){
-            val x=aa.getJSONObject(i);val y=zz.getJSONObject(i)
-            if(listOf("scale","channels","observedBlocks","observedLinks").any{x.getLong(it)!=y.getLong(it)})return null
-            for(key in listOf("cellResidual","relationResidual")){
-                if(x.isNull(key)||y.isNull(key)){if(x.isNull(key)!=y.isNull(key))return null;continue}
-                val u=x.getDouble(key);val v=y.getDouble(key)
-                if(u+1e-8<v)gain=true else if(v+1e-8<u)loss=true
-            }
-        }
-        return when{gain&&!loss->-1;loss&&!gain->1;!gain&&!loss->0;else->null}
-    }
+    fun compareFeedback(a:JSONObject?,b:JSONObject?):Int?=NexusArtworkOriginalSelection.physical(a,b).legacy
     fun verifyApplied(view:JSONObject,actual:JSONObject,authority:JSONObject){
         require(actual.getString("schema")==RECEIPT&&actual.getString("projectionSha256")==view.getString("projectionSha256")&&
             actual.getString("physicalReceiptSha256")==view.getString("physicalReceiptSha256")&&p.same(actual.getJSONObject("source"),authority)&&

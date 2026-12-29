@@ -299,22 +299,34 @@ internal object NexusPersonalUnderstanding {
     /** One private typed authority containing concluded knowledge only.
      * Raw originals, labels, embeddings, evidence events and facts do not
      * occur in this file. References resolve via the separate evidence store. */
-    private class KnowledgeDb(c:Context):SQLiteOpenHelper(c,KNOWLEDGE_NAME,null,1){
+    private class KnowledgeDb(c:Context):SQLiteOpenHelper(c,KNOWLEDGE_NAME,null,2){
         init{setWriteAheadLoggingEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE authority(id TEXT PRIMARY KEY NOT NULL,schema_name TEXT NOT NULL)")
             db.execSQL("CREATE TABLE conclusions(domain TEXT NOT NULL,scope TEXT NOT NULL,term TEXT NOT NULL,dependency INTEGER NOT NULL,issued_revision INTEGER NOT NULL,conclusion TEXT,PRIMARY KEY(domain,scope,term))")
             db.execSQL("CREATE INDEX conclusions_scope ON conclusions(domain,scope,dependency)")
             db.execSQL("CREATE TABLE development_cursor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),dependency INTEGER NOT NULL,domain TEXT NOT NULL,term TEXT NOT NULL)")
+            modeTable(db)
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported personal Knowledge migration")
+        private fun modeTable(db:SQLiteDatabase){db.execSQL("CREATE TABLE storage_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),native INTEGER NOT NULL,native_revision TEXT,retry_after INTEGER NOT NULL)")}
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){require(oldVersion==1&&newVersion==2);modeTable(db)}
     }
     private fun evidenceIdentity(db:SQLiteDatabase)=db.rawQuery("SELECT id FROM evidence_identity",null).use{
         check(it.moveToFirst());it.getString(0)
     }
-    private fun authorityState(db:SQLiteDatabase)=JSONObject().put("knowledgeAuthority",evidenceIdentity(db))
-        .put("knowledgeSchema",KNOWLEDGE_SCHEMA).put("revision",revision(db))
-    fun authorityState(c:Context):JSONObject=read(c,::authorityState)
+    private data class StorageState(val native:Boolean,val nativeRevision:String?,val retryAfter:Long)
+    private fun storage(k:SQLiteDatabase,id:String):StorageState {
+        if(knowledgeIdentity(k)!=id)return StorageState(false,null,0)
+        return k.rawQuery("SELECT native,native_revision,retry_after FROM storage_state WHERE singleton=1",null).use{
+            if(it.moveToFirst())StorageState(it.getInt(0)!=0,if(it.isNull(1))null else it.getString(1),it.getLong(2))else StorageState(false,null,0)
+        }
+    }
+    private fun authorityState(c:Context,db:SQLiteDatabase):JSONObject {
+        val id=evidenceIdentity(db);val mode=storage(c.knowledgeDb(),id)
+        return JSONObject().put("knowledgeAuthority",id).put("knowledgeSchema",if(mode.native)NexusOwnerKnowledgeNative.SCHEMA else KNOWLEDGE_SCHEMA)
+            .put("nativeKnowledgeRevision",if(mode.native)mode.nativeRevision else JSONObject.NULL).put("revision",revision(db))
+    }
+    fun authorityState(c:Context):JSONObject=read(c){authorityState(c,it)}
     private fun verifyAuthority(db:SQLiteDatabase,expected:String?){
         if(expected!=null&&expected!=evidenceIdentity(db))throw IllegalStateException("PREFERENCE_AUTHORITY_CONFLICT")
     }
@@ -325,7 +337,7 @@ internal object NexusPersonalUnderstanding {
         if(knowledgeIdentity(db)==id)return
         // A replaced/restored evidence authority must never inherit a
         // coincidentally numbered conclusion from another owner/database.
-        db.execSQL("DELETE FROM conclusions");db.execSQL("DELETE FROM development_cursor");db.execSQL("DELETE FROM authority")
+        db.execSQL("DELETE FROM conclusions");db.execSQL("DELETE FROM development_cursor");db.execSQL("DELETE FROM storage_state");db.execSQL("DELETE FROM authority")
         db.execSQL("INSERT INTO authority(id,schema_name) VALUES(?,?)",arrayOf(id,KNOWLEDGE_SCHEMA))
     }
     private inline fun <T> knowledgeTransaction(db:SQLiteDatabase,block:()->T):T{
@@ -1896,7 +1908,7 @@ internal object NexusPersonalUnderstanding {
         .put("otherEvidence",e.payload.optString("otherEvidence").takeIf{it.isNotBlank()}?:JSONObject.NULL)
     fun evidence(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50):JSONObject=read(c){db->
         val n=limit.coerceIn(1,100);val rows=scopedEvidence(db,norm(domain),canonicalContext(context),offset.coerceAtLeast(0),n+1)
-        authorityState(db).put("evidence",JSONArray(rows.take(n).map(::evidenceJson)))
+        authorityState(c,db).put("evidence",JSONArray(rows.take(n).map(::evidenceJson)))
             .put("nextOffset",if(rows.size>n)offset+n else JSONObject.NULL)
     }
     fun evidenceByIds(c:Context,domain:String,context:Map<String,String>,ids:List<String>):JSONObject=read(c){db->
@@ -1912,7 +1924,7 @@ internal object NexusPersonalUnderstanding {
                 Evidence(q.getString(0),q.getLong(1),q.getLong(2),q.getString(3),if(q.isNull(4))null else q.getInt(4),p,w,q.getInt(7)!=0)
             }
         }
-        authorityState(db).put("evidence",JSONArray(rows.map(::evidenceJson))).put("nextOffset",JSONObject.NULL)
+        authorityState(c,db).put("evidence",JSONArray(rows.map(::evidenceJson))).put("nextOffset",JSONObject.NULL)
     }
     private fun conclusion(f:Facet,strength:Double,confidence:Double,positive:Int,negative:Int,refs:List<String>,
         ctx:Map<String,String>,last:Long,kind:String,relations:List<Facet> = emptyList()):JSONObject =
@@ -1922,7 +1934,7 @@ internal object NexusPersonalUnderstanding {
             .put("lastConfirmation",if(last>0)last else JSONObject.NULL).put("kind",kind).put("relationships",JSONArray(relations.map(::facetJson)))
 
     private data class ProjectedConclusion(val domain:String,val scope:String,val term:String,val dependency:Long,
-        val issuedRevision:Long,val row:JSONObject?,val fresh:Boolean)
+        val issuedRevision:Long,val row:JSONObject?,val fresh:Boolean,val nativePin:String?=null)
     private fun conclusionDependency(db:SQLiteDatabase,d:String,k:String):Long {
         val related=family(parseTerm(k))
         return db.rawQuery("SELECT COALESCE(MAX(revision),0) FROM changed WHERE domain=? AND term IN (?,?)",arrayOf(d,k,related)).use{
@@ -1937,13 +1949,36 @@ internal object NexusPersonalUnderstanding {
                 if(q.isNull(2))null else JSONObject(q.getString(2)),false)else null
         }
     }
-    private fun projected(c:Context,db:SQLiteDatabase,d:String,ctx:Map<String,String>,k:String,rev:Long):ProjectedConclusion {
-        val scope=JSONObject(ctx).toString();val dependency=conclusionDependency(db,d,k)
-        val current=storedConclusion(c.knowledgeDb(),evidenceIdentity(db),d,scope,k,dependency,rev)
-        if(current!=null)return current
-        if(dependency==0L)return ProjectedConclusion(d,scope,k,0,rev,null,false)
-        val row=evaluateConclusion(db,d,ctx,k)?.put("dependencyRevision",dependency)?.put("issuedRevision",rev)
-        return ProjectedConclusion(d,scope,k,dependency,rev,row,true)
+    private fun wire(item:ProjectedConclusion,selectorOnly:Boolean=false)=JSONObject().put("domain",item.domain)
+        .put("scope",item.scope).put("term",item.term).put("dependency",item.dependency).apply{
+            if(!selectorOnly)put("issuedRevision",item.issuedRevision).put("conclusion",item.row?:JSONObject.NULL)
+        }
+    /** Read actual selected native records in one bounded scoped page. Legacy
+     * rows remain usable during migration, but cannot leak into native mode. A
+     * failed native opening re-evaluates genuine evidence before any fallback. */
+    private fun projectedPage(c:Context,db:SQLiteDatabase,d:String,ctx:Map<String,String>,terms:List<String>,rev:Long):List<ProjectedConclusion> {
+        val scope=JSONObject(ctx).toString();val authority=evidenceIdentity(db);val k=c.knowledgeDb()
+        val selectors=terms.map{key->ProjectedConclusion(d,scope,key,conclusionDependency(db,d,key),rev,null,false)}
+        val mode=storage(k,authority)
+        val positive=selectors.filter{it.dependency>0}
+        val nativeRows=if(mode.native&&positive.isNotEmpty())try{
+            val response=NexusOwnerKnowledgeNative.read(c,authority,rev,positive.map{wire(it,true)})
+            require(!response.isNull("nativeRevision")){"Selected personal Knowledge is unavailable"}
+            // A newer package append may survive a killed metadata update.
+            // Its row still needs exact current source dependencies below.
+            val pin=response.getString("nativeRevision")
+            val rows=response.getJSONArray("rows")
+            positive.mapIndexedNotNull{index,item->rows.optJSONObject(index)?.let{record->
+                item.term to item.copy(issuedRevision=record.getLong("issuedRevision"),row=record.optJSONObject("conclusion"),nativePin=pin)
+            }}.toMap()
+        }catch(e:android.os.OperationCanceledException){throw e}catch(e:Exception){emptyMap<String,ProjectedConclusion>()}
+         catch(e:LinkageError){emptyMap<String,ProjectedConclusion>()}else emptyMap()
+        return selectors.map{item->
+            val old=if(mode.native)nativeRows[item.term]else storedConclusion(k,authority,d,scope,item.term,item.dependency,rev)
+            if(old!=null)old
+            else if(item.dependency==0L)item
+            else item.copy(row=evaluateConclusion(db,d,ctx,item.term)?.put("dependencyRevision",item.dependency)?.put("issuedRevision",rev),fresh=true)
+        }
     }
     private data class DevelopmentCursor(val dependency:Long,val domain:String,val term:String):Comparable<DevelopmentCursor>{
         override fun compareTo(other:DevelopmentCursor):Int=compareValuesBy(this,other,{it.dependency},{it.domain},{it.term})
@@ -1953,30 +1988,74 @@ internal object NexusPersonalUnderstanding {
     }
     private data class KnowledgePage(val id:String,val rev:Long,val proposed:List<ProjectedConclusion>,val more:Boolean,
         val cursor:DevelopmentCursor?=null)
-    /** Commit actual durable rows and read them back under the evidence
-     * revision fence. No in-memory proposal can be returned as Knowledge. */
-    private fun issue(c:Context,page:KnowledgePage):List<JSONObject>?=write(c){e->
+    private data class IssuedKnowledge(val rows:List<JSONObject>,val schema:String,val nativeRevision:String?=null)
+    /** The native signed commit and readback happen under the same evidence
+     * authority/revision guard as the legacy transaction. Only then change the
+     * selected storage authority. SQLite's old rows remain a prior usable
+     * artifact, never a second active answer. On a real native failure we
+     * publish current evaluated rows to SQLite before selecting that mode;
+     * neither source can supply stale conclusions at a later revision. */
+    private fun issue(c:Context,page:KnowledgePage):IssuedKnowledge?=write(c){e->
         if(evidenceIdentity(e)!=page.id||revision(e)!=page.rev||
             page.proposed.any{conclusionDependency(e,it.domain,it.term)!=it.dependency})return@write null
         val k=c.knowledgeDb()
+        val mode=storage(k,page.id)
+        val items=page.proposed.filter{it.dependency>0}
+        // The native read already authenticated every exact row and its
+        // package revision. If both storage and evidence pins still match,
+        // consulting an unchanged page never needs the private signer, a
+        // second container opening, or another publication attempt.
+        if(mode.native&&mode.nativeRevision!=null&&items.isNotEmpty()&&items.all{it.nativePin==mode.nativeRevision&&!it.fresh}){
+            page.cursor?.let{next->if(next>cursor(k))knowledgeTransaction(k){
+                k.execSQL("INSERT OR REPLACE INTO development_cursor VALUES(1,?,?,?)",arrayOf<Any>(next.dependency,next.domain,next.term))}}
+            return@write IssuedKnowledge(items.mapNotNull{it.row},NexusOwnerKnowledgeNative.SCHEMA,mode.nativeRevision)
+        }
+        val now=System.currentTimeMillis()
+        val native=if(items.isNotEmpty()&&(mode.native||mode.retryAfter<=now))try{
+            NexusOwnerKnowledgeNative.issue(c,page.id,page.rev,items.map{wire(it)})
+        }catch(e:android.os.OperationCanceledException){throw e}catch(_:Exception){null}catch(_:LinkageError){null}else null
+        if(native!=null){
+            val pin=native.getString("nativeRevision")
+            knowledgeTransaction(k){
+                bindKnowledge(k,page.id)
+                // The old file's development cursor is not proof that the new
+                // native representation contains those conclusions. Reset the
+                // *derived term index* once; no original/Library rescan.
+                if(!mode.native)k.execSQL("DELETE FROM development_cursor")
+                else page.cursor?.let{next->if(next>cursor(k))k.execSQL(
+                    "INSERT OR REPLACE INTO development_cursor VALUES(1,?,?,?)",arrayOf<Any>(next.dependency,next.domain,next.term))}
+                k.execSQL("INSERT OR REPLACE INTO storage_state VALUES(1,1,?,0)",arrayOf(pin))
+            }
+            val rows=native.getJSONArray("rows")
+            return@write IssuedKnowledge((0 until rows.length()).mapNotNull{rows.getJSONObject(it).optJSONObject("conclusion")},NexusOwnerKnowledgeNative.SCHEMA,pin)
+        }
+        if(mode.native&&items.isEmpty())return@write IssuedKnowledge(emptyList(),NexusOwnerKnowledgeNative.SCHEMA,mode.nativeRevision)
+        // If a selected native authority failed, its rows can only become
+        // current SQLite records by actual source re-evaluation under this
+        // held evidence fence. Inactive rows are not used in native mode.
+        val fallback=if(mode.native)items.map{item->
+            val ctx=JSONObject(item.scope).let{q->q.keys().asSequence().associateWith{q.getString(it)}}
+            item.copy(issuedRevision=page.rev,row=evaluateConclusion(e,item.domain,ctx,item.term)
+                ?.put("dependencyRevision",item.dependency)?.put("issuedRevision",page.rev),fresh=true)
+        }else items
         knowledgeTransaction(k){
             bindKnowledge(k,page.id)
-            page.proposed.filter{it.dependency>0}.forEach{item->
-                if(storedConclusion(k,page.id,item.domain,item.scope,item.term,item.dependency,page.rev)==null){
+            if(mode.native){k.execSQL("DELETE FROM conclusions");k.execSQL("DELETE FROM development_cursor")}
+            fallback.forEach{item->
+                if(mode.native||storedConclusion(k,page.id,item.domain,item.scope,item.term,item.dependency,page.rev)==null){
                     val cv=ContentValues().apply{put("domain",item.domain);put("scope",item.scope);put("term",item.term)
                         put("dependency",item.dependency);put("issued_revision",item.issuedRevision)
                         if(item.row==null)putNull("conclusion")else put("conclusion",item.row.toString())}
                     check(k.insertWithOnConflict("conclusions",null,cv,SQLiteDatabase.CONFLICT_REPLACE)>=0)
                 }
             }
-            page.cursor?.let{next->if(next>cursor(k))k.execSQL(
+            if(!mode.native)page.cursor?.let{next->if(next>cursor(k))k.execSQL(
                 "INSERT OR REPLACE INTO development_cursor VALUES(1,?,?,?)",arrayOf<Any>(next.dependency,next.domain,next.term))}
+            val retry=if(items.isNotEmpty()&&(mode.native||mode.retryAfter<=now))now+60L*60*1000 else mode.retryAfter
+            k.execSQL("INSERT OR REPLACE INTO storage_state VALUES(1,0,NULL,?)",arrayOf(retry))
         }
-        page.proposed.mapNotNull{item->
-            if(item.dependency==0L)null else checkNotNull(storedConclusion(k,page.id,item.domain,item.scope,item.term,item.dependency,page.rev)){
-                "Committed personal Knowledge row is unavailable"
-            }.row
-        }
+        IssuedKnowledge(fallback.mapNotNull{item->checkNotNull(storedConclusion(k,page.id,item.domain,item.scope,item.term,item.dependency,page.rev)){
+                "Committed personal Knowledge row is unavailable"}.row},KNOWLEDGE_SCHEMA)
     }
     fun snapshot(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50):JSONObject {
         prepareKnowledge(c)
@@ -1986,11 +2065,12 @@ internal object NexusPersonalUnderstanding {
                 val rev=revision(db);val id=evidenceIdentity(db)
                 val terms=db.rawQuery("SELECT term FROM knowledge_terms WHERE domain=? ORDER BY term LIMIT ? OFFSET ?",
                     arrayOf(d,(n+1).toString(),offset.coerceAtLeast(0).toString())).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
-                KnowledgePage(id,rev,terms.take(n).map{k->projected(c,db,d,ctx,k,rev)},terms.size>n)
+                KnowledgePage(id,rev,projectedPage(c,db,d,ctx,terms.take(n),rev),terms.size>n)
             }
-            val rows=issue(c,data)?:return@repeat
-            return JSONObject().put("schema","asterion.owner-knowledge/1").put("knowledgeSchema",KNOWLEDGE_SCHEMA)
-                .put("knowledgeAuthority",data.id).put("revision",data.rev).put("domain",d).put("conclusions",JSONArray(rows))
+            val issued=issue(c,data)?:return@repeat
+            return JSONObject().put("schema","asterion.owner-knowledge/1").put("knowledgeSchema",issued.schema)
+                .put("nativeKnowledgeRevision",issued.nativeRevision?:JSONObject.NULL)
+                .put("knowledgeAuthority",data.id).put("revision",data.rev).put("domain",d).put("conclusions",JSONArray(issued.rows))
                 .put("nextOffset",if(data.more)offset+n else JSONObject.NULL)
         }
         throw IllegalStateException("Personal Knowledge changed during consultation; retry")
@@ -2000,10 +2080,10 @@ internal object NexusPersonalUnderstanding {
         repeat(4){
             val page=read(c){db->
                 val rev=revision(db)
-                KnowledgePage(evidenceIdentity(db),rev,listOf(projected(c,db,norm(domain),canonicalContext(context),term(canonical(facet)),rev)),false)
+                KnowledgePage(evidenceIdentity(db),rev,projectedPage(c,db,norm(domain),canonicalContext(context),listOf(term(canonical(facet))),rev),false)
             }
             val rows=issue(c,page)?:return@repeat
-            return rows.singleOrNull()
+            return rows.rows.singleOrNull()
         }
         throw IllegalStateException("Personal Knowledge changed during consultation; retry")
     }
@@ -2012,10 +2092,10 @@ internal object NexusPersonalUnderstanding {
         repeat(4){
             val page=read(c){db->
                 val rev=revision(db)
-                KnowledgePage(evidenceIdentity(db),rev,listOf(projected(c,db,norm(domain),canonicalContext(context),term(propositionFacet(facet)),rev)),false)
+                KnowledgePage(evidenceIdentity(db),rev,projectedPage(c,db,norm(domain),canonicalContext(context),listOf(term(propositionFacet(facet))),rev),false)
             }
             val rows=issue(c,page)?:return@repeat
-            return rows.singleOrNull()
+            return rows.rows.singleOrNull()
         }
         throw IllegalStateException("Personal Knowledge changed during proposition consultation; retry")
     }
@@ -2036,12 +2116,19 @@ internal object NexusPersonalUnderstanding {
                     after.domain,after.domain,after.term,(n+1).toString())).use{q->
                 buildList{while(q.moveToNext())add(DevelopmentCursor(q.getLong(2),q.getString(0),q.getString(1)))}
             }
-            val batch=terms.take(n)
-            KnowledgePage(id,rev,batch.map{projected(c,db,it.domain,emptyMap(),it.term,rev)},terms.size>n,batch.lastOrNull())
+            val mode=storage(k,id)
+            // An installation whose prior derived term scan already completed
+            // still gets one real native admission attempt, without waiting
+            // for a new owner rating or walking its original Library again.
+            val migration=terms.isEmpty()&&!mode.native&&mode.retryAfter<=System.currentTimeMillis()
+            val batch=if(migration)db.rawQuery("SELECT domain,term,revision FROM knowledge_terms ORDER BY domain,term LIMIT 1",null).use{q->
+                if(q.moveToFirst())listOf(DevelopmentCursor(q.getLong(2),q.getString(0),q.getString(1)))else emptyList()
+            }else terms.take(n)
+            KnowledgePage(id,rev,batch.groupBy{it.domain}.flatMap{(domain,rows)->projectedPage(c,db,domain,emptyMap(),rows.map{it.term},rev)},terms.size>n,if(migration)null else batch.lastOrNull())
         }
         if(page.proposed.isEmpty())return false
-        if(issue(c,page)==null)return true
-        return page.more||page.proposed.any{it.fresh}
+        val selected=issue(c,page)?:return true
+        return page.more||page.proposed.any{it.fresh}||page.cursor==null&&selected.nativeRevision!=null
     }
     internal data class DatedEffect(val value:Double,val first:Long,val last:Long,val refs:List<String>,val cohorts:Set<String>)
     /**
@@ -2358,6 +2445,6 @@ internal object NexusPersonalUnderstanding {
                 .put("disagreementMagnitude",a.effect-b.effect)
                 .put("reason","Contradictory independent matched observations; clarify treatment or combination")
         }
-        authorityState(db).put("candidates",JSONArray(candidates)).put("nextOffset",if(terms.size>n)offset+n else JSONObject.NULL)
+        authorityState(c,db).put("candidates",JSONArray(candidates)).put("nextOffset",if(terms.size>n)offset+n else JSONObject.NULL)
     }
 }

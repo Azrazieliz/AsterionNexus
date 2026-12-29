@@ -958,6 +958,29 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         }
         return rows.distinct()
     }
+    /** Exact current retained artwork with the same explicit publisher lead at
+     * publication and now. No history, removed item, stale version, generated
+     * package, gallery-wide attribution or unverified candidate is usable. */
+    internal data class PublicIdentityClaim(val pair:NexusPublicIdentityLead.Pairing,val publisher:String,val publication:String)
+    internal fun publicIdentityClaims(sha:String,bytes:Long):List<PublicIdentityClaim>{
+        val hash=this.sha(sha)?:return emptyList();val account=currentBrowser()
+        if(bytes<=0||account.isBlank())return emptyList()
+        return query(readableDatabase,"""SELECT DISTINCT w.id,w.source_id,w.metadata,s.url,b.metadata AS retained,m.version
+            FROM objects o JOIN bindings b ON b.object_id=o.id JOIN works w ON w.id=b.work_id JOIN members m
+            ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
+            JOIN sources s ON s.id=w.source_id AND s.module=w.module
+            WHERE o.sha=? AND o.bytes=? AND o.account=? AND o.valid=1 AND o.verified_at>0 AND b.verified_at>0
+            AND w.module='Artworks' AND o.module='Artworks' AND w.inventory=1 AND w.removed=0 AND m.active=1 AND m.removed=0
+            AND m.mime LIKE 'image/%' AND s.enabled=1
+            AND (SELECT COUNT(*) FROM members r WHERE r.work_id=w.id AND r.active=1)=1""",
+            listOf(hash,bytes.toString(),account)){row->
+            val current=json(row.s("metadata"));val retained=json(row.s("retained")).optJSONObject("preferenceContext")?.optJSONObject("metadata")
+            val pair=NexusPublicIdentityLead.parse(current);val old=retained?.let(NexusPublicIdentityLead::parse)
+            val publisher=NexusPublicIdentityLead.publisher(row.s("url"));val page=NexusPublicIdentityLead.publisher(current.optString("workUrl"))
+            if(pair==null||old!=pair||publisher==null||page!=publisher)null else
+                PublicIdentityClaim(pair,publisher,NexusCorpusProtocol.digest(row.s("source_id")+":"+row.s("id")+":"+row.s("version")))
+        }.filterNotNull().distinct()
+    }
     fun work(workId:String):Work? = query(readableDatabase,"SELECT * FROM works WHERE id=?",listOf(workId)){work(readableDatabase,it)}.singleOrNull()
     fun select(workId:String,memberIds:List<String>?=null)=tx{db->
         val w=query(db,"SELECT * FROM works WHERE id=?",listOf(workId)){work(db,it)}.single()
@@ -1982,6 +2005,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         // never a vote or a reason to redownload the original.
         outputs.map{it.receipt.sha256}.distinct().forEach{sha->
             runCatching{NexusPreferenceEvidence.markLibraryChanged(app,sha)}
+            if(claim.work.module=="Artworks"&&NexusPublicIdentityLead.parse(json(claim.work.metadata))!=null)
+                runCatching{NexusUnknownPublicIdentity.sourceChanged(app,sha)}
         }
         outputs.forEach{output->
             val selected=output.memberIds.mapNotNull{id->claim.work.members.singleOrNull{it.id==id}}

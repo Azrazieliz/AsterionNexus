@@ -290,3 +290,30 @@ pub extern "system" fn Java_org_asterion_runtime_NativeVideoDecode_observeOrigin
         Ok(e.new_string(raw)?.into_raw())
     })
 }
+
+/// Private Nexus owner Knowledge is a host-owned neutral package, not an
+/// Executable session. Its typed page cannot call arbitrary native methods.
+#[no_mangle]
+pub extern "system" fn Java_com_asterion_nexus_NexusOwnerKnowledgeNative_request0(
+    env:JNIEnv,_:JClass,path:JString,key:JString,public:JString,request:JString,
+)->jstring{
+    boundary(env,|e|{
+        let mut input=0u64;
+        for (value,bound) in [(&path,64<<10),(&key,64<<10),(&public,64),(&request,4<<20)]{
+            input=input.checked_add(string_extent(e,value,bound)?.0).ok_or("E_LIMIT: personal Knowledge inputs")?;
+        }
+        let admission=host::begin_abi_admission()?;
+        let memory=admission.memory_limit().min(crate::operative::Limits::default().memory_bytes).checked_sub(input)
+            .filter(|n|*n>=16<<20).ok_or("E_RESOURCE_EXHAUSTED: personal Knowledge native admission")?;
+        let path=bounded_string(e,&path,64<<10)?;let key=bounded_string(e,&key,64<<10)?;
+        let public:crate::neutral::identity::Digest=bounded_string(e,&public,64)?.parse()?;
+        let q:serde_json::Value=serde_json::from_str(&bounded_string(e,&request,4<<20)?)?;
+        let key=if key.is_empty(){None}else{Some(std::path::Path::new(&key))};
+        let input_value=crate::native_program::value_bytes(&q,memory/4,0)?;
+        let result=crate::native_owner_knowledge::request(std::path::Path::new(&path),key,public.0,&q,memory-input_value)?;
+        crate::native_program::value_bytes(&result,memory/4,0)?;
+        let encoded=serde_json::to_string(&result)?;
+        if encoded.len()as u64>memory/8{return Err("E_RESOURCE_EXHAUSTED: personal Knowledge response") .into();}
+        Ok(e.new_string(encoded)?.into_raw())
+    })
+}

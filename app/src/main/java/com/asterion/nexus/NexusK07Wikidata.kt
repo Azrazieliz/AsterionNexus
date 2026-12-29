@@ -203,7 +203,7 @@ internal object NexusK07Wikidata {
 
     /** Exact structured subject lookup for a previously signed provider
      * binding. No label search or inferred visual attribution is involved. */
-    data class PinnedCharacter(val member:Member,val sources:List<Source>)
+    data class PinnedCharacter(val member:Member,val sources:List<Source>,val work:Work)
     internal fun reverseMembership(row:JSONObject,work:String):Boolean {
         val claims=row.optJSONObject("claims")?.optJSONArray("P1441")?:return false
         return (0 until claims.length()).any{i->
@@ -243,7 +243,23 @@ internal object NexusK07Wikidata {
         val source=JSONObject().put("provider","wikidata").put("work",workId).put("workLabel",work.name)
             .put("character",characterId).put("relationship",relation).put("responseSha256",membership.sha)
             .put("labelSha256",claims.sha).put("characterRevision",row.optLong("lastrevid"))
-        return PinnedCharacter(Member(characterId,named.first,named.second,source),listOf(membership,claims))
+        return PinnedCharacter(Member(characterId,named.first,named.second,source),listOf(membership,claims),work)
+    }
+
+    /** New automatic public leads never identify actual persons. Require
+     * an explicit current public instance-of fictional-character statement
+     * for this newly discovered item, not an asserted publisher type alone. */
+    internal fun fictionalCharacter(character:PinnedCharacter):Boolean{
+        val row=character.sources.lastOrNull()?.json?.optJSONObject("entities")?.optJSONObject(character.member.id)?:return false
+        val claims=row.optJSONObject("claims")?.optJSONArray("P31")?:return false
+        return (0 until claims.length()).any{i->
+            val statement=claims.optJSONObject(i)?:return@any false
+            val snak=statement.optJSONObject("mainsnak")?:return@any false
+            val value=snak.optJSONObject("datavalue")?:return@any false
+            statement.optString("rank") in setOf("normal","preferred")&&snak.optString("property")=="P31"&&
+                snak.optString("snaktype")=="value"&&value.optString("type")=="wikibase-entityid"&&
+                value.optJSONObject("value")?.let{it.optString("entity-type")=="item"&&it.optString("id")=="Q95074"}==true
+        }
     }
 
     /** Reopen exact public membership/label receipts and acquire the actual

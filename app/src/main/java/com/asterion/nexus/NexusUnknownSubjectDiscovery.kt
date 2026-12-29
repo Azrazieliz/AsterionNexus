@@ -18,6 +18,7 @@ import kotlin.math.sqrt
  * neither a neighbor nor a bucket is an identity, confidence or approval. */
 internal object NexusUnknownSubjectDiscovery {
     private val p=NexusCorpusProtocol
+    private var publicTurn=false
     private fun install(db:SQLiteDatabase){
         if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_unknown_pair'",null).use{it.moveToFirst()})return
         db.beginTransactionNonExclusive();try{
@@ -137,7 +138,12 @@ internal object NexusUnknownSubjectDiscovery {
         val reconsidered=try{NexusUnknownSubjectReconsideration.runSlice(c,db,selection,s)}
             catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){s.throwIfCanceled();false}
         if(reconsidered)return@use true
-        val id=db.rawQuery("SELECT image FROM nx_unknown_pending WHERE due<=? ORDER BY due,image LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getInt(0) else null}?:return@use seeded
+        // Give exact public identity leads a durable work slice. They can
+        // extend K07 before the next recognition roster is available.
+        publicTurn=!publicTurn
+        if(publicTurn&&NexusUnknownPublicIdentity.runSlice(c,db,selection,s))return@use true
+        val id=db.rawQuery("SELECT image FROM nx_unknown_pending WHERE due<=? ORDER BY due,image LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getInt(0) else null}
+            ?:return@use if(!publicTurn)NexusUnknownPublicIdentity.runSlice(c,db,selection,s)||seeded else seeded
         try{
             s.throwIfCanceled();val v=live(c,db,id,selection,s)
             if(v==null){remove(db,id);db.delete("nx_unknown_pending","image=?",arrayOf(id.toString()));return@use true}

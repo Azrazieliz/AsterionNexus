@@ -292,36 +292,7 @@ internal object NexusArtworkIdentityReference {
      * appearance. Missing/changed visible support cannot buy an apparent
      * improvement, and incompatible subjects or encoder editions do not
      * generate scores. No absolute identity/quality predicate. */
-    fun compareFeedback(a:JSONArray?,b:JSONArray?):Int?{
-        if(a==null||b==null||a.length()==0||a.length()!=b.length())return null
-        val byPlan=(0 until b.length()).map(b::getJSONObject).associateBy{it.getString("planDigest")}
-        var gain=false;var loss=false
-        val seen=mutableSetOf<String>()
-        for(i in 0 until a.length()){
-            val row=a.getJSONObject(i);val digest=row.getString("planDigest")
-            if(!seen.add(digest))return null
-            val other=byPlan[digest]?:return null
-            if(row.getString("identity")!=other.getString("identity")||row.getInt("stableChannels")!=other.getInt("stableChannels")||
-                row.getString("supportSha256")!=other.getString("supportSha256"))return null
-            if(row.isNull("normalizedObservedDistance")!=other.isNull("normalizedObservedDistance"))return null
-            if(!row.isNull("normalizedObservedDistance")){val x=row.getDouble("normalizedObservedDistance");val y=other.getDouble("normalizedObservedDistance");if(x+1e-8<y)gain=true else if(y+1e-8<x)loss=true}
-            val local=row.optJSONObject("localObservedAppearance");val prior=other.optJSONObject("localObservedAppearance")
-            if((local==null)!=(prior==null))return null
-            if(local!=null&&prior!=null){
-                if(local.getInt("sourceCells")!=prior.getInt("sourceCells"))return null
-                val left=local.getJSONArray("cells");val right=prior.getJSONArray("cells")
-                if(left.length()!=right.length())return null
-                for(j in 0 until left.length()){
-                    val u=left.getJSONObject(j);val v=right.getJSONObject(j)
-                    if(u.getInt("index")!=v.getInt("index")||u.getInt("channel")!=v.getInt("channel")||
-                        u.getDouble("support")!=v.getDouble("support")||u.getDouble("confidence")!=v.getDouble("confidence"))return null
-                    val d=u.getDouble("distance");val e=v.getDouble("distance")
-                    if(d+1e-8<e)gain=true else if(e+1e-8<d)loss=true
-                }
-            }
-        }
-        return when{gain&&!loss->-1;loss&&!gain->1;!gain&&!loss->0;else->null}
-    }
+    fun compareFeedback(a:JSONArray?,b:JSONArray?):Int?=NexusArtworkOriginalSelection.identity(a,b).legacy
     fun hasDirection(plan:JSONObject)=plan.getJSONArray("delta").let{row->(0 until row.length()).any{row.getDouble(it)!=0.0}}||
         plan.getJSONObject("local").getJSONArray("cells").length()>0
     fun verifyApplied(plans:JSONArray,parentSha:String,actual:JSONObject){

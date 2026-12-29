@@ -338,6 +338,26 @@ impl NativeSession{
             },
             "add-series"=>{
                 let source=&request["source"];
+                if request["requireExactProviderIdentity"]==true{
+                    let (work,_)=living_work_source(source)?;
+                    let mut names=aliases(&request["aliases"])?;names.push(label(request,"name")?);
+                    let mut candidates=std::collections::BTreeMap::<String,Value>::new();
+                    for name in names{
+                        let found=resolve_series(self,&name,b)?;
+                        for row in found["entries"].as_array().ok_or("E_TYPE: actual series source lookup")?{
+                            candidates.insert(label(row,"canonicalId")?,row.clone());
+                        }
+                    }
+                    if !candidates.is_empty(){
+                        if candidates.len()==1{
+                            let row=candidates.values().next().unwrap();
+                            if row["lifecycle"]=="active"&&prior_work_binding(row)?.is_some_and(|(prior,_)|prior==work){
+                                return Ok(json!({"state":"existing","canonicalId":row["canonicalId"],"published":false}));
+                            }
+                        }
+                        return Ok(json!({"state":"series-review-required","candidates":candidates.values().collect::<Vec<_>>(),"published":false}));
+                    }
+                }
                 action["canonicalNamespace"]=json!("SE");action["evidence"]=json!(evidence(source,false)?);
                 action["entry"]=json!({"canonicalName":label(request,"name")?,"aliases":aliases(&request["aliases"])?});
             },
@@ -426,13 +446,22 @@ impl NativeSession{
                         }
                     }
                 }
-                if candidates.is_empty(){candidates=spelling;}
+                if candidates.is_empty(){
+                    // Independently discovered public identifiers cannot adopt a
+                    // locally authored or namesake Character solely by spelling.
+                    // The ordinary attended/roster route remains unchanged.
+                    if request["requireExactProviderIdentity"]==true&&!spelling.is_empty(){
+                        return Ok(json!({"state":"character-review-required","candidates":spelling.values().collect::<Vec<_>>(),"published":false}));
+                    }
+                    candidates=spelling;
+                }
                 if !candidates.is_empty(){
                     let rows=candidates.values().collect::<Vec<_>>();
                     let conflict=rows.len()!=1||rows[0]["lifecycle"]=="retired"||!belongs(rows[0],&series)||{
                         let prior=&rows[0]["sourceRecord"];
                         (prior["provider"]=="wikidata"&&(prior["character"]!=source_id||prior["work"]!=source_work))
                             ||conflicting_roster_source(rows[0],&source_work,&source_id)
+                            ||(request["requireExactProviderIdentity"]==true&&(rows[0]["associationStatus"]=="conflicted"||rows[0]["status"]=="owner-source-correction-unresolved"))
                     };
                     if conflict{return Ok(json!({"state":"character-review-required","candidates":rows,"published":false}));}
                     let row=rows[0];

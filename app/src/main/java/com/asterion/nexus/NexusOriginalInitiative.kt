@@ -86,6 +86,14 @@ internal object NexusOriginalInitiative {
             require(db.rawQuery("SELECT initiative FROM visual_reference_uses WHERE source=? AND profile='E04'",arrayOf(prior)).use{
                 it.moveToFirst()&&it.getString(0)==id}){"This retained original rig already has an Animation adaptation"}
         }
+        work.optJSONObject("projectCompositionSource")?.let{source->
+            NexusProjectCompositionReference.validate(source)
+            val profile=work.getString("profile");val id=work.getString("id")
+            require(profile in setOf("E01","E02")&&!work.has("requiredOriginal"))
+            val key=NexusProjectCompositionReference.key(source)
+            db.execSQL("INSERT OR IGNORE INTO visual_reference_uses(source,profile,initiative) VALUES(?,?,?)",arrayOf(key,profile,id))
+            require(db.rawQuery("SELECT initiative FROM visual_reference_uses WHERE source=? AND profile=?",arrayOf(key,profile)).use{it.moveToFirst()&&it.getString(0)==id})
+        }
         require(db.insertWithOnConflict("work",null,values,SQLiteDatabase.CONFLICT_REPLACE)>=0)
         if(work.getString("phase")=="finished"&&work.has("characterDesign"))
             db.execSQL("INSERT OR IGNORE INTO design_offers(work,offered) VALUES(?,0)",arrayOf(work.getString("id")))
@@ -780,7 +788,13 @@ internal object NexusOriginalInitiative {
                         }
                         append("Prior original direction: ")
                     }
-                    else append("\nContinue an existing original universe from the verified authored passage, not a copied external work. Respect the established events. ")
+                    else if(w.getString("profile")=="E06"){
+                        append("\nDevelop a distinct new original monologue for the same private fictional project voice, not a replay or external performer imitation. ")
+                        continuity.optJSONObject("originalVoiceIdentity")?.let{definition->
+                            append("The private working voice is ").append(definition.getString("name")).append(". ")
+                        }
+                        append("Use the earlier authored passage only as continuity, with new literal speech and a distinct situation: ")
+                    }else append("\nContinue an existing original universe from the verified authored passage, not a copied external work. Respect the established events. ")
                     if(w.getString("profile")=="E07"&&continuity.has("series")){
                         val projection=validateSeries(c,w,signal).orEmpty()
                         append(NexusOriginalSeriesText.tail(continuity.getString("excerpt"),NexusIntegratedExecutables.writingWindow(c).first/5))
@@ -856,7 +870,7 @@ internal object NexusOriginalInitiative {
     }
     private fun workspace(c:Context,w:JSONObject):Boolean{
         val space=DurableWorkspace(File(c.filesDir,"art-reconstruction-v1"))
-        val parent=w.optString("requestedProject").takeIf{it.isNotBlank()}?:w.optJSONObject("projectVisualSource")?.getString("project")?:w.optJSONObject("projectRigSource")?.getString("project")?:w.optJSONObject("source")?.getString("project")
+        val parent=w.optString("requestedProject").takeIf{it.isNotBlank()}?:w.optJSONObject("projectVisualSource")?.getString("project")?:w.optJSONObject("projectRigSource")?.getString("project")?:w.optJSONObject("projectCompositionSource")?.getString("project")?:w.optJSONObject("source")?.getString("project")
         val name=w.getString("workspaceName")
         val project=if(parent!=null)checkNotNull(space.projects().singleOrNull{it.id==parent})
             else space.projects().singleOrNull{it.name==name}?:space.createProject(name)
@@ -1148,11 +1162,146 @@ internal object NexusOriginalInitiative {
         val item=checkNotNull(NexusWritingLibrary.publish(c,NexusWritingLibrary.Pending(saved.id,saved.sha),signal))
         require(item.mime==if(request.kind==NexusWritingCreative.Kind.NOVEL)"application/epub+zip"else "text/plain");finish(c,w,output(saved),item)
     }
+    /** The actual previously published original initiative supplies voice
+     * source custody. No metadata about an arbitrary generated file can
+     * manufacture a project recording or its textual authorship. */
+    private fun exactOriginalVoiceWork(c:Context,prior:JSONObject,definition:JSONObject,signal:CancellationSignal):JSONObject{
+        val project=definition.getString("project")
+        require(prior.getString("profile")=="E06"&&prior.getString("phase")=="finished"&&prior.getString("project")==project&&
+            !prior.has("explicitBrief")&&!prior.has("derivedBrief")&&prior.has("ideation")&&prior.has("selected")&&
+            p.same(prior.getJSONObject("originalVoiceIdentity"),definition))
+        val literal=chosen(prior);require(literal.getBoolean("complete")&&
+            literal.getString("literalSha256")==p.digest(authoredBrief(prior)))
+        val source=prior.getJSONObject("result");val delivery=prior.getJSONObject("delivery")
+        val registry=NexusRegistry(c);val item=checkNotNull(registry.findLocation(delivery.getLong("location"),delivery.getString("sha")))
+        require(registry.retainedOutput(item)&&item.sha256==source.getString("sha")&&item.length==source.getLong("bytes")&&item.mime=="audio/wav")
+        val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
+            .appendPath("E06").appendPath(source.getString("id")).appendPath(source.getString("file")).build()
+        val (saved,file)=NexusIntegratedResults.resolve(c,uri)
+        require(saved.sha==item.sha256&&saved.bytes==item.length&&saved.project==project&&saved.producer==source.getString("producer")&&
+            saved.revision==source.getString("revision")&&saved.namespace==source.getString("namespace"))
+        NexusIntegratedResults.verify(file,saved,signal)
+        val take=NexusVoiceRetake.inspect(c,saved,signal)
+        require(take.data.optString("originalInitiative")==prior.getString("id"))
+        return source
+    }
+    private fun originalVoiceDefinition(c:Context,w:JSONObject,signal:CancellationSignal):JSONObject?{
+        if(w.has("explicitBrief")||w.has("derivedBrief")||!w.has("ideation")||!w.has("selected"))return null
+        val project=w.getString("project")
+        val inherited=w.optJSONObject("source")?.optJSONObject("originalVoiceIdentity")
+        val definition=inherited?:NexusOriginalArtistVoice.identity(project,w.getString("id"),w.getString("title"))
+        NexusOriginalArtistVoice.validateIdentity(definition)
+        require(definition.getString("project")==project)
+        if(inherited!=null){
+            val parent=w.getJSONObject("source")
+            val previous=checkNotNull(load(c,parent.getString("id")))
+            require(p.same(exactOriginalVoiceWork(c,previous,definition,signal),parent.getJSONObject("source"))&&
+                parent.getString("excerpt")==authoredBrief(previous)&&parent.getString("excerptSha")==p.digest(authoredBrief(previous)))
+            val root=checkNotNull(load(c,definition.getString("rootWork")))
+            require(root.getString("phase")=="finished"&&p.same(root.getJSONObject("originalVoiceIdentity"),definition))
+        }
+        w.optJSONObject("originalVoiceIdentity")?.let{require(p.same(it,definition))}
+        return definition
+    }
+    private fun originalVoiceSelection(c:Context,w:JSONObject,definition:JSONObject,signal:CancellationSignal):JSONObject?{
+        val project=definition.getString("project")
+        val fixed=w.optJSONObject("originalVoiceKnowledge")
+        if(fixed!=null){
+            val pin=NexusPrivateReviewSource.parse(c,Uri.parse(fixed.getString("uri")))
+            val retained=NexusKnowledgeFiles.metadata(c,pin)
+            require(retained.getString("manifestChunk")==fixed.getString("manifest"))
+            return NexusOriginalArtistVoice.selection(c,definition,retained,signal)
+        }
+        if(w.optBoolean("originalVoiceSelectionClosed"))return null
+        // Search only this project's indexed K05 revisions; no artist-name
+        // resemblance or full Library scan. Open the actual native envelope.
+        var cursor:NexusResultIndex.Cursor?=null
+        do{
+            signal.throwIfCanceled()
+            val page=NexusResultIndex.page(c,NexusResultIndex.Filter(project=project,profile="K05",knowledgeOnly=true),cursor,16)
+            for(item in page.items){
+                val row=NexusKnowledgeFiles.current(c,item.ref.id)?:continue
+                val current=try{NexusOriginalArtistVoice.selection(c,definition,row,signal)}
+                    catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();null}
+                if(current!=null)return current
+            }
+            cursor=page.next
+            if(cursor==null)require(!page.incomplete)
+        }while(cursor!=null)
+        // Per-project journal traversal. Three real source works
+        // are the existing native Artist reference-construction admission,
+        // not a creative production quota. Different output/text/route
+        // cannot be conflated into the same performer.
+        val prior=read(c){rows(it,"project=? AND profile='E06' AND phase='finished'",arrayOf(project),"updated DESC,id DESC")}
+        val ok=prior.mapNotNull{row->row.optJSONObject("originalVoiceObservation")}
+        val cohort=NexusOriginalArtistVoice.cohort(definition,ok)
+        if(cohort.isEmpty())return null
+        val creator=NexusApprovedCreateEdition.open(c,"E09",null,signal)
+        val proof=NexusOriginalArtistVoice.proof(definition,cohort)
+        val attempt=p.digest(JSONObject().put("creator",creator.sha).put("revision",creator.revision).put("cohort",proof))
+        // An already retained but unusable closure is not repeatedly built.
+        // Another acquired edition or distinct admitted sources can retry.
+        if(prior.any{it.optJSONObject("originalVoiceConstruction")?.optString("attempt")==attempt&&
+                it.getJSONObject("originalVoiceConstruction").optBoolean("retained")})return null
+        w.put("originalVoiceConstruction",JSONObject().put("attempt",attempt).put("retained",false));put(c,w)
+        fun current(){
+            checkInitiative(c,w.getString("id"),signal)
+            for(observation in cohort){
+                val exact=checkNotNull(load(c,observation.getString("work")))
+                require(exact.getString("phase")=="finished"&&p.same(exact.getJSONObject("originalVoiceObservation"),observation)&&
+                    p.same(exact.getJSONObject("result"),observation.getJSONObject("source"))&&
+                    p.same(exact.getJSONObject("originalVoiceIdentity"),definition))
+            }
+        }
+        for(observation in cohort){
+            val exact=checkNotNull(load(c,observation.getString("work")))
+            require(p.same(exactOriginalVoiceWork(c,exact,definition,signal),observation.getJSONObject("source")))
+        }
+        val row=NexusOriginalArtistVoice.construct(c,creator,definition,cohort,signal,::current)
+        w.getJSONObject("originalVoiceConstruction").put("retained",true).put("namespace",row.getString("namespace"))
+            .put("revision",row.getString("revision")).put("sha",row.getString("sha256"));put(c,w)
+        return NexusOriginalArtistVoice.selection(c,definition,row,signal)
+    }
     private fun sound(c:Context,w:JSONObject,signal:CancellationSignal){
         val pin=binding(c,w,"producer");val project=w.getString("project");val idea=authoredBrief(w)
         if(w.getString("profile")=="E06"){
+            val definition=originalVoiceDefinition(c,w,signal)
+            val knowledge=if(definition==null)null else{
+                w.put("originalVoiceIdentity",definition);put(c,w)
+                try{originalVoiceSelection(c,w,definition,signal)?.also{row->
+                    val exact=NexusKnowledgeFiles.requireStudySelection(c,row)
+                    w.put("originalVoiceKnowledge",JSONObject().put("uri",NexusPrivateReviewSource.uri(c,exact).toString())
+                        .put("manifest",row.getString("manifestChunk")))
+                    put(c,w)
+                }}catch(e:OperationCanceledException){throw e}catch(e:Exception){
+                    if(NexusResidentBudget.retryablePressure(e))throw e
+                    signal.throwIfCanceled();w.put("originalVoiceUnavailable",e.javaClass.simpleName);null
+                }
+            }
+            if(definition!=null&&knowledge==null&&!w.has("originalVoiceKnowledge")){w.put("originalVoiceSelectionClosed",true);put(c,w)}
             val result=NexusVoicePhrases.produce(c,pin,idea,w.getString("id"),180,null,false,signal,project=project,literalText=true,
                 originalInitiative=w.getString("id"),progress={})
+            if(knowledge!=null){
+                // The exact same original script is actually rendered both
+                // with and without the selected native K05. Only the
+                // delivered source-envelope witness and non-regressed PCM
+                // can select the conditioned take.
+                try{
+                    val candidate=NexusVoicePhrases.produce(c,pin,idea,w.getString("id"),180,knowledge,false,signal,
+                        project=project,literalText=true,originalInitiative=w.getString("id"),progress={})
+                    val measurement=NexusOriginalArtistVoice.compare(c,knowledge,result,candidate,p.digest(idea),w.getString("id"),signal)
+                    w.put("originalVoiceUse",measurement);put(c,w)
+                    if(measurement.getBoolean("selected")){
+                        checkInitiative(c,w.getString("id"),signal)
+                        NexusKnowledgeFiles.requireStudySelection(c,knowledge)
+                        w.put("audioCandidate",candidate.sha).put("unresolvedClipping",false).put("unresolvedSilentPhrase",false);put(c,w)
+                        finish(c,w,output(candidate),NexusSoundLibrary.publish(c,candidate,signal).item);return
+                    }
+                }catch(e:OperationCanceledException){throw e}catch(e:Exception){
+                    if(NexusResidentBudget.retryablePressure(e))throw e
+                    signal.throwIfCanceled();w.put("originalVoiceUseUnavailable",e.javaClass.simpleName);put(c,w)
+                }
+            }
             val history=w.optJSONArray("voiceCorrections")?:JSONArray()
             val corrected=NexusOriginalVoiceCorrection.correct(c,result,idea,w.getString("id"),history,signal){
                 w.put("voiceCorrections",history);put(c,w)
@@ -1166,6 +1315,11 @@ internal object NexusOriginalInitiative {
                 return
             }
             checkInitiative(c,w.getString("id"),signal)
+            if(definition!=null&&!corrected.unresolvedClipping&&corrected.saved==result){
+                try{w.put("originalVoiceObservation",NexusOriginalArtistVoice.observation(c,definition,w.getString("id"),
+                    p.digest(idea),output(corrected.saved),signal))}
+                catch(e:OperationCanceledException){throw e}catch(e:Exception){signal.throwIfCanceled();w.put("originalVoiceObservationUnavailable",e.javaClass.simpleName)}
+            }
             w.put("audioCandidate",corrected.saved.sha);put(c,w)
             finish(c,w,output(corrected.saved),NexusSoundLibrary.publish(c,corrected.saved,signal).item)
         }else{
@@ -1304,12 +1458,35 @@ internal object NexusOriginalInitiative {
             catch(e:Exception){w.put("themeUnavailable",e.message.orEmpty().take(400))}
             w.put("themeAttempted",true);put(c,w)
         }
+        if(w.has("projectCompositionSource")&&!w.has("compositionTheme")){
+            val source=w.getJSONObject("projectCompositionSource")
+            val refs=projectCompositionOriginals(c,source,signal)
+            val pin=binding(c,w,"producer")
+            val admission=NexusExactCompositionReference.admit(c,profile,pin,refs[1],null,refs[0].bytes,signal)
+            val creator=NexusPrivateReviewSource.parse(c,Uri.parse(admission.getString("creator")))
+            val roots=NexusProjectCompositionReference.roots(source)
+            val row=NexusDirectReferenceCreator.run(c,"K03",w.getString("title")+" · verified spatial relations",brief,null,null,emptyList(),null,creator,project,signal,
+                projectComposition=refs.map{it to checkNotNull(roots[it.sha])},autonomousComposition=source,recheck={
+                    checkInitiative(c,id,signal);require(NexusControlAssetWork.general(c,"E09")==creator)
+                    for(ref in refs)require(NexusRasterSurvey.originalStatus(c,ref.sha,ref.bytes,signal)==NexusRasterSurvey.OriginalStatus.EXACT)
+                    require(NexusProjectCompositionReference.references(source).all{proof->
+                        val prior=load(c,proof.getString("work"))
+                        prior!=null&&prior.optString("phase")=="finished"&&prior.optJSONObject("result")?.optString("sha")==proof.getJSONObject("output").getString("sha")
+                    })
+                })
+            val proof=NexusArtworkKnowledge.projectComposition(c,row,roots,signal)
+            if(proof==null){
+                phase(c,w,"unfinished","Actual held-out project spatial law could not be established; no composition result claimed")
+                return true
+            }
+            w.put("compositionTheme",proof.put("uri",NexusPrivateReviewSource.uri(c,NexusKnowledgeFiles.binding(row)).toString()));put(c,w)
+        }
         val composition=w.optJSONObject("compositionTheme")
         val knowledge=if(composition==null)exactKnowledge(c,w,signal)else {
             val pin=NexusPrivateReviewSource.parse(c,Uri.parse(composition.getString("uri")))
             val row=NexusKnowledgeFiles.metadata(c,pin)
             require(NexusKnowledgeFiles.requireStudySelection(c,row)==pin&&row.getString("manifestChunk")==composition.getJSONObject("theme").getString("manifestChunk"))
-            val verified=NexusArtworkKnowledge.projectComposition(c,row,NexusExactCompositionReference.roots(w.getJSONObject("requiredOriginal")),signal)
+            val verified=NexusArtworkKnowledge.projectComposition(c,row,(w.optJSONObject("projectCompositionSource")?.let(NexusProjectCompositionReference::roots)?:NexusExactCompositionReference.roots(w.getJSONObject("requiredOriginal"))),signal)
             require(sameReference(verified,p.copy(composition).apply{remove("uri")}))
             exactKnowledge(c,w,signal).filterNot{it.optString("profile")=="K03"}+row
         }
@@ -1423,7 +1600,7 @@ internal object NexusOriginalInitiative {
     }
     private fun observe(c:Context,w:JSONObject,signal:CancellationSignal,worker:Boolean=false):Boolean{
         val id=w.getString("job");val profile=w.getString("profile")
-        if(w.has("projectVisualSource")||w.has("projectRigSource"))validateDerivedSource(c,w,signal)
+        if(w.has("projectVisualSource")||w.has("projectRigSource")||w.has("projectCompositionSource"))validateDerivedSource(c,w,signal)
         val job=checkNotNull(when(profile){"E01","E02"->NexusArtworkJobs.read(c,id);"E03"->NexusGeometryJobs.read(c,id);"E04"->NexusAnimationStudioJobs.read(c,id);else->null})
         require(job.getJSONObject("request").optString("project")==w.getString("project")&&
             job.getJSONObject("request").optString("originalInitiative")==w.getString("id")&&
@@ -1755,7 +1932,35 @@ internal object NexusOriginalInitiative {
         require(previous?.getString("work")==source.getString("id")&&p.same(checkNotNull(previous).getJSONObject("exact"),source.getJSONObject("source")))
         return series.getString("projection")
     }
+    private fun voiceContinuation(c:Context,signal:CancellationSignal):JSONObject?{
+        // Oldest eligible project voice progresses fairly rather than a
+        // permanent newest-project bias that would strand the source cohort.
+        var after=0L;var afterId=""
+        while(true){
+            val page=read(c){db->rows(db,"profile='E06' AND phase='finished' AND (updated>? OR (updated=? AND id>?))",
+                arrayOf(after.toString(),after.toString(),afterId),"updated,id","24")}
+            if(page.isEmpty())return null
+            for(item in page){
+                signal.throwIfCanceled()
+                val definition=item.optJSONObject("originalVoiceIdentity")?:continue
+                val project=item.getString("project");val work=item.getString("id")
+                val related=read(c){db->rows(db,"project=? AND profile='E06'",arrayOf(project))}
+                if(related.any{it.getString("phase") !in terminal||it.optJSONObject("source")?.optString("id")==work})continue
+                try{
+                    NexusOriginalArtistVoice.validateIdentity(definition)
+                    val exact=exactOriginalVoiceWork(c,item,definition,signal)
+                    // Work may have failed to establish an acoustic envelope,
+                    // but its retained authored speech remains continuity.
+                    val literal=authoredBrief(item)
+                    return JSONObject().put("id",work).put("project",project).put("source",exact)
+                        .put("excerpt",literal).put("excerptSha",p.digest(literal)).put("originalVoiceIdentity",definition)
+                }catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled()}
+            }
+            after=page.last().getLong("updated");afterId=page.last().getString("id")
+        }
+    }
     private fun continuation(c:Context,profile:String,signal:CancellationSignal,derivedOnly:Boolean=false):JSONObject?{
+        if(profile=="E06"&&!derivedOnly)return voiceContinuation(c,signal)
         // Alternate new worlds and earlier continuity. Only exact completed
         // authored prose may be carried forward. This is not owner-approved canon.
         if(profile !in (if(derivedOnly)setOf("E01","E02","E03","E04","E05","E06")else setOf("E07","E01","E02","E05")))return null
@@ -1842,6 +2047,71 @@ internal object NexusOriginalInitiative {
         if(state==NexusRasterSurvey.OriginalStatus.EXACT)return E04Original.reopenExact(c,sha,bytes,signal)
         require(state!=NexusRasterSurvey.OriginalStatus.UNCERTAIN){"Existing authored source custody is temporarily uncertain"}
         return E04Original.captureExact(c,Uri.fromFile(file),sha,bytes,signal)
+    }
+    /** Bind two independent source jobs to their exact original project passage. */
+    private fun compositionScene(c:Context,w:JSONObject,signal:CancellationSignal):JSONObject{
+        val context=w.getJSONObject("source")
+        require(w.getString("project")==context.getString("project")&&!w.has("characterDesign")&&!w.has("compositionTheme"))
+        val story=checkNotNull(load(c,context.getString("id")))
+        val exact=story.getJSONObject("result")
+        require(story.getString("phase")=="finished"&&story.getString("profile")=="E07"&&!story.has("explicitBrief")&&
+            story.getString("project")==w.getString("project")&&p.same(exact,context.getJSONObject("source")))
+        val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content").appendPath("E07")
+            .appendPath(exact.getString("id")).appendPath(exact.getString("file")).build()
+        val (saved,file)=NexusIntegratedResults.resolve(c,uri)
+        require(saved.sha==exact.getString("sha")&&saved.project==w.getString("project"))
+        NexusIntegratedResults.verify(file,saved,signal)
+        val actual=NexusWritingEditorial.open(c,saved,signal).page(context.getInt("section")-1,context.getLong("page"),signal).text
+        require(actual==context.getString("excerpt"));NexusProjectCompositionReference.scene(context)
+        return context
+    }
+    private fun projectCompositionOriginals(c:Context,source:JSONObject,signal:CancellationSignal):List<E04Original>{
+        NexusProjectCompositionReference.validate(source)
+        return NexusProjectCompositionReference.references(source).map{proof->
+            val w=checkNotNull(load(c,proof.getString("work")))
+            require(NexusProjectCompositionReference.scene(compositionScene(c,w,signal))==source.getString("scene"))
+            val (actual,file)=verifiedVisualSource(c,w,signal);require(p.same(actual,proof))
+            val out=proof.getJSONObject("output");val sha=out.getString("sha");val bytes=out.getLong("bytes")
+            when(NexusRasterSurvey.originalStatus(c,sha,bytes,signal)){
+                NexusRasterSurvey.OriginalStatus.EXACT->E04Original.reopenExact(c,sha,bytes,signal)
+                NexusRasterSurvey.OriginalStatus.UNCERTAIN->error("Project composition source custody uncertain")
+                else->E04Original.captureExact(c,Uri.fromFile(file),sha,bytes,signal)
+            }
+        }
+    }
+    private fun compositionContinuation(c:Context,profile:String,signal:CancellationSignal):JSONObject?{
+        val creator=try{producer(c,"E09",signal)}catch(e:OperationCanceledException){throw e}catch(_:Exception){return null}
+        if(NexusControlAssetWork.general(c,"E09")!=creator)return null
+        var before=Long.MAX_VALUE;var beforeId=""
+        while(true){
+            val candidates=read(c){db->rows(db,"profile='E01' AND phase='finished' AND (updated<? OR (updated=? AND id<?)) AND EXISTS(SELECT 1 FROM work b WHERE b.project=work.project AND b.profile='E02' AND b.phase='finished') AND NOT EXISTS(SELECT 1 FROM work active WHERE active.project=work.project AND active.phase NOT IN ('finished','unfinished','withdrawn'))",
+                arrayOf(before.toString(),before.toString(),beforeId),"updated DESC,id DESC","8")}
+            if(candidates.isEmpty())return null
+            for(a in candidates){
+                signal.throwIfCanceled()
+                if(!a.has("source")||a.has("compositionTheme")||a.has("characterDesign"))continue
+                try{
+                    val scene=a.getJSONObject("source");val key=NexusProjectCompositionReference.scene(scene)
+                    val peers=read(c){db->rows(db,"project=? AND profile='E02' AND phase='finished'",arrayOf(a.getString("project")),"updated DESC")}
+                    for(b in peers){
+                        signal.throwIfCanceled()
+                        if(!b.has("source")||b.has("compositionTheme")||b.has("characterDesign")||
+                            runCatching{NexusProjectCompositionReference.scene(b.getJSONObject("source"))}.getOrNull()!=key)continue
+                        val roots=listOf(a,b).associate{it.getJSONObject("result").getString("sha") to p.digest(it.getString("id"))}
+                        if(roots.size!=2)continue
+                        val prospective=NexusProjectCompositionReference.candidateKey(key,roots)
+                        val used=read(c){db->db.rawQuery("SELECT 1 FROM visual_reference_uses WHERE source=? AND profile=?",arrayOf(prospective,profile)).use{it.moveToFirst()}}
+                        if(used)continue
+                        if(NexusProjectCompositionReference.scene(compositionScene(c,a,signal))!=key||
+                            NexusProjectCompositionReference.scene(compositionScene(c,b,signal))!=key)continue
+                        val source=NexusProjectCompositionReference.create(scene,verifiedVisualSource(c,a,signal).first,verifiedVisualSource(c,b,signal).first)
+                        require(NexusProjectCompositionReference.key(source)==prospective)
+                        return source
+                    }
+                }catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled()}
+            }
+            before=candidates.last().getLong("updated");beforeId=candidates.last().getString("id")
+        }
     }
     /** Reopen exact selected E03 output, including a matched repair when that
      * was the published winner, instead of binding a later arbitrary model. */
@@ -1962,6 +2232,12 @@ internal object NexusOriginalInitiative {
     }
     private fun validateDerivedSource(c:Context,w:JSONObject,signal:CancellationSignal){
         signal.throwIfCanceled()
+        w.optJSONObject("projectCompositionSource")?.let{source->
+            require(!w.has("explicitBrief")&&!w.has("ideation")&&!w.has("requiredOriginal")&&!w.has("source")&&
+                w.getJSONObject("derivedOrigin").getString("sourceDigest")==p.digest(source)&&
+                w.getString("derivedBrief")==NexusProjectCompositionReference.direction(source))
+            projectCompositionOriginals(c,source,signal);return
+        }
         w.optJSONObject("projectRigSource")?.let{source->
             require(!w.has("explicitBrief")&&!w.has("ideation")&&!w.has("requiredOriginal")&&!w.has("source")&&!w.has("projectVisualSource")&&
                 w.getJSONObject("derivedOrigin").getString("schema")=="nexus.authored-original-adaptation/1"&&
@@ -2051,6 +2327,17 @@ internal object NexusOriginalInitiative {
                 if(profile=="E05"){
                     val sung=if(explore||ideation==null)false else try{producer(app,"E06",signal);true}catch(e:OperationCanceledException){throw e}catch(_:Exception){false}
                     new.put("song",sung)
+                }
+                if(profile in setOf("E01","E02")&&(ideation==null||history>0&&!explore)){
+                    compositionContinuation(app,profile,signal)?.let{source->
+                        val title=source.getJSONObject("context").getString("excerpt").lineSequence().first{it.isNotBlank()}.trim().take(80)
+                        new.remove("ideation")
+                        new.put("projectCompositionSource",source).put("derivedBrief",NexusProjectCompositionReference.direction(source))
+                            .put("derivedOrigin",JSONObject().put("schema","nexus.authored-original-adaptation/1")
+                                .put("sourceDigest",p.digest(source)).put("ownerAuthored",false).put("newNativeIdeation",false))
+                            .put("title",title).put("workspaceName",title+" · "+new.getString("id").take(8)).put("phase","workspace")
+                        validateDerivedSource(app,new,signal);put(app,new);return true
+                    }
                 }
                 if(profile in setOf("E03","E04")&&(ideation==null||history>0&&!explore)){
                     if(profile=="E04")rigContinuation(app,pin,signal)?.let{source->

@@ -509,6 +509,7 @@ internal object NexusDownloadV11Web : Adapter {
             cover?.let{put("cover",it)}
             duration(first)?.let{put("durationSeconds",it)}
             tagged(first,"partOfSeries")?.let{put("series",it)}
+            NexusPublicIdentityLead.extract(selected)?.let{put(NexusPublicIdentityLead.FIELD,it.json())}
             opt(first,"episodeNumber")?.let{put("episode",it)}
             opt(first,"inLanguage")?.let{put("language",it)}
             opt(first,"originalAudioLanguage")?.let{put("originalAudioLanguage",it)}
