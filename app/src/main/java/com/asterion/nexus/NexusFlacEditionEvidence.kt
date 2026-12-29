@@ -26,19 +26,20 @@ internal object NexusFlacEditionEvidence {
     private fun digest(name:String="SHA-256")=MessageDigest.getInstance(name)
     private fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it.toInt() and 255)}
     private data class Header(val rate:Int,val channels:Int,val bits:Int,val frames:Long,
-                              val contentMd5:String,val metadata:String,val audioOffset:Long){
+                              val contentMd5:String,val metadata:String,val audioOffset:Long,val encoderOnlyMetadata:Boolean){
         val durationUs get()=Math.multiplyExact(frames,1_000_000L)/rate
         val frameBytes get()=channels*(bits/8)
         fun sameMeaning(other:Header)=rate==other.rate&&channels==other.channels&&bits==other.bits&&
             frames==other.frames&&contentMd5==other.contentMd5&&metadata==other.metadata
     }
     data class Proof(val pcmSha256:String,val pcmMd5:String,val frames:Long,val rate:Int,val channels:Int,
-                     val bits:Int,val metadataSha256:String,val priorBytes:Long,val nextBytes:Long){
+                     val bits:Int,val metadataSha256:String,val priorBytes:Long,val nextBytes:Long,
+                     val priorContainer:String="flac"){
         val durationUs get()=Math.multiplyExact(frames,1_000_000L)/rate
-        fun json()=JSONObject().put("schema","nexus.flac-exact-lossless-equivalence/1")
+        fun json()=JSONObject().put("schema",if(priorContainer=="wav")"nexus.wav-flac-exact-lossless-equivalence/1" else "nexus.flac-exact-lossless-equivalence/1")
             .put("pcmSha256",pcmSha256).put("pcmMd5",pcmMd5).put("frames",frames)
             .put("sampleRate",rate).put("channels",channels).put("bits",bits)
-            .put("metadataSha256",metadataSha256).put("priorBytes",priorBytes).put("nextBytes",nextBytes)
+            .put("metadataSha256",metadataSha256).put("priorBytes",priorBytes).put("nextBytes",nextBytes).put("priorContainer",priorContainer)
     }
 
     /** FLAC byte-level metadata: compare every meaningful block verbatim.
@@ -52,6 +53,8 @@ internal object NexusFlacEditionEvidence {
             require(input.readInt()==0x664c6143){"Native FLAC required"}
             var stream:ByteArray?=null
             var last=false
+            var encoderOnlyMetadata=true
+            var commentSeen=false
             while(!last){
                 active(stop)
                 val code=input.readUnsignedByte()
@@ -65,6 +68,26 @@ internal object NexusFlacEditionEvidence {
                     require(stream==null&&length==34)
                     stream=ByteArray(length).also{input.readFully(it)}
                 }else{
+                    // Cross-container admission only: FLAC padding/codec
+                    // seek index and an empty encoder-vendor comment are
+                    // not authored recording metadata. Everything else
+                    // remains meaningful and disqualifies this narrow route.
+                    if(type==4){
+                        val start=input.filePointer
+                        val safe=if(commentSeen||length<8)false else{
+                            val vendor=Integer.toUnsignedLong(Integer.reverseBytes(input.readInt()))
+                            if(vendor>length-8L||vendor+8L!=length.toLong())false
+                            else{input.seek(start+4+vendor);input.readInt()==0}
+                        }
+                        input.seek(start);commentSeen=true
+                        if(!safe)encoderOnlyMetadata=false
+                    }else if(type==3){
+                        // This path has not independently validated every
+                        // seek point against decoded packet boundaries. A
+                        // nonempty index may alter seeking behaviour; retain
+                        // both originals rather than silently accepting it.
+                        if(length!=0)encoderOnlyMetadata=false
+                    }else if(type!=1)encoderOnlyMetadata=false
                     if(type!=1){
                         metadata.update(type.toByte());metadata.update(ByteBuffer.allocate(4).putInt(length).array())
                     }
@@ -90,7 +113,7 @@ internal object NexusFlacEditionEvidence {
             val declared=hex(info.copyOfRange(18,34))
             require(rate>0&&channels in 1..8&&bits in setOf(16,24)&&frames>0&&
                 declared.any{it!='0'}&&input.filePointer<input.length()){"Exact native FLAC stream facts unavailable"}
-            Header(rate,channels,bits,frames,declared,hex(metadata.digest()),input.filePointer)
+            Header(rate,channels,bits,frames,declared,hex(metadata.digest()),input.filePointer,encoderOnlyMetadata)
         }
     }
 
@@ -207,6 +230,50 @@ internal object NexusFlacEditionEvidence {
         }
     }
 
+    private data class Wave(val rate:Int,val channels:Int,val bits:Int,val frames:Long,val sha:String,val md5:String)
+    /** Restrict cross-container replacement to genuinely undecorated
+     * integer PCM RIFF/WAVE. No LIST/INFO, BWF, cue points, channel maps,
+     * custom chunks, floating PCM, surround reordering or hidden trailing
+     * payload can be discarded. The exact authored sample bytes are hashed,
+     * not converted or reproduced. */
+    private fun wave(file:File,stop:()->Boolean):Wave=RandomAccessFile(file,"r").use{input->
+        fun u16()=(java.lang.Short.reverseBytes(input.readShort()).toInt() and 65535)
+        fun u32()=Integer.toUnsignedLong(Integer.reverseBytes(input.readInt()))
+        require(input.length()>=44&&input.readInt()==0x52494646)
+        require(u32()==input.length()-8L&&input.readInt()==0x57415645){"Complete native RIFF/WAVE required"}
+        require(input.readInt()==0x666d7420&&u32()==16L&&u16()==1){"Exact unadorned integer PCM format required"}
+        val channels=u16();val rate=u32();val byteRate=u32();val block=u16();val bits=u16()
+        require(channels in 1..2&&rate in 1L..Int.MAX_VALUE.toLong()&&bits in setOf(16,24)&&
+            block==channels*(bits/8)&&byteRate==rate*block)
+        require(input.readInt()==0x64617461){"Additional WAV metadata or ambiguous data layout"}
+        val bytes=u32()
+        require(bytes>0&&bytes%block==0L&&bytes+(bytes and 1L)==input.length()-input.filePointer)
+        val sha=digest();val md5=digest("MD5");val chunk=ByteArray(128*1024)
+        var remaining=bytes
+        while(remaining>0){
+            active(stop)
+            val n=minOf(remaining,chunk.size.toLong()).toInt();input.readFully(chunk,0,n)
+            sha.update(chunk,0,n);md5.update(chunk,0,n);remaining-=n
+        }
+        chunk.fill(0)
+        if((bytes and 1L)!=0L)require(input.readUnsignedByte()==0)
+        require(input.read()==-1)
+        Wave(rate.toInt(),channels,bits,bytes/block,hex(sha.digest()),hex(md5.digest()))
+    }
+
+    /** Same exact canonical source/member is required by caller. Only a
+     * smaller native FLAC with exact mono/stereo PCM byte equivalence and
+     * no lost container metadata qualifies. */
+    fun waveImprovement(prior:File,next:File,stop:()->Boolean):Proof?{
+        if(next.length()<=0L||next.length()>=prior.length())return null
+        val before=wave(prior,stop);val after=header(next,stop)
+        if(!after.encoderOnlyMetadata||before.rate!=after.rate||before.channels!=after.channels||before.bits!=after.bits||
+            before.frames!=after.frames||before.md5!=after.contentMd5)return null
+        val actual=decoded(next,after,stop)
+        if(actual!=before.sha)return null
+        return Proof(actual,before.md5,before.frames,before.rate,before.channels,before.bits,after.metadata,
+            prior.length(),next.length(),"wav")
+    }
     fun improvement(prior:File,next:File,stop:()->Boolean):Proof?{
         if(next.length()<=0L||next.length()>=prior.length())return null
         val a=header(prior,stop);val b=header(next,stop)

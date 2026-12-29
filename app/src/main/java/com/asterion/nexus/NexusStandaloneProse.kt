@@ -242,9 +242,10 @@ internal object NexusStandaloneProse {
                             if(name=="noBreakHyphen"){contribute(digest,"\u2011");contribute(all,"\u2011");hasText=true}
                             if(name=="softHyphen"){contribute(digest,"\u00ad");contribute(all,"\u00ad");hasText=true}
                         }
-                        XmlPullParser.TEXT,XmlPullParser.CDSECT,XmlPullParser.ENTITY_REF->if(textDepth>=0){
+                        XmlPullParser.TEXT,XmlPullParser.CDSECT,XmlPullParser.ENTITY_REF->{
                             val value=parser.text?:incomplete("Unresolved Word text entity")
-                            contribute(digest,value);contribute(all,value);if(value.isNotBlank())hasText=true
+                            if(textDepth>=0){contribute(digest,value);contribute(all,value);if(value.isNotBlank())hasText=true}
+                            else if(body>=0&&value.isNotBlank())incomplete("Word reading text is outside its supported text runs")
                         }
                         XmlPullParser.END_TAG->{
                             if(depth==textDepth)textDepth=-1
@@ -411,9 +412,10 @@ internal object NexusStandaloneProse {
                                 }
                             }
                         }
-                        XmlPullParser.TEXT,XmlPullParser.CDSECT,XmlPullParser.ENTITY_REF->if(block>=0){
+                        XmlPullParser.TEXT,XmlPullParser.CDSECT,XmlPullParser.ENTITY_REF->{
                             val value=parser.text?:incomplete("Unresolved OpenDocument text entity")
-                            contribute(all,value);writer.write(esc(value))
+                            if(block>=0){contribute(all,value);writer.write(esc(value))}
+                            else if(body>=0&&value.isNotBlank())incomplete("OpenDocument reading text appears outside supported paragraph blocks")
                         }
                         XmlPullParser.END_TAG->{
                             if(body>=0&&ns==TX&&name=="span")writer.write("</span>")

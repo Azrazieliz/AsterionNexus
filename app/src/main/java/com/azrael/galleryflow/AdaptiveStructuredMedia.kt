@@ -46,7 +46,7 @@ internal object AdaptiveStructuredMedia {
 
     // Android's JSON reader can silently overwrite repeated object keys.
     // Check decoded names before that loss, and bound recursive parsing.
-    private fun checkShape(data:String){
+    internal fun checkShape(data:String){
         val stack=mutableListOf<MutableSet<String>?>()
         var index=0
         while(index<data.length){

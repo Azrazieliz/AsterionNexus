@@ -213,7 +213,6 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
             is JSONArray->List(raw.length()){raw.optString(it)}
             else->emptyList()
         }.map{it.substringAfterLast('/').substringAfterLast('#')}.toSet()
-        fun rows(raw:Any?):List<JSONObject> = when(raw){is JSONObject->listOf(raw);is JSONArray->List(raw.length()){raw.optJSONObject(it)}.filterNotNull();else->emptyList()}
         fun structured(row:JSONObject){
             val kind=types(row)
             val typed="Torrent" in kind||row.optString("encodingFormat").substringBefore(';').equals("application/x-bittorrent",true)||
@@ -230,10 +229,8 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
                 }
             }
         }
-        for(entity in NexusDownloadV11Web.subjects(doc)){
-            structured(entity)
-            if("ItemList" in types(entity))for(item in rows(entity.opt("itemListElement")))structured(item.optJSONObject("item")?:item)
-        }
+        for(entity in NexusDownloadV11Web.subjects(doc))structured(entity)
+        if(details)for(item in NexusDownloadV11CatalogueEvidence.observe(doc).rows)structured(item)
         for(anchor in doc.select("a[href],[data-torrent-url]")){
             val link=actualTransfer(doc,anchor)?:continue
             val label=anchor.closest(torrentCards)?.selectFirst(".title,h2,h3")?.text()?.takeIf(String::isNotBlank)
@@ -300,7 +297,8 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
             if(ready!=null)inspectCard(ready)
             else if(next!=null){
                 require(AdaptiveProviderUrl.samePublisher(source.url,next)&&GalleryListing.retainable(next)&&pagination.admitsCurrent(next))
-                val doc=NexusDownloadV11Web.publisherCataloguePage(c,source,next,stop){genericCards(it,source).isNotEmpty()}
+                val doc=NexusDownloadV11Web.publisherCataloguePage(c,source,next,stop){genericCards(it,source).isNotEmpty()||
+                    NexusDownloadV11CatalogueEvidence.observe(it).exactEmpty}
                 val cards=genericCards(doc,source)
                 val pageKey=key(next)
                 val explicit=transient&&AdaptiveProviderUrl.sameSelection(source.url,next)
@@ -316,16 +314,17 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
                 val following=continuation.address
                 val opaqueKey=following?.takeUnless{pagination.knownSuccessor(next,it)}?.let{pagination.observedKey(next,it)}
                 // An unrecognized or empty listing is never complete.
-                val declared=doc.select("[data-total-torrents]").filter{it.closest(excluded)==null}
-                    .mapNotNull{it.attr("data-total-torrents").toLongOrNull()}.distinct()
+                val evidence=NexusDownloadV11CatalogueEvidence.observe(doc)
+                val declared=(doc.select("[data-total-torrents]").filter{it.closest(excluded)==null}
+                    .mapNotNull{it.attr("data-total-torrents").toLongOrNull()?.takeIf{n->n>=0L}}+evidence.counts).distinct()
                 val count=state.optLong("declaredTotal",-1L).takeIf{it>=0}
-                if(declared.size>1||declared.singleOrNull()?.let{count!=null&&it!=count}==true)state.put("totalConflict",true)
+                if(evidence.contradictory||declared.size>1||declared.singleOrNull()?.let{count!=null&&it!=count}==true)state.put("totalConflict",true)
                 if(count==null&&declared.size==1)state.put("declaredTotal",declared.single())
                 val exactCount=!state.optBoolean("totalConflict")&&state.optLong("declaredTotal",-1L)==ledger.observedCount
                 listingBlocked=repeat||continuation.blocked||cards.isEmpty()&&!exactCount||
                     following!=null&&(!(pagination.knownSuccessor(next,following)||opaqueKey!=null)||ledger.has("visitedPages",key(following)))||
                     following==null&&!(continuation.explicitEnd||exactCount||scope!=NexusDownloadV11Contract.Scope.HISTORY)&&!explicit||
-                    following==null&&state.has("declaredTotal")&&!exactCount
+                    following==null&&(state.optBoolean("totalConflict")||state.has("declaredTotal")&&!exactCount)
                 if(!listingBlocked){
                     ledger.remember("visitedPages",pageKey);state.put("next",following?:JSONObject.NULL)
                     if(following!=null&&opaqueKey!=null)state.put("publisherCursorKey",opaqueKey)

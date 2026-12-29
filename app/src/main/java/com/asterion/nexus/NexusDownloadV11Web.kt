@@ -85,11 +85,7 @@ internal object NexusDownloadV11Web : Adapter {
      * template is invented. Conflicting DOM or structured next links
      * leave coverage unresolved. */
     private fun typedNextDeclarations(doc:Document):List<String>{
-        val selected=structured(doc).filter{row->
-            val rowTypes=types(row)
-            rowTypes.any{it in setOf("ItemList","CollectionPage","ItemPage","WebPage","ImageGallery")}&&
-                subject(row)?.let{stable(doc.location(),it)}?.let{AdaptiveProviderUrl.sameSelection(doc.location(),it)}==true
-        }.flatMap{listOf(it)+objects(it.opt("mainEntity"))}
+        val selected=NexusDownloadV11CatalogueEvidence.observe(doc).navigationEntities
         return selected.flatMap{row->
             val raw=row.opt("nextPage")
             when(raw){
@@ -278,16 +274,13 @@ internal object NexusDownloadV11Web : Adapter {
     private fun cards(doc:Document,source:Source,r:JSONObject):List<Card>{
         val seen=linkedMapOf<String,Card>()
         fun add(url:String?,title:String?,id:String?=null,cover:String?=null){
+            if(url==null||'#' in url)return
             val exact=stable(doc.location(),url)?.takeIf{samePublisher(source.url,it)&&it!=doc.location()}?:return
             val row=Card(exact,title?.trim()?.takeIf(String::isNotBlank)?:pathLeaf(exact),id?.takeIf(String::isNotBlank),stable(doc.location(),cover))
             val old=seen[exact];if(old==null||old.title.isBlank())seen[exact]=row
         }
-        for(node in structured(doc).filter{"ItemList" in types(it)}){
-            for(item in objects(node.opt("itemListElement"))){
-                val data=item.optJSONObject("item")?:item
-                add(subject(data)?:opt(item,"url"),opt(data,"name")?:opt(item,"name"),opt(data,"identifier"),opt(data,"thumbnailUrl"))
-            }
-        }
+        for(row in NexusDownloadV11CatalogueEvidence.observe(doc).rows)
+            add(subject(row),opt(row,"name"),opt(row,"identifier"),opt(row,"thumbnailUrl"))
         val selector=opt(r,"entrySelector")?:"a[rel~=bookmark],a[itemprop=url],article a[itemprop=mainEntityOfPage]"
         for(element in doc.select(selector)){
             if(element.closest(excludedSelector)!=null)continue
@@ -297,9 +290,7 @@ internal object NexusDownloadV11Web : Adapter {
         }
         return seen.values.toList()
     }
-    private fun declaredCatalogueCounts(doc:Document)=structured(doc).filter{"ItemList" in types(it)}.mapNotNull{
-        opt(it,"numberOfItems")?.toLongOrNull()?.takeIf{n->n>=0}
-    }.distinct()
+    private fun declaredCatalogueCounts(doc:Document)=NexusDownloadV11CatalogueEvidence.observe(doc).counts
 
     private data class Supplement(val catalog:AdaptiveCatalog?,val unresolved:Boolean)
     private fun supplement(context:Context,source:Source,address:String,root:String,doc:Document,
@@ -1013,7 +1004,7 @@ internal object NexusDownloadV11Web : Adapter {
             val observedPage=page(context,source,address,stop){observed->
                 if(exactSelection!=null)members(observed,r,subjects(observed)).isNotEmpty()
                 else cards(observed,source,r).isNotEmpty()||members(observed,r,subjects(observed)).isNotEmpty()||
-                    structured(observed).any{"ItemList" in types(it)&&opt(it,"numberOfItems")=="0"}||
+                    NexusDownloadV11CatalogueEvidence.observe(observed).exactEmpty||
                     NexusDownloadV11Rendered.positiveEvidence(observed)
             }
             val doc=if(exactSelection==null&&opt(r,"nextSelector")==null)improvePagination(context,source,observedPage,r,true,stop,pagination)else observedPage
@@ -1023,7 +1014,7 @@ internal object NexusDownloadV11Web : Adapter {
                 // A selected media page is one work, not a subscription.
                 found=listOf(Card(address,doc.title().ifBlank{source.title}))
                 learnedNext=AdaptiveProviderEngine.Continuation(explicitEnd=true)
-            }else if(found.isEmpty()&&structured(doc).any{"ItemList" in types(it)&&opt(it,"numberOfItems")=="0"}){
+            }else if(found.isEmpty()&&NexusDownloadV11CatalogueEvidence.observe(doc).exactEmpty){
                 learnedNext=AdaptiveProviderEngine.Continuation(explicitEnd=true)
             }else if(found.isEmpty()){
                 // Reuse the established adaptive parser/verification
@@ -1065,7 +1056,7 @@ internal object NexusDownloadV11Web : Adapter {
             val pageKey=digest(address)
             val repeatedPage=ledger.has("visitedPages",pageKey)
             val observedCounts=declaredCatalogueCounts(doc)
-            if(observedCounts.size>1)totalConflict=true
+            if(observedCounts.size>1||NexusDownloadV11CatalogueEvidence.observe(doc).contradictory)totalConflict=true
             else observedCounts.singleOrNull()?.let{total->
                 if(declaredTotal!=null&&declaredTotal!=total)totalConflict=true else declaredTotal=total
             }
@@ -1102,8 +1093,8 @@ internal object NexusDownloadV11Web : Adapter {
                 val terminal=exactSelection!=null||next.explicitEnd||completeCount||r.optBoolean("completeHistory")||
                     scope!=Scope.HISTORY
                 if(following==null&&!terminal)listingBlocked=true
-                if(scope==Scope.HISTORY&&exactSelection==null&&following==null&&declaredTotal!=null&&
-                    ledger.observedCount!=declaredTotal)listingBlocked=true
+                if(scope==Scope.HISTORY&&exactSelection==null&&following==null&&
+                    (totalConflict||declaredTotal!=null&&ledger.observedCount!=declaredTotal))listingBlocked=true
                 if(!listingBlocked){
                     ledger.remember("visitedPages",pageKey)
                     ledger.remember("seen",signature)

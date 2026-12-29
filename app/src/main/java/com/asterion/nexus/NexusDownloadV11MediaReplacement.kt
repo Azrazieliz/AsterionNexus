@@ -20,6 +20,7 @@ internal object NexusDownloadV11MediaReplacement {
     private val videoModules=setOf("Artworks","Cosplays","Porn","Hentai")
     private val eligibleModules=videoModules+"Audio"
     private val flacMime=setOf("audio/flac","audio/x-flac")
+    private val waveMime=setOf("audio/wav","audio/x-wav","audio/wave","audio/vnd.wave")
     private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Media edition paused")}
     private fun digest(s:String)=MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString(""){"%02x".format(it)}
     private fun root(c:Context,module:String)=File(c.noBackupFilesDir,"nexus-media-edition/"+digest(module)).canonicalFile.also{require(it.isDirectory||it.mkdirs()||it.isDirectory)}
@@ -36,7 +37,7 @@ internal object NexusDownloadV11MediaReplacement {
         val output=raw.copy(metadata=clean.toString())
         val raster=w.module in setOf("Artworks","Cosplays")&&w.members.singleOrNull()?.mime=="image/png"&&output.mime=="image/png"
         val video=w.module in videoModules&&w.members.singleOrNull()?.mime?.startsWith("video/")==true&&output.mime=="video/mp4"
-        val audio=w.module=="Audio"&&w.members.singleOrNull()?.mime in flacMime&&output.mime in flacMime
+        val audio=w.module=="Audio"&&w.members.singleOrNull()?.mime in (flacMime+waveMime)&&output.mime in flacMime
         if(w.module !in eligibleModules||w.module!=output.module||!w.completeInventory||w.members.size!=1||output.memberIds!=listOf(w.members.single().id)||
             (!video&&!raster&&!audio)||w.kind.lowercase() in setOf("preview","trailer","sample","thumbnail","excerpt","unknown","descriptor-pending"))return output
         require(sha.matches(Regex("[0-9a-f]{64}"))&&output.file.length()>0)
@@ -57,11 +58,12 @@ internal object NexusDownloadV11MediaReplacement {
             val priorWork=store.work(oldWork)?:return prepared
             if(!store.comparablePublisherMedia(priorWork,w)||priorWork.members.single().id!=oldMember)return prepared
         }
-        if(!old.receipt.path.endsWith("."+extension,true))return prepared.copy(metadata=meta.put("mediaEditionHold","Unsupported predecessor container for exact track proof").toString())
+        val wavePrior=audio&&old.receipt.path.endsWith(".wav",true)
+        if(!wavePrior&&!old.receipt.path.endsWith("."+extension,true))return prepared.copy(metadata=meta.put("mediaEditionHold","Unsupported predecessor container for exact track proof").toString())
         val key=digest(w.id+"\n"+member.id+"\n"+w.edition+"\n"+sha)
         fun bound()=prepared.copy(metadata=meta.put("mediaEarlierSha",old.receipt.sha256).put("mediaEarlierWork",oldWork).put("mediaEarlierMember",oldMember).put("mediaReplacementJournal",key).toString())
         if(read(c,w.module,key)!=null)return bound()
-        val file=File(dir,"media-prior-"+old.receipt.sha256+"."+extension).canonicalFile;require(file.parentFile==dir.canonicalFile)
+        val file=File(dir,"media-prior-"+old.receipt.sha256+"."+(if(wavePrior)"wav" else extension)).canonicalFile;require(file.parentFile==dir.canonicalFile)
         try{
             active(stop)
             if(raster){
@@ -87,12 +89,14 @@ internal object NexusDownloadV11MediaReplacement {
                 if(oldWork!=w.id||oldMember!=member.id||output.file.length()>=old.receipt.bytes)
                     return prepared.copy(metadata=meta.put("mediaEditionHold","No exact same-member lossless storage improvement").toString())
                 NexusDownloadV11Publication.restore(c,old.receipt,file,stop)
-                val proof=NexusFlacEditionEvidence.improvement(file,output.file,stop)
-                    ?:return prepared.copy(metadata=meta.put("mediaEditionHold","No exact decoded FLAC and metadata-preserving improvement").toString())
+                val proof=(if(wavePrior)NexusFlacEditionEvidence.waveImprovement(file,output.file,stop)
+                    else NexusFlacEditionEvidence.improvement(file,output.file,stop))
+                    ?:return prepared.copy(metadata=meta.put("mediaEditionHold","No exact decoded PCM and metadata-preserving improvement").toString())
                 val row=JSONObject().put("state","prepared").put("module",w.module).put("work",w.id).put("member",member.id).put("source",w.sourceId)
                     .put("identity",w.identity).put("edition",w.edition).put("oldWork",oldWork).put("oldMember",oldMember)
                     .put("old",receipt(old.receipt)).put("newSha",sha).put("newBytes",output.file.length())
-                    .put("method","same-member-exact-flac-pcm-and-metadata-smaller-original/1")
+                    .put("method",if(wavePrior)"same-member-exact-wav-flac-pcm-and-metadata-smaller-original/1"
+                        else "same-member-exact-flac-pcm-and-metadata-smaller-original/1")
                     .put("durationUs",proof.durationUs).put("losslessAudio",proof.json())
                 save(c,w.module,key,row);return bound()
             }
@@ -189,7 +193,8 @@ internal object NexusDownloadV11MediaReplacement {
                 if(NexusRounderPlaybackActivity.editionPlayerActive())return@withFolderLocks
                 val preserved=if(j.optBoolean("raster"))reg.preserveRasterEditionState(old.account,old.remoteId,next.remoteId,old.sha256,next.sha256,revision,newPin.qualifiedRevision(),key)
                     else reg.preserveMediaEditionState(old.account,old.remoteId,next.remoteId,old.sha256,next.sha256,revision,newPin.qualifiedRevision(),j.getLong("durationUs"),key,
-                        j.has("losslessAudio"))
+                        j.has("losslessAudio"),j.optString("method")=="same-member-exact-wav-flac-pcm-and-metadata-smaller-original/1"&&
+                            j.optJSONObject("losslessAudio")?.optString("priorContainer")=="wav")
                 if(!preserved){
                     if(step==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD){j.put("state","held").put("reason","Ambiguous retained playback/track selection or related original");save(c,module,key,j)}
                     return@withFolderLocks

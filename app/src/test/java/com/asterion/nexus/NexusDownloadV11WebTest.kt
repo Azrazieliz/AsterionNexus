@@ -145,4 +145,26 @@ class NexusDownloadV11WebTest {
         assertTrue(initial.knownSuccessor(root,"$root&page=2"))
     }
 
+    @Test fun selectedListPointerKeepsActualRosterAndIgnoresUnrelatedCounts(){
+        val root="https://publisher.example.org/catalogue"
+        val doc=Jsoup.parse("""<script type="application/ld+json">{"@graph":[
+            {"@type":"CollectionPage","url":"$root","@id":"#page","mainEntity":{"@id":"#selected"}},
+            {"@type":"ItemList","@id":"#selected","numberOfItems":7,"itemListElement":[{"@type":"ListItem","item":{"@id":"#one"}}]},
+            {"@type":"CreativeWork","@id":"#one","url":"https://publisher.example.org/work/one","name":"Selected"},
+            {"@type":"ItemList","url":"https://publisher.example.org/recommended","numberOfItems":0,
+                "itemListElement":[{"url":"https://publisher.example.org/work/other"}]}]}</script>
+            <aside><script type="application/ld+json">{"@type":"ItemList","numberOfItems":0}</script></aside>""",root)
+        val actual=NexusDownloadV11CatalogueEvidence.observe(doc)
+        assertTrue(actual.scoped)
+        assertEquals(setOf(7L),actual.counts)
+        assertEquals(listOf("https://publisher.example.org/work/one"),actual.rows.map{it.getString("url")})
+        assertFalse(actual.exactEmpty)
+        val unbound=NexusDownloadV11CatalogueEvidence.observe(Jsoup.parse("""<script type="application/ld+json">{"@type":"ItemList","numberOfItems":1,
+            "itemListElement":["https://publisher.example.org/work/one"]}</script>""",root))
+        assertEquals(1,unbound.rows.size);assertFalse(unbound.scoped);assertTrue(unbound.counts.isEmpty());assertFalse(unbound.exactEmpty)
+        val foreign=NexusDownloadV11CatalogueEvidence.observe(Jsoup.parse("""<script type="application/ld+json">{"@type":"ItemList",
+            "url":"https://publisher.example.org/recommended","numberOfItems":0}</script>""",root))
+        assertTrue(foreign.counts.isEmpty());assertFalse(foreign.exactEmpty);assertTrue(foreign.rows.isEmpty())
+    }
+
 }

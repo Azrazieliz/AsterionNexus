@@ -3452,6 +3452,12 @@ public final class NexusRegistry {
     boolean preserveMediaEditionState(String account,long oldId,long newId,String oldSha,String newSha,
             com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,
             long durationUs,String operation,boolean exactLosslessAudio){
+        return preserveMediaEditionState(account,oldId,newId,oldSha,newSha,oldRev,newRev,durationUs,operation,exactLosslessAudio,false);
+    }
+    boolean preserveMediaEditionState(String account,long oldId,long newId,String oldSha,String newSha,
+            com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,
+            long durationUs,String operation,boolean exactLosslessAudio,boolean exactWaveFlac){
+        if(exactWaveFlac&&!exactLosslessAudio)return false;
         requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
         if(oldSha.equals(newSha)||oldId==newId||durationUs<=0)return false;
         RemoteLocation oldRemote=remote(account,oldId),newRemote=remote(account,newId);
@@ -3461,7 +3467,8 @@ public final class NexusRegistry {
         Item after=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+newId);
         if(before==null||after==null)return false;
         if(exactLosslessAudio){
-            if(!java.util.Set.of("audio/flac","audio/x-flac").contains(before.mime)||
+            if(!(exactWaveFlac?java.util.Set.of("audio/wav","audio/x-wav","audio/wave","audio/vnd.wave"):
+                 java.util.Set.of("audio/flac","audio/x-flac")).contains(before.mime)||
                !java.util.Set.of("audio/flac","audio/x-flac").contains(after.mime))return false;
         }else if(!before.mime.startsWith("video/")||!after.mime.startsWith("video/"))return false;
         String oldCloud=NexusPlaybackHistory.cloudIdentity(account,Long.toString(oldId),oldRev.size,oldRev.modified/1000L);
@@ -3492,7 +3499,7 @@ public final class NexusRegistry {
                 while(c.moveToNext()){
                     if(!NexusPlaybackHistory.sameCloudRevision(c.getString(0),oldCloud)||Math.abs(c.getLong(2)-durationUs/1000L)>1L)return false;
                     if(exists(db,"SELECT 1 FROM cloud_progress WHERE scope=? AND kind='watch' AND identity=? AND (position<>? OR total<>?)",account,newCloud,Long.toString(c.getLong(1)),Long.toString(c.getLong(2))))return false;
-                    db.execSQL("INSERT OR IGNORE INTO cloud_progress(scope,kind,identity,uri,mime,name,position,total,updated_at,source_bytes,source_modified,remaining_scroll) SELECT scope,kind,?,?,mime,?,position,total,updated_at,?,?,0 FROM cloud_progress WHERE scope=? AND kind='watch' AND identity=?",new Object[]{newCloud,newUri,after.displayName,newRev.size,newRev.modified,account,c.getString(0)});
+                    db.execSQL("INSERT OR IGNORE INTO cloud_progress(scope,kind,identity,uri,mime,name,position,total,updated_at,source_bytes,source_modified,remaining_scroll) SELECT scope,kind,?,?,?,?,position,total,updated_at,?,?,0 FROM cloud_progress WHERE scope=? AND kind='watch' AND identity=?",new Object[]{newCloud,newUri,after.mime,after.displayName,newRev.size,newRev.modified,account,c.getString(0)});
                 }
             }
             // Media3 track-choice fingerprints include runtime group labels.
