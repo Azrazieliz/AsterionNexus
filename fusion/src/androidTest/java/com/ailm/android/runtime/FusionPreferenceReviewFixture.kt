@@ -14,11 +14,6 @@ object FusionPreferenceReviewFixture {
                 .putFloat("sum_ZZ99",0f).commit())
             LocalDatabase(context,name).use { fixture ->
                 fixture.writableDatabase.transaction {
-                    // Same-version repair: an existing v20 without the new column.
-                    execSQL("ALTER TABLE fusion_low_rating_kept RENAME TO unused_empty_kept")
-                    execSQL("""CREATE TABLE fusion_low_rating_kept(
-                        image_id INTEGER PRIMARY KEY REFERENCES images(image_id) ON DELETE CASCADE,
-                        rating_source TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100))""")
                     execSQL("INSERT INTO library_folders(folder_uri,enabled,added_at_ms) VALUES('disabled',0,1)")
                     for(id in 1..13) {
                         val root=if(id==3)"disabled" else "enabled"
@@ -43,10 +38,10 @@ object FusionPreferenceReviewFixture {
                                 confidence,source,added_at_ms) VALUES(?,'ZZ99',?,0.97,'ai',10)""",
                                 arrayOf(id,if(id==5)"character_reference" else "character_observed"))
                         } else execSQL("""UPDATE fusion_image_profiles SET rating=?,
-                            metadata_json='{"precision_overall_set":true}' WHERE image_id=?""",
-                            arrayOf(if(id==1)0 else 20,id))
+                            metadata_json='{"precision_overall_set":true,"precision_overall_scale":"${PersonalRating.SCHEMA}","precision_overall_updated_at_ms":10}' WHERE image_id=?""",
+                            arrayOf(if(id==1)-100 else -60,id))
                     }
-                    execSQL("INSERT INTO fusion_low_rating_kept VALUES(6,'manual',12),(7,'unknown',20)")
+                    execSQL("INSERT INTO fusion_low_rating_kept(image_id,rating_source,score) VALUES(6,'manual',-76),(7,'unknown',-60)")
                     check(FusionResolutionStore(fixture).upsertImageFingerprint(4,"a".repeat(64),"",10,10,99L,9L){true})
                 }
             }
@@ -56,45 +51,36 @@ object FusionPreferenceReviewFixture {
                 val review=FusionPreferenceReview(fixture,ArtworkPreferenceLearning(prefs)){edition}
                 @Suppress("UNCHECKED_CAST")
                 fun rows(kept:Boolean=false,after:Int=0,limit:Int=12)=
-                    review.page(25,after,limit,kept,null)["suggestions"] as List<Map<String,Any>>
-                check(rows().map{it["image_id"]}==listOf(1,6,8))
-                val learned=rows().last()
-                check(learned["rating_source"]=="automatic")
+                    review.page(PersonalRating.DEFAULT_LOW,after,limit,kept,null)["suggestions"] as List<Map<String,Any>>
+                // Technical analysis is not an implicit personal rating.
+                check(rows().map{it["image_id"]}==listOf(1,6))
                 edition=CoreOwnerArtworkAnalysis.Selection.Selected(CoreOwnerArtworkAnalysis.Ref("d".repeat(64),2L))
                 check(rows().map{it["image_id"]}==listOf(1,6))
-                check(runCatching{review.decide(learned)}.isFailure)
                 edition=CoreOwnerArtworkAnalysis.Selection.Held
                 check(rows().map{it["image_id"]}==listOf(1,6))
-                check(runCatching{review.decide(learned)}.isFailure)
                 edition=CoreOwnerArtworkAnalysis.Selection.Unselected
-                check(rows().map{it["image_id"]}==listOf(1,6,8))
-                db.execSQL("UPDATE fusion_automation_state SET needs_review=1 WHERE image_id=8")
-                check(runCatching { review.decide(learned) }.isFailure)
-                check(rows().map{it["image_id"]}==listOf(1,6))
-                db.execSQL("UPDATE fusion_automation_state SET needs_review=0 WHERE image_id=8")
-                check(rows(limit=1).single()["effective_score"]==0)
+                check(rows(limit=1).single()["effective_score"]==-100)
                 check(rows(after=1,limit=1).single()["image_id"]==6)
                 check(rows(true).isEmpty())
-                // Current suggested scores take precedence over older residuals,
-                // but cannot replace an owner's explicit rating. Boundary 25
-                // and missing predictions never become low-rated candidates.
+                // Current independently supported estimates remain distinct
+                // from technical quality and actual owner decisions.
                 var predictionRevision=1L
-                var currentScore=18
+                var currentScore=-64
                 var newer:CoreOwnerArtworkAnalysis.Selection=CoreOwnerArtworkAnalysis.Selection.Selected(
                     CoreOwnerArtworkAnalysis.Ref("d".repeat(64),2L))
                 var sharedOwner:CorePreferenceEvidence.OwnerJudgement?=null
                 val currentReview=FusionPreferenceReview(fixture,ArtworkPreferenceLearning(prefs),
                     retainedSuggestion={_,id,_,_->when(id){
-                        5->FusionPreferenceReview.Suggested(25,"Current suggestion: 25/100",50,30,1,0.0,"boundary")
+                        5->FusionPreferenceReview.Suggested(PersonalRating.DEFAULT_LOW,"Current suggestion: -50/100",50,30,1,0.0,"boundary")
                         8->FusionPreferenceReview.Suggested(currentScore,"Current suggestion: $currentScore/100",50,30,1,0.0,"current:$predictionRevision")
                         else->null
                     }},suggestionRevision={predictionRevision.toString()},selectedEdition={newer},
                     retainedOwnerJudgement={_,id,_->if(id==8)sharedOwner else null})
                 @Suppress("UNCHECKED_CAST")
-                fun currentRows()=currentReview.page(25,0,12,false,null)["suggestions"] as List<Map<String,Any>>
+                fun currentRows()=currentReview.page(PersonalRating.DEFAULT_LOW,0,12,false,null)["suggestions"] as List<Map<String,Any>>
                 check(currentRows().map{it["image_id"]}==listOf(1,6,8))
                 val suggested=currentRows().last()
-                check(suggested["effective_score"]==18 && suggested["rating_source"]=="automatic")
+                check(suggested["effective_score"]==-64 && suggested["rating_source"]=="automatic")
                 check(currentReview.checkedDeletionImageId(suggested)==8)
                 // A manual judgement from the exact Library source beats a
                 // low predicted value before Core adopts it. The score zero
@@ -102,19 +88,24 @@ object FusionPreferenceReviewFixture {
                 sharedOwner=CorePreferenceEvidence.OwnerJudgement(78,100L)
                 check(currentRows().map{it["image_id"]}==listOf(1,6))
                 sharedOwner=CorePreferenceEvidence.OwnerJudgement(0,200L)
-                check(currentRows().last()["effective_score"]==0&&currentRows().last()["rating_source"]=="manual")
-                // A newer explicit Core clear cannot resurrect the older
-                // Registry opinion. The independent current prediction may
-                // still be presented as a suggestion, never a manual vote.
+                check(currentRows().map{it["image_id"]}==listOf(1,6)) // neutral is explicit, not low
+                sharedOwner=CorePreferenceEvidence.OwnerJudgement(-100,201L)
+                check(currentRows().last()["effective_score"]==-100&&currentRows().last()["rating_source"]=="manual")
+                // A stale imported unsigned clear has no signed authority.
                 db.execSQL("""UPDATE fusion_image_profiles SET metadata_json='{"precision_overall_set":false,"precision_overall_updated_at_ms":300}' WHERE image_id=8""")
-                check(currentRows().last()["effective_score"]==18&&currentRows().last()["rating_source"]=="automatic")
+                check(currentRows().last()["effective_score"]==-100&&currentRows().last()["rating_source"]=="manual")
+                // A newer genuine signed clear does supersede the old judgement.
+                db.execSQL("""UPDATE fusion_image_profiles SET metadata_json='{"precision_overall_set":false,"precision_overall_scale":"${PersonalRating.SCHEMA}","precision_overall_updated_at_ms":301}' WHERE image_id=8""")
+                check(currentRows().last()["effective_score"]==-64&&currentRows().last()["rating_source"]=="automatic")
                 sharedOwner=null
                 currentScore=70;predictionRevision++
                 newer=CoreOwnerArtworkAnalysis.Selection.Unselected
                 check(currentRows().map{it["image_id"]}==listOf(1,6))
                 check(runCatching{currentReview.checkedDeletionImageId(suggested)}.isFailure)
                 currentScore=0;predictionRevision++
-                check(currentRows().last()["effective_score"]==0)
+                check(currentRows().map{it["image_id"]}==listOf(1,6))
+                currentScore=-80;predictionRevision++
+                check(currentRows().last()["effective_score"]==-80)
 
                 val first=rows().first()
                 db.execSQL("UPDATE images SET active=0 WHERE image_id=1")
@@ -133,7 +124,7 @@ object FusionPreferenceReviewFixture {
                 check(supersede["supersedes"]==true && review.decide(supersede))
                 check(!review.decide(rows(true).single()))
                 check(db.rawQuery("""SELECT 1 FROM fusion_low_rating_kept WHERE image_id=6 AND
-                    source_key IS NULL AND rating_source='manual' AND score=12""",null).use { it.moveToFirst() })
+                    source_key IS NULL AND rating_source='manual' AND score=-76""",null).use { it.moveToFirst() })
                 check(db.rawQuery("SELECT 1 FROM fusion_low_rating_kept WHERE image_id=7 AND rating_source='unknown'",
                     null).use { it.moveToFirst() })
                 check(db.rawQuery("SELECT count(*) FROM images",null).use { it.moveToFirst() && it.getInt(0)==13 })

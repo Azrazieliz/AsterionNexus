@@ -529,7 +529,7 @@ class LibraryAutomationWorker(
             val libraryCopies=if(!coolingDown&&catalogueHold.isEmpty()&&safeForeground(
                 (duplicateProgress["automation_processed"] as? Number)?.toInt()?:0,
                 (duplicateProgress["automation_total"] as? Number)?.toInt()?:0,
-                "Checking verified exact copies",generation))try{
+                "Checking exact copies and admitted video-frame observations",generation))try{
                 runInterruptible(Dispatchers.IO){
                     StandaloneRuntime.discoverNexusLibraryDuplicates(generation,checkedAccounts){
                         isStopped||!StandaloneRuntime.automationRunIsCurrent(generation)
@@ -537,7 +537,7 @@ class LibraryAutomationWorker(
                 }
             }catch(cancelled:CancellationException){throw cancelled}
             catch(failure:Exception){
-                Log.w("AsterionAutomation","Library exact-copy discovery deferred",failure)
+                Log.w("AsterionAutomation","Independent Library media maintenance deferred",failure)
                 StandaloneRuntime.LibraryDuplicateSlice(false,System.currentTimeMillis()+15*60_000L)
             }else StandaloneRuntime.LibraryDuplicateSlice(false)
             if (!StandaloneRuntime.automationRunIsCurrent(generation)||isStopped) return Result.success()
@@ -569,7 +569,7 @@ class LibraryAutomationWorker(
                         delayMs=if(moreRatingHistory)0L else catalogueDelay())
                 }
                 if(libraryCopies.more){
-                    return continuePass(generation,forceAll,"Library exact-copy discovery will continue independently of Analysis.")
+                    return continuePass(generation,forceAll,"Library exact-copy and admitted frame observation work will continue.")
                 }
                 return holdForReadiness(afterCatalogue, imageDecision)
             }
@@ -723,7 +723,7 @@ class LibraryAutomationWorker(
                         delayMs=catalogueDelay())
                 }
                 if(libraryCopies.more){
-                    return continuePass(generation,forceAll,"Continuing verified Library exact-copy discovery.")
+                    return continuePass(generation,forceAll,"Continuing verified Library copies and scoped video observations.")
                 }
                 if (!cataloguePrepared && checkedAccounts != null) {
                     // The verified subset is exhausted, not the Library.

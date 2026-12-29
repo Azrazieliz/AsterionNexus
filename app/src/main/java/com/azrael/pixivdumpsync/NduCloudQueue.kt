@@ -16,7 +16,7 @@ import com.openlocal.office.core.FgFilenameSearch
  * account-bound readback receipt. Pause and cancellation retain all evidence.
  */
 class NduCloudQueue(context: Context) :
-    SQLiteOpenHelper(context,"nocturne_ndus_queue.db",null,12) {
+    SQLiteOpenHelper(context,"nocturne_ndus_queue.db",null,13) {
     private val app=context.applicationContext
     data class Job(val category:String,val name:String,val uri:String,
                    val attempts:Int,val state:String,val accountScope:String="",val destination:String?=null,
@@ -37,6 +37,7 @@ class NduCloudQueue(context: Context) :
         installPhoneApprovals(db)
         installTransferObservations(db)
         installEditionBinding(db)
+        installCatalogueReplay(db)
     }
     private fun createBase(db:SQLiteDatabase) {
         db.execSQL("""CREATE TABLE jobs(
@@ -59,12 +60,25 @@ class NduCloudQueue(context: Context) :
         db.execSQL("CREATE INDEX jobs_scope_state ON jobs(account_scope,state,retry_after)")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-        check(oldVersion in 1..11&&newVersion==12){"Unsupported upload ledger migration"}
+        check(oldVersion in 1..12&&newVersion==13){"Unsupported upload ledger migration"}
         if(oldVersion<8)upgradeToEight(db,oldVersion)
         if(oldVersion<9)installHistory(db)
         if(oldVersion<10)installPhoneApprovals(db)
         if(oldVersion<11)installTransferObservations(db)
-        installEditionBinding(db)
+        if(oldVersion<12)installEditionBinding(db)
+        installCatalogueReplay(db)
+    }
+    private fun installCatalogueReplay(db:SQLiteDatabase){
+        // The exact receipt is already stored on the job. A separate
+        // pending bit is only an incremental catalogue obligation and
+        // never affects upload authority or receipt acceptance.
+        db.execSQL("ALTER TABLE jobs ADD COLUMN catalogue_pending INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE jobs ADD COLUMN catalogue_retry_at INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("CREATE INDEX jobs_catalogue_replay ON jobs(account_scope,catalogue_pending,catalogue_retry_at)")
+        // Historical rows have no reliable knowledge of whether their
+        // earlier catalogue observation committed. Preserve normal durable
+        // incremental index recovery rather than gratuitously rescanning
+        // every old completed publication.
     }
     /** A SHA names bytes, not a particular accepted edition. Keep existing
      * receipts intact and never infer an edition location during migration. */
@@ -427,7 +441,8 @@ class NduCloudQueue(context: Context) :
             if(changed!=1)return false
             val current=where+" AND authority_generation=?"
             val bound=args+job.authority.toString()
-            val accepted=if(allowCompletion&&phoneLeaseCurrent(job))db.update("jobs",ContentValues().apply{put("state","VERIFIED");put("retry_after",0L);putNull("last_error")},
+            val accepted=if(allowCompletion&&phoneLeaseCurrent(job))db.update("jobs",ContentValues().apply{put("state","VERIFIED");put("retry_after",0L);putNull("last_error")
+                if(app.packageName.startsWith("com.asterion.nexus")){put("catalogue_pending",1);put("catalogue_retry_at",0L)}},
                 current+" AND state IN ('PENDING','VERIFY_PENDING','VERIFIED')",bound)==1
             else{
                 db.update("jobs",ContentValues().apply{
@@ -472,6 +487,7 @@ class NduCloudQueue(context: Context) :
         // an explicit pause/cancel committed while that request was running.
         val completed=if(allowCompletion&&phoneLeaseCurrent(job))db.update("jobs",ContentValues().apply{
             put("state","VERIFIED");put("retry_after",0L);putNull("last_error")
+            if(app.packageName.startsWith("com.asterion.nexus")){put("catalogue_pending",1);put("catalogue_retry_at",0L)}
         },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND authority_generation=? AND state IN ('PENDING','VERIFY_PENDING','VERIFIED')"+ELIGIBLE_PUBLICATION,
             worker(job))==1
         else{
@@ -696,6 +712,32 @@ class NduCloudQueue(context: Context) :
     fun stateFor(category:String,uri:String):String?=readableDatabase.rawQuery(
         "SELECT state FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND account_scope<>'' LIMIT 1",
         arrayOf(category,uri,NduSettings.accountScope(app))).use{c->if(c.moveToFirst())c.getString(0)else null}
+    internal data class CatalogueReplay(val scope:String,val category:String,val uri:String,val obligation:String,val receipt:NduRemoteReceipt)
+    internal fun pendingCatalogue(scope:String,limit:Int):List<CatalogueReplay>{
+        require(limit in 1..64)
+        return readableDatabase.rawQuery("SELECT category,content_uri,obligation_key,remote_path,remote_size,remote_fs_id,remote_md5,verified_at,remote_sha256,readback_at FROM jobs "+
+            "WHERE account_scope=? AND catalogue_pending=1 AND catalogue_retry_at<=? AND state='VERIFIED' AND NOT ("+invalidReceipt("")+") ORDER BY catalogue_retry_at,rowid LIMIT ?",
+            arrayOf(scope,System.currentTimeMillis().toString(),limit.toString())).use{c->
+            buildList{while(c.moveToNext())add(CatalogueReplay(scope,c.getString(0),c.getString(1),c.getString(2),
+                NduRemoteReceipt(c.getString(3),c.getLong(4),c.getLong(5),c.getString(6),c.getLong(7),
+                    readbackSha256=c.getString(8),readbackAt=c.getLong(9))))}
+        }
+    }
+    private fun catalogueWhere()="account_scope=? AND category=? AND content_uri=? AND obligation_key=? AND state='VERIFIED' AND catalogue_pending=1 "+
+        "AND remote_path=? AND remote_fs_id=? AND remote_size=? AND remote_md5=? AND remote_sha256=? AND readback_at=?"
+    private fun catalogueArgs(r:CatalogueReplay)=arrayOf(r.scope,r.category,r.uri,r.obligation,r.receipt.path,r.receipt.fsId.toString(),
+        r.receipt.size.toString(),checkNotNull(r.receipt.remoteMd5),checkNotNull(r.receipt.readbackSha256),r.receipt.readbackAt.toString())
+    internal fun catalogueCurrent(r:CatalogueReplay):Boolean=readableDatabase.rawQuery(
+        "SELECT 1 FROM jobs WHERE "+catalogueWhere(),catalogueArgs(r)).use{it.moveToFirst()}
+    internal fun catalogueObserved(r:CatalogueReplay){
+        writableDatabase.update("jobs",ContentValues().apply{put("catalogue_pending",0);put("catalogue_retry_at",0L)},catalogueWhere(),catalogueArgs(r))
+    }
+    internal fun catalogueRetry(r:CatalogueReplay,at:Long){
+        writableDatabase.update("jobs",ContentValues().apply{put("catalogue_retry_at",at)},catalogueWhere(),catalogueArgs(r))
+    }
+    internal fun catalogueDue(scope:String):Long?=readableDatabase.rawQuery(
+        "SELECT MIN(catalogue_retry_at) FROM jobs WHERE account_scope=? AND catalogue_pending=1 AND state='VERIFIED' AND NOT ("+invalidReceipt("")+")",
+        arrayOf(scope)).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}
     fun receiptFor(uri:String):NduRemoteReceipt?=receiptForScoped(uri,NduSettings.accountScope(app))
     private fun invalidReceipt(alias:String):String{
         val p=if(alias.isEmpty())"" else alias+"."

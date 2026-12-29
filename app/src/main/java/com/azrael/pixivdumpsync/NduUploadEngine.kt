@@ -17,14 +17,42 @@ object NduUploadEngine {
         recoveredPhone.set(false)
         recoveredAcquisition.set(false)
     }
-    private fun observePublication(context:Context,scope:String,receipt:NduRemoteReceipt){
+    private fun observePublication(context:Context,scope:String,receipt:NduRemoteReceipt):Boolean=
         runCatching {
             val cloud=com.openlocal.office.core.FgTeraboxClient.forScope(context,scope)
             com.openlocal.office.core.FgTeraboxSearchIndex(context,cloud,scope,null).use { index ->
                 index.noteVerifiedFile(scope,receipt.path,receipt.size,receipt.fsId,receipt.remoteMd5,
                     receipt.remoteModifiedSeconds,receipt.previewUnavailable)
             }
-        }.onFailure { android.util.Log.w("NduUpload","Verified upload retained; incremental catalogue observation deferred ("+it.javaClass.simpleName+")") }
+            true
+        }.onFailure { android.util.Log.w("NduUpload","Verified upload retained; incremental catalogue observation deferred ("+it.javaClass.simpleName+")") }.getOrDefault(false)
+    /** A committed outbox receipt may outlive process death before its
+     * separate catalogue transaction. Reconcile only the actual retained
+     * account and exact job/object, or durably invalidate its one parent
+     * when current metadata is uncertain. Never send another upload. */
+    private fun replayCatalogue(context:Context,queue:NduCloudQueue,account:NduSettings.UploadAccount,
+                                r:NduCloudQueue.CatalogueReplay,stop:()->Boolean){
+        val scope=account.browserScope
+        val proof=r.receipt
+        try{
+            com.asterion.nexus.NexusPublicationLock.withFolderLock(context.filesDir,scope,
+                proof.path.substringBeforeLast('/').ifEmpty{"/"},stop){
+                if(stop()||!NduSettings.stillAuthorized(context,account)||!queue.catalogueCurrent(r))return@withFolderLock Unit
+                val cloud=FgTeraboxClient.forScope(context,scope)
+                cloud.requireScope(scope)
+                if(stop()||!NduSettings.stillAuthorized(context,account)||!queue.catalogueCurrent(r))return@withFolderLock Unit
+                // The old receipt cannot establish a changed revision:
+                // parent invalidation is the existing durable, incremental
+                // authority when readback's original timestamp is unknown
+                // or when the provider object is no longer ascertainable.
+                val observed=proof.copy(remoteModifiedSeconds=0L)
+                if(observePublication(context,scope,observed))queue.catalogueObserved(r)
+                else queue.catalogueRetry(r,System.currentTimeMillis()+120_000L)
+                Unit
+            }
+        }catch(e:Exception){
+            if(!stop())queue.catalogueRetry(r,System.currentTimeMillis()+120_000L)
+        }
     }
     data class Result(val uploaded:Int,val attempted:Int,val pending:Int,
                       val connectionError:String?=null,val continuation:Boolean=false,
@@ -109,6 +137,15 @@ object NduUploadEngine {
                 else{
                     recover(NduCloudQueue.RecoveryKind.GALLERY,recoveredGallery)
                     recover(NduCloudQueue.RecoveryKind.ACQUISITION,recoveredAcquisition)
+                }
+            }
+            // Receipts are already durable. Repair a bounded number of
+            // missed index commits independently from new publication work.
+            for(account in accounts){
+                if(cancelled()||expired())break
+                for(r in queue.pendingCatalogue(account.scope,16)){
+                    if(cancelled()||expired()){continuation=true;break}
+                    replayCatalogue(context,queue,account,r,::cancelled)
                 }
             }
             val clients=mutableMapOf<String,NduTeraboxClient>()
@@ -237,7 +274,11 @@ object NduUploadEngine {
                             val allowed=!stopped()&&edition?.current(true)!=false
                             accepted=if(retainedCopy!=null)queue.reverified(job,retainedCopy,proof,allowed) else queue.completed(job,proof,allowed)
                             if(accepted){
-                                observePublication(context,account.browserScope,proof)
+                                if(context.packageName.startsWith("com.asterion.nexus")){
+                                    val observation=NduCloudQueue.CatalogueReplay(account.scope,job.category,job.uri,job.obligationKey,proof)
+                                    if(observePublication(context,account.browserScope,proof))queue.catalogueObserved(observation)
+                                    else queue.catalogueRetry(observation,System.currentTimeMillis()+120_000L)
+                                }else observePublication(context,account.browserScope,proof)
                                 if(!nexus)RounderOutbox(context).use{it.ack(uri,proof)}
                             }
                         }
@@ -366,7 +407,9 @@ object NduUploadEngine {
             val pending=accounts.sumOf{account->
                 val waiting=queue.waitingScoped(account.scope,nexusOnly,oneOff)
                 waiting.dueAt?.let{at->reconsiderAt(maxOf(at,failedAccounts[account.scope]?:0L))}
-                waiting.count+(if(oneOff==0L)registry.cleanupOutstanding(account.browserScope) else 0)
+                val catalogue=queue.catalogueDue(account.scope)
+                catalogue?.let(::reconsiderAt)
+                waiting.count+(if(catalogue==null)0 else 1)+(if(oneOff==0L)registry.cleanupOutstanding(account.browserScope) else 0)
             }
             return Result(uploaded,attempted,pending,error,continuation,nextDueAt)
         }

@@ -1996,6 +1996,19 @@ public final class NexusRegistry {
             throw new IOException("Fresh complete cloud readback required");
         bindRemote(item,account,fsId,path,bytes,md5,verifiedAt);
     }
+    /** An authenticated local digest witness can resume a publication after
+     * interruption, without converting its original readback timestamp into
+     * a fictional new verification. Caller freshly confirmed the exact
+     * checksum-qualified same account/object/path/revision immediately before
+     * this admission. Never callable for a metadata-only provider receipt. */
+    void bindRevalidatedReadbackRemote(Item item,String account,long fsId,String path,long bytes,String md5,
+            long readbackAt,long metadataVerifiedAt)throws IOException{
+        long now=System.currentTimeMillis();
+        if(md5==null||!md5.matches("[0-9a-f]{32}")||readbackAt<=0||readbackAt>metadataVerifiedAt||
+            metadataVerifiedAt<=0||Math.abs(now-metadataVerifiedAt)>300000L)
+            throw new IOException("Fresh exact original revision confirmation required");
+        bindRemote(item,account,fsId,path,bytes,md5,readbackAt);
+    }
     private void bindRemote(Item item,String account,long fsId,String path,long bytes,String md5,long readbackAt)throws IOException{
         boolean pinned=false;
         remoteIdentity(account,fsId,path,bytes,md5);

@@ -1,0 +1,510 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.ParcelFileDescriptor
+import com.openlocal.office.core.PagedDocxPreview
+import com.openlocal.office.core.RichDocxPreview
+import org.json.JSONArray
+import org.json.JSONObject
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Entities
+import org.jsoup.parser.Parser
+import org.xmlpull.v1.XmlPullParser
+import java.io.*
+import java.nio.charset.CodingErrorAction
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+
+/**
+ * Canonical source EPUB projection of independently admissible standalone
+ * prose. We retain actual reading structure, not an arbitrary extracted
+ * text dump. Complex office layout, external dependencies and unsupported
+ * embedded objects stay pending; a prose EPUB is not an editable Word/ODF
+ * replacement and does not claim print-layout/typographical fidelity.
+ */
+internal object NexusStandaloneProse {
+    const val DOCX="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    const val ODT="application/vnd.oasis.opendocument.text"
+    private const val EPUB="application/epub+zip"
+    private const val W="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    private const val OF="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    private const val TX="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+    private val p=NexusCorpusProtocol
+    data class Source(val file:File,val kind:String,val evidence:JSONObject)
+    private fun incomplete(reason:String):Nothing=throw NexusBookEnglishStaging.Incomplete(reason)
+    private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Standalone prose projection paused")}
+    private fun esc(s:String)=s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&apos;")
+    private fun hex(d:MessageDigest)=d.digest().joinToString(""){"%02x".format(it.toInt()and 255)}
+    // Formatting-only whitespace may differ in a reflowed projection.
+    // Preserve all actual nonwhitespace Unicode scalars, including punctuation.
+    private fun contribute(d:MessageDigest,value:String){
+        val points=value.codePoints().iterator()
+        while(points.hasNext()){
+            val cp=points.nextInt()
+            if(cp==0||cp==0xfffd)incomplete("Invalid source reading text")
+            if(!Character.isWhitespace(cp)&&!Character.isSpaceChar(cp))d.update(String(Character.toChars(cp)).toByteArray(Charsets.UTF_8))
+        }
+    }
+    private fun compactDigest(value:String)=hex(MessageDigest.getInstance("SHA-256").also{contribute(it,value)})
+    private fun sha(file:File,stop:()->Boolean)=file.inputStream().use{NexusTranslationCheckpoint.sha(it,stop)}
+    private fun checkedXml(zip:ZipFile,name:String,stop:()->Boolean,visit:(XmlPullParser,Int)->Unit){
+        val entry=zip.getEntry(name)?:incomplete("Missing exact document member "+name)
+        zip.getInputStream(entry).use{input->
+            NexusTranslationCheckpoint.member(entry,name,entry.size,entry.crc,input,stop){_,_->}
+        }
+        zip.getInputStream(entry).use{input->
+            val parser=android.util.Xml.newPullParser()
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES,true)
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL,false)
+            parser.setInput(input,null)
+            while(true){
+                active(stop)
+                val event=parser.nextToken()
+                if(event==XmlPullParser.DOCDECL)incomplete("Protected/custom office entity declarations are unsupported")
+                visit(parser,event)
+                if(event==XmlPullParser.END_DOCUMENT)break
+            }
+        }
+    }
+    private fun bodyFile(work:File)=File(work,"standalone.xhtml")
+    private fun markupStart(title:String)= "<?xml version=\"1.0\" encoding=\"UTF-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>"+esc(title)+"</title><style>body{font-family:serif;line-height:1.55}p{white-space:pre-wrap}img{max-width:100%;height:auto}.fg-docx-blank{min-height:1em}.fg-docx-quote{margin-left:1.5em}</style></head><body>"
+    private fun withOutput(file:File,stop:()->Boolean,body:(Writer)->Unit){
+        val pending=File(file.parentFile,file.name+".part")
+        try{
+            FileOutputStream(pending).use{raw->
+                val output=object:FilterOutputStream(raw){
+                    var remaining=NexusPhoneBudget.spendable(checkNotNull(file.parentFile))
+                    override fun write(bytes:ByteArray,offset:Int,count:Int){
+                        active(stop);if(count>remaining)throw NexusBookEnglishStaging.Pending("Waiting for private prose projection storage")
+                        out.write(bytes,offset,count);remaining-=count
+                    }
+                    override fun write(value:Int){write(byteArrayOf(value.toByte()),0,1)}
+                }
+                val writer=OutputStreamWriter(output,Charsets.UTF_8).buffered()
+                body(writer);writer.flush();raw.fd.sync()
+            }
+            active(stop)
+            if(file.exists()&&!file.delete())throw IOException("Cannot replace private source projection")
+            if(!pending.renameTo(file))throw IOException("Cannot retain private source projection")
+        }finally{pending.delete()}
+    }
+
+    /** The verified source HTML must be self-contained. Links to cited
+     * external resources remain visible references; external styles,
+     * images, scripts/navigation/media dependencies cannot be represented
+     * as a complete acquired reading document. */
+    private fun html(c:Context,source:File,work:File,declared:String?,stop:()->Boolean):Pair<JSONObject,Map<String,File>>{
+        val vm=Runtime.getRuntime();val room=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
+        if(source.length() !in 1..minOf(Int.MAX_VALUE.toLong(),room/16))
+            throw NexusBookEnglishStaging.Pending("HTML source needs a larger live structural parsing budget")
+        val bytes=source.readBytes()
+        if(bytes.size.toLong()!=source.length())incomplete("HTML source changed during projection")
+        val head=String(bytes,0,minOf(8192,bytes.size),Charsets.ISO_8859_1)
+        val charset=Regex("(?i)<meta[^>]+charset\\s*=\\s*['\"]?([^\\s'\";/>]+)").find(head)?.groupValues?.get(1)
+        val bom=bytes.take(3).map{it.toInt()and 255}
+        val (encoding,offset)=when{
+            bom.size>=3&&bom[0]==239&&bom[1]==187&&bom[2]==191->Charsets.UTF_8 to 3
+            bom.size>=2&&bom[0]==255&&bom[1]==254->Charsets.UTF_16LE to 2
+            bom.size>=2&&bom[0]==254&&bom[1]==255->Charsets.UTF_16BE to 2
+            else->(charset?.let{try{java.nio.charset.Charset.forName(it)}catch(_:Exception){incomplete("Unsupported explicitly declared HTML encoding")}}?:Charsets.UTF_8) to 0
+        }
+        val raw=encoding.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(java.nio.ByteBuffer.wrap(bytes,offset,bytes.size-offset)).toString()
+        if(raw.contains("<!ENTITY",true))incomplete("HTML custom entity definitions are unsupported")
+        if(!Regex("(?i)<html(?:\\s|>)|<!doctype\\s+html").containsMatchIn(raw))
+            incomplete("Selected HTML is not an independently complete standalone reading document")
+        val doc=Jsoup.parse(raw,"",Parser.htmlParser())
+        doc.outputSettings().syntax(Document.OutputSettings.Syntax.xml).escapeMode(Entities.EscapeMode.xhtml).prettyPrint(false)
+        if(doc.select("script,iframe,frame,frameset,object,embed,canvas,math,video,audio,source,picture,svg,base,form,link[rel=stylesheet],link[rel=next],link[rel=prev],meta[http-equiv=refresh]").isNotEmpty())
+            incomplete("Standalone HTML has active, multimedia or required external reading dependencies")
+        val root=doc.selectFirst("html")?:incomplete("No standalone HTML document root")
+        val languageTags=mutableSetOf<String>()
+        NexusBookEnglishStaging.language(root.attr("lang").ifBlank{root.attr("xml:lang")})?.let(languageTags::add)
+        for(meta in doc.select("meta[http-equiv=content-language]")){
+            for(tag in meta.attr("content").split(','))NexusBookEnglishStaging.language(tag)?.let(languageTags::add)
+        }
+        if(languageTags.size>1||declared!=null&&languageTags.singleOrNull()?.let{it!=declared}==true)
+            incomplete("Publisher and actual HTML language declarations disagree")
+        val lang=languageTags.singleOrNull()?:declared
+        if(doc.select("[srcset],[poster],[background],[data-src],[data-original],[data-lazy-src]").isNotEmpty())
+            incomplete("Standalone HTML contains unaccounted deferred or alternative visual assets")
+        for(node in doc.getAllElements()){
+            active(stop)
+            for(attr in node.attributes()){
+                if(attr.key.startsWith("on",true))incomplete("Active HTML event content cannot be projected")
+                if(attr.key.lowercase(Locale.ROOT) in setOf("alt","title","aria-label","placeholder","summary")&&NexusTranslationQueue.hasCjk(attr.value))
+                    incomplete("An original-language accessible reading attribute requires verified translation")
+                if(attr.key.equals("style",true)&&Regex("(?i)url\\s*\\(|@import").containsMatchIn(attr.value))
+                    incomplete("HTML style references a resource not present in the selected original")
+            }
+            if(node.tagName()=="link"&&node.attr("rel").lowercase(Locale.ROOT) !in setOf("canonical","author","license","icon"))
+                incomplete("Standalone HTML has an unavailable linked reading dependency")
+            if(node.tagName()=="style"&&Regex("(?i)url\\s*\\(|@import").containsMatchIn(node.data()))
+                incomplete("HTML style references a resource not present in the selected original")
+            if(node.hasAttr("href")&&node.tagName()=="a"){
+                val ref=node.attr("href")
+                if(ref.isNotBlank()&&!ref.startsWith("#")&&!ref.startsWith("https://",true)&&!ref.startsWith("http://",true)&&!ref.startsWith("mailto:",true))
+                    incomplete("Standalone HTML has a relative link to another unavailable reading file")
+            }
+        }
+        val sourceText=compactDigest(doc.body().wholeText())
+        val assets=linkedMapOf<String,File>();val proofs=JSONArray()
+        for((i,image) in doc.select("img").withIndex()){
+            active(stop)
+            val src=image.attr("src")
+            val match=Regex("(?is)^data:(image/(?:png|jpeg|webp));base64,(.+)$").matchEntire(src)
+                ?:incomplete("Standalone HTML contains an image without exact embedded bytes")
+            val mime=match.groupValues[1].lowercase(Locale.ROOT)
+            val extension=when(mime){"image/png"->"png";"image/jpeg"->"jpg";else->"webp"}
+            val target=File(work,"html-asset-"+i+"."+extension)
+            val data=try{java.util.Base64.getDecoder().decode(match.groupValues[2].filterNot{it in " \t\r\n"})}
+                catch(_:IllegalArgumentException){incomplete("Malformed embedded HTML image")}
+            if(data.isEmpty()||data.size.toLong()>NexusPhoneBudget.spendable(work))
+                throw NexusBookEnglishStaging.Pending("Embedded HTML image exceeds available private storage")
+            target.writeBytes(data)
+            val visual=NexusBookEnglishStaging.verifyStandaloneImage(c,target,mime,lang,stop)
+            val path="EPUB/assets/image-"+i+"."+extension
+            image.attr("src",path.removePrefix("EPUB/"))
+            assets[path]=target;proofs.put(JSONObject().put("path",path).put("sha256",sha(target,stop))
+                .put("bytes",target.length()).put("visual",visual))
+        }
+        // Never reinterpret display-affecting source HTML from another URI.
+        root.attr("xmlns","http://www.w3.org/1999/xhtml")
+        lang?.let{root.attr("lang",it).attr("xml:lang",it)}
+        doc.select("meta[charset]").remove()
+        doc.head().prependElement("meta").attr("charset","UTF-8")
+        val canonical=doc.outerHtml()
+        val actualBody=Jsoup.parse(canonical,"",Parser.xmlParser()).body()
+        if(compactDigest(actualBody.wholeText())!=sourceText)incomplete("HTML reading text changed during its XHTML projection")
+        withOutput(bodyFile(work),stop){it.write(canonical)}
+        val evidence=JSONObject().put("sourceFormat","standalone-html").put("language",lang?:JSONObject.NULL)
+            .put("readingMarkupPreserved",true).put("sourceBodyTextSha256",sourceText)
+            .put("bodySha256",sha(bodyFile(work),stop)).put("embeddedImageCoverage",proofs)
+            .put("externalRequiredAssets",false).put("title",doc.title().ifBlank{"Reading document"})
+        return evidence to assets
+    }
+
+    /** Restrict Word conversion to the exact rich body subset understood by
+     * the existing Reader; no headings, notes, drawings, tables, custom
+     * numbering or hidden text may be silently dropped. Basic headings,
+     * paragraphs, blank lines, emphasis, alignment and ordinary wrapping
+     * remain in the native rendered markup. */
+    private fun docx(c:Context,source:File,work:File,declared:String?,stop:()->Boolean):Pair<JSONObject,Map<String,File>>{
+        val ledger=File(work,"docx-source-blocks.txt")
+        var count=0;val all=MessageDigest.getInstance("SHA-256");val languages=linkedSetOf<String>()
+        val usedStyles=linkedSetOf("normal")
+        val permitted=setOf("document","body","p","pPr","pStyle","jc","spacing","outlineLvl","keepNext","keepLines","widowControl","r","rPr","t",
+            "b","i","u","strike","vertAlign","lang","tab","br","cr","noBreakHyphen","softHyphen","sectPr","pgSz","pgMar","docGrid","cols")
+        ZipFile(source).use{zip->
+            val entries=zip.entries().asSequence().filterNot{it.isDirectory}.map{it.name}.toList()
+            if(entries.any{it.startsWith("word/media/")||it.matches(Regex("word/(header[0-9]+|footer[0-9]+|footnotes|endnotes|comments[^/]*|documentProtection)\\.xml"))||
+                it.startsWith("word/embeddings/")||it.endsWith("vbaProject.bin")})
+                incomplete("Word document includes separately styled, visual, note or executable parts that cannot be losslessly projected")
+            if(zip.getEntry("word/settings.xml")!=null)checkedXml(zip,"word/settings.xml",stop){parser,event->
+                if(event==XmlPullParser.START_TAG&&parser.namespace==W&&parser.name in setOf("documentProtection","trackRevisions","showHiddenText"))
+                    incomplete("Word source has protection, tracked or hidden reading semantics")
+            }
+            withOutput(ledger,stop){writer->
+                var body=-1;var paragraph=-1;var textDepth=-1;var expected="p";var digest=MessageDigest.getInstance("SHA-256")
+                var seenBody=false;var hasText=false
+                checkedXml(zip,"word/document.xml",stop){parser,event->
+                    val ns=parser.namespace;val name=parser.name.orEmpty();val depth=parser.depth
+                    fun attr(k:String)=parser.getAttributeValue(W,k)
+                    when(event){
+                        XmlPullParser.START_TAG->{
+                            if(ns!=W||name !in permitted)incomplete("Unsupported Word reading structure: "+name)
+                            if(name=="body"){if(seenBody)incomplete("Duplicate Word body");seenBody=true;body=depth}
+                            if(name=="p"){
+                                if(body<0||depth!=body+1||paragraph>=0)incomplete("Nested or unsupported Word reading block")
+                                paragraph=depth;expected="p";digest=MessageDigest.getInstance("SHA-256");hasText=false
+                            }
+                            if(name=="pStyle"){
+                                attr("val")?.lowercase(Locale.ROOT)?.let(usedStyles::add)
+                                expected=when(attr("val")?.lowercase(Locale.ROOT)){
+                                    null,"normal","quote"->"p";"title"->"h1";"heading1"->"h2";"heading2"->"h3";"heading3"->"h4"
+                                    else->incomplete("Custom Word paragraph style is outside the verified reflow subset")
+                                }
+                            }
+                            if(name=="outlineLvl")expected=when(attr("val")){"0"->"h2";"1"->"h3";"2"->"h4";else->incomplete("Unsupported Word heading level")}
+                            if(name=="lang")NexusBookEnglishStaging.language(attr("val").orEmpty())?.let(languages::add)
+                            if(name=="u"&&attr("val")?.let{it !in setOf("single","none","0","1","true","false")}==true)
+                                incomplete("Unsupported Word underline formatting")
+                            if(name=="jc"&&attr("val")?.let{it !in setOf("left","right","center","both")}==true)
+                                incomplete("Unsupported Word paragraph alignment")
+                            if(name=="cols"&&attr("num")?.toIntOrNull()?.let{it!=1}==true)incomplete("Multicolumn Word print layout cannot be preserved by this reflow")
+                            if(name=="br"&&attr("type")?.let{it!="textWrapping"}==true)incomplete("Explicit Word pagination is outside the verified reflow subset")
+                            if(name=="t"){if(paragraph<0)incomplete("Word text outside a reading paragraph");textDepth=depth}
+                            if(name=="noBreakHyphen"){contribute(digest,"\u2011");contribute(all,"\u2011");hasText=true}
+                            if(name=="softHyphen"){contribute(digest,"\u00ad");contribute(all,"\u00ad");hasText=true}
+                        }
+                        XmlPullParser.TEXT,XmlPullParser.CDSECT,XmlPullParser.ENTITY_REF->if(textDepth>=0){
+                            val value=parser.text?:incomplete("Unresolved Word text entity")
+                            contribute(digest,value);contribute(all,value);if(value.isNotBlank())hasText=true
+                        }
+                        XmlPullParser.END_TAG->{
+                            if(depth==textDepth)textDepth=-1
+                            if(depth==paragraph&&name=="p"){
+                                writer.write(JSONObject().put("index",count++).put("tag",if(hasText)expected else "p").put("text",hex(digest)).toString())
+                                writer.write("\n");paragraph=-1
+                            }
+                            if(depth==body)body=-1
+                        }
+                    }
+                }
+                if(!seenBody||count==0||paragraph>=0)incomplete("Word reading body is incomplete")
+            }
+            if(zip.getEntry("word/styles.xml")!=null){
+                // Only actual paragraph ancestry affects the reading
+                // source. Unused built-in hidden styles do not block
+                // otherwise supported ordinary prose.
+                val parentStyles=linkedMapOf<String,String>();val hidden=linkedSetOf<String>()
+                var selected:String?=null;var defaults=-1
+                checkedXml(zip,"word/styles.xml",stop){parser,event->
+                    if(parser.namespace==W){
+                        when(event){
+                            XmlPullParser.START_TAG->when(parser.name){
+                                "style"->selected=parser.getAttributeValue(W,"styleId")?.lowercase(Locale.ROOT)
+                                "docDefaults"->defaults=parser.depth
+                                "basedOn"->selected?.let{id->parser.getAttributeValue(W,"val")?.lowercase(Locale.ROOT)?.let{parentStyles[id]=it}}
+                                "vanish","webHidden","specVanish"->{
+                                    if(parser.getAttributeValue(W,"val") !in setOf("0","false","off")){
+                                        if(defaults>=0)incomplete("Word default style hides reading content")
+                                        selected?.let(hidden::add)
+                                    }
+                                }
+                            }
+                            XmlPullParser.END_TAG->{if(parser.name=="style")selected=null;if(parser.depth==defaults)defaults=-1}
+                        }
+                    }
+                }
+                for(style in usedStyles){
+                    val seen=HashSet<String>();var next:String?=style
+                    while(next!=null){
+                        if(!seen.add(next))incomplete("Cyclic Word paragraph style ancestry")
+                        if(next in hidden)incomplete("An actual Word reading style hides source content")
+                        next=parentStyles[next]
+                    }
+                }
+            }
+        }
+        if(languages.size>1||declared!=null&&languages.singleOrNull()?.let{it!=declared}==true)
+            incomplete("Word source contains distinct or contradictory language declarations")
+        val actualLanguage=languages.singleOrNull()?:declared
+        val sourceText=hex(all);val renderedText=MessageDigest.getInstance("SHA-256")
+        val session=File(work,"docx-reader")
+        // A killed private reader may leave its previous incomplete disk
+        // projection. It is not a retained source and must never be reused.
+        if(session.exists()&&!session.deleteRecursively())throw IOException("Cannot release incomplete private Word projection")
+        if(!session.mkdirs())throw IOException("Cannot prepare private Word projection")
+        val fd=ParcelFileDescriptor.open(source,ParcelFileDescriptor.MODE_READ_ONLY)
+        val reader=PagedDocxPreview.open(fd,source.length(),session,Closeable{session.deleteRecursively()},AtomicBoolean(stop()))
+        reader.use{projection->
+            if(projection.blockCount()!=count)incomplete("Native Word Reader block count differs from actual source body")
+            ledger.bufferedReader().use{expected->
+                withOutput(bodyFile(work),stop){writer->
+                    writer.write(markupStart("Reading document"))
+                    var at=0
+                    while(at<count){
+                        active(stop)
+                        val rows=JSONArray(projection.window(at,RichDocxPreview.BLOCKS_PER_PAGE))
+                        if(rows.length()==0)incomplete("Native Word Reader made no progress")
+                        for(i in 0 until rows.length()){
+                            active(stop)
+                            val row=rows.getJSONArray(i);val binding=JSONObject(expected.readLine()?:incomplete("Missing exact Word reading block"))
+                            val parsed=Jsoup.parseBodyFragment(row.getString(1))
+                            parsed.outputSettings().syntax(Document.OutputSettings.Syntax.xml).escapeMode(Entities.EscapeMode.xhtml).prettyPrint(false)
+                            val visible=parsed.body()
+                            if(row.getInt(0)!=at||binding.getInt("index")!=at||visible.children().size!=1||
+                                visible.child(0).tagName()!=binding.getString("tag")||
+                                compactDigest(visible.wholeText())!=binding.getString("text")||
+                                visible.select("img,.fg-docx-image-fallback,.fg-docx-marker").isNotEmpty())
+                                incomplete("Native Word Reader omitted or altered an original reading block")
+                            contribute(renderedText,visible.wholeText())
+                            writer.write(visible.html());at++
+                        }
+                    }
+                    if(expected.readLine()!=null)incomplete("Word Reader omitted source paragraphs")
+                    writer.write("</body></html>")
+                }
+            }
+        }
+        if(hex(renderedText)!=sourceText)incomplete("Word body wording changed during reflow")
+        return JSONObject().put("sourceFormat","docx-rich-reader-projection").put("language",actualLanguage?:JSONObject.NULL)
+            .put("sourceBodyTextSha256",sourceText).put("actualReaderBlocks",count).put("readingMarkupPreserved",true)
+            .put("editableSourceLayoutFidelityProven",false).put("title","Reading document") to emptyMap()
+    }
+
+    /** Basic OpenDocument prose uses real paragraph/heading structure; the
+     * existing streaming native ODT reader independently confirms every
+     * source text scalar. Complex styled spans, notes, frames and tables
+     * require a richer original-layout adapter and are not flattened. */
+    private fun odt(c:Context,source:File,work:File,declared:String?,stop:()->Boolean):Pair<JSONObject,Map<String,File>>{
+        val all=MessageDigest.getInstance("SHA-256");var blocks=0;val languages=linkedSetOf<String>()
+        ZipFile(source).use{zip->
+            val entries=zip.entries().asSequence().filterNot{it.isDirectory}.map{it.name}.toList()
+            val mime=zip.getEntry("mimetype")?:incomplete("OpenDocument type declaration missing")
+            if(mime.size!=ODT.toByteArray().size.toLong()||zip.getInputStream(mime).use{it.readBytes().toString(Charsets.UTF_8)}!=ODT)
+                incomplete("Selected OpenDocument is not a genuine text document")
+            if(entries.any{it.startsWith("Pictures/")||it.startsWith("Object")||it.startsWith("Scripts/")||it.startsWith("Basic/")})
+                incomplete("OpenDocument has visual, embedded or active objects outside verified prose reflow")
+            if(zip.getEntry("META-INF/manifest.xml")!=null)checkedXml(zip,"META-INF/manifest.xml",stop){parser,event->
+                if(event==XmlPullParser.START_TAG&&parser.name=="encryption-data")incomplete("Protected OpenDocument cannot be translated")
+            }
+            if(zip.getEntry("meta.xml")!=null){
+                var capture=-1;var value=StringBuilder()
+                checkedXml(zip,"meta.xml",stop){parser,event->
+                    if(event==XmlPullParser.START_TAG&&parser.namespace=="http://purl.org/dc/elements/1.1/"&&parser.name=="language"){
+                        capture=parser.depth;value=StringBuilder()
+                    }else if(capture>=0&&event in setOf(XmlPullParser.TEXT,XmlPullParser.CDSECT,XmlPullParser.ENTITY_REF))value.append(parser.text.orEmpty())
+                    else if(event==XmlPullParser.END_TAG&&parser.depth==capture){
+                        NexusBookEnglishStaging.language(value.toString())?.let(languages::add);capture=-1
+                    }
+                }
+            }
+            if(zip.getEntry("styles.xml")!=null)checkedXml(zip,"styles.xml",stop){parser,event->
+                if(event==XmlPullParser.START_TAG&&parser.name in setOf("header","footer","header-left","footer-left"))
+                    incomplete("OpenDocument has separate header/footer reading content")
+            }
+            withOutput(bodyFile(work),stop){writer->
+                writer.write(markupStart("Reading document"))
+                var body=-1;var block=-1;var tag="";var seen=false
+                checkedXml(zip,"content.xml",stop){parser,event->
+                    val ns=parser.namespace;val name=parser.name.orEmpty();val depth=parser.depth
+                    when(event){
+                        XmlPullParser.START_TAG->{
+                            if(ns==OF&&name=="text"){
+                                if(seen)incomplete("Repeated OpenDocument body");seen=true;body=depth
+                            }else if(body>=0&&depth>body){
+                                if(ns!=TX)incomplete("Unsupported OpenDocument reading structure")
+                                when(name){
+                                    "p","h"->{
+                                        if(depth!=body+1||block>=0)incomplete("Nested OpenDocument reading block")
+                                        val style=parser.getAttributeValue(TX,"style-name")?.replace("_20_"," ")?.lowercase(Locale.ROOT)
+                                        if(style!=null&&style !in setOf("standard","text body","heading","heading 1","heading 2","heading 3","heading 4","heading 5","heading 6","title"))
+                                            incomplete("Custom OpenDocument paragraph style cannot be faithfully represented")
+                                        tag=if(name=="p")"p" else{
+                                            val level=parser.getAttributeValue(TX,"outline-level")?.toIntOrNull()?:1
+                                            if(level !in 1..6)incomplete("Unsupported OpenDocument heading level")
+                                            "h"+level
+                                        }
+                                        block=depth;writer.write("<"+tag+">");blocks++
+                                    }
+                                    "s"->{
+                                        if(block<0)incomplete("OpenDocument spacing outside text")
+                                        var remaining=parser.getAttributeValue(TX,"c")?.toLongOrNull()?:1L
+                                        if(remaining<=0)incomplete("Invalid OpenDocument spacing")
+                                        while(remaining>0){active(stop);val n=minOf(remaining,4096L).toInt();writer.write(" ".repeat(n));remaining-=n}
+                                    }
+                                    "tab"->{if(block<0)incomplete("OpenDocument tab outside text");writer.write("\t")}
+                                    "line-break"->{if(block<0)incomplete("OpenDocument line break outside text");writer.write("<br/>")}
+                                    "span"->{
+                                        if(block<0)incomplete("OpenDocument span outside text")
+                                        if(!parser.getAttributeValue(TX,"style-name").isNullOrBlank())incomplete("Styled OpenDocument span requires a richer layout adapter")
+                                        writer.write("<span>")
+                                    }
+                                    else->incomplete("Unsupported OpenDocument reading structure: "+name)
+                                }
+                            }
+                        }
+                        XmlPullParser.TEXT,XmlPullParser.CDSECT,XmlPullParser.ENTITY_REF->if(block>=0){
+                            val value=parser.text?:incomplete("Unresolved OpenDocument text entity")
+                            contribute(all,value);writer.write(esc(value))
+                        }
+                        XmlPullParser.END_TAG->{
+                            if(body>=0&&ns==TX&&name=="span")writer.write("</span>")
+                            if(depth==block){writer.write("</"+tag+">");block=-1}
+                            if(depth==body)body=-1
+                        }
+                    }
+                }
+                if(!seen||blocks==0||block>=0)incomplete("OpenDocument prose body incomplete")
+                writer.write("</body></html>")
+            }
+        }
+        if(languages.size>1||declared!=null&&languages.singleOrNull()?.let{it!=declared}==true)
+            incomplete("OpenDocument source language declarations disagree")
+        val actualLanguage=languages.singleOrNull()?:declared
+        val actual=hex(all);val readback=MessageDigest.getInstance("SHA-256")
+        val fd=ParcelFileDescriptor.open(source,ParcelFileDescriptor.MODE_READ_ONLY)
+        NexusOfficeTextStream.open(c,fd,source.length(),NexusSpreadsheetStream.StreamSource{source.inputStream()},"odt").use{reader->
+            for(i in 0 until reader.count()){active(stop);contribute(readback,reader.page(i))}
+        }
+        if(hex(readback)!=actual)incomplete("Native OpenDocument reader wording differs from actual ordered body")
+        return JSONObject().put("sourceFormat","odt-native-reader-projection").put("language",actualLanguage?:JSONObject.NULL)
+            .put("sourceBodyTextSha256",actual).put("actualReaderBlocks",blocks).put("readingMarkupPreserved",true)
+            .put("editableSourceLayoutFidelityProven",false).put("title","Reading document") to emptyMap()
+    }
+
+    fun project(c:Context,source:File,mime:String,declared:String?,work:File,sourceSha:String,stop:()->Boolean):Source{
+        active(stop)
+        val output=File(work,"source-projection.epub")
+        val receipt=android.util.AtomicFile(File(work,"standalone-projection.json"))
+        val retained=try{
+            receipt.openRead().use{input->
+                val vm=Runtime.getRuntime();val room=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
+                if(input.channel.size() !in 1..minOf(Int.MAX_VALUE.toLong(),room/12))null
+                else JSONObject(input.readBytes().toString(Charsets.UTF_8))
+            }
+        }catch(e:InterruptedIOException){throw e}
+        catch(_:Exception){null}
+        if(retained!=null&&retained.optString("sourceProjectionSchema")=="nexus.standalone-prose/1"&&
+            retained.optString("sourceMime")==mime&&retained.optString("declaredLanguage")==declared.orEmpty()&&
+            retained.optString("exactOuterSourceSha256")==sourceSha&&retained.optLong("exactOuterSourceBytes")==source.length()&&
+            retained.optBoolean("readingMarkupPreserved")&&retained.has("ownerAccepted")&&!retained.optBoolean("ownerAccepted",true)&&
+            output.isFile&&output.length()==retained.optLong("sourceProjectionBytes")&&
+            sha(output,stop)==retained.optString("sourceProjectionSha256")){
+            return Source(output,retained.getString("sourceFormat"),retained)
+        }
+        val (evidence,assets)=when(mime){
+            "text/html","application/xhtml+xml"->html(c,source,work,declared,stop)
+            DOCX->docx(c,source,work,declared,stop)
+            ODT->odt(c,source,work,declared,stop)
+            else->incomplete("Standalone prose format unsupported")
+        }
+        val body=bodyFile(work);val title=evidence.getString("title")
+        val lang=evidence.optString("language").takeIf{it.isNotBlank()&&it!="null"}?:declared?:"und"
+        val created=java.time.Instant.ofEpochMilli(source.lastModified().takeIf{it>0}?:System.currentTimeMillis()).toString()
+        NexusDraftHandoff.archive(output,stop).use{dest->
+            fun add(name:String,data:String){dest.putNextEntry(NexusDraftHandoff.entry(name));dest.write(p.utf8(data));dest.closeEntry()}
+            val mimeRaw=p.utf8(EPUB)
+            dest.putNextEntry(NexusDraftHandoff.entry("mimetype").apply{
+                method=ZipEntry.STORED;size=mimeRaw.size.toLong();crc=CRC32().apply{update(mimeRaw)}.value
+            });dest.write(mimeRaw);dest.closeEntry()
+            add("META-INF/container.xml","<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"EPUB/package.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>")
+            val inventory=assets.keys.mapIndexed{i,path->
+                val media=when(path.substringAfterLast('.')){"png"->"image/png";"jpg"->"image/jpeg";"webp"->"image/webp";else->incomplete("Unsupported embedded reading image")}
+                "<item id=\"im"+i+"\" href=\""+esc(path.removePrefix("EPUB/"))+"\" media-type=\""+media+"\"/>"
+            }.joinToString("")
+            add("EPUB/package.opf","<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"id\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"id\">urn:sha256:"+sourceSha+"</dc:identifier><dc:title>"+esc(title)+"</dc:title><dc:language>"+esc(lang)+"</dc:language><meta property=\"dcterms:modified\">"+esc(created)+"</meta></metadata><manifest><item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/><item id=\"body\" href=\"reading.xhtml\" media-type=\"application/xhtml+xml\"/>"+inventory+"</manifest><spine><itemref idref=\"body\"/></spine></package>")
+            add("EPUB/nav.xhtml","<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><head><title>Contents</title></head><body><nav epub:type=\"toc\"><ol><li><a href=\"reading.xhtml\">Reading document</a></li></ol></nav></body></html>")
+            for((name,file) in linkedMapOf("EPUB/reading.xhtml" to body)+assets){
+                active(stop);dest.putNextEntry(NexusDraftHandoff.entry(name))
+                file.inputStream().use{input->val bytes=ByteArray(65536);while(true){active(stop);val n=input.read(bytes);if(n<0)break;if(n>0)dest.write(bytes,0,n)}}
+                dest.closeEntry()
+            }
+        }
+        val sourceMap=JSONArray()
+        ZipFile(output).use{zip->
+            for((name,file) in linkedMapOf("EPUB/reading.xhtml" to body)+assets){
+                val entry=zip.getEntry(name)?:incomplete("Canonical source EPUB lost a reading member")
+                val actual=zip.getInputStream(entry).use{NexusTranslationCheckpoint.member(entry,name,entry.size,entry.crc,it,stop){_,_->}}
+                if(file.length()!=entry.size||sha(file,stop)!=actual)incomplete("Canonical source EPUB changed a reading member")
+                sourceMap.put(JSONObject().put("path",name).put("sha256",actual).put("bytes",entry.size))
+            }
+        }
+        evidence.put("sourceProjectionSchema","nexus.standalone-prose/1").put("sourceMime",mime).put("declaredLanguage",declared.orEmpty())
+            .put("exactOuterSourceSha256",sourceSha).put("exactOuterSourceBytes",source.length())
+            .put("generatedSourceMembers",sourceMap).put("sourceProjectionSha256",sha(output,stop))
+            .put("sourceProjectionBytes",output.length()).put("ownerAccepted",false)
+        active(stop)
+        val committed=receipt.startWrite()
+        try{committed.write(p.utf8(p.canonical(evidence)));receipt.finishWrite(committed)}
+        catch(error:Throwable){receipt.failWrite(committed);throw error}
+        return Source(output,evidence.getString("sourceFormat"),evidence)
+    }
+}

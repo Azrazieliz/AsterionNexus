@@ -43,10 +43,13 @@ object NexusArtworkCatalogBridge {
         StandaloneRuntime.installNexusLibraryDuplicateDiscovery { checked, keepGoing ->
             val scopes=StandaloneRuntime.nexusArtworkCatalogStore().retainedReadableAccounts(
                 FgTeraboxClient.independentlyReadableScopes(app)).filter{checked==null||it in checked}
-            val slice=NexusLibraryDuplicateDiscovery.run(app,scopes,keepGoing){account->
-                StandaloneRuntime.nexusArtworkCatalogStore().duplicateExcludedPaths(account)
-            }
-            StandaloneRuntime.LibraryDuplicateSlice(slice.more,slice.retryAt)
+            val excluded: (String) -> List<String> = {account->StandaloneRuntime.nexusArtworkCatalogStore().duplicateExcludedPaths(account)}
+            val copies=NexusLibraryDuplicateDiscovery.run(app,scopes,keepGoing,excluded)
+            // Separately admitted signed E08 frame observations; old image
+            // editions make this branch immediately unavailable.
+            val frames=NexusVideoFrameAutomation.run(app,scopes,keepGoing,excluded)
+            val retry=listOf(copies.retryAt,frames.retryAt).filter{it>0}.minOrNull()?:0L
+            StandaloneRuntime.LibraryDuplicateSlice(copies.more||frames.more,retry)
         }
         StandaloneRuntime.installNexusArtworkCatalogPreparation { keepGoing -> prepare(app, keepGoing) }
         StandaloneRuntime.installNexusArtworkCatalogReconciliationProbe { checkFrontier, keepGoing ->

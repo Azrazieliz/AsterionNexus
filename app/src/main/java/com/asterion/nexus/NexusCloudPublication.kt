@@ -940,7 +940,10 @@ object NexusCloudPublication {
         return NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){
             val id=bind()
             check(destinationFolderId==null||id==destinationFolderId){"Reserved folder changed"}
-            publishRegisteredLocked(context,client,uri,name,folder,account,::stop,progress,id,phoneSource,observe,edition).also(record)
+            publishRegisteredLocked(context,client,uri,name,folder,account,::stop,progress,id,phoneSource,observe,edition).also{
+                record(it)
+                forgetPrivateV11(context,account.browserScope,it.fsId,checkNotNull(it.readbackSha256))
+            }
         }
     }
     internal fun pinnedStageName(folderId:Long,sha:String,name:String):String{
@@ -1007,10 +1010,7 @@ object NexusCloudPublication {
         if(!local){
             val existing=client.remoteOriginalReceipt(NexusCloudOperations.target(folder,safeName))
             if(existing!=null){
-                val at=verifyKnownOriginal(cloud,account.browserScope,existing,item.sha256,item.length,stop,observe)
-                folderCheck()
-                recordLocation(context,item,account.browserScope,existing,at)
-                return existing.withReadback(item.sha256,at)
+                return certifyRegisteredFinal(context,cloud,account.browserScope,item,existing,stop,observe,::folderCheck)
             }
         }
         // An evicted shared location may only reverify this exact final.
@@ -1024,10 +1024,8 @@ object NexusCloudPublication {
         val reviewedFinal:(()->Unit)?=if(phoneSource)::folderCheck else null
         val existing=client.verifyPinned(plan,safeName,folder,stop,settle=false,reviewedPhoneName=reviewedFinal)
         if(existing?.hashVerified==true){
-            val verifiedAt=verifyRemoteBytes(cloud,account.browserScope,existing,plan,stop,observe)
-            folderCheck()
-            recordLocation(context,item,account.browserScope,existing,verifiedAt)
-            return existing.withReadback(plan.sha256,verifiedAt)
+            check(existing.remoteMd5.equals(plan.md5,true))
+            return certifyRegisteredFinal(context,cloud,account.browserScope,item,existing,stop,observe,::folderCheck)
         }
         check(!stop()){"Publication cancelled"}
         val browserScope=account.browserScope
@@ -1055,10 +1053,8 @@ object NexusCloudPublication {
         verifyRemoteBytes(cloud,browserScope,staged,plan,stop,observe,TransferPhase.STAGE)
         val final=finishMove(client,cloud,staged,plan,folder,safeName,browserScope,stop,::folderCheck,reviewedFinal)
         check(final.hashVerified){"Remote final checksum is unavailable"}
-        val verifiedAt=verifyRemoteBytes(cloud,account.browserScope,final,plan,stop,observe)
-        folderCheck()
-        recordLocation(context,item,account.browserScope,final,verifiedAt)
-        return final.withReadback(plan.sha256,verifiedAt)
+        check(final.remoteMd5.equals(plan.md5,true))
+        return certifyRegisteredFinal(context,cloud,account.browserScope,item,final,stop,observe,::folderCheck)
     }
 
     /** Reconcile a lost move response against the actual exact final path.
@@ -1181,10 +1177,9 @@ object NexusCloudPublication {
                 val item=if(exactMedia)checkNotNull(edition?.original){"Selected original is unavailable"}
                     else edition?.original?:NexusRegistry(context).find(sha)?:error("Registered original unavailable")
                 check(item.sha256==sha)
-                val at=verifyKnownOriginal(cloud,account.browserScope,old,item.sha256,item.length,::stop,observe)
-                check(!stop()&&edition?.current(true)!=false){"Publication authorization changed"}
-                recordLocation(context,item,account.browserScope,old,at)
-                old.withReadback(item.sha256,at)
+                certifyRegisteredFinal(context,cloud,account.browserScope,item,old,::stop,observe){
+                    check(!stop()&&edition?.current(true)!=false){"Publication authorization changed"}
+                }
             }else{
                 val plan=com.azrael.pixivdumpsync.NduBoundUpload.scan(context,uri,::stop,old.readbackSha256,old.size)
                 check(plan.md5.equals(old.remoteMd5,true)){"Retained donor original changed"}
@@ -1194,25 +1189,46 @@ object NexusCloudPublication {
                 }?:error("Original unavailable")
                 old.withReadback(plan.sha256,at)
             }
-            proof.also(record)
-        }
-    }
-    /** Recheck a retained registered identity even if its temporary local
-     * source has already been safely evicted. No MD5-only completion. */
-    private fun verifyKnownOriginal(cloud:FgTeraboxClient,scope:String,receipt:NduRemoteReceipt,
-                                    sha:String,bytes:Long,stop:()->Boolean,
-                                    observe:(TransferPhase,Long,Long)->Unit):Long{
-        check(receipt.hashVerified&&receipt.size==bytes){"Registered original changed"}
-        return readPublication(cloud,scope,receipt,stop){input->
-            val md5=checkNotNull(receipt.remoteMd5).lowercase(java.util.Locale.ROOT)
-            observe(TransferPhase.FINAL,0L,bytes)
-            val digest=NexusCloudReadback.read(input,bytes,md5,null,stop){read->
-                cloud.requireScope(scope)
-                observe(TransferPhase.FINAL,read,bytes)
+            proof.also{
+                record(it)
+                if(uri.authority==context.packageName+".library")
+                    forgetPrivateV11(context,account.browserScope,it.fsId,checkNotNull(it.readbackSha256))
             }
-            if(digest!=sha)throw NexusCloudReadback.ChecksumMismatch("Remote bytes differ from registered original")
         }
     }
+    /** A final registered original keeps its complete, exact digest witness
+     * until both Registry and outbox have committed. Interrupted readback
+     * resumes at its saved block boundary. Reuse never changes the original
+     * readback time; a new authoritative same-revision metadata observation
+     * is required independently on every retry. */
+    private fun certifyRegisteredFinal(context:Context,cloud:FgTeraboxClient,scope:String,item:NexusRegistry.Item,
+            receipt:NduRemoteReceipt,stop:()->Boolean,observe:(TransferPhase,Long,Long)->Unit,
+            requirePublication:()->Unit):NduRemoteReceipt{
+        check(receipt.hashVerified&&receipt.size==item.length){"Registered original changed"}
+        requirePublication()
+        val md5=checkNotNull(receipt.remoteMd5).lowercase(java.util.Locale.ROOT)
+        val pin=NexusViewerOriginalPin()
+        fun confirm():com.openlocal.office.core.FgCloudRevision.Selection{
+            cloud.requireScope(scope)
+            if(stop())throw NexusCloudReadback.Stopped()
+            val bound=pin.bind(scope,receipt.path,receipt.size,null,cloud.selectedFileMetadata(receipt.path))
+            bound.requireRetained(scope,receipt.path,receipt.fsId,receipt.size,md5)
+            if(receipt.remoteModifiedSeconds>0L)require(bound.revision.modified==
+                com.openlocal.office.core.FgCloudRevision.fromProviderSeconds(receipt.remoteModifiedSeconds))
+            return bound.qualifiedRevision()
+        }
+        val selection=confirm()
+        val exact=receipt.copy(remoteModifiedSeconds=selection.modified/1000L)
+        val at=provePrivateV11(context,scope,exact,item.sha256,stop){read->observe(TransferPhase.FINAL,read,item.length)}
+        requirePublication()
+        val current=confirm()
+        check(current.path==selection.path&&current.suffix()==selection.suffix()){"Publication revision changed before Registry admission"}
+        val metadataVerifiedAt=System.currentTimeMillis()
+        NexusRegistry(context).bindRevalidatedReadbackRemote(item,scope,exact.fsId,exact.path,
+            exact.size,md5,at,metadataVerifiedAt)
+        return exact.withReadback(item.sha256,at)
+    }
+
     /** Donor-owned content URIs retain the same fail-on-conflict publication
      * guarantee as registered Nexus originals. No replacement of user files. */
     internal fun publishDonorScoped(context:Context,client:NduTeraboxClient,uri:Uri,name:String,folder:String,
@@ -1366,7 +1382,8 @@ object NexusCloudPublication {
      * revision across Android wake windows. The private journal contains no
      * original bytes. Every resumed transport is offset- and revision-pinned,
      * and a completed witness requires full coverage and current metadata. */
-    internal fun provePrivateV11(context:Context,scope:String,receipt:NduRemoteReceipt,sha:String,stop:()->Boolean):Long{
+    internal fun provePrivateV11(context:Context,scope:String,receipt:NduRemoteReceipt,sha:String,stop:()->Boolean,
+            observe:(Long)->Unit={}):Long{
         val cloud=FgTeraboxClient.forScope(context,scope)
         val pin=NexusViewerOriginalPin()
         val md5=checkNotNull(receipt.remoteMd5).lowercase(java.util.Locale.ROOT)
@@ -1388,7 +1405,7 @@ object NexusCloudPublication {
             val journal=NexusV11Readback.Journal(NexusV11Readback.file(context.noBackupFilesDir,key),identity)
             fun current(){confirm(cloud.selectedFileMetadata(receipt.path))}
             NexusCloudReadback.recoverBoundedOriginal(stop,::current){complete,parts->
-                journal.verify({cloud.requireScope(scope);stop()},::current){offset->
+                journal.verify({cloud.requireScope(scope);stop()},::current,observe){offset->
                     active()
                     when{
                         parts||complete&&offset>0L->NexusImageRead.ranges(receipt.size-offset,::active){position,length->
@@ -1446,10 +1463,4 @@ object NexusCloudPublication {
         }finally{if(stage.exists())stage.delete()}
     }
 
-    private fun recordLocation(context:Context,item:NexusRegistry.Item,scope:String,receipt:NduRemoteReceipt,verifiedAt:Long){
-        val md5=receipt.remoteMd5.orEmpty().lowercase(java.util.Locale.ROOT)
-            .takeIf{it.matches(Regex("[0-9a-f]{32}"))}.orEmpty()
-        FgTeraboxClient.forScope(context,scope).requireScope(scope)
-        NexusRegistry(context).bindReadbackRemote(item,scope,receipt.fsId,receipt.path,receipt.size,md5,verifiedAt)
-    }
 }

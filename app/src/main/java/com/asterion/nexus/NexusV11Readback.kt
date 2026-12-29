@@ -104,12 +104,13 @@ internal object NexusV11Readback {
         /** Reopen exactly at a durable block boundary after an interruption.
          * The open callback must validate range offset, total extent, and
          * authorization. Final metadata is confirmed before durable success. */
-        fun verify(stop:()->Boolean,confirm:()->Unit,open:(Long)->InputStream):Long{
+        fun verify(stop:()->Boolean,confirm:()->Unit,observe:(Long)->Unit={},open:(Long)->InputStream):Long{
             fun active(){if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()}
             active();confirm();active()
             val saved=decode()
-            if(saved.at>0)return saved.at
+            if(saved.at>0){observe(identity.extent);return saved.at}
             val digest=saved.state?:NexusReadbackDigest()
+            observe(digest.offset())
             var last=digest.offset();var lastTime=System.nanoTime();var tail=0
             val buffer=ByteArray(256*1024+64)
             var rejected=false
@@ -136,6 +137,7 @@ internal object NexusV11Readback {
                         digest.blocks(buffer,0,aligned)
                         tail=length-aligned
                         if(tail>0)buffer.copyInto(buffer,0,aligned,length)
+                        observe(digest.offset()+tail)
                         // Bound lost progress for both fast transfers and
                         // slow streams that have not consumed a full 8 MiB.
                         val now=System.nanoTime()

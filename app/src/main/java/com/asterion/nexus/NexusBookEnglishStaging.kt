@@ -508,7 +508,7 @@ internal object NexusBookEnglishStaging {
         }
     }
 
-    private data class Edition(val file:File,val units:Int,val maps:JSONArray,val models:Set<String>,val languages:Set<String>,val comparisons:Long,val translated:Long,val changed:Boolean)
+    private data class Edition(val file:File,val units:Int,val maps:JSONArray,val models:Set<String>,val languages:Set<String>,val comparisons:Long,val translated:Long,val changed:Boolean,val standalone:JSONObject?=null)
     private fun written(c:Context,source:File,work:File,sourceSha:String,declared:String?,terms:NexusLoreStore.Snapshot,stop:()->Boolean):Edition{
         val files=NexusZipExtraction.open(source){stop()}.use{it.plan.files}
         if(files.any{it.path in setOf("META-INF/encryption.xml","META-INF/signatures.xml")})throw Incomplete("Protected EPUB cannot be translated")
@@ -1207,6 +1207,38 @@ internal object NexusBookEnglishStaging {
         return Edition(out,clean.units,maps,modelIds,clean.languages,clean.comparisons,clean.translated,true)
     }
 
+    /** Embedded artwork is copied exactly, not silently discarded or
+     * downsampled. A separate native recognition pass checks the actual
+     * observed visual text; unsupported foreign lettering is held rather
+     * than pretending an untranslated asset belongs in an English edition. */
+    internal fun verifyStandaloneImage(c:Context,file:File,mime:String,declared:String?,stop:()->Boolean):JSONObject{
+        ready(c,stop)
+        val options=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        android.graphics.BitmapFactory.decodeFile(file.path,options)
+        if(options.outWidth<=0||options.outHeight<=0||options.outMimeType!=mime)
+            throw Incomplete("Embedded reading illustration does not match its actual encoded format")
+        val observed=NexusBookOcr.stagedPage(c,file,declared?.takeIf{it!="en"})
+        ocrCoverage(observed,options.outWidth,options.outHeight)
+        if(observed.regions.any{NexusTranslationQueue.hasCjk(it.text)||foreignLetterRun(it.text)})
+            throw Incomplete("Embedded illustration contains unresolved original-language lettering")
+        return JSONObject().put("width",options.outWidth).put("height",options.outHeight)
+            .put("detectedRegions",observed.boxesDetected).put("recognizedRegions",observed.linesRecognized)
+            .put("ocrModel",observed.modelId+":"+observed.modelVersion).put("allLetterRecallIndependentlyProven",false)
+    }
+    private fun standaloneProse(c:Context,source:File,work:File,sourceSha:String,declared:String?,
+                                mime:String,terms:NexusLoreStore.Snapshot,stop:()->Boolean):Edition{
+        val projection=NexusStandaloneProse.project(c,source,mime,declared,work,sourceSha,stop)
+        val result=written(c,projection.file,work,sourceSha,declared,terms,stop)
+        val final=File(work,"english.epub")
+        if(!result.changed){
+            if(final.exists()&&!final.delete())throw IOException("Cannot replace private English projection")
+            if(!result.file.renameTo(final))throw IOException("Cannot retain independently verified English prose edition")
+        }
+        check(final.isFile)
+        if(verifyEnglishEpub(c,final,stop)!=result.units)throw Incomplete("The actual standalone English EPUB reader coverage changed")
+        return result.copy(file=final,changed=true,standalone=projection.evidence)
+    }
+
     /** Only callers with an already verified job-owned staging original use
      * this path. Completed output stays in that workspace until the caller
      * verifies and reopens its final TeraBox publication. */
@@ -1216,12 +1248,15 @@ internal object NexusBookEnglishStaging {
         prepareImpl(c,original,"application/pdf",declaredLanguage,stage,"illustrated",stop)
     fun prepareWrittenPdf(c:Context,original:File,declaredLanguage:String,stage:File,stop:()->Boolean):Certified=
         prepareImpl(c,original,"application/pdf",declaredLanguage,stage,"written",stop)
+    fun prepareStandaloneProse(c:Context,original:File,mime:String,declaredLanguage:String,stage:File,stop:()->Boolean):Certified=
+        prepareImpl(c,original,mime,declaredLanguage,stage,"standalone",stop)
     private fun prepareImpl(c:Context,original:File,mime:String,declaredLanguage:String,stage:File,
                             pdfAdmission:String?,stop:()->Boolean):Certified{
         active(stop)
         val source=original.canonicalFile;val root=stage.canonicalFile
         require(source==original.absoluteFile&&source.isFile&&source.length()>0&&root==stage.absoluteFile&&(root.isDirectory||root.mkdirs()||root.isDirectory))
-        require(source!=root&&(mime in setOf(epub,"text/plain",zipMime,"application/vnd.comicbook+zip","application/x-cbz","application/x-zip-compressed")||mime=="application/pdf"&&pdfAdmission in setOf("illustrated","written")))
+        require(source!=root&&(mime in setOf(epub,"text/plain",zipMime,"application/vnd.comicbook+zip","application/x-cbz","application/x-zip-compressed")||mime=="application/pdf"&&pdfAdmission in setOf("illustrated","written")||
+            pdfAdmission=="standalone"&&mime in setOf("text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT)))
         val sourceLength=source.length();val sourceSha=hash(source,stop)
         val declared=language(declaredLanguage)
         val terms=NexusLoreStore(c).snapshot(sourceSha)
@@ -1232,7 +1267,7 @@ internal object NexusBookEnglishStaging {
         val receipt=File(work,"certified.json")
         fun retained():Certified?{
             val row=load(receipt)?:return null
-            val certifiedMime=if(mime==epub||mime=="text/plain"||pdfAdmission=="written")epub else zipMime
+            val certifiedMime=if(mime==epub||mime=="text/plain"||pdfAdmission in setOf("written","standalone"))epub else zipMime
             if(row.optString("schema")!=SCHEMA||row.optString("policy")!=POLICY||row.optString("sourceSha256")!=sourceSha||
                 row.optLong("sourceBytes")!=sourceLength||row.optString("terms")!=terms.policy||row.optString("mime")!=certifiedMime||
                 !row.optBoolean("independentTechnicalReadiness")||!row.optBoolean("completeReadingCoverage")||row.optBoolean("ownerAccepted"))return null
@@ -1247,21 +1282,23 @@ internal object NexusBookEnglishStaging {
             val edition=when(mime){epub->written(c,source,work,sourceSha,declared,terms,stop)
                 "text/plain"->plainText(c,source,work,sourceSha,declared,terms,stop)
                 "application/pdf"->if(pdfAdmission=="written")writtenPdf(c,source,work,sourceSha,declared,terms,stop) else illustratedPdf(c,source,work,sourceSha,declared,terms,stop)
+                "text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT->standaloneProse(c,source,work,sourceSha,declared,mime,terms,stop)
                 else->comic(c,source,work,sourceSha,declared,terms,stop)}
             active(stop)
             if(source.length()!=sourceLength||hash(source,stop)!=sourceSha||NexusLoreStore(c).snapshot(sourceSha).policy!=terms.policy)
                 throw Incomplete("The exact source or approved terminology changed during English edition construction")
-            val certifiedMime=if(mime==epub||mime=="text/plain"||pdfAdmission=="written")epub else zipMime
+            val certifiedMime=if(mime==epub||mime=="text/plain"||pdfAdmission in setOf("written","standalone"))epub else zipMime
             val outputHash=hash(edition.file,stop)
             val outputLength=edition.file.length()
             val row=JSONObject().put("schema",SCHEMA).put("policy",POLICY).put("sourceSha256",sourceSha).put("sourceBytes",sourceLength)
                 .put("terms",terms.policy).put("outputSha256",outputHash).put("outputBytes",outputLength).put("mime",certifiedMime)
-                .put("readerUnits",edition.units).put("sourceMappingKind",when(mime){"text/plain"->"decoded-text-sections";"application/pdf"->if(pdfAdmission=="written")"rendered-written-pdf-pages" else "rendered-pdf-pages";else->"exact-archive-members"}).put("memberMap",edition.maps).put("language","en").put("changed",edition.changed)
+                .put("readerUnits",edition.units).put("sourceMappingKind",when(mime){"text/plain"->"decoded-text-sections";"application/pdf"->if(pdfAdmission=="written")"rendered-written-pdf-pages" else "rendered-pdf-pages";"text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT->"standalone-prose-projection";else->"exact-archive-members"}).put("memberMap",edition.maps).put("language","en").put("changed",edition.changed)
                 .put("actualSourceLanguages",JSONArray((edition.languages+listOfNotNull(declared)).sorted()))
                 .put("models",JSONArray(edition.models.sorted())).put("contextualComparisons",edition.comparisons).put("translatedPassages",edition.translated)
                 .put("ownerAccepted",false).put("completeReadingCoverage",true).put("independentTechnicalReadiness",true)
                 .put("semanticFidelityIndependentlyProven",false)
                 .put("arbitraryLatinLanguageIndependentlyIdentified",false)
+            edition.standalone?.let{row.put("standaloneSourceProjection",it)}
             if(mime=="application/pdf")row.put("pdfRenderPolicy","complete-300dpi-display-v1").put("intrinsicPdfObjectFidelityProven",false)
             if(pdfAdmission=="written"){
                 val scans=(0 until edition.maps.length()).count{idx->

@@ -1815,6 +1815,27 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         cloud.requireScope(scope);return result;
     }
+    /** Incremental current video metadata, not media acquisition. Native
+     * sampled observation is independently gated by the selected E08 export. */
+    public java.util.List<PreviewItem> videoObservationMetadataPage(int generation,long afterRevision,String afterPath,int limit)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(!readableArtworkGeneration(scope,generation,true))throw new java.io.IOException("Video observation catalogue changed");
+        java.util.ArrayList<PreviewItem> result=new java.util.ArrayList<>();
+        String seq=Long.toString(afterRevision);
+        try(Cursor row=getReadableDatabase().rawQuery(
+            "SELECT o.path,o.name,o.kind,o.size,o.modified,o.fs_id,o.parent,o.listing_page,o.intake_revision,o.checksum FROM objects o "+
+            "WHERE o.scope=? AND o.generation=? AND o.kind='video' AND o.folder=0 AND o.fs_id>0 AND o.size>0 AND o.modified>0 "+
+            "AND length(o.checksum)=32 AND o.checksum NOT GLOB '*[^0-9a-f]*' "+
+            "AND (o.intake_revision>? OR (o.intake_revision=? AND o.path>?)) "+
+            "AND NOT EXISTS(SELECT 1 FROM suspect_locations x WHERE x.scope=o.scope AND x.generation=o.generation AND x.path=o.path) "+
+            "ORDER BY o.intake_revision,o.path COLLATE BINARY LIMIT ?",
+            new String[]{scope,Integer.toString(generation),seq,seq,afterPath,Integer.toString(Math.max(1,Math.min(256,limit)))})){
+            while(row.moveToNext())result.add(new PreviewItem(scope,row));
+        }
+        cloud.requireScope(scope);
+        if(!readableArtworkGeneration(scope,generation,true))throw new java.io.IOException("Video observation catalogue changed");
+        return result;
+    }
     public static final class DuplicateMetadata {
         public final PreviewItem source;
         public final String peerPath;

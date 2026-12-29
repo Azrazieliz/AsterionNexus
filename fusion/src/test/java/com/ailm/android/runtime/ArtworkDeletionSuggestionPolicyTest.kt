@@ -34,11 +34,14 @@ class ArtworkDeletionSuggestionPolicyTest {
             12, 25, 60, 0, 0, true, personalVisualConfidence = .72))
     }
     @Test fun manualScoresUseStrictThresholdWithoutTraining() {
-        for (score in 0..100) {
-            assertEquals(score < 25, ArtworkDeletionSuggestionPolicy.eligible(score, 25, 0, 0, 0, true))
+        val threshold=PersonalRating.DEFAULT_LOW
+        for (score in PersonalRating.MIN..PersonalRating.MAX) {
+            assertEquals(score < threshold, ArtworkDeletionSuggestionPolicy.eligible(score, threshold, 0, 0, 0, true))
         }
-        assertFalse(ArtworkDeletionSuggestionPolicy.eligible(25, 25, 60, 2, 5, false))
-        assertFalse(ArtworkDeletionSuggestionPolicy.eligible(-1, 25, 60, 2, 5, false))
-        assertFalse(ArtworkDeletionSuggestionPolicy.eligible(100, 25, 60, 2, 5, false))
+        assertFalse(ArtworkDeletionSuggestionPolicy.eligible(threshold, threshold, 60, 2, 5, false))
+        assertFalse(ArtworkDeletionSuggestionPolicy.eligible(PersonalRating.UNRATED, threshold, 60, 2, 5, false))
+        assertFalse(ArtworkDeletionSuggestionPolicy.eligible(0, threshold, 60, 2, 5, true))
+        assertTrue(ArtworkDeletionSuggestionPolicy.eligible(-1, 0, 60, 2, 5, true))
+        assertFalse(ArtworkDeletionSuggestionPolicy.eligible(100, threshold, 60, 2, 5, false))
     }
 }

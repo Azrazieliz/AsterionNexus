@@ -3,6 +3,7 @@ package com.asterion.nexus;
 import android.content.Context;
 import android.os.ParcelFileDescriptor;
 import com.openlocal.office.core.SeekableZip;
+import com.openlocal.office.core.LegacyOfficeReader;
 import com.openlocal.office.core.SdocxTextProjection;
 import org.xmlpull.v1.XmlPullParser;
 import java.io.*;
@@ -86,6 +87,38 @@ public final class NexusOfficeTextStream implements Closeable {
                     verified.verify(expectedSha);
                     out.flush();file.getFD().sync();
                 }
+            }
+            result.openProjection(projection);ok=true;return result;
+        }finally{if(!ok)result.close();}
+    }
+    /** POI requires a local seekable file for its file-backed legacy model.
+     * Spool the selected original once into this private reader lease,
+     * verify its exact extent and canonical digest, and delete immediately
+     * after model projection. It is not a permanent Library/offline copy. */
+    public static NexusOfficeTextStream legacy(Context c,NexusSpreadsheetStream.StreamSource source,
+            long expected,String expectedSha,String kind)throws Exception{
+        NexusOfficeTextStream result=new NexusOfficeTextStream(c);
+        boolean ok=false;
+        try{
+            File original=new File(result.scratch.directory,"legacy-original"),projection=new File(result.scratch.directory,"text.utf16");
+            try{
+                try(InputStream input=source.open();FileOutputStream copy=new FileOutputStream(original)){
+                    if(input==null)throw new FileNotFoundException("Selected legacy Office original unavailable");
+                    CountedInput verified=new CountedInput(input,MessageDigest.getInstance("SHA-256"),expected);
+                    byte[] buf=new byte[65536];long since=0;
+                    for(int n;(n=verified.read(buf))!=-1;){
+                        since+=n;if(since>=(1L<<20)){NexusSpreadsheetStream.available(result.scratch.directory);since=0;}
+                        copy.write(buf,0,n);
+                    }
+                    verified.verify(expectedSha);copy.getFD().sync();
+                }
+                try(FileOutputStream file=new FileOutputStream(projection);
+                    DataOutputStream out=new DataOutputStream(new BufferedOutputStream(file,64*1024))){
+                    LegacyOfficeReader.project(original,kind,value->result.append(out,value));
+                    out.flush();file.getFD().sync();
+                }
+            }finally{
+                if(original.exists()&&!original.delete())throw new IOException("Could not release temporary legacy original");
             }
             result.openProjection(projection);ok=true;return result;
         }finally{if(!ok)result.close();}

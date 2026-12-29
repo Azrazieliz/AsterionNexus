@@ -1019,6 +1019,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 String officeKind=NexusOfficeDocuments.INSTANCE.kind(getIntent().getType(),getIntent().getStringExtra("title"));
                 boolean rawKind=java.util.Set.of("txt","md","markdown").contains(officeKind);
                 boolean richText=java.util.Set.of("rtf","html","htm","xhtml").contains(officeKind);
+                boolean legacy=java.util.Set.of("doc","xls").contains(officeKind);
                 boolean plain="text/plain".equalsIgnoreCase(getIntent().getType())&&
                     (rawKind||!NexusOfficeDocuments.readable(getIntent().getType(),getIntent().getStringExtra("title")));
                 if(NexusOfficeTextStream.supported(officeKind)){
@@ -1044,7 +1045,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         }
                     }
                 }
-                if(!indexedPlain&&officeTextFlow.get()==null&&(plain||rawKind||richText)){
+                if(!indexedPlain&&officeTextFlow.get()==null&&(plain||rawKind||richText||legacy)){
                     // Open the actual selected original directly. A private
                     // text index is reusable but not required; ordinary read
                     // must not force a Library import, translation or pin.
@@ -1056,7 +1057,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         expected=selectedOutput.bytes();sha=selectedOutput.sha();
                     }
                     NexusOfficeTextStream opened=null;
-                    try{opened=NexusOfficeTextStream.raw(this,this::selectedDocumentStream,expected,sha,officeKind);}
+                    try{opened=legacy?NexusOfficeTextStream.legacy(this,this::selectedDocumentStream,expected,sha,officeKind):
+                        NexusOfficeTextStream.raw(this,this::selectedDocumentStream,expected,sha,officeKind);}
                     catch(IOException unavailable){
                         String reason=unavailable.getMessage()==null?"":unavailable.getMessage();
                         boolean resource=reason.contains("temporary phone space")||reason.contains("private reader workspace")||reason.contains("reader lease");
@@ -1087,7 +1089,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 }
                 if(!indexedPlain&&officeTextFlow.get()==null){
                     byte[] raw=readBounded(source,memoryLimit);
-                    if((plain||rawKind||richText)&&canonicalSha!=null){
+                    if((plain||rawKind||richText||legacy)&&canonicalSha!=null){
                         long expected=selectedDocumentLength();
                         if(raw.length!=expected||!canonicalSha.equalsIgnoreCase(
                             digestHex(MessageDigest.getInstance("SHA-256").digest(raw))))
@@ -1235,6 +1237,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         passwordRequired?"Protected PDF · Reader menu to retry":
                         scopedCloud&&cloudRevision==null?"Can’t verify this TeraBox copy. Refresh its folder or retry.":
                         (mode==7||mode==4||mode==3)&&e.getMessage()!=null&&e.getMessage().contains("temporary phone space")?"Not enough temporary space · Close other work and retry":
+                        mode==4&&(e instanceof OutOfMemoryError||e.getMessage()!=null&&e.getMessage().contains("working memory"))?"Not enough working memory · Close other work and retry":
                         "Original unavailable · Reader menu to retry");
                     setReaderChrome(true);
                     if(passwordRequired)requestPdfPassword(password!=null);
