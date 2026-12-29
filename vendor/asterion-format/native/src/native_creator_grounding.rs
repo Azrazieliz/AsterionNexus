@@ -354,6 +354,7 @@ fn assess(candidate:&Value,context:&Value,regions:&[Region],acoustic:&BTreeMap<S
     if multimodal{rows.extend(multimodal_claims(candidate,context,b,c)?);}
     if cross_original{
         rows.extend(crate::native_program::creator_semantics::role_analogies::witnesses(candidate,context,b,c)?);
+        rows.extend(crate::native_program::creator_semantics::acoustic_relations::witnesses(candidate,context,b,c)?);
     }
     if methodology_witness{let observed=if proportional_witness{methodology::diagnose_proportional_budgeted(candidate,b,c)?}else if branch_witness{methodology::diagnose_branching_budgeted(candidate,b,c)?}else if relational_witness{methodology::diagnose_relational_budgeted(candidate,b,c)?}else{methodology::diagnose_budgeted(candidate,b,c)?};if let Some(witness)=observed{rows.push(witness);}}
     rows.extend(crate::native_program::creator_usability::diagnose(candidate,context,b,c)?);
@@ -784,6 +785,8 @@ pub(crate) fn source_repair_count(a:&Value,z:&Value,b:&mut Budget,c:&AtomicBool)
             prior["observations"][0]["requestedComparison"]!=next["observations"][0]["requestedComparison"]{return Ok(None)}
         if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-cross-original-representation"&&
             prior["observations"][0]["requestedLiteral"]!=next["observations"][0]["requestedLiteral"]{return Ok(None)}
+        if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-conditional-acoustic-comparison"&&
+            (prior["observations"][0]["requestedComparison"]!=next["observations"][0]["requestedComparison"]||prior["observations"][0]["actual"]!=next["observations"][0]["actual"]){return Ok(None)}
         if prior["state"]=="supported"&&prior["observations"][0]["association"]=="exact-acquired-structural-analogy-representation"&&
             prior["observations"][0]["requestedExampleDigests"]!=next["observations"][0]["requestedExampleDigests"]{return Ok(None)}
         if prior["state"]=="supported"&&matches!(prior["observations"][0]["association"].as_str(),Some("exact-catalog-binding"|"exact-catalog-program-contract"))&&

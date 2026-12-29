@@ -80,7 +80,7 @@ fn plan_inner(original:&Value,ctx:&Value,tokenizer:&Value,trained:usize,b:&mut B
     let mut projected=Value::Object(ctx.as_object().ok_or("E_TYPE: Creator document context")?.iter()
         .filter(|(k,_)|k.as_str()!="task").map(|(k,v)|(k.clone(),v.clone())).collect());
     projected["task"]=Value::Object(ctx["task"].as_object().ok_or("E_TYPE: Creator document task")?.iter()
-        .filter(|(k,_)|!matches!(k.as_str(),"evidence"|"crossOriginalAnalogicalHypotheses"|"compositionDiagnostics")).map(|(k,v)|(k.clone(),v.clone())).collect());
+        .filter(|(k,_)|!matches!(k.as_str(),"evidence"|"crossOriginalAnalogicalHypotheses"|"crossModalAcousticHypotheses"|"compositionDiagnostics")).map(|(k,v)|(k.clone(),v.clone())).collect());
     projected["task"]["evidence"]=json!([pin]);
     projected["task"]["compositionDiagnostics"]=json!({"schema":"asterion.creator-compact-document-recovery/1",
         "epistemic":"actual-same-original-conflict-projections","sameOriginal":true,"independentOriginals":false,

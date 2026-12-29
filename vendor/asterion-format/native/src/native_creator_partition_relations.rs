@@ -31,6 +31,24 @@ fn projected(task:&Value,roots:&BTreeSet<&str>,b:&mut Budget,c:&AtomicBool)->Res
         let mut graph=analogy.clone();graph["analogyGroups"]=json!(rows);
         patch["crossOriginalAnalogicalHypotheses"]=graph;
     }
+    let acoustic=&task["crossModalAcousticHypotheses"];
+    if acoustic["schema"]=="asterion.creator-conditional-acoustic-relations/1"{
+        let mut rows=Vec::new();
+        for row in acoustic["comparisons"].as_array().into_iter().flatten(){
+            b.charge(1,c)?;
+            if row["textSourceRoot"].as_str().is_none_or(|root|!roots.contains(root)){continue}
+            let observations=row["observations"].as_array().into_iter().flatten().filter(|v|v["audioSourceRoot"].as_str().is_some_and(|root|roots.contains(root))).cloned().collect::<Vec<_>>();
+            if observations.is_empty(){continue}
+            let compatible=observations.iter().any(|r|r["comparison"]=="compatible-measured-relation");
+            let opposite=observations.iter().any(|r|r["comparison"]=="opposite-measured-relation");
+            let mut copy=row.clone();copy["observations"]=json!(observations);
+            copy["state"]=json!(if compatible&&opposite{"conflicting-conditional-recordings"}else if compatible{"some-compatible-recordings"}
+                else if opposite{"some-opposite-recordings"}else{"arithmetic-unresolved"});
+            rows.push(copy);
+        }
+        let mut graph=acoustic.clone();graph["comparisons"]=json!(rows);
+        patch["crossModalAcousticHypotheses"]=graph;
+    }
     let spatial=&task["multimodalSpatialHypotheses"];
     if spatial["schema"]=="asterion.creator-multimodal-spatial-synthesis/1"{
         let mut rows=Vec::new();
@@ -65,6 +83,16 @@ fn affinity(task:&Value,index:&BTreeMap<&str,usize>,b:&mut Budget,c:&AtomicBool)
             b.charge(1,c)?;
             let members=analogy["examples"].as_array().into_iter().flatten().filter_map(|row|row["sourceRoot"].as_str().and_then(|r|index.get(r)).copied()).collect::<BTreeSet<_>>();
             if members.len()>1{b.reserve(members.len()as u64*16+128)?;links.insert(members.into_iter().collect::<Vec<_>>());}
+        }
+    }
+    if task["crossModalAcousticHypotheses"]["schema"]=="asterion.creator-conditional-acoustic-relations/1"{
+        for relation in task["crossModalAcousticHypotheses"]["comparisons"].as_array().into_iter().flatten(){
+            let Some(root)=relation["textSourceRoot"].as_str().and_then(|r|index.get(r)).copied()else{continue};
+            for comparison in relation["observations"].as_array().into_iter().flatten(){
+                b.charge(1,c)?;
+                let Some(audio)=comparison["audioSourceRoot"].as_str().and_then(|r|index.get(r)).copied()else{continue};
+                if root!=audio{b.reserve(160)?;links.insert(vec![root.min(audio),root.max(audio)]);}
+            }
         }
     }
     if task["multimodalSpatialHypotheses"]["schema"]=="asterion.creator-multimodal-spatial-synthesis/1"{
@@ -156,24 +184,30 @@ pub(super) fn partition_relations(context:&Value,tokenizer:&Value,trained:usize,
             let mut candidate=base.clone();patch_task(&mut candidate,&patch);
             token_count(&candidate,tokenizer,b,c)
         })?;
-        if count>trained&&patch["crossOriginalAnalogicalHypotheses"]["analogyGroups"].as_array().is_some_and(|r|!r.is_empty()){
-            // Preserve a whole incumbent source group whenever possible.
-            // Admit independently useful analogies one at a time against
-            // the actual local encoder, never evict a raw original just
-            // to make room for a derived representation.
-            let groups=match patch["crossOriginalAnalogicalHypotheses"]["analogyGroups"].take(){Value::Array(rows)=>rows,_=>Vec::new()};
-            patch["crossOriginalAnalogicalHypotheses"]["analogyGroups"]=json!([]);
-            count=b.with_live_scope(|b|{
-                let mut candidate=base.clone();patch_task(&mut candidate,&patch);token_count(&candidate,tokenizer,b,c)
-            })?;
-            if count<=trained{
-                for analogy in groups{
-                    b.charge(1,c)?;
-                    patch["crossOriginalAnalogicalHypotheses"]["analogyGroups"].as_array_mut().unwrap().push(analogy);
-                    let next=b.with_live_scope(|b|{
-                        let mut candidate=base.clone();patch_task(&mut candidate,&patch);token_count(&candidate,tokenizer,b,c)
-                    })?;
-                    if next<=trained{count=next}else{patch["crossOriginalAnalogicalHypotheses"]["analogyGroups"].as_array_mut().unwrap().pop();}
+        if count>trained{
+            // Optional derived relationships must never displace a complete source group.
+            let mut optional=Vec::new();
+            for (field,key) in [("crossOriginalAnalogicalHypotheses","analogyGroups"),("crossModalAcousticHypotheses","comparisons")]{
+                if patch[field][key].as_array().is_some_and(|rows|!rows.is_empty()){
+                    let rows=match patch[field][key].take(){Value::Array(rows)=>rows,_=>Vec::new()};
+                    patch[field][key]=json!([]);
+                    optional.push((field,key,rows));
+                }
+            }
+            if !optional.is_empty(){
+                count=b.with_live_scope(|b|{
+                    let mut candidate=base.clone();patch_task(&mut candidate,&patch);token_count(&candidate,tokenizer,b,c)
+                })?;
+                if count<=trained{
+                    for (field,key,rows) in optional{
+                        for row in rows{
+                            b.charge(1,c)?;patch[field][key].as_array_mut().unwrap().push(row);
+                            let next=b.with_live_scope(|b|{
+                                let mut candidate=base.clone();patch_task(&mut candidate,&patch);token_count(&candidate,tokenizer,b,c)
+                            })?;
+                            if next<=trained{count=next}else{patch[field][key].as_array_mut().unwrap().pop();}
+                        }
+                    }
                 }
             }
         }

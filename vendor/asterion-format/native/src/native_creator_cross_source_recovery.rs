@@ -91,7 +91,7 @@ fn plan_inner(original:&Value,context:&Value,tokenizer:&Value,trained:usize,b:&m
     let mut projected=Value::Object(context.as_object().ok_or("E_TYPE: actual captured Creator context")?.iter()
         .filter(|(k,_)|k.as_str()!="task").map(|(k,v)|(k.clone(),v.clone())).collect());
     projected["task"]=Value::Object(task.as_object().ok_or("E_TYPE: actual captured Creator task")?.iter()
-        .filter(|(k,_)|!matches!(k.as_str(),"evidence"|"crossOriginalRelationHypotheses"|"multimodalSpatialHypotheses"|"crossOriginalAnalogicalHypotheses"|"compositionDiagnostics"))
+        .filter(|(k,_)|!matches!(k.as_str(),"evidence"|"crossOriginalRelationHypotheses"|"multimodalSpatialHypotheses"|"crossOriginalAnalogicalHypotheses"|"crossModalAcousticHypotheses"|"compositionDiagnostics"))
         .map(|(k,v)|(k.clone(),v.clone())).collect());
     projected["task"]["evidence"]=json!(pins);
     if let Some(fields)=projected["task"].as_object_mut(){

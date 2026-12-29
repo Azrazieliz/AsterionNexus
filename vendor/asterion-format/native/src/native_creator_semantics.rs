@@ -629,6 +629,10 @@ fn text_policy(native:&Value,row:&Value,root:&str,cross_original:bool,b:&mut Bud
 /// alongside the original evidence; no global duplicate source catalog,
 /// canonical field, answer key or source mutation is introduced.
 #[path="native_creator_role_analogies.rs"]pub(crate) mod role_analogies;
+#[path="native_creator_acoustic_relations.rs"]pub(crate) mod acoustic_relations;
+pub(crate) fn structure_acoustic_relations(context:Value,tokenizer:&Value,trained:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    acoustic_relations::augment(context,tokenizer,trained,b,c)
+}
 /// Explicit operation wrapper for future signed Creator derivatives. The
 /// incumbent profile-specific semantics are constructed first; actual
 /// independent structural analogies are an additional optional context.
