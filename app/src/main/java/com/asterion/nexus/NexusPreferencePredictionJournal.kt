@@ -11,7 +11,7 @@ import java.util.Locale
  * evidence by the personal authority. A prediction made after genuine
  * judgement cannot become a pre-feedback forecast. */
 internal object NexusPreferencePredictionJournal {
-    private class Index(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preference-predictions.db",null,3){
+    private class Index(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preference-predictions.db",null,4){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("""CREATE TABLE forecasts(domain TEXT NOT NULL,identity TEXT NOT NULL,cohort TEXT NOT NULL,
                 predicted INTEGER NOT NULL,confidence REAL NOT NULL,model_revision INTEGER NOT NULL,support INTEGER NOT NULL,
@@ -22,6 +22,7 @@ internal object NexusPreferencePredictionJournal {
             db.execSQL("""CREATE INDEX forecasts_domain_cohort ON forecasts(domain,cohort,feedback)""")
             upgradeV2(db)
             upgradeV3(db)
+            upgradeV4(db)
         }
         private fun upgradeV2(db:SQLiteDatabase){
             // Missing historical stratification remains unknown, never
@@ -41,10 +42,19 @@ internal object NexusPreferencePredictionJournal {
             db.execSQL("""CREATE INDEX forecasts_family_calibration ON forecasts(domain,model_family,familiar_subject,confidence,cohort)""")
             db.execSQL("""CREATE TABLE calibration_revisions(domain TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0)""")
         }
+        private fun upgradeV4(db:SQLiteDatabase){
+            // Keep the actual first judgement and pre-feedback forecast.
+            // A withdrawal is separate evidence that this work must never
+            // contribute an independent calibration outcome again.
+            db.execSQL("CREATE TABLE withdrawals(domain TEXT NOT NULL,identity TEXT NOT NULL,observed_at INTEGER NOT NULL,event TEXT NOT NULL,PRIMARY KEY(domain,identity))")
+            db.execSQL("CREATE INDEX withdrawals_identity ON withdrawals(identity,observed_at)")
+            db.execSQL("CREATE TABLE withdrawal_recovery(singleton INTEGER PRIMARY KEY CHECK(singleton=1),revision INTEGER NOT NULL)")
+        }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion in 1..2&&newVersion==3)
+            require(oldVersion in 1..3&&newVersion==4)
             if(oldVersion==1)upgradeV2(db)
-            upgradeV3(db)
+            if(oldVersion<3)upgradeV3(db)
+            upgradeV4(db)
         }
     }
     private fun domain(w:NexusPersonalUnderstanding.Work)=w.domain.trim().lowercase(Locale.ROOT)
@@ -64,13 +74,29 @@ internal object NexusPreferencePredictionJournal {
             if(it.moveToFirst())Feedback(it.getLong(0),it.getString(1),if(it.isNull(2))null else it.getInt(2))else null
         }
     }
+    private fun withdrawal(db:SQLiteDatabase,domain:String,id:String):Long?{
+        val exact=id.startsWith("sha:")
+        val args=if(exact)arrayOf(id)else arrayOf(domain,id)
+        return db.rawQuery("SELECT MIN(observed_at) FROM withdrawals WHERE "+(if(exact)"identity=?"else "domain=? AND identity=?"),args).use{
+            if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null
+        }
+    }
+    // During historical repair, a current exact work can be consumed
+    // before the background cursor reaches it. Reconcile its retained clear
+    // directly, not by absence of a live rating.
+    private fun repairExactWithdrawal(c:Context,work:NexusPersonalUnderstanding.Work){
+        NexusPersonalUnderstanding.firstExactRatingWithdrawal(c,content(work))?.let{
+            feedback(c,work,null,it.eventId,it.observedAt)
+        }
+    }
     fun remember(c:Context,work:NexusPersonalUnderstanding.Work,estimate:NexusPersonalUnderstanding.Estimate,at:Long=System.currentTimeMillis()){
         require(at>0&&estimate.rating in 0..100&&estimate.confidence.isFinite()&&estimate.confidence in 0.0..1.0)
         if(NexusPersonalUnderstanding.ownerRating(c,work)!=null)return
+        repairExactWithdrawal(c,work)
         Index(c).use{h->val db=h.writableDatabase;db.beginTransaction()
             try{
                 val d=domain(work);val id=content(work)
-                if(firstFeedback(db,d,id)==null)db.insertWithOnConflict("forecasts",null,values("domain" to d,"identity" to id,"cohort" to work.cohort,
+                if(firstFeedback(db,d,id)==null&&withdrawal(db,d,id)==null)db.insertWithOnConflict("forecasts",null,values("domain" to d,"identity" to id,"cohort" to work.cohort,
                     "predicted" to estimate.rating,"confidence" to estimate.confidence,"model_revision" to estimate.revision,
                     "support" to estimate.support,"reason" to estimate.reason,"forecast_at" to at,
                     "model_family" to estimate.family,"evidence_refs" to estimate.evidenceReferences.takeIf{it.isNotEmpty()}?.let{JSONArray(it).toString()},
@@ -87,24 +113,27 @@ internal object NexusPreferencePredictionJournal {
         require(sha256.matches(Regex("[0-9a-f]{64}")))
         val from=content(source);val to="sha:"+sha256;val d=domain(source)
         if(from==to)return
-        val alreadyRated=NexusPersonalUnderstanding.ownerRating(c,source.copy(identity=to))!=null
+        val exactWork=source.copy(identity=to)
+        val alreadyRated=NexusPersonalUnderstanding.ownerRating(c,exactWork)!=null
+        repairExactWithdrawal(c,exactWork)
         Index(c).use{h->val db=h.writableDatabase;db.beginTransaction()
             try{
                 val known=firstFeedback(db,d,to)
+                val withdrawn=withdrawal(db,d,to)
                 if(known==null&&!alreadyRated||known?.score!=null){
                     db.execSQL("""INSERT OR IGNORE INTO forecasts(domain,identity,cohort,predicted,confidence,model_revision,support,reason,forecast_at,
                         familiar_subject,familiar_creator,familiar_series,model_family,evidence_refs)
                         SELECT domain,?,cohort,predicted,confidence,model_revision,support,reason,forecast_at,
                             familiar_subject,familiar_creator,familiar_series,model_family,evidence_refs FROM forecasts
                         WHERE domain=? AND identity=? AND feedback IS NULL AND forecast_at<?""",
-                        arrayOf<Any>(to,d,from,known?.at?:Long.MAX_VALUE))
-                    if(known?.score!=null)applyFeedback(db,d,to,known)
+                        arrayOf<Any>(to,d,from,minOf(known?.at?:Long.MAX_VALUE,withdrawn?:Long.MAX_VALUE)))
+                    if(known?.score!=null||withdrawn!=null)applyFeedback(db,d,to,known)
                 }
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
     }
-    private fun applyFeedback(db:SQLiteDatabase,domain:String,id:String,first:Feedback){
+    private fun applyFeedback(db:SQLiteDatabase,domain:String,id:String,first:Feedback?){
         val exact=id.startsWith("sha:")
         val filter=if(exact)"identity=?"else "domain=? AND identity=?"
         val target=if(exact)listOf<Any>(id)else listOf<Any>(domain,id)
@@ -114,11 +143,15 @@ internal object NexusPreferencePredictionJournal {
         }
         val before=observations()
         // Older imported judgements prevent retrospective scoring.
-        if(first.score!=null&&first.at>0L)db.execSQL("""UPDATE forecasts SET feedback=?,feedback_at=?,feedback_event=? WHERE $filter
+        if(withdrawal(db,domain,id)!=null){
+            db.execSQL("UPDATE forecasts SET feedback=NULL,feedback_at=NULL,feedback_event=NULL WHERE $filter",target.toTypedArray())
+        }else if(first!=null){
+            if(first.score!=null&&first.at>0L)db.execSQL("""UPDATE forecasts SET feedback=?,feedback_at=?,feedback_event=? WHERE $filter
             AND forecast_at<? AND (feedback_at IS NULL OR feedback_at>?)""",
             (listOf<Any>(first.score,first.at,first.event)+target+listOf(first.at,first.at)).toTypedArray())
-        db.execSQL("""UPDATE forecasts SET feedback=NULL,feedback_at=NULL,feedback_event=NULL
-            WHERE $filter AND forecast_at>=?""",(target+first.at).toTypedArray())
+            db.execSQL("""UPDATE forecasts SET feedback=NULL,feedback_at=NULL,feedback_event=NULL
+                WHERE $filter AND forecast_at>=?""",(target+first.at).toTypedArray())
+        }
         val after=observations()
         (before.keys+after.keys).filter{before[it]!=after[it]}.forEach{d->
             db.execSQL("INSERT OR IGNORE INTO calibration_revisions(domain,revision) VALUES(?,0)",arrayOf(d))
@@ -130,10 +163,22 @@ internal object NexusPreferencePredictionJournal {
         // Never time-travel it into a forecast outcome; its presence rules
         // out any claim of independently pre-feedback calibration.
         require(eventId.isNotBlank()&&observedAt>=0&&(score==null||score in 0..100))
-        if(score==null)return
         val d=domain(work);val id=content(work)
+        if(score!=null)repairExactWithdrawal(c,work)
         Index(c).use{h->val db=h.writableDatabase;db.beginTransaction()
             try{
+                if(score==null){
+                    // Even a delayed historical clear records an exposure:
+                    // neither replay nor later numeric changes can resurrect
+                    // the original blind-calibration claim.
+                    db.insertWithOnConflict("withdrawals",null,values("domain" to d,"identity" to id,"observed_at" to observedAt,
+                        "event" to eventId),SQLiteDatabase.CONFLICT_IGNORE)
+                    db.execSQL("UPDATE withdrawals SET observed_at=?,event=? WHERE domain=? AND identity=? AND observed_at>?",
+                        arrayOf<Any>(observedAt,eventId,d,id,observedAt))
+                    applyFeedback(db,d,id,firstFeedback(db,d,id))
+                    db.setTransactionSuccessful()
+                    return
+                }
                 // First genuine feedback measures the original forecast.
                 // Later changed tastes do not retrospectively make it an error.
                 db.insertWithOnConflict("known_feedback",null,values("domain" to d,"identity" to id,"first_at" to observedAt,
@@ -145,6 +190,21 @@ internal object NexusPreferencePredictionJournal {
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
+    }
+    /** Repair previously ignored explicit clears from retained owner events,
+     * in bounded revision order. Never infer withdrawal from missing ratings. */
+    fun recoverWithdrawals(c:Context,stop:()->Boolean):Boolean{
+        val after=Index(c).use{h->h.readableDatabase.rawQuery("SELECT revision FROM withdrawal_recovery WHERE singleton=1",null).use{
+            if(it.moveToFirst())it.getLong(0)else 0L
+        }}
+        val rows=NexusPersonalUnderstanding.exactRatingWithdrawals(c,after)
+        for(row in rows){
+            if(stop())return false
+            feedback(c,NexusPersonalUnderstanding.Work("Library",row.identity),null,row.eventId,row.observedAt)
+            Index(c).use{h->h.writableDatabase.execSQL("INSERT OR IGNORE INTO withdrawal_recovery(singleton,revision) VALUES(1,?)",arrayOf(row.revision))
+                h.writableDatabase.execSQL("UPDATE withdrawal_recovery SET revision=? WHERE singleton=1 AND revision<?",arrayOf(row.revision,row.revision))}
+        }
+        return rows.isNotEmpty()
     }
     fun revision(c:Context,domain:String):Long=Index(c).use{h->
         h.readableDatabase.rawQuery("SELECT revision FROM calibration_revisions WHERE domain=?",

@@ -397,6 +397,7 @@ internal object NexusPreferenceEvidence {
         if(stop())return@synchronized false
         var progressed=false
         if(CorePreferenceEvidence.port==null)install(c)
+        progressed=runCatching{NexusPreferencePredictionJournal.recoverWithdrawals(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Calibration withdrawal recovery deferred",it)}.getOrDefault(false)||progressed
         progressed=runCatching{registrySlice(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Library evidence recovery deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusLibraryPreferenceProjection.advance(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Library suggestion projection deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{AsterionContentSuggestions.advancePreferenceEvidence(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Explicit suggestion feedback deferred",it)}.getOrDefault(false)||progressed

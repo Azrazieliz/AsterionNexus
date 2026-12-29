@@ -88,7 +88,7 @@ internal object NexusPersonalUnderstanding {
         val path=app.getDatabasePath(DATABASE_NAME).absolutePath
         return databases.computeIfAbsent(path){Db(app)}
     }
-    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,3) {
+    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,4) {
         init {setWriteAheadLoggingEnabled(true)}
         override fun onCreate(db:SQLiteDatabase) {
             db.execSQL("CREATE TABLE state(revision INTEGER NOT NULL)")
@@ -100,6 +100,7 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("CREATE TABLE observed_facets(work TEXT NOT NULL,authority TEXT NOT NULL,domain TEXT NOT NULL,facets TEXT NOT NULL,receipt TEXT NOT NULL,PRIMARY KEY(work,authority))")
             db.execSQL("CREATE TABLE events(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,stamp INTEGER NOT NULL,kind TEXT NOT NULL,slot TEXT NOT NULL,domain TEXT NOT NULL,work TEXT NOT NULL,score INTEGER,payload TEXT NOT NULL,active INTEGER NOT NULL)")
             db.execSQL("CREATE INDEX event_slot ON events(slot,active,stamp)")
+            ensureWithdrawalIndex(db)
             db.execSQL("CREATE TABLE slot_state(slot TEXT PRIMARY KEY,revision INTEGER NOT NULL,stamp INTEGER NOT NULL)")
             db.execSQL("CREATE TABLE rating_aliases(alias TEXT PRIMARY KEY,exact_work TEXT NOT NULL,migration_event TEXT NOT NULL)")
             db.execSQL("CREATE INDEX event_work ON events(work,active,kind)")
@@ -118,8 +119,13 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("CREATE INDEX knowledge_term_revision ON knowledge_terms(revision,domain,term)")
 
         }
+        private fun ensureWithdrawalIndex(db:SQLiteDatabase){
+            db.execSQL("CREATE INDEX IF NOT EXISTS exact_rating_withdrawals ON events(revision) WHERE kind='rating' AND score IS NULL AND substr(work,1,4)='sha:'")
+        }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-            require(oldVersion in 1..2&&newVersion==3){"Unsupported preference evidence migration"}
+            require(oldVersion in 1..3&&newVersion==4){"Unsupported preference evidence migration"}
+            ensureWithdrawalIndex(db)
+            if(oldVersion==3)return
             // Published v1 editions evolved before the schema version
             // advanced. Add only missing structures; never erase events,
             // source descriptors, learned observations or owner ratings.
@@ -708,6 +714,20 @@ internal object NexusPersonalUnderstanding {
     }
     fun hasRepresentation(c:Context,work:Work,space:String,revision:String):Boolean=read(c){db->
         last(db,workKey(canonical(work)))?.representations?.any{it.space==space&&it.revision==revision}==true
+    }
+    data class ExactRatingWithdrawal(val identity:String,val eventId:String,val observedAt:Long,val revision:Long)
+    fun firstExactRatingWithdrawal(c:Context,identity:String):ExactRatingWithdrawal?=read(c){db->
+        if(!identity.startsWith("sha:")||!rawSha.matches(identity.substring(4)))null
+        else db.rawQuery("""SELECT work,id,stamp,revision FROM events WHERE work=? AND kind='rating'
+            AND score IS NULL ORDER BY stamp,revision LIMIT 1""",arrayOf(identity)).use{q->
+            if(q.moveToFirst())ExactRatingWithdrawal(q.getString(0),q.getString(1),q.getLong(2),q.getLong(3))else null
+        }
+    }
+    fun exactRatingWithdrawals(c:Context,after:Long):List<ExactRatingWithdrawal> = read(c){db->
+        db.rawQuery("""SELECT work,id,stamp,revision FROM events WHERE revision>? AND kind='rating'
+            AND score IS NULL AND substr(work,1,4)='sha:' ORDER BY revision LIMIT 64""",arrayOf(after.toString())).use{q->
+            buildList{while(q.moveToNext())add(ExactRatingWithdrawal(q.getString(0),q.getString(1),q.getLong(2),q.getLong(3)))}
+        }
     }
     data class ActiveRatingEvent(val eventId:String,val score:Int?,val observedAt:Long)
     fun activeRatingEvent(c:Context,work:Work):ActiveRatingEvent?=read(c){db->
