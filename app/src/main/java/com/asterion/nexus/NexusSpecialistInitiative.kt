@@ -19,13 +19,18 @@ internal object NexusSpecialistInitiative {
     fun supports(profile:String)=profile in supported
 
     internal fun compatible(row:JSONObject,profile:String,project:String?):Boolean{
-        if(!supports(profile)||profile=="E05"||row.optBoolean("incomplete")||
+        if(!supports(profile)||profile=="E05"||(row.optString("profile")!="K01"&&row.optBoolean("incomplete"))||
             row.optBoolean("workingK07")||row.optBoolean("subordinateStyleStudy"))return false
         // Never import a second project's fictional continuity just because
         // one of its acquired representations happens to be available.
         if(row.optString("project").let{it.isNotBlank()&&it!=project})return false
         val kind=row.optString("profile")
         return when(kind){
+            "K01"->profile in setOf("E01","E02")&&project!=null&&row.optString("project")==project&&
+                row.optBoolean("authoredOriginalDesign")&&row.optJSONObject("originalProjectIdentity")?.let{proof->
+                    proof.optString("project")==project&&!proof.optBoolean("ownerAccepted",true)&&
+                        !proof.optBoolean("independentIdentityAccepted",true)&&p.sha.matches(proof.optString("identityKey"))
+                }==true&&NexusVisualKnowledge.accepts(row,profile)
             "K03","K04"->NexusVisualKnowledge.accepts(row,profile)||NexusArtworkKnowledge.typedConstruction(row)
             "K06"->profile=="E04"&&row.optBoolean("visual")&&NexusMotionPhaseCooperation.hasTrajectory(row)&&
                 !NexusResponsiveMotion.accepts(row)&&!NexusSignedRigMotion.accepts(row)
@@ -172,18 +177,22 @@ internal object NexusSpecialistInitiative {
             java.util.Locale.ROOT,rms,contrast,dynamics,band.getDouble(0),band.getDouble(1),band.getDouble(2),band.getDouble(3))
     }
 
-    private fun goal(profile:String,direction:String?,hasSources:Boolean,controls:List<String> = emptyList(),continuity:JSONObject?=null):String=buildString{
+    private fun goal(profile:String,direction:String?,hasSources:Boolean,controls:List<String> = emptyList(),continuity:JSONObject?=null,
+                     character:Boolean=false):String=buildString{
         // A goal requests a new domain output, and is never substituted for
         // that output or counted as a native-authored premise.
         append(when(profile){
-            "E01"->"Compose a new original illustration with an independently invented subject and coherent visual relations."
-            "E02"->"Compose a new original realistic scene with physically coherent appearance and composition."
+            "E01"->if(character)"Compose a new original illustration of the exact retained fictional Character in a different setting, composition and action." else
+                "Compose a new original illustration with an independently invented subject and coherent visual relations."
+            "E02"->if(character)"Compose a new original realistic interpretation of the exact retained fictional Character with new composition and physically coherent appearance." else
+                "Compose a new original realistic scene with physically coherent appearance and composition."
             "E03"->"Construct a new original editable three-dimensional design with coherent geometry, materials and functions."
             "E04"->"Develop a new original animated scene with coherent motion, progression and spatial continuity."
             "E05"->"Develop a new original acoustic work with evolving form and expressive contrast."
             else->error("Unsupported specialist-led initiative")
         })
-        if(hasSources)append(" Use only the selected reusable construction, treatment or motion knowledge as applicable; invent new content rather than reconstruct a source work.")
+        if(hasSources)append(if(character)" Preserve the selected Character's actual acquired appearance while inventing new content; do not reconstruct the source illustration." else
+            " Use only the selected reusable construction, treatment or motion knowledge as applicable; invent new content rather than reconstruct a source work.")
         if(!direction.isNullOrBlank())append("\nPossible evidence-supported direction, not an owner command: ").append(direction)
         continuity?.let{source->
             when(profile){
@@ -199,17 +208,18 @@ internal object NexusSpecialistInitiative {
     }
 
     fun plan(c:Context,profile:String,producer:NexusPrivateReviewSource.Binding,project:String?,seed:String,
-             direction:String?,history:List<Previous>,signal:CancellationSignal,continuity:JSONObject?=null):JSONObject?{
+             direction:String?,history:List<Previous>,signal:CancellationSignal,continuity:JSONObject?=null,character:JSONObject?=null):JSONObject?{
         if(!supports(profile)||producer.profile!=profile)return null
         signal.throwIfCanceled()
         // The metadata frontier does not open all K01/K05/native packages.
         // Selected exact closures are opened by the existing production entry.
         val visualContinuity=continuity!=null&&profile in setOf("E01","E02")
-        val choices=if(profile=="E05"||visualContinuity)emptyList()else NexusKnowledgeFiles.reusableInitiativeHeads(c,signal)
+        if(character!=null)require(continuity==null&&compatible(character,profile,project)&&character.getString("profile")=="K01")
+        val choices=if(profile=="E05"||visualContinuity||character!=null)emptyList()else NexusKnowledgeFiles.reusableInitiativeHeads(c,signal)
             .filter{compatible(it,profile,project)}
         // A visual continuity direction is independently observed in the
         // earlier exact result, not a simultaneous guessed Theme or Style.
-        val selected=if(visualContinuity)emptyList()else select(profile,producer.sha,choices,history,direction,seed)?:return null
+        val selected=if(character!=null)listOf(character)else if(visualContinuity)emptyList()else select(profile,producer.sha,choices,history,direction,seed)?:return null
         val measured=if(profile in setOf("E01","E02")&&selected.isEmpty()&&(direction.isNullOrBlank()||visualContinuity))composition(c,producer,signal)else null
         val vocabulary=measured?.getJSONObject("observation")?.getJSONArray("trainedVocabulary")
         val exposed=vocabulary?.let{a->List(a.length(),a::getString)}.orEmpty()
@@ -220,7 +230,7 @@ internal object NexusSpecialistInitiative {
             chooseControls(exposed.filter{it in prior},history,seed).takeIf{it.isNotEmpty()}?:return null
         }else chooseControls(exposed,history,seed)
         if(continuity!=null)require((profile=="E05"||visualContinuity)&&continuity.getString("project")==project)
-        val text=goal(profile,direction,selected.isNotEmpty(),controls,continuity)
+        val text=goal(profile,direction,selected.isNotEmpty(),controls,continuity,character!=null)
         val wire=JSONObject().put("schema",SCHEMA).put("profile",profile).put("producer",producer.sha)
             .put("producerRevision",producer.revision).put("seed",seed).put("goal",text)
             .put("inferredDirection",direction?:JSONObject.NULL).put("requestedProject",project.orEmpty())
@@ -291,8 +301,10 @@ internal object NexusSpecialistInitiative {
                 require(controls.all{it in matched})
             }else require(producer.profile=="E05"&&continuity.getString("schema")=="nexus.original-acoustic-continuity/1")
         }
+        val character=rows.any{it.getString("profile")=="K01"}
+        if(character)require(rows.size==1&&project!=null&&continuity==null&&controls.isEmpty())
         require(proposal.getString("directionKey")==historyKey(producer.profile,producer.sha,rows,direction)&&
-            proposal.getString("goal")==goal(producer.profile,direction,rows.isNotEmpty(),controls,continuity))
+            proposal.getString("goal")==goal(producer.profile,direction,rows.isNotEmpty(),controls,continuity,character))
         return rows
     }
 }

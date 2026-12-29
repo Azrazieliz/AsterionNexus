@@ -169,6 +169,16 @@ internal object NexusOriginalInitiative {
             require(db.rawQuery("SELECT initiative FROM visual_reference_uses WHERE source=? AND profile=?",arrayOf(key,profile)).use{it.moveToFirst()&&it.getString(0)==id})
         }
         work.optJSONObject("specialistProposal")?.let{proposal->
+            work.optJSONObject("characterDesign")?.let{design->
+                require(design.getString("designRole")=="source-conditioned-variant"&&work.getString("profile") in setOf("E01","E02")&&
+                    design.getString("project")==proposal.getString("requestedProject"))
+                val key=p.digest(JSONObject().put("kind","specialist-original-character-variant").put("identity",design.getString("identityKey"))
+                    .put("knowledge",design.getJSONObject("workingKnowledge")).put("producer",work.getString("producer")))
+                val profile=work.getString("profile");val id=work.getString("id")
+                db.execSQL("INSERT OR IGNORE INTO visual_reference_uses(source,profile,initiative) VALUES(?,?,?)",arrayOf(key,profile,id))
+                require(db.rawQuery("SELECT initiative FROM visual_reference_uses WHERE source=? AND profile=?",arrayOf(key,profile)).use{
+                    it.moveToFirst()&&it.getString(0)==id}){"This exact original Character, Knowledge and producer already have a retained independent continuation"}
+            }
             require(!work.has("ideation")&&!work.has("explicitBrief")&&!work.has("derivedBrief")&&proposal.getString("profile")==work.getString("profile")&&
                 proposal.getString("seed")==work.getString("id")&&p.sha.matches(proposal.getString("directionKey")))
             val sources=proposal.getJSONArray("sources")
@@ -781,7 +791,8 @@ internal object NexusOriginalInitiative {
             }}
         }
     }
-    private fun prepareSpecialist(c:Context,w:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,direction:String?=null,continuity:JSONObject?=null):Boolean{
+    private fun prepareSpecialist(c:Context,w:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,direction:String?=null,continuity:JSONObject?=null,
+                                  character:JSONObject?=null):Boolean{
         val profile=w.getString("profile")
         if(!NexusSpecialistInitiative.supports(profile))return false
         // An exploration does not get taste steering. A non-exploratory
@@ -791,7 +802,7 @@ internal object NexusOriginalInitiative {
             NexusSpecialistInitiative.preferenceDirection(profile,w.getJSONObject("preference"))
         val proposal=try{
             NexusSpecialistInitiative.plan(c,profile,pin,w.optString("requestedProject").takeIf{it.isNotBlank()},
-                w.getString("id"),guidance,specialistHistory(c,profile),signal,continuity)
+                w.getString("id"),guidance,specialistHistory(c,profile),signal,continuity,character)
         }catch(e:OperationCanceledException){throw e}catch(e:Exception){signal.throwIfCanceled();null}?:return false
         // This is a new domain task, never an E07 literal or an invented
         // completed scene. Its actual content will come from the producer.
@@ -1048,6 +1059,17 @@ internal object NexusOriginalInitiative {
         // Knowledge. Do not walk/reopen every unrelated file just to select
         // the frozen reusable conditions a second time.
         val exact=specialist?.let{NexusSpecialistInitiative.selected(c,it,binding(c,w,"producer"),signal)}
+        if(exact!=null&&w.has("characterDesign")){
+            val design=w.getJSONObject("characterDesign")
+            require(design.getString("designRole")=="source-conditioned-variant"&&design.getString("project")==w.getString("project"))
+            val source=design.getJSONObject("workingKnowledge")
+            val pin=NexusPrivateReviewSource.parse(c,Uri.parse(source.getString("uri")))
+            val row=exact.single()
+            require(pin.profile=="K01"&&NexusKnowledgeFiles.binding(row)==pin&&row.getString("manifestChunk")==source.getString("manifest")&&
+                row.getJSONObject("originalProjectIdentity").getString("identityKey")==design.getString("identityKey")&&
+                row.getJSONObject("originalProjectIdentity").getString("outputSha")==design.getString("primaryOriginalSha"))
+            return exact
+        }
         if(exact!=null&&(w.optString("requestedProject").isBlank()||specialist?.optJSONObject("continuity")?.optString("schema")=="nexus.original-visual-continuity/1"))return exact
         val rows=NexusVisualKnowledge.list(c,w.getString("profile"),signal)
             .filter{it.optString("project")==w.getString("project")&&NexusVisualKnowledge.accepts(it,w.getString("profile"))}
@@ -2299,7 +2321,7 @@ internal object NexusOriginalInitiative {
         require(request.getString("producer")==w.getString("producer")){"The admitted original job producer differs from the frozen initiative edition"}
         w.optJSONObject("specialistProposal")?.let{proposal->
             val admitted=when(profile){"E01","E02","E04"->request.getString("originalBrief");"E03"->request.getString("instruction");else->error("Unsupported visual specialist")}
-            require(admitted==proposal.getString("goal"))
+            require(admitted==authoredBrief(w))
             proposal.optJSONObject("composition")?.let{require(request.getString("head")==it.getString("head"))}
             val actual=request.getJSONArray("knowledge")
             val sources=proposal.getJSONArray("sources")
@@ -3177,6 +3199,61 @@ internal object NexusOriginalInitiative {
             .put("project",prior.getString("project")).put("source",proof).put("matchedControls",JSONArray(matched.sorted()))
             .put("observationDigest",p.digest(observation)).put("independentQualityAccepted",false)
     }
+    /** Continue a previously authored fictional character with its actual
+     * selected K01, without running or requiring a Writing ideator. The
+     * prior exact authorship witness is retained; independent resemblance
+     * still has to be established by the ordinary native output route.
+     * A different producer or genuinely revised Knowledge may explore again;
+     * a stalled or finished identical combination does not restart forever. */
+    private fun specialistCharacterContinuation(c:Context,profile:String,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):Pair<JSONObject,JSONObject>?{
+        require(profile in setOf("E01","E02")&&pin.profile==profile)
+        val producerUri=NexusPrivateReviewSource.uri(c,pin).toString()
+        var after=Long.MAX_VALUE;var afterId="~"
+        while(true){
+            val page=read(c){rows(it,"id IN (SELECT work FROM design_offers WHERE offered>0) AND profile IN ('E01','E02') AND phase='finished' AND (updated<? OR (updated=? AND id<?))",
+                arrayOf(after.toString(),after.toString(),afterId),"updated DESC,id DESC","16")}
+            if(page.isEmpty())return null
+            for(prior in page){
+                signal.throwIfCanceled()
+                val original=prior.optJSONObject("characterDesign")?:continue
+                if(original.optString("designRole","primary")!="primary"||prior.has("explicitBrief"))continue
+                val project=prior.getString("project");val key=original.getString("identityKey")
+                val busy=read(c){db->db.rawQuery("SELECT 1 FROM work WHERE project=? AND phase NOT IN ('finished','unfinished','withdrawn') LIMIT 1",
+                    arrayOf(project)).use{it.moveToFirst()}}
+                if(busy)continue
+                val related=read(c){rows(it,"project=? AND profile=? AND id IN (SELECT work FROM specialist_directions UNION SELECT work FROM design_offers)",arrayOf(project,profile))}
+                try{
+                    val row=NexusOriginalCharacterDesign.workingKnowledge(c,project,key,signal)?:continue
+                    if(!NexusSpecialistInitiative.compatible(row,profile,project))continue
+                    val selected=NexusKnowledgeFiles.requireStudySelection(c,row)
+                    val selection=JSONObject().put("uri",NexusPrivateReviewSource.uri(c,selected).toString())
+                        .put("manifest",row.getString("manifestChunk"))
+                    if(related.any{candidate->candidate.optString("profile")==profile&&candidate.optString("producer")==producerUri&&
+                            candidate.optJSONObject("characterDesign")?.let{d->
+                                d.optString("identityKey")==key&&d.optString("designRole")=="source-conditioned-variant"&&
+                                    d.optJSONObject("workingKnowledge")?.let{p.same(it,selection)}==true
+                            }==true})continue
+                    val signed=row.getJSONObject("originalProjectIdentity")
+                    require(signed.getString("work")==prior.getString("id")&&signed.getString("identityKey")==key&&
+                        signed.getString("outputSha")==prior.getJSONObject("result").getString("sha"))
+                    validateDesignSource(c,original,signal)
+                    val primary=signed.getString("outputSha")
+                    val roster=NexusArtworkKnowledge.localizerOriginals(c,row,signal)?.second?:continue
+                    if(primary !in roster)continue
+                    val exports=row.optJSONObject("signedCapabilities")?.optJSONArray("exports")?:JSONArray()
+                    val typed=(0 until exports.length()).any{exports.getString(it)=="character.appearance"}
+                    val mode=when{roster.size>=2->"direct-multi-view-reference";typed->"typed-single-source-appearance";else->continue}
+                    val design=p.copy(original).put("designRole","source-conditioned-variant").put("workingCondition",mode)
+                        .put("primaryOriginalSha",primary).put("workingKnowledge",selection)
+                        .put("designInstruction","Create a distinct original view of "+original.getString("identity")+
+                            " in this established fictional project. Preserve the exact selected Character appearance using its acquired visual representation, while inventing new composition, action and setting. Do not copy the earlier picture or claim independent identity verification.")
+                    return design to row
+                }catch(cancel:OperationCanceledException){throw cancel}
+                catch(_:Exception){signal.throwIfCanceled()}
+            }
+            after=page.last().getLong("updated");afterId=page.last().getString("id")
+        }
+    }
     private fun specialistVisualContinuation(c:Context,profile:String,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject?{
         val supported=try{NexusSpecialistInitiative.supportedComposition(c,pin,signal)}catch(e:OperationCanceledException){throw e}
             catch(_:Exception){signal.throwIfCanceled();emptySet()}
@@ -3694,6 +3771,13 @@ internal object NexusOriginalInitiative {
                 // fallback. Give specialized learned producers ordinary
                 // opportunities to originate without the writing engine.
                 if(explore&&prepareSpecialist(app,new,pin,signal)){put(app,new);return true}
+                if(profile in setOf("E01","E02")&&!explore){
+                    specialistCharacterContinuation(app,profile,pin,signal)?.let{(design,character)->
+                        new.put("requestedProject",design.getString("project")).put("characterDesign",design)
+                        if(prepareSpecialist(app,new,pin,signal,character=character)){put(app,new);return true}
+                        new.remove("characterDesign");new.remove("requestedProject")
+                    }
+                }
                 if(profile in setOf("E01","E02")&&ideation==null&&!explore){
                     specialistVisualContinuation(app,profile,pin,signal)?.let{source->
                         new.put("requestedProject",source.getString("project"))
