@@ -53,6 +53,10 @@ internal object NexusPreferencePeer {
             .associate{norm(it.key) to norm(it.value)}.toSortedMap().map{JSONArray().put(it.key).put(it.value)})).toString()
         return MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray()).joinToString(""){"%02x".format(it.toInt()and 255)}
     }
+    private fun current(c:Context,scope:NexusPreferencePeerContract.Scope,response:JSONObject):JSONObject {
+        val state=model.authorityState(c)
+        return p.validateCurrent(scope,response,state.getLong("revision"),state.getString("knowledgeAuthority"))
+    }
     fun apply(c:Context,method:String,raw:String):JSONObject{
         val request=p.parse(raw)
         return when(method){
@@ -62,33 +66,33 @@ internal object NexusPreferencePeer {
             p.COMPARISON->{
                 val command=p.comparison(request,System.currentTimeMillis())
                 val revision=model.recordEvidenceComparison(c,command.scope.domain,command.scope.context,command.preferred,command.other,
-                    "control:"+command.eventId,command.observedAt,command.expected)
+                    "control:"+command.eventId,command.observedAt,command.expected,command.expectedAuthority)
                 JSONObject().put("revision",revision).put("eventId",command.eventId)
             }
             p.MAINTENANCE_QUERY->NexusIntentContract.maintenance(request).let{(series,character)->
                 JSONObject().put("origin","maintenance").put("mode","maintenance")
                     .put("observed",NexusKnowledgeAutonomy.characterStatus(c,series,character))
             }
-            p.SNAPSHOT->p.read(request).let{model.snapshot(c,it.domain,it.context,it.offset,it.limit)}
+            p.SNAPSHOT->p.read(request).let{current(c,it,model.snapshot(c,it.domain,it.context,it.offset,it.limit))}
             p.EVIDENCE->p.evidence(request).let{query->
                 val scope=query.scope
-                query.ids?.let{ids->model.evidenceByIds(c,scope.domain,scope.context,ids)}
-                    ?:model.evidence(c,scope.domain,scope.context,scope.offset,scope.limit)
+                current(c,scope,query.ids?.let{ids->model.evidenceByIds(c,scope.domain,scope.context,ids)}
+                    ?:model.evidence(c,scope.domain,scope.context,scope.offset,scope.limit))
             }
             p.STATEMENT->{
                 val command=p.statement(request,System.currentTimeMillis())
                 val revision=model.recordStatement(c,command.scope.domain,NexusPersonalUnderstanding.Facet(command.role,command.key,command.value),command.score,
-                    command.scope.context,"control:"+command.eventId,command.observedAt,command.expected)
+                    command.scope.context,"control:"+command.eventId,command.observedAt,command.expected,command.expectedAuthority)
                 JSONObject().put("revision",revision).put("eventId",command.eventId)
             }
             p.RETRACT->{
                 val command=p.retract(request)
-                val revision=model.retract(c,"control:"+command.eventId,command.expected)
+                val revision=model.retract(c,"control:"+command.eventId,command.expected,command.expectedAuthority)
                 JSONObject().put("revision",revision).put("eventId",command.eventId)
             }
             p.CALIBRATION->{
                 val scope=p.read(request)
-                val row=model.calibrationCandidates(c,scope.domain,scope.context,scope.offset,scope.limit)
+                val row=current(c,scope,model.calibrationCandidates(c,scope.domain,scope.context,scope.offset,scope.limit))
                 val candidates=row.getJSONArray("candidates");val active=JSONArray()
                 val key=scopeKey(scope)
                 val db=Notifications(c)
@@ -98,7 +102,7 @@ internal object NexusPreferencePeer {
                         db.offer(entry.getString("id"),key,row.getLong("revision"));active.put(entry)
                     }
                 }}finally{db.close()}
-                row.put("candidates",active)
+                current(c,scope,row.put("candidates",active))
             }
             p.CALIBRATION_RECEIPT->{
                 val command=p.receipt(request)

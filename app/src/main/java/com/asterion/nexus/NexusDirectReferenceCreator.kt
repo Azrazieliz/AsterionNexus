@@ -102,10 +102,11 @@ internal object NexusDirectReferenceCreator {
 
     /** The decoded audio observation spans the complete recording, not its
      * first seconds. The source stays separate from waveform summaries. */
-    internal fun acoustic(file:File,signal:CancellationSignal,retainOpeningSamples:Boolean=true):JSONObject=RandomAccessFile(file,"r").use{f->
+    internal fun acoustic(file:File,signal:CancellationSignal,retainOpeningSamples:Boolean=true,personalTexture:((List<Double>)->Unit)?=null):JSONObject=RandomAccessFile(file,"r").use{f->
         val fmt=NexusPcmEdit.inspect(f)
         val windows=minOf(24L,fmt.frames).toInt()
         val pulse=NexusCreatorPulseObservation(fmt.rate,fmt.frames)
+        val texture=personalTexture?.let{NexusAcousticTexture(fmt.rate)}
         val counts=LongArray(windows);val powers=DoubleArray(windows);val peaks=DoubleArray(windows)
         val diffs=DoubleArray(windows);val crossings=LongArray(windows)
         val samples=Array(windows){JSONArray()}
@@ -124,9 +125,10 @@ internal object NexusDirectReferenceCreator {
         f.seek(fmt.offset)
         for(frame in 0 until fmt.frames){
             if(frame%8192L==0L)signal.throwIfCanceled()
-            var mean=0.0;var energy=0.0
-            repeat(fmt.channels){val v=next();mean+=v;energy+=v*v}
+            var mean=0.0;var energy=0.0;var first=0.0
+            repeat(fmt.channels){channel->val v=next();if(channel==0)first=v;mean+=v;energy+=v*v}
             mean/=fmt.channels
+            texture?.frame(first,mean,energy/fmt.channels)
             pulse.frameEnergy((energy/fmt.channels).coerceIn(0.0,1.0))
             val index=(frame.toDouble()*windows/fmt.frames).toInt().coerceAtMost(windows-1)
             counts[index]++;powers[index]+=energy/fmt.channels
@@ -137,6 +139,7 @@ internal object NexusDirectReferenceCreator {
             // measured context, not a resynthesized or claimed vocal identity.
             if(retainOpeningSamples&&samples[index].length()<32)samples[index].put(mean)
         }
+        texture?.let{personalTexture?.invoke(it.finish())}
         JSONObject().put("schema","asterion.creator-acoustic-observation/1")
             .put("sampleRate",fmt.rate).put("channels",fmt.channels).put("frames",fmt.frames)
             .put("temporalRecurrence",pulse.finish())
@@ -184,8 +187,9 @@ internal object NexusDirectReferenceCreator {
                 require(known.registeredSelectionKey()==now.registeredSelectionKey()&&known.sha256==expected&&known.length==count)
             }
             val decoded=if(profile=="K05")File(dir,"decoded-"+ordinal+".wav")else null
+            var acousticTexture:List<Double>?=null
             val observation=if(decoded!=null){
-                try{NexusAnimationOriginalAudio.convertExistingToWav(stage,decoded,signal,true);acoustic(decoded,signal)}
+                try{NexusAnimationOriginalAudio.convertExistingToWav(stage,decoded,signal,true);acoustic(decoded,signal,personalTexture=if(known!=null)({ acousticTexture=it })else null)}
                 catch(e:Exception){decoded.delete();throw e}
             }else NexusVisualKnowledge.sample(stage,expected,signal,true,false,null,null,c,fullResolution=true,directionalStyle=profile=="K04")
             if(decoded!=null&&known!=null){
@@ -196,7 +200,7 @@ internal object NexusDirectReferenceCreator {
                 try{
                     val receipt=p.digest(JSONObject().put("source","verified-existing-library-reference")
                         .put("sha256",expected).put("bytes",count))
-                    NexusPersonalAcousticPreference.retain(c,expected,count,observation,receipt,allowUnrated=true)
+                    NexusPersonalAcousticPreference.retain(c,expected,count,observation,receipt,allowUnrated=true,texture=acousticTexture)
                 }catch(e:android.os.OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled()}
             }
             return@studyOriginal Source(stage,name,expected,mime,count,observation,pages,decodedAudio=decoded)

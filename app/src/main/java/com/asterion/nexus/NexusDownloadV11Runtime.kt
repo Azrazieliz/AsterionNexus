@@ -1069,8 +1069,9 @@ internal object NexusDownloadV11Runtime {
         }finally{inFlightContent.remove(key,token)}
     }
     private fun deliverExact(c:Context,store:NexusDownloadV11Store,claim:NexusDownloadV11Store.Claim,
-                             work:Work,output:Output,sha:String,stop:()->Boolean):Receipt{
-        checkActive(stop);check(store.isCurrent(claim))
+                             work:Work,output:Output,sha:String,stop:()->Boolean,authority:()->Boolean):Receipt{
+        checkActive(stop)
+        if(!runCatching{authority()&&store.isCurrent(claim)}.getOrDefault(false))throw InterruptedException("Current acquisition authority changed")
         val owner=com.openlocal.office.core.FgPermanentStorage.current(c)?.takeUnless{it.paused||it.expired}
             ?:throw IOException("Verified permanent Library unavailable")
         val account=owner.browser;val bytes=output.file.length()
@@ -1089,7 +1090,13 @@ internal object NexusDownloadV11Runtime {
             // lookup and the atomic election. Its verified physical object
             // exists independently of logical work/member completion.
             reusable()?.let{receipt->check(store.releaseContent(account,sha,bytes,claim));elected=false;return receipt}
-            checkActive(stop);check(store.isCurrent(claim));check(store.markContentPublicationStarted(account,sha,bytes,claim))
+            // Work may have spent considerable time assembling or
+            // verifying before acquiring the content election. Recheck
+            // current preference/project authority before a NEW external
+            // write rather than relying on the next periodic lease pulse.
+            checkActive(stop)
+            if(!runCatching{authority()&&store.isCurrent(claim)}.getOrDefault(false))throw InterruptedException("Current acquisition authority changed")
+            check(store.markContentPublicationStarted(account,sha,bytes,claim))
             started=true
             val receipt=publish().publish(c,work,output,sha,stop)
             check(receipt.account==account&&receipt.sha256.equals(sha,true)&&receipt.bytes==bytes){"Publication identity differs from elected original"}
@@ -1132,7 +1139,7 @@ internal object NexusDownloadV11Runtime {
                 agentStop()||lost.get()||!runCatching{store.isCurrent(claim)}.getOrDefault(false)
             }){
                 check(currentAuthority()&&!lost.get())
-                runClaimLeased(c,claim,agentStop,permits,first,store,lost);Unit
+                runClaimLeased(c,claim,agentStop,permits,first,store,lost,::currentAuthority);Unit
             }
         }catch(e:Exception){runCatching{store.release(claim,System.currentTimeMillis()+30_000L,safeReason(e.message))}}
         finally{pulse.cancel(true);renewal.shutdownNow();store.close()}
@@ -1140,7 +1147,7 @@ internal object NexusDownloadV11Runtime {
     private data class MemberIntake(val member:Member,val file:File?,val sha:String?,val reuse:NexusDownloadV11Store.Published?,
                                     val retained:NexusDownloadV11Specialist.RetainedBookPage?=null)
     private fun runClaimLeased(c:Context,claim:NexusDownloadV11Store.Claim,agentStop:()->Boolean,permits:Semaphore,first:NexusDownloadV11Concurrency.FirstTurns,
-                               store:NexusDownloadV11Store,lost:AtomicBoolean){
+                               store:NexusDownloadV11Store,lost:AtomicBoolean,authority:()->Boolean){
         val w=claim.work
         val delivering=AtomicBoolean(false)
         val nextClaimCheck=AtomicLong(0L)
@@ -1270,7 +1277,7 @@ internal object NexusDownloadV11Runtime {
                         val output=if(w.module=="Books")NexusDownloadV11BookReplacement.prepare(c,store,w,prepared,files,
                             hashes+mapOf(prepared.file.canonicalFile to sha),groupDir,stop,retainedPages)else NexusDownloadV11MediaReplacement.prepare(c,store,w,prepared,sha,groupDir,stop)
                         check(!store.isRemovedOriginal(sha,output.file.length())){"This exact output was deliberately removed"}
-                        val receipt=try{deliverExact(c,store,claim,w,output,sha,stop)}
+                        val receipt=try{deliverExact(c,store,claim,w,output,sha,stop,authority)}
                         catch(e:Exception){if(e !is SharedContentPending&&e !is InterruptedException)delivering.set(true);throw e}
                         check(receipt.sha256.equals(sha,true)&&receipt.bytes==output.file.length()){"Published original does not match verified output"}
                         checkActive(stop);check(store.isCurrent(claim))
@@ -1308,7 +1315,7 @@ internal object NexusDownloadV11Runtime {
             // workspace; a newer claimant must not lose its inputs.
             check(store.isCurrent(claim));dir.deleteRecursively()
             val full=store.finish(claim)
-            if(full&&w.module=="Books"){
+            if(full&&w.module=="Books"&&!claim.referenceOnly){
                 for(target in NexusDownloadV11Specialist.relatedTargets(w)){
                     val id="related:"+digest(w.identity+"\u0000"+target.module+"\u0000"+target.relation+"\u0000"+target.address)
                     if(store.objectives(target.module).none{it.id==id})store.putObjective(NexusDownloadV11Store.Objective(id,target.module,target.title,

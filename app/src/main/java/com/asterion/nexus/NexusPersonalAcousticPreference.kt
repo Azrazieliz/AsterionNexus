@@ -13,22 +13,23 @@ import java.security.MessageDigest
  * melody, voiceprint, lyrics or ordered sample features. Aggregate whole-file
  * observations are factual descriptors; not ratings or musical acceptance. */
 internal object NexusPersonalAcousticPreference {
-    const val SPACE="nexus.acoustic-aggregate/1"
+    const val SPACE="nexus.acoustic-aggregate/2"
     private val p=NexusCorpusProtocol
     private fun digest(raw:String)=MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         .joinToString(""){"%02x".format(it)}
-    val REVISION=digest("nexus.acoustic-aggregate/1:whole-recording-energy-dynamics-crossing-validated-temporal-recurrence")
+    val REVISION=digest("nexus.acoustic-aggregate/2:whole-recording-energy-dynamics-crossing-recurrence-coarse-spectrum-texture-onset-variability-channel-spread")
     private fun work(sha:String)=NexusPersonalUnderstanding.Work("Audio","sha:$sha","unknown:acoustic-original-work")
     /** Called only after the existing source lease has already verified the
      * exact owner Library bytes. No new access rights, and no inferred vote.
      * Receipt retains the digest of aggregate facts rather than source data. */
-    internal fun retain(c:Context,sha:String,bytes:Long,observation:JSONObject,sourceReceipt:String,allowUnrated:Boolean=false):Boolean {
+    internal fun retain(c:Context,sha:String,bytes:Long,observation:JSONObject,sourceReceipt:String,allowUnrated:Boolean=false,texture:List<Double>?=null):Boolean {
         require(p.sha.matches(sha)&&bytes>0&&sourceReceipt.isNotBlank())
         val w=work(sha)
         if(NexusPersonalUnderstanding.hasRepresentation(c,w,SPACE,REVISION))return true
         if(NexusPersonalUnderstanding.ownerRating(c,w)==null&&(!allowUnrated||
                 NexusPersonalUnderstanding.ratedSupport(c,"Audio",SPACE,REVISION)<8))return false
-        val values=NexusPersonalAcousticSummary.summarize(observation)
+        val aggregate=texture?.takeIf{it.size==15&&it.all{v->v.isFinite()&&v in 0.0..1.0}}?:return false
+        val values=NexusPersonalAcousticSummary.summarize(observation)+aggregate
         val receipt=p.digest(JSONObject().put("schema","nexus.acoustic-preference-observation/1")
             .put("sourceSha256",sha).put("bytes",bytes).put("sourceReceipt",sourceReceipt)
             .put("sampleRate",observation.getInt("sampleRate")).put("frames",observation.getLong("frames"))
@@ -61,13 +62,14 @@ internal object NexusPersonalAcousticPreference {
                     NexusAnimationOriginalAudio.convertExistingToWav(original,it,signal,acoustic=true)
                 }
             }
-            val observation=NexusDirectReferenceCreator.acoustic(pcm,signal,retainOpeningSamples=false)
+            var texture:List<Double>?=null
+            val observation=NexusDirectReferenceCreator.acoustic(pcm,signal,retainOpeningSamples=false,personalTexture={texture=it})
             val current=registry.find(sha)
             require(current!=null&&current.length==item.length&&registry.localPresent(current)&&
                 NexusOriginalStore.matches(original,item.length,sha){signal.throwIfCanceled()})
             val receipt=p.digest(JSONObject().put("source","verified-local-library-original")
                 .put("sha256",sha).put("bytes",item.length).put("decoder","existing-private-pcm-read"))
-            retain(c,sha,item.length,observation,receipt,allowUnrated)
+            retain(c,sha,item.length,observation,receipt,allowUnrated,texture)
         }catch(e:OperationCanceledException){throw e}
         catch(e:Exception){signal.throwIfCanceled();false}
         finally{temporary?.delete()}

@@ -38,11 +38,12 @@ internal object NexusPreferencePeerContract {
         val o=row.getJSONObject("context");require(o.length()<=16)
         return keys(o).associateWith{key->require(key.isNotBlank()&&key.length<=80&&key.none{it.code<32});text(o,key,512)}
     }
-    data class Scope(val domain:String,val context:Map<String,String>,val offset:Int,val limit:Int)
+    data class Scope(val domain:String,val context:Map<String,String>,val offset:Int,val limit:Int,
+        val expectedAuthority:String?=null,val expectedRevision:Long?=null)
     data class EvidenceRequest(val scope:Scope,val ids:List<String>?)
-    data class Statement(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val score:Int,val observedAt:Long,val expected:Long)
-    data class Retraction(val eventId:String,val expected:Long)
-    data class Comparison(val eventId:String,val scope:Scope,val preferred:String,val other:String,val observedAt:Long,val expected:Long)
+    data class Statement(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val score:Int,val observedAt:Long,val expected:Long,val expectedAuthority:String?=null)
+    data class Retraction(val eventId:String,val expected:Long,val expectedAuthority:String?=null)
+    data class Comparison(val eventId:String,val scope:Scope,val preferred:String,val other:String,val observedAt:Long,val expected:Long,val expectedAuthority:String?=null)
     data class ImprovementQuery(val profile:String,val offset:Int,val limit:Int)
     data class Receipt(val candidateId:String,val scope:Scope,val disposition:String,val revision:Long)
     fun parse(raw:String):JSONObject{
@@ -52,36 +53,56 @@ internal object NexusPreferencePeerContract {
     private fun scope(row:JSONObject,paged:Boolean):Scope=Scope(text(row,"domain",100),context(row),
         if(paged&&row.has("offset"))integer(row,"offset",0,(Int.MAX_VALUE-100).toLong()).toInt() else 0,
         if(paged&&row.has("limit"))integer(row,"limit",1,50).toInt() else 20)
+    private val readFence=setOf("expectedAuthority","expectedRevision")
+    private fun authority(row:JSONObject):String?=if(row.has("expectedAuthority"))text(row,"expectedAuthority",36).also{require(UUID.fromString(it).toString()==it)} else null
+    private fun fenced(row:JSONObject,scope:Scope):Scope {
+        val authority=authority(row)
+        val revision=if(row.has("expectedRevision"))integer(row,"expectedRevision",0,Long.MAX_VALUE)else null
+        return scope.copy(expectedAuthority=authority,expectedRevision=revision)
+    }
     fun read(row:JSONObject):Scope{
-        expect(row,setOf("schema","domain"),setOf("context","offset","limit"));return scope(row,true)
+        expect(row,setOf("schema","domain"),setOf("context","offset","limit")+readFence);return fenced(row,scope(row,true))
+    }
+    /** A continuation or exact evidence lookup may pin the authority/revision
+     * returned by a previous consultation. Never splice pages from different
+     * authorities or silently present a stale revision as current. */
+    fun validateCurrent(scope:Scope,response:JSONObject,currentRevision:Long,currentAuthority:String):JSONObject {
+        val authority=response.getString("knowledgeAuthority")
+        require(UUID.fromString(authority).toString()==authority)
+        require(response.getString("knowledgeSchema").isNotBlank())
+        val revision=integer(response,"revision",0,Long.MAX_VALUE)
+        check(authority==currentAuthority&&(scope.expectedAuthority==null||scope.expectedAuthority==authority)){"PREFERENCE_AUTHORITY_CONFLICT"}
+        check(scope.expectedRevision==null||scope.expectedRevision==revision){"PREFERENCE_REVISION_CONFLICT"}
+        check(revision==currentRevision){"PREFERENCE_REVISION_CONFLICT"}
+        return response
     }
     fun evidence(row:JSONObject):EvidenceRequest{
         if(!row.has("evidenceIds"))return EvidenceRequest(read(row),null)
-        expect(row,setOf("schema","domain","evidenceIds"),setOf("context"))
+        expect(row,setOf("schema","domain","evidenceIds"),setOf("context")+readFence)
         val ids=row.getJSONArray("evidenceIds");require(ids.length() in 1..50)
         val exact=(0 until ids.length()).map{i->
             val id=ids.get(i);require(id is String&&id.isNotBlank()&&id.length<=256&&id.none{it.code<32});id
         }
         require(exact.distinct().size==exact.size)
-        return EvidenceRequest(scope(row,false),exact)
+        return EvidenceRequest(fenced(row,scope(row,false)),exact)
     }
     private fun id(row:JSONObject):String=text(row,"eventId",36).also{require(UUID.fromString(it).toString()==it)}
     private fun owner(row:JSONObject){require(row.get("ownerConfirmed")==true)}
     fun statement(row:JSONObject,now:Long):Statement{
-        expect(row,setOf("schema","domain","eventId","ownerConfirmed","facet","score","observedAt","expectedRevision"),setOf("context"))
+        expect(row,setOf("schema","domain","eventId","ownerConfirmed","facet","score","observedAt","expectedRevision"),setOf("context","expectedAuthority"))
         owner(row);val f=row.getJSONObject("facet");expect(f,setOf("role","key","value"))
         return Statement(id(row),scope(row,false),text(f,"role",100),text(f,"key",150),text(f,"value",512),
-            integer(row,"score",0,100).toInt(),integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE))
+            integer(row,"score",0,100).toInt(),integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),authority(row))
     }
     fun retract(row:JSONObject):Retraction{
-        expect(row,setOf("schema","eventId","ownerConfirmed","expectedRevision"));owner(row)
-        return Retraction(id(row),integer(row,"expectedRevision",0,Long.MAX_VALUE))
+        expect(row,setOf("schema","eventId","ownerConfirmed","expectedRevision"),setOf("expectedAuthority"));owner(row)
+        return Retraction(id(row),integer(row,"expectedRevision",0,Long.MAX_VALUE),authority(row))
     }
     fun comparison(row:JSONObject,now:Long):Comparison{
-        expect(row,setOf("schema","domain","eventId","ownerConfirmed","preferredEventId","otherEventId","observedAt","expectedRevision"),setOf("context"))
+        expect(row,setOf("schema","domain","eventId","ownerConfirmed","preferredEventId","otherEventId","observedAt","expectedRevision"),setOf("context","expectedAuthority"))
         owner(row)
         val first=text(row,"preferredEventId",256);val second=text(row,"otherEventId",256);require(first!=second)
-        return Comparison(id(row),scope(row,false),first,second,integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE))
+        return Comparison(id(row),scope(row,false),first,second,integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),authority(row))
     }
     fun improvement(row:JSONObject):ImprovementQuery{
         expect(row,setOf("schema","profile"),setOf("offset","limit"))

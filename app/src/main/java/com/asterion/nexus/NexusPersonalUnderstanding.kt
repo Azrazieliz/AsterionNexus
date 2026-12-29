@@ -81,11 +81,12 @@ internal object NexusPersonalUnderstanding {
         val path=app.getDatabasePath(DATABASE_NAME).absolutePath
         return databases.computeIfAbsent(path){Db(app)}
     }
-    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,1) {
+    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,2) {
         init {setWriteAheadLoggingEnabled(true)}
         override fun onCreate(db:SQLiteDatabase) {
             db.execSQL("CREATE TABLE state(revision INTEGER NOT NULL)")
             db.execSQL("INSERT INTO state VALUES(0)")
+            createEvidenceIdentity(db)
             db.execSQL("CREATE TABLE works(id TEXT PRIMARY KEY,domain TEXT NOT NULL,cohort TEXT NOT NULL,descriptor TEXT NOT NULL,base_descriptor TEXT NOT NULL,changed INTEGER NOT NULL,stamp INTEGER NOT NULL)")
             db.execSQL("CREATE TABLE facts(domain TEXT NOT NULL,term TEXT NOT NULL,work TEXT NOT NULL,PRIMARY KEY(domain,term,work))")
             db.execSQL("CREATE INDEX facts_work ON facts(work)")
@@ -104,16 +105,92 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("CREATE INDEX comparison_event ON comparison_works(event)")
             db.execSQL("CREATE TABLE changed(domain TEXT NOT NULL,term TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(domain,term))")
             db.execSQL("CREATE INDEX changed_revision ON changed(domain,revision)")
-            // Actual Knowledge conclusions live separately from ordinary
-            // high-volume source/evidence records within the one private
-            // authoritative file. Rebuildable derived rows bind exact
-            // dependency versions, never merely a stale global timestamp.
+            // Ordinary evidence and its exact dependency index stay here;
+            // the concluded Knowledge authority is a different file.
             db.execSQL("CREATE TABLE knowledge_terms(domain TEXT NOT NULL,term TEXT NOT NULL,family TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(domain,term))")
             db.execSQL("CREATE INDEX knowledge_term_revision ON knowledge_terms(revision,domain,term)")
-            db.execSQL("CREATE TABLE knowledge_projection(domain TEXT NOT NULL,scope TEXT NOT NULL,term TEXT NOT NULL,dependency INTEGER NOT NULL,issued_revision INTEGER NOT NULL,conclusion TEXT,PRIMARY KEY(domain,scope,term))")
-            db.execSQL("CREATE INDEX knowledge_projection_scope ON knowledge_projection(domain,scope,dependency)")
+
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported preference Knowledge migration")
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
+            require(oldVersion==1&&newVersion==2){"Unsupported preference evidence migration"}
+            // Leave all evidence and the legacy derived projection intact until
+            // its separately committed conclusion migration succeeds.
+            createEvidenceIdentity(db)
+        }
+        private fun createEvidenceIdentity(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE evidence_identity(id TEXT PRIMARY KEY NOT NULL)")
+            db.execSQL("INSERT INTO evidence_identity(id) VALUES(?)",arrayOf(java.util.UUID.randomUUID().toString()))
+        }
+    }
+    private const val KNOWLEDGE_NAME="nexus-owner-conclusions.sqlite"
+    private const val KNOWLEDGE_SCHEMA="asterion.owner-conclusions.sqlite/1"
+    private val knowledgeDatabases=java.util.concurrent.ConcurrentHashMap<String,KnowledgeDb>()
+    private fun Context.knowledgeDb():SQLiteDatabase {
+        val app=applicationContext
+        return knowledgeDatabases.computeIfAbsent(app.getDatabasePath(KNOWLEDGE_NAME).absolutePath){KnowledgeDb(app)}.writableDatabase
+    }
+    /** One private typed authority containing concluded knowledge only.
+     * Raw originals, labels, embeddings, evidence events and facts do not
+     * occur in this file. References resolve via the separate evidence store. */
+    private class KnowledgeDb(c:Context):SQLiteOpenHelper(c,KNOWLEDGE_NAME,null,1){
+        init{setWriteAheadLoggingEnabled(true)}
+        override fun onCreate(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE authority(id TEXT PRIMARY KEY NOT NULL,schema_name TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE conclusions(domain TEXT NOT NULL,scope TEXT NOT NULL,term TEXT NOT NULL,dependency INTEGER NOT NULL,issued_revision INTEGER NOT NULL,conclusion TEXT,PRIMARY KEY(domain,scope,term))")
+            db.execSQL("CREATE INDEX conclusions_scope ON conclusions(domain,scope,dependency)")
+            db.execSQL("CREATE TABLE development_cursor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),dependency INTEGER NOT NULL,domain TEXT NOT NULL,term TEXT NOT NULL)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported personal Knowledge migration")
+    }
+    private fun evidenceIdentity(db:SQLiteDatabase)=db.rawQuery("SELECT id FROM evidence_identity",null).use{
+        check(it.moveToFirst());it.getString(0)
+    }
+    private fun authorityState(db:SQLiteDatabase)=JSONObject().put("knowledgeAuthority",evidenceIdentity(db))
+        .put("knowledgeSchema",KNOWLEDGE_SCHEMA).put("revision",revision(db))
+    fun authorityState(c:Context):JSONObject=read(c,::authorityState)
+    private fun verifyAuthority(db:SQLiteDatabase,expected:String?){
+        if(expected!=null&&expected!=evidenceIdentity(db))throw IllegalStateException("PREFERENCE_AUTHORITY_CONFLICT")
+    }
+    private fun knowledgeIdentity(db:SQLiteDatabase):String?=db.rawQuery("SELECT id,schema_name FROM authority",null).use{
+        if(it.moveToFirst()){require(it.getString(1)==KNOWLEDGE_SCHEMA);it.getString(0)}else null
+    }
+    private fun bindKnowledge(db:SQLiteDatabase,id:String){
+        if(knowledgeIdentity(db)==id)return
+        // A replaced/restored evidence authority must never inherit a
+        // coincidentally numbered conclusion from another owner/database.
+        db.execSQL("DELETE FROM conclusions");db.execSQL("DELETE FROM development_cursor");db.execSQL("DELETE FROM authority")
+        db.execSQL("INSERT INTO authority(id,schema_name) VALUES(?,?)",arrayOf(id,KNOWLEDGE_SCHEMA))
+    }
+    private inline fun <T> knowledgeTransaction(db:SQLiteDatabase,block:()->T):T{
+        db.beginTransactionNonExclusive()
+        try{val result=block();db.setTransactionSuccessful();return result}finally{db.endTransaction()}
+    }
+    private fun prepareKnowledge(c:Context){
+        // Migration order is intentionally evidence lock -> independent
+        // Knowledge transaction -> old table removal. A crash before
+        // removal repeats an idempotent copy; no evidence is lost.
+        val k=c.knowledgeDb()
+        val ready=read(c){e->knowledgeIdentity(k)==evidenceIdentity(e)&&
+            !e.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_projection'",null).use{it.moveToFirst()}}
+        if(ready)return
+        write(c){e->
+            val id=evidenceIdentity(e)
+            val legacy=e.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_projection'",null).use{it.moveToFirst()}
+            knowledgeTransaction(k){
+                bindKnowledge(k,id)
+                if(legacy)e.rawQuery("SELECT domain,scope,term,dependency,issued_revision,conclusion FROM knowledge_projection",null).use{q->
+                    while(q.moveToNext()){
+                        val domain=q.getString(0);val term=q.getString(2);val dependency=q.getLong(3);val issued=q.getLong(4)
+                        if(dependency!=conclusionDependency(e,domain,term)||issued>revision(e))continue
+                        val cv=ContentValues().apply{put("domain",domain);put("scope",q.getString(1));put("term",term)
+                            put("dependency",dependency);put("issued_revision",issued)
+                            if(q.isNull(5))putNull("conclusion")else put("conclusion",q.getString(5))}
+                        k.insertWithOnConflict("conclusions",null,cv,SQLiteDatabase.CONFLICT_IGNORE)
+                    }
+                }
+            }
+            if(legacy)e.execSQL("DROP TABLE knowledge_projection")
+        }
     }
     private inline fun <T> read(c:Context,block:(SQLiteDatabase)->T):T {
         val db=c.database().readableDatabase
@@ -232,10 +309,11 @@ internal object NexusPersonalUnderstanding {
     }
     private fun <T,K> List<T>.distinctByLatest(key:(T)->K)=asReversed().distinctBy(key).asReversed()
     private fun submit(c:Context,eventId:String,stamp:Long,kind:String,slot:String,domain:String,key:String,score:Int?,
-        payload:JSONObject,expectedRevision:Long?=null,preferExistingOnTie:Boolean=false,apply:(SQLiteDatabase,Long,Boolean)->Unit):Long {
+        payload:JSONObject,expectedRevision:Long?=null,preferExistingOnTie:Boolean=false,expectedAuthority:String?=null,apply:(SQLiteDatabase,Long,Boolean)->Unit):Long {
         require(eventId.isNotBlank()&&(stamp>0||stamp==0L&&score!=null&&(kind in setOf("rating","feature")||kind=="statement"&&eventId.startsWith("legacy:")))&&(score==null||score in 0..100))
         val encoded=payload.toString()
         return write(c){db->
+            verifyAuthority(db,expectedAuthority)
             db.rawQuery("SELECT revision,payload,kind,slot,score,stamp FROM events WHERE id=?",arrayOf(eventId)).use{q->
                 if(q.moveToFirst()){
                     require(q.getString(1)==encoded&&q.getString(2)==kind&&q.getString(3)==slot&&
@@ -405,11 +483,12 @@ internal object NexusPersonalUnderstanding {
      * scope and identity are revalidated in the same authority transaction.
      * The choice is ordinal: neither work receives a synthetic 0–100 label. */
     fun recordEvidenceComparison(c:Context,domain:String,context:Map<String,String>,
-        preferredEventId:String,otherEventId:String,eventId:String,observedAt:Long,expectedRevision:Long):Long {
+        preferredEventId:String,otherEventId:String,eventId:String,observedAt:Long,expectedRevision:Long,expectedAuthority:String?=null):Long {
         require(eventId.startsWith("control:")&&preferredEventId!=otherEventId&&
             listOf(preferredEventId,otherEventId).all{it.isNotBlank()&&it.length<=256})
         val d=norm(domain);val ctx=canonicalContext(context)
         val pair=read(c){db->
+            verifyAuthority(db,expectedAuthority)
             db.rawQuery("SELECT revision,stamp,kind,domain,payload FROM events WHERE id=?",arrayOf(eventId)).use{q->
                 if(q.moveToFirst()){
                     val p=JSONObject(q.getString(4))
@@ -422,16 +501,16 @@ internal object NexusPersonalUnderstanding {
             evidenceWork(db,d,ctx,preferredEventId) to evidenceWork(db,d,ctx,otherEventId)
         }
         return submitComparison(c,pair.first,pair.second,eventId,observedAt,expectedRevision,ctx,
-            preferredEventId to otherEventId)
+            preferredEventId to otherEventId,expectedAuthority)
     }
     private fun submitComparison(c:Context,preferred:Work,other:Work,eventId:String,observedAt:Long,
-        expectedRevision:Long?,scope:Map<String,String>,source:Pair<String,String>?):Long {
+        expectedRevision:Long?,scope:Map<String,String>,source:Pair<String,String>?,expectedAuthority:String?=null):Long {
         val a=canonical(preferred.copy(representations=emptyList()));val b=canonical(other.copy(representations=emptyList()))
         require(a.domain==b.domain&&workKey(a)!=workKey(b)&&contextApplies(a.context,scope)&&contextApplies(b.context,scope))
         val slot="comparison:"+sha(listOf(workKey(a),workKey(b)).sorted().joinToString(":")+JSONObject(scope))
         val payload=JSONObject().put("preferred",workJson(a)).put("other",workJson(b)).put("context",JSONObject(scope))
         if(source!=null)payload.put("preferredEvidence",source.first).put("otherEvidence",source.second)
-        return submit(c,eventId,observedAt,"comparison",slot,a.domain,workKey(a),null,payload,expectedRevision){db,r,effective->
+        return submit(c,eventId,observedAt,"comparison",slot,a.domain,workKey(a),null,payload,expectedRevision,expectedAuthority=expectedAuthority){db,r,effective->
             if(source!=null){
                 // Even if an unrelated authority revision advanced, current
                 // actual examples must still describe the same scoped works.
@@ -444,14 +523,15 @@ internal object NexusPersonalUnderstanding {
         }
     }
     fun recordStatement(c:Context,domain:String,facet:Facet,score:Int,context:Map<String,String>,
-        eventId:String,observedAt:Long,expectedRevision:Long?=null):Long {
+        eventId:String,observedAt:Long,expectedRevision:Long?=null,expectedAuthority:String?=null):Long {
         val d=norm(domain);val f=canonical(facet);val ctx=canonicalContext(context);require(d.isNotBlank())
         return submit(c,eventId,observedAt,"statement","statement:"+sha(d+term(f)+JSONObject(ctx)),d,"",score,
-            JSONObject().put("facet",facetJson(f)).put("context",JSONObject(ctx)),expectedRevision){db,r,effective->
+            JSONObject().put("facet",facetJson(f)).put("context",JSONObject(ctx)),expectedRevision,expectedAuthority=expectedAuthority){db,r,effective->
             changedFacet(db,d,f,r)
         }
     }
-    fun retract(c:Context,eventId:String,expectedRevision:Long?=null):Long=write(c){db->
+    fun retract(c:Context,eventId:String,expectedRevision:Long?=null,expectedAuthority:String?=null):Long=write(c){db->
+        verifyAuthority(db,expectedAuthority)
         db.rawQuery("SELECT revision,kind,active,slot,domain,work,payload FROM events WHERE id=?",arrayOf(eventId)).use{q->
             require(q.moveToFirst()){"Unknown owner evidence"}
             require(q.getString(1) in setOf("rating","feature","comparison","statement")){"Not retractable owner evidence"}
@@ -1019,7 +1099,7 @@ internal object NexusPersonalUnderstanding {
         .put("otherEvidence",e.payload.optString("otherEvidence").takeIf{it.isNotBlank()}?:JSONObject.NULL)
     fun evidence(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50):JSONObject=read(c){db->
         val n=limit.coerceIn(1,100);val rows=scopedEvidence(db,norm(domain),canonicalContext(context),offset.coerceAtLeast(0),n+1)
-        JSONObject().put("revision",revision(db)).put("evidence",JSONArray(rows.take(n).map(::evidenceJson)))
+        authorityState(db).put("evidence",JSONArray(rows.take(n).map(::evidenceJson)))
             .put("nextOffset",if(rows.size>n)offset+n else JSONObject.NULL)
     }
     fun evidenceByIds(c:Context,domain:String,context:Map<String,String>,ids:List<String>):JSONObject=read(c){db->
@@ -1035,7 +1115,7 @@ internal object NexusPersonalUnderstanding {
                 Evidence(q.getString(0),q.getLong(1),q.getLong(2),q.getString(3),if(q.isNull(4))null else q.getInt(4),p,w,q.getInt(7)!=0)
             }
         }
-        JSONObject().put("revision",revision(db)).put("evidence",JSONArray(rows.map(::evidenceJson))).put("nextOffset",JSONObject.NULL)
+        authorityState(db).put("evidence",JSONArray(rows.map(::evidenceJson))).put("nextOffset",JSONObject.NULL)
     }
     private fun conclusion(f:Facet,strength:Double,confidence:Double,positive:Int,negative:Int,refs:List<String>,
         ctx:Map<String,String>,last:Long,kind:String,relations:List<Facet> = emptyList()):JSONObject =
@@ -1052,66 +1132,107 @@ internal object NexusPersonalUnderstanding {
             it.moveToFirst();it.getLong(0)
         }
     }
-    private fun projected(db:SQLiteDatabase,d:String,ctx:Map<String,String>,k:String,rev:Long):ProjectedConclusion {
-        val scope=JSONObject(ctx).toString();val dependency=conclusionDependency(db,d,k)
-        val current=db.rawQuery("SELECT dependency,issued_revision,conclusion FROM knowledge_projection WHERE domain=? AND scope=? AND term=?",
-            arrayOf(d,scope,k)).use{q->
-            if(q.moveToFirst()&&q.getLong(0)==dependency)ProjectedConclusion(d,scope,k,dependency,q.getLong(1),
+    private fun storedConclusion(k:SQLiteDatabase,id:String,d:String,scope:String,term:String,dependency:Long,rev:Long):ProjectedConclusion? {
+        if(knowledgeIdentity(k)!=id)return null
+        return k.rawQuery("SELECT dependency,issued_revision,conclusion FROM conclusions WHERE domain=? AND scope=? AND term=?",
+            arrayOf(d,scope,term)).use{q->
+            if(q.moveToFirst()&&q.getLong(0)==dependency&&q.getLong(1)<=rev)ProjectedConclusion(d,scope,term,dependency,q.getLong(1),
                 if(q.isNull(2))null else JSONObject(q.getString(2)),false)else null
         }
+    }
+    private fun projected(c:Context,db:SQLiteDatabase,d:String,ctx:Map<String,String>,k:String,rev:Long):ProjectedConclusion {
+        val scope=JSONObject(ctx).toString();val dependency=conclusionDependency(db,d,k)
+        val current=storedConclusion(c.knowledgeDb(),evidenceIdentity(db),d,scope,k,dependency,rev)
         if(current!=null)return current
         if(dependency==0L)return ProjectedConclusion(d,scope,k,0,rev,null,false)
         val row=evaluateConclusion(db,d,ctx,k)?.put("dependencyRevision",dependency)?.put("issuedRevision",rev)
         return ProjectedConclusion(d,scope,k,dependency,rev,row,true)
     }
-    private fun publish(c:Context,rows:List<ProjectedConclusion>){
-        val fresh=rows.filter{it.fresh}
-        if(fresh.isEmpty())return
-        // Materialize a complete scoped page atomically, but never issue a
-        // conclusion whose source dependency changed after its computation.
-        // This is a derived projection, not a new opinion or evidence event.
-        write(c){db->fresh.forEach{item->
-            if(conclusionDependency(db,item.domain,item.term)!=item.dependency)return@forEach
-            val cv=ContentValues().apply{put("domain",item.domain);put("scope",item.scope);put("term",item.term)
-                put("dependency",item.dependency);put("issued_revision",item.issuedRevision)
-                if(item.row==null)putNull("conclusion")else put("conclusion",item.row.toString())}
-            db.insertWithOnConflict("knowledge_projection",null,cv,SQLiteDatabase.CONFLICT_REPLACE)
-        }}
+    private data class DevelopmentCursor(val dependency:Long,val domain:String,val term:String):Comparable<DevelopmentCursor>{
+        override fun compareTo(other:DevelopmentCursor):Int=compareValuesBy(this,other,{it.dependency},{it.domain},{it.term})
+    }
+    private fun cursor(k:SQLiteDatabase)=k.rawQuery("SELECT dependency,domain,term FROM development_cursor WHERE singleton=1",null).use{
+        if(it.moveToFirst())DevelopmentCursor(it.getLong(0),it.getString(1),it.getString(2))else DevelopmentCursor(0,"","")
+    }
+    private data class KnowledgePage(val id:String,val rev:Long,val proposed:List<ProjectedConclusion>,val more:Boolean,
+        val cursor:DevelopmentCursor?=null)
+    /** Commit actual durable rows and read them back under the evidence
+     * revision fence. No in-memory proposal can be returned as Knowledge. */
+    private fun issue(c:Context,page:KnowledgePage):List<JSONObject>?=write(c){e->
+        if(evidenceIdentity(e)!=page.id||revision(e)!=page.rev||
+            page.proposed.any{conclusionDependency(e,it.domain,it.term)!=it.dependency})return@write null
+        val k=c.knowledgeDb()
+        knowledgeTransaction(k){
+            bindKnowledge(k,page.id)
+            page.proposed.filter{it.dependency>0}.forEach{item->
+                if(storedConclusion(k,page.id,item.domain,item.scope,item.term,item.dependency,page.rev)==null){
+                    val cv=ContentValues().apply{put("domain",item.domain);put("scope",item.scope);put("term",item.term)
+                        put("dependency",item.dependency);put("issued_revision",item.issuedRevision)
+                        if(item.row==null)putNull("conclusion")else put("conclusion",item.row.toString())}
+                    check(k.insertWithOnConflict("conclusions",null,cv,SQLiteDatabase.CONFLICT_REPLACE)>=0)
+                }
+            }
+            page.cursor?.let{next->if(next>cursor(k))k.execSQL(
+                "INSERT OR REPLACE INTO development_cursor VALUES(1,?,?,?)",arrayOf<Any>(next.dependency,next.domain,next.term))}
+        }
+        page.proposed.mapNotNull{item->
+            if(item.dependency==0L)null else checkNotNull(storedConclusion(k,page.id,item.domain,item.scope,item.term,item.dependency,page.rev)){
+                "Committed personal Knowledge row is unavailable"
+            }.row
+        }
     }
     fun snapshot(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50):JSONObject {
+        prepareKnowledge(c)
         val d=norm(domain);val ctx=canonicalContext(context);val n=limit.coerceIn(1,100)
-        val data=read(c){db->
-            val rev=revision(db)
-            val terms=db.rawQuery("SELECT term FROM knowledge_terms WHERE domain=? ORDER BY term LIMIT ? OFFSET ?",
-                arrayOf(d,(n+1).toString(),offset.coerceAtLeast(0).toString())).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
-            val items=terms.take(n).map{k->projected(db,d,ctx,k,rev)}
-            Triple(rev,items,terms.size>n)
+        repeat(4){
+            val data=read(c){db->
+                val rev=revision(db);val id=evidenceIdentity(db)
+                val terms=db.rawQuery("SELECT term FROM knowledge_terms WHERE domain=? ORDER BY term LIMIT ? OFFSET ?",
+                    arrayOf(d,(n+1).toString(),offset.coerceAtLeast(0).toString())).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
+                KnowledgePage(id,rev,terms.take(n).map{k->projected(c,db,d,ctx,k,rev)},terms.size>n)
+            }
+            val rows=issue(c,data)?:return@repeat
+            return JSONObject().put("schema","asterion.owner-knowledge/1").put("knowledgeSchema",KNOWLEDGE_SCHEMA)
+                .put("knowledgeAuthority",data.id).put("revision",data.rev).put("domain",d).put("conclusions",JSONArray(rows))
+                .put("nextOffset",if(data.more)offset+n else JSONObject.NULL)
         }
-        publish(c,data.second)
-        return JSONObject().put("schema","asterion.owner-knowledge/1").put("revision",data.first)
-            .put("domain",d).put("conclusions",JSONArray(data.second.mapNotNull{it.row}))
-            .put("nextOffset",if(data.third)offset+n else JSONObject.NULL)
+        throw IllegalStateException("Personal Knowledge changed during consultation; retry")
     }
     fun conclusion(c:Context,domain:String,context:Map<String,String>,facet:Facet):JSONObject? {
-        val row=read(c){db->projected(db,norm(domain),canonicalContext(context),term(canonical(facet)),revision(db))}
-        publish(c,listOf(row));return row.row
-    }
-    /** Background slice: materialize stale global-scope Knowledge only.
-     * A direct scoped consultation also materializes that requested page.
-     * No reopening originals or scanning the whole Library. */
-    fun materializePending(c:Context,limit:Int=16):Boolean {
-        val rows=read(c){db->
-            val rev=revision(db)
-            db.rawQuery("""SELECT k.domain,k.term FROM knowledge_terms k
-                LEFT JOIN changed f ON f.domain=k.domain AND f.term=k.family
-                LEFT JOIN knowledge_projection q ON q.domain=k.domain AND q.term=k.term AND q.scope='{}'
-                WHERE q.dependency IS NULL OR q.dependency<MAX(k.revision,COALESCE(f.revision,0))
-                ORDER BY k.revision DESC,k.domain,k.term LIMIT ?""",arrayOf(limit.coerceIn(1,100).toString())).use{q->
-                buildList{while(q.moveToNext())add(projected(db,q.getString(0),emptyMap(),q.getString(1),rev))}
+        prepareKnowledge(c)
+        repeat(4){
+            val page=read(c){db->
+                val rev=revision(db)
+                KnowledgePage(evidenceIdentity(db),rev,listOf(projected(c,db,norm(domain),canonicalContext(context),term(canonical(facet)),rev)),false)
             }
+            val rows=issue(c,page)?:return@repeat
+            return rows.singleOrNull()
         }
-        publish(c,rows)
-        return rows.any{it.fresh}
+        throw IllegalStateException("Personal Knowledge changed during consultation; retry")
+    }
+    /** Progress by effective dependency revision and stable term key. New
+     * labels, descriptor corrections and sibling family changes advance only
+     * those terms, not an entire Library scan or a global stale flag. */
+    fun materializePending(c:Context,limit:Int=16):Boolean {
+        prepareKnowledge(c)
+        val n=limit.coerceIn(1,100)
+        val page=read(c){db->
+            val id=evidenceIdentity(db);val rev=revision(db);val k=c.knowledgeDb()
+            val after=if(knowledgeIdentity(k)==id)cursor(k)else DevelopmentCursor(0,"","")
+            val terms=db.rawQuery("""SELECT domain,term,dep FROM
+                (SELECT k.domain AS domain,k.term AS term,MAX(k.revision,COALESCE(f.revision,0)) AS dep
+                FROM knowledge_terms k LEFT JOIN changed f ON f.domain=k.domain AND f.term=k.family)
+                WHERE dep>CAST(? AS INTEGER) OR (dep=CAST(? AS INTEGER) AND (domain>? OR (domain=? AND term>?)))
+                ORDER BY dep,domain,term LIMIT ?""",arrayOf(after.dependency.toString(),after.dependency.toString(),
+                    after.domain,after.domain,after.term,(n+1).toString())).use{q->
+                buildList{while(q.moveToNext())add(DevelopmentCursor(q.getLong(2),q.getString(0),q.getString(1)))}
+            }
+            val batch=terms.take(n)
+            KnowledgePage(id,rev,batch.map{projected(c,db,it.domain,emptyMap(),it.term,rev)},terms.size>n,batch.lastOrNull())
+        }
+        if(page.proposed.isEmpty())return false
+        if(issue(c,page)==null)return true
+        return page.more||page.proposed.any{it.fresh}
     }
     internal data class DatedEffect(val value:Double,val first:Long,val last:Long,val refs:List<String>,val cohorts:Set<String>)
     /**
@@ -1331,6 +1452,6 @@ internal object NexusPersonalUnderstanding {
             facetJson(f).put("id","calibration:"+sha(d+k+JSONObject(ctx)+examples.joinToString(":")))
                 .put("context",JSONObject(ctx)).put("examples",JSONArray(examples)).put("reason","Contradictory independent matched observations; clarify treatment or combination")
         }
-        JSONObject().put("revision",revision(db)).put("candidates",JSONArray(candidates)).put("nextOffset",if(terms.size>n)offset+n else JSONObject.NULL)
+        authorityState(db).put("candidates",JSONArray(candidates)).put("nextOffset",if(terms.size>n)offset+n else JSONObject.NULL)
     }
 }

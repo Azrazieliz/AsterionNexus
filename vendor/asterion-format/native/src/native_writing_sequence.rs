@@ -12,6 +12,7 @@ use unicode_normalization::{char::is_combining_mark,UnicodeNormalization};
 #[path="native_writing_future_outline.rs"]mod future_outline;
 #[path="native_writing_temporal_frontier.rs"]mod temporal_frontier;
 #[path="native_writing_causal_retake.rs"]mod causal_retake;
+#[path="native_personal_literary_relations.rs"]mod personal_literary_relations;
 
 fn text<'a>(q:&'a Value,key:&str)->Result<&'a str>{
     operative::field(q,key).and_then(|s|if s.trim().is_empty(){Err("E_TYPE: nonempty writing instruction".into())}else{Ok(s)})
@@ -812,11 +813,18 @@ Complete draft:
         let profiles=counts.into_iter().map(|((predicate,roles,commitment,negative),count)|json!({
             "predicate":predicate,"argumentRoles":roles,"commitment":commitment,"negative":negative,"count":count
         })).collect::<Vec<_>>();
-        let result=json!({"schema":"asterion.personal-literary-observation/1","namespace":self.source.namespace(),
+        let mut result=json!({"schema":"asterion.personal-literary-observation/1","namespace":self.source.namespace(),
             "revision":self.source.revision(),"literalSha256":q["literalSha256"],"parserProgramDigest":pin,
             "state":if claim_count>0{"observed"}else{"unresolved"},"claimCount":claim_count,"profile":profiles,
             "crossWindowSemanticContinuityUnverified":readback["crossWindowSemanticContinuityUnverified"]==true,
             "independentAcceptance":false,"canonicalWrite":false});
+        if let Some(book)=q.get("bookSha256"){
+            let book=book.as_str().ok_or("E_TYPE: exact indexed book identity")?;
+            let relationships=personal_literary_relations::profile(book,compact.as_ref(),&mut |n|b.charge(n,0))?;
+            result["bookSha256"]=json!(book);
+            result["relationships"]=json!(relationships);
+            result["relationshipSemantics"]=json!("exact-opaque-entity-recurrence/1");
+        }
         b.output(&result)?;Ok(result)
     }
 

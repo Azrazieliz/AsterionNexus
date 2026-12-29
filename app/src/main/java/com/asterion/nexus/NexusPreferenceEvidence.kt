@@ -337,6 +337,36 @@ internal object NexusPreferenceEvidence {
         },"nexus-preference-idle-read").apply{isDaemon=true;start()}
         return try{run(signal)}finally{watch.interrupt()}
     }
+    /** New compatible representation bank: one bounded migration over
+     * known rated Registry audio, without fetching or rescanning media.
+     * Only current genuine ratings and already-local exact originals enter. */
+    private fun seedAcousticRevision(c:Context,stop:()->Boolean):Boolean {
+        if(stop())return false
+        val registry=NexusRegistry(c)
+        registry.retainedResultIndex().use{h->
+            val db=h.writableDatabase
+            val key="acoustic-representation:"+NexusPersonalAcousticPreference.REVISION
+            val cursor=db.rawQuery("SELECT cursor FROM preference_rating_ingress_state WHERE name=?",arrayOf(key)).use{r->if(r.moveToFirst())r.getString(0) else ""}
+            if(cursor=="DONE")return false
+            val rows=db.rawQuery("""SELECT r.sha256,r.updated_at FROM file_ratings r JOIN originals o ON o.sha256=r.sha256
+                WHERE r.sha256>? AND o.mime LIKE 'audio/%' ORDER BY r.sha256 LIMIT 32""",arrayOf(cursor)).use{r->
+                buildList{while(r.moveToNext())add(r.getString(0) to r.getLong(1))}}
+            var last=cursor
+            for((sha,time) in rows){
+                if(stop())break
+                val work=NexusPersonalUnderstanding.Work("Audio","sha:$sha")
+                val item=registry.find(sha)
+                if(item!=null&&registry.localPresent(item)&&NexusPersonalUnderstanding.ownerRating(c,work)!=null&&
+                    !NexusPersonalUnderstanding.hasRepresentation(c,work,NexusPersonalAcousticPreference.SPACE,NexusPersonalAcousticPreference.REVISION))
+                    queueAcoustic(db,sha,time.coerceAtLeast(1))
+                last=sha
+            }
+            db.execSQL("INSERT OR REPLACE INTO preference_rating_ingress_state(name,cursor) VALUES(?,?)",
+                arrayOf(key,if(rows.isEmpty())"DONE" else last))
+            return rows.isEmpty()||last!=cursor
+        }
+    }
+
     private fun advanceAcoustic(c:Context,stop:()->Boolean):Boolean=idleWork(c,stop){signal->
         NexusRegistry(c).retainedResultIndex().use{h->
             val db=h.writableDatabase
@@ -373,6 +403,7 @@ internal object NexusPreferenceEvidence {
         if(!stop())progressed=runCatching{StandaloneRuntime.runCorePreferenceEvidence(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Core evidence recovery deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusE08PersonalBridge.advance(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","E08 representation recovery deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusArtworkPreference.syncPersonal(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Artwork representation recovery deferred",it)}.getOrDefault(false)||progressed
+        if(!stop())progressed=runCatching{seedAcousticRevision(c,stop)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{advanceAcoustic(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Acoustic observation deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{idleWork(c,stop){NexusLiteraryStudy.advance(c,it)}}.onFailure{Log.w("NexusPreferenceEvidence","Literary study deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusPersonalUnderstanding.materializePending(c,8)}.onFailure{Log.w("NexusPreferenceEvidence","Preference Knowledge projection deferred",it)}.getOrDefault(false)||progressed

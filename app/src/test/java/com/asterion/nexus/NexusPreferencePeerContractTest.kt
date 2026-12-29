@@ -43,4 +43,17 @@ class NexusPreferencePeerContractTest{
         assertEquals("skipped",p.receipt(row).disposition)
         assertTrue(runCatching{p.receipt(row.put("score",100))}.isFailure)
     }
+    @Test fun consultationRejectsStaleRevisionAndForeignKnowledgeAuthority(){
+        val id="123e4567-e89b-12d3-a456-426614174000"
+        val request=JSONObject().put("schema",p.SCHEMA).put("domain","literary").put("expectedAuthority",id).put("expectedRevision",7L)
+        val scope=p.read(request)
+        val result=JSONObject().put("knowledgeAuthority",id).put("knowledgeSchema","asterion.owner-knowledge/1").put("revision",7L)
+        assertSame(result,p.validateCurrent(scope,result,7L,id))
+        assertTrue(runCatching{p.validateCurrent(scope,result,8L,id)}.isFailure)
+        assertTrue(runCatching{p.validateCurrent(scope,result.put("revision",8L),8L,id)}.isFailure)
+        result.put("revision",7L).put("knowledgeAuthority","1a2e4567-e89b-12d3-a456-426614174000")
+        assertTrue(runCatching{p.validateCurrent(scope,result,7L,id)}.isFailure)
+        assertEquals(7L,p.evidence(request.put("evidenceIds",org.json.JSONArray(listOf("exact-source")))).scope.expectedRevision)
+        assertEquals(id,p.statement(statement().put("expectedAuthority",id),300L).expectedAuthority)
+    }
 }

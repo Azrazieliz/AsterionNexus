@@ -26,7 +26,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
                       val retryAt:Long=0,val stagedBytes:Long=0,val inventoryComplete:Boolean=false,
                       val selectedTotal:Int=0,val selectedVerified:Int=0,val selectionComplete:Boolean=false)
-    data class Claim(val work:Work,val source:Source,val token:String,val expires:Long)
+    data class Claim(val work:Work,val source:Source,val token:String,val expires:Long,val referenceOnly:Boolean=false)
     data class Objective(val id:String,val module:String,val subject:String,val aliases:List<String>,
                          val scope:String,val action:String,val metadata:String="{}",val enabled:Boolean=true)
     data class Stage(val path:String,val bytes:Long,val sha256:String)
@@ -530,7 +530,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(descriptorChanged||
             query(db,"SELECT work_id FROM preference_indexed WHERE work_id=?",listOf(w.id)){it.s("work_id")}.isEmpty())
             indexPreference(db,effective.copy(members=next,completeInventory=inventoryComplete))
-        if(old!=null&&descriptorChanged)fenceObjectiveClaims(db,w.id)
+        if(old!=null&&(descriptorChanged||old.followed!=followed||old.required!=required||previousAutomatic!=automatic))
+            fenceObjectiveClaims(db,w.id)
         // A claim's revision is immutable while retrieving; changed discovery
         // cannot commit over a new source revision. Same-version writes remain.
         if(previousRevision!=revision){
@@ -1370,6 +1371,15 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             // cataloguing a known digest must not hold unrelated members in
             // another work, or block an already-owned placement.
             val claimable=allowed
+            // A one-shot current reference must not turn its downstream
+            // book relationships into recurring acquisition objectives.
+            // Independent approval/maintenance retains its ordinary rules.
+            val ordinaryObjective=src.enabled&&hasActiveObjective(db,w.id,false)
+            val referenceOnly=referenceAllowed&&missing.any{m->
+                !w.explicit&&!current.getValue(m.id).explicit&&
+                    !(auto&&(eligible(db,w,m,false,preferenceCurrent)||storageAllowed&&(m.destinationModule?:w.module)==w.module))&&
+                    !(ordinaryObjective&&(m.destinationModule?:w.module)!="Games")
+            }
             val token=UUID.randomUUID().toString();val expiry=Math.addExact(now,leaseMs)
             db.insertOrThrow("claims",null,values("work_id" to w.id,"token" to token,"worker" to worker,
                 "module" to module,"revision" to revision,"expires" to expiry,"identity" to w.identity,"edition" to w.edition))
@@ -1377,7 +1387,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 db.insertOrThrow("claim_members",null,values("token" to token,"member_id" to m.id,
                     "version" to current.getValue(m.id).version,"sha" to sha(m.sha256),"bytes" to m.bytes))
             }
-            Claim(w.copy(members=claimable,completeInventory=w.completeInventory&&claimable.size==w.members.size),src,token,expiry)
+            Claim(w.copy(members=claimable,completeInventory=w.completeInventory&&claimable.size==w.members.size),src,token,expiry,referenceOnly)
     }
     private fun isCurrent(db:SQLiteDatabase,c:Claim):Boolean=
         query(db,"""SELECT c.token FROM claims c JOIN works w ON w.id=c.work_id

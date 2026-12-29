@@ -18,16 +18,22 @@ import java.util.concurrent.TimeUnit
 internal object NexusLiterarySemantics {
     private const val AUTHORITY="nexus-native-literary-observation/1"
     private val p=NexusCorpusProtocol
-    private class Db(c:Context):SQLiteOpenHelper(c,"nexus-literary-semantic-study.db",null,2){
+    private class Db(c:Context):SQLiteOpenHelper(c,"nexus-literary-semantic-study.db",null,3){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE work(sha TEXT PRIMARY KEY,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
             db.execSQL("CREATE INDEX literary_semantic_due ON work(phase,due,updated)")
             db.execSQL("CREATE TABLE windows(study TEXT NOT NULL,chapter INTEGER NOT NULL,start INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(study,chapter,start))")
             db.execSQL("CREATE TABLE patterns(study TEXT NOT NULL,category TEXT NOT NULL,count INTEGER NOT NULL,PRIMARY KEY(study,category))")
-            snapshots(db)
+            snapshots(db);relationships(db)
         }
         private fun snapshots(db:SQLiteDatabase){db.execSQL("CREATE TABLE IF NOT EXISTS studies(study TEXT PRIMARY KEY,phase TEXT NOT NULL,body TEXT NOT NULL)")}
-        override fun onUpgrade(db:SQLiteDatabase,a:Int,b:Int){require(a==1&&b==2);snapshots(db)}
+        private fun relationships(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE IF NOT EXISTS relationships(study TEXT NOT NULL,chapter INTEGER NOT NULL,start INTEGER NOT NULL,category TEXT NOT NULL,count INTEGER NOT NULL,PRIMARY KEY(study,chapter,start,category))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS relation_windows(study TEXT NOT NULL,relation TEXT NOT NULL,chapter INTEGER NOT NULL,start INTEGER NOT NULL,count INTEGER NOT NULL,PRIMARY KEY(study,relation,chapter,start))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS speaker_windows(study TEXT NOT NULL,speaker TEXT NOT NULL,chapter INTEGER NOT NULL,start INTEGER NOT NULL,PRIMARY KEY(study,speaker,chapter,start))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS entity_windows(study TEXT NOT NULL,entity TEXT NOT NULL,chapter INTEGER NOT NULL,start INTEGER NOT NULL,PRIMARY KEY(study,entity,chapter,start))")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,a:Int,b:Int){require(a in 1..2&&b==3);snapshots(db);relationships(db)}
     }
     private fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
         val h=Db(c.applicationContext);return try{block(h.readableDatabase)}finally{h.close()}
@@ -65,7 +71,7 @@ internal object NexusLiterarySemantics {
         val stamp=try{index.readableDatabase.rawQuery("SELECT updated FROM books WHERE sha=?",arrayOf(sha)).use{
             if(it.moveToFirst())it.getLong(0)else null
         }}finally{index.close()}
-        if(stamp!=null&&stamp!=retained.second.optLong("indexStamp"))write(c){put(it,sha,"pending",retained.second)}
+        if(stamp!=null&&(stamp!=retained.second.optLong("indexStamp")||retained.second.optInt("observationProtocol")<2))write(c){put(it,sha,"pending",retained.second)}
     }
     private fun actualProducer(c:Context,signal:CancellationSignal):NexusPrivateReviewSource.Binding{
         signal.throwIfCanceled()
@@ -93,8 +99,8 @@ internal object NexusLiterarySemantics {
         }
         return if(lastBoundary>0)Window(raw.substring(0,boundaryChar),lastBoundary,false)else Window(raw,count,false)
     }
-    internal data class Report(val parser:String,val state:String,val count:Long,val patterns:List<Pair<JSONObject,Long>>,val crossWindow:Boolean)
-    internal fun report(pin:NexusPrivateReviewSource.Binding,literalSha:String,observed:JSONObject):Report{
+    internal data class Report(val parser:String,val state:String,val count:Long,val patterns:List<Pair<JSONObject,Long>>,val crossWindow:Boolean,val relationships:List<Pair<JSONObject,Long>>?=null)
+    internal fun report(pin:NexusPrivateReviewSource.Binding,literalSha:String,observed:JSONObject,bookSha:String?=null):Report{
         require(observed.getString("schema")=="asterion.personal-literary-observation/1"&&observed.getString("revision")==pin.revision&&
             observed.getString("namespace")==pin.namespace&&observed.getString("literalSha256")==literalSha&&
             !observed.getBoolean("independentAcceptance")&&!observed.getBoolean("canonicalWrite"))
@@ -115,14 +121,49 @@ internal object NexusLiterarySemantics {
         require(patterns.map{p.canonical(it.first)}.distinct().size==patterns.size&&
             patterns.fold(0L){n,row->Math.addExact(n,row.second)}==total)
         if(state=="unresolved")require(total==0L&&patterns.isEmpty())
-        return Report(parser,state,total,patterns,observed.getBoolean("crossWindowSemanticContinuityUnverified"))
+        val relations=observed.optJSONArray("relationships")?.let{a->
+            require(bookSha!=null&&observed.getString("bookSha256")==bookSha&&p.sha.matches(bookSha)&&
+                observed.getString("relationshipSemantics")=="exact-opaque-entity-recurrence/1")
+            (0 until a.length()).map{i->
+                val row=a.getJSONObject(i)
+                val predicate=row.getString("predicate");require(predicate.isNotBlank())
+                val roles=row.getJSONArray("argumentRoles")
+                val roleList=(0 until roles.length()).map(roles::getString);require(roleList.all{it.isNotBlank()})
+                val ids=row.getJSONArray("entities");require(ids.length()==roles.length())
+                val entities=(0 until ids.length()).map{j->if(ids.isNull(j))JSONObject.NULL else ids.getString(j).also{require(p.sha.matches(it))}}
+                val scope=if(row.isNull("scopeDigest"))JSONObject.NULL else row.getString("scopeDigest").also{require(p.sha.matches(it))}
+                val commitment=row.getString("commitment");require(commitment in setOf("asserted","quoted","hypothetical"))
+                val n=row.getLong("count");require(n>0)
+                val speaker=if(row.isNull("speakerDigest"))JSONObject.NULL else row.getString("speakerDigest").also{
+                    require(p.sha.matches(it)&&commitment=="quoted")
+                }
+                JSONObject().put("predicate",predicate).put("argumentRoles",JSONArray(roleList)).put("entities",JSONArray(entities))
+                    .put("commitment",commitment).put("negative",row.getBoolean("negative")).put("scopeDigest",scope).put("speakerDigest",speaker) to n
+            }.also{relations->
+                require(relations.map{p.canonical(it.first)}.distinct().size==relations.size&&relations.fold(0L){n,r->Math.addExact(n,r.second)}<=total)
+                val parent=patterns.associate{p.canonical(it.first) to it.second}
+                val byCategory=relations.groupBy{(r,_)->p.canonical(p.copy(r).also{it.remove("entities");it.remove("scopeDigest");it.remove("speakerDigest")})}
+                require(byCategory.all{(k,rs)->rs.fold(0L){n,r->Math.addExact(n,r.second)}<= (parent[k]?:0L)})
+            }
+        }
+        if(state=="unresolved")require(relations.isNullOrEmpty())
+        return Report(parser,state,total,patterns,observed.getBoolean("crossWindowSemanticContinuityUnverified"),relations)
     }
-    private fun observe(c:Context,pin:NexusPrivateReviewSource.Binding,literal:String,digest:String,signal:CancellationSignal):Report=
+    private fun observe(c:Context,pin:NexusPrivateReviewSource.Binding,literal:String,digest:String,bookSha:String,signal:CancellationSignal):Report=
         NexusPhoneBudget.exclusive(c,signal){
             NexusVisualKnowledge.read(c,pin,signal){native->
                 val q=JSONObject().put("method","nativeLiteraryObservation").put("expected",pin.revision)
                     .put("literal",literal).put("literalSha256",digest)
-                report(pin,digest,JSONObject(native.request(q.toString())))
+                val raw=try{JSONObject(native.request(p.copy(q).put("bookSha256",bookSha).toString()))}
+                    catch(e:Exception){
+                        signal.throwIfCanceled()
+                        // Older packages may reject the additional field. Only a
+                        // typed unsupported/unknown-field response permits legacy observation.
+                        val message=e.message.orEmpty()
+                        if(!message.contains("bookSha256")||!(message.contains("unknown",true)||message.contains("unsupported",true)))throw e
+                        JSONObject(native.request(q.toString()))
+                    }
+                report(pin,digest,raw,bookSha)
             }
         }
     private fun finish(c:Context,sha:String,body:JSONObject,signal:CancellationSignal):Boolean{
@@ -142,6 +183,21 @@ internal object NexusLiterarySemantics {
             .put("claimCount",total).put("blankWindows",body.optLong("blankWindows")).put("profile",JSONArray(patterns)).put("wholeBookObservationAvailable",complete)
             .put("crossWindowSemanticContinuityUnverified",body.optBoolean("crossWindow")||observed+unresolved>1L)
             .put("ownerAccepted",false)
+        val relationsComplete=complete&&body.optLong("relationshipWindows")==observed
+        val relationshipSummary=if(relationsComplete)read(c){db->
+            val entityCounts=db.rawQuery("SELECT COUNT(*),COALESCE(SUM(CASE WHEN windows>1 THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN chapters>1 THEN 1 ELSE 0 END),0) FROM (SELECT entity,COUNT(*) windows,COUNT(DISTINCT chapter) chapters FROM entity_windows WHERE study=? GROUP BY entity)",arrayOf(study)).use{
+                require(it.moveToFirst());Triple(it.getLong(0),it.getLong(1),it.getLong(2))
+            }
+            val speakerCounts=db.rawQuery("SELECT COUNT(*),COALESCE(SUM(CASE WHEN windows>1 THEN 1 ELSE 0 END),0) FROM (SELECT speaker,COUNT(*) windows FROM speaker_windows WHERE study=? GROUP BY speaker)",arrayOf(study)).use{
+                require(it.moveToFirst());it.getLong(0) to it.getLong(1)
+            }
+            val relationCounts=db.rawQuery("SELECT COUNT(*),COALESCE(SUM(CASE WHEN windows>1 THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN chapters>1 THEN 1 ELSE 0 END),0),COALESCE(SUM(claims),0) FROM (SELECT relation,COUNT(*) windows,COUNT(DISTINCT chapter) chapters,SUM(count) claims FROM relation_windows WHERE study=? GROUP BY relation)",arrayOf(study)).use{
+                require(it.moveToFirst());List(4){i->it.getLong(i)}
+            }
+            JSONObject().put("entities",entityCounts.first).put("recurringEntities",entityCounts.second).put("crossChapterEntities",entityCounts.third)
+                .put("quotedSpeakerPseudonyms",speakerCounts.first).put("recurringQuotedSpeakers",speakerCounts.second).put("relationshipClaims",relationCounts[3]).put("distinctRelations",relationCounts[0]).put("recurringRelations",relationCounts[1]).put("crossChapterRelations",relationCounts[2]).put("recurrenceIsIdentityWitnessOnly",true).put("causalContinuityUnverified",true)
+        }else null
+        receipt.put("relationshipWindowCoverage",body.optLong("relationshipWindows")).put("relationshipSummary",relationshipSummary?:JSONObject.NULL)
         body.put("receipt",receipt)
         if(complete){
             // Exact typed category and descriptive share only: no inferred
@@ -154,10 +210,26 @@ internal object NexusLiterarySemantics {
                 val key="native_claim_share:"+p.canonical(category)
                 NexusPersonalUnderstanding.Facet("narrative",key,when{share<0.05->"under 5 percent";share<0.2->"5 to 20 percent";else->"20 percent or more"})
             }
+            val relationshipFacets=relationshipSummary?.let{r->
+                val entities=r.getLong("entities")
+                if(entities==0L)emptyList()else{
+                    fun band(x:Double)=when{ x<0.05->"under 5 percent";x<0.2->"5 to 20 percent";else->"20 percent or more"}
+                    val basic=listOf(NexusPersonalUnderstanding.Facet("narrative","native_entity_cross_window_recurrence",band(r.getLong("recurringEntities").toDouble()/entities)),
+                        NexusPersonalUnderstanding.Facet("narrative","native_entity_cross_chapter_recurrence",band(r.getLong("crossChapterEntities").toDouble()/entities)),
+                        NexusPersonalUnderstanding.Facet("narrative","native_relationship_claim_share",band(r.getLong("relationshipClaims").toDouble()/total)))
+                    val distinct=r.getLong("distinctRelations")
+                    val relations=if(distinct==0L)emptyList()else listOf(
+                        NexusPersonalUnderstanding.Facet("narrative","native_relation_cross_window_recurrence",band(r.getLong("recurringRelations").toDouble()/distinct)),
+                        NexusPersonalUnderstanding.Facet("narrative","native_relation_cross_chapter_recurrence",band(r.getLong("crossChapterRelations").toDouble()/distinct)))
+                    val speakers=r.getLong("quotedSpeakerPseudonyms")
+                    basic+relations+if(speakers==0L)emptyList()else listOf(
+                        NexusPersonalUnderstanding.Facet("narrative","native_quoted_speaker_cross_window_recurrence",band(r.getLong("recurringQuotedSpeakers").toDouble()/speakers)))
+                }
+            }?:emptyList()
             val stamp=body.optLong("receiptStamp").takeIf{it>0}?:System.currentTimeMillis()
             body.put("receiptStamp",stamp);write(c){put(it,sha,"submitting",body)}
             signal.throwIfCanceled()
-            NexusPersonalUnderstanding.recordObservedFacets(c,"sha:"+sha,"Books",facets,AUTHORITY,p.canonical(receipt),
+            NexusPersonalUnderstanding.recordObservedFacets(c,"sha:"+sha,"Books",facets+relationshipFacets,AUTHORITY,p.canonical(receipt),
                 "native-literary:"+p.digest(receipt),stamp)
         }
         write(c){put(it,sha,if(complete)"done"else "partial",body,System.currentTimeMillis()+TimeUnit.HOURS.toMillis(12))}
@@ -179,8 +251,8 @@ internal object NexusLiterarySemantics {
             defer(c,sha,prior,"Exact indexed EPUB source not complete or no longer available",30);return false
         }
         val study=p.digest(JSONObject().put("source",sha).put("indexStamp",book.getLong("stamp")).put("location",book.getLong("location"))
-            .put("producer",pin.sha).put("revision",pin.revision))
-        val body=if(prior.optString("study")==study)prior else fresh().put("study",study).put("indexStamp",book.getLong("stamp"))
+            .put("producer",pin.sha).put("revision",pin.revision).put("observationProtocol",2))
+        val body=if(prior.optString("study")==study)prior else fresh().put("observationProtocol",2).put("study",study).put("indexStamp",book.getLong("stamp"))
             .put("location",book.getLong("location")).put("chapterCount",book.getInt("count"))
             .put("producerSha",pin.sha).put("producerRevision",pin.revision)
         if(prior.optString("study")!=study){
@@ -224,7 +296,7 @@ internal object NexusLiterarySemantics {
             };return true
         }
         val digest=p.digest(chunk.literal)
-        val observed=try{observe(c,pin,chunk.literal,digest,signal)}catch(e:OperationCanceledException){throw e}
+        val observed=try{observe(c,pin,chunk.literal,digest,sha,signal)}catch(e:OperationCanceledException){throw e}
         catch(e:Exception){
             // Do not advance an unavailable or interrupted native call.
             // Retain the exact source cursor for a genuine retry.
@@ -250,6 +322,32 @@ internal object NexusLiterarySemantics {
             // Exact category counts and cursor advance commit together. No
             // prior prediction or generated text can strengthen this record.
             db.execSQL("INSERT INTO windows(study,chapter,start,body) VALUES(?,?,?,?)",arrayOf<Any>(study,chapter,start,p.canonical(witness)))
+            if(observed.relationships!=null){
+                body.put("relationshipWindows",Math.addExact(body.optLong("relationshipWindows"),1L))
+                observed.relationships.forEach{(relation,n)->
+                    db.execSQL("INSERT INTO relationships(study,chapter,start,category,count) VALUES(?,?,?,?,?)",
+                        arrayOf<Any>(study,chapter,start,p.canonical(relation),n))
+                    if(relation.isNull("scopeDigest"))return@forEach
+                    // Speakers are tracked under a separate native pseudonym
+                    // namespace. Never equate a speaker with an entity.
+                    if(!relation.isNull("speakerDigest"))db.execSQL("INSERT OR IGNORE INTO speaker_windows(study,speaker,chapter,start) VALUES(?,?,?,?)",
+                        arrayOf<Any>(study,relation.getString("speakerDigest"),chapter,start))
+                    val ids=relation.getJSONArray("entities")
+                    val distinct=(0 until ids.length()).mapNotNull{j->if(ids.isNull(j))null else ids.getString(j)}.distinct()
+                    if(distinct.size>=2){
+                        // Scope remains in the exact literal-backed witness, but
+                        // recurrence compares the same roles, entities, polarity
+                        // and commitment across windows without claiming scope identity.
+                        val key=p.digest(p.copy(relation).also{it.remove("scopeDigest");it.remove("speakerDigest")})
+                        db.execSQL("INSERT OR IGNORE INTO relation_windows(study,relation,chapter,start,count) VALUES(?,?,?,?,0)",
+                            arrayOf<Any>(study,key,chapter,start))
+                        db.execSQL("UPDATE relation_windows SET count=count+? WHERE study=? AND relation=? AND chapter=? AND start=?",
+                            arrayOf<Any>(n,study,key,chapter,start))
+                    }
+                    for(j in 0 until ids.length())if(!ids.isNull(j))db.execSQL("INSERT OR IGNORE INTO entity_windows(study,entity,chapter,start) VALUES(?,?,?,?)",
+                        arrayOf<Any>(study,ids.getString(j),chapter,start))
+                }
+            }
             observed.patterns.forEach{(category,n)->
                 val key=p.canonical(category)
                 db.execSQL("INSERT OR IGNORE INTO patterns(study,category,count) VALUES(?,?,0)",arrayOf(study,key))
