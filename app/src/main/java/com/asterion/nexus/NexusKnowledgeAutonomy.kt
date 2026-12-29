@@ -240,9 +240,20 @@ internal object NexusKnowledgeAutonomy {
                     })return true
                 }
                 if(domainTurn==2){
-                    val found=try{NexusObservedArtistDiscovery.discover(c,signal)}
-                        catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){false}
-                    if(NexusObservedArtistDiscovery.runSlice(c,signal)||found)return true
+                    val motionTurn=turns.getBoolean("ordinaryMotionTurn",false)
+                    check(turns.edit().putBoolean("ordinaryMotionTurn",!motionTurn).commit())
+                    fun motion()=try{NexusOrdinaryMotionDiscovery.runSlice(c,signal)}
+                        catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();false}
+                    fun artists():Boolean{
+                        val found=try{NexusObservedArtistDiscovery.discover(c,signal)}
+                            catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();false}
+                        val studied=try{NexusObservedArtistDiscovery.runSlice(c,signal)}
+                            catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();false}
+                        return studied||found
+                    }
+                    if(motionTurn&&motion())return true
+                    if(artists())return true
+                    if(!motionTurn&&motion())return true
                 }
                 if(domainTurn==3&&NexusOriginalCharacterDesign.runSlice(c,signal))return true
                 if(domainTurn==4){

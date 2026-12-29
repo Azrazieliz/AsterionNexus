@@ -889,6 +889,10 @@ internal object NexusVisualKnowledge {
             if(creator.kind=="integrated"&&prior==null&&signedCreator==null)
                 request.put("motionAcquiredInterpretationPolicy","original-raster-windows/1").put("motionCycleEvidencePolicy","exact-local-seam/1")
                     .put("motionAdaptiveCoordinationPolicy","measured-relative-flow/1")
+            autonomousStudy?.optJSONObject("libraryMotion")?.let{proof->
+                require(prior==null&&proof.getString("schema")==NexusOrdinaryMotionDiscovery.SCHEMA)
+                request.put("ordinaryLibraryMotionSource",proof)
+            }
             model?.let{request.put("predecessor",it)}
             NexusPhoneBudget.ready(c,signal)
             if(creator.kind=="knowledge"){
@@ -911,6 +915,11 @@ internal object NexusVisualKnowledge {
         autonomousStudy?.optJSONObject("observedCycle")?.let{proof->
             val actual=JSONObject(candidate.getValue("comparison").jsonObject.getValue("motion").toString())
             NexusObservedAnimationCycle.requireNative(actual,proof)
+        }
+        autonomousStudy?.optJSONObject("libraryMotion")?.let{proof->
+            val observed=JSONObject(candidate.getValue("comparison").jsonObject.getValue("motion").toString())
+            require(NexusCorpusProtocol.same(observed.getJSONObject("ordinaryLibraryCapture"),proof))
+            NexusOrdinaryMotionDiscovery.requireNative(observed,proof)
         }
         if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))
         progress("Signing and reopening the native Motion study")

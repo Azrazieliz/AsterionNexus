@@ -1115,6 +1115,62 @@ impl NativeSession{
             if profile!="K03"{return Err("E_SCOPE: ordinary Library Theme study is K03 only".into())}
             report["ordinaryLibraryThemeStudy"]=json!(true);
         }
+        if let Some(capture)=q.get("ordinaryLibraryMotionSource"){
+            if profile!="K06"||independent||!original_motion||capture["schema"]!="nexus.ordinary-library-motion-study/1"||
+                capture["wholeSource"]!=false||capture["loopEstablished"]!=false||
+                capture["rigIdentityEstablished"]!=false||capture["independentlyAccepted"]!=false{
+                return Err("E_SCOPE: ordinary Library source is a finite decoded Motion observation".into())
+            }
+            let source:Digest=nonempty(capture,"sourceSha256")?.parse()?;
+            let _=source; // The clip itself is host-verified; this reader independently verifies held decoded frame rasters.
+            if capture["sourceLocation"].as_u64().unwrap_or(0)==0||capture["sourceBytes"].as_u64().unwrap_or(0)==0||
+                capture["videoTrack"].as_u64().is_none()||capture["decode"]["scaled"]!=false||
+                capture["decode"]["basis"]!="decoded-cropped-presentation-raster"{
+                return Err("E_EVIDENCE: ordinary Library Motion source binding".into())
+            }
+            let roots=capture["decodedFrameSha256"].as_array().ok_or("E_TYPE: decoded Motion frame roots")?;
+            let times=capture["timestampsUs"].as_array().ok_or("E_TYPE: decoded presentation times")?;
+            let fps=q["fps"].as_u64().filter(|v|*v>0&&*v<=240).ok_or("E_RANGE: Motion clock")?;
+            let duration=capture["sourceDurationUs"].as_u64().ok_or("E_RANGE: Motion source duration")?;
+            let start=times.first().and_then(Value::as_u64).ok_or("E_RANGE: Motion start")?;
+            let extent=&report["motion"]["correspondence"]["sourceExtent"];
+            if roots.len()!=rows.len()||times.len()!=rows.len()||rows.len()<4||capture["clockHz"]!=fps||
+                extent[0]!=capture["decode"]["width"]||extent[1]!=capture["decode"]["height"]{
+                return Err("E_EVIDENCE: mismatched decoded Motion roster".into())
+            }
+            let mut last=None;let mut max_drift=0;
+            for (i,(row,time)) in rows.iter().zip(times).enumerate(){
+                b.branch()?;
+                let time=time.as_u64().filter(|time|*time<duration&&last.is_none_or(|last|last<*time))
+                    .ok_or("E_RANGE: nonsequential decoded presentation clock")?;
+                if roots[i].as_str()!=Some(row.root.as_str()){return Err("E_INTEGRITY: decoded Motion frame changed".into())}
+                let expected=start.checked_add((i as u64).checked_mul(1_000_000).and_then(|v|v.checked_add(fps/2))
+                    .ok_or("E_RANGE: Motion clock extent")?/fps).ok_or("E_RANGE: Motion clock extent")?;
+                max_drift=max_drift.max(time.abs_diff(expected));last=Some(time);
+            }
+            if capture["maxClockQuantizationUs"]!=max_drift||max_drift>1000u64.max(50_000/fps){
+                return Err("E_EVIDENCE: decoded clock exceeds finite Motion quantization".into())
+            }
+            report["motion"]["ordinaryLibraryCapture"]=capture.clone();
+            report["motion"]["ordinaryLibraryCaptureAuthority"]=json!({"sourceClip":"host-selected verified Library location",
+                "decodedTimestamps":"host codec observations; quantization checked against native clock",
+                "heldFrameRasters":"native digest and reciprocal correspondence verified",
+                "clipBitstreamIndependentlyDecodedByKnowledge":false,"independentlyAccepted":false});
+        }else if independent&&profile=="K06"&&previous_study["evaluation"]["motion"]["ordinaryLibraryCapture"].is_object(){
+            // The file-owned learner may extend an exact retained decoded
+            // sequence without a Creator. Do not lose the original clip
+            // provenance or pretend newly appended observations came from it.
+            let previous=&previous_study["evaluation"]["motion"];
+            let capture=&previous["ordinaryLibraryCapture"];
+            let roots=capture["decodedFrameSha256"].as_array().ok_or("E_INTEGRITY: retained Motion capture roots")?;
+            if roots.len()>rows.len()||!roots.iter().zip(&rows).all(|(root,row)|root.as_str()==Some(row.root.as_str())){
+                return Err("E_EVIDENCE: original Library Motion capture must survive evolution".into())
+            }
+            report["motion"]["ordinaryLibraryCapture"]=capture.clone();
+            report["motion"]["ordinaryLibraryCaptureAuthority"]=previous["ordinaryLibraryCaptureAuthority"].clone();
+            report["motion"]["ordinaryLibraryCaptureExtension"]=json!({"originalDecodedFrames":roots.len(),
+                "additionalFrameCount":rows.len()-roots.len(),"additionalFramesAttributedToOriginalClip":false});
+        }
         report["contextWindows"]=json!(coverage);
         if independent{
             if report.get("briefAffinity").is_some(){report["briefAffinity"]=Value::Null;}

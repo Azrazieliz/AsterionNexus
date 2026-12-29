@@ -188,6 +188,15 @@ impl NativeSession{
             if name=="measured-domain"&&(input["knowledgeNamespace"]!=namespace||input["knowledgeRevision"]!=expected){
                 return Err("E_STALE: measured batch must bind the exact current Knowledge revision".into());
             }
+            if input["schema"]=="asterion.k05-independent-recording-dynamics/1"{
+                let prior=&row["payload"]["data"]["artistReferenceDynamics"];
+                let source=&row["payload"]["data"]["referenceCustody"];
+                if domain!="artist"||name!="measured-domain"||input["priorControl"]!=*prior||
+                    !source.is_array()||input["recordings"].as_array().is_none_or(|records|records.iter().any(|record|
+                        source.as_array().unwrap().iter().any(|old|old["source"]==record["sha256"]))){
+                    return Err("E_STALE: ordinary artist study preserves exact retained reference controls".into())
+                }
+            }
             if input["schema"]=="asterion.k02-independent-transfer-trials/1"{
                 let export=self.source.reader.manifest().manifest.exports.get("visual.apply").ok_or("E_SCOPE: actual retained Methodology transfer")?;
                 let condition=self.source.reader.manifest().manifest.exports.get("visual.condition").ok_or("E_SCOPE: actual retained Methodology condition")?;

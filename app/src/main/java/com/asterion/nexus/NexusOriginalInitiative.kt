@@ -1793,9 +1793,10 @@ internal object NexusOriginalInitiative {
         require(p.same(item,delivery(original))&&registry.retainedOutput(original)&&result.getString("sha")==original.sha256)
         val resultUri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
             .appendPath("E05").appendPath(result.getString("id")).appendPath(result.getString("file")).build()
-        val (saved,file)=NexusIntegratedResults.resolve(c,resultUri)
+        val (saved,_)=NexusIntegratedResults.resolve(c,resultUri)
         require(saved.sha==original.sha256&&saved.bytes==original.length&&saved.project==project&&p.same(output(saved),result))
-        NexusIntegratedResults.verify(file,saved,signal)
+        // evolutionReceipt rehashes the exact retained media itself; a
+        // second immediate full scan of the same WAV adds no authority.
         val native=NexusIntegratedResults.evolutionReceipt(c,saved.id,use.getString("receipt"),signal).getJSONObject("nativeResult")
         require(native.getString("originalInitiative")==prior.getString("id")&&p.same(character,checkNotNull(NexusSpecialistInitiative.acousticCharacter(native,saved.sha))))
         return JSONObject().put("schema","nexus.original-acoustic-continuity/1").put("priorWork",prior.getString("id"))
@@ -3142,9 +3143,26 @@ internal object NexusOriginalInitiative {
     private fun specialistVisualSource(c:Context,prior:JSONObject,signal:CancellationSignal):JSONObject?{
         if(!prior.has("specialistProposal")||prior.optString("phase")!="finished"||prior.optString("profile") !in setOf("E01","E02"))return null
         val original=prior.getJSONObject("specialistProposal").optJSONObject("composition")?:return null
-        val (proof,_)=verifiedVisualSource(c,prior,signal)
         val result=prior.getJSONObject("result")
-        val native=NexusIntegratedResults.evolutionReceipt(c,result.getString("id"),proof.getString("nativeReceiptSha"),signal).getJSONObject("nativeResult")
+        val id=prior.getString("id");val project=prior.getString("project");val jobId=prior.getString("job")
+        require(DurableWorkspace(File(c.filesDir,"art-reconstruction-v1")).projects().any{it.id==project})
+        val job=checkNotNull(NexusArtworkJobs.read(c,jobId));val request=job.getJSONObject("request")
+        val brief=authoredBrief(prior)
+        require(job.getString("state")=="complete"&&p.digest(request)==jobId&&request.getString("project")==project&&
+            request.getString("originalInitiative")==id&&request.getString("producer")==prior.getString("producer")&&request.getString("originalBrief").startsWith(brief))
+        val saved=checkNotNull(NexusArtworkJobs.result(c,job))
+        require(saved.project==project&&saved.profile==prior.getString("profile")&&p.same(result,output(saved).put("job",jobId)))
+        val registry=NexusRegistry(c);val delivered=prior.getJSONObject("delivery")
+        val item=checkNotNull(registry.findLocation(delivered.getLong("location"),delivered.getString("sha")))
+        require(p.same(delivered,delivery(item))&&registry.retainedOutput(item)&&item.sha256==saved.sha&&item.length==saved.bytes&&item.mime==saved.mime)
+        val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,saved.id))
+        val receiptSha=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))
+        // This verifies the actual media and exact retained producer once.
+        // Unlike image-to-image adaptation, this branch needs no extra
+        // review of the raw-winner PNG or decoding of prior appearance.
+        val native=NexusIntegratedResults.evolutionReceipt(c,saved.id,receiptSha,signal).getJSONObject("nativeResult")
+        require(native.getString("originalInitiative")==id&&native.getString("encodedSha256")==saved.sha&&native.getString("executable")==saved.producer)
+        val proof=NexusProjectVisualReference.source(project,id,jobId,p.digest(request),receiptSha,output(saved),delivered,brief)
         val observation=native.optJSONObject("review")?.optJSONObject("compositionControlObservation")?:return null
         require(observation.getString("schema")==original.getString("schema")&&
             observation.getString("revision")==result.getString("revision")&&observation.getString("artworkHead")==original.getString("head")&&

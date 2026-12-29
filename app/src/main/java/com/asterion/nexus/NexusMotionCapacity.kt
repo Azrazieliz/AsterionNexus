@@ -31,17 +31,18 @@ internal object NexusMotionCapacity {
             reads/payload,output/payload,storage/payload,WIRE/(FRAME*8)).coerceAtLeast(0)
     }
 
-    fun check(c:Context,admission:NexusNativeTaskOptions.Admission,frames:Long,signal:CancellationSignal,
-              originalRaster:Boolean=false){
+    fun available(c:Context,admission:NexusNativeTaskOptions.Admission,signal:CancellationSignal,
+                  originalRaster:Boolean=false):Long{
         NexusPhoneBudget.ready(c,signal)
         val r=admission.resources
-        // The original-raster lattice charges actual work instead of the
-        // old fixed 32-pixel matcher estimator.
-        val maximum=capacity(freeHeap(),minOf(NexusResidentBudget.unclaimed(c),r.getLong("memory_bytes")),
+        return capacity(freeHeap(),minOf(NexusResidentBudget.unclaimed(c),r.getLong("memory_bytes")),
             if(originalRaster)Long.MAX_VALUE else r.getLong("work"),r.getLong("read_bytes"),r.getLong("output_bytes"),
             NexusPhoneBudget.spendable(c.noBackupFilesDir)-(4L shl 20))
+    }
+    fun check(c:Context,admission:NexusNativeTaskOptions.Admission,frames:Long,signal:CancellationSignal,
+              originalRaster:Boolean=false){
         require(frames>=4){"Select four or more consecutive frames"}
-        require(frames<=maximum){REFUSAL}
+        require(frames<=available(c,admission,signal,originalRaster)){REFUSAL}
     }
 
     fun beforeParse(raw:String,signal:CancellationSignal){

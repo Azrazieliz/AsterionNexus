@@ -3731,6 +3731,28 @@ public final class NexusRegistry {
             return new BookSeedPage(items,more?cursor:ceiling,more);
         }finally{helper.close();}
     }
+    /** Keyset scan of existing video custody for native Motion learning.
+     * Metadata only; no provider acquisition, user-visible navigation, or
+     * media mutation. Later location IDs are visible on the next slice. */
+    public BookSeedPage videoMotionCandidatesAfter(long after,int limit){
+        if(after<0||limit<1||limit>200)throw new IllegalArgumentException("Invalid Motion seed cursor");
+        ArrayList<Item> items=new ArrayList<>();
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getReadableDatabase();
+            long ceiling=after;
+            try(Cursor c=db.rawQuery("SELECT COALESCE(MAX(id),0) FROM locations",null)){
+                if(c.moveToFirst())ceiling=Math.max(after,c.getLong(0));
+            }
+            long cursor=after;
+            try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id>? AND l.id<=? AND o.mime LIKE 'video/%' ORDER BY l.id LIMIT ?",
+                new String[]{Long.toString(after),Long.toString(ceiling),Integer.toString(limit)})){
+                while(c.moveToNext()){Item row=item(c);items.add(row);cursor=row.locationId;}
+            }
+            boolean more=items.size()==limit&&cursor<ceiling;
+            return new BookSeedPage(items,more?cursor:ceiling,more);
+        }finally{helper.close();}
+    }
     /** One independent, local incremental cursor for previously omitted
      * ZIP candidates. It never resets the ordinary book seed or reads a
      * cloud folder. The book index admits only a recognised book context. */

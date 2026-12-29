@@ -86,21 +86,27 @@ internal object NexusObservedArtistDiscovery {
             store.offer(Evidence(proof.identity,proof.name,recording,sourceId,receipt,witness))
         }
     }
-    private data class Group(val key:String,val name:String,val rows:List<Evidence>)
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-observed-artist-discovery.db",null,1){
+    private data class Group(val key:String,val name:String,val namespace:String?,val rows:List<Evidence>)
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-observed-artist-discovery.db",null,2){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("""CREATE TABLE artists(identity TEXT PRIMARY KEY,name TEXT NOT NULL,namespace TEXT,
                 state TEXT NOT NULL,not_before INTEGER NOT NULL DEFAULT 0,detail TEXT NOT NULL DEFAULT '')""")
             db.execSQL("""CREATE TABLE recordings(identity TEXT NOT NULL,recording TEXT NOT NULL,source TEXT NOT NULL,
                 account TEXT NOT NULL,path TEXT NOT NULL,remote_id INTEGER NOT NULL,bytes INTEGER NOT NULL,sha TEXT NOT NULL,
-                checksum TEXT NOT NULL,attribution TEXT NOT NULL,PRIMARY KEY(identity,recording,sha))""")
+                checksum TEXT NOT NULL,attribution TEXT NOT NULL,observed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(identity,recording,sha))""")
             db.execSQL("CREATE INDEX artist_recordings ON recordings(identity,recording)")
             db.execSQL("""CREATE TABLE gaps(account TEXT NOT NULL,remote_id INTEGER NOT NULL,sha TEXT NOT NULL,
                 label TEXT NOT NULL,publisher TEXT NOT NULL,recording TEXT NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(account,remote_id,sha))""")
             db.execSQL("CREATE TABLE frontier(slot INTEGER PRIMARY KEY CHECK(slot=1),object_id INTEGER NOT NULL)")
             db.execSQL("INSERT INTO frontier VALUES(1,0)")
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("No Artist discovery migration")
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+            require(oldVersion==1&&newVersion==2)
+            db.execSQL("ALTER TABLE recordings ADD COLUMN observed INTEGER NOT NULL DEFAULT 0")
+            // Existing files must reopen their actual signed roots before
+            // any historical observation can count as a new recording.
+            db.execSQL("UPDATE artists SET state='candidate',not_before=0 WHERE state='retained'")
+        }
         fun gap(receipt:NexusDownloadV11Contract.Receipt,label:String,publisher:String,recording:String){
             writableDatabase.execSQL("INSERT OR REPLACE INTO gaps VALUES(?,?,?,?,?,?,'unresolved-exact-performer-attribution')",
                 arrayOf<Any>(receipt.account,receipt.remoteId,receipt.sha256,label,publisher,recording))
@@ -115,7 +121,15 @@ internal object NexusObservedArtistDiscovery {
                     put("path",r.path);put("remote_id",r.remoteId);put("bytes",r.bytes);put("sha",r.sha256)
                     put("checksum",r.checksum);put("attribution",e.credit.toString())
                 },SQLiteDatabase.CONFLICT_IGNORE)
-                if(added>=0)db.execSQL("UPDATE artists SET not_before=0 WHERE identity=? AND state!='retained'",arrayOf(e.group))
+                if(added>=0){
+                    // An alternate encoding of the same recording is not
+                    // independent evidence. Wake only for a genuinely new
+                    // recording and original, preserving every prior role.
+                    val old=db.rawQuery("SELECT 1 FROM recordings WHERE identity=? AND observed=1 AND (recording=? OR sha=?) LIMIT 1",
+                        arrayOf(e.group,e.recording,r.sha256)).use{it.moveToFirst()}
+                    if(old)db.execSQL("UPDATE recordings SET observed=1 WHERE identity=? AND recording=? AND sha=?",arrayOf(e.group,e.recording,r.sha256))
+                    else db.execSQL("UPDATE artists SET state='candidate',not_before=0 WHERE identity=?",arrayOf(e.group))
+                }
                 db.delete("gaps","account=? AND remote_id=? AND sha=?",arrayOf(r.account,r.remoteId.toString(),r.sha256))
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
@@ -123,15 +137,15 @@ internal object NexusObservedArtistDiscovery {
         fun cursor()=readableDatabase.rawQuery("SELECT object_id FROM frontier WHERE slot=1",null).use{check(it.moveToFirst());it.getLong(0)}
         fun cursor(id:Long){writableDatabase.execSQL("UPDATE frontier SET object_id=? WHERE slot=1",arrayOf(id))}
         fun group(c:Context):Group?{
-            val row=readableDatabase.rawQuery("""SELECT a.identity,a.name FROM artists a
-                WHERE a.state!='retained' AND a.not_before<=? AND
-                (SELECT count(DISTINCT r.recording) FROM recordings r WHERE r.identity=a.identity)>=3 AND
-                (SELECT count(DISTINCT r.sha) FROM recordings r WHERE r.identity=a.identity)>=3
+            val row=readableDatabase.rawQuery("""SELECT a.identity,a.name,a.namespace FROM artists a
+                WHERE a.state IN ('candidate','waiting') AND a.not_before<=? AND
+                (SELECT count(DISTINCT r.recording) FROM recordings r WHERE r.identity=a.identity AND r.observed=0)>=3 AND
+                (SELECT count(DISTINCT r.sha) FROM recordings r WHERE r.identity=a.identity AND r.observed=0)>=3
                 ORDER BY a.not_before,a.identity LIMIT 1""",arrayOf(System.currentTimeMillis().toString())).use{c->
-                if(c.moveToFirst())c.getString(0) to c.getString(1)else return null
+                if(c.moveToFirst())Triple(c.getString(0),c.getString(1),if(c.isNull(2))null else c.getString(2))else return null
             }
             val rows=readableDatabase.rawQuery("""SELECT recording,source,account,path,remote_id,bytes,sha,checksum,attribution
-                FROM recordings WHERE identity=? ORDER BY rowid""",arrayOf(row.first)).use{r->buildList{
+                FROM recordings WHERE identity=? AND observed=0 ORDER BY rowid""",arrayOf(row.first)).use{r->buildList{
                 val wanted=mutableSetOf<String>();val hashes=mutableSetOf<String>()
                 while(size<3&&r.moveToNext()){
                     if(r.getString(0) in wanted||r.getString(6) in hashes)continue
@@ -143,13 +157,27 @@ internal object NexusObservedArtistDiscovery {
                     add(evidence)
                 }
             }}
-            return Group(row.first,row.second,rows)
+            return Group(row.first,row.second,row.third,rows)
         }
+        fun mark(group:String,roots:Set<String>){
+            if(roots.isEmpty())return
+            val db=writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                for(sha in roots){
+                    require(p.sha.matches(sha))
+                    db.execSQL("""UPDATE recordings SET observed=1 WHERE identity=? AND (sha=? OR recording IN
+                        (SELECT recording FROM recordings WHERE identity=? AND sha=?))""",arrayOf(group,sha,group,sha))
+                }
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        fun wake(namespace:String){writableDatabase.execSQL("UPDATE artists SET state='candidate',not_before=0 WHERE namespace=? AND state IN ('awaiting-signer','awaiting-compatible-law')",arrayOf(namespace))}
         fun finish(group:String,state:String,namespace:String?,detail:String,delay:Long){
-            writableDatabase.execSQL("UPDATE artists SET state=?,namespace=?,detail=?,not_before=? WHERE identity=?",
+            writableDatabase.execSQL("UPDATE artists SET state=?,namespace=coalesce(?,namespace),detail=?,not_before=? WHERE identity=?",
                 arrayOf<Any?>(state,namespace,detail,System.currentTimeMillis()+delay,group))
         }
     }
+    fun signerAvailable(c:Context,namespace:String)=Store(c).use{it.wake(namespace)}
     /** Initial owned Audio publication scan by object id. Later successful
      * commits can also enroll directly; no repeated media decoding. */
     fun discover(c:Context,signal:CancellationSignal):Boolean=Store(c).use{store->
@@ -214,9 +242,117 @@ internal object NexusObservedArtistDiscovery {
         }?:return null
         return NexusLibraryProvider.uriForItem(c,exact)
     }
+    private data class Authority(val roots:Set<String>,val control:Any)
+    private fun studyAuthority(c:Context,row:JSONObject,signal:CancellationSignal):Authority{
+        val pin=NexusKnowledgeFiles.binding(row)
+        return NexusVisualKnowledge.read(c,pin,signal){native->
+            fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
+                .put("namespace",pin.namespace).put("revision",pin.revision)
+            val manifest=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",row.getString("manifestChunk")).toString()))
+            require(manifest.getBoolean("complete")&&manifest.getString("profile")=="K05")
+            val id=manifest.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+            fun value(pointer:String):Any{
+                val result=JSONObject(native.request(query("get").put("kind","objects").put("id",id).put("pointer",pointer).put("limit",1).toString()))
+                val entries=result.getJSONArray("records")
+                require(result.getBoolean("complete")&&entries.length()==1&&entries.getJSONObject(0).getString("id")==id)
+                val entry=entries.getJSONObject(0)
+                return if(entry.getBoolean("present"))entry.get("value") else JSONObject.NULL
+            }
+            val roster=value("/payload/data/referenceCustody") as JSONArray
+            Authority((0 until roster.length()).map{roster.getJSONObject(it).getString("source")}.toSet(),
+                value("/payload/data/artistReferenceDynamics"))
+        }
+    }
+    private fun evolve(c:Context,store:Store,group:Group,retained:JSONObject,signal:CancellationSignal):Boolean{
+        val ns=retained.getString("namespace")
+        val own=studyAuthority(c,retained,signal)
+        store.mark(group.key,own.roots)
+        // Migration and interruption can rediscover existing signed roots.
+        // Re-select after exact recovery, not a purported new study.
+        if(group.rows.any{it.receipt.sha256 in own.roots}){
+            store.finish(group.key,"candidate",ns,"Recovered exact signed original coverage",0);return true
+        }
+        val descriptor=NexusKnowledgeEvolution.describe(c,retained,signal)
+        val fields=descriptor.optJSONObject("fields")
+        val studied=linkedSetOf<String>()
+        fields?.keys()?.asSequence()?.forEach{field->
+            val value=fields.getJSONObject(field).optJSONObject("value")?:return@forEach
+            value.optJSONArray("measurements")?.let{rows->for(i in 0 until rows.length()){
+                val measured=rows.getJSONObject(i).optJSONArray("sourceRoots")?:continue
+                for(j in 0 until measured.length())measured.getString(j).takeIf(p.sha::matches)?.let(studied::add)
+            }}
+            value.optJSONArray("independentOriginalComparisons")?.let{rows->for(i in 0 until rows.length())
+                rows.getJSONObject(i).optString("heldOriginal").takeIf(p.sha::matches)?.let(studied::add)}
+        }
+        store.mark(group.key,studied)
+        if(group.rows.any{it.receipt.sha256 in studied}){
+            store.finish(group.key,"candidate",ns,"Recovered exact signed acquired recording evidence",0);return true
+        }
+        val available=descriptor.optJSONObject("evolutionOperations")?.has("measured-domain")==true&&fields!=null&&
+            fields.keys().asSequence().any{key->fields.getJSONObject(key).optJSONObject("measurementLearning")?.let{rule->
+                rule.optString("kind")=="artist-acoustics"&&rule.optString("units")=="relative-rms"&&
+                    rule.optString("reportPointer").let{it.startsWith("/artistReferenceDynamics/")||it.startsWith("/artist/")}&&
+                    rule.optString("reportPointer").substringAfterLast('/') in setOf("quietRelativeRms","medianRelativeRms","strongRelativeRms")&&
+                    fields.getJSONObject(key).optJSONObject("schema")?.optJSONObject("properties")?.has("independentOriginalComparisons")==true
+            }==true}
+        if(!available){
+            store.finish(group.key,"awaiting-compatible-law",ns,"Retained Artist has no signed ordinary relative-acoustic update field; older identity and controls preserved",0)
+            return false
+        }
+        if(!NexusKnowledgeFiles.canEvolveLocally(c,retained)&&NexusKnowledgeEvolution.key(c,ns)==null){
+            store.finish(group.key,"awaiting-signer",ns,"The exact retained owner signer is unavailable",0);return false
+        }
+        val sources=group.rows.map{e->checkNotNull(uri(c,e)) to e}
+        require(sources.size==3&&sources.map{it.second.receipt.sha256}.distinct().size==3)
+        fun current(){
+            signal.throwIfCanceled()
+            require(NexusKnowledgeFiles.current(c,ns)?.getString("sha256")==retained.getString("sha256"))
+            for((source,e) in sources)require(uri(c,e)==source)
+        }
+        val recordings=JSONArray()
+        // Predetermine fit and held recording from persistent source order,
+        // never from which observed result would look best.
+        val held=sources.last().second.receipt.sha256
+        NexusPhoneBudget.exclusive(c,signal){
+            for((source,e) in sources){
+                current();NexusVisualKnowledge.studyOriginal(c,source,signal,true){original,sha->
+                    require(sha==e.receipt.sha256&&original.length()==e.receipt.bytes)
+                    val wav=java.io.File.createTempFile("artist-observed-",".wav",c.cacheDir)
+                    try{
+                        NexusAnimationOriginalAudio.convertExistingToWav(original,wav,signal,true)
+                        val observation=NexusDirectReferenceCreator.acoustic(wav,signal,retainOpeningSamples=false)
+                        val intervals=observation.getJSONArray("intervals")
+                        // Only noninvertible level distributions are retained.
+                        recordings.put(JSONObject().put("sha256",sha).put("identity",e.group).put("recording",e.recording)
+                            .put("frames",observation.getLong("frames")).put("intervals",JSONArray((0 until intervals.length()).map{index->
+                                val item=intervals.getJSONObject(index)
+                                JSONObject().put("frames",item.getLong("frames")).put("rms",item.getDouble("rms"))
+                            })))
+                    }finally{wav.delete()}
+                }
+            }
+        }
+        val roots=sources.map{it.second.receipt.sha256}
+        val observations=JSONObject().put("schema","asterion.k05-independent-recording-dynamics/1")
+            .put("knowledgeNamespace",ns).put("knowledgeRevision",retained.getString("revision"))
+            .put("artistIdentity",group.key).put("priorControl",own.control).put("heldOriginal",held).put("recordings",recordings)
+        val request=JSONObject().put("operation","learn").put("law","measured-domain").put("observations",observations)
+            .put("evidence",JSONArray(roots)).put("intakeBatch",p.digest(observations))
+        current()
+        val result=NexusKnowledgeEvolution.apply(c,retained,request,signal,::current)
+        require(result.optString("state") in setOf("evolved","no-change"))
+        store.mark(group.key,roots.toSet())
+        store.finish(group.key,"candidate",ns,if(result.optString("state")=="evolved")"New native acoustic field improved on an independent attributed original; vocal identity unchanged"
+            else "No supported independently improved acoustic field; retained prior Artist",0)
+        return true
+    }
+
     fun runSlice(c:Context,signal:CancellationSignal):Boolean=Store(c).use{store->
         val group=store.group(c)?:return@use false
         try{
+            group.namespace?.let{ns->NexusKnowledgeFiles.current(c,ns)?.takeIf{it.optString("directReferenceIdentity")==group.key}?.let{retained->
+                return@use evolve(c,store,group,retained,signal)
+            }}
             val filter=NexusResultIndex.Filter(profile="K05",knowledgeOnly=true,query=group.name)
             var cursor:NexusResultIndex.Cursor?=null
             do{
@@ -224,8 +360,7 @@ internal object NexusObservedArtistDiscovery {
                 for(item in page.items){
                     val retained=NexusKnowledgeFiles.current(c,item.ref.id)?:continue
                     if(retained.optString("directReferenceIdentity")==group.key){
-                        store.finish(group.key,"retained",retained.getString("namespace"),"Existing exact attributed Artist Knowledge",0)
-                        return@use true
+                        return@use evolve(c,store,group,retained,signal)
                     }
                 }
                 cursor=page.next
@@ -244,7 +379,8 @@ internal object NexusObservedArtistDiscovery {
             val row=NexusDirectReferenceCreator.run(c,"K05",group.name,brief,null,group.key,originals.map{it.first},
                 null,null,"",signal,originals.associate{it.first to it.second.receipt.sha256},recheck=::current)
             require(row.optString("profile")=="K05"&&row.optString("directReferenceIdentity")==group.key)
-            store.finish(group.key,"retained",row.getString("namespace"),"Native signed Artist closure; actual vocal utility not independently established",0)
+            store.mark(group.key,originals.map{it.second.receipt.sha256}.toSet())
+            store.finish(group.key,"candidate",row.getString("namespace"),"Native signed Artist closure; actual vocal utility not independently established",0)
             true
         }catch(cancel:OperationCanceledException){throw cancel}
         catch(e:Exception){
