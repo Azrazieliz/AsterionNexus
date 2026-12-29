@@ -42,6 +42,17 @@ class NexusRawAttributeEvidenceTest {
         assertEquals(setOf("HC1"),NexusRawAttributeEvidence.currentTerms(selected,rows,"K07-actual",evaluated()).keys)
         assertTrue(NexusRawAttributeEvidence.currentTerms(selected,rows.take(1),"K07-actual",evaluated()).isEmpty())
     }
+    @Test fun unlabeledRecurrenceRequiresActualApertureAndNumericalControls(){
+        val actual=evidence(observed("HC","deferred-review"));assertEquals(setOf("HC"),NexusRawAttributeEvidence.unresolved(actual,"s"))
+        assertTrue(NexusRawAttributeEvidence.unresolved(actual,"unrelated").isEmpty())
+        val study=JSONObject().put("schema","asterion.e08-unlabeled-local-recurrence/1")
+        for(flag in listOf("semanticLabelEstablished","semanticNoveltyEstablished","semanticNegativeLabels","canonicalWrite","learned","heldEncoderUnseenEstablished","familyLocalSegmentationEstablished"))study.put(flag,false)
+        val h=JSONObject().put("heldParticipatedInSelection",false)
+        for(prefix in listOf("discovery","held"))h.put(prefix+"Similarity",.9).put(prefix+"WholeControl",.5).put(prefix+"CompetingLocalControl",.7)
+        study.put("hypothesis",h);assertTrue(NexusRawAttributeEvidence.recurrenceControls(study))
+        h.put("heldCompetingLocalControl",.91);assertFalse(NexusRawAttributeEvidence.recurrenceControls(study))
+        h.put("heldCompetingLocalControl",.7);study.put("semanticNoveltyEstablished",true);assertFalse(NexusRawAttributeEvidence.recurrenceControls(study))
+    }
     @Test fun actualNativeLocalObservationRemainsProvisional(){
         val candidate=term("HC1");val selected=mapOf("HC1" to candidate)
         val rows=rows()

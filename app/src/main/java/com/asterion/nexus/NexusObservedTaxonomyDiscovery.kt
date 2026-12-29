@@ -115,6 +115,8 @@ internal object NexusObservedTaxonomyDiscovery {
                     val same=(0 until regions.length()).map(regions::getJSONObject).filter{it.optString("family")==family.code}
                     if(same.isNotEmpty())witness.put("provisionalSameFamilyLocalContrasts",p.copy(study).put("regions",JSONArray(same)))
                 }
+                try{NexusE08RawApertures.unlabeledContext(c,db,sha,family.code,signal)?.let{witness.put("unlabeledRecurrenceContext",it)}}
+                catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled()}
                 witness.put("reviewSourceGroup",group).put("attributedDepictionLineage",lineage?.wire()?:JSONObject.NULL)
                     .put("independentAuthorshipEstablished",false).put("label",t.name).put("legacyTerm",t.id).put("family",family.code).put("scope",family.scope)
                     .put("ownerCorrected",true).put("independentlyAccepted",false)
@@ -161,6 +163,8 @@ internal object NexusObservedTaxonomyDiscovery {
                         // This filtered view still has the exact source pin
                         // and model qualification; no term is promoted.
                         NexusE08RawApertures.currentProvisional(c,study,signal)
+                    }!=false&&member.witness.optJSONObject("unlabeledRecurrenceContext")?.let{study->
+                        NexusE08RawApertures.unlabeledContext(c,db,member.image.sha,family.code,signal)?.let{p.same(it,study)}==true
                     }!=false}&&NexusCreatorTaxonomyDraft.families(c,signal).any{it==family}){"Source correction or signed family changed"}
             }
             checkCurrent()

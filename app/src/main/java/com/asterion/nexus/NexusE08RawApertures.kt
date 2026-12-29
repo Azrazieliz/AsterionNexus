@@ -265,6 +265,147 @@ internal object NexusE08RawApertures{
         val sha=study.optString("sourceSha256")
         return p.sha.matches(sha)&&StandaloneRuntime.e08ReviewSourceFamily(sha)==study.optString("qualificationGroup")&&current(c,model,signal)
     }
+    private data class UnlabeledMember(val source:StandaloneRuntime.E08SemanticOriginal,val location:StandaloneRuntime.NexusRatingSource,
+        val proof:String,val evidence:JSONObject,val review:JSONObject,val lineage:NexusDepictionIndependence.Lineage,val raster:String){
+        val group get()=review.getString("qualificationGroup")
+        val extent get()=review.getJSONObject("source_support_json").getJSONArray("sourceExtent")
+        fun pin()=JSONObject().put("source",source.sha).put("imageId",source.imageId).put("bytes",source.bytes)
+            .put("proof",proof).put("reviewDigest",p.digest(review)).put("group",group).put("raster",raster).put("lineage",lineage.wire())
+    }
+    private fun installUnlabeled(db:android.database.sqlite.SQLiteDatabase){
+        db.execSQL("CREATE TABLE IF NOT EXISTS nx_e08_unlabeled_study(key TEXT PRIMARY KEY,family TEXT NOT NULL,raw_checkpoint TEXT NOT NULL,study TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS nx_e08_unlabeled_member(sha TEXT NOT NULL,key TEXT NOT NULL,PRIMARY KEY(sha,key)) WITHOUT ROWID")
+    }
+    /** Existing exact owner-reviewed source regions and cached native fields
+     * only. The unresolved family selects investigation context; its semantic
+     * identity is never inferred from recurrent cells. Three distinct source
+     * groups per slice reserve one authentic unseen selection control. */
+    @Synchronized fun investigateUnlabeled(c:Context,signal:CancellationSignal):Boolean{
+        val head=parent(c)?:return false
+        val model=NexusPhoneReview.load(store(c),maximumBytes=NexusJournalWire.request.toLong()+1024)?:return false
+        val rows=currentRows(c,model,signal)?:return false
+        val ref=(NexusCoreRecognitionNative(c).selection() as? com.ailm.android.runtime.CoreOwnerArtworkAnalysis.Selection.Selected)?.ref?:return false
+        val catalog=model.getJSONObject("taxonomy")
+        return com.ailm.android.runtime.LocalDatabase(c).use{local->
+            val db=local.writableDatabase;installUnlabeled(db)
+            val byFamily=linkedMapOf<String,MutableList<UnlabeledMember>>()
+            val byAperture=rows.groupBy{it.getString("source_sha") to it.getString("aperture")}
+            for((_,apertureReviews) in byAperture){
+                val row=apertureReviews.first()
+                signal.throwIfCanceled()
+                if(row.optString("edition")!=ref.edition||row.optLong("authority")!=ref.authority)continue
+                val sha=row.getString("source_sha");val source=StandaloneRuntime.e08SemanticOriginal(sha,Long.MAX_VALUE)?:continue
+                val location=StandaloneRuntime.nexusRatingSource(source.imageId)?:continue
+                val rev=com.ailm.android.runtime.exactReviewSourceRevision(source.imageId,location)?:continue
+                val actual=db.rawQuery("SELECT proof,evidence FROM fusion_native_recognition_evidence WHERE image_id=? AND source_revision=? AND edition=? AND authority=?",
+                    arrayOf(source.imageId.toString(),rev,ref.edition,ref.authority.toString()),signal).use{r->
+                    if(!r.moveToFirst())null else (r.getString(0) to JSONObject(r.getString(1))).takeUnless{r.moveToNext()}
+                }?:continue
+                val (proof,evidence)=actual
+                if(p.digest(evidence)!=proof||evidence.optJSONObject("original")?.optString("sha256")!=sha||
+                    evidence.getJSONObject("original").getLong("size")!=source.bytes||
+                    evidence.optJSONObject("taxonomy")?.optString("namespace")!=catalog.getString("namespace")||
+                    evidence.optJSONObject("taxonomy")?.optString("revision")!=catalog.getString("revision"))continue
+                // A known signed label already explicitly reviewed on the
+                // same aperture is not an unfamiliar-family investigation.
+                // This exclusion is not evidence that all other terms are
+                // absent: the visual recurrence remains unnamed.
+                val reviewedFamilies=apertureReviews.map{it.getString("term").takeWhile(Char::isLetter)}.toSet()
+                val families=NexusRawAttributeEvidence.unresolved(evidence,row.getString("aperture"))-reviewedFamilies
+                if(families.isEmpty())continue
+                val lineage=NexusDownloadV11Store(c).use{it.publicDepictionLineage(sha,source.bytes)}?:continue
+                val raster=com.ailm.android.runtime.CoreE08RasterWitness.key(evidence.optJSONObject("decodedRasterWitness"),sha)?:continue
+                val member=UnlabeledMember(source,location,proof,evidence,row,lineage,raster)
+                // No original acquisition or fresh encoder computation here.
+                if(!fieldFile(c,head,sha).baseFile.isFile)continue
+                families.forEach{byFamily.getOrPut(it){mutableListOf()}.add(member)}
+            }
+            for((family,members) in byFamily.toSortedMap()){
+                val candidates=members.distinctBy{it.group}.sortedBy{p.digest("e08-unlabeled-source:"+family+":"+it.group)}
+                // Sliding distinct-root cohorts keep every current evidence
+                // group eligible without combinatorial rescanning. Not an
+                // exhaustive semantic discovery claim.
+                for(at in 0 until (candidates.size-2).coerceAtLeast(0)){
+                    signal.throwIfCanceled();val cohort=candidates.subList(at,at+3)
+                    if(cohort.map{it.raster}.distinct().size!=3||cohort.indices.any{i->(i+1 until cohort.size).any{j->
+                        !NexusDepictionIndependence.different(cohort[i].lineage,cohort[j].lineage)}})continue
+                    val key=p.digest(JSONObject().put("schema","nexus.unlabeled-source-cohort/1").put("checkpoint",head.getString("checkpointSha256"))
+                        .put("familyContext",family).put("sourcePins",JSONArray(cohort.map{it.pin()})))
+                    if(db.rawQuery("SELECT 1 FROM nx_e08_unlabeled_study WHERE key=?",arrayOf(key)).use{it.moveToFirst()})continue
+                    fun currentMember(m:UnlabeledMember){
+                        signal.throwIfCanceled()
+                        require(StandaloneRuntime.e08SemanticOriginalCurrent(m.source)&&m.location.matchesRevision(StandaloneRuntime.nexusRatingSource(m.source.imageId))&&
+                            StandaloneRuntime.e08ReviewSourceFamily(m.source.sha)==m.group&&NexusDownloadV11Store(c).use{it.publicDepictionLineage(m.source.sha,m.source.bytes)}==m.lineage&&
+                            db.rawQuery("SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND edition=? AND authority=? AND proof=?",
+                                arrayOf(m.source.imageId.toString(),ref.edition,ref.authority.toString(),m.proof)).use{it.moveToFirst()})
+                    }
+                    if(cohort.any{cachedField(c,head,it.source,it.extent,signal)==null})continue
+                    for(m in cohort){currentMember(m);val actual=NexusCoreRecognitionNative(c).verifyTaxonomyStudySource(ref,m.proof,m.evidence,signal){currentMember(m)}
+                        require(actual.getString("raster")==m.raster)}
+                    val pages=cohort.mapIndexed{i,m->p.copy(m.review).put("source",m.source.sha).put("extent",m.extent).put("partition",if(i==2)"held" else "study")}
+                    val result=NexusCreatorTraining.rawRecognitionApertures(c,head,JSONObject().put("schema","asterion.e08-raw-unlabeled-paged-study/1")
+                        .put("canonicalWrite",false),signal,pages){metadata->
+                        val m=cohort.single{it.source.sha==metadata.getString("source")};currentMember(m)
+                        p.copy(metadata).put("cachedField",checkNotNull(cachedField(c,head,m.source,m.extent,signal)))
+                    }
+                    cohort.forEach(::currentMember);require(current(c,model,signal))
+                    val study=result.getJSONObject("unlabeledRecurrence")
+                    require(study.getString("edition")==result.getString("edition")&&NexusRawAttributeEvidence.recurrenceControls(study))
+                    val actual=study.optJSONObject("hypothesis")
+                    if(actual!=null){val observed=actual.getJSONArray("members")
+                        require(observed.length()==3&&actual.get("heldParticipatedInSelection")==false&&cohort.indices.all{i->
+                            observed.getJSONObject(i).let{m->m.getString("source")==cohort[i].source.sha&&m.getString("qualificationGroup")==cohort[i].group&&
+                                m.getBoolean("held")== (i==2)&&m.getBoolean("wholeCellInsideReviewedSupport")&&
+                                p.canonical(m.getJSONArray("sourceExtent"))==p.canonical(cohort[i].extent)&&m.getJSONArray("sourceBounds").let{b->
+                                    b.length()==4&&b.getLong(0)>=0&&b.getLong(1)>=0&&b.getLong(2)>0&&b.getLong(3)>0&&
+                                        b.getLong(0)<=cohort[i].extent.getLong(1)-b.getLong(2)&&b.getLong(1)<=cohort[i].extent.getLong(0)-b.getLong(3)
+                                }}})}
+                    val proof=JSONObject().put("schema","nexus.k07-unlabeled-recurrence-study/1").put("nativeResult",study)
+                        .put("sourcePins",JSONArray(cohort.map{it.pin()})).put("contextFamily",family).put("familyAttributionEstablished",false)
+                        .put("independentAuthorshipEstablished",false).put("rawCheckpointSha256",head.getString("checkpointSha256"))
+                        .put("rawRequestSha256",result.getString("rawRequestSha256")).put("nativeSourcePayloadSha256",result.getString("sourcePayloadSha256"))
+                        .put("nativeResultDigest",p.digest(study)).put("reviewDigest",model.getString("reviewDigest"))
+                        .put("producerEdition",ref.edition).put("producerAuthority",ref.authority)
+                    db.beginTransactionNonExclusive();try{
+                        db.execSQL("INSERT OR IGNORE INTO nx_e08_unlabeled_study(key,family,raw_checkpoint,study) VALUES(?,?,?,?)",
+                            arrayOf(key,family,head.getString("checkpointSha256"),proof.toString()))
+                        if(actual!=null)cohort.forEach{db.execSQL("INSERT OR IGNORE INTO nx_e08_unlabeled_member(sha,key) VALUES(?,?)",arrayOf(it.source.sha,key))}
+                        db.setTransactionSuccessful()
+                    }finally{db.endTransaction()}
+                    return@use true
+                }
+            }
+            false
+        }
+    }
+    /** Reuse one actual still-current unlabeled study in a subsequent
+     * owner-label proposal. No term, family or identity inherits the visual
+     * recurrence. A source change withdraws the context rather than label
+     * an unrelated current original. */
+    fun unlabeledContext(c:Context,db:android.database.sqlite.SQLiteDatabase,sha:String,family:String,signal:CancellationSignal):JSONObject?{
+        if(!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_e08_unlabeled_member'",null).use{it.moveToFirst()})return null
+        val head=parent(c)?:return null
+        if(!db.rawQuery("SELECT 1 FROM nx_e08_unlabeled_member m JOIN nx_e08_unlabeled_study s ON s.key=m.key WHERE m.sha=? AND s.family=? AND s.raw_checkpoint=? LIMIT 1",
+            arrayOf(sha,family,head.getString("checkpointSha256")),signal).use{it.moveToFirst()})return null
+        val model=NexusPhoneReview.load(store(c),maximumBytes=NexusJournalWire.request.toLong()+1024)?:return null
+        val ref=(NexusCoreRecognitionNative(c).selection() as? com.ailm.android.runtime.CoreOwnerArtworkAnalysis.Selection.Selected)?.ref?:return null
+        return db.rawQuery("SELECT s.study FROM nx_e08_unlabeled_member m JOIN nx_e08_unlabeled_study s ON s.key=m.key WHERE m.sha=? AND s.family=? AND s.raw_checkpoint=? ORDER BY s.key",
+            arrayOf(sha,family,head.getString("checkpointSha256")),signal).use{r->
+            while(r.moveToNext()){
+                signal.throwIfCanceled();val study=JSONObject(r.getString(0));val native=study.getJSONObject("nativeResult")
+                if(study.optString("reviewDigest")!=model.optString("reviewDigest")||study.optString("producerEdition")!=ref.edition||study.optLong("producerAuthority")!=ref.authority||
+                    study.optString("rawRequestSha256")!=head.optString("requestSha256")||!p.sha.matches(study.optString("nativeSourcePayloadSha256"))||
+                    study.optString("nativeResultDigest")!=p.digest(native)||native.optJSONObject("hypothesis")==null||!NexusRawAttributeEvidence.recurrenceControls(native))continue
+                val pins=study.getJSONArray("sourcePins")
+                val valid=(0 until pins.length()).all{i->val pin=pins.getJSONObject(i);val source=StandaloneRuntime.E08SemanticOriginal(pin.getInt("imageId"),pin.getString("source"),pin.getLong("bytes"))
+                    StandaloneRuntime.e08SemanticOriginalCurrent(source)&&StandaloneRuntime.e08ReviewSourceFamily(source.sha)==pin.getString("group")&&
+                        NexusDownloadV11Store(c).use{it.publicDepictionLineage(source.sha,source.bytes)}?.wire()?.let{p.same(it,pin.getJSONObject("lineage"))}==true&&
+                        db.rawQuery("SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND edition=? AND authority=? AND proof=?",
+                            arrayOf(source.imageId.toString(),ref.edition,ref.authority.toString(),pin.getString("proof"))).use{it.moveToFirst()}}
+                if(valid&&current(c,model,signal))return@use study
+            };null
+        }
+    }
     fun analyze(c:Context,uri:Uri,signal:CancellationSignal):JSONObject{
         val record=NexusPhoneReview.load(store(c),maximumBytes=NexusJournalWire.request.toLong()+1024)?:error("No partial semantic model. Train from existing reviewed Library apertures first.")
         require(current(c,record,signal)){"Reviewed evidence or raw visual checkpoint changed. Train this partial model again."}

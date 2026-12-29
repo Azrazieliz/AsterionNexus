@@ -13,7 +13,7 @@ internal object NexusRawAttributeEvidence {
     private const val MODEL="asterion.e08-reviewed-spatial-contrast/1"
     private fun array(v:JSONArray?)=if(v==null)emptyList() else (0 until v.length()).mapNotNull{v.optJSONObject(it)}
     private fun family(term:String)=Regex("^[A-Za-z]+").find(term)?.value?.takeUnless{it in setOf("CH","SE")}
-    fun unresolved(evidence:JSONObject):Set<String>{
+    fun unresolved(evidence:JSONObject,aperture:String?=null):Set<String>{
         if(evidence.optString("interpretation")!="grounded-interpretation")return emptySet()
         val unresolved=linkedSetOf<String>();val observed=hashSetOf<String>()
         for(subject in array(evidence.optJSONArray("subjects")))for(member in array(subject.optJSONArray("members"))){
@@ -26,13 +26,27 @@ internal object NexusRawAttributeEvidence {
                 if(o.optString("subject")!=subjectId||o.optString("family")!=family||o.optString("visibility")!="visible"||
                     o.optString("applicability")!="applicable"||o.isNull("source")||o.optJSONObject("support")==null)continue
                 if(o.optString("status")=="accepted"&&(o.optJSONArray("values")?.length()?:0)>0)observed.add(family)
-                else if(o.optString("status") in setOf("deferred-review","unsupported"))unresolved.add(family)
+                else if((aperture==null||aperture==subjectId)&&o.optString("status") in setOf("deferred-review","unsupported"))unresolved.add(family)
             }
         }
         // Raw local regions cannot assign individual subject slots. Do not
         // suggest a family's local cue when another actual subject already
         // supplied accepted evidence for that family in this image.
         return unresolved-observed
+    }
+    /** Actual native angular evidence only; controls are numerical, not
+     * semantic negatives or supervised qualification. */
+    fun recurrenceControls(study:JSONObject):Boolean{
+        if(study.optString("schema")!="asterion.e08-unlabeled-local-recurrence/1"||
+            listOf("semanticLabelEstablished","semanticNoveltyEstablished","semanticNegativeLabels","canonicalWrite","learned").any{study.opt(it)!=false})return false
+        val h=study.optJSONObject("hypothesis")?:return study.has("hypothesis")&&study.isNull("hypothesis")
+        if(h.opt("heldParticipatedInSelection")!=false||study.opt("heldEncoderUnseenEstablished")!=false||study.opt("familyLocalSegmentationEstablished")!=false)return false
+        for(prefix in listOf("discovery","held")){
+            val match=h.optDouble(prefix+"Similarity",Double.NaN);val whole=h.optDouble(prefix+"WholeControl",Double.NaN)
+            val other=h.optDouble(prefix+"CompetingLocalControl",Double.NaN)
+            if(!match.isFinite()||!whole.isFinite()||!other.isFinite()||match<=0.0||match<=whole||match<=other)return false
+        }
+        return true
     }
     fun qualified(term:JSONObject):Boolean{
         if(!term.optBoolean("eligibleForTentativeRegions")||term.opt("calibrated")!=false||term.opt("canonicalWrite")!=false||

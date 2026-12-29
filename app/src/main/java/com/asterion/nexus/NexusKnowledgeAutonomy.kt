@@ -232,7 +232,15 @@ internal object NexusKnowledgeAutonomy {
                 if(NexusObservedArtistDiscovery.runSlice(c,signal)||found)return true
             }
             if(domainTurn==3&&NexusOriginalCharacterDesign.runSlice(c,signal))return true
-            if(domainTurn==4&&NexusObservedTaxonomyDiscovery.runSlice(c,signal))return true
+            if(domainTurn==4){
+                val unlabeledTurn=turns.getBoolean("unlabeledTaxonomyTurn",false)
+                check(turns.edit().putBoolean("unlabeledTaxonomyTurn",!unlabeledTurn).commit())
+                fun unlabeled()=try{NexusE08RawApertures.investigateUnlabeled(c,signal)}catch(cancel:OperationCanceledException){throw cancel}
+                    catch(_:Exception){signal.throwIfCanceled();false}
+                val advanced=if(unlabeledTurn)unlabeled()||NexusObservedTaxonomyDiscovery.runSlice(c,signal)
+                    else NexusObservedTaxonomyDiscovery.runSlice(c,signal)||unlabeled()
+                if(advanced)return true
+            }
             if(domainTurn==5&&NexusUnknownSubjectDiscovery.runSlice(c,signal))return true
             return LocalDatabase(c).use{db->
                 val needs=NexusCharacterNeeds(db);needs.install()

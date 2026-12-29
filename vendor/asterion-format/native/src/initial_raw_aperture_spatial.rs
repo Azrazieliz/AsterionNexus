@@ -560,3 +560,84 @@ mod tests{
         assert_eq!(m["terms"],json!([]));Ok(())
     }
 }
+
+/// One exact independently observed region; its labels are deliberately
+/// absent. A recurrence here is a visual feature hypothesis, not a term,
+/// semantic mask, unknown-class decision, fit update or negative label.
+pub(super) struct UnlabeledRegion{
+    pub sha:String,pub group:String,pub extent:[u64;2],pub support:Vec<u64>,pub field:Tensor,
+}
+/// A discovery pair nominates one reciprocal local angular match. A third
+/// source group is entirely excluded from selection. Whole-field and
+/// competing local cells provide numerical controls, never class negatives.
+/// Process bounded source groups, not a permanent acquisition ceiling.
+pub(super) fn unlabeled_recurrence(source:&[UnlabeledRegion],edition:&str,b:&mut Budget<'_>)->Result<Value>{
+    if source.len()!=3||source.iter().map(|r|&r.group).collect::<BTreeSet<_>>().len()!=3||
+       source.iter().map(|r|&r.sha).collect::<BTreeSet<_>>().len()!=3{return Err("E_SCOPE: two discovery originals and one disjoint evaluation original".into());}
+    let mut fields=Vec::<Cells>::new();let mut available=Vec::<Vec<usize>>::new();let mut retained=0u64;
+    for r in source{
+        let c=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained),|b|cells(&r.field,b))?;
+        retained=retained.checked_add(c.resident).ok_or("E_LIMIT: local hypothesis fields")?;
+        if r.support.len()!=c.cells.len(){return Err("E_SHAPE: actual observed region support".into());}
+        let mut inside=Vec::new();
+        for (i,(x,n)) in c.cells.iter().zip(&r.support).enumerate(){
+            b.charge(1,0)?;if x.is_empty()||*n==0{continue;}
+            let y=i/c.width;let x=i%c.width;
+            let bounds=rect([x,y,x+1,y+1],r.extent,c.height,c.width)?;
+            if bounds[2].checked_mul(bounds[3])==Some(*n){inside.push(i);}
+        }
+        fields.push(c);available.push(inside);
+    }
+    let no_result=||json!({"schema":"asterion.e08-unlabeled-local-recurrence/1","edition":edition,"hypothesis":null,
+        "semanticNoveltyEstablished":false,"semanticLabelEstablished":false,"semanticNegativeLabels":false,"canonicalWrite":false,"learned":false});
+    if available.iter().any(|a|a.len()<2)||fields.iter().any(|f|f.whole.is_none()){return Ok(no_result());}
+    let [a,z,h]=fields.as_slice() else{unreachable!()};let dim=a.channels;
+    if z.channels!=dim||h.channels!=dim{return Err("E_SHAPE: exact acquired common feature basis".into());}
+    let Some(whole)=cosine(a.whole.as_ref().unwrap(),z.whole.as_ref().unwrap())else{return Ok(no_result())};
+    let mut best=None::<(usize,usize,f64)>;
+    for &i in &available[0]{for &j in &available[1]{
+        b.charge(dim as u64,0)?;
+        if let Some(v)=cosine(&a.cells[i],&z.cells[j]){if best.is_none_or(|(_,_,p)|v>p){best=Some((i,j,v));}}
+    }}
+    let Some((i,j,sim))=best else{return Ok(no_result())};
+    let mut other=f64::NEG_INFINITY;
+    for &x in &available[0]{if x!=i{b.charge(dim as u64,0)?;if let Some(v)=cosine(&a.cells[x],&z.cells[j]){other=other.max(v);}}}
+    for &x in &available[1]{if x!=j{b.charge(dim as u64,0)?;if let Some(v)=cosine(&a.cells[i],&z.cells[x]){other=other.max(v);}}}
+    if sim<=whole||sim<=other||sim<=0.||!other.is_finite(){return Ok(no_result());}
+    let mut d=Direction::default();d.add(&a.cells[i],1)?;d.add(&z.cells[j],1)?;
+    let Some(center)=d.mean()else{return Ok(no_result())};
+    let Some(held_whole)=cosine(&center,h.whole.as_ref().unwrap())else{return Ok(no_result())};
+    let mut first=None::<(usize,f64)>;let mut second=f64::NEG_INFINITY;
+    for &k in &available[2]{
+        b.charge(dim as u64,0)?;
+        if let Some(v)=cosine(&center,&h.cells[k]){
+            if first.is_none_or(|(_,s)|v>s){if let Some((_,s))=first{second=second.max(s);}first=Some((k,v));}
+            else{second=second.max(v);}
+        }
+    }
+    let Some((k,held))=first else{return Ok(no_result())};
+    if held<=held_whole||held<=second||held<=0.||!second.is_finite(){return Ok(no_result());}
+    let mut members=Vec::new();
+    for (n,index) in [i,j,k].into_iter().enumerate(){let f=&fields[n];let r=&source[n];let x=index%f.width;let y=index/f.width;
+        members.push(json!({"source":r.sha,"qualificationGroup":r.group,"sourceBounds":rect([x,y,x+1,y+1],r.extent,f.height,f.width)?,
+            "sourceExtent":r.extent,"encoderCell":[y,x],"wholeCellInsideReviewedSupport":true,"held":n==2}));}
+    Ok(json!({"schema":"asterion.e08-unlabeled-local-recurrence/1","edition":edition,"hypothesis":{
+        "members":members,"discoverySimilarity":sim,"discoveryWholeControl":whole,"discoveryCompetingLocalControl":other,
+        "heldSimilarity":held,"heldWholeControl":held_whole,"heldCompetingLocalControl":second,"heldParticipatedInSelection":false},
+        "semanticNoveltyEstablished":false,"semanticLabelEstablished":false,"semanticNegativeLabels":false,
+        "canonicalWrite":false,"learned":false,"familyLocalSegmentationEstablished":false,"heldEncoderUnseenEstablished":false}))
+}
+
+#[cfg(test)]
+#[test]
+fn actual_local_recurrence_requires_held_and_competing_controls()->Result<()>{
+    let stop=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&stop);
+    let sample=|sha:&str,values:Vec<f32>|->Result<UnlabeledRegion>{Ok(UnlabeledRegion{sha:sha.repeat(64),group:sha.repeat(64),extent:[1,2],support:vec![1,1],field:Tensor::new(vec![1,3,1,2],values)?})};
+    let mut cohort=vec![sample("a",vec![1.,0.,0.,1.,0.,0.])?,sample("b",vec![1.,0.,0.,0.,0.,1.])?,sample("c",vec![1.,0.,0.,-1.,0.,0.])?];
+    let found=unlabeled_recurrence(&cohort,&"d".repeat(64),&mut b)?;
+    assert!(found["hypothesis"].is_object());assert_eq!(found["hypothesis"]["members"][2]["held"],true);
+    assert_eq!(found["semanticLabelEstablished"],false);assert_eq!(found["semanticNegativeLabels"],false);
+    cohort[2].support[1]=0;
+    assert!(unlabeled_recurrence(&cohort,&"d".repeat(64),&mut b)?["hypothesis"].is_null());
+    cohort[2].group=cohort[0].group.clone();assert!(unlabeled_recurrence(&cohort,&"d".repeat(64),&mut b).is_err());Ok(())
+}

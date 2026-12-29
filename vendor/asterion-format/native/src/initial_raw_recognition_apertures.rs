@@ -250,6 +250,33 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
             "fieldPage":page,"reviewOnly":true,"calibrated":false,"canonicalWrite":false,"automaticFilingAuthority":false});
         b.output(&reply)?;return Ok(serde_json::to_vec(&reply)?)
     }
+    if payload["schema"]=="asterion.e08-raw-unlabeled-paged-study/1"{
+        if originals.len()!=3{return Err("E_SCOPE: discovery pair and independent evaluation member".into());}
+        let mut rows=Vec::<spatial::UnlabeledRegion>::new();let mut retained=0u64;
+        for (i,descriptor) in originals.iter().enumerate(){
+            let page=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained),|b|read_original_page(&work.root,descriptor,b))?;
+            if page["partition"]!=(if i==2{"held"}else{"study"}){return Err("E_SCOPE: fixed pre-observed evaluation partition".into());}
+            let sha=digest(&page["source"])?.to_owned();let group=digest(&page["qualificationGroup"])?.to_owned();
+            if group>sha||page.get("reviews").is_some(){return Err("E_SCOPE: no semantic labels in unlabeled study".into());}
+            let extent:[u64;2]=serde_json::from_value(page["extent"].clone())?;
+            let page_bytes=value_bytes(&page,b.limits.memory_bytes.saturating_sub(retained),0)?;
+            let field=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained).saturating_sub(page_bytes),|b|
+                decode_field(&page["cachedField"],extent,&sha,&edition,shape,b))?;
+            let field_bytes=(field.values.len()as u64).checked_mul(4).ok_or("E_LIMIT: exact local study field")?;
+            let counts=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained).saturating_sub(page_bytes).saturating_sub(field_bytes),|b|
+                cell_counts(&page,&sha,extent,shape[2],shape[3],b))?;
+            retained=retained.checked_add((field.values.len()as u64).checked_mul(4).and_then(|v|v.checked_add(counts.len()as u64*8+512)).ok_or("E_LIMIT: local study fields")?).ok_or("E_LIMIT: local study fields")?;
+            if retained>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: local study fields".into());}
+            rows.push(spatial::UnlabeledRegion{sha,group,extent,support:counts,field});
+        }
+        let study=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained),|b|spatial::unlabeled_recurrence(&rows,&edition,b))?;
+        let reply=json!({"schema":"asterion.e08-raw-aperture-concepts/1","basis":BASIS,"edition":edition,
+            "rawRequestSha256":hash(raw_request),"rawCheckpointSha256":hash(previous),"sourcePayloadSha256":hash(payload_raw),
+            "unlabeledRecurrence":study,"jointPagedOriginalCount":rows.len(),"reviewOnly":true,"calibrated":false,
+            "heldEncoderUnseenEstablished":false,
+            "canonicalWrite":false,"automaticFilingAuthority":false});
+        b.output(&reply)?;return Ok(serde_json::to_vec(&reply)?)
+    }
     if payload["schema"]=="asterion.e08-raw-aperture-local-review/1"{
         if originals.len()!=1{return Err("E_SCOPE: one observed original for local attribute review".into())}
         let original=&originals[0];let sha=digest(&original["source"])?;let group=digest(&original["qualificationGroup"])?;
