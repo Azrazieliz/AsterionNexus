@@ -38,6 +38,18 @@ class NexusPreferencePeerContractTest{
         assertTrue(runCatching{p.comparison(row.put("score",100),300L)}.isFailure)
         row.remove("score");assertTrue(runCatching{p.comparison(row.put("otherEventId","source-A"),300L)}.isFailure)
     }
+    @Test fun onlyActualExplicitVoluntaryRequestReopensCalibration(){
+        val row=JSONObject().put("schema",p.SCHEMA).put("domain","artistic")
+        assertFalse(p.calibration(row).voluntary)
+        row.put("voluntary",true)
+        assertTrue(runCatching{p.calibration(row)}.isFailure)
+        row.put("ownerConfirmed",true)
+        assertTrue(runCatching{p.calibration(row)}.isFailure)
+        row.put("expectedAuthority","123e4567-e89b-12d3-a456-426614174000")
+        assertTrue(p.calibration(row).voluntary)
+        assertTrue(runCatching{p.read(row)}.isFailure)
+        assertTrue(runCatching{p.calibration(row.put("ownerConfirmed",false))}.isFailure)
+    }
     @Test fun skippedCalibrationHasNoJudgement(){
         val row=JSONObject().put("schema",p.SCHEMA).put("domain","artistic").put("candidateId","test").put("disposition","skipped").put("revision",4L)
         assertEquals("skipped",p.receipt(row).disposition)

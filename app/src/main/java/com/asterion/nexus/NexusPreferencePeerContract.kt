@@ -43,6 +43,7 @@ internal object NexusPreferencePeerContract {
     data class Scope(val domain:String,val context:Map<String,String>,val offset:Int,val limit:Int,
         val expectedAuthority:String?=null,val expectedRevision:Long?=null)
     data class EvidenceRequest(val scope:Scope,val ids:List<String>?)
+    data class CalibrationRequest(val scope:Scope,val voluntary:Boolean)
     data class Statement(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val score:Int,val observedAt:Long,val expected:Long,val expectedAuthority:String?=null)
     data class Proposition(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val affirmed:Boolean,val observedAt:Long,val expected:Long,val expectedAuthority:String)
     data class Retraction(val eventId:String,val expected:Long,val expectedAuthority:String?=null)
@@ -66,6 +67,17 @@ internal object NexusPreferencePeerContract {
     }
     fun read(row:JSONObject):Scope{
         expect(row,setOf("schema","domain"),setOf("context","offset","limit")+readFence);return fenced(row,scope(row,true))
+    }
+    /** Legacy calibration reads are unsolicited offers. Only a signed peer
+     * explicitly confirming a current owner request may reopen questions as
+     * voluntary read-only consultations. No receipt or judgement is implied. */
+    fun calibration(row:JSONObject):CalibrationRequest{
+        if(!row.has("voluntary")&&!row.has("ownerConfirmed"))return CalibrationRequest(read(row),false)
+        expect(row,setOf("schema","domain","voluntary","ownerConfirmed","expectedAuthority"),
+            setOf("context","offset","limit","expectedRevision"))
+        require(row.get("voluntary")==true)
+        owner(row)
+        return CalibrationRequest(fenced(row,scope(row,true)),true)
     }
     /** A continuation or exact evidence lookup may pin the authority/revision
      * returned by a previous consultation. Never splice pages from different

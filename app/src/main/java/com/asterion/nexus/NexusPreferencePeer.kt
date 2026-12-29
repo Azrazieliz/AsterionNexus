@@ -99,14 +99,20 @@ internal object NexusPreferencePeer {
                 JSONObject().put("revision",revision).put("eventId",command.eventId)
             }
             p.CALIBRATION->{
-                val scope=p.read(request)
+                val query=p.calibration(request);val scope=query.scope
                 val row=current(c,scope,model.calibrationCandidates(c,scope.domain,scope.context,scope.offset,scope.limit))
+                // Explicit owner-requested reopening is consultation only:
+                // never erase dismissal, issue an unsolicited offer or create
+                // another receipt. Genuine comparisons use their own protocol.
+                if(query.voluntary)return current(c,scope,row.put("session",JSONObject.NULL).put("voluntary",true))
                 val candidates=row.getJSONArray("candidates");val active=JSONArray()
+                val dismissed=NexusPreferenceCalibrationSession.dismissedMembers(c,row.getString("knowledgeAuthority"),scope.domain,scope.context,
+                    List(candidates.length()){candidates.getJSONObject(it).getString("id")})
                 val key=scopeKey(scope)
                 val db=Notifications(c)
                 try{for(i in 0 until candidates.length()){
                     val entry=candidates.getJSONObject(i)
-                    if(db.prior(entry.getString("id"),key)==null){
+                    if(entry.getString("id") !in dismissed&&db.prior(entry.getString("id"),key)==null){
                         db.offer(entry.getString("id"),key,row.getLong("revision"));active.put(entry)
                     }
                 }}finally{db.close()}

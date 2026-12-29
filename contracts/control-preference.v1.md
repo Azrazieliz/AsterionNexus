@@ -20,6 +20,14 @@ JSON request. Methods have prefix `asterion.control.preference.v1.`.
   `evidence` prefer `evidenceIds` (1–50 exact references from a conclusion or
   calibration candidate) instead of `offset`/`limit` when consulting particular
   observations. Domain and context still constrain every reference.
+  Calibration defaults to unsolicited offers. A dismissed or skipped session
+  also suppresses its exact member questions in individual offers for the same
+  authority and normalized scope. Presentation alone is not dismissal.
+  To reopen questions voluntarily, the authenticated Control peer may send
+  `voluntary: true`, `ownerConfirmed: true` and `expectedAuthority` on
+  `calibration` only, following an actual owner request. The reply is a
+  read-only candidate consultation with `voluntary: true` and no session
+  offer; it does not erase receipts or create evidence.
 - `statement`: `domain`, optional `context`, `eventId` (canonical UUID allocated
   once by the owner-event origin), `ownerConfirmed: true`,
   `facet: {role,key,value}`, `score` (integer, 0–100), original `observedAt`

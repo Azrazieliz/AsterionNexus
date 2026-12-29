@@ -102,6 +102,22 @@ internal object NexusPreferenceCalibrationSession {
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported calibration session schema")
     }
 
+    /** Only explicit skip/dismissal suppresses individual unsolicited
+     * delivery. Presentation alone is not a dismissal, and these receipts
+     * never change the owner's actual evidence. Limit lookup to this page. */
+    fun dismissedMembers(c:Context,authority:String,domain:String,context:Map<String,String>,ids:List<String>):Set<String>{
+        require(UUID.fromString(authority).toString()==authority)
+        if(ids.isEmpty())return emptySet()
+        require(ids.size<=50)
+        val placeholders=ids.joinToString(","){"?"}
+        val args=listOf(authority,hash(scope(domain,context)))+ids
+        return Ledger(c).use{h->h.readableDatabase.rawQuery(
+            """SELECT DISTINCT m.candidate FROM member m JOIN session s ON s.id=m.session
+                JOIN receipt r ON r.session=s.id WHERE s.authority=? AND s.scope=?
+                AND r.disposition IN ('dismissed','skipped') AND m.candidate IN ($placeholders)""",args.toTypedArray()
+        ).use{r->buildSet{while(r.moveToNext())add(r.getString(0))}}}
+    }
+
     /** Existing signed peer calls this only from its current scoped result,
      * after filtering already-acknowledged individual candidates. */
     fun offer(c:Context,domain:String,context:Map<String,String>,row:JSONObject):JSONObject?{
@@ -117,7 +133,7 @@ internal object NexusPreferenceCalibrationSession {
                 // session, not that any individual rating or answer exists.
                 // Prevent repeated sessions of overlapping questions after
                 // presentation, dismissal or skip; individual prompts remain
-                // separately available under their existing receipt path.
+                // separately available unless explicitly dismissed/skipped.
                 val excluded=db.rawQuery("""SELECT DISTINCT m.candidate FROM member m JOIN session s ON s.id=m.session
                     JOIN receipt r ON r.session=s.id WHERE s.authority=? AND s.scope=?""",arrayOf(authority,scopeKey)).use{r->
                     buildSet{while(r.moveToNext())add(r.getString(0))}
