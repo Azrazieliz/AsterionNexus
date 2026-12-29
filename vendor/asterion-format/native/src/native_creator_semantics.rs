@@ -749,7 +749,7 @@ pub(crate) fn character_reference_synthesis(context:&Value,b:&mut Budget,c:&Atom
         roles.push(row);
     }
     let origin=goals["referenceSelectionOrigin"].as_str().filter(|v|matches!(*v,
-        "autonomous-signed-public-roster"|"autonomous-library-observation"|"autonomous-original-project"));
+        "autonomous-signed-public-roster"|"autonomous-library-observation"|"autonomous-original-project"|"autonomous-unresolved-library-cohort"));
     Ok(Some(json!({"schema":"asterion.creator-character-reference-synthesis/1","state":"conditional-acquired-role-holdout",
         "selectedIdentity":goals["selectedIdentity"],"selectionOrigin":origin.unwrap_or("owner-selected-reference"),
         "ownerSelectedIdentity":if origin.is_some(){Value::Null}else{goals["selectedIdentity"].clone()},"withheldOriginal":heldout,

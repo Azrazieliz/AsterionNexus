@@ -297,55 +297,95 @@ internal object NexusArtworkPartitions {
                 db.execSQL("CREATE TABLE IF NOT EXISTS geometry_role_receipts(pin TEXT NOT NULL,role TEXT NOT NULL,sha TEXT NOT NULL,eligible INTEGER NOT NULL,proof TEXT NOT NULL,PRIMARY KEY(pin,role,sha))")
                 db.execSQL("CREATE TABLE IF NOT EXISTS geometry_role_census(plan TEXT NOT NULL,role TEXT NOT NULL,asset TEXT NOT NULL,eligible INTEGER NOT NULL,proof TEXT NOT NULL,PRIMARY KEY(plan,role,asset))")
                 db.execSQL("CREATE TABLE IF NOT EXISTS geometry_role_balance(plan TEXT PRIMARY KEY)")
-                for(curriculum in geometryRoles){
-                    signal.throwIfCanceled();current(c,plan)
-                    val pending=db.rawQuery("SELECT a.ordinal,a.id FROM assets a LEFT JOIN geometry_role_census g ON g.plan=a.plan AND g.asset=a.id AND g.role=? WHERE a.plan=? AND a.grouped=1 AND g.asset IS NULL ORDER BY a.ordinal LIMIT 4",arrayOf(curriculum,plan.id)).use{r->buildList{while(r.moveToNext())add(r.getLong(0) to r.getString(1))}}
-                    if(pending.isNotEmpty()){
-                        val options=p.copy(seed.admission.trust).put("compute",true).put("edit",false).put("revision",seed.revision)
+                db.execSQL("CREATE INDEX IF NOT EXISTS geometry_role_census_by_asset ON geometry_role_census(plan,asset,role)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS geometry_role_scan(plan TEXT PRIMARY KEY,next_ordinal INTEGER NOT NULL)")
+                val nextOrdinal=db.rawQuery("SELECT next_ordinal FROM geometry_role_scan WHERE plan=?",arrayOf(plan.id))
+                    .use{r->if(r.moveToFirst())r.getLong(0)else 0L}
+                // Study all applicable mechanisms of one exact model
+                // together. The former role-major traversal repeatedly
+                // reopened, downloaded and imported the same original for
+                // each role, and only discovered cross-role feasibility
+                // after eight complete Library sweeps.
+                val pending=db.rawQuery("SELECT a.ordinal,a.id FROM assets a WHERE a.plan=? AND a.grouped=1 AND a.ordinal>=? AND "+
+                    "(SELECT COUNT(*) FROM geometry_role_census g WHERE g.plan=a.plan AND g.asset=a.id)<? ORDER BY a.ordinal LIMIT 4",
+                    arrayOf(plan.id,nextOrdinal.toString(),geometryRoles.size.toString())).use{r->buildList{while(r.moveToNext())add(r.getLong(0) to r.getString(1))}}
+                if(pending.isNotEmpty()){
+                    val options=p.copy(seed.admission.trust).put("compute",true).put("edit",false).put("revision",seed.revision)
                         .put("preservedBaselineSha256",seed.sha)
                     NexusNativeTaskOptions.applyOpeningGrant(options,seed.admission)
                     NexusResidentBudget.requireOpening(c,options)
+                    data class Study(val role:String,val pin:String,val rows:JSONArray)
                     org.asterion.runtime.NativePackage.openEmbedded(seed.file,options.toString(),client).use{native->
-                            signal.setOnCancelListener(native::cancel)
-                            try{for((ordinal,id) in pending){
-                                signal.throwIfCanceled();val asset=store.selectedAssets(inventory,snapshot,ordinal,1).getJSONObject(0)
-                                require(asset.getString("assetId")==id);val sha=asset.getString("originalSha256");require(p.sha.matches(sha))
-                                val sourceRecipe=JSONObject().put("source",seed.sha).put("role",recipes.getJSONArray(curriculum))
+                        signal.setOnCancelListener(native::cancel)
+                        try{for((ordinal,id) in pending){
+                            signal.throwIfCanceled();current(c,plan)
+                            val asset=store.selectedAssets(inventory,snapshot,ordinal,1).getJSONObject(0)
+                            require(asset.getString("assetId")==id);val sha=asset.getString("originalSha256");require(p.sha.matches(sha))
+                            val completed=db.rawQuery("SELECT role FROM geometry_role_census WHERE plan=? AND asset=?",arrayOf(plan.id,id))
+                                .use{r->buildSet{while(r.moveToNext())add(r.getString(0))}}
+                            val studies=mutableListOf<Study>()
+                            fun retain(role:String,eligible:Int,proof:String){
+                                signal.throwIfCanceled()
+                                db.execSQL("INSERT OR IGNORE INTO geometry_role_census(plan,role,asset,eligible,proof) VALUES(?,?,?,?,?)",
+                                    arrayOf(plan.id,role,id,eligible,proof))
+                            }
+                            for(curriculum in geometryRoles.filterNot(completed::contains)){
+                                val rows=recipes.getJSONArray(curriculum)
+                                val sourceRecipe=JSONObject().put("source",seed.sha).put("role",rows)
                                 val legacyPin=p.digest(sourceRecipe)
                                 val pin=if(curriculum in setOf("geometry","reference-reconstruction"))
                                     p.digest(sourceRecipe.put("eligibilityImplementation","local-bind-palette/2"))else legacyPin
                                 if(permitted!=null&&sha !in permitted){
-                                    db.execSQL("INSERT OR IGNORE INTO geometry_role_census(plan,role,asset,eligible,proof) VALUES(?,?,?,?,?)",
-                                        arrayOf(plan.id,curriculum,id,0,p.digest("not-selected-lab:"+sha)));continue
+                                    retain(curriculum,0,p.digest("not-selected-lab:"+sha));continue
                                 }
                                 fun retainedEligibility(key:String,positiveOnly:Boolean=false)=db.rawQuery(
                                     "SELECT eligible,proof FROM geometry_role_receipts WHERE pin=? AND role=? AND sha=?"+
                                         if(positiveOnly)" AND eligible=1"else "",arrayOf(key,curriculum,sha)).use{r->if(r.moveToFirst())r.getInt(0) to r.getString(1)else null}
-                                // The revised compact fallback only opens
-                                // formerly rejected populations. Existing
-                                // actual positive small-rig evidence remains.
                                 val previous=retainedEligibility(pin)?:if(pin!=legacyPin)retainedEligibility(legacyPin,true)else null
-                                val result=previous?:run{
+                                if(previous!=null)retain(curriculum,previous.first,previous.second)
+                                else studies.add(Study(curriculum,pin,rows))
+                            }
+                            // The verified original import and authority are
+                            // shared, not the role observations. Each actual
+                            // native operation/selection still has its own
+                            // receipt, and commits immediately on completion.
+                            if(studies.isNotEmpty())store.withOriginalPreparation(client,native,snapshot,id,"library_read",seed.revision,
+                                seed.profile.getJSONObject("geometryTexturePolicy").getLong("maximumOriginalBytes"),signal){source->
+                                for(study in studies){
+                                    signal.throwIfCanceled()
                                     val receipts=JSONArray();var eligible=1
-                                    try{val rows=recipes.getJSONArray(curriculum);for(i in 0 until rows.length()){
-                                        val r=rows.getJSONObject(i);val s=JSONObject(r.getJSONObject("selection").toString()).put("geometryEligibilityOnly",true)
-                                        val observed=store.prepare(client,native,snapshot,id,"library_read",r.getString("operation"),seed.revision,s,seed.profile.getJSONObject("geometryTexturePolicy").getLong("maximumOriginalBytes"),signal)
+                                    try{for(i in 0 until study.rows.length()){
+                                        val r=study.rows.getJSONObject(i);val s=JSONObject(r.getJSONObject("selection").toString()).put("geometryEligibilityOnly",true)
+                                        val observed=source.prepare(r.getString("operation"),s)
                                         val obs=observed.getJSONObject("observation");require(obs.getJSONObject("fields").length()==0)
                                         require(obs.getJSONObject("source").optJSONObject("spatialObservation")!=null)
                                         receipts.put(p.digest(JSONObject().put("source",obs.getJSONObject("source").getJSONObject("spatialObservation")).put("original",sha).put("recipe",r)))
                                     }}catch(e:IOException){
+                                        signal.throwIfCanceled()
                                         val message=generateSequence<Throwable>(e){it.cause}.mapNotNull{it.message}.joinToString(" | ")
                                         if(absentGeometryEvidence.none{message.contains("E_EVIDENCE: "+it)})throw e
-                                        eligible=0;receipts.put(p.digest(JSONObject().put("original",sha).put("role",curriculum).put("actualAbsence",message.take(2048))))
+                                        eligible=0;receipts.put(p.digest(JSONObject().put("original",sha).put("role",study.role).put("actualAbsence",message.take(2048))))
                                     }
                                     signal.throwIfCanceled();val proof=p.digest(receipts.toString())
-                                    db.execSQL("INSERT OR IGNORE INTO geometry_role_receipts(pin,role,sha,eligible,proof) VALUES(?,?,?,?,?)",arrayOf(pin,curriculum,sha,eligible,proof));eligible to proof
+                                    db.execSQL("INSERT OR IGNORE INTO geometry_role_receipts(pin,role,sha,eligible,proof) VALUES(?,?,?,?,?)",arrayOf(study.pin,study.role,sha,eligible,proof))
+                                    retain(study.role,eligible,proof)
                                 }
-                                db.execSQL("INSERT OR IGNORE INTO geometry_role_census(plan,role,asset,eligible,proof) VALUES(?,?,?,?,?)",arrayOf(plan.id,curriculum,id,result.first,result.second))
-                            }}finally{signal.setOnCancelListener(null)}
-                        }
-                        return GeometryProgress("Learning-source inspection: $curriculum")
+                                Unit
+                            }
+                            // Every role is committed independently before the
+                            // cursor advances. A cancellation or failed study
+                            // can leave a partly observed original, never a
+                            // skipped one. Old role-major censuses are reused
+                            // without repeatedly scanning their mature prefix.
+                            transaction(db){
+                                val actual=db.rawQuery("SELECT role FROM geometry_role_census WHERE plan=? AND asset=?",arrayOf(plan.id,id))
+                                    .use{r->buildSet{while(r.moveToNext())add(r.getString(0))}}
+                                require(actual==geometryRoles.toSet())
+                                db.execSQL("INSERT OR REPLACE INTO geometry_role_scan(plan,next_ordinal) VALUES(?,?)",arrayOf(plan.id,Math.addExact(ordinal,1L)))
+                            }
+                        }}finally{signal.setOnCancelListener(null)}
                     }
+                    return GeometryProgress("Inspecting genuine geometry originals once across their supported roles")
                 }
                 val balanced=db.rawQuery("SELECT 1 FROM geometry_role_balance WHERE plan=?",arrayOf(plan.id)).use{it.moveToFirst()}
                 if(!balanced){

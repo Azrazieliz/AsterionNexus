@@ -125,6 +125,7 @@ internal object NexusKnowledgeAutonomy {
         }
     }
     internal fun contradicted(c:Context,row:JSONObject,signal:CancellationSignal):Boolean{
+        if(row.optBoolean("provisionalUnresolvedCharacter"))return NexusUnknownCharacterKnowledge.contradicted(c,row,signal)
         if(!(row.optBoolean("autonomousLibrarySource")||row.optBoolean("autonomousPublicRosterSource"))||row.optBoolean("independentCreatorAdmitted")||
             row.optBoolean("collectionIndependentlyAdmitted"))return false
         val roots=row.optJSONArray("sourceOriginals")?:return false
@@ -247,7 +248,14 @@ internal object NexusKnowledgeAutonomy {
                     {NexusPublicRegionHypothesis.runSlice(c,signal)},{NexusOrdinaryE08Motifs.runSlice(c,signal)})
                 if(work.indices.any{safe(work[(turn+it)%work.size])})return true
             }
-            if(domainTurn==5&&NexusUnknownSubjectDiscovery.runSlice(c,signal))return true
+            if(domainTurn==5){
+                val workingTurn=turns.getBoolean("unknownWorkingTurn",false)
+                check(turns.edit().putBoolean("unknownWorkingTurn",!workingTurn).commit())
+                val first:()->Boolean=if(workingTurn){ {NexusUnknownCharacterKnowledge.runSlice(c,signal)} }else{ {NexusUnknownSubjectDiscovery.runSlice(c,signal)} }
+                val second:()->Boolean=if(workingTurn){ {NexusUnknownSubjectDiscovery.runSlice(c,signal)} }else{ {NexusUnknownCharacterKnowledge.runSlice(c,signal)} }
+                if(listOf(first,second).any{work->try{work()}catch(cancel:OperationCanceledException){throw cancel}
+                    catch(_:Exception){signal.throwIfCanceled();false}})return true
+            }
             return LocalDatabase(c).use{db->
                 val needs=NexusCharacterNeeds(db);needs.install()
                 val scanned=needs.discover(128) or needs.recoverRosterOnly(128) or observations

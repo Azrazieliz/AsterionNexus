@@ -14,7 +14,9 @@ internal object NexusKnowledgeCapabilities {
     fun current(row:JSONObject):Boolean=row.optJSONObject("signedCapabilities")?.let{
         it.optString("schema")=="nexus.knowledge-capabilities/1"&&
             listOf("namespace","revision","profile","sha256","manifestChunk").all{key->it.opt(key)==row.opt(key)}&&
-            (row.optString("profile")!="K02"||it.optJSONObject("fields")?.optBoolean("sourceProcedureInspected")==true)
+            (row.optString("profile")!="K02"||it.optJSONObject("fields")?.optBoolean("sourceProcedureInspected")==true)&&
+            (!row.optString("canonicalIdentity").startsWith("observed-subject:")||
+                it.optJSONObject("fields")?.optBoolean("unresolvedProvenanceInspected")==true)
     }==true
 
     fun inspect(native:NativePackage,pin:NexusPrivateReviewSource.Binding,manifest:String,
@@ -58,6 +60,19 @@ internal object NexusKnowledgeCapabilities {
         }
         val fields=JSONObject()
         when(pin.profile){
+            "K01"->{
+                val identity=member("/payload/data/character/identity") as? JSONObject
+                if(identity?.optString("canonicalForm")?.startsWith("observed-subject:")==true){
+                    val inspected=JSONObject(native.request("{\"method\":\"inspect\"}"))
+                    require(inspected.getString("namespace")==pin.namespace&&inspected.getString("revision")==pin.revision&&inspected.getString("profile")=="K01")
+                    inspected.optJSONObject("discovery")?.optJSONObject("autonomousUnresolvedCharacter")?.let{proof->
+                        require(checkNotNull(identity).getString("canonicalForm")==NexusUnknownCharacterKnowledge.identity(proof))
+                        NexusUnknownCharacterKnowledge.roots(proof)
+                        fields.put("unresolvedCharacterProof",proof)
+                    }
+                    fields.put("unresolvedProvenanceInspected",true)
+                }
+            }
             "K02"->{
                 fields.put("writtenPolicyInspected",true).put("sourceProcedureInspected",true)
                 if(exports.has("methodology.evaluate-written")){
@@ -98,6 +113,15 @@ internal object NexusKnowledgeCapabilities {
             "themeVersionCount","styleGrammarCount","styleIllustrationCount","sourceProcedureAvailable","sourceProcedureInspected")){
             if(fields.has(key))row.put(key,fields.get(key))
             else row.remove(key)
+        }
+        fields.optJSONObject("unresolvedCharacterProof")?.let{proof->
+            // This is private source scope, not an accepted canonical
+            // identity. Recovered metadata cannot grant review authority.
+            row.put("provisionalUnresolvedCharacter",true).put("unresolvedCharacterProof",p.copy(proof))
+                .put("sourceOriginals",JSONArray(NexusUnknownCharacterKnowledge.roots(proof).sorted()))
+                .put("personalApproval",false).put("independentCreatorAdmitted",false).put("collectionIndependentlyAdmitted",false)
+            row.remove("identificationRegistration")
+            row.remove("canonicalAssociation")
         }
         row.put("signedDependencies",summary.getJSONArray("signedDependencies"))
         return row.put("signedCapabilities",summary)

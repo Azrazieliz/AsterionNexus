@@ -222,7 +222,8 @@ internal object NexusWritingLibraryTeacher {
             incumbent?.optString("checkpointSha256")!=acquired.optString("checkpointSha256")
     }
     internal fun ready(c:Context,account:String):Boolean{
-        if(state(c,account).baseFile.isFile)return true
+        val file=state(c,account).baseFile
+        if(file.isFile||File(file.path+".bak").isFile)return true
         return NexusArtworkPartitions.writingHead(c,account)!=null&&readyCourse(c,account)&&!reviewerPending(c)
     }
     private fun state(c:Context,account:String):AtomicFile{

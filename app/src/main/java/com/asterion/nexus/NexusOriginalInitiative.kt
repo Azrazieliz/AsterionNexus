@@ -787,7 +787,7 @@ internal object NexusOriginalInitiative {
         // An exploration does not get taste steering. A non-exploratory
         // new work may take ONE genuinely supported non-identity direction;
         // never flatten conditional combinations into independent likes.
-        val guidance=direction?:if(w.optBoolean("explore"))null else
+        val guidance=direction?:if(w.optBoolean("explore")||continuity!=null)null else
             NexusSpecialistInitiative.preferenceDirection(profile,w.getJSONObject("preference"))
         val proposal=try{
             NexusSpecialistInitiative.plan(c,profile,pin,w.optString("requestedProject").takeIf{it.isNotBlank()},
@@ -1048,7 +1048,7 @@ internal object NexusOriginalInitiative {
         // Knowledge. Do not walk/reopen every unrelated file just to select
         // the frozen reusable conditions a second time.
         val exact=specialist?.let{NexusSpecialistInitiative.selected(c,it,binding(c,w,"producer"),signal)}
-        if(exact!=null&&w.optString("requestedProject").isBlank())return exact
+        if(exact!=null&&(w.optString("requestedProject").isBlank()||specialist?.optJSONObject("continuity")?.optString("schema")=="nexus.original-visual-continuity/1"))return exact
         val rows=NexusVisualKnowledge.list(c,w.getString("profile"),signal)
             .filter{it.optString("project")==w.getString("project")&&NexusVisualKnowledge.accepts(it,w.getString("profile"))}
         if(exact!=null)return (rows.filterNot{row->exact.any{it.getString("profile")==row.getString("profile")}}+exact)
@@ -2182,6 +2182,12 @@ internal object NexusOriginalInitiative {
             require(w.getString("project")==design.getString("project"));validateDesignSource(c,design,signal)
         }
         val brief=authoredBrief(w)
+        w.optJSONObject("specialistProposal")?.optJSONObject("continuity")?.let{source->
+            if(profile in setOf("E01","E02")){
+                val previous=checkNotNull(load(c,source.getString("priorWork")))
+                require(project==source.getString("project")&&p.same(source,checkNotNull(specialistVisualSource(c,previous,signal))))
+            }
+        }
         if(profile in setOf("E01","E02")&&!w.has("explicitBrief")&&!w.has("derivedBrief")&&!w.has("specialistProposal")&&!w.optBoolean("themeAttempted")){
             try{NexusDirectWrittenCreator.fromAutonomousOriginal(c,"K03",w.getString("title"),chosen(w).getString("text"),project,id,signal)}
             catch(e:OperationCanceledException){throw e}
@@ -3129,6 +3135,55 @@ internal object NexusOriginalInitiative {
             before=candidates.last().getLong("updated");beforeId=candidates.last().getString("id")
         }
     }
+    /** When a separately originated visual work actually achieved one or
+     * more acquired controls, its project can continue in either visual
+     * domain without E07. Keep the final broad composition observation, not
+     * its pixels, unobserved subjects, or fictitious narrative continuity. */
+    private fun specialistVisualSource(c:Context,prior:JSONObject,signal:CancellationSignal):JSONObject?{
+        if(!prior.has("specialistProposal")||prior.optString("phase")!="finished"||prior.optString("profile") !in setOf("E01","E02"))return null
+        val original=prior.getJSONObject("specialistProposal").optJSONObject("composition")?:return null
+        val (proof,_)=verifiedVisualSource(c,prior,signal)
+        val result=prior.getJSONObject("result")
+        val native=NexusIntegratedResults.evolutionReceipt(c,result.getString("id"),proof.getString("nativeReceiptSha"),signal).getJSONObject("nativeResult")
+        val observation=native.optJSONObject("review")?.optJSONObject("compositionControlObservation")?:return null
+        require(observation.getString("schema")==original.getString("schema")&&
+            observation.getString("revision")==result.getString("revision")&&observation.getString("artworkHead")==original.getString("head")&&
+            !observation.getBoolean("actualControlAccuracyVerified")&&!observation.getBoolean("qualityAccepted"))
+        val requested=original.getJSONArray("terms").let{a->List(a.length(),a::getString)}
+        val observed=observation.getJSONArray("requested").let{a->List(a.length(),a::getString)}
+        require(requested.sorted()==observed.sorted())
+        val status=observation.getJSONObject("status")
+        val matched=observed.filter{status.getString(it)=="matched"}
+        if(matched.isEmpty())return null
+        return JSONObject().put("schema","nexus.original-visual-continuity/1").put("priorWork",prior.getString("id"))
+            .put("project",prior.getString("project")).put("source",proof).put("matchedControls",JSONArray(matched.sorted()))
+            .put("observationDigest",p.digest(observation)).put("independentQualityAccepted",false)
+    }
+    private fun specialistVisualContinuation(c:Context,profile:String,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject?{
+        val supported=try{NexusSpecialistInitiative.supportedComposition(c,pin,signal)}catch(e:OperationCanceledException){throw e}
+            catch(_:Exception){signal.throwIfCanceled();emptySet()}
+        if(supported.isEmpty())return null
+        var after=Long.MAX_VALUE;var afterId="~"
+        while(true){
+            val candidates=read(c){rows(it,"profile IN ('E01','E02') AND phase='finished' AND (updated<? OR (updated=? AND id<?))",
+                arrayOf(after.toString(),after.toString(),afterId),"updated DESC,id DESC","16")}
+            if(candidates.isEmpty())return null
+            for(prior in candidates){
+                signal.throwIfCanceled()
+                val previousTerms=prior.optJSONObject("specialistProposal")?.optJSONObject("composition")?.optJSONArray("terms")?:continue
+                if((0 until previousTerms.length()).none{previousTerms.getString(it) in supported})continue
+                val project=prior.getString("project")
+                val related=read(c){rows(it,"project=?",arrayOf(project))}
+                if(related.any{it.getString("phase") !in terminal||it.getString("profile")==profile&&
+                        it.optJSONObject("specialistProposal")?.optJSONObject("continuity")?.optString("priorWork")==prior.getString("id")})continue
+                val source=try{specialistVisualSource(c,prior,signal)}catch(e:OperationCanceledException){throw e}
+                    catch(_:Exception){signal.throwIfCanceled();null}
+                if(source!=null&&source.getJSONArray("matchedControls").let{a->(0 until a.length()).any{a.getString(it) in supported}})return source
+            }
+            after=candidates.last().getLong("updated");afterId=candidates.last().getString("id")
+        }
+    }
+
     /** Reopen exact selected E03 output, including a matched repair when that
      * was the published winner, instead of binding a later arbitrary model. */
     private fun verifiedRigSource(c:Context,prior:JSONObject,inspection:JSONObject,signal:CancellationSignal):Pair<JSONObject,NexusIntegratedResults.Saved>{
@@ -3539,6 +3594,15 @@ internal object NexusOriginalInitiative {
         require(w.getString("derivedBrief")==derivedDirection(profile,excerpt)&&
             w.getJSONObject("derivedOrigin").getString("sourceDigest")==p.digest(source))
     }
+    /** A parked explicit source requirement has no native production
+     * running. Keep that objective recoverable while another independent
+     * project can use the specialist. Never multiply stalled autonomous
+     * adventures or run another native job over an admitted one. */
+    internal fun occupiesSpecialist(work:JSONObject,now:Long):Boolean{
+        val phase=work.getString("phase")
+        return phase!="paused"&&phase !in terminal&&
+            !(work.has("objective")&&phase=="await-reference"&&work.optLong("due")>now)
+    }
     fun advance(c:Context,stop:()->Boolean):Boolean{
         if(stop())return false
         val app=c.applicationContext;val signal=CancellationSignal()
@@ -3554,22 +3618,45 @@ internal object NexusOriginalInitiative {
             val active=read(app){rows(it,"phase NOT IN ('finished','unfinished','withdrawn')",emptyArray())}
             // Worker phases are independently scheduled and do not hold the
             // creative coordinator while native training/production waits.
-            active.filter{it.getString("phase")=="native-worker"&&objectiveCurrent(app,it)}.forEach{schedule(app,it.getString("id"))}
-            val work=active.filter{it.getString("phase") !in setOf("native-worker","paused")&&it.optLong("due")<=now&&objectiveCurrent(app,it)}
-                .minWithOrNull(compareBy<JSONObject>{!it.has("explicitBrief")}.thenBy{it.optLong("updated")})
-            if(work!=null){
+            active.filter{it.getString("phase")=="native-worker"&&objectiveCurrent(app,it)}.forEach{work->
+                signal.throwIfCanceled()
+                try{schedule(app,work.getString("id"))}catch(e:OperationCanceledException){throw e}
+                catch(_:Exception){signal.throwIfCanceled()} // independent recovery on next wake
+            }
+            val ready=active.filter{it.getString("phase") !in setOf("native-worker","paused")&&it.optLong("due")<=now&&objectiveCurrent(app,it)}
+                .sortedWith(compareBy<JSONObject>{!it.has("explicitBrief")}.thenBy{it.optLong("updated")})
+            for(work in ready){
+                signal.throwIfCanceled()
+                val localSignal=CancellationSignal()
+                signal.setOnCancelListener(localSignal::cancel)
                 try{
-                    checkInitiative(app,work.getString("id"),signal);NexusPhoneBudget.ready(app,signal)
-                    return when(work.getString("phase")){
-                        "idea"->ideate(app,work,signal);"workspace"->workspace(app,work)
-                        "dispatch"->dispatch(app,work,signal);"await-reference"->powerWatch(app,signal,work.getString("id")).use{acquireReference(app,work,signal)};"await-output"->observe(app,work,signal)
+                    checkInitiative(app,work.getString("id"),localSignal);NexusPhoneBudget.ready(app,localSignal)
+                    val progressed=when(work.getString("phase")){
+                        "idea"->ideate(app,work,localSignal);"workspace"->workspace(app,work)
+                        "dispatch"->dispatch(app,work,localSignal);"await-reference"->powerWatch(app,localSignal,work.getString("id")).use{acquireReference(app,work,localSignal)};"await-output"->observe(app,work,localSignal)
                         else->error("Invalid original phase")
                     }
-                }catch(e:OperationCanceledException){throw e}
-                catch(e:Exception){val failures=work.optInt("failures")+1;work.put("failures",failures)
-                    delay(app,work,e.message.orEmpty().take(500),1L shl failures.coerceAtMost(6));return false}
+                    if(progressed)return true
+                    // A missing reference or unfinished worker did not
+                    // make the whole creative lane idle. Check another due
+                    // project before ending this productive activation.
+                }catch(e:OperationCanceledException){
+                    if(stop())signal.cancel()
+                    signal.throwIfCanceled()
+                    // This exact objective was paused/revised; other
+                    // independent projects retain the enclosing work slice.
+                }catch(e:NexusPhoneBudget.NotReady){throw e}
+                catch(e:Exception){
+                    val current=load(app,work.getString("id"))
+                    if(current!=null&&current.optLong("controlRevision")==work.optLong("controlRevision")&&current.getString("phase") !in terminal&&current.getString("phase")!="paused"){
+                        val failures=current.optInt("failures")+1;current.put("failures",failures)
+                        try{delay(app,current,e.message.orEmpty().take(500),1L shl failures.coerceAtMost(6))}
+                        catch(cancel:OperationCanceledException){signal.throwIfCanceled()}
+                    }
+                }finally{signal.setOnCancelListener(null)}
             }
-            val available=profiles.filter{profile->active.none{it.getString("profile")==profile&&it.getString("phase")!="paused"}}
+            val currentActive=read(app){rows(it,"phase NOT IN ('finished','unfinished','withdrawn')",emptyArray())}
+            val available=profiles.filter{profile->currentActive.none{it.getString("profile")==profile&&occupiesSpecialist(it,System.currentTimeMillis())}}
                 .map{profile->profile to read(app){rows(it,"profile=?",arrayOf(profile),"updated DESC","1").singleOrNull()?.optLong("updated")?:0L}}
                 .sortedBy{it.second}
             for((profile,history) in available){
@@ -3589,6 +3676,13 @@ internal object NexusOriginalInitiative {
                 // fallback. Give specialized learned producers ordinary
                 // opportunities to originate without the writing engine.
                 if(explore&&prepareSpecialist(app,new,pin,signal)){put(app,new);return true}
+                if(profile in setOf("E01","E02")&&ideation==null&&!explore){
+                    specialistVisualContinuation(app,profile,pin,signal)?.let{source->
+                        new.put("requestedProject",source.getString("project"))
+                        if(prepareSpecialist(app,new,pin,signal,continuity=source)){put(app,new);return true}
+                        new.remove("requestedProject")
+                    }
+                }
                 if(profile=="E05"&&ideation==null&&!explore){
                     specialistAcousticContinuation(app,signal)?.let{source->
                         new.put("requestedProject",source.getString("project"))

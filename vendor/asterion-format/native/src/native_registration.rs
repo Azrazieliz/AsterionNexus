@@ -194,6 +194,13 @@ impl NativeSession{
             return Err("E_IDENTITY: association does not identify an actual signed K01 profile revision".into());
         }
         crate::native_storage::authorize(source.manifest(),&self.trust,budget)?;
+        let discovery=projection(&source.manifest().manifest.discovery)?;
+        // An unknown-cohort working K01 owns conditional appearance, not
+        // a canonical identity. A genuine named reconstruction must use
+        // newly established evidence rather than registering this guess.
+        if discovery["autonomousUnresolvedCharacter"]["schema"]=="nexus.observed-unresolved-character/1"{
+            return Err("E_EVIDENCE: provisional unresolved Character cannot establish canonical association".into())
+        }
         let character=PackageSnapshot::new(source).record("objects",object,budget)?.ok_or("E_INCOMPLETE: actual native Character profile")?;
         let character=&character["payload"]["data"]["character"];
         if character["identity"]["canonicalForm"]!=payload["identity"]{

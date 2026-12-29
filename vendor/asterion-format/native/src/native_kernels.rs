@@ -487,6 +487,17 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         return Ok(value);
     }
     if matches!(q["kernel"].as_str(),Some("sequence.decode"|"sequence.encode")){
+        if q["ownerNarrativeRepresentation"]==true{
+            if q["kernel"]!="sequence.encode"||source.reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Executable(7))||
+                acquisition_authorized||q["inputs"].get("controls").is_some(){
+                return Err("E_PERMISSION: isolated actual Writer representation".into())
+            }
+            let literal=q["inputs"]["literal"].as_str().ok_or("E_TYPE: exact manuscript literal")?;
+            if literal.is_empty()||q["inputs"]["literalSha256"]!=format!("{:x}",Sha256::digest(literal.as_bytes())){
+                return Err("E_INTEGRITY: exact manuscript literal changed".into())
+            }
+            return crate::owned_decode::narrative_representation(program,literal,&parameters,&mut numeric,cancelled)
+        }
         if q["ownerLiteraryObservation"]==true{
             if q["kernel"]!="sequence.decode"||source.reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Executable(7))||
                 acquisition_authorized||q["inputs"].get("controls").is_some(){

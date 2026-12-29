@@ -82,12 +82,15 @@ internal object NexusLibraryStyleDiscovery {
      * descriptor accumulated at fingerprinting. No ratings are involved.
      * Exclude spatial balance/subject placement features. Coarse bins are
      * solely a bounded nomination index, never a learned style classification. */
-    internal fun coarseNomination(raw:String?):String?=runCatching{
-        val a=JSONArray(raw?:return null)
-        require(a.length()==12)
-        val axes=listOf(0,1,2,3,4,5).map{a.getDouble(it).also{v->require(v.isFinite()&&v in -1.0..1.0)}}
-        axes.joinToString(":"){if(it< -1.0/3)"l" else if(it>1.0/3)"h" else "m"}
-    }.getOrNull()
+    internal fun coarseNomination(raw:String?):String?{
+        if(raw==null)return null
+        return runCatching{
+            val a=JSONArray(raw)
+            require(a.length()==12)
+            val axes=listOf(0,1,2,3,4,5).map{a.getDouble(it).also{v->require(v.isFinite()&&v in -1.0..1.0)}}
+            axes.joinToString(":"){if(it< -1.0/3)"l" else if(it>1.0/3)"h" else "m"}
+        }.getOrNull()
+    }
     private fun live(c:Context,db:SQLiteDatabase,id:Int,s:CancellationSignal):View?{
         s.throwIfCanceled()
         val f=db.rawQuery("""SELECT sha256,perceptual_hash,pixel_width,pixel_height,personal_visual_json
@@ -224,7 +227,7 @@ internal object NexusLibraryStyleDiscovery {
             (0 until a.length()).any{i->
                 val direction=a.getJSONObject(i);val cv=direction.optJSONObject("generalization")
                 direction.optString("decision")=="updated"&&direction.optInt("fitWorks")>=2&&
-                    cv?.optBoolean("finalControlPassed")==true&&!cv.optBoolean("finalControlConsumedBySelection",true)&&cv.optInt("selectionWorks")>=2
+                    cv!=null&&cv.optBoolean("finalControlPassed")&&!cv.optBoolean("finalControlConsumedBySelection",true)&&cv.optInt("selectionWorks")>=2
             }
         }==true
         val chroma=survey.optJSONObject("chromaLift")

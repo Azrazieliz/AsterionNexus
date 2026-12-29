@@ -256,6 +256,8 @@ internal object NexusKnowledgeFiles {
             current.opt("project")==row.opt("project")){
             "Knowledge selection changed. Refresh the list and review your choices."
         }
+        if(current.optBoolean("provisionalUnresolvedCharacter"))
+            require(!NexusUnknownCharacterKnowledge.contradicted(c,current,CancellationSignal())){"Unresolved Character sources now have contradictory identities"}
         return pin
     }
 
@@ -306,7 +308,8 @@ internal object NexusKnowledgeFiles {
     fun pendingIdentification(c:Context,signal:CancellationSignal):List<JSONObject> =
         entries(c,signal).mapNotNull{row->
             signal.throwIfCanceled()
-            if(row.optString("profile")!="K01"||NexusKnowledgeAutonomy.contradicted(c,row,signal))return@mapNotNull null
+            if(row.optString("profile")!="K01"||row.optBoolean("provisionalUnresolvedCharacter")||
+                NexusKnowledgeAutonomy.contradicted(c,row,signal))return@mapNotNull null
             val pin=binding(row)
             val stored=row.optJSONObject("identificationRegistration")
             val registration=if(stored!=null&&stored.optString("state")=="pending-k07-association"&&
@@ -1227,6 +1230,14 @@ internal object NexusKnowledgeFiles {
                 "K01"->{
                     val identity=payload.getJSONObject("data").getJSONObject("character").getJSONObject("identity")
                     require(identity.getString("canonicalForm")==referenceSources.identity){"The constructed Character identity differs from the selected identity"}
+                    referenceSources.unknownObservation?.let{proof->
+                        require(referenceSources.identity==NexusUnknownCharacterKnowledge.identity(proof)&&
+                            referenceSources.series==NexusUnknownCharacterKnowledge.series()&&referenceSources.title==NexusUnknownCharacterKnowledge.title(proof)&&
+                            referenceSources.evidence.map{it.sha}.toSet()==NexusUnknownCharacterKnowledge.roots(proof)&&
+                            exports.has("character.appearance")&&exports.has("character.compare")&&exports.has("character.observations")){
+                            "Unresolved Character requires actual operative appearance, not an empty named profile"
+                        }
+                    }
                     referenceSources.publicRosterProof?.let{proof->
                         require(proof.getString("schema")=="nexus.autonomous-public-roster-character/1"&&
                             proof.getString("character")==referenceSources.identity&&
@@ -1326,6 +1337,10 @@ internal object NexusKnowledgeFiles {
                         require(profile=="K01"&&proof.get("independentlyAccepted")==false&&proof.get("personalApproval")==false)
                         discovery.put("autonomousPublicRosterCharacter",p.copy(proof))
                     }
+                    referenceSources?.unknownObservation?.let{proof->
+                        require(profile=="K01"&&NexusUnknownCharacterKnowledge.roots(proof).isNotEmpty())
+                        discovery.put("autonomousUnresolvedCharacter",p.copy(proof))
+                    }
                     referenceSources?.originalDesign?.let{proof->
                         require(profile=="K01"&&!proof.getBoolean("ownerAccepted")&&!proof.getBoolean("independentIdentityAccepted"))
                         discovery.put("autonomousOriginalCharacter",p.copy(proof))
@@ -1388,7 +1403,7 @@ internal object NexusKnowledgeFiles {
                     val opening=knowledgeOpening(creator,trust,bytes)
                     val admission=NexusNativeTaskOptions.parse(opening.toString())
                     val options=p.copy(admission.trust).put("revision",result.getString("revision"))
-                        .put("preservedBaselineSha256",sha).put("compute",parents!=null||writtenSource!=null).put("edit",false)
+                        .put("preservedBaselineSha256",sha).put("compute",parents!=null||writtenSource!=null||referenceSources?.unknownObservation!=null).put("edit",false)
                     NexusNativeTaskOptions.applyOpeningGrant(options,admission)
                     NexusResidentBudget.requireOpening(c,options)
                     signal.throwIfCanceled()
@@ -1412,6 +1427,11 @@ internal object NexusKnowledgeFiles {
                             val closure=JSONObject(reopened.request("""{"method":"verifyClosure","semanticTables":true}"""))
                             require(closure.getBoolean("complete"))
                             referenceSources?.verifyReopened(reopened,candidate,signal)
+                            // An opaque working subject is only useful if
+                            // the reopened signed native appearance and
+                            // comparison actually execute. This is private
+                            // functional admission, never identity approval.
+                            if(referenceSources?.unknownObservation!=null)NexusVisualKnowledge.checkOperation(reopened,"K01")
                             if(parents!=null){
                                 if(profile=="K06"&&autonomousStudy?.has("observedRigCycle")==true)
                                     NexusSignedRigMotion.checkPeriodic(reopened,namespace,result.getString("revision"),candidate.getJSONObject("exports"))
@@ -1515,6 +1535,11 @@ internal object NexusKnowledgeFiles {
                             .put("referenceCount",source.evidence.size)
                         if(source.observedLibrary)row.put("autonomousLibrarySource",true)
                             .put("sourceOriginals",JSONArray(source.evidence.map{it.sha}))
+                        source.unknownObservation?.let{proof->
+                            row.put("provisionalUnresolvedCharacter",true).put("unresolvedCharacterProof",p.copy(proof))
+                                .put("sourceOriginals",JSONArray(source.evidence.map{it.sha})).put("personalApproval",false).put("visual",true)
+                                .put("independentCreatorAdmitted",false).put("collectionIndependentlyAdmitted",false)
+                        }
                         source.publicRosterProof?.let{proof->
                             row.put("autonomousPublicRosterSource",true).put("publicRosterProof",p.copy(proof))
                                 .put("sourceOriginals",JSONArray(source.evidence.map{it.sha})).put("personalApproval",false)
@@ -1552,7 +1577,7 @@ internal object NexusKnowledgeFiles {
                         if(!name.isNullOrBlank()){
                             row.put("canonicalIdentity",name)
                             val objectId=candidate.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
-                            row.put("identificationRegistration",JSONObject().put("state","pending-k07-association")
+                            if(!row.optBoolean("provisionalUnresolvedCharacter"))row.put("identificationRegistration",JSONObject().put("state","pending-k07-association")
                                 .put("namespace",namespace).put("revision",result.getString("revision")).put("object",objectId)
                                 .put("manifestChunk",manifest).put("sha256",sha).put("localIdentity",name))
                         }

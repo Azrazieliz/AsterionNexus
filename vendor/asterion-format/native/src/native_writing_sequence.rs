@@ -958,6 +958,33 @@ Complete draft:
         b.output(&result)?;Ok(result)
     }
 
+    /// Acquired continuous representation of an exact original manuscript
+    /// literal. This reads the actual retained encoder, independently of
+    /// parser availability, without retaining its entire context tensor.
+    /// No text generation, inferred proposition or owner rating is returned.
+    pub(crate) fn writing_representation(&self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let manifest=&self.source.reader.manifest().manifest;
+        if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
+            q["expected"]!=self.source.revision()||!manifest.dependencies.is_empty()||
+            manifest.profile!=Some(Profile::Executable(7)){
+            return Err("E_PERMISSION: current self-contained Writer required".into())
+        }
+        let literal=q["literal"].as_str().ok_or("E_TYPE: exact acquired narrative literal")?;
+        if literal.is_empty()||q["literalSha256"]!=sha_text(literal){return Err("E_INTEGRITY: exact acquired narrative literal".into())}
+        let export=manifest.exports.get("produce/document").ok_or("E_INCOMPLETE: signed Writer context graph")?;
+        let mechanism_id=export.object.to_string();
+        let mechanism=self.source.record("mechanisms",&mechanism_id,b)?.ok_or("E_INCOMPLETE: signed Writer context mechanism")?;
+        let program=operative::field(&mechanism["payload"],"program")?;
+        let request=json!({"kernel":"sequence.encode","program":program,"ownerNarrativeRepresentation":true,
+            "inputs":{"literal":literal,"literalSha256":q["literalSha256"]}});
+        let mut value=crate::native_kernels::request(&request,&self.source,&mechanism_id,b,false,None,None,None,
+            &self.acceleration_qualifications,self.inference_scratch.as_deref(),&self.trust,self.now)?;
+        b.check()?;
+        value["namespace"]=json!(self.source.namespace());value["revision"]=json!(self.source.revision());
+        value["literalSha256"]=q["literalSha256"].clone();value["encoderClosure"]=json!(export.closure.to_string());
+        b.output(&value)?;Ok(value)
+    }
+
     /// Personal reading uses the acquired E07 parser on exact indexed
     /// source bytes. It neither generates a passage nor admits a Knowledge
     /// revision. Only agreed literal-backed predicate/role distributions

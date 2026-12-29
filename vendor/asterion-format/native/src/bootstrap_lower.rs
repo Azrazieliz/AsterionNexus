@@ -1042,6 +1042,9 @@ pub(super) fn compile(
         by_component.insert(nonempty(stage, "corpus")?, entries[key].clone());
     }
     let mut decode = request_graph(&emitter, arch, tokenizer, tokens)?;
+    if writing_library_teacher::selected(request){
+        decode["writingContextPolicy"]=json!("exact-masked-context-rows/1");
+    }
     let mut document_program=decode.clone();
     document_program["observedAssociations"]=json!(true);
     // The acquired parser has its own semantic_parser.* weights and reads

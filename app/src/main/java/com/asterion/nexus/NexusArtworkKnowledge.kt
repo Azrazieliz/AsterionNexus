@@ -43,6 +43,8 @@ internal object NexusArtworkKnowledge {
     private fun source(c:Context,row:JSONObject,signal:CancellationSignal,allowMethodology:Boolean=false):Source{
         val binding=NexusKnowledgeFiles.binding(row)
         val retained=NexusKnowledgeFiles.metadata(c,binding)
+        if(retained.optBoolean("provisionalUnresolvedCharacter"))
+            require(!NexusUnknownCharacterKnowledge.contradicted(c,retained,signal)){"Observed subject reference sources are now contradictory"}
         require((compatible(retained)||allowMethodology&&retained.optString("profile")=="K02")&&retained.getString("manifestChunk")==row.getString("manifestChunk"))
         return NexusVisualKnowledge.read(c,binding,signal){native->
             fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)

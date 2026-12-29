@@ -50,7 +50,7 @@ internal object NexusVisualKnowledge {
             (value.optJSONObject("semanticMemory")?.optJSONObject("signatures")?.length()?:0)>0)
     fun accepts(row:JSONObject,consumer:String):Boolean{
         return if(consumer=="E09"&&row.optString("profile")=="K01")row.has("title")
-        else if(consumer=="E08")row.optString("profile")=="K07"||row.optString("profile")=="K01"&&row.optBoolean("visual")
+        else if(consumer=="E08")row.optString("profile")=="K07"||row.optString("profile")=="K01"&&row.optBoolean("visual")&&!row.optBoolean("provisionalUnresolvedCharacter")
         else if(consumer=="E06")when(row.optString("profile")){
             "K01"->row.optBoolean("vocalEvidence")
             "K05"->NexusArtistKnowledgeStatus.hasEnvelope(row)
@@ -88,6 +88,7 @@ internal object NexusVisualKnowledge {
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(_:Exception){signal.throwIfCanceled();unavailable();row}
         }.filter{row->row.optString("profile")!="K07"&&accepts(row,consumer)&&
+            (!row.optBoolean("provisionalUnresolvedCharacter")||!NexusUnknownCharacterKnowledge.contradicted(c,row,signal))&&
             (!(NexusResponsiveMotion.accepts(row)||NexusSignedRigMotion.accepts(row))||consumer!="E04"||responsiveRig)&&
             (consumer!="E04"||typedConstruction||row.optBoolean("visual")||!NexusArtworkKnowledge.typedConstruction(row))}
         return if(consumer=="E08")available+NexusK07Transfer.catalogs(c,signal) else available
@@ -400,6 +401,8 @@ internal object NexusVisualKnowledge {
     private fun study(c:Context,row:JSONObject,signal:CancellationSignal,wires:MutableMap<String,String>?=null):Study{
         val pin=files.binding(row)
         require(row.getBoolean("visual")&&pin.profile in roles)
+        if(row.optBoolean("provisionalUnresolvedCharacter"))
+            require(!NexusUnknownCharacterKnowledge.contradicted(c,row,signal)){"Observed subject reference sources are now contradictory"}
         return read(c,pin,signal){native->
             fun query(op:String)=JSONObject().put("method","nativeQuery").put("namespace",pin.namespace)
                 .put("revision",pin.revision).put("operation",op)

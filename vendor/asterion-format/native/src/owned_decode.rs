@@ -5,6 +5,7 @@ use crate::{owned_inference::{self,Budget,ParameterSource,Tensor},Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_decode_semantic.rs"]mod semantic;
+#[path="owned_decode_writing_representation.rs"]mod writing_representation;
 
 #[derive(Clone,Copy,Debug,Eq,PartialEq,Ord,PartialOrd)]
 struct Cursor { atom:usize, offset:usize }
@@ -612,9 +613,14 @@ pub(crate) fn literal_observed_tokens(raw:&[u8],tokenizer:&Value,budget:&mut Bud
 /// tokenizer and intent network. Native knowledge must enter separate typed
 /// numeric/callable ports; this function is not inter-model prompt exchange.
 pub fn encode(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
-    budget.with_live_scope(|budget|encode_metered(program,inputs,source,budget,cancel))
+    budget.with_live_scope(|budget|encode_metered(program,inputs,source,budget,cancel,false))
 }
-fn encode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
+pub(crate) fn narrative_representation(program:&Value,literal:&str,source:&dyn ParameterSource,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
+    let name=program["context_encode"]["input"].as_str().ok_or("E_MODEL: actual Writing representation input")?;
+    let inputs=json!({(name):literal});
+    budget.with_live_scope(|budget|encode_metered(program,&inputs,source,budget,cancel,true))
+}
+fn encode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&mut Budget,cancel:&AtomicBool,compact:bool)->Result<Value>{
     if program["version"]!=1||program["origin"]!="asterion-developed"{return Err("E_MODEL: owned context program".into());}
     let tokenizer=&program["tokenizer"];
     let bytes=crate::native_program::value_bytes(tokenizer,budget.max_bytes,0)?;
@@ -629,6 +635,7 @@ fn encode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
     let bytes=if binding["textOnly"]==true{context.as_str().ok_or("E_TYPE: actual user text")?.as_bytes().to_vec()}else{serde_json::to_vec(context)?};
     let tokens=encode_bytes(&bytes,tokenizer,&pieces,budget,cancel)?;
     if program["encode_only"]==true{
+        if compact{return Err("E_MODEL: acquired Writer representation requires actual learned encoder".into())}
         let capacity=size(program,"token_capacity")?;if tokens.len()>capacity{return Err("E_BUDGET: actual native token sequence exceeds its admitted capacity".into());}
         budget.reserve((capacity as u64).checked_mul(128).ok_or("E_LIMIT: native token and mask projection")?)?;
         let pad=size(tokenizer,"pad")?;let mut values=vec![pad;capacity];
@@ -640,16 +647,27 @@ fn encode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
     let encoder_shape=encoder["inputs"][encoder_input]["shape"].as_array().filter(|s|s.len()==2&&s[0]==1).ok_or("E_MODEL: context encoder shape")?;
     let trained=usize::try_from(encoder_shape[1].as_u64().ok_or("E_MODEL: context capacity")?)?;
     let dynamic=program["creatorWindowPolicy"]=="complete-row-separable/1";
-    let capacity=if dynamic{trained.max(tokens.len())}else{trained};
+    let pad=size(tokenizer,"pad")?;
+    // A compact learned observation never encodes synthetic padded rows
+    // when the actual signed encoder proves they cannot affect any source
+    // rows. Old unrecognized topologies keep their literal normal graph.
+    let crop=compact&&tokens.len()<trained&&tokens.len()>=3&&!tokens.contains(&pad)&&
+        writing_representation::masked_encoder(encoder,encoder_input,pad,trained);
+    let capacity=if crop{tokens.len()}else if dynamic{trained.max(tokens.len())}else{trained};
     if tokens.len()>capacity{return Err("E_BUDGET: complete context exceeds owned admitted capacity".into());}
     let expanded=if capacity!=trained{Some(creator_windows::resize(encoder,
         &BTreeMap::from([(encoder_input.to_owned(),vec![1,capacity])]),encoder_input,budget,cancel)?)}else{None};
     let encoder=expanded.as_ref().unwrap_or(encoder);
     budget.reserve((capacity as u64).checked_mul(96).ok_or("E_LIMIT: native encoder input and mask workspace")?)?;
-    let pad=size(tokenizer,"pad")?;let mut values=vec![pad as f32;capacity];for(index,&token)in tokens.iter().enumerate(){if token>16_777_216{return Err("E_MODEL: token index precision".into());}values[index]=token as f32;}
+    let mut values=vec![pad as f32;capacity];for(index,&token)in tokens.iter().enumerate(){if token>16_777_216{return Err("E_MODEL: token index precision".into());}values[index]=token as f32;}
     let arguments=BTreeMap::from([(encoder_input.into(),Tensor::new(vec![1,capacity],values)?)]);
     let encoded=owned_inference::execute(encoder,&arguments,source,budget,cancel)?;
     let output_name=binding["output"].as_str().ok_or("E_MODEL: context output port")?;let output=encoded.get(output_name).ok_or("E_MODEL: actual encoded context missing")?;
+    if compact{
+        let mut result=writing_representation::pool(output,tokens.len(),budget,cancel)?;
+        result["admittedEncoderRows"]=json!(trained);result["executedEncoderRows"]=json!(capacity);
+        result["maskedPaddingRemoved"]=json!(crop);return Ok(result)
+    }
     budget.reserve(output.bytes()?.checked_mul(24).ok_or("E_LIMIT: typed encoded context result and projection")?)?;
     Ok(json!({"context":{"shape":output.shape,"values":output.values},"mask":{"shape":[1,1,1,capacity],"values":(0..capacity).map(|i|if i<tokens.len(){1}else{0}).collect::<Vec<_>>()},"tokenCount":tokens.len()}))
 }
@@ -729,6 +747,7 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
     let guidance=crate::knowledge_relations::Guidance::bind(associations,inputs["captured_context"].as_str().unwrap_or_default(),budget,cancel)?;
 
     let mut prepared=inputs.clone();
+    let mut cropped_context=false;
     if let Some(encoder)=program.get("encoder"){
         let binding=&program["context_encode"];
         let context_name=binding["input"].as_str().ok_or("E_MODEL: captured context input")?;
@@ -742,9 +761,20 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
         let encoder_shape=encoder["inputs"][encoder_input]["shape"].as_array().filter(|s|s.len()==2&&s[0]==1).ok_or("E_MODEL: context encoder shape")?;
         let admitted=usize::try_from(encoder_shape[1].as_u64().ok_or("E_MODEL: context capacity")?)?;
         if encoded.len()>admitted{return Err("E_BUDGET: complete captured context exceeds admitted capacity; no truncation".into());}
-        budget.reserve((admitted as u64).checked_mul(96).ok_or("E_LIMIT: captured decoder token and mask workspace")?)?;
-        let mut token_values=vec![pad as f32;admitted];for(i,token)in encoded.iter().enumerate(){token_values[i]=*token as f32;}
-        let encoder_arguments=BTreeMap::from([(encoder_input.into(),Tensor::new(vec![1,admitted],token_values)?)]);
+        // New Writing editions may eliminate PAD query rows and the matching
+        // cross-attention key extent. This is a true computation reduction,
+        // not a new token ceiling or removal of any source token/weight.
+        // Old signed editions preserve their serving extent.
+        cropped_context=program["writingContextPolicy"]=="exact-masked-context-rows/1"&&encoded.len()<admitted&&
+            encoded.len()>=3&&!encoded.contains(&pad)&&writing_representation::masked_encoder(encoder,encoder_input,pad,admitted)&&
+            writing_representation::masked_decoder(forward,token_input,admitted);
+        let context_rows=if cropped_context{encoded.len()}else{admitted};
+        let resized_encoder=if cropped_context{Some(creator_windows::resize(encoder,
+            &BTreeMap::from([(encoder_input.to_owned(),vec![1,context_rows])]),encoder_input,budget,cancel)?)}else{None};
+        let encoder=resized_encoder.as_ref().unwrap_or(encoder);
+        budget.reserve((context_rows as u64).checked_mul(96).ok_or("E_LIMIT: captured decoder token and mask workspace")?)?;
+        let mut token_values=vec![pad as f32;context_rows];for(i,token)in encoded.iter().enumerate(){token_values[i]=*token as f32;}
+        let encoder_arguments=BTreeMap::from([(encoder_input.into(),Tensor::new(vec![1,context_rows],token_values)?)]);
         let encoded_output=owned_inference::execute(encoder,&encoder_arguments,source,budget,cancel)?;
         let output_name=binding["output"].as_str().ok_or("E_MODEL: encoded context output")?;
         let value=encoded_output.get(output_name).ok_or("E_MODEL: context encoder returned no native value")?;
@@ -752,7 +782,7 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
         budget.reserve(value.bytes()?.checked_mul(24).ok_or("E_LIMIT: captured typed context output workspace")?)?;
         prepared[port]=json!({"shape":value.shape,"values":value.values});
         let mask_port=binding["mask_port"].as_str().ok_or("E_MODEL: context mask port")?;
-        prepared[mask_port]=json!({"shape":[1,1,1,admitted],"values":(0..admitted).map(|i|if i<encoded.len(){1}else{0}).collect::<Vec<_>>()});
+        prepared[mask_port]=json!({"shape":[1,1,1,context_rows],"values":(0..context_rows).map(|i|if i<encoded.len(){1}else{0}).collect::<Vec<_>>()});
     }
     let mut fixed=BTreeMap::new();let mut fixed_bytes=0u64;
     for (forward_name,input_name)in program["context_inputs"].as_object().ok_or("E_MODEL: native context binding")?{
@@ -772,6 +802,12 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
         max_tokens=capacity;
         let changes=BTreeMap::from([(token_input.to_owned(),vec![1,capacity]),
             ("native".to_owned(),native.shape.clone()),("native_mask".to_owned(),mask.shape.clone())]);
+        Some(creator_windows::resize(forward,&changes,token_input,budget,cancel)?)
+    }else if cropped_context{
+        let native=fixed.get("native").ok_or("E_MODEL: actual cropped Writer context")?;
+        let mask=fixed.get("native_mask").ok_or("E_MODEL: actual cropped Writer context mask")?;
+        if native.shape.len()!=3||mask.shape!=[1,1,1,native.shape[1]]{return Err("E_MODEL: exact unpadded Writer native context".into())}
+        let changes=BTreeMap::from([("native".to_owned(),native.shape.clone()),("native_mask".to_owned(),mask.shape.clone())]);
         Some(creator_windows::resize(forward,&changes,token_input,budget,cancel)?)
     }else{None};
     let forward=expanded.as_ref().unwrap_or(forward);

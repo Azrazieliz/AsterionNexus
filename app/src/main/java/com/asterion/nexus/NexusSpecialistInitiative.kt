@@ -114,6 +114,11 @@ internal object NexusSpecialistInitiative {
                 !observed.getBoolean("actualControlAccuracyVerified")&&!observed.getBoolean("qualityAccepted"))
             JSONObject().put("head",result.getString("artworkHead")).put("observation",observed)
         }
+    fun supportedComposition(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):Set<String>{
+        if(pin.profile !in setOf("E01","E02"))return emptySet()
+        val a=composition(c,pin,signal)?.getJSONObject("observation")?.getJSONArray("trainedVocabulary")?:return emptySet()
+        return (0 until a.length()).map(a::getString).toSet()
+    }
     internal fun chooseControls(vocabulary:List<String>,history:List<Previous>,seed:String):List<String>{
         val use=history.flatMap{it.controls}.groupingBy{it}.eachCount()
         return vocabulary.distinct().filter{it.substringBeforeLast(' ') in axes}
@@ -180,7 +185,13 @@ internal object NexusSpecialistInitiative {
         })
         if(hasSources)append(" Use only the selected reusable construction, treatment or motion knowledge as applicable; invent new content rather than reconstruct a source work.")
         if(!direction.isNullOrBlank())append("\nPossible evidence-supported direction, not an owner command: ").append(direction)
-        continuity?.let{require(profile=="E05");append("\n").append(guidanceFromOriginal(it.getJSONObject("character")))}
+        continuity?.let{source->
+            when(profile){
+                "E05"->append("\n").append(guidanceFromOriginal(source.getJSONObject("character")))
+                "E01","E02"->append("\nDevelop a distinct new visual work in this existing project. Retain the actually observed reusable composition treatment below, with fresh subjects and arrangement. Do not copy the earlier picture or infer a shared Character identity.")
+                else->error("Unsupported original specialist continuity")
+            }
+        }
         // Each exact term was consumed in actual source learning. Choosing
         // new combinations varies the native composition without specifying
         // a known subject, source image or artist.
@@ -193,15 +204,22 @@ internal object NexusSpecialistInitiative {
         signal.throwIfCanceled()
         // The metadata frontier does not open all K01/K05/native packages.
         // Selected exact closures are opened by the existing production entry.
-        val choices=if(profile=="E05")emptyList()else NexusKnowledgeFiles.reusableInitiativeHeads(c,signal)
+        val visualContinuity=continuity!=null&&profile in setOf("E01","E02")
+        val choices=if(profile=="E05"||visualContinuity)emptyList()else NexusKnowledgeFiles.reusableInitiativeHeads(c,signal)
             .filter{compatible(it,profile,project)}
-        val selected=select(profile,producer.sha,choices,history,direction,seed)?:return null
-        // No composition-control guess overrides an existing explicit Theme,
-        // Style or meaningful inferred direction.
-        val measured=if(profile in setOf("E01","E02")&&selected.isEmpty()&&direction.isNullOrBlank())composition(c,producer,signal)else null
+        // A visual continuity direction is independently observed in the
+        // earlier exact result, not a simultaneous guessed Theme or Style.
+        val selected=if(visualContinuity)emptyList()else select(profile,producer.sha,choices,history,direction,seed)?:return null
+        val measured=if(profile in setOf("E01","E02")&&selected.isEmpty()&&(direction.isNullOrBlank()||visualContinuity))composition(c,producer,signal)else null
         val vocabulary=measured?.getJSONObject("observation")?.getJSONArray("trainedVocabulary")
-        val controls=chooseControls(vocabulary?.let{a->List(a.length(),a::getString)}.orEmpty(),history,seed)
-        if(continuity!=null)require(profile=="E05"&&continuity.getString("project")==project)
+        val exposed=vocabulary?.let{a->List(a.length(),a::getString)}.orEmpty()
+        val controls=if(visualContinuity){
+            val source=checkNotNull(continuity)
+            require(source.getString("schema")=="nexus.original-visual-continuity/1")
+            val prior=source.getJSONArray("matchedControls").let{a->List(a.length(),a::getString).toSet()}
+            chooseControls(exposed.filter{it in prior},history,seed).takeIf{it.isNotEmpty()}?:return null
+        }else chooseControls(exposed,history,seed)
+        if(continuity!=null)require((profile=="E05"||visualContinuity)&&continuity.getString("project")==project)
         val text=goal(profile,direction,selected.isNotEmpty(),controls,continuity)
         val wire=JSONObject().put("schema",SCHEMA).put("profile",profile).put("producer",producer.sha)
             .put("producerRevision",producer.revision).put("seed",seed).put("goal",text)
@@ -211,6 +229,7 @@ internal object NexusSpecialistInitiative {
                 val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
                 source(row).put("uri",NexusPrivateReviewSource.uri(c,pin).toString())
             })).put("ownerAuthored",false).put("nativeConceptAuthored",false)
+        continuity?.let{wire.put("continuity",p.copy(it))}
         if(controls.isNotEmpty())wire.put("composition",JSONObject().put("schema",COMPOSITION).put("head",checkNotNull(measured).getString("head"))
             .put("observationDigest",p.digest(measured.getJSONObject("observation"))).put("terms",JSONArray(controls))
             .put("jointControlProven",false))
@@ -222,7 +241,6 @@ internal object NexusSpecialistInitiative {
             // acquired native acoustic goal and continuation.
             val duration=continuity?.getJSONObject("character")?.getLong("durationUs")?:32_000_000L
             require(duration>0)
-            continuity?.let{wire.put("continuity",p.copy(it))}
             val section="Original acoustic development"
             layout.checkText(text,listOf(listOf(section)))
             val space=NexusSoundEstimate.durationSpace(layout,1,duration,info.oneCopy)
@@ -254,7 +272,7 @@ internal object NexusSpecialistInitiative {
         require(rows.map{it.getString("namespace")}.distinct().size==rows.size)
         val direction=proposal.optString("inferredDirection").takeUnless{proposal.isNull("inferredDirection")}
         val controls=proposal.optJSONObject("composition")?.let{frozen->
-            require(producer.profile in setOf("E01","E02")&&rows.isEmpty()&&direction.isNullOrBlank()&&
+            require(producer.profile in setOf("E01","E02")&&rows.isEmpty()&&(direction.isNullOrBlank()||proposal.has("continuity"))&&
                 frozen.getString("schema")==COMPOSITION&&!frozen.getBoolean("jointControlProven"))
             val current=checkNotNull(composition(c,producer,signal,frozen.getString("head"))).getJSONObject("observation")
             require(frozen.getString("observationDigest")==p.digest(current))
@@ -265,7 +283,14 @@ internal object NexusSpecialistInitiative {
             }
         }.orEmpty()
         val continuity=proposal.optJSONObject("continuity")
-        if(continuity!=null)require(producer.profile=="E05"&&continuity.getString("project")==project)
+        if(continuity!=null){
+            require(continuity.getString("project")==project)
+            if(producer.profile in setOf("E01","E02")){
+                require(continuity.getString("schema")=="nexus.original-visual-continuity/1"&&controls.isNotEmpty())
+                val matched=continuity.getJSONArray("matchedControls").let{a->List(a.length(),a::getString).toSet()}
+                require(controls.all{it in matched})
+            }else require(producer.profile=="E05"&&continuity.getString("schema")=="nexus.original-acoustic-continuity/1")
+        }
         require(proposal.getString("directionKey")==historyKey(producer.profile,producer.sha,rows,direction)&&
             proposal.getString("goal")==goal(producer.profile,direction,rows.isNotEmpty(),controls,continuity))
         return rows

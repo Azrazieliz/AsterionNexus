@@ -391,6 +391,17 @@ internal object NexusWritingSequence {
             if(retained!=null){require(p.same(retained,expected));true}
             else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
         }else false
+        // A new plan may also recall genuine acquired contextual states
+        // even when a literal relation couldn't be parsed. Freeze before any
+        // actual section. Old manifests and signed task replays stay exact.
+        val learnedRecallPolicy=if(semanticRecall&&signed==null&&route==null&&plan.creative!=null){
+            val file=AtomicFile(File(base,"$id.learned-recall-policy"))
+            val expected=JSONObject().put("schema","nexus.writing-learned-recall/1").put("policy",NexusWritingLearnedRecall.POLICY)
+                .put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
+            val retained=NexusPhoneReview.load(file)
+            if(retained!=null){require(p.same(retained,expected));true}
+            else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
+        }else false
         // Freeze verified native Methodology retakes before the first
         // ordinary creative section. Existing/signed plans keep their exact
         // historical requests, and a missing scratch replay must reproduce
@@ -500,7 +511,8 @@ internal object NexusWritingSequence {
             return text
         }
         val memoryProfiles=NexusWritingMemory.Cache{vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())}
-        fun earlier(index:Int,direction:String,preceding:String,resolved:(Int)->JSONObject):JSONArray=JSONArray().apply{
+        fun earlier(index:Int,direction:String,preceding:String,resolved:(Int)->JSONObject,
+                    learnedRecall:NexusWritingLearnedRecall?):JSONArray=JSONArray().apply{
             val free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
             var remaining=minOf(max,free/24)
             val automatic=signed==null&&plan.creative!=null&&plan.earlier.isEmpty()
@@ -529,7 +541,8 @@ internal object NexusWritingSequence {
                         NexusWritingSemanticRecall.evidence(query,source(index,resolved(index)),source(1,resolved(1)),
                             candidates.map{(number,row)->source(number,row)},free/16,trajectoryAware=narrativeTrajectories,perspectiveAware=narrativeAgenda in setOf("character-information-access/6","open-relational-recall/7"),relationalAware=narrativeAgenda=="open-relational-recall/7").filterKeys{it in eligible}
                     }else emptyMap()
-                    return NexusWritingMemory.select(query,passages,remaining,typed).map{it.section}
+                    val learned=learnedRecall?.evidence(direction+"\n"+preceding,passages,typed){candidate->literal(resolved(candidate.section))}.orEmpty()
+                    return NexusWritingMemory.select(query,passages,remaining,typed,learned).map{it.section}
                 }
                 if(!semanticRecall)select() else{
                     val roster=MessageDigest.getInstance("SHA-256")
@@ -537,7 +550,8 @@ internal object NexusWritingSequence {
                     fun sourcePin(number:Int,row:JSONObject){signal.throwIfCanceled();roster.update(p.utf8("$number:${row.getString("literalSha256")}:${row.getLong("bytes")}:${observationPin(row)}\n"))}
                     sourcePin(1,resolved(1));for((number,row)in candidates)sourcePin(number,row);sourcePin(index,resolved(index))
                     val descriptor=p.digest(JSONObject().put("plan",id).put("section",index+1).put("direction",direction).put("preceding",p.digest(preceding)).put("priorRoster",p.hex(roster.digest()))
-                        .apply{if(narrativeTrajectories)put("trajectoryPolicy","source-state-trajectories/1");if(narrativeAgenda in setOf("character-information-access/6","open-relational-recall/7"))put("perspectivePolicy",narrativeAgenda)})
+                        .apply{if(narrativeTrajectories)put("trajectoryPolicy","source-state-trajectories/1");if(narrativeAgenda in setOf("character-information-access/6","open-relational-recall/7"))put("perspectivePolicy",narrativeAgenda)
+                            if(learnedRecallPolicy)put("learnedPolicy",NexusWritingLearnedRecall.POLICY)})
                     val journal=AtomicFile(File(base,"$id.$index.$descriptor.recall"))
                     fun journalBudget()=((vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))/12).coerceIn(1,Int.MAX_VALUE.toLong()).toInt()
                     val saved=NexusPhoneReview.load(journal,(journalBudget().toLong()+512).coerceAtMost(Int.MAX_VALUE.toLong()),checkCapacity=true)
@@ -591,6 +605,9 @@ internal object NexusWritingSequence {
         }
         NexusVisualKnowledge.read(c,pin,signal){native->
             signed?.readback?.invoke(native)
+            val learnedRecall=if(learnedRecallPolicy)try{
+                NexusWritingLearnedRecall(c,base,pin,native,signal){vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())}
+            }catch(stop:android.os.OperationCanceledException){throw stop}catch(_:Exception){signal.throwIfCanceled();null}else null
             val specialistRoute=specialistJournal?.let{journal->NexusTextSpecialistRouting.freeze(journal,pin,olderPlan&&previous==null){
                 if(previous!=null)previous.textSpecialistRoute else NexusTextSpecialistRouting.plan(native,pin)
             }}
@@ -824,7 +841,7 @@ internal object NexusWritingSequence {
                 else {
                     val preceding=literal(original.getJSONObject(i-1))
                     val resolved:(Int)->JSONObject={original.getJSONObject(it-1)}
-                    val memory=earlier(i,plan.directions[i-1],preceding,resolved)
+                    val memory=earlier(i,plan.directions[i-1],preceding,resolved,learnedRecall)
                     render("continue",i,plan.directions[i-1],literal(original.getJSONObject(0)),preceding,null,
                         earlier=memory,semantic=semantic(i,memory,resolved))
                 }
@@ -863,7 +880,7 @@ internal object NexusWritingSequence {
                         val changed=if(impact!=null&&impact.getString("decision")!="affected")before else{
                             val preceding=literal(previous)
                             val resolved:(Int)->JSONObject={effective[it]?:original.getJSONObject(it-1)}
-                            val memory=earlier(number-1,direction,preceding,resolved)
+                            val memory=earlier(number-1,direction,preceding,resolved,learnedRecall)
                             render("revise-context",number-1,direction,literal(opening),preceding,
                                 literal(before),literal(revision),earlier=memory,semantic=semantic(number-1,memory,resolved))
                         }

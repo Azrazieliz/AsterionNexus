@@ -58,6 +58,7 @@ internal object NexusK07IntakeQueue {
     /** New Character publication needs one exact source projection, not a
      * sweep through every K01, K05 and other retained Knowledge file. */
     fun characterChanged(c:Context,row:JSONObject){
+        if(row.optBoolean("provisionalUnresolvedCharacter"))return
         val writer=current(c)?.takeIf{it.optBoolean("enabled")}?:return
         val pin=NexusKnowledgeFiles.binding(row)
         require(pin.profile=="K01")
@@ -109,7 +110,7 @@ class NexusK07IntakeWorker(context: Context, parameters: WorkerParameters) : Wor
                 require(ns!=null&&sha!=null)
                 if(inputData.getString("writerGrant")!=row.getString("grantHash"))return Result.success()
                 val current=NexusKnowledgeFiles.current(c,ns)
-                if(current==null||current.optString("sha256")!=sha||NexusKnowledgeAutonomy.contradicted(c,current,signal))return Result.success()
+                if(current==null||current.optString("sha256")!=sha||current.optBoolean("provisionalUnresolvedCharacter")||NexusKnowledgeAutonomy.contradicted(c,current,signal))return Result.success()
                 val source=NexusK01IdentificationIntake.inspect(c,current,signal).getJSONObject("source")
                 if(NexusK07Transfer.associated(c,source,signal))emptyList()else listOf(source)
             }
