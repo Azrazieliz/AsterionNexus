@@ -17,6 +17,10 @@ import kotlin.math.*
  * extractors remain authoritative for their numerical representations.
  */
 internal object NexusPersonalUnderstanding {
+    // Not an owner evidence revision. A new qualifying implementation
+    // changes derivative estimates even if the owner has not judged another
+    // original; ordinary caches must recognize that change independently.
+    const val PREDICTION_GENERATION="preference-model-20261229-observed-ordinal-consumption-v1"
     data class Facet(val role:String,val key:String,val value:String)
     data class Representation(val space:String,val revision:String,val sourceSha256:String,
         val values:List<Double>,val receipt:String)
@@ -989,7 +993,7 @@ internal object NexusPersonalUnderstanding {
             val r=Math.addExact(revision(db),1)
             db.execSQL("UPDATE events SET active=0 WHERE id=?",arrayOf(eventId))
             db.execSQL("UPDATE slot_state SET revision=? WHERE slot=?",arrayOf<Any>(r,slot))
-            val d=q.getString(4);val id=q.getString(5);last(db,id)?.let{changed(db,it,r)}
+            val d=q.getString(4);val id=q.getString(5);last(db,id)?.let{changed(db,it,r,q.getString(1)!="consumption-purpose")}
             if(q.getString(1)=="consumption-purpose")readTermChanged(db,last(db,id)?.domain?:d,"consumption-calibration",r)
             if(q.getString(1) in setOf("statement","feature","proposition")){
                 val f=facet(JSONObject(q.getString(6)).getJSONObject("facet"))

@@ -103,7 +103,7 @@ internal object NexusDownloadV11Preference {
         val exploration=m==null&&metadata.optBoolean("preferenceExploration")
         val revision=Understanding.dependencyRevision(c,d,exploration||explorationSelected)
         val authority=Understanding.authorityState(c).getString("knowledgeAuthority")
-        val fingerprint=hash("projection-policy-3\u0000"+authority+"\u0000"+d+"\u0000"+revision+"\u0000"+size+"\u0000"+typical+
+        val fingerprint=hash("projection-policy-3\u0000"+Understanding.PREDICTION_GENERATION+"\u0000"+authority+"\u0000"+d+"\u0000"+revision+"\u0000"+size+"\u0000"+typical+
             "\u0000"+follow+"\u0000"+w.completeInventory+"\u0000"+exploration+"\u0000"+explorationSelected)
         val sameInput=metadata.optString("preferenceProjection")==SCHEMA&&metadata.optString("preferenceFingerprint")==fingerprint&&
             metadata.optJSONArray("preferenceDependencies")!=null

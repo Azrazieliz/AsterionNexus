@@ -13,7 +13,7 @@ import java.util.Locale
 internal object NexusLibraryPreferenceProjection {
     private val digest=Regex("[0-9a-f]{64}")
     private fun descriptorHash(w:NexusPersonalUnderstanding.Work):String {
-        val raw=JSONArray().put(w.domain).put(w.identity).put(w.cohort)
+        val raw=JSONArray().put(NexusPersonalUnderstanding.PREDICTION_GENERATION).put(w.domain).put(w.identity).put(w.cohort)
             .put(JSONArray(w.facets.map{JSONArray().put(it.role).put(it.key).put(it.value).toString()}.sorted()))
             .put(JSONObject(w.context.toSortedMap())).toString()
         return MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString(""){"%02x".format(it)}
@@ -58,6 +58,22 @@ internal object NexusLibraryPreferenceProjection {
         return NexusPersonalUnderstanding.predict(c,work)
     }
 
+    /** Upgrade only retained suggestion derivatives, not originals or
+     * recognition. A per-implementation keyset survives interruption and
+     * leaves the genuine owner evidence cursor untouched. */
+    private fun refreshModel(db:SQLiteDatabase):Boolean {
+        val name="prediction-model:"+NexusPersonalUnderstanding.PREDICTION_GENERATION
+        db.beginTransactionNonExclusive()
+        try{
+            val after=db.rawQuery("SELECT cursor FROM preference_library_cursor WHERE name=?",arrayOf(name)).use{r->if(r.moveToFirst())r.getString(0)else ""}
+            if(after=="DONE"){db.setTransactionSuccessful();return false}
+            val rows=db.rawQuery("SELECT sha FROM preference_library_candidates WHERE sha>? ORDER BY sha LIMIT 24",arrayOf(after)).use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
+            for(sha in rows)db.execSQL("INSERT OR IGNORE INTO preference_library_dirty(sha) VALUES(?)",arrayOf(sha))
+            db.execSQL("INSERT OR REPLACE INTO preference_library_cursor(name,cursor) VALUES(?,?)",arrayOf(name,rows.lastOrNull()?:"DONE"))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return true
+    }
     private fun bootstrap(db:SQLiteDatabase):Boolean{
         for(table in listOf("originals","device_content_proofs")){
             val cursor=db.rawQuery("SELECT cursor FROM preference_library_cursor WHERE name=?",arrayOf(table)).use{r->if(r.moveToFirst())r.getString(0) else ""}
@@ -230,6 +246,7 @@ internal object NexusLibraryPreferenceProjection {
             var progress=invalidate(c,db,stop)
             if(!stop())progress=fanout(db)||progress
             if(!stop())progress=backfillStudy(c,db,study,stop)||progress
+            if(!stop())progress=refreshModel(db)||progress
             if(!stop())progress=bootstrap(db)||progress
             if(!stop())progress=seedPlainBooks(db)||progress
             if(!stop())progress=seedNativeDocumentBooks(db)||progress

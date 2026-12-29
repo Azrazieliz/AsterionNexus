@@ -8178,6 +8178,26 @@ object StandaloneRuntime {
             }finally{db.endTransaction()}
         }
         if(stop())return progress
+        // An updated common model may change suggested ratings without a
+        // new owner judgement. Refresh only existing derivative candidates
+        // with a resumable keyset, never the originals/classifier or ratings.
+        val generation=port.predictionGeneration()
+        if(generation.isNotBlank()){
+            db.beginTransactionNonExclusive()
+            try{
+                val state=db.rawQuery("SELECT generation,last_image FROM core_preference_model_refresh WHERE singleton=1",null).use{r->
+                    if(r.moveToFirst())r.getString(0) to r.getLong(1)else "" to 0L}
+                val after=if(state.first==generation)state.second else 0L
+                if(after>=0){
+                    val rows=db.rawQuery("SELECT image_id FROM core_preference_candidates WHERE image_id>? ORDER BY image_id LIMIT 24",arrayOf(after.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
+                    for(image in rows)db.execSQL("INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES(?)",arrayOf(image))
+                    db.execSQL("INSERT OR REPLACE INTO core_preference_model_refresh VALUES(1,?,?)",arrayOf(generation,rows.lastOrNull()?.toLong()?:-1L))
+                    progress=true
+                }
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        if(stop())return progress
         val cursor=db.rawQuery("SELECT last_id FROM core_preference_candidate_cursor WHERE singleton=1",null).use{if(it.moveToFirst())it.getLong(0) else 0L}
         if(cursor>=0){
             val rows=db.rawQuery("SELECT image_id FROM images WHERE image_id>? AND active=1 ORDER BY image_id LIMIT 24",arrayOf(cursor.toString())).use{r->
@@ -8482,7 +8502,7 @@ object StandaloneRuntime {
             },
             suggestionRevision={
                 val selected=selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected
-                "${CorePreferenceEvidence.port?.revision()}:${personalLearner(appContext).revision()}:${legacy.revision()}:${selected?.let{nativeRatingLearner(appContext,it).revision()}}"
+                "${CorePreferenceEvidence.port?.revision()}:${CorePreferenceEvidence.port?.predictionGeneration()}:${personalLearner(appContext).revision()}:${legacy.revision()}:${selected?.let{nativeRatingLearner(appContext,it).revision()}}"
             },selectedEdition=::selectedArtworkRatingEdition,useIndexedSuggestions=CorePreferenceEvidence.port!=null)
     }
 

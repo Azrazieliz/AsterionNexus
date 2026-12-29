@@ -13,6 +13,8 @@ object CorePreferenceEvidence {
         fun projection(work:Work):Projection
         fun changed(domain:String,since:Long,after:String,limit:Int):List<String>
         fun revision():Long
+        /** Model implementation changes do not become owner evidence. */
+        fun predictionGeneration():String=""
         fun ownerJudgement(sha:String):OwnerJudgement?
         fun nudge()
         fun record(event:OwnerEvent)
@@ -52,6 +54,7 @@ object CorePreferenceEvidence {
         db.execSQL("CREATE INDEX IF NOT EXISTS core_pref_candidate_dependency ON core_preference_candidate_terms(domain,term,image_id)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_recompute(image_id INTEGER PRIMARY KEY,retry_after INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_candidate_cursor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),last_id INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_model_refresh(singleton INTEGER PRIMARY KEY CHECK(singleton=1),generation TEXT NOT NULL,last_image INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_dependency_cursor(domain TEXT PRIMARY KEY,completed INTEGER NOT NULL,target INTEGER NOT NULL,after_term TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_fanout(domain TEXT NOT NULL,term TEXT NOT NULL,revision INTEGER NOT NULL,last_image INTEGER NOT NULL,PRIMARY KEY(domain,term))")
         // The entity's name can be corrected without changing any image

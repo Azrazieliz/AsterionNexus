@@ -37,6 +37,39 @@ JSON request. Methods have prefix `asterion.control.preference.v1.`.
   admitted here. Successful reply has `revision` and `eventId`. Stable replay
   returns without counting another observation; conflict requires resolving the
   actual overlapping scope, not retrying with a guessed newer revision.
+- `proposition`: `domain`, optional scoped `context`, `eventId`,
+  `facet: {role,key,value}`, `affirmed` (Boolean), `ownerConfirmed: true`,
+  original `observedAt`, `expectedAuthority`, and `expectedRevision`.
+  This is a confirmed nonnumerical owner stance or its explicit denial,
+  not a taste score or an execution instruction. For recipient-, task- or
+  project-specific preferences, preserve those dimensions in `context`;
+  never reinterpret a temporary assistant brief as a permanent workflow
+  preference. A narrower scope can override a broader one only where it
+  applies. Contradictory incomparable scopes return uncertainty rather than
+  an arbitrarily selected assertion. Reply includes `kind: "proposition"`,
+  `eventId`, `revision`, `knowledgeAuthority`, and `affirmed`.
+- `consumption_purpose`: `domain`, optional scoped `context`, `eventId`,
+  exact registered original `sha256`, `action` (`read`, `replay`, `return`,
+  `choose`, or `finish`), `purpose` (`personal-appreciation`, `inspection`,
+  `translation`, `reference`, `work-task`, or `other`), optional short `reason`,
+  `ownerConfirmed: true`, original `observedAt`, `expectedAuthority`, and
+  `expectedRevision`. Only a voluntary owner-confirmed report of this
+  deliberate action and its reason is admissible. A playback marker, a
+  reader offset, an external bookmark, mere ownership, or an agent's
+  own activity is not a report. Nexus independently resolves the retained
+  original descriptor; the source receipt establishes that identity, not
+  independently verified consumption. Existing reader and playback offsets
+  cannot prove intention or replay and may be copied to revised editions.
+  Reply has `kind: "consumption-purpose"`, `eventId`, `revision`,
+  `knowledgeAuthority`, `purpose`, `score: null` and
+  `corroboration: "owner-testimony-only"`. No purported device verification
+  or score is accepted in the request. A later correction in the same scope
+  supersedes the prior purpose; `retract` withdraws a prior Control-origin
+  report. `evidence` exposes scoped action, purpose, original reason and
+  source receipt. Only actual later independent owner ratings may qualify a
+  small positive adjustment to an otherwise supported forecast after a
+  confirmed appreciation report. Other purposes, repeat/copy counts and
+  absent ratings never become numeric labels or acquisition authority.
 - `work_assessment`: required `domain`, `workSha256s` (1–8 distinct
   exact registered original digests per call), `expectedAuthority` and
   `expectedRevision`, optional scoped `context`. Returns
@@ -84,6 +117,20 @@ JSON request. Methods have prefix `asterion.control.preference.v1.`.
   does not erase a completed presentation. The actual owner answer is submitted
   independently as a `statement`. A successful receipt returns `candidateId`
   and the current `revision`.
+
+Authoritative `snapshot`/`evidence`/`calibration` reads include `knowledgeAuthority`, `knowledgeSchema`
+(as currently selected, including signed unnumbered native
+`asterion.owner-conclusions.native/1` when available), evidence `revision`,
+and nullable `nativeKnowledgeRevision`. The same evidence authority survives
+legacy-to-native conclusion migration. A native package issue is selected only
+under its current evidence/dependency fence and authenticated readback. The
+separate evidence store retains exact observations, not duplicated in the native
+conclusion package. Numeric forecasts, ordinal ranking, and report calibration
+are derivative decisions, not changes to owner ratings. Do not equate native
+storage activation or a qualified model implementation with demonstrated
+personal prediction accuracy on a particular device. An implementation-generation
+change refreshes retained suggestion indexes without changing the owner evidence
+revision or asking the owner to rate originals again.
 
 Successful calls return `ok: true` and `result_json`; failures have `ok: false`
 and `reason` (`INVALID_REQUEST`, `OUT_OF_SCOPE`, `REVISION_CONFLICT`,
