@@ -319,11 +319,33 @@ internal object NexusOriginalInitiative {
         require(selected.getString("sha")==result.sha&&selected.getString("id")==result.id&&selected.getString("job")==jobId&&result.project==work.getString("project"))
         val (saved,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,result))
         require(saved==result);NexusIntegratedResults.verify(file,result,signal)
+        val native=NexusArtworkLibrary.review(c,result,signal).native
+        val variant=design.optString("designRole")=="source-conditioned-variant"
+        val actualCondition=observedCharacterCondition(c,design,request,native,signal)
+        if(variant&&actualCondition==null)return null
+        work.optJSONObject("characterProductionCondition")?.let{prior->require(actualCondition!=null&&p.same(prior,actualCondition))}
+        require(native.getString("originalInitiative")==workId&&native.getString("encodedSha256")==result.sha&&native.getString("executable")==result.producer)
+        val receiptFile=File(file.parentFile,"receipt.json")
+        val receiptSha=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(receiptFile.readBytes()))
+        val receipt=NexusIntegratedResults.evolutionReceipt(c,result.id,receiptSha,signal)
+        require(receipt.getJSONObject("nativeResult").getString("encodedSha256")==result.sha)
+        return p.copy(design).put("schema","nexus.original-character-design/1").put("work",workId)
+            .put("producer",result.producer).put("producerRevision",result.revision).put("profile",result.profile)
+            .put("outputId",result.id).put("outputFile",result.file).put("outputSha",result.sha).put("outputBytes",result.bytes)
+            .put("outputMime",result.mime).put("job",jobId).put("jobRequestDigest",jobId).put("nativeReceiptSha",receiptSha)
+            .put("designIntentSha",p.digest(design)).put("designBriefSha",p.digest(request.getString("originalBrief")))
+            .put("ownerAccepted",false).put("independentIdentityAccepted",false)
+            .also{receipt->actualCondition?.let{receipt.put("actualCondition",it)}}
+    }
+    /** A confirmed request alone does not establish visual conditioning.
+     * Use the same actual native source/appearance observation both before
+     * publication and when the finished design is recovered for Knowledge. */
+    private fun observedCharacterCondition(c:Context,design:JSONObject,request:JSONObject,native:JSONObject,signal:CancellationSignal):JSONObject?{
+        signal.throwIfCanceled()
         val pins=request.getJSONArray("knowledge")
         val characterPins=(0 until pins.length()).map(pins::getJSONObject).filter{
             NexusPrivateReviewSource.parse(c,Uri.parse(it.getString("uri"))).profile=="K01"
         }
-        val native=NexusArtworkLibrary.review(c,result,signal).native
         val variant=design.optString("designRole")=="source-conditioned-variant"
         var actualCondition:JSONObject?=null
         if(variant){
@@ -333,7 +355,7 @@ internal object NexusOriginalInitiative {
             fun exactPin(pin:JSONObject)=pin.getString("sha256")==binding.sha&&pin.getString("revision")==binding.revision&&
                 pin.getString("manifestChunk")==exact.getString("manifest")
             val prepared=native.optJSONArray("artworkKnowledgeEvidence")?:return null
-            require((0 until prepared.length()).map(prepared::getJSONObject).any(::exactPin))
+            if((0 until prepared.length()).map(prepared::getJSONObject).none(::exactPin))return null
             val direct=native.optJSONArray("artworkIdentityReferenceSources")?:JSONArray()
             val primarySha=design.getString("primaryOriginalSha")
             val used=(0 until direct.length()).map(direct::getJSONObject).firstOrNull{row->
@@ -356,18 +378,7 @@ internal object NexusOriginalInitiative {
                     .put("primaryObservedSha",primarySha).put("directPixelReference",false)
             }else return null
         }else require(characterPins.isEmpty())
-        require(native.getString("originalInitiative")==workId&&native.getString("encodedSha256")==result.sha&&native.getString("executable")==result.producer)
-        val receiptFile=File(file.parentFile,"receipt.json")
-        val receiptSha=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(receiptFile.readBytes()))
-        val receipt=NexusIntegratedResults.evolutionReceipt(c,result.id,receiptSha,signal)
-        require(receipt.getJSONObject("nativeResult").getString("encodedSha256")==result.sha)
-        return p.copy(design).put("schema","nexus.original-character-design/1").put("work",workId)
-            .put("producer",result.producer).put("producerRevision",result.revision).put("profile",result.profile)
-            .put("outputId",result.id).put("outputFile",result.file).put("outputSha",result.sha).put("outputBytes",result.bytes)
-            .put("outputMime",result.mime).put("job",jobId).put("jobRequestDigest",jobId).put("nativeReceiptSha",receiptSha)
-            .put("designIntentSha",p.digest(design)).put("designBriefSha",p.digest(request.getString("originalBrief")))
-            .put("ownerAccepted",false).put("independentIdentityAccepted",false)
-            .also{receipt->actualCondition?.let{receipt.put("actualCondition",it)}}
+        return actualCondition
     }
     private fun objectiveCurrent(c:Context,w:JSONObject):Boolean=
         !w.has("objective")||runCatching{
@@ -2508,6 +2519,31 @@ internal object NexusOriginalInitiative {
                         phase(c,w,"unfinished","Artwork did not prove actual selected source-composition registration; unqualified output retained privately")
                         return true
                     }
+                }
+                w.optJSONObject("characterDesign")?.takeIf{it.optString("designRole")=="source-conditioned-variant"}?.let{design->
+                    // It is not a new view if the producer returned the
+                    // exact earlier original. Do not publish duplicate
+                    // bytes or advertise that the Character was preserved.
+                    val primary=design.getString("primaryOriginalSha")
+                    val duplicate=if(saved.sha==primary)true else read(c){db->
+                        rows(db,"project=? AND phase='finished' AND id IN (SELECT work FROM design_offers)",arrayOf(w.getString("project"))).any{previous->
+                            previous.getString("id")!=w.getString("id")&&previous.optJSONObject("characterDesign")?.optString("identityKey")==design.getString("identityKey")&&
+                                previous.optJSONObject("result")?.optString("sha")==saved.sha
+                        }}
+                    val native=if(duplicate)null else NexusArtworkLibrary.review(c,saved,signal).native.also{actual->
+                        require(actual.getString("originalInitiative")==w.getString("id")&&actual.getString("encodedSha256")==saved.sha&&
+                            actual.getString("executable")==saved.producer)
+                    }
+                    val conditioned=if(native==null)null else observedCharacterCondition(c,design,job.getJSONObject("request"),native,signal)
+                    if(conditioned==null){
+                        w.put("result",output(saved).put("job",id))
+                        failure(c,w,if(duplicate)"original-character-variant-repeated-bytes"else "original-character-required-appearance-not-consumed",
+                            JSONObject().put("output",saved.sha).put("primary",primary).put("knowledge",design.getJSONObject("workingKnowledge")))
+                        phase(c,w,"unfinished",if(duplicate)"Native Character result repeated an earlier exact image; not a new view"
+                            else "Actual selected Character conditioning was not demonstrated; private candidate retained")
+                        return true
+                    }
+                    w.put("characterProductionCondition",conditioned);put(c,w)
                 }
                 NexusArtworkLibrary.publish(c,saved,signal).item
             }

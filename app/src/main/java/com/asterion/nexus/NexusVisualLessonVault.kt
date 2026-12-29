@@ -179,6 +179,34 @@ internal object NexusVisualLessonVault {
         signal.throwIfCanceled()
     }
 
+    /** Exact negative study commitments for reusable ordinary E08 models.
+     * This is the train-only case of enforceBoundaries: no held material is
+     * being enrolled here. Traverse the same actual acquisition/Review
+     * state and committed vault records once, not once per Library source.
+     * A caller may use this set only as exclusions, never as permission to
+     * acquire, process or disclose an unrelated original. */
+    internal fun ordinaryStudyExclusions(c:Context,signal:CancellationSignal):Set<String>{
+        val denied=hashSetOf<String>();val store=NexusIntegratedExecutables
+        for(mode in NexusVisualIntake.Profile.entries){
+            signal.throwIfCanceled()
+            store.acquisition(c,mode.code)?.let{acquired->
+                acquired.optString("visualScope").takeIf{it.isNotBlank()}?.let{raw->
+                    require(p.digest(raw)==acquired.getString("approvalBinding"))
+                    for(row in JSONObject(raw).getJSONArray("heldOut").rows()){
+                        denied.add(row.getString("sha256"));denied.addAll(row.getJSONArray("lineage").texts())
+                    }
+                }
+            }
+            store.imageReview(c,mode.code)?.let{suite->
+                denied.addAll(suite.optJSONArray("used")?.texts().orEmpty())
+                val cases=suite.getJSONArray("cases");require(suite.optInt("protectedCases") in 0..cases.length())
+                for(row in cases.rows())denied.add(row.getString("sha256"))
+            }
+        }
+        locked(c){dir->each(dir,signal){record->denied.addAll(record.getJSONArray("reserved").texts())}}
+        signal.throwIfCanceled();return denied.filterTo(hashSetOf(),p.sha::matches)
+    }
+
     private fun creator(c: Context, study: Set<String>, held: Set<String>, signal: CancellationSignal) {
         try {
             NexusCreatorPersonalVault.enforceBoundaries(c, study, held, signal)

@@ -149,6 +149,30 @@ internal object NexusCreatorPersonalVault {
         signal.throwIfCanceled()
     }
 
+    /** Same negative study boundary as enforceBoundaries(train, emptySet),
+     * but extracted once for dependency invalidation rather than testing
+     * every ordinary Library source separately. */
+    internal fun ordinaryStudyExclusions(c:Context,signal:CancellationSignal):Set<String>{
+        val denied=hashSetOf<String>()
+        fun add(rows:JSONArray?){if(rows!=null)for(i in 0 until rows.length()){
+            signal.throwIfCanceled();denied.add(rows.optString(i))
+        }}
+        NexusIntegratedExecutables.probeReview(c,"E09")?.let{suite->
+            add(suite.optJSONArray("used"));suite.optJSONObject(NexusCreatorReview.FIELD)?.let{
+                add(it.optJSONArray("consumerEvidence"));add(it.optJSONArray("competingEvidence"))
+            }
+            suite.optJSONArray("cases")?.let{cases->for(i in 0 until cases.length()){
+                signal.throwIfCanceled();val brief=cases.optJSONObject(i)?.optString("brief").orEmpty()
+                if(brief.isNotBlank())denied.add(NexusCorpusProtocol.digest(brief))
+            }}
+        }
+        locked(c){dir->Files.newDirectoryStream(dir.toPath()).use{paths->for(path in paths){
+            signal.throwIfCanceled();val name=path.fileName.toString()
+            if(name.endsWith(".json")||name.endsWith(".json.bak"))denied.add(open(dir,name.removeSuffix(".bak").removeSuffix(".json")).recipe.reserved)
+        }}}
+        signal.throwIfCanceled();return denied.filterTo(hashSetOf(),NexusCorpusProtocol.sha::matches)
+    }
+
     /** No document access or device prompt under these metadata locks. */
     fun retain(c:Context,row:Record,signal:CancellationSignal){
         val protection=p.digest("signed-creator-holdout:"+row.job+":"+p.digest(row.wire()))
