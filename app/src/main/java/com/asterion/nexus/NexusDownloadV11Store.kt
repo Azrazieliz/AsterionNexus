@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,14) {
+    context.applicationContext,"nexus-download-revision11.db",null,15) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -115,6 +115,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradeEpisodeRetirements(db)
         upgradePreferenceDependencies(db)
         upgradeExplorationChoices(db)
+        upgradeCatalogueLedger(db)
     }
     private fun upgradeV2(db:SQLiteDatabase){
         db.execSQL("ALTER TABLE positions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
@@ -229,7 +230,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..13&&newVersion==14){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..14&&newVersion==15){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -242,7 +243,38 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(oldVersion<=10)upgradeRetrievalElections(db)
         if(oldVersion<=11)upgradeEpisodeRetirements(db)
         if(oldVersion<=12)upgradePreferenceDependencies(db)
-        upgradeExplorationChoices(db)
+        if(oldVersion<=13)upgradeExplorationChoices(db)
+        upgradeCatalogueLedger(db)
+    }
+    private fun upgradeCatalogueLedger(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE catalogue_cursor_rows(epoch TEXT NOT NULL,kind TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,
+            sequence INTEGER NOT NULL,available_at INTEGER NOT NULL,PRIMARY KEY(epoch,kind,key)) WITHOUT ROWID""")
+        db.execSQL("CREATE INDEX catalogue_cursor_order ON catalogue_cursor_rows(epoch,kind,available_at,sequence,key)")
+        db.execSQL("""CREATE TABLE catalogue_cursor_refs(epoch TEXT NOT NULL,source_id TEXT NOT NULL,module TEXT NOT NULL,scope TEXT NOT NULL,
+            query TEXT NOT NULL,PRIMARY KEY(epoch,source_id,module,scope,query)) WITHOUT ROWID""")
+        db.execSQL("CREATE INDEX catalogue_cursor_position_ref ON catalogue_cursor_refs(source_id,module,scope,query)")
+        // Retain every existing cursor exactly, including a historical
+        // JSON state larger than Android's CursorWindow. Only legacy/other
+        // adapter strings use this chunk transport; the new adaptive ledger
+        // uses compact position cursors and independent incremental rows.
+        db.execSQL("ALTER TABLE positions ADD COLUMN cursor_chunked INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("""CREATE TABLE position_cursor_chunks(source_id TEXT NOT NULL,module TEXT NOT NULL,scope TEXT NOT NULL,
+            query TEXT NOT NULL,chunk INTEGER NOT NULL,body TEXT NOT NULL,
+            PRIMARY KEY(source_id,module,scope,query,chunk)) WITHOUT ROWID""")
+        val large=query(db,"SELECT source_id,module,scope,query,length(cursor) AS extent FROM positions WHERE length(cursor)>32768",emptyList()){
+            listOf(it.s("source_id"),it.s("module"),it.s("scope"),it.s("query")) to it.n("extent")
+        }
+        for((keys,extent) in large){
+            var start=1L;var index=0
+            while(start<=extent){
+                val piece=query(db,"SELECT substr(cursor,?,32768) AS piece FROM positions WHERE source_id=? AND module=? AND scope=? AND query=?",
+                    listOf(start.toString())+keys){it.s("piece")}.single()
+                db.insertOrThrow("position_cursor_chunks",null,values("source_id" to keys[0],"module" to keys[1],"scope" to keys[2],
+                    "query" to keys[3],"chunk" to index++,"body" to piece))
+                start+=32768L
+            }
+            db.update("positions",values("cursor" to null,"cursor_chunked" to true),"source_id=? AND module=? AND scope=? AND query=?",keys.toTypedArray())
+        }
     }
     private fun upgradeExplorationChoices(db:SQLiteDatabase){
         // A discovery hit/metadata flag is not an acquisition grant. This
@@ -316,20 +348,17 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 // Atomically fence every previously issued position, including
                 // user searches and objectives. Preserve unaffected progress
                 // on pause/resume rather than starting the archive again.
-                val rows=query(db,"SELECT scope,query,cursor,complete,generation FROM positions WHERE source_id=? AND module=?",
-                    listOf(source.id,source.module)){c->
-                    Triple(Scope.valueOf(c.s("scope")),c.s("query"),
-                        Position(c.optional("cursor"),c.b("complete"),generation=c.n("generation")))
-                }
-                for((scope,term,old) in rows){
+                val rows=query(db,"SELECT scope,query FROM positions WHERE source_id=? AND module=?",
+                    listOf(source.id,source.module)){c->Scope.valueOf(c.s("scope")) to c.s("query")}
+                for((scope,term) in rows){
+                    val old=position(db,source.id,source.module,scope,term)
                     val retained=if(!changed||term.startsWith("legacy-catalogue:"))old.cursor
                         else if(scope==Scope.HISTORY&&term.isEmpty())
                             NexusDownloadV11SourceFrontier.retainedHistory(prior,source,old.cursor,old.complete)
                         else null
                     val complete=old.complete&&(!changed||term.startsWith("legacy-catalogue:"))
-                    db.update("positions",values("cursor" to retained,"complete" to complete,
-                        "updated" to System.currentTimeMillis(),"generation" to Math.addExact(old.generation,1)),
-                        "source_id=? AND module=? AND scope=? AND query=?",arrayOf(source.id,source.module,scope.name,term))
+                    writePosition(db,source.id,source.module,scope,term,
+                        Position(retained,complete,System.currentTimeMillis(),Math.addExact(old.generation,1)),old.cursor)
                 }
                 if(changed)invalidateStorageDecision(db,source.id,source.module)
             }
@@ -350,11 +379,29 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         "SELECT * FROM sources"+(if(module==null)""else " WHERE module=?")+" ORDER BY title,id",
         listOfNotNull(module),::source).filterNot{json(it.metadata).optBoolean("transient")}
     fun source(id:String,module:String):Source?=source(readableDatabase,id,module)
-    private fun position(db:SQLiteDatabase,sourceId:String,module:String,scope:Scope,term:String?):Position=
-        query(db,"SELECT cursor,complete,updated,generation FROM positions WHERE source_id=? AND module=? AND scope=? AND query=?",
-            listOf(sourceId,module,scope.name,term.orEmpty())){
-            Position(it.optional("cursor"),it.b("complete"),it.n("updated"),it.n("generation"))
-        }.singleOrNull()?:Position(null,false)
+    private fun position(db:SQLiteDatabase,sourceId:String,module:String,scope:Scope,term:String?):Position{
+        // One SELECT snapshot binds chunk rows to the same position; a
+        // concurrent reset cannot mix an old pointer with a new cursor.
+        val keys=listOf(sourceId,module,scope.name,term.orEmpty())
+        var result:Position?=null
+        var fragments:StringBuilder?=null
+        var expectedChunk=0
+        db.rawQuery("""SELECT p.cursor,p.cursor_chunked,p.complete,p.updated,p.generation,c.chunk,c.body
+            FROM positions p LEFT JOIN position_cursor_chunks c ON p.cursor_chunked=1 AND c.source_id=p.source_id AND
+                c.module=p.module AND c.scope=p.scope AND c.query=p.query WHERE p.source_id=? AND p.module=? AND p.scope=? AND p.query=?
+            ORDER BY c.chunk""", keys.toTypedArray()).use{row->
+            while(row.moveToNext()){
+                if(result==null)result=Position(row.optional("cursor"),row.b("complete"),row.n("updated"),row.n("generation"))
+                if(row.b("cursor_chunked")){
+                    if(fragments==null)fragments=StringBuilder()
+                    require(!row.isNull(row.getColumnIndexOrThrow("chunk"))&&row.n("chunk")==expectedChunk++.toLong()){"Catalogue cursor chunks are incomplete"}
+                    fragments!!.append(row.s("body"))
+                }
+            }
+        }
+        val value=result?:return Position(null,false)
+        return if(fragments!=null)value.copy(cursor=fragments.toString())else value
+    }
     fun position(sourceId:String,module:String,scope:Scope,query:String?=null):Position=
         position(readableDatabase,sourceId,module,scope,query)
     /** Reopen exactly one discovery frontier, preserving catalogue, owned
@@ -366,13 +413,70 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val old=position(db,sourceId,module,scope,query)
         if(scope==Scope.HISTORY)invalidateStorageDecision(db,sourceId,module)
         val next=Position(null,false,System.currentTimeMillis(),Math.addExact(old.generation,1))
-        writePosition(db,sourceId,module,scope,query,next)
+        writePosition(db,sourceId,module,scope,query,next,old.cursor)
         return next
     }
-    private fun writePosition(db:SQLiteDatabase,sourceId:String,module:String,scope:Scope,query:String?,next:Position){
+    private fun cursorEpochs(cursor:String?):Set<String>{
+        val row=cursor?.let{runCatching{JSONObject(it)}.getOrNull()}?:return emptySet()
+        val own=row.optString("ledgerEpoch").takeIf{it.matches(Regex("[0-9a-f]{64}"))}
+        val sections=row.optJSONObject("sections")
+        return setOfNotNull(own)+(sections?.keys()?.asSequence()?.flatMap{
+            cursorEpochs(sections.optJSONObject(it)?.optString("cursor")).asSequence()
+        }?.toSet()?:emptySet())
+    }
+    private fun writePosition(db:SQLiteDatabase,sourceId:String,module:String,scope:Scope,query:String?,next:Position,previous:String?=null){
+        val keys=arrayOf(sourceId,module,scope.name,query.orEmpty())
+        val where="source_id=? AND module=? AND scope=? AND query=?"
+        // Some exact related-work positions have a second durable marker.
+        // Never retire an epoch while another position still references it.
+        val before=cursorEpochs(previous);val after=cursorEpochs(next.cursor)
+        for(epoch in after-before)db.insertWithOnConflict("catalogue_cursor_refs",null,values("epoch" to epoch,
+            "source_id" to sourceId,"module" to module,"scope" to scope.name,"query" to query.orEmpty()),SQLiteDatabase.CONFLICT_IGNORE)
+        for(epoch in before-after){
+            db.delete("catalogue_cursor_refs","epoch=? AND "+where,arrayOf(epoch)+keys)
+            db.execSQL("DELETE FROM catalogue_cursor_rows WHERE epoch=? AND NOT EXISTS(SELECT 1 FROM catalogue_cursor_refs WHERE epoch=?)",arrayOf(epoch,epoch))
+        }
+        if(previous==next.cursor&&this.query(db,"SELECT 1 AS exists_row FROM positions WHERE "+where,keys.toList()){it.n("exists_row")}.isNotEmpty()){
+            // A lease re-materialization or pause may only change generation
+            // and flags; never rewrite every old cursor chunk for that.
+            db.update("positions",values("complete" to next.complete,"updated" to next.updated,"generation" to next.generation),where,keys)
+            return
+        }
+        db.delete("position_cursor_chunks",where,keys)
+        val cursor=next.cursor
+        var encoded=cursor
+        var chunked=false
+        if(cursor!=null&&cursor.length>32768){
+            var start=0;var index=0
+            while(start<cursor.length){
+                var end=minOf(cursor.length,start+32768)
+                if(end<cursor.length&&Character.isHighSurrogate(cursor[end-1]))end--
+                db.insertOrThrow("position_cursor_chunks",null,values("source_id" to sourceId,"module" to module,"scope" to scope.name,
+                    "query" to query.orEmpty(),"chunk" to index++,"body" to cursor.substring(start,end)))
+                start=end
+            }
+            encoded=null;chunked=true
+        }
         db.insertWithOnConflict("positions",null,values("source_id" to sourceId,"module" to module,"scope" to scope.name,
-            "query" to query.orEmpty(),"cursor" to next.cursor,"complete" to next.complete,"updated" to next.updated,
+            "query" to query.orEmpty(),"cursor" to encoded,"cursor_chunked" to chunked,"complete" to next.complete,"updated" to next.updated,
             "generation" to next.generation),SQLiteDatabase.CONFLICT_REPLACE)
+    }
+    internal fun catalogueRow(epoch:String,kind:String,key:String):NexusDownloadV11Contract.LedgerRow?=query(readableDatabase,
+        "SELECT kind,key,value,sequence,available_at FROM catalogue_cursor_rows WHERE epoch=? AND kind=? AND key=?",listOf(epoch,kind,key)){
+            NexusDownloadV11Contract.LedgerRow(it.s("kind"),it.s("key"),it.s("value"),it.n("sequence"),it.n("available_at"))
+        }.singleOrNull()
+    internal fun catalogueRows(epoch:String,kind:String,limit:Int):List<NexusDownloadV11Contract.LedgerRow> = query(readableDatabase,
+        "SELECT kind,key,value,sequence,available_at FROM catalogue_cursor_rows WHERE epoch=? AND kind=? AND available_at<=? ORDER BY available_at,sequence,key LIMIT ?",
+        listOf(epoch,kind,System.currentTimeMillis().toString(),limit.toString())){NexusDownloadV11Contract.LedgerRow(it.s("kind"),it.s("key"),it.s("value"),it.n("sequence"),it.n("available_at"))}
+    private fun applyLedger(db:SQLiteDatabase,page:Page){
+        val retained=cursorEpochs(page.nextCursor)
+        for(change in page.ledger){
+            require(change.epoch.matches(Regex("[0-9a-f]{64}")))
+            if(change.epoch !in retained)continue
+            for(row in change.removed)db.delete("catalogue_cursor_rows","epoch=? AND kind=? AND key=?",arrayOf(change.epoch,row.kind,row.key))
+            for(row in change.rows)db.insertWithOnConflict("catalogue_cursor_rows",null,values("epoch" to change.epoch,"kind" to row.kind,
+                "key" to row.key,"value" to row.value,"sequence" to row.sequence,"available_at" to row.availableAt),SQLiteDatabase.CONFLICT_REPLACE)
+        }
     }
     /** Snapshot the exact queued registration and position atomically. Even
      * a never-started position is materialized here so a subsequent edit
@@ -384,7 +488,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             if(!refreshComplete)return@tx null
             resetPosition(db,captured.id,captured.module,scope,query)
         }else{
-            writePosition(db,captured.id,captured.module,scope,query,prior)
+            writePosition(db,captured.id,captured.module,scope,query,prior,prior.cursor)
             prior
         }
     }
@@ -442,9 +546,10 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         }
         tx{db->
             current(db)
-            db.insertWithOnConflict("positions",null,values("source_id" to source.id,"module" to source.module,"scope" to scope.name,
-                "query" to query.orEmpty(),"cursor" to page.nextCursor,"complete" to page.complete,"updated" to System.currentTimeMillis(),
-                "generation" to Math.addExact(generation,1)),SQLiteDatabase.CONFLICT_REPLACE)
+            val previous=position(db,source.id,source.module,scope,query).cursor
+            applyLedger(db,page)
+            writePosition(db,source.id,source.module,scope,query,
+                Position(page.nextCursor,page.complete,System.currentTimeMillis(),Math.addExact(generation,1)),previous)
         }
     }
 
@@ -2677,9 +2782,9 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             db.delete("objective_works","objective_id=?",arrayOf(objective.id))
             // The edit also invalidates its old discovery frontier, not the
             // other source schedules or catalogue evidence.
-            db.execSQL("""UPDATE positions SET cursor=NULL,complete=0,generation=generation+1,updated=?
-                WHERE scope='OBJECTIVE' AND module=? AND (query=? OR query=?)""",
-                arrayOf(System.currentTimeMillis(),old!!.module,old.id,old.subject))
+            val reset=query(db,"SELECT source_id,query FROM positions WHERE scope='OBJECTIVE' AND module=? AND (query=? OR query=?)",
+                listOf(old!!.module,old.id,old.subject)){it.s("source_id") to it.s("query")}
+            for((sourceId,term) in reset)resetPosition(db,sourceId,old.module,Scope.OBJECTIVE,term)
             affected.forEach{fenceObjectiveClaims(db,it)}
         }
     }

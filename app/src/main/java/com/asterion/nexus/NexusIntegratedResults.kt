@@ -73,6 +73,7 @@ internal object NexusIntegratedResults {
         var knowledgeBytes=0L
             private set
         private var ceiling=Long.MAX_VALUE
+        private val chargedProposals=HashMap<String,Long>()
         fun remaining(c:Context,pin:NexusPrivateReviewSource.Binding,durableReferences:Boolean=false):Long{
             require(pin==owner&&pin.kind=="integrated")
             require(!durableReferences||pin.profile=="E09"&&reviewedStudy==null&&signedIdentification==null)
@@ -82,9 +83,15 @@ internal object NexusIntegratedResults {
             require(knowledgeBytes<=ceiling)
             return ceiling-knowledgeBytes
         }
-        fun charge(c:Context,pin:NexusPrivateReviewSource.Binding,bytes:Long,durableReferences:Boolean=false){
-            require(pin.profile=="E09"&&bytes in 1..remaining(c,pin,durableReferences))
-            knowledgeBytes+=bytes
+        fun charge(c:Context,pin:NexusPrivateReviewSource.Binding,bytes:Long,durableReferences:Boolean=false,proposalKey:String?=null){
+            require(pin==owner&&pin.profile=="E09"&&bytes>0)
+            proposalKey?.let{key->
+                require(p.sha.matches(key)&&!durableReferences)
+                chargedProposals[key]?.let{already->require(already==bytes);return}
+            }
+            require(bytes<=remaining(c,pin,durableReferences))
+            knowledgeBytes=Math.addExact(knowledgeBytes,bytes)
+            proposalKey?.let{chargedProposals[it]=bytes}
         }
     }
     private fun room(dir:File,bytes:Long){
@@ -142,7 +149,8 @@ internal object NexusIntegratedResults {
                               delivery:Delivery,geometry:NexusGeometryRetained.Proof?=null,
                               observedGeometry:((JSONObject,File,JSONObject)->Unit)?=null){
         signal.throwIfCanceled()
-        require(pin.kind=="integrated"&&pin.profile in NexusIntegratedExecutables.profiles&&raw.length<=METADATA&&p.utf8(raw).size<=METADATA)
+        require(pin.kind=="integrated"&&pin.profile in NexusIntegratedExecutables.profiles&&
+            NexusJournalWire.admitLocal(NexusJournalWire.utf8Extent(raw,signal::throwIfCanceled)))
         val output=JSONObject(raw)
         val id=delivery.outputId
         val maximum=delivery.remaining(c,pin)
@@ -153,9 +161,17 @@ internal object NexusIntegratedResults {
         val files=JSONArray()
         val created=System.currentTimeMillis()
         var left=maximum
+        // The native reply is presently a JNI string. Admit the actual
+        // resident descriptor and charge every retained file/span row
+        // against current heap headroom, not a result-count quota.
+        val metadataRoom=NexusJournalWire.residentLimit(8).toLong()
+        var metadataHeld=0L
+        fun accountMetadata(row:JSONObject){
+            metadataHeld=Math.addExact(metadataHeld,Math.addExact(NexusJournalWire.utf8Extent(row.toString()),256L))
+            require(metadataHeld<=metadataRoom){"Insufficient working memory for the exact result index"}
+        }
         fun save(name:String,mime:String,expected:String?,extent:Long?,privateFilename:String?=null,write:((ByteArray)->Unit)->Unit):JSONObject{
             signal.throwIfCanceled()
-            require(files.length()<256){"Too many outputs in the native transaction"}
             if(extent!=null){
                 require(extent in 1..left){"The edition's output allowance cannot retain this result"}
                 room(directory,extent)
@@ -188,12 +204,11 @@ internal object NexusIntegratedResults {
                 "Generated result bytes differ from the native receipt"
             }
             return JSONObject().put("name",name).put("mime",mime).put("file",filename)
-                .put("bytes",written).put("sha256",digest).also{if(privateFilename==null)files.put(it)}
+                .put("bytes",written).put("sha256",digest).also{if(privateFilename==null){accountMetadata(it);files.put(it)}}
         }
         var geometryState:JSONObject?=null
         try{
             val artifacts=output.optJSONArray("artifacts")
-            require((artifacts?.length()?:0)<=256)
             for(i in 0 until (artifacts?.length()?:0)){
                 val artifact=checkNotNull(artifacts).getJSONObject(i)
                 val owner=artifact.getString("namespace");val revision=artifact.getString("revision")
@@ -222,7 +237,6 @@ internal object NexusIntegratedResults {
             }
             if(pin.profile=="E07"){
                 val values=output.optJSONArray("values")
-                require((values?.length()?:0)<=256)
                 for(i in 0 until (values?.length()?:0)){
                     val text=values?.getJSONObject(i)?.optJSONObject("value")?.opt("text") as? String?:continue
                     if(text.isEmpty())continue
@@ -232,7 +246,7 @@ internal object NexusIntegratedResults {
             }
             if(files.length()==0&&pin.profile in setOf("E08","E09")&&
                 (output.optJSONArray("objects")?.length()?:0)>0){
-                val handles=output.getJSONArray("objects");require(handles.length()<=256)
+                val handles=output.getJSONArray("objects")
                 // One pinned semantic record at a time; no DOM for the whole
                 // result. Preserve exact native number literals and the same
                 // exported schema. Offsets refer to UTF-8 bytes, not chars.
@@ -259,7 +273,7 @@ internal object NexusIntegratedResults {
                             .put("revision",handle.getString("revision")).put("limit",1)
                         for(flag in listOf("hostView","outputView"))if(handle.has(flag))query.put(flag,handle.get(flag))
                         val response=native.request(query.toString())
-                        require(response.length<=METADATA){"One native observation exceeds the review window"}
+                        require(NexusJournalWire.admitLocal(NexusJournalWire.utf8Extent(response,signal::throwIfCanceled))){"Insufficient memory for this exact native observation"}
                         val rows=Json.parseToJsonElement(response).jsonObject["records"] as? JsonArray
                             ?:error("Native output records unavailable")
                         val actual=rows.singleOrNull()?:error("Native output has no exact semantic record")
@@ -289,11 +303,12 @@ internal object NexusIntegratedResults {
                             }
                         }
                         val bytes=p.utf8(actual.toString())
-                        require(bytes.size<=METADATA){"One native observation exceeds the review window"}
+                        require(NexusJournalWire.admitLocal(bytes.size.toLong())){"Insufficient memory for this exact native observation"}
                         if(i!=0){emit(p.utf8(","));offset++}
                         emit(bytes)
-                        spans.put(JSONObject().put("offset",offset).put("bytes",bytes.size)
-                            .put("sha256",p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))))
+                        val span=JSONObject().put("offset",offset).put("bytes",bytes.size)
+                            .put("sha256",p.hex(MessageDigest.getInstance("SHA-256").digest(bytes)))
+                        accountMetadata(span);spans.put(span)
                         offset+=bytes.size
                     }
                     emit(p.utf8("]}"))
@@ -355,14 +370,16 @@ internal object NexusIntegratedResults {
                     .put("maximum",maximum).put("written",maximum-left).put("knowledgeBytes",delivery.knowledgeBytes))
                 .put("qualityAccepted",false).put("knowledgeFile",false)
             if(geometryState!=null)receipt.put("geometryNativeState",geometryState)
-            if(pin.profile=="E09")receipt.put("resultSha256",p.digest(raw))
+            if(pin.profile=="E09")receipt.put("resultSha256",NexusJournalWire.utf8Digest(raw,signal::throwIfCanceled))
             delivery.signedIdentification?.let{task->
                 require(pin.profile=="E08"&&primary!=null&&primary.sha==task.original.sha&&
                     pin.sha==task.receiverSha&&delivery.project.orEmpty()==task.project)
                 task.checkTime()
                 receipt.put("signedIdentification",task.receipt())
             }
-            val bytes=p.utf8(receipt.toString());require(bytes.size<=8*1024*1024)
+            val receiptWire=receipt.toString()
+            require(NexusJournalWire.admitLocal(NexusJournalWire.utf8Extent(receiptWire,signal::throwIfCanceled)))
+            val bytes=p.utf8(receiptWire)
             signal.throwIfCanceled()
             if(delivery.signedIdentification!=null){
                 delivery.checkSignedIdentification()
@@ -397,11 +414,11 @@ internal object NexusIntegratedResults {
             check()
             require(page in 0 until count&&source.length()==size)
             if(spans==null){
-                require(size in 1..METADATA)
+                require(NexusJournalWire.admitLocal(size))
                 return Verified(JSONObject(source.readText()).getJSONArray("records"),null).also{check()}
             }
             val span=spans.getJSONObject(page)
-            val n=p.integer(span,"bytes",1,METADATA)
+            val n=p.integer(span,"bytes",1,size).also{require(NexusJournalWire.admitLocal(it))}
             val start=p.integer(span,"offset",1,size-n)
             val bytes=ByteArray(n.toInt())
             java.io.RandomAccessFile(source,"r").use{file->
@@ -451,7 +468,7 @@ internal object NexusIntegratedResults {
         require(current==saved)
         verify(source,saved,signal)
         val meta=File(source.parentFile,"receipt.json")
-        require(meta.isFile&&meta.canonicalFile==meta&&meta.length() in 1..METADATA)
+        require(meta.isFile&&meta.canonicalFile==meta&&NexusJournalWire.admitLocal(meta.length()))
         val receipt=JSONObject(meta.readText())
         val files=receipt.getJSONArray("files")
         val file=(0 until files.length()).map(files::getJSONObject).single{it.getString("file")==saved.file}
@@ -459,7 +476,7 @@ internal object NexusIntegratedResults {
         val spans=file.optJSONArray("recordSpans")
         val native=receipt.getJSONObject("nativeResult")
         val handles=native.optJSONArray("objects")
-        if(spans!=null)require(spans.length() in 1..256&&spans.length()==handles?.length())
+        if(spans!=null)require(spans.length()>0&&spans.length()==handles?.length())
         val primary=if(saved.profile=="E08")NexusIdentificationRetained.primary(native,saved.namespace,saved.revision)else null
         require(primary==null||spans!=null&&primary.page in 0 until spans.length())
         val creator=if(saved.profile=="E09")NexusCreatorRetained.primary(native,saved.namespace,saved.revision)else null
@@ -509,7 +526,7 @@ internal object NexusIntegratedResults {
                 .put("classification",JSONObject.NULL).put("canonicalWrite",false).put("provenance",provenance)
             val bytes=p.utf8(JSONObject().put("schema","nexus.retained-semantic-output/1")
                 .put("records",JSONArray().put(observation)).toString())
-            require(bytes.size.toLong()<=minOf(METADATA,grant(c,pin)))
+            require(NexusJournalWire.admitLocal(bytes.size.toLong())&&bytes.size.toLong()<=grant(c,pin))
             tmp.writeBytes(bytes)
             retainStream(c,pin,tmp,p.copy(provenance).put("executable",pin.sha),"json","application/json","Foreground mask · no identification",signal,project=project)
         }finally{tmp.delete()}
@@ -572,7 +589,7 @@ internal object NexusIntegratedResults {
         val sha=record.getString("encodedSha256")
         if(directory.exists()){
             val meta=File(directory,"receipt.json")
-            require(meta.canonicalFile==meta&&meta.isFile&&meta.length() in 1..METADATA)
+            require(meta.canonicalFile==meta&&meta.isFile&&NexusJournalWire.admitLocal(meta.length()))
             val receipt=JSONObject(meta.readText())
             require(p.same(receipt.getJSONObject("nativeResult"),record))
             val expected=readFiles(receipt,id).single()
@@ -745,7 +762,7 @@ internal object NexusIntegratedResults {
 
     private fun surfaceReceipt(directory:File,work:NexusSurfacePublication.Work,maximum:Long):Saved{
         val meta=File(directory,"receipt.json")
-        require(directory.canonicalFile==directory&&meta.canonicalFile==meta&&meta.isFile&&meta.length() in 1..METADATA)
+        require(directory.canonicalFile==directory&&meta.canonicalFile==meta&&meta.isFile&&NexusJournalWire.admitLocal(meta.length()))
         val row=JSONObject(meta.readText())
         NexusSurfacePublication.receipt(work,row,maximum)
         return readFiles(row,work.id).single()
@@ -886,7 +903,7 @@ internal object NexusIntegratedResults {
                                     plan:String,id:String):NexusAnimationResult{
         val directory=File(root(c),id)
         val meta=File(directory,"receipt.json")
-        require(meta.isFile&&meta.canonicalFile==meta&&meta.length() in 1..METADATA)
+        require(meta.isFile&&meta.canonicalFile==meta&&NexusJournalWire.admitLocal(meta.length()))
         val row=JSONObject(meta.readText())
         require(row.getString("schema")=="nexus.generated-content/1"&&row.getString("id")==id&&
             row.getString("profile")=="E04"&&row.getString("namespace")==pin.namespace&&
@@ -953,7 +970,7 @@ internal object NexusIntegratedResults {
         require(directory.canonicalFile==directory)
         if(!directory.exists())return null
         val meta=File(directory,"receipt.json")
-        require(directory.isDirectory&&meta.canonicalFile==meta&&meta.isFile&&meta.length() in 1..METADATA)
+        require(directory.isDirectory&&meta.canonicalFile==meta&&meta.isFile&&NexusJournalWire.admitLocal(meta.length()))
         val receipt=JSONObject(meta.readText())
         val result=receipt.getJSONObject("nativeResult")
         val artifact=readFiles(receipt,id).single()
@@ -987,7 +1004,7 @@ internal object NexusIntegratedResults {
         val sha=record.getString("literalSha256")
         if(directory.exists()){
             val meta=File(directory,"receipt.json")
-            require(meta.canonicalFile==meta&&meta.isFile&&meta.length() in 1..METADATA)
+            require(meta.canonicalFile==meta&&meta.isFile&&NexusJournalWire.admitLocal(meta.length()))
             val receipt=JSONObject(meta.readText())
             require(p.same(receipt.getJSONObject("nativeResult"),record))
             val artifact=readFiles(receipt,id).single()
@@ -1013,7 +1030,7 @@ internal object NexusIntegratedResults {
             .put("nativeResult",record).put("qualityAccepted",false).put("knowledgeFile",false)
         val bytes=p.utf8(receipt.toString())
         if(pin.profile in setOf("E05","E06"))require(NexusJournalWire.admitLocal(bytes.size.toLong()))
-        else require(bytes.size<=8*1024*1024)
+        else require(NexusJournalWire.admitLocal(bytes.size.toLong()))
         publish(c,dir,id,bytes){if(pin.profile in setOf("E05","E06"))NexusSoundLibrary.markPending(c,receipt)
             if(pin.profile=="E07")NexusWritingLibrary.markPending(c,receipt)}
     }
@@ -1033,7 +1050,7 @@ internal object NexusIntegratedResults {
         val directory=File(root(c),id)
         if(directory.exists()){
             val meta=File(directory,"receipt.json")
-            require(meta.canonicalFile==meta&&meta.isFile&&meta.length() in 1..METADATA)
+            require(meta.canonicalFile==meta&&meta.isFile&&NexusJournalWire.admitLocal(meta.length()))
             val receipt=JSONObject(meta.readText())
             val previous=receipt.getJSONObject("nativeResult")
             val comparable=if(pin.profile=="E04"&&!previous.has("encodedApngSha256"))p.copy(record).apply{remove("encodedApngSha256")}else record
@@ -1204,7 +1221,7 @@ internal object NexusIntegratedResults {
                 native.getString("project") else null
         }else null
         val files=row.getJSONArray("files")
-        require(files.length() in 1..256)
+        require(files.length()>0)
         val seen=hashSetOf<String>()
         return (0 until files.length()).map{index->
             val f=files.getJSONObject(index)
@@ -1269,7 +1286,7 @@ internal object NexusIntegratedResults {
                 val row=JSONObject(receipt.readText())
                 require(row.getString("schema")=="nexus.generated-content/1"&&row.getString("id")==id&&
                     row.getString("profile") in NexusIntegratedExecutables.profiles)
-                val files=row.getJSONArray("files");require(files.length() in 1..256)
+                val files=row.getJSONArray("files");require(files.length()>0)
                 val native=row.optJSONObject("nativeResult")
                 if(row.getString("profile")=="E03"&&native?.has("surfaceWork")==true){
                     val pin=NexusIntegratedExecutables.retainedBinding(c,"E03",row.getString("executableSha256"))

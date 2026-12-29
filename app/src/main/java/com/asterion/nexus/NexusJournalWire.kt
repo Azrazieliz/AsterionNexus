@@ -91,6 +91,39 @@ internal object NexusJournalWire {
         return minOf(Int.MAX_VALUE.toLong(),free/copies).takeIf{it>0}?.toInt()
             ?:throw NexusResidentBudget.MemoryPressure()
     }
+    /** Count the actual UTF-8 wire without first allocating a second copy
+     * of a potentially large native result. JNI/native strings are valid
+     * Unicode; reject a malformed surrogate instead of changing its pin. */
+    fun utf8Extent(text:String,check:()->Unit={}):Long{
+        var bytes=0L;var i=0
+        while(i<text.length){
+            if(i%4096==0)check()
+            val ch=text[i++]
+            val n=when{
+                ch.code<0x80->1
+                ch.code<0x800->2
+                Character.isHighSurrogate(ch)->{
+                    require(i<text.length&&Character.isLowSurrogate(text[i]))
+                    i++;4
+                }
+                else->{require(!Character.isLowSurrogate(ch));3}
+            }
+            bytes=Math.addExact(bytes,n.toLong())
+        }
+        check();return bytes
+    }
+    fun utf8Digest(text:String,check:()->Unit={}):String{
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        var at=0
+        while(at<text.length){
+            check();var end=minOf(text.length.toLong(),at.toLong()+8192L).toInt()
+            if(end<text.length&&Character.isHighSurrogate(text[end-1]))end--
+            val part=text.substring(at,end)
+            utf8Extent(part,check)
+            digest.update(NexusCorpusProtocol.utf8(part));at=end
+        }
+        check();return NexusCorpusProtocol.hex(digest.digest())
+    }
     fun admitLocal(bytes:Long,copies:Int=8):Boolean{
         if(bytes<=0||bytes>Int.MAX_VALUE)return false
         admit(bytes.toInt(),Int.MAX_VALUE,copies)

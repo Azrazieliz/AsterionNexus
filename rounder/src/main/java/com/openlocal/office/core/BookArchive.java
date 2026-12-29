@@ -249,6 +249,21 @@ public final class BookArchive implements Closeable {
             .put("base",assetUrl(c.name)).put("fixed_layout",c.fixed)
             .put("html",new String(data,StandardCharsets.UTF_8));
     }
+    /** Open the actual spine member without allocating its decoded body.
+     * SeekableZip owns the declared expansion/CRC validation. Consumers
+     * must read through EOF, and close the returned independent descriptor. */
+    public InputStream chapterStream(int index) throws IOException {
+        if(index<0||index>=chapters.size())throw new IOException("Chapter index out of range");
+        ZipEntry entry=zip.getEntry(chapters.get(index).name);
+        if(entry==null||entry.isDirectory())throw new IOException("Missing chapter member");
+        return zip.getInputStream(entry);
+    }
+    public long chapterBytes(int index) throws IOException {
+        if(index<0||index>=chapters.size())throw new IOException("Chapter index out of range");
+        ZipEntry entry=zip.getEntry(chapters.get(index).name);
+        if(entry==null||entry.getSize()<0)throw new IOException("Missing chapter extent");
+        return entry.getSize();
+    }
     /** Exact member identity, not a TOC label or a positional guess. */
     public String chapterMember(int index){
         return index>=0&&index<chapters.size()?chapters.get(index).name:null;

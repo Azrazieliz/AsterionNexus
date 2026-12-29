@@ -47,5 +47,48 @@ internal object NexusDownloadV11SourceFrontierFixture {
             check(runCatching{db.recordPage(expanded,Scope.OBJECTIVE,"neutral",Page(emptyList(),null,true),old.generation)}.isFailure)
             check(db.position(first.id,first.module,Scope.HISTORY).complete)
         }
+        verifyPagedLedger(context)
+    }
+    private fun verifyPagedLedger(context:Context){
+        val source=Source("neutral-paged-ledger-fixture","https://publisher.example.org/","Neutral ledger","Books")
+        val key=Scope.HISTORY
+        NexusDownloadV11Store(context).use{db->
+            db.putSource(source)
+            val first=checkNotNull(db.beginRegisteredPosition(source,key,null,false))
+            val old=JSONObject().put("binding","fixture").put("next","https://publisher.example.org/page/2")
+                .put("observedWorks",JSONArray(listOf("a","b"))).put("pending",JSONArray(listOf(
+                    JSONObject().put("url","a"),JSONObject().put("url","b"))))
+            NexusDownloadV11CatalogueLedger(context,old){it.getString("url")}.use{ledger->
+                val epoch=ledger.epoch
+                check(ledger.observedCount==2L&&ledger.pendingCount==2L)
+                val delta=ledger.finish()
+                val page=Page(emptyList(),old.toString(),false,listOf(delta))
+                db.recordPage(source,key,null,page,first.generation)
+                check(!JSONObject(checkNotNull(db.position(source.id,source.module,key).cursor)).has("pending"))
+                check(db.catalogueRow(epoch,"observedWorks","a")!=null)
+                val position=db.position(source.id,source.module,key)
+                val state=JSONObject(checkNotNull(position.cursor))
+                NexusDownloadV11CatalogueLedger(context,state){it.getString("url")}.use{resumed->
+                    check(resumed.firstPending()?.getString("url")=="a")
+                    check(resumed.removePending("a"))
+                    resumed.remember("resolvedCards","a")
+                    val delta=resumed.finish()
+                    db.recordPage(source,key,null,Page(emptyList(),state.toString(),false,listOf(delta)),position.generation)
+                }
+                check(db.catalogueRow(epoch,"pending","a")==null&&db.catalogueRow(epoch,"pending","b")!=null)
+                check(db.catalogueRow(epoch,"resolvedCards","a")!=null)
+                check(runCatching{db.recordPage(source,key,null,page,first.generation)}.isFailure)
+                db.resetPosition(source.id,source.module,key)
+                check(db.catalogueRow(epoch,"pending","b")==null)
+            }
+            // Existing non-adaptive cursor protocols retain exact text even
+            // beyond one SQLite CursorWindow row, including surrogate pairs.
+            val oversized="opaque-"+("😀a".repeat(90_000))
+            val position=checkNotNull(db.beginRegisteredPosition(source,Scope.SEARCH,"large",false))
+            db.recordPage(source,Scope.SEARCH,"large",Page(emptyList(),oversized,false),position.generation)
+            check(db.position(source.id,source.module,Scope.SEARCH,"large").cursor==oversized)
+            db.resetPosition(source.id,source.module,Scope.SEARCH,"large")
+            check(db.position(source.id,source.module,Scope.SEARCH,"large").cursor==null)
+        }
     }
 }

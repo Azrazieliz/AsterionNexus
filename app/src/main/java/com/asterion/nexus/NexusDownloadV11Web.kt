@@ -247,7 +247,7 @@ internal object NexusDownloadV11Web : Adapter {
     private data class Supplement(val catalog:AdaptiveCatalog?,val unresolved:Boolean)
     private fun supplement(context:Context,source:Source,address:String,root:String,doc:Document,
                            found:List<Card>,recipes:NexusDownloadV11RecipeMemory.Session,
-                           total:Long?,observedWorks:Set<String>,initial:AdaptiveProviderEngine.Continuation,
+                           total:Long?,observedCount:Long,observedBefore:(String)->Boolean,initial:AdaptiveProviderEngine.Continuation,
                            stop:()->Boolean):Supplement?{
         val saved=recipes.candidates().filter{it.listingSelector!=null}
         if(saved.isEmpty())return null
@@ -255,7 +255,7 @@ internal object NexusDownloadV11Web : Adapter {
         val staticEngine=AdaptiveProviderEngine(transport,null,{samePublisher(source.url,it)})
         val generic=found.map{it.url}.toSet()
         val known=staticEngine.observedListing(doc,saved)
-        val observed=(observedWorks+generic.map(::digest)).size.toLong()
+        val observed=Math.addExact(observedCount,generic.map(::digest).distinct().count{!observedBefore(it)}.toLong())
         val missingRoute=known.isEmpty()&&(total==null||observed<total)
         if(!missingRoute&&!NexusDownloadV11CatalogueCoverage.needsSupplement(generic,known,total,observed,initial))return null
         // Reuse the fetched page. Let the learned selector establish a
@@ -781,55 +781,56 @@ internal object NexusDownloadV11Web : Adapter {
         val state=cursor?.let{JSONObject(it)}?:JSONObject().put("binding",binding).put("next",root)
             .put("pending",JSONArray()).put("seen",JSONArray())
         require(state.getString("binding")==binding)
-        val pending=state.getJSONArray("pending").let{array->
-            (0 until array.length()).map{i->val row=array.getJSONObject(i)
-                GalleryRef(adapter.source,row.getString("id"),entity.stableId,row.getString("url"),row.getString("title"),opt(row,"publishedAt"))
-            }.associateByTo(linkedMapOf(),GalleryRef::stableId)
-        }
-        val seen=state.getJSONArray("seen").let{array->(0 until array.length()).map{array.getString(it)}.toMutableSet()}
-        fun strings(key:String)=state.optJSONArray(key)?.let{a->(0 until a.length()).map(a::getString).toMutableList()}?:mutableListOf()
-        val visited=strings("visitedPages").toMutableSet()
-        val resolved=strings("resolvedCards").toMutableSet()
-        val detailTurns=strings("detailTurns").filter{it in pending}.toMutableList()
+        fun restore(row:JSONObject)=GalleryRef(adapter.source,row.getString("id"),entity.stableId,
+            row.getString("url"),row.getString("title"),opt(row,"publishedAt"))
+        fun retain(row:GalleryRef)=JSONObject().put("url",row.canonicalUrl).put("id",row.stableId)
+            .put("title",row.title).put("publishedAt",row.publishedAt)
+        NexusDownloadV11CatalogueLedger(context,state){it.getString("id")}.use{ledger->
+        val detailTurns=state.optJSONArray("detailTurns")?.let{a->
+            (0 until a.length()).map(a::getString).toMutableList()
+        }?:mutableListOf()
         val address=opt(state,"next")
         var blocked=false
-        val batch=if(detailTurns.isNotEmpty()){
-            listOf(pending.getValue(detailTurns.removeAt(0)))
+        var selectedDetail:JSONObject?=null
+        while(detailTurns.isNotEmpty()&&selectedDetail==null)selectedDetail=ledger.pendingDue(detailTurns.removeAt(0))
+        val batch=if(selectedDetail!=null){
+            listOf(restore(selectedDetail))
         }else if(address!=null){
             val listing=GalleryListing.read(adapter,entity,root,address)
             val signature=digest(listing.rows.map{it.stableId}.distinct().sorted().joinToString("\n"))
             val pageKey=digest(address)
-            if(pageKey in visited){blocked=true;emptyList()}
+            if(ledger.has("visitedPages",pageKey)){blocked=true;emptyList()}
             else{
                 for(row in listing.rows){
-                    val old=pending[row.stableId]
-                    if(old!=null&&old.canonicalUrl!=row.canonicalUrl){blocked=true;continue}
-                    if(digest(row.stableId+"\n"+row.canonicalUrl) !in resolved)pending.putIfAbsent(row.stableId,row)
+                    val old=ledger.pending(row.stableId)
+                    if(old!=null&&restore(old).canonicalUrl!=row.canonicalUrl){blocked=true;continue}
+                    if(!ledger.has("resolvedCards",digest(row.stableId+"\n"+row.canonicalUrl))&&old==null)
+                        ledger.enqueue(row.stableId,retain(row))
                 }
                 // A legitimate overlapping membership roster is not a
                 // repeated publisher page. Only the exact cursor cycles,
                 // conflicts or unresolved continuation block coverage.
-                blocked=blocked||listing.blocked||listing.next?.let{digest(it) in visited||it==address}==true
-                if(!blocked){seen.add(signature);visited.add(pageKey);state.put("next",listing.next?:JSONObject.NULL)}
-                val found=listing.rows.mapNotNull{pending[it.stableId]}+listOfNotNull(pending.values.firstOrNull{
-                    prior->listing.rows.none{it.stableId==prior.stableId}
-                })
+                blocked=blocked||listing.blocked||listing.next?.let{ledger.has("visitedPages",digest(it))||it==address}==true
+                if(!blocked){ledger.remember("seen",signature);ledger.remember("visitedPages",pageKey);state.put("next",listing.next?:JSONObject.NULL)}
+                val preferred=listing.rows.map(GalleryRef::stableId).toSet()
+                val found=preferred.mapNotNull{ledger.pendingDue(it)?.let(::restore)}+
+                    listOfNotNull(ledger.firstPending(preferred)?.let(::restore))
                 val registered=scope!=Scope.SEARCH&&NexusDownloadV11Store(context).use{it.source(source.id,source.module)?.enabled==true}
                 if(registered){detailTurns.addAll(found.map(GalleryRef::stableId).distinct());emptyList()}else found
             }
-        }else listOfNotNull(pending.values.firstOrNull())
+        }else listOfNotNull(ledger.firstPending()?.let(::restore))
         val works=batch.map{row->
             active(stop)
             val work=try{legacyWork(source,adapter,row,stop)}catch(e:Exception){active(stop);incomplete(source,Card(row.canonicalUrl,row.title,row.stableId))}
-            pending.remove(row.stableId)
-            if(!work.completeInventory)pending[row.stableId]=row else resolved.add(digest(row.stableId+"\n"+row.canonicalUrl))
+            if(!work.completeInventory)ledger.enqueue(row.stableId,retain(row),moveToTail=true,availableAt=System.currentTimeMillis()+60_000L)
+            else{ledger.removePending(row.stableId);ledger.remember("resolvedCards",digest(row.stableId+"\n"+row.canonicalUrl))}
             work
         }
-        state.put("pending",JSONArray(pending.values.map{JSONObject().put("url",it.canonicalUrl).put("id",it.stableId).put("title",it.title).put("publishedAt",it.publishedAt)}))
-            .put("seen",JSONArray(seen.toList())).put("visitedPages",JSONArray(visited.toList()))
-            .put("resolvedCards",JSONArray(resolved.toList())).put("detailTurns",JSONArray(detailTurns.filter{it in pending}))
-        val complete=opt(state,"next")==null&&pending.isEmpty()&&!blocked
-        return Page(works.filter{scope!=Scope.SEARCH||matchQuery(it,query)},if(complete)null else state.toString(),complete)
+        state.put("detailTurns",JSONArray(detailTurns))
+        val delta=ledger.finish()
+        val complete=opt(state,"next")==null&&ledger.pendingCount==0L&&!blocked
+        return Page(works.filter{scope!=Scope.SEARCH||matchQuery(it,query)},if(complete)null else state.toString(),complete,listOf(delta))
+        }
     }
 
     internal fun sectionUrls(source:Source):List<String>{
@@ -875,7 +876,7 @@ internal object NexusDownloadV11Web : Adapter {
         progress.put(section,JSONObject().put("cursor",page.nextCursor?:JSONObject.NULL).put("complete",page.complete))
         state.put("lastSection",section)
         val complete=sections.all{progress.optJSONObject(it)?.optBoolean("complete")==true}
-        return Page(page.works,if(complete&&scope!=Scope.HISTORY)null else state.toString(),complete)
+        return Page(page.works,if(complete&&scope!=Scope.HISTORY)null else state.toString(),complete,page.ledger)
     }
 
     private fun discoverSection(context:Context,source:Source,scope:Scope,cursor:String?,query:String?,stop:()->Boolean):Page{
@@ -897,22 +898,9 @@ internal object NexusDownloadV11Web : Adapter {
         val retained=cursor?.let{JSONObject(it)}
         if(retained!=null)require(retained.getString("binding")==binding){"Catalogue continuation belongs to another request"}
         val state=retained?:JSONObject().put("binding",binding).put("next",root).put("seen",JSONArray()).put("pending",JSONArray())
-        fun restoreCards(rows:JSONArray)= (0 until rows.length()).map{i->
-            val row=rows.getJSONObject(i);Card(row.getString("url"),row.getString("title"),opt(row,"id"),opt(row,"cover"))
-        }
+        fun restoreCard(row:JSONObject)=Card(row.getString("url"),row.getString("title"),opt(row,"id"),opt(row,"cover"))
         fun cardJson(card:Card)=JSONObject().put("url",card.url).put("title",card.title).put("id",card.id).put("cover",card.cover)
-        val pending=restoreCards(state.getJSONArray("pending")).associateByTo(linkedMapOf(),Card::url)
-        val seen=state.getJSONArray("seen").let{array->(0 until array.length()).map{array.getString(it)}.toMutableSet()}
-        // Catalogue coverage is about the publisher's pagination chain,
-        // not unique card rosters. Adjacent pages can legitimately repeat
-        // pinned works. Retain the visited addresses and distinct works as
-        // separate evidence so overlaps never stall the later history.
-        fun savedSet(key:String)=state.optJSONArray(key)?.let{rows->
-            (0 until rows.length()).map{rows.getString(it)}.toMutableSet()
-        }?:linkedSetOf<String>()
-        val visitedPages=savedSet("visitedPages")
-        val observedWorks=savedSet("observedWorks")
-        val resolvedCards=savedSet("resolvedCards")
+        NexusDownloadV11CatalogueLedger(context,state){it.getString("url")}.use{ledger->
         var declaredTotal=state.optLong("declaredTotal",-1L).takeIf{it>=0}
         var totalConflict=state.optBoolean("totalConflict")
         val workRows=linkedMapOf<String,Work>()
@@ -922,19 +910,20 @@ internal object NexusDownloadV11Web : Adapter {
         // cursor turn. A large history no longer has to resolve every card
         // before any of the publisher's pagination progress can be saved.
         val detailTurns=state.optJSONArray("detailTurns")?.let{a->
-            (0 until a.length()).map(a::getString).filter{it in pending}.toMutableList()
+            (0 until a.length()).map(a::getString).toMutableList()
         }?:mutableListOf()
         fun inspectCard(card:Card){
             active(stop)
             val work=try{inspect(context,source,card,r,recipes,stop)}catch(e:Exception){active(stop);incomplete(source,card)}
             workRows[work.id]=work
-            pending.remove(card.url)
-            if(work.completeInventory)resolvedCards.add(digest(card.url)) else pending[card.url]=card
+            if(work.completeInventory){ledger.removePending(card.url);ledger.remember("resolvedCards",digest(card.url))}
+            else ledger.enqueue(card.url,cardJson(card),moveToTail=true,availableAt=System.currentTimeMillis()+60_000L)
         }
         val address=opt(state,"next")
-        if(detailTurns.isNotEmpty()){
-            val selected=pending.getValue(detailTurns.removeAt(0))
-            inspectCard(selected)
+        var selectedDetail:JSONObject?=null
+        while(detailTurns.isNotEmpty()&&selectedDetail==null)selectedDetail=ledger.pendingDue(detailTurns.removeAt(0))
+        if(selectedDetail!=null){
+            inspectCard(restoreCard(selectedDetail))
         }else if(address!=null){
             require(samePublisher(source.url,address)&&safe(address))
             val direct=mime(address)
@@ -984,7 +973,7 @@ internal object NexusDownloadV11Web : Adapter {
                     else AdaptiveProviderEngine.Continuation(links.singleOrNull(),explicitEnd=links.isEmpty()&&r.optBoolean("completeHistory"))
                 }?:observedContinuation(doc,source,true)
                 val count=declaredCatalogueCounts(doc).singleOrNull()?:declaredTotal
-                val additional=supplement(context,source,address,root,doc,found,recipes,count,observedWorks,genericNext,stop)
+                val additional=supplement(context,source,address,root,doc,found,recipes,count,ledger.observedCount,{ledger.has("observedWorks",it)},genericNext,stop)
                 if(additional!=null){
                     val learned=additional.catalog
                     if(learned!=null){
@@ -999,7 +988,7 @@ internal object NexusDownloadV11Web : Adapter {
             }
             val signature=digest(found.map{it.url}.distinct().sorted().joinToString("\n"))
             val pageKey=digest(address)
-            val repeatedPage=pageKey in visitedPages
+            val repeatedPage=ledger.has("visitedPages",pageKey)
             val observedCounts=declaredCatalogueCounts(doc)
             if(observedCounts.size>1)totalConflict=true
             else observedCounts.singleOrNull()?.let{total->
@@ -1010,8 +999,8 @@ internal object NexusDownloadV11Web : Adapter {
             }else{
                 for(card in found){
                     val workKey=digest(card.url)
-                    if(workKey !in resolvedCards)pending.putIfAbsent(card.url,card)
-                    observedWorks.add(workKey)
+                    if(!ledger.has("resolvedCards",workKey)&&!ledger.has("pending",card.url))ledger.enqueue(card.url,cardJson(card))
+                    ledger.remember("observedWorks",workKey)
                 }
                 val next=learnedNext?:opt(r,"nextSelector")?.let{selector->
                     val links=doc.select(selector).mapNotNull{stable(doc.location(),it.attr("href"))}.distinct()
@@ -1020,21 +1009,21 @@ internal object NexusDownloadV11Web : Adapter {
                 }?:observedContinuation(doc,source,true)
                 listingBlocked=next.blocked
                 val following=next.address?.takeIf{samePublisher(source.url,it)&&safe(it)&&AdaptiveProviderEngine.paginationSibling(root,it)}
-                if(next.address!=null&&(following==null||digest(following) in visitedPages||following==address))listingBlocked=true
+                if(next.address!=null&&(following==null||ledger.has("visitedPages",digest(following))||following==address))listingBlocked=true
                 // A missing Next link alone is not proof of an exhaustive
                 // history. A complete item count, publisher's explicit end,
                 // trusted complete-history recipe or explicitly selected
                 // work provides that authority. Release/search snapshots
                 // may end, but never certify autonomous historical coverage.
-                val completeCount=!totalConflict&&declaredTotal!=null&&observedWorks.size.toLong()==declaredTotal
+                val completeCount=!totalConflict&&declaredTotal!=null&&ledger.observedCount==declaredTotal
                 val terminal=exactSelection!=null||next.explicitEnd||completeCount||r.optBoolean("completeHistory")||
                     scope!=Scope.HISTORY
                 if(following==null&&!terminal)listingBlocked=true
                 if(scope==Scope.HISTORY&&exactSelection==null&&following==null&&declaredTotal!=null&&
-                    observedWorks.size.toLong()!=declaredTotal)listingBlocked=true
+                    ledger.observedCount!=declaredTotal)listingBlocked=true
                 if(!listingBlocked){
-                    visitedPages.add(pageKey)
-                    seen.add(signature)
+                    ledger.remember("visitedPages",pageKey)
+                    ledger.remember("seen",signature)
                     state.put("next",following?:JSONObject.NULL)
                 }
             }
@@ -1045,9 +1034,9 @@ internal object NexusDownloadV11Web : Adapter {
             // websites. Detail failures stay pending rather than preventing
             // subsequent listing pages from being recorded.
             val preferred=found.map{it.url}.toSet()
-            val assess=pending.entries.filter{it.key in preferred}
-            val older=pending.entries.firstOrNull{it.key !in preferred}
-            val batch=assess.map{it.value}+listOfNotNull(older?.value)
+            val assess=preferred.mapNotNull{ledger.pendingDue(it)?.let(::restoreCard)}
+            val older=ledger.firstPending(preferred)?.let(::restoreCard)
+            val batch=assess+listOfNotNull(older)
             val registered=exactSelection==null&&source.module!="Unassigned"&&scope!=Scope.SEARCH&&
                 NexusDownloadV11Store(context).use{it.source(source.id,source.module)?.enabled==true}
             if(registered){
@@ -1064,15 +1053,14 @@ internal object NexusDownloadV11Web : Adapter {
             // After a complete listing pass, reattempt a retained unresolved
             // selection. Move it to the tail so one bad host cannot starve
             // another work on that registered site.
-            pending.values.firstOrNull()?.let(::inspectCard)
+            ledger.firstPending()?.let(::restoreCard)?.let(::inspectCard)
         }
-        state.put("detailTurns",JSONArray(detailTurns.filter{it in pending}))
-        state.put("seen",JSONArray(seen.toList())).put("pending",JSONArray(pending.values.map(::cardJson)))
-            .put("visitedPages",JSONArray(visitedPages.toList())).put("observedWorks",JSONArray(observedWorks.toList()))
-            .put("resolvedCards",JSONArray(resolvedCards.toList()))
+        state.put("detailTurns",JSONArray(detailTurns))
             .put("declaredTotal",declaredTotal?:JSONObject.NULL).put("totalConflict",totalConflict)
-        val complete=opt(state,"next")==null&&pending.isEmpty()&&!listingBlocked
-        return Page(workRows.values.filter{scope!=Scope.SEARCH||exactSelection!=null||matchQuery(it,query)},if(complete)null else state.toString(),complete)
+        val delta=ledger.finish()
+        val complete=opt(state,"next")==null&&ledger.pendingCount==0L&&!listingBlocked
+        return Page(workRows.values.filter{scope!=Scope.SEARCH||exactSelection!=null||matchQuery(it,query)},if(complete)null else state.toString(),complete,listOf(delta))
+        }
     }
 
     /** Specialist complete inventory may resolve an initially pending
@@ -1086,13 +1074,31 @@ internal object NexusDownloadV11Web : Adapter {
             val selected=opt(state,"lastSection")?:return page
             val entry=progress.optJSONObject(selected)?:return page
             val selectedCursor=opt(entry,"cursor")?:return page
-            val updated=acceptSpecialistCompletion(Page(page.works,selectedCursor,false),completedUrls)
+            val updated=acceptSpecialistCompletion(Page(page.works,selectedCursor,false,page.ledger),completedUrls)
             if(updated.nextCursor==selectedCursor)return page
             entry.put("cursor",updated.nextCursor?:JSONObject.NULL).put("complete",updated.complete)
             // We cannot independently infer whether the complete current
             // source roster has additional unvisited sections. The next
             // ordinary discovery pass will close the wrapper when all end.
-            return page.copy(nextCursor=state.toString(),complete=false)
+            return page.copy(nextCursor=state.toString(),complete=false,ledger=updated.ledger)
+        }
+        val epoch=state.optString("ledgerEpoch")
+        if(epoch.isNotBlank()){
+            val delta=page.ledger.singleOrNull{it.epoch==epoch}?:return page
+            val completed=delta.rows.filter{it.kind=="pending"&&it.key in completedUrls}
+            if(completed.isEmpty())return page
+            val completedKeys=completed.map{it.key}.toSet()
+            val updated=delta.copy(rows=delta.rows.filterNot{it.kind=="pending"&&it.key in completedKeys}+
+                completed.map{NexusDownloadV11Contract.LedgerRow("resolvedCards",digest(it.key))},
+                removed=delta.removed+completed.map{NexusDownloadV11Contract.LedgerKey("pending",it.key)})
+            val count=state.getLong("pendingCount")-completed.size
+            require(count>=0)
+            state.put("pendingCount",count)
+            val turns=state.optJSONArray("detailTurns")?:JSONArray()
+            state.put("detailTurns",JSONArray((0 until turns.length()).map(turns::getString).filterNot{it in completedKeys}))
+            val complete=opt(state,"next")==null&&count==0L
+            return page.copy(nextCursor=if(complete)null else state.toString(),complete=complete,
+                ledger=page.ledger.map{if(it.epoch==epoch)updated else it})
         }
         if(!state.has("pending")||!state.has("binding"))return page
         val rows=state.getJSONArray("pending")

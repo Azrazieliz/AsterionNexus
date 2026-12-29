@@ -659,29 +659,59 @@ internal object NexusKnowledgeFiles {
     private fun retainChecked(c:Context,producer:NexusPrivateReviewSource.Binding,native:NativePackage,raw:String,signal:CancellationSignal,
                               delivery:NexusIntegratedResults.Delivery){
         require(producer.profile=="E09"&&producer.kind=="integrated")
-        require(p.utf8(raw).size<=8*1024*1024)
-        val output=JSONObject(raw);val objects=output.optJSONArray("objects")?:return
-        require(objects.length()<=256)
-        for(i in 0 until objects.length()){
-            signal.throwIfCanceled()
-            val handle=objects.getJSONObject(i)
-            val query=JSONObject().put("method","nativeQuery").put("operation","get").put("kind","objects")
-                .put("id",handle.getString("object")).put("namespace",handle.getString("namespace"))
-                .put("revision",handle.getString("revision")).put("limit",1)
-            for(flag in listOf("hostView","outputView"))if(handle.has(flag))query.put(flag,handle.get(flag))
-            val reply=native.request(query.toString())
-            val literal=Json.parseToJsonElement(reply).jsonObject["records"] as? kotlinx.serialization.json.JsonArray?:continue
-            val record=literal.singleOrNull()?.jsonObject?:continue
-            require(record["id"]==kotlinx.serialization.json.JsonPrimitive(handle.getString("object")))
-            val payload=record["payload"]?.jsonObject?:continue
-            val value=payload["proposedKnowledge"] as? JsonObject?:continue
-            val candidate=value["nativeCandidate"] as? JsonObject?:value
-            // Partial symbolic plans are never converted to descriptive files.
-            if(!candidate.containsKey("records")||!candidate.containsKey("exports"))continue
-            materialize(c,producer,candidate,raw,signal,delivery=delivery,
-                proposal=ProposalSpan(i,p.digest(record.toString())))
+        // A native result arrives as one JNI string, but neither an
+        // eight-MiB descriptor ceiling nor a 256-proposal quota is needed.
+        // Validate the complete JSON first; then retain exact handles one
+        // at a time without building an additional DOM of the handle roster.
+        val resultDigest=NexusJournalWire.utf8Digest(raw,signal::throwIfCanceled)
+        android.util.JsonReader(java.io.StringReader(raw)).use{reader->
+            reader.beginObject();var objectsSeen=false
+            while(reader.hasNext()){
+                signal.throwIfCanceled()
+                if(reader.nextName()=="objects"){require(!objectsSeen);objectsSeen=true}
+                reader.skipValue()
+            }
+            reader.endObject();require(reader.peek()==android.util.JsonToken.END_DOCUMENT)
+        }
+        android.util.JsonReader(java.io.StringReader(raw)).use{reader->
+            reader.beginObject()
+            while(reader.hasNext()){
+                signal.throwIfCanceled()
+                if(reader.nextName()!="objects"||reader.peek()!=android.util.JsonToken.BEGIN_ARRAY){reader.skipValue();continue}
+                reader.beginArray();var ordinal=0
+                while(reader.hasNext()){
+                    signal.throwIfCanceled();val handle=JSONObject()
+                    reader.beginObject()
+                    while(reader.hasNext())when(val name=reader.nextName()){
+                        "object","namespace","revision"->{require(!handle.has(name));handle.put(name,reader.nextString())}
+                        "hostView","outputView"->{require(!handle.has(name));handle.put(name,reader.nextBoolean())}
+                        else->reader.skipValue()
+                    }
+                    reader.endObject()
+                    val i=ordinal;ordinal=Math.incrementExact(ordinal)
+                    val query=JSONObject().put("method","nativeQuery").put("operation","get").put("kind","objects")
+                        .put("id",handle.getString("object")).put("namespace",handle.getString("namespace"))
+                        .put("revision",handle.getString("revision")).put("limit",1)
+                    for(flag in listOf("hostView","outputView"))if(handle.has(flag))query.put(flag,handle.get(flag))
+                    val reply=native.request(query.toString())
+                    require(NexusJournalWire.admitLocal(NexusJournalWire.utf8Extent(reply,signal::throwIfCanceled)))
+                    val literal=Json.parseToJsonElement(reply).jsonObject["records"] as? kotlinx.serialization.json.JsonArray?:continue
+                    val record=literal.singleOrNull()?.jsonObject?:continue
+                    require(record["id"]==kotlinx.serialization.json.JsonPrimitive(handle.getString("object")))
+                    val payload=record["payload"]?.jsonObject?:continue
+                    val value=payload["proposedKnowledge"] as? JsonObject?:continue
+                    val candidate=value["nativeCandidate"] as? JsonObject?:value
+                    // Partial symbolic plans are never converted to descriptive files.
+                    if(!candidate.containsKey("records")||!candidate.containsKey("exports"))continue
+                    materialize(c,producer,candidate,raw,signal,delivery=delivery,
+                        proposal=ProposalSpan(i,p.digest(record.toString()),resultDigest))
+                }
+                reader.endArray()
+            }
+            reader.endObject()
         }
     }
+
     fun resolve(c:Context,namespace:String,sha:String):JSONObject{
         require(p.sha.matches(sha))
         val row=read(File(folder(c,namespace),"$sha.json"))
@@ -1156,7 +1186,9 @@ internal object NexusKnowledgeFiles {
             }finally{stage.delete()}
         }}
     }
-    data class ProposalSpan(val ordinal:Int,val digest:String)
+    data class ProposalSpan(val ordinal:Int,val digest:String,val resultDigest:String){
+        val key get()=p.digest("$ordinal:$digest:$resultDigest")
+    }
     fun materialize(c:Context,producer:NexusPrivateReviewSource.Binding,literal:JsonObject,receipt:String,
                     signal:CancellationSignal=CancellationSignal(),parents:JSONArray?=null,
                     delivery:NexusIntegratedResults.Delivery=NexusIntegratedResults.Delivery(producer),
@@ -1169,7 +1201,8 @@ internal object NexusKnowledgeFiles {
         require(studyBase==null||parents!=null)
         if(autonomousStudy!=null)require(parents!=null&&producer.profile=="E09"&&
             autonomousStudy.optString("schema")=="nexus.observed-knowledge-study/1")
-        if(proposal!=null)require(parents==null&&proposal.ordinal in 0 until 256&&p.sha.matches(proposal.digest))
+        if(proposal!=null)require(parents==null&&proposal.ordinal>=0&&p.sha.matches(proposal.digest)&&p.sha.matches(proposal.resultDigest))
+        val receiptDigest=proposal?.resultDigest?:NexusJournalWire.utf8Digest(receipt,signal::throwIfCanceled)
         val independent=producer.kind=="knowledge"
         require(independent||producer.kind=="integrated"&&producer.profile=="E09")
         val candidate=JSONObject(literal.toString())
@@ -1290,6 +1323,40 @@ internal object NexusKnowledgeFiles {
         RandomAccessFile(File(directory,"write.lock"),"rw").use{handle->(handle.channel.tryLock()?:error("Knowledge revision already in progress")).use{
             val head=File(directory,"head.json")
             val old=selected(c,directory)
+            if(proposal!=null){
+                // Resume an exact interrupted multi-proposal publication.
+                // A previously issued span remains usable, never republish
+                // or replace the head merely because an earlier call
+                // reached its native commit before later spans failed.
+                var recovered:JSONObject?=null
+                java.nio.file.Files.newDirectoryStream(directory.toPath()).use{paths->
+                    for(path in paths){
+                        signal.throwIfCanceled();val meta=path.toFile()
+                        if(meta.extension!="json"||!p.sha.matches(meta.nameWithoutExtension)||meta.canonicalFile!=meta)continue
+                        val prior=read(meta)
+                        if(prior.optString("proposalId")!=delivery.outputId||prior.optInt("proposalOrdinal",-1)!=proposal.ordinal)continue
+                        require(prior.getString("proposalSha256")==proposal.digest&&prior.getString("resultSha256")==receiptDigest&&
+                            prior.getString("producerSha256")==producer.sha&&prior.getString("producerRevision")==producer.revision&&
+                            prior.getString("producer")==producer.namespace&&prior.getString("namespace")==namespace&&prior.getString("profile")==profile&&
+                            prior.optString("project")==delivery.project.orEmpty()&&recovered==null){"The retained proposal span changed"}
+                        val pin=binding(prior);require(pin.sha==meta.nameWithoutExtension&&metadata(c,pin).getString("proposalSha256")==proposal.digest)
+                        file(c,pin,signal)
+                        NexusVisualKnowledge.read(c,pin,signal){native->
+                            val closure=JSONObject(native.request("{\"method\":\"verifyClosure\",\"semanticTables\":true}"))
+                            val report=closure.getJSONObject("report")
+                            require(closure.getBoolean("complete")&&report.getString("namespace")==namespace&&
+                                report.getString("revision")==pin.revision&&report.getString("profile")==profile)
+                        }
+                        recovered=prior
+                    }
+                }
+                recovered?.let{retained->
+                    val pin=binding(retained)
+                    delivery.charge(c,producer,pin.bytes,proposalKey=proposal.key)
+                    NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(retained))}
+                    return retained
+                }
+            }
             val expected=candidate.optString("expectedRevision").takeIf{it.isNotBlank()&&it!="null"}
             require((old==null&&expected==null)||(old!=null&&expected==old.getString("revision"))) {
                 "Knowledge changed; reconstruct against its exact current revision"
@@ -1327,7 +1394,7 @@ internal object NexusKnowledgeFiles {
                     put("budget",NexusNativeTaskOptions.checkedSessionBudget(budget,writer));put("stagingPath",stage.path)
                     put("path",File(directory,"operative-target.asterion").path)
                     val discovery=JSONObject().put("knowledgeProducer",JSONObject().put("namespace",producer.namespace)
-                        .put("revision",producer.revision).put("sha256",producer.sha).put("resultSha256",p.digest(receipt)))
+                        .put("revision",producer.revision).put("sha256",producer.sha).put("resultSha256",receiptDigest))
                     referenceSources?.takeIf{profile=="K01"&&it.observedLibrary}?.let{source->
                         discovery.put("autonomousLibraryCharacter",JSONObject().put("schema","nexus.autonomous-library-character/1")
                             .put("canonicalIdentity",source.identity).put("sourceOriginals",JSONArray(source.evidence.map{it.sha}))
@@ -1516,7 +1583,7 @@ internal object NexusKnowledgeFiles {
                         sourceRow.optString("producer").takeIf{it.isNotBlank()}?.let{row.put("producer",it)}
                         sourceRow.optString("producerRevision").takeIf{it.isNotBlank()}?.let{row.put("producerRevision",it)}
                         if(sourceRow.has("producerSha256"))row.put("producerSha256",sourceRow.getString("producerSha256"))
-                        row.put("directStudyEvolution",JSONObject().put("parent",producer.revision).put("evidenceResultSha256",p.digest(receipt))
+                        row.put("directStudyEvolution",JSONObject().put("parent",producer.revision).put("evidenceResultSha256",receiptDigest)
                             .put("scope","measured-domain-refit").put("selectedByMeasuredComparison",advanceIndependent)
                             .put("intakeBatch",candidate.getJSONObject("comparison").getJSONObject("independentEvolution").opt("intakeBatch")))
                         row.remove("creatorReviewDigest");row.remove("canonicalAssociation")
@@ -1537,7 +1604,7 @@ internal object NexusKnowledgeFiles {
                         if(it.has("subordinateStyle"))row.put("subordinateStyleStudy",true)
                     }
                     if(!independent&&candidate.optBoolean("portableClosure"))
-                        row.put("creationResultSha256",p.digest(receipt))
+                        row.put("creationResultSha256",receiptDigest)
                     signedCreator?.let{row.put("signedCreator",it.task.receipt())}
                     writtenSource?.let{row.put("title",it.name).put("writtenSourceSha256",it.sha)
                         .put("authoredWrittenMethodology",true).put("writtenPolicyInspected",true)}
@@ -1577,10 +1644,10 @@ internal object NexusKnowledgeFiles {
                     }
                     if(route!=null){
                         route.mark(row)
-                        row.put("resultSha256",p.digest(receipt))
+                        row.put("resultSha256",receiptDigest)
                     }
                     if(proposal!=null)row.put("proposalId",delivery.outputId).put("proposalOrdinal",proposal.ordinal)
-                        .put("proposalSha256",proposal.digest).put("resultSha256",p.digest(receipt))
+                        .put("proposalSha256",proposal.digest).put("resultSha256",receiptDigest)
                     if(extension){
                         val source=checkNotNull(old)
                         row.put("title",source.getString("title")).put("vocalEvidence",source.optBoolean("vocalEvidence"))
@@ -1648,7 +1715,7 @@ internal object NexusKnowledgeFiles {
                     require(NexusPhoneBudget.spendable(directory)>=(4L shl 20)){"Free space for the retained Knowledge receipts"}
                     if(route!=null)route.check(c)
                     else if(!independent&&parents!=null&&signedCreator==null)NexusIntegratedExecutables.creatorStudyPin(c,producer)
-                    if(!independent)delivery.charge(c,producer,bytes,durableReferences)
+                    if(!independent)delivery.charge(c,producer,bytes,durableReferences,proposal?.key)
                     // The native preserved reader checked the SHA, signed
                     // manifest, exact namespace, closure and file extent. Do
                     // not expose a new file under its stable name before that.

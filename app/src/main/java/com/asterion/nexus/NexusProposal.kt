@@ -14,7 +14,7 @@ internal object NexusProposal {
 
     private fun fingerprint(output:String,index:Int,record:String,result:String,owner:String,
                             revision:String,producer:String,project:String):String? {
-        if(!p.uuid.matches(output)||!p.uuid.matches(owner)||index !in 0 until 256||
+        if(!p.uuid.matches(output)||!p.uuid.matches(owner)||index<0||
             !listOf(record,result,revision,producer).all(p.sha::matches))return null
         return p.digest(listOf("nexus.creator-observation/1",output,index.toString(),record,result,
             owner,revision,producer,project).joinToString(""){it.length.toString()+":"+it})
@@ -30,7 +30,7 @@ internal object NexusProposal {
         if(!row.has("proposalId")||row.optBoolean("workingK07"))return null
         return runCatching{
             fun literal(key:String)=row.get(key) as String
-            fingerprint(literal("proposalId"),p.integer(row,"proposalOrdinal",0L,255L).toInt(),
+            fingerprint(literal("proposalId"),p.integer(row,"proposalOrdinal",0L,Int.MAX_VALUE.toLong()).toInt(),
                 literal("proposalSha256"),literal("resultSha256"),literal("producer"),
                 literal("producerRevision"),literal("producerSha256"),literal("project"))
         }.getOrNull()

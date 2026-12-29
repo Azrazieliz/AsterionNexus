@@ -398,7 +398,6 @@ public final class FgTeraboxClient {
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Connection cancelled");
             synchronized(SLOT_CHANGES){
                 FgPermanentStorage.Owner installed=FgPermanentStorage.install(context,old,scope,token,cloud.sealSubject(scope,subject));
-                cloud.fgWriteJsToken="";cloud.fgWriteJsTokenTime=0L;
                 cloud.linkCache.clear();cloud.thumbUrls.clear();
                 cloud.rememberThumbnails(scope,root);
                 rememberRoot(installed);
@@ -648,17 +647,35 @@ public final class FgTeraboxClient {
         }finally{connection.disconnect();}
     }
 
-    private volatile String fgWriteJsToken="";
-    private volatile long fgWriteJsTokenTime=0L;
-    private static final class ExpiredCloudJsToken extends IOException {
-        ExpiredCloudJsToken(int status){super("Cloud write token expired: "+status);}
+    /** One ephemeral write transport route for the current durable
+     * credential generation. No second credential or account authority.
+     * Successful cookie-only negotiation is also cached briefly; otherwise
+     * every new move repeats six failing homepage bootstrap requests. */
+    private static final class WriteRoute {
+        final String generation,base,token;
+        final long until;
+        WriteRoute(String generation,String base,String token,long ttl){
+            this.generation=generation;this.base=base;this.token=token;
+            this.until=android.os.SystemClock.elapsedRealtime()+ttl;
+        }
     }
-    /** The token is obtained from the already authorized TeraBox account,
-     * never stored on disk, shared with JavaScript or written to logs.
-     */
-    // Session-authenticated web bootstrap: the standard API endpoints remain
-    // independent and existing cloud read/stream behavior stays untouched.
-    private volatile String fgWriteBase=API;
+    private static final Object WRITE_ROUTE_LOCK=new Object();
+    private static volatile WriteRoute sharedWriteRoute;
+    private static final Map<String,java.util.concurrent.CompletableFuture<WriteRoute>> writeRoutes=new HashMap<>();
+    private static final class ExpiredCloudJsToken extends IOException {
+        final WriteRoute route;
+        ExpiredCloudJsToken(int status,WriteRoute route){
+            super("Cloud write token expired: "+status);this.route=route;
+        }
+    }
+    private void requireWriteOwner(FgPermanentStorage.Owner expected)throws Exception {
+        FgPermanentStorage.Owner current=FgPermanentStorage.checked(app);
+        if(current==null||!current.browser.equals(expected.browser)||!current.generation.equals(expected.generation))
+            throw new IOException("Filesystem session changed during cloud operation");
+        requireScope(expected.browser);
+        if(current.expired)throw new MetadataFailure("cloud write",-6);
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Cloud operation interrupted");
+    }
     private static final String[] WRITE_BASES={
         "https://www.terabox.com","https://www.terabox.app",
         "https://1024terabox.com"
@@ -677,94 +694,153 @@ public final class FgTeraboxClient {
                value.equals("1024terabox.com")||
                value.equals("www.1024terabox.com");
     }
-    private String cloudWebToken(String base,String userAgent)throws Exception {
+    private WriteRoute cloudWebToken(FgPermanentStorage.Owner owner,String session,String base,String userAgent)throws Exception {
         URL url=new URL(base+"/");
         for(int hop=0;hop<4;hop++){
-            if(!"https".equalsIgnoreCase(url.getProtocol())||
-                !permittedWriteHost(url.getHost()))return "";
+            requireWriteOwner(owner);
+            if(!"https".equalsIgnoreCase(url.getProtocol())||!permittedWriteHost(url.getHost()))return null;
+            FgProviderRateGate.admit(app);
+            requireWriteOwner(owner);
             HttpURLConnection web=(HttpURLConnection)url.openConnection();
             web.setInstanceFollowRedirects(false);
             web.setConnectTimeout(5500);
             web.setReadTimeout(10000);
-            web.setRequestProperty("Cookie",cookie());
+            web.setRequestProperty("Cookie",session);
             web.setRequestProperty("Referer",base+"/");
             web.setRequestProperty("User-Agent",userAgent);
             web.setRequestProperty("Accept","text/html,application/xhtml+xml,*/*");
             web.setRequestProperty("Accept-Encoding","identity");
             try {
                 int status=web.getResponseCode();
-                if(status==301||status==302||status==303||
-                   status==307||status==308){
+                String retryAfter=web.getHeaderField("Retry-After");
+                if(FgCloudResponse.hasCooldown(status,retryAfter))throw FgProviderRateGate.throttle(app,retryAfter);
+                requireWriteOwner(owner);
+                if(status==301||status==302||status==303||status==307||status==308){
                     String location=web.getHeaderField("Location");
-                    if(location==null||location.length()>2048)return "";
+                    if(location==null||location.length()>2048)return null;
                     URL follow=new URL(url,location);
-                    if(!permittedWriteHost(follow.getHost())||
-                       !"https".equalsIgnoreCase(follow.getProtocol()))return "";
+                    if(!permittedWriteHost(follow.getHost())||!"https".equalsIgnoreCase(follow.getProtocol()))return null;
                     url=follow;continue;
                 }
-                if(status!=200)return "";
+                if(status!=200)return null;
                 ByteArrayOutputStream out=new ByteArrayOutputStream();
                 try(InputStream in=web.getInputStream()){
                     byte[] buf=new byte[8192];int n;
                     while((n=in.read(buf))!=-1){
-                        if(out.size()+n>5*1024*1024)return "";
+                        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Cloud bootstrap interrupted");
+                        if(out.size()+n>5*1024*1024)return null;
                         out.write(buf,0,n);
                     }
                 }
+                requireWriteOwner(owner);
                 String token=FgProviderWriteToken.extract(out.toString("UTF-8"),12);
-                if(!token.isEmpty())fgWriteBase="https://"+url.getHost();
-                return token;
+                if(FgProviderWriteToken.valid(token,12))
+                    return new WriteRoute(owner.generation,"https://"+url.getHost(),token,10L*60*1000L);
+                return null;
             }finally{web.disconnect();}
         }
-        return "";
+        return null;
     }
-    private synchronized String currentCloudJsToken()throws Exception{
-        if(!fgWriteJsToken.isEmpty()&&
-           System.currentTimeMillis()-fgWriteJsTokenTime<10L*60*1000L)
-            return fgWriteJsToken;
-        // Never claim a write failed before checking authenticated endpoints.
-        // Some regions redirect or forbid the web home while /api/list works.
-        fgWriteJsToken="";
-        fgWriteBase=API;
-        for(String base:WRITE_BASES){
-            for(String agent:WRITE_AGENTS){
-                String candidate="";
-                try{candidate=cloudWebToken(base,agent);}
-                catch(IOException blocked){
-                    android.util.Log.d("FG_TERA_WRITE",
-                        "Cloud web bootstrap unavailable for "+base);
+    private WriteRoute currentCloudWriteRoute(FgPermanentStorage.Owner owner,String session)throws Exception{
+        requireWriteOwner(owner);
+        final java.util.concurrent.CompletableFuture<WriteRoute> future;
+        final boolean leader;
+        synchronized(WRITE_ROUTE_LOCK){
+            WriteRoute cached=sharedWriteRoute;
+            if(cached!=null&&cached.generation.equals(owner.generation)&&
+                android.os.SystemClock.elapsedRealtime()<cached.until)return cached;
+            java.util.concurrent.CompletableFuture<WriteRoute> prior=writeRoutes.get(owner.generation);
+            leader=prior==null;
+            future=leader?new java.util.concurrent.CompletableFuture<>():prior;
+            if(leader)writeRoutes.put(owner.generation,future);
+        }
+        if(leader){
+            try{
+                WriteRoute route=null;
+                for(String base:WRITE_BASES){
+                    for(String agent:WRITE_AGENTS){
+                        requireWriteOwner(owner);
+                        try{route=cloudWebToken(owner,session,base,agent);}
+                        catch(FgProviderRateGate.RateLimitedException throttle){throw throttle;}
+                        catch(IOException blocked){
+                            requireWriteOwner(owner);
+                            android.util.Log.d("FG_TERA_WRITE","Cloud web bootstrap temporarily unavailable");
+                        }
+                        if(route!=null)break;
+                    }
+                    if(route!=null)break;
                 }
-                if(FgProviderWriteToken.valid(candidate,12)){
-                    fgWriteJsToken=candidate;
-                    fgWriteJsTokenTime=System.currentTimeMillis();
-                    return candidate;
-                }
+                requireWriteOwner(owner);
+                // Cookie-only provider compatibility: a failed homepage is
+                // neither logout nor completed write. The actual mutation
+                // still requires explicit response and object verification.
+                if(route==null)route=new WriteRoute(owner.generation,API,"",30_000L);
+                synchronized(WRITE_ROUTE_LOCK){sharedWriteRoute=route;}
+                future.complete(route);
+            }catch(Throwable failure){
+                future.completeExceptionally(failure);
+                if(failure instanceof Exception)throw (Exception)failure;
+                if(failure instanceof Error)throw (Error)failure;
+                throw new IOException("Cloud write bootstrap unavailable");
+            }finally{
+                synchronized(WRITE_ROUTE_LOCK){writeRoutes.remove(owner.generation,future);}
             }
         }
-        // No bogus static token: try an authenticated cookie-only write once
-        // and let the actual provider status determine whether it is supported.
-        fgWriteJsTokenTime=System.currentTimeMillis();
-        return "";
+        WriteRoute result;
+        try{result=future.get();}
+        catch(InterruptedException stopped){Thread.currentThread().interrupt();throw new InterruptedIOException("Cloud bootstrap interrupted");}
+        catch(java.util.concurrent.ExecutionException failed){
+            Throwable cause=failed.getCause();
+            if(cause instanceof Exception)throw (Exception)cause;
+            if(cause instanceof Error)throw (Error)cause;
+            throw new IOException("Cloud write bootstrap unavailable");
+        }
+        requireWriteOwner(owner);
+        return result;
     }
+    private static void invalidateWriteRoute(WriteRoute rejected){
+        synchronized(WRITE_ROUTE_LOCK){if(sharedWriteRoute==rejected)sharedWriteRoute=null;}
+    }
+    private void writeStatus(FgPermanentStorage.Owner owner,WriteRoute route,int error)throws Exception{
+        requireWriteOwner(owner);
+        if(error==4000023||error==450016)throw new ExpiredCloudJsToken(error,route);
+        if(error==-6||error==-9||error==2){
+            invalidateWriteRoute(route);
+            // A write denial alone does not establish account expiration.
+            // Consult the same main authority used by browsing and uploads.
+            boolean expired=confirmRejection(owner.generation,false,false);
+            throw new MetadataFailure("cloud write",error,expired);
+        }
+        if(error!=0)throw new IOException("Cloud operation rejected: "+error);
+    }
+
     /** Cookie and write token are paired; refresh once only on a rejection
      * that explicitly indicates an expired write token.
      */
     private JSONObject postCloud(String endpoint,Map<String,String> query,
                                  Map<String,String> fields)throws Exception{
         if(readerLease!=null||FgCloudReaderAuthority.separated(app))throw new IOException("Cloud file reader is read-only");
-        try{return postCloudOnce(endpoint,query,fields);}
+        FgPermanentStorage.Owner owner=FgPermanentStorage.checked(app);
+        if(owner==null)throw new IOException("Storage unavailable");
+        requireWriteOwner(owner);
+        String session="ndus="+owner.token();
+        try{return postCloudOnce(owner,session,endpoint,query,fields);}
         catch(ExpiredCloudJsToken rejected){
-            synchronized(this){fgWriteJsToken="";fgWriteJsTokenTime=0L;}
-            try{return postCloudOnce(endpoint,query,fields);}
+            invalidateWriteRoute(rejected.route);
+            requireWriteOwner(owner);
+            try{return postCloudOnce(owner,session,endpoint,query,fields);}
             catch(ExpiredCloudJsToken again){
                 throw new IOException("TeraBox requires a valid write jsToken; authenticated web bootstrap unavailable");
             }
         }
     }
-    private JSONObject postCloudOnce(String endpoint,Map<String,String> query,
+    private JSONObject postCloudOnce(FgPermanentStorage.Owner owner,String session,String endpoint,Map<String,String> query,
                                     Map<String,String> fields)throws Exception{
-        String token=currentCloudJsToken();
-        Uri.Builder url=Uri.parse(fgWriteBase+endpoint).buildUpon()
+        WriteRoute route=currentCloudWriteRoute(owner,session);
+        FgProviderRateGate.admit(app);
+        requireWriteOwner(owner);
+        String token=route.token;
+        Uri.Builder url=Uri.parse(route.base+endpoint).buildUpon()
             .appendQueryParameter("app_id","250528")
             .appendQueryParameter("web","1")
             .appendQueryParameter("channel","dubox")
@@ -778,8 +854,8 @@ public final class FgTeraboxClient {
         conn.setConnectTimeout(8500);
         conn.setReadTimeout(45000);
         conn.setDoOutput(true);
-        conn.setRequestProperty("Cookie",cookie());
-        conn.setRequestProperty("Referer",API+"/");
+        conn.setRequestProperty("Cookie",session);
+        conn.setRequestProperty("Referer",route.base+"/");
         conn.setRequestProperty("X-Requested-With","XMLHttpRequest");
         conn.setRequestProperty("Accept","application/json");
         conn.setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36");
@@ -794,9 +870,12 @@ public final class FgTeraboxClient {
         byte[] data=form.toString().getBytes(StandardCharsets.UTF_8);
         if(data.length>8192)throw new IOException("Cloud operation too large");
         try {
+            requireWriteOwner(owner);
             conn.setFixedLengthStreamingMode(data.length);
             try(OutputStream out=conn.getOutputStream()){out.write(data);}
             int status=conn.getResponseCode();
+            String retryAfter=conn.getHeaderField("Retry-After");
+            if(FgCloudResponse.hasCooldown(status,retryAfter))throw FgProviderRateGate.throttle(app,retryAfter);
             if(status!=200)throw new IOException("Cloud operation HTTP "+status);
             try(InputStream in=conn.getInputStream();
                 ByteArrayOutputStream out=new ByteArrayOutputStream()){
@@ -807,14 +886,18 @@ public final class FgTeraboxClient {
                     out.write(block,0,count);
                 }
                 JSONObject response=new JSONObject(out.toString("UTF-8"));
-                int error=response.optInt("errno",-1);
-                if(error==4000023||error==450016)
-                    throw new ExpiredCloudJsToken(error);
-                if(error!=0)
-                    throw new IOException("Cloud operation rejected: "+error);
-                if(response.optJSONObject("info")!=null&&
-                   response.getJSONObject("info").optInt("errno",0)!=0)
-                    throw new IOException("Cloud operation reported nested failure");
+                writeStatus(owner,route,response.optInt("errno",-1));
+                if(response.optJSONObject("info")!=null){
+                    int nested=response.getJSONObject("info").optInt("errno",0);
+                    // A nested rejection following outer success can be an
+                    // uncertain/partial mutation, not safe token replay.
+                    if(nested==4000023||nested==450016){
+                        invalidateWriteRoute(route);
+                        throw new IOException("Cloud operation requires exact outcome reconciliation");
+                    }
+                    writeStatus(owner,route,nested);
+                }
+                requireWriteOwner(owner);
                 return response;
             }
         }finally{conn.disconnect();}

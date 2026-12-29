@@ -403,8 +403,16 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
         val observed=cloud.selectedFileMetadata(actual.path)
         val bound=NexusViewerOriginalPin().bind(receipt.account,actual.path,actual.bytes,null,observed)
         bound.requireRetained(receipt.account,actual.path,actual.remoteId,actual.bytes,actual.checksum)
-        val modified=observed.getLong("server_mtime")
-        val sameRevision=proof?.optLong("modified")==modified&&registry.hasVerifiedCloudLocation(receipt.account,actual.remoteId,actual.path,actual.bytes,actual.checksum,actual.sha256)
+        val modified=com.openlocal.office.core.FgCloudRevision.number(observed,"server_mtime",-1L)
+        require(modified>0)
+        // The durable receipt and fresh provider revision must identify the
+        // exact same original. A malformed/cross-object proof is never a
+        // shortcut to verification, even if its timestamp matches.
+        val exactProof=proof!=null&&proof.optString("account")==receipt.account&&
+            proof.optLong("remoteId")==receipt.remoteId&&proof.optLong("bytes")==receipt.bytes&&
+            proof.optString("sha256")==receipt.sha256&&proof.optString("checksum").equals(receipt.checksum,true)
+        val sameRevision=exactProof&&proof?.optLong("modified")==modified&&
+            registry.hasVerifiedCloudLocation(receipt.account,actual.remoteId,actual.path,actual.bytes,actual.checksum,actual.sha256)
         if(sameRevision&&proof?.optString("path")==actual.path){
             require(NduSettings.stillAuthorized(c,owner)&&!stop())
             NexusCloudPublication.forgetPrivateV11(c,actual.account,actual.remoteId,actual.sha256)
@@ -416,7 +424,7 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
         }
         NexusPublicationLock.withFolderLock(c.filesDir,receipt.account,folder,{stop()}){
             val latest=cloud.selectedFileMetadata(actual.path)
-            bound.revision.requireDetails(latest)
+            bound.qualifiedRevision().requireDetails(latest)
             check(!stop()&&NduSettings.stillAuthorized(c,owner))
             admit(c,cloud,actual,modified,proof?.optString("name")?.ifBlank{actual.path.substringAfterLast('/')}?:actual.path.substringAfterLast('/'),
                 proof?.optString("mime")?.ifBlank{"application/octet-stream"}?:"application/octet-stream")

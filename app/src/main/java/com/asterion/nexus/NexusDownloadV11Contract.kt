@@ -17,7 +17,13 @@ internal object NexusDownloadV11Contract {
                     val edition:String,val members:List<Member>,val completeInventory:Boolean,
                     val metadata:String="{}",val kind:String="original",val score:Int?=null,
                     val explicit:Boolean=false,val followed:Boolean=false,val required:Boolean=false)
-    data class Page(val works:List<Work>,val nextCursor:String?,val complete:Boolean)
+    /** Catalogue membership is a paged local relation, not a growing
+     * JSON cursor. Every delta is committed with its exact discovery fence. */
+    data class LedgerRow(val kind:String,val key:String,val value:String="",val sequence:Long=0,val availableAt:Long=0)
+    data class LedgerKey(val kind:String,val key:String)
+    data class LedgerDelta(val epoch:String,val rows:List<LedgerRow>,val removed:List<LedgerKey>)
+    data class Page(val works:List<Work>,val nextCursor:String?,val complete:Boolean,
+                    val ledger:List<LedgerDelta> = emptyList())
     data class Output(val file:File,val name:String,val mime:String,val module:String,val memberIds:List<String>,
                       val relativePath:String=name,val metadata:String="{}")
     interface Adapter {
