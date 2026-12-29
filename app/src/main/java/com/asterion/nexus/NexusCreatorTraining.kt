@@ -2281,6 +2281,25 @@ internal object NexusCreatorTraining {
         }
     }
 
+    /** The portable envelope carries only the exact signed historical
+     * authorities and their numerical pages, never the source corpus. */
+    internal fun voiceSuccessorJournals(c:Context,lineage:JSONObject,signal:CancellationSignal):List<NexusGenesisInput.PortableJournal>{
+        val fullId=lineage.getJSONObject("incumbent").getString("job")
+        val donorId=lineage.getJSONObject("component").getString("job")
+        require(fullId!=donorId&&p.uuid.matches(fullId)&&p.uuid.matches(donorId))
+        val jobs=listOf(fullId,donorId).sorted()
+        fun <T> leased(i:Int,action:()->T):T=if(i==jobs.size)action()else NexusCreatorDrafts(c,jobs[i]).exclusive{leased(i+1,action)}
+        return leased(0){
+            signal.throwIfCanceled()
+            val full=Journal(c,fullId,full=checkNotNull(NexusFullAcquisition.route("E06")),signal=signal)
+            val a=full.read(0);val step=checkNotNull(NexusGenesisInput.terminal(a.json(),fullId,"E06"));val z=full.enrolledTerminal(step)
+            val donor=Journal(c,donorId,signal=signal);val d=donor.read(0);val w=donor.enrolledTerminal(STEPS)
+            require(full.head()==step&&donor.head()==STEPS&&full.publicKey().encoded.contentEquals(donor.publicKey().encoded))
+            listOf(NexusGenesisInput.PortableJournal(a.raw,a.proof,z.raw,z.proof,full.publicKey(),full.spans),
+                NexusGenesisInput.PortableJournal(d.raw,d.proof,w.raw,w.proof,donor.publicKey(),donor.spans))
+        }
+    }
+
     internal fun recoverVoiceSuccessor(c:Context,current:NexusIntegratedExecutables.Revision,origin:JSONObject,job:String,
         spans:File,enrolled:java.security.PublicKey,maximum:Long,signal:CancellationSignal):ByteArray{
         require(current.binding.profile=="E06"&&p.uuid.matches(job))

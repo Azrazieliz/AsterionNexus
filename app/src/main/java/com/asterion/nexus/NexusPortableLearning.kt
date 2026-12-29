@@ -28,6 +28,7 @@ internal object NexusPortableLearning {
     private val p=NexusCorpusProtocol
     private const val SCHEMA="nexus.portable-learning-capsule/1"
     private const val PAIR_SCHEMA="nexus.portable-learning-pair/1"
+    private const val VOICE_SCHEMA="nexus.portable-composite-voice/1"
     private const val MAX_STORAGE=NexusCreatorSpans.STORAGE_LIMIT
     private const val META=16 shl 10
     private data class Span(val sha:String,val native:String,val bytes:Long)
@@ -189,7 +190,7 @@ internal object NexusPortableLearning {
      * authority: only validate() binds a selected packet to an independently
      * reopened Executable and its exact historical signer. The other member
      * of a pair can be checked and skipped even if its package is offline. */
-    private fun validateTransport(packet:Packet,profile:String) {
+    private fun validateTransport(packet:Packet,profile:String,acoustic:Boolean=false) {
         val row=packet.metadata
         fields(row,"schema","profile","namespace","sourceRevision","sourceSha256","requestSha256","checkpointSha256",
             "historicalSignerSha256","historicalJob","publicSpki","requestSignature","progressSignature","approvalAvailable")
@@ -209,7 +210,13 @@ internal object NexusPortableLearning {
             progress.getString("job")==job&&request.getString("profile")==profile&&progress.getString("profile")==profile&&
             progress.getBoolean("complete")&&progress.getString("requestSha256")==row.getString("requestSha256")&&
             progress.getString("signerSha256")==signer)
-        val count=checkNotNull(NexusGenesisInput.terminal(request,job,profile))
+        val count=if(acoustic){
+            val proposal=request.getJSONObject("proposal")
+            val source=proposal.getJSONObject("architecture").getJSONObject("source")
+            require(profile=="E06"&&source.getString("purpose")=="private-component-study"&&
+                source.getString("task")=="voice.waveform-continuation"&&source.has("voiceIncumbentAcoustic"))
+            p.integer(proposal.getJSONObject("acquisition"),"steps",1,10_000_000).toInt()
+        }else checkNotNull(NexusGenesisInput.terminal(request,job,profile))
         require(progress.getJSONObject("checkpoint").getLong("step")==count.toLong())
         require(row.getBoolean("approvalAvailable")== (packet.approval!=null))
         packet.bind(progress)
@@ -330,8 +337,11 @@ internal object NexusPortableLearning {
             val (current,journal)=if(predecessor)NexusIntegratedExecutables.rollbackCheckpoint(c,profile,signal)
                 else {
                     val head=checkNotNull(NexusIntegratedExecutables.current(c,profile,signal)){"No authenticated acquired edition"}
+                    if(profile=="E06"&&NexusLearningRecovery.origin(c,head,signal).getJSONArray("lineage").getJSONObject(0).has("voiceAcousticSuccessor"))
+                        return@learningLease exportVoice(c,head,output,password,signal)
                     head to checkNotNull(NexusIntegratedExecutables.operationalJournal(c,profile)){"The complete historical learning journal is unavailable"}
                 }
+            if(journal.has("voiceAcousticSuccessor"))return@learningLease exportVoice(c,current,output,password,signal)
             val primary=exportSource(c,profile,current,journal,signal)
             // Default backup retains the exact accepted predecessor too
             // when its independent journal is available, without a second
@@ -427,6 +437,8 @@ internal object NexusPortableLearning {
         NexusIntegratedExecutables.learningLease(c,profile){
             val current=checkNotNull(NexusIntegratedExecutables.current(c,profile,signal)){"Import the authenticated Executable edition first"}
             val origin=NexusLearningRecovery.origin(c,current,signal);val base=root(c)
+            if(origin.getJSONArray("lineage").getJSONObject(0).has("voiceAcousticSuccessor"))
+                return@learningLease importVoice(c,current,origin,input,password,signal,importLimit)
             importLimit?.let{NexusCreatorSpans.range(it)}
             val budget=RestoreBudget(c,base,signal)
             val staging=NexusPortableStage.open(base,signal::throwIfCanceled){budget.write(META.toLong())}
@@ -519,6 +531,219 @@ internal object NexusPortableLearning {
                     "Checkpoint authenticated and retained for the next approved recovery job. Native recovery and successor qualification remain required."
             } finally { staging.close() }
         }
+    /** Unlike a rollback pair, both authorities are indispensable. The
+     * selected authenticated executable binds the exact composite lineage;
+     * neither packet is a separately selectable full production edition. */
+    private fun voiceMarker(current:NexusIntegratedExecutables.Revision,origin:JSONObject):JSONObject =
+        JSONObject().put("schema",VOICE_SCHEMA).put("profile","E06").put("namespace",current.binding.namespace)
+            .put("sourceRevision",current.binding.revision).put("sourceSha256",current.binding.sha)
+            .put("modelRevision",origin.getString("modelRevision"))
+    private fun voiceRole(packet:Packet,current:NexusIntegratedExecutables.Revision,origin:JSONObject,index:Int){
+        val row=packet.metadata;val anchor=origin.getJSONArray("lineage").getJSONObject(0)
+        val successor=anchor.getJSONObject("voiceAcousticSuccessor")
+        val expected=successor.getJSONObject(if(index==0)"incumbent" else "component")
+        require(current.binding.profile=="E06"&&row.getString("namespace")==current.binding.namespace&&
+            row.getString("sourceRevision")==current.binding.revision&&row.getString("sourceSha256")==current.binding.sha)
+        for(key in listOf("requestSha256","checkpointSha256"))require(row.getString(key)==expected.getString(key))
+        require(row.getString("historicalJob")==expected.getString("job")&&
+            row.getString("historicalSignerSha256")==anchor.getString("signerSha256")&&
+            (index==0||row.getString("historicalSignerSha256")==expected.getString("signerSha256")))
+        require(packet.approval==null) // no historical source permission is transported
+        validateTransport(packet,"E06",acoustic=index==1)
+    }
+    private fun voicePair(c:Context,current:NexusIntegratedExecutables.Revision,origin:JSONObject,signal:CancellationSignal):List<ExportPacket>{
+        val lineage=origin.getJSONArray("lineage").getJSONObject(0).getJSONObject("voiceAcousticSuccessor")
+        return NexusCreatorTraining.voiceSuccessorJournals(c,lineage,signal).mapIndexed{index,journal->
+            val request=NexusJournalWire.decode(journal.request,NexusJournalWire.request)
+            val metadata=JSONObject().put("schema",SCHEMA).put("profile","E06").put("namespace",current.binding.namespace)
+                .put("sourceRevision",current.binding.revision).put("sourceSha256",current.binding.sha)
+                .put("requestSha256",digest(journal.request)).put("checkpointSha256",digest(journal.progress))
+                .put("historicalSignerSha256",digest(journal.key.encoded)).put("historicalJob",request.getString("job"))
+                .put("publicSpki",base64(journal.key.encoded)).put("requestSignature",base64(journal.requestSignature))
+                .put("progressSignature",base64(journal.progressSignature)).put("approvalAvailable",false)
+            val packet=Packet(metadata,journal.request,journal.progress,null);voiceRole(packet,current,origin,index)
+            ExportPacket(packet,journal.spans)
+        }
+    }
+    private fun namedRole(index:Int)=if(index==0)"full" else "acoustic"
+    private fun voiceId(marker:JSONObject,packets:List<Packet>):String = digest(p.utf8(VOICE_SCHEMA+"\n"+
+        p.canonical(marker)+"\n"+packets.joinToString("\n"){p.canonical(it.metadata)}))
+    private fun voiceExtent(packets:List<Packet>,spans:List<Span>):Long{
+        val metadata=packets.fold(0L){n,v->Math.addExact(n,v.request.size.toLong()+v.progress.size+META)}
+        return spans.fold(metadata){n,v->Math.addExact(n,v.bytes)}.also{require(it<=MAX_STORAGE)}
+    }
+    private fun inspectVoiceVault(vault:File,packets:List<Packet>,budget:RestoreBudget){
+        val all=union(packets)
+        require(vault.canonicalFile==vault&&Files.isDirectory(vault.toPath(),LinkOption.NOFOLLOW_LINKS))
+        Files.newDirectoryStream(vault.toPath()).use{entries->for(path in entries){
+            budget.tick();val name=path.fileName.toString()
+            when(name){
+                "full","acoustic"->require(Files.isDirectory(path,LinkOption.NOFOLLOW_LINKS))
+                "capsule.json"->require(Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS))
+                else->require(name.startsWith("acquisition-span-")&&Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)&&
+                    all.binarySearchBy(name.removePrefix("acquisition-span-")){it.sha}>=0)
+            }
+        }}
+        for(index in packets.indices){
+            val dir=file(vault,namedRole(index));if(!dir.exists())continue
+            NexusCheckpointAdoption.inspect(dir){name->budget.tick();name in setOf("capsule.json","request.json","progress.json")}
+        }
+    }
+    private fun retainedVoice(c:Context,current:NexusIntegratedExecutables.Revision,origin:JSONObject):Pair<File,List<Packet>>?{
+        val selected=selection(c,"E06")?:return null
+        require(selected.getString("sourceRevision")==current.binding.revision&&selected.getString("sourceSha256")==current.binding.sha)
+        val vault=file(root(c),selected.getString("capsule"));require(Files.isDirectory(vault.toPath(),LinkOption.NOFOLLOW_LINKS))
+        val marker=JSONObject(NexusGenesisInput.exact(bounded(file(vault,"capsule.json"),META),META))
+        require(p.same(marker,voiceMarker(current,origin)))
+        val packets=(0..1).map{index->readPacket(file(vault,namedRole(index))).also{voiceRole(it,current,origin,index)}}
+        require(vault.name==voiceId(marker,packets));voiceExtent(packets,union(packets))
+        return vault to packets
+    }
+    private fun exportVoice(c:Context,current:NexusIntegratedExecutables.Revision,output:OutputStream,password:CharArray,signal:CancellationSignal):String{
+        val origin=NexusLearningRecovery.origin(c,current,signal);val marker=voiceMarker(current,origin)
+        val entries=retainedVoice(c,current,origin)?.let{(vault,packets)->packets.map{ExportPacket(it,vault)}}
+            ?:voicePair(c,current,origin,signal)
+        val packets=entries.map{it.packet};val all=union(packets);voiceExtent(packets,all)
+        NexusLearningCapsule.encrypt(output,password,signal){out->
+            write(out,p.utf8(marker.toString()));for(packet in packets)header(out,packet)
+            out.writeInt(all.size)
+            for(span in all){
+                signal.throwIfCanceled()
+                val entry=entries.first{it.packet.spans.binarySearchBy(span.sha){part->part.sha}>=0}
+                val path=spanFile(entry.directory,span)
+                require(Files.isRegularFile(path.toPath(),LinkOption.NOFOLLOW_LINKS)&&path.length()==span.bytes)
+                out.write(span.sha.toByteArray(Charsets.US_ASCII));out.writeLong(span.bytes)
+                path.inputStream().use{transfer(it,out,span,signal,true)}
+            }
+        }
+        return "Encrypted exact composite Voice saved with both historical journals and shared numerical pages."
+    }
+    private fun importVoice(c:Context,current:NexusIntegratedExecutables.Revision,origin:JSONObject,input:InputStream,password:CharArray,
+                            signal:CancellationSignal,limit:Long?):String{
+        val base=root(c);limit?.let{NexusCreatorSpans.range(it)};val budget=RestoreBudget(c,base,signal)
+        val staging=NexusPortableStage.open(base,signal::throwIfCanceled){budget.write(META.toLong())};val stage=staging.directory
+        try{
+            val id=NexusLearningCapsule.decrypt(input,password,signal){source->
+                val marker=JSONObject(NexusGenesisInput.exact(bytes(source,META),META));require(p.same(marker,voiceMarker(current,origin)))
+                val packets=(0..1).map{index->header(source).also{voiceRole(it,current,origin,index)}}
+                val all=union(packets);val extent=voiceExtent(packets,all)
+                if(limit!=null&&extent>limit)throw Capacity("The exact two-journal checkpoint exceeds the chosen size limit.")
+                require(source.readInt()==all.size)
+                val id=voiceId(marker,packets);val existing=file(base,id)
+                budget.write(extent-all.sumOf{it.bytes}+META);persist(file(stage,"capsule.json"),p.utf8(marker.toString()))
+                for((index,packet) in packets.withIndex()){
+                    val dir=file(stage,namedRole(index));require(dir.mkdir())
+                    persist(file(dir,"capsule.json"),p.utf8(packet.metadata.toString()));persist(file(dir,"request.json"),packet.request)
+                    persist(file(dir,"progress.json"),packet.progress);sync(dir)
+                }
+                for(span in all){
+                    signal.throwIfCanceled()
+                    val name=ByteArray(64).also(source::readFully).toString(Charsets.US_ASCII)
+                    require(name==span.sha&&source.readLong()==span.bytes)
+                    val dst=spanFile(stage,span);val prior=spanFile(existing,span)
+                    if(intact(prior,span,budget)&&link(prior,dst))transfer(source,null,span,signal,false,budget=budget)
+                    else FileOutputStream(dst).use{out->transfer(source,out,span,signal,false,freshSpan=true,budget=budget);out.fd.sync()}
+                }
+                id
+            }
+            // Decryption has consumed the authenticated terminator. Publish
+            // only after it, without replacing an incumbent or prior vault.
+            signal.throwIfCanceled();sync(stage);val dest=file(base,id)
+            if(dest.exists()){
+                require(Files.isDirectory(dest.toPath(),LinkOption.NOFOLLOW_LINKS))
+                // Repair exact immutable content transactionally, retaining
+                // the existing vault if an interruption occurs mid-repair.
+                val marker=JSONObject(NexusGenesisInput.exact(bounded(file(stage,"capsule.json"),META),META))
+                val packets=(0..1).map{index->readPacket(file(stage,namedRole(index))).also{voiceRole(it,current,origin,index)}}
+                require(id==voiceId(marker,packets));inspectVoiceVault(dest,packets,budget)
+                fun repairMeta(from:File,to:File,max:Int){val raw=bounded(from,max);NexusCheckpointAdoption.repair(from,to){NexusCheckpointAdoption.identical(it,raw)}}
+                repairMeta(file(stage,"capsule.json"),file(dest,"capsule.json"),META)
+                for(index in 0..1){
+                    val from=file(stage,namedRole(index));val to=file(dest,namedRole(index))
+                    require(Files.isDirectory(to.toPath(),LinkOption.NOFOLLOW_LINKS)||to.mkdir())
+                    repairMeta(file(from,"capsule.json"),file(to,"capsule.json"),META)
+                    repairMeta(file(from,"request.json"),file(to,"request.json"),NexusJournalWire.request)
+                    repairMeta(file(from,"progress.json"),file(to,"progress.json"),NexusJournalWire.progress);sync(to)
+                }
+                for(span in union(packets)){
+                    val from=spanFile(stage,span);val to=spanFile(dest,span)
+                    if(!intact(to,span,budget))NexusCheckpointAdoption.repair(from,to){intact(it,span,budget)}
+                }
+                sync(dest)
+            }else require(stage.renameTo(dest))
+            sync(base)
+            val pointer=JSONObject().put("schema","nexus.portable-learning-selection/1").put("profile","E06")
+                .put("capsule",id).put("sourceRevision",current.binding.revision).put("sourceSha256",current.binding.sha)
+            val target=AtomicFile(file(base,"E06.selection.json"));val out=target.startWrite()
+            try{out.write(p.utf8(pointer.toString()));target.finishWrite(out)}catch(t:Throwable){target.failWrite(out);throw t}
+            sync(base)
+            return "Both historical Voice authorities authenticated and retained; next approved native recovery will reconstruct their exact combined optimizer."
+        }finally{staging.close()}
+    }
+
+    /** Restore into two disposable private journal aliases, never into
+     * the original job directories. The native operation validates complete
+     * historical graphs and both page banks, recomputes the signed composite
+     * model, and re-enrolls only the resulting warm numerical state. */
+    internal fun recoverVoice(c:Context,current:NexusIntegratedExecutables.Revision,origin:JSONObject,job:String,spans:File,
+                              enrolled:PublicKey,maximum:Long,signal:CancellationSignal):ByteArray?{
+        val (vault,packets)=retainedVoice(c,current,origin)?:return null
+        val all=union(packets);require(voiceExtent(packets,all)<=maximum)
+        val work=checkNotNull(spans.parentFile);val budget=RestoreBudget(c,work,signal)
+        inspectVoiceVault(vault,packets,budget)
+        val staging=NexusPortableStage.open(work,signal::throwIfCanceled){budget.write(4096)}
+        try{
+            val components=file(staging.directory,"nexus-creator-components");require(components.mkdir())
+            val dirs=packets.map{packet->
+                val id=packet.metadata.getString("historicalJob");require(p.uuid.matches(id)&&id!=job)
+                val dir=file(file(components,id),"spans");require(dir.mkdirs())
+                require(file(dir,"LOCK").createNewFile());dir
+            }
+            require(dirs[0]!=dirs[1])
+            // Every immutable span is verified once before aliasing. Both
+            // signed rosters are then independently checked in native reopen.
+            for(span in all){
+                val src=spanFile(vault,span);require(intact(src,span,budget))
+                var reusable=src
+                for(index in 0..1){
+                    if(packets[index].spans.binarySearchBy(span.sha){it.sha}<0)continue
+                    val dst=spanFile(dirs[index],span)
+                    if(!link(reusable,dst)){
+                        FileOutputStream(dst).use{out->src.inputStream().use{transfer(it,out,span,signal,true,freshSpan=true,budget=budget)};out.fd.sync()}
+                        reusable=dst
+                    }
+                    // These exact private numerical pages can be shared by
+                    // native copy-on-write recovery, never edited in place.
+                    android.system.Os.chmod(dst.path,256)
+                }
+            }
+            dirs.forEach(::sync)
+            val a=packets[0];val b=packets[1]
+            val key=KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(decode(a.metadata.getString("publicSpki"),512)))
+            require(key.encoded.contentEquals(decode(b.metadata.getString("publicSpki"),512)))
+            fun signature(packet:Packet,name:String)=decode(packet.metadata.getString(name),128)
+            fun max(packet:Packet)=NexusCreatorSpans.maximum(NexusJournalWire.decode(packet.request,NexusJournalWire.request))
+            signal.throwIfCanceled()
+            val byte=ByteArray::class.java;val long=java.lang.Long.TYPE
+            val types=arrayOf(byte,byte,byte,byte,File::class.java,long,byte,byte,byte,byte,File::class.java,long,
+                PublicKey::class.java,PublicKey::class.java,File::class.java,long,String::class.java,String::class.java,String::class.java,String::class.java)
+            val args=arrayOf<Any>(a.request,signature(a,"requestSignature"),a.progress,signature(a,"progressSignature"),
+                dirs[0],max(a),b.request,signature(b,"requestSignature"),b.progress,signature(b,"progressSignature"),dirs[1],max(b),key,enrolled,
+                spans,maximum,job,current.binding.namespace,current.binding.revision,origin.getString("modelRevision"))
+            val raw=InitialAcquisition::class.java.getDeclaredMethod("recoverVoiceSuccessorPortable",*types).invoke(null,*args) as ByteArray
+            val receipt=NexusJournalWire.decode(raw,NexusJournalWire.progress)
+            require(receipt.getString("recoveryClass")=="verified-composite-voice-exact-optimizer"&&
+                p.same(receipt.getJSONArray("sourceLineage"),origin.getJSONArray("lineage"))&&
+                p.same(receipt.getJSONObject("sourceParameterAcquisition"),origin.getJSONObject("parameter_acquisition"))&&
+                receipt.getJSONObject("reenrollment").getString("enrolledSignerSha256")==digest(enrolled.encoded))
+            val bank=receipt.getJSONObject("parameters");val expected=origin.getJSONObject("parameters")
+            require(bank.length()==expected.length())
+            for(name in bank.keys())require(bank.getJSONObject(name).getJSONObject("tensor").getString("sha256")==
+                expected.getJSONObject(name.removePrefix("parameter/")).getString("sha256"))
+            signal.throwIfCanceled();return raw
+        }finally{staging.close()}
+    }
+
     /** Transport salts/nonces must not create another retained logical copy.
      * This key is used only for verified packets, then all payload bindings
      * are independently rechecked before selecting an existing directory. */

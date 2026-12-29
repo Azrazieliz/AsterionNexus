@@ -69,14 +69,18 @@ internal object NexusLearningRecovery {
         val expected=File(File(base,job),"spans")
         require(NexusCorpusProtocol.uuid.matches(job)&&spans==expected&&spans.canonicalFile==expected)
         require(spans.isDirectory||spans.mkdirs()||spans.isDirectory)
-        val composite=profile=="E06"&&NexusIntegratedExecutables.operationalJournal(c,profile)?.has("voiceAcousticSuccessor")==true
-        if(composite){
+        // The independently reopened embedded model, not a local mutable
+        // registry sidecar, determines whether two historical authorities
+        // are required. This also covers a newly restored device.
+        val voiceOrigin=if(profile=="E06")origin(c,current,signal)else null
+        if(voiceOrigin?.getJSONArray("lineage")?.getJSONObject(0)?.has("voiceAcousticSuccessor")==true){
             // Exact local two-journal continuation. The native operation
             // independently validates and shares both row banks under the
             // target storage grant; do not silently reset moments from a
             // single embedded file if its second authority is unavailable.
-            val actual=origin(c,current,signal)
-            val raw=NexusCreatorTraining.recoverVoiceSuccessor(c,current,actual,job,spans,enrolledKey,maximum,signal)
+            val actual=checkNotNull(voiceOrigin)
+            val raw=NexusPortableLearning.recoverVoice(c,current,actual,job,spans,enrolledKey,maximum,signal)
+                ?:NexusCreatorTraining.recoverVoiceSuccessor(c,current,actual,job,spans,enrolledKey,maximum,signal)
             val receipt=NexusJournalWire.decode(raw,NexusJournalWire.progress)
             require(requireReceipt(receipt)&&receipt.getString("sourceRevision")==current.binding.revision&&
                 receipt.getString("job")==job&&receipt.getLong("maximumStorageBytes")==maximum)

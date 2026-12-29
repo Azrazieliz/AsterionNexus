@@ -402,6 +402,17 @@ public final class InitialAcquisition {
     public static byte[] recoverVoiceSuccessorStored(byte[] fullRequest,byte[] fullSignature,byte[] fullCheckpoint,byte[] fullProof,
             File fullRoot,long fullMaximum,byte[] acousticRequest,byte[] acousticSignature,byte[] acousticCheckpoint,byte[] acousticProof,
             File acousticRoot,long acousticMaximum,PublicKey key,File target,long maximum,String job,String namespace,String revision,String model) throws IOException {
+        return recoverVoiceSuccessor(fullRequest,fullSignature,fullCheckpoint,fullProof,fullRoot,fullMaximum,acousticRequest,acousticSignature,acousticCheckpoint,acousticProof,acousticRoot,acousticMaximum,key,key,target,maximum,job,namespace,revision,model,false);
+    }
+    /** Imported historical keys are pinned independently by the authenticated composite package. */
+    public static byte[] recoverVoiceSuccessorPortable(byte[] fullRequest,byte[] fullSignature,byte[] fullCheckpoint,byte[] fullProof,
+            File fullRoot,long fullMaximum,byte[] acousticRequest,byte[] acousticSignature,byte[] acousticCheckpoint,byte[] acousticProof,
+            File acousticRoot,long acousticMaximum,PublicKey historical,PublicKey enrolled,File target,long maximum,String job,String namespace,String revision,String model) throws IOException {
+        return recoverVoiceSuccessor(fullRequest,fullSignature,fullCheckpoint,fullProof,fullRoot,fullMaximum,acousticRequest,acousticSignature,acousticCheckpoint,acousticProof,acousticRoot,acousticMaximum,historical,enrolled,target,maximum,job,namespace,revision,model,true);
+    }
+    private static byte[] recoverVoiceSuccessor(byte[] fullRequest,byte[] fullSignature,byte[] fullCheckpoint,byte[] fullProof,
+            File fullRoot,long fullMaximum,byte[] acousticRequest,byte[] acousticSignature,byte[] acousticCheckpoint,byte[] acousticProof,
+            File acousticRoot,long acousticMaximum,PublicKey key,PublicKey enrolled,File target,long maximum,String job,String namespace,String revision,String model,boolean portable) throws IOException {
         if(fullRoot==null||acousticRoot==null||target==null||!fullRoot.isAbsolute()||!acousticRoot.isAbsolute()||!target.isAbsolute()||
                 !fullRoot.equals(fullRoot.getCanonicalFile())||!acousticRoot.equals(acousticRoot.getCanonicalFile())||
                 !target.equals(target.getCanonicalFile())||!fullRoot.isDirectory()||!acousticRoot.isDirectory()||!target.isDirectory()||
@@ -417,12 +428,12 @@ public final class InitialAcquisition {
             return voiceSuccessorRecovery0(f,z,fullRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8),fullMaximum,
                 a,b,acousticRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8),acousticMaximum,signer,
                 target.getAbsolutePath().getBytes(StandardCharsets.UTF_8),maximum,job.getBytes(StandardCharsets.UTF_8),
-                namespace.getBytes(StandardCharsets.UTF_8),revision.getBytes(StandardCharsets.UTF_8),model.getBytes(StandardCharsets.UTF_8));
+                namespace.getBytes(StandardCharsets.UTF_8),revision.getBytes(StandardCharsets.UTF_8),model.getBytes(StandardCharsets.UTF_8),fingerprint(enrolled),portable);
         }catch(GeneralSecurityException ex){throw new IOException("E_PERMISSION: exact composite Voice recovery enrollment",ex);}
     }
     private static native byte[] voiceSuccessorRecovery0(byte[] full,byte[] fullCheckpoint,byte[] fullPath,long fullMaximum,
             byte[] acoustic,byte[] acousticCheckpoint,byte[] acousticPath,long acousticMaximum,byte[] signer,byte[] target,long maximum,
-            byte[] job,byte[] namespace,byte[] revision,byte[] model);
+            byte[] job,byte[] namespace,byte[] revision,byte[] model,byte[] enrolled,boolean portable);
     private static native byte[] voiceSuccessor0(byte[] full,byte[] fullCheckpoint,byte[] fullPath,long fullMaximum,
             byte[] acoustic,byte[] acousticCheckpoint,byte[] acousticPath,long acousticMaximum,byte[] signer,
             byte[] namespace,long epoch,long maximum,java.io.OutputStream pack,byte[] verificationPlan);

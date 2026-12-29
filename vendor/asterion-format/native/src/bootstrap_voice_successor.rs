@@ -36,7 +36,7 @@ fn set(value:&Value)->Result<BTreeSet<String>>{
 struct Acoustic{
     request:Value,proof:Value,checked:owned_graph::Checked,work:Work,raw_pin:Value,
 }
-fn raw_reopen(raw:&[u8],progress:&[u8],key:Digest,grant:&Grant,b:&mut Budget<'_>)->Result<Acoustic>{
+fn raw_reopen(raw:&[u8],progress:&[u8],key:Digest,grant:&Grant,portable:bool,b:&mut Budget<'_>)->Result<Acoustic>{
     let request=parse(raw,b)?;
     authorize(&request,Some(grant),b)?;
     let mut proof=parse(progress,b)?;
@@ -51,7 +51,8 @@ fn raw_reopen(raw:&[u8],progress:&[u8],key:Digest,grant:&Grant,b:&mut Budget<'_>
     refinement::check_voice_extract_record(&proof["refinementBase"]["capacityMigration"],&request)?;
     let checked=admit(&request,b)?;
     let work=grant.open(&request,b)?;
-    storage::verify(&work,&request,&proof["checkpoint"],b)?;
+    if portable{crate::native_session::acquisition_storage::verify_retained_checkpoint(&work.root,&proof["checkpoint"],b)?;}
+    else{storage::verify(&work,&request,&proof["checkpoint"],b)?;}
     for v in checked.graphs.values().chain([&checked.program,&checked.recipe,&checked.parameters,&request,&proof]){
         let n=value_bytes(v,b.limits.memory_bytes,0)?;
         b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(n).ok_or("E_RESOURCE_EXHAUSTED: retained acoustic donor")?;
@@ -161,16 +162,21 @@ fn derive(full:&mut Reopened,donor:&Acoustic,journal:JournalBudget,b:&mut Budget
 /// rows are shared by content address; fallback copies are bounded and
 /// independently verified. No full cursor or new supervision is copied.
 fn materialize(full:&Reopened,donor:&Acoustic,selected:&BTreeSet<String>,target:&Grant,job:&str,
-    namespace:&str,revision:&str,model:&str,journal:JournalBudget,b:&mut Budget<'_>,c:&AtomicBool)->Result<Vec<u8>>{
+    namespace:&str,revision:&str,model:&str,enrolled:Digest,portable:bool,journal:JournalBudget,b:&mut Budget<'_>,c:&AtomicBool)->Result<Vec<u8>>{
     use std::io::Write;
     use crate::native_session::acquisition_storage;
     let namespace:crate::neutral::NamespaceId=namespace.parse()?;
     let revision:Digest=revision.parse()?;
     let model:Digest=model.parse()?;
     let _:crate::neutral::NamespaceId=job.parse()?;
+    let portable_stage=full.work.root.parent().and_then(|p|p.parent()).and_then(|p|p.parent());
+    let isolated_import=portable_stage.is_some_and(|p|p.parent()==target.root.parent()&&
+        p.file_name().and_then(|n|n.to_str()).and_then(|n|n.strip_prefix("private-stage-v2-"))
+            .is_some_and(|id|id.parse::<crate::neutral::NamespaceId>().is_ok()));
     if model.to_string()!=full.row["modelRevision"]||revision==Digest::default()||target.verify||
         job==full.request["job"]||job==donor.request["job"]||namespace.to_string()==job||
-        target.root.parent().and_then(|p|p.parent())!=full.work.root.parent().and_then(|p|p.parent()){
+        (!portable&&target.root.parent().and_then(|p|p.parent())!=full.work.root.parent().and_then(|p|p.parent()))||
+        (portable&&!isolated_import){
         return Err("E_SCOPE: exact separately signed candidate and distinct private continuation work".into())
     }
     let work=target.open(&json!({"job":job}),b)?;
@@ -241,7 +247,7 @@ fn materialize(full:&Reopened,donor:&Acoustic,selected:&BTreeSet<String>,target:
         "optimizerHistoryPreserved":true,"historicalParameterValuesPreserved":true,
         "optimizer":full.checked.program["policy"]["optimizer"],"historicalApprovalUtf8":null,
         "reenrollment":{"schema":super::super::portable_recovery::REENROLLMENT,"historicalSignerSha256":anchor["signerSha256"],
-            "enrolledSignerSha256":anchor["signerSha256"],"requestSha256":anchor["requestSha256"],"checkpointSha256":anchor["checkpointSha256"],
+            "enrolledSignerSha256":enrolled.to_string(),"requestSha256":anchor["requestSha256"],"checkpointSha256":anchor["checkpointSha256"],
             "historicalJob":anchor["job"],"historicalSteps":full.proof["checkpoint"]["step"],"approvalBinding":anchor["approvalBinding"],
             "approvalScopeAvailable":false,"approvalScopeSha256":null,"historicalSourceAccessAuthorized":false,"historicalCompletionCopied":false},
         "empiricallyQualified":false,"accepted":false,"complete":false});
@@ -249,7 +255,7 @@ fn materialize(full:&Reopened,donor:&Acoustic,selected:&BTreeSet<String>,target:
 }
 
 enum Action{Inspect,Lower{namespace:String,epoch:u64,maximum:u64},Verify{namespace:String,epoch:u64,plan:Vec<u8>},
-    Recover{target:Grant,job:String,namespace:String,revision:String,model:String}}
+    Recover{target:Grant,job:String,namespace:String,revision:String,model:String,enrolled:Digest,portable:bool}}
 fn run(full_raw:&[u8],full_progress:&[u8],full_grant:&Grant,donor_raw:&[u8],donor_progress:&[u8],donor_grant:&Grant,key:Digest,
     memory:u64,journal:JournalBudget,action:Action,sink:&mut dyn FnMut(&[u8])->Result<()>)->Result<Vec<u8>>{
     if full_grant.root==donor_grant.root||full_grant.root.parent().and_then(|p|p.parent())!=donor_grant.root.parent().and_then(|p|p.parent()){
@@ -258,14 +264,15 @@ fn run(full_raw:&[u8],full_progress:&[u8],full_grant:&Grant,donor_raw:&[u8],dono
     let c=AtomicBool::new(false);
     let mut b=budget(memory,journal.plan(),&c)?;
     b.limits.read_bytes=storage::read_window(full_grant.maximum)?.checked_add(storage::read_window(donor_grant.maximum)?).ok_or("E_LIMIT: Voice successor read budget")?;
-    let mut full=reopen(full_raw,full_progress,key,full_grant,true,true,&mut b,&c)?;
+    let portable=matches!(&action,Action::Recover{portable:true,..});
+    let mut full=reopen_with_mode(full_raw,full_progress,key,full_grant,true,true,portable,&mut b,&c)?;
     // The full independent grant remains the work ceiling; the donor does
     // not silently increase residency or grant unlimited execution.
-    let donor=raw_reopen(donor_raw,donor_progress,key,donor_grant,&mut b)?;
+    let donor=raw_reopen(donor_raw,donor_progress,key,donor_grant,portable,&mut b)?;
     let selected=derive(&mut full,&donor,journal,&mut b,&c)?;
     match action{
         Action::Inspect=>document(&full.row,journal.progress,&mut b,&c),
-        Action::Recover{target,job,namespace,revision,model}=>materialize(&full,&donor,&selected,&target,&job,&namespace,&revision,&model,journal,&mut b,&c),
+        Action::Recover{target,job,namespace,revision,model,enrolled,portable}=>materialize(&full,&donor,&selected,&target,&job,&namespace,&revision,&model,enrolled,portable,journal,&mut b,&c),
         Action::Lower{namespace,epoch,maximum}=>bootstrap_lower::compile_voice_successor(
             bootstrap_lower::Acquired{request:&full.request,proof:&full.proof,registry:&full.row,work:&full.work},
             bootstrap_lower::VoiceOverlay{proof:&donor.proof,work:&donor.work,selected:&selected},&namespace,epoch,maximum,sink,&mut b,&c),
@@ -338,7 +345,7 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_voiceSuccess
 pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_voiceSuccessorRecovery0(
     mut env:JNIEnv,_:JClass,full:JByteArray,full_progress:JByteArray,full_path:JByteArray,full_max:jlong,
     donor:JByteArray,donor_progress:JByteArray,donor_path:JByteArray,donor_max:jlong,key:JByteArray,
-    target:JByteArray,target_max:jlong,job:JByteArray,namespace:JByteArray,revision:JByteArray,model:JByteArray)->jbyteArray{
+    target:JByteArray,target_max:jlong,job:JByteArray,namespace:JByteArray,revision:JByteArray,model:JByteArray,enrolled:JByteArray,portable:jni::sys::jboolean)->jbyteArray{
     let result=catch_unwind(AssertUnwindSafe(||->Result<jbyteArray>{
         let admission=host::begin_learning_admission()?;
         let journal=JournalBudget::jni(&mut env,admission.memory_limit())?;
@@ -353,7 +360,8 @@ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_voiceSuccess
         let donor_grant=Grant{root:String::from_utf8(bytes(&donor_path,1,4096)?)?.into(),maximum:u64::try_from(donor_max)?,verify:true};
         let action=Action::Recover{target:Grant{root:String::from_utf8(bytes(&target,1,4096)?)?.into(),maximum:u64::try_from(target_max)?,verify:false},
             job:String::from_utf8(bytes(&job,36,36)?)?,namespace:String::from_utf8(bytes(&namespace,36,36)?)?,
-            revision:String::from_utf8(bytes(&revision,64,64)?)?,model:String::from_utf8(bytes(&model,64,64)?)?};
+            revision:String::from_utf8(bytes(&revision,64,64)?)?,model:String::from_utf8(bytes(&model,64,64)?)?,
+            enrolled:Digest(bytes(&enrolled,32,32)?.try_into().map_err(|_|"E_TYPE: current host key digest")?),portable:portable!=0};
         let memory=journal.available(learning_memory(admission.memory_limit()),&[full.len(),full_progress.len(),donor.len(),donor_progress.len()],0)?;
         let reply=run(&full,&full_progress,&full_grant,&donor,&donor_progress,&donor_grant,key,memory,journal,action,&mut |_|Ok(()))?;
         JournalBudget::admit_reply(&mut env,reply.len())?;

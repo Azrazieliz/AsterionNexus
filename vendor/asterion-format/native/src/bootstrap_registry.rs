@@ -246,6 +246,14 @@ fn reopen(
     b: &mut Budget<'_>,
     c: &AtomicBool,
 ) -> Result<Reopened> {
+    reopen_with_mode(raw,progress,key,grant,validate_without_held_out,owns_budget,false,b,c)
+}
+/// Portable optimizer reopening deliberately does not reacquire historical
+/// teaching samples. It is only called by the exact composite recovery
+/// operation, whose independently opened package must pin the regenerated
+/// model and both signed historical authorities before re-enrollment.
+fn reopen_with_mode(raw:&[u8],progress:&[u8],key:Digest,grant:&Grant,
+    validate_without_held_out:bool,owns_budget:bool,portable:bool,b:&mut Budget<'_>,c:&AtomicBool)->Result<Reopened>{
     if key == Digest::default() || !grant.verify {
         return Err("E_PERMISSION: private registry readback".into());
     }
@@ -282,7 +290,8 @@ fn reopen(
             .ok_or("E_RESOURCE_EXHAUSTED: full owned topology")?;
     }
     let work = grant.open(&request, b)?;
-    storage::verify(&work, &request, &proof["checkpoint"], b)?;
+    if portable{crate::native_session::acquisition_storage::verify_retained_checkpoint(&work.root,&proof["checkpoint"],b)?;}
+    else{storage::verify(&work, &request, &proof["checkpoint"], b)?;}
     roles::admit_checked(&request, &proof, b, &checked.recipe)?;
     if validate_without_held_out {
         bootstrap_authority::check_model(&request, &proof, &checked, b)?;
