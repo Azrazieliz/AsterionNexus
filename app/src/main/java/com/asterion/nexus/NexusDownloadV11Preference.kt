@@ -115,7 +115,12 @@ internal object NexusDownloadV11Preference {
         for(i in 0 until arr.length()){
             val v=arr.optJSONObject(i)?:continue
             val word=clean(v.optString("value"))?:continue
-            if(v.optString("key")=="title")continue
+            // A conditional contrast/comparison is not an unscoped topic.
+            // These still affect the actual per-work contextual estimate.
+            if(v.optString("key")=="title"||v.optString("role")=="owner-quality-dimension"||
+                v.optString("kind") in setOf("matched-context-contrast","owner-comparison")||
+                (v.optJSONObject("context")?.length()?:0)>0||
+                (v.optJSONArray("relationships")?.length()?:0)>0)continue
             val strength=v.optDouble("strength",0.0);val confidence=v.optDouble("confidence",0.0)
             if(confidence>0.0&&strength>0)yes.add(word)
             if(confidence>0.0&&strength<0)no.add(word)
@@ -125,16 +130,20 @@ internal object NexusDownloadV11Preference {
             .putString("$module:prefer",JSONArray(topics.prefer).toString()).putString("$module:avoid",JSONArray(topics.avoid).toString()).apply()
         return topics
     }
+    fun recordDisplayed(c:Context,w:Work,m:Member?=null){
+        val data=json(m?.metadata?:w.metadata)
+        if(data.optString("preferenceProjection")!=SCHEMA||!data.has("suggestedRating")||data.has("personalRating"))return
+        val base=descriptor(w,m)
+        val d=base.copy(identity=data.optString("preferenceIdentity").ifBlank{base.identity},
+            cohort=data.optString("preferenceCohort").ifBlank{base.cohort})
+        val estimate=Understanding.Estimate(data.getInt("suggestedRating"),data.getDouble("suggestedRatingConfidence"),
+            data.getLong("suggestedRatingRevision"),data.getInt("suggestedRatingSupport"),data.optString("suggestedRatingReason"))
+        NexusPreferencePredictionJournal.remember(c,d,estimate)
+    }
     fun recordUsed(c:Context,w:Work){
         val items=if(w.module=="Torrents"||w.kind=="torrent")w.members.filter{it.destinationModule!=null}.map{it as Member?}else listOf(null)
         for(m in items){
-            val data=json(m?.metadata?:w.metadata)
-            if(data.optString("preferenceProjection")!=SCHEMA||!data.optBoolean("preferenceEligible")||!data.has("suggestedRating"))continue
-            val base=descriptor(w,m)
-            val d=base.copy(identity=data.optString("preferenceIdentity").ifBlank{base.identity})
-            val estimate=Understanding.Estimate(data.getInt("suggestedRating"),data.getDouble("suggestedRatingConfidence"),
-                data.getLong("suggestedRatingRevision"),data.getInt("suggestedRatingSupport"),data.optString("suggestedRatingReason"))
-            NexusPreferencePredictionJournal.remember(c,d,estimate)
+            if(json(m?.metadata?:w.metadata).optBoolean("preferenceEligible"))recordDisplayed(c,w,m)
         }
     }
 }

@@ -70,10 +70,14 @@ object AppPower {
                 step{AsterionDownloadWorker.schedule(app)}
                 step{RounderDispatch.scanAsync(app)}
                 step{com.asterion.nexus.NexusOrganizationJob.schedule(app,immediate=true)}
-                step{com.asterion.nexus.NexusInitiativeWorker.ensure(app)}
-                step{com.asterion.nexus.NexusInitiativeWorker.wakeAll(app)}
                 step{com.asterion.nexus.NexusCloudPublication.restoreAsync(app)}
                 step{NduCloudScheduler.restoreAfterPowerOn(app)}
+                step{kotlin.concurrent.thread(name="nexus-initiative-power-resume",isDaemon=true){
+                    if(current(app,permit)){
+                        runCatching{com.asterion.nexus.NexusInitiativeWorker.ensure(app)}
+                        if(current(app,permit))com.asterion.nexus.NexusInitiativeWorker.wakeAll(app)
+                    }
+                }}
             }
         }else{
             // The marker is durable. Capture the old body now, under the

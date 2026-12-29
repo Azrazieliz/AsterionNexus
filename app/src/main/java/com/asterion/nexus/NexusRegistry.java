@@ -105,7 +105,12 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_organization_review_pending ON organization_review(state,updated_at,account)");
         }
         private void createPreferenceEvidence(SQLiteDatabase db){
-            db.execSQL("CREATE TABLE IF NOT EXISTS preference_owner_events(id INTEGER PRIMARY KEY AUTOINCREMENT,sha256 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -1 AND 100),observed_at INTEGER NOT NULL,UNIQUE(sha256,observed_at,score))");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_owner_events(id INTEGER PRIMARY KEY AUTOINCREMENT,sha256 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -1 AND 100),observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0,UNIQUE(sha256,observed_at,score))");
+            boolean retry=false;
+            try(Cursor c=db.rawQuery("PRAGMA table_info(preference_owner_events)",null)){
+                while(c.moveToNext())if("retry_after".equals(c.getString(1)))retry=true;
+            }
+            if(!retry)db.execSQL("ALTER TABLE preference_owner_events ADD COLUMN retry_after INTEGER NOT NULL DEFAULT 0");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_rating_clock(sha256 TEXT PRIMARY KEY,score INTEGER NOT NULL,observed_at INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_nonmedia_ratings(sha256 TEXT PRIMARY KEY)");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_rating_ingress_state(name TEXT PRIMARY KEY,cursor TEXT NOT NULL)");

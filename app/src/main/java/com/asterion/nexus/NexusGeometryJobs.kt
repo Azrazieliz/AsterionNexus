@@ -165,6 +165,7 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
         val generation=inputData.getLong("generation",-1)
         val admitted=NexusGeometryJobs.current(c,id,generation)?:return Result.success()
         val background=if(admitted.getJSONObject("request").has("originalInitiative"))NexusBackgroundLearningDemand.observe(c,signal)else null
+        val power=if(background!=null)NexusOriginalInitiative.powerWatch(c,signal)else null
         return try{
             setForegroundAsync(foreground(id)).get()
             NexusGeometryJobs.locked(c,id){
@@ -219,6 +220,6 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
             }else{NexusGeometryJobs.update(c,id,generation,"blocked",e.message?:"Model production unavailable");Result.failure()}
         }catch(failure:LinkageError){
             NexusGeometryJobs.update(c,id,generation,"blocked","Native Geometry runtime unavailable");Result.failure()
-        }finally{background?.close()}
+        }finally{power?.close();background?.close()}
     }
 }

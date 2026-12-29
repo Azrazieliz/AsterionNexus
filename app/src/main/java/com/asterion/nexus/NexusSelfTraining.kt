@@ -99,15 +99,16 @@ internal object NexusSelfTraining {
         // marker/tone teachers. Bind it to the exact authenticated acquisition
         // parent whose constructor has an independent parameter incidence.
         val retained=NexusIntegratedExecutables.acquisition(c,"E09")
-        fun deferred(reason:String):Boolean{
-            prior.put("creatorDeferredEvidence",JSONObject().put("sourceSha256",source).put("reason",reason))
+        fun deferred(reason:String,condition:String):Boolean{
+            prior.put("creatorDeferredEvidence",JSONObject().put("sourceSha256",source).put("reason",reason)
+                .put("condition",condition).put("parentRequest",retained?.optString("requestSha256").orEmpty()))
                 .put("message","New verified Knowledge remains queued: "+reason)
             save(c,"E09",prior)
             return false
         }
-        if(retained==null)return deferred("an acquired Creator parent is needed for isolated construction learning.")
+        if(retained==null)return deferred("an acquired Creator parent is needed for isolated construction learning.","parent-unavailable")
         if(NexusIntegratedExecutables.focus(c,"E09")!=null||NexusIntegratedExecutables.expansion(c,"E09")!=null)
-            return deferred("the selected architecture work must finish first.")
+            return deferred("the selected architecture work must finish first.","architecture-work")
         val parentRequest=retained.getString("requestSha256")
         if(prior.optString("creatorAutoEvidenceSha")==source&&prior.optJSONObject("creatorAutoCourseFocus")?.optString("parentRequest")==parentRequest&&
             prior.has("fullCreatorComparison")&&!prior.optBoolean("fullCreatorImproved"))return false
@@ -115,7 +116,7 @@ internal object NexusSelfTraining {
         val authority=NexusCreatorTraining.creatorRequest(c,parentJob,parentRequest,signal)
         val roles=checkNotNull(NexusFullAcquisition.route("E09")).roles
         if(!NexusCreatorLearningPriority.independent(authority,roles,"native-construction"))
-            return deferred("the retained Creator has no independent constructor parameters; ordinary Train can develop them.")
+            return deferred("the retained Creator has no independent constructor parameters; ordinary Train can develop them.","constructor-incidence")
         val id=UUID.randomUUID().toString()
         val row=JSONObject().put("schema","nexus.self-training/1").put("id",id).put("profile","E09")
             .put("requestedAt",prior.getLong("requestedAt")).put("creatorCampaign",id).put("structureCompleted",true)

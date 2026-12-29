@@ -25,6 +25,9 @@ internal object NexusKnowledgeAutonomy {
         StandaloneRuntime.initialize(c)
         LocalDatabase(c).use{db->NexusCharacterNeeds(db).apply{install();roster(valid)}}
     }
+    internal fun signerAvailable(c:Context,namespace:String){
+        LocalDatabase(c).use{db->NexusCharacterNeeds(db).apply{install();wakeNamespace(namespace)}}
+    }
     private fun original(c:Context,s:NexusCharacterNeeds.Source):Uri?{
         if(s.account==null)return Uri.parse(s.uri).takeUnless{it.authority==FgTeraboxDocumentsProvider.AUTHORITY}
         if(!NduSettings.hasAccount(c,s.account))return null
@@ -122,16 +125,33 @@ internal object NexusKnowledgeAutonomy {
                 val selected=linkedMapOf<Uri,NexusCharacterNeeds.Source>()
                 var after=0
                 try{
+                    var bestDistance=-1
                     do{
-                        val batch=needs.sources(need,after,32,signal)
+                        val batch=needs.sources(need,after,32,signal).sortedByDescending{it.confirmed}
+                        // Use the existing Core visual-duplicate criterion
+                        // and prefer a contrasting observation from the same
+                        // bounded page, without decoding it again.
                         for(s in batch){
                             val uri=original(c,s)?:continue
-                            if(!p.sha.matches(s.sha)||selected.values.any{it.sha==s.sha})continue
-                            if((0 until prior.length()).any{prior.getJSONObject(it).optString("sha")==s.sha})continue
-                            selected[uri]=s
-                            if(selected.size>=2)break
+                            if(!p.sha.matches(s.sha))continue
+                            if(saved!=null&&(0 until prior.length()).none{prior.getJSONObject(it).optString("sha")==s.sha}){
+                                runCatching{needs.observeDownstream(s,saved.getString("namespace"),saved.getString("revision"),saved.getString("sha256"))}
+                            }
+                            if((0 until prior.length()).any{
+                                val used=prior.getJSONObject(it)
+                                used.optString("sha")==s.sha||needs.sameView(s,used.optString("fingerprint"),used.optInt("width"),used.optInt("height"))
+                            })continue
+                            val first=selected.values.firstOrNull()
+                            if(first==null){selected[uri]=s;continue}
+                            if(s.sha==first.sha||needs.sameView(s,first.fingerprint,first.width,first.height))continue
+                            val distance=needs.visualDistance(first,s)
+                            if(distance==Int.MAX_VALUE)continue
+                            if(distance>bestDistance){
+                                if(selected.size>1)selected.remove(selected.keys.last())
+                                selected[uri]=s;bestDistance=distance
+                            }
                         }
-                        after=batch.lastOrNull()?.image?:after
+                        after=batch.maxOfOrNull{it.image}?:after
                     }while(batch.isNotEmpty()&&selected.size<2)
                     if(selected.isEmpty()){
                         needs.finish(need,"awaiting-evidence",need.namespace,history,"No new exact usable original",null)
@@ -158,7 +178,8 @@ internal object NexusKnowledgeAutonomy {
                         // independently measured updates, never E09 replacement.
                         if(selected.size>=2&&NexusKnowledgeFiles.canEvolveLocally(c,retained)){
                             val proof=JSONArray(selected.values.map{JSONObject().put("image",it.image).put("sha",it.sha)
-                                .put("character",it.character).put("series",it.series)})
+                                .put("character",it.character).put("series",it.series)
+                                .put("fingerprint",it.fingerprint).put("width",it.width).put("height",it.height)})
                             val id=NexusKnowledgeStudyQueue.enqueue(c,retained,"Previously unresolved exact Library observations",
                                 selected.keys.toList(),emptyList(),emptyList(),0,"",null,signal,proof)
                             for(i in 0 until proof.length())prior.put(proof.getJSONObject(i).put("study",id))
@@ -182,9 +203,10 @@ internal object NexusKnowledgeAutonomy {
                     val row=NexusDirectReferenceCreator.run(c,"K01",first.name,"Corroborated current Library identity observations.",
                         first.seriesName,first.character,selected.keys.toList(),member,null,"",signal,selected.mapValues{it.value.sha},::current)
                     require(row.optString("profile")=="K01"&&row.optString("directReferenceIdentity")==need.character)
-                    for(s in selected.values)prior.put(JSONObject().put("image",s.image).put("sha",s.sha).put("proof",s.proof))
+                    for(s in selected.values)prior.put(JSONObject().put("image",s.image).put("sha",s.sha).put("proof",s.proof)
+                        .put("fingerprint",s.fingerprint).put("width",s.width).put("height",s.height))
                     needs.finish(need,"retained-native",row.getString("namespace"),prior.toString(),
-                        "Signed native closure; independent downstream acceptance remains separate",null)
+                        "Signed native closure; independent downstream acceptance remains separate",0L)
                     true
                 }catch(cancel:OperationCanceledException){throw cancel}
                 catch(e:Exception){

@@ -16,6 +16,7 @@ internal class FusionPreferenceReview(
     private val learning: ArtworkPreferenceLearning,
     private val retainedSuggestion:(SQLiteDatabase,Int,String,CoreOwnerArtworkAnalysis.Selection)->Suggested? = { _,_,_,_ -> null },
     private val suggestionRevision:()->String = { "" },
+    private val useIndexedSuggestions:Boolean=false,
     private val selectedEdition:()->CoreOwnerArtworkAnalysis.Selection,
 ) {
     private val resolution=FusionResolutionStore(database)
@@ -97,6 +98,19 @@ internal class FusionPreferenceReview(
         val budget=if(exact==null)12000 else 1
         val selection=if(exact!=null)"i.image_id=?" else "i.image_id>?"
         val retained=if(kept)"AND k.source_key IS NOT NULL" else ""
+        // The shared projection is incremental. Preserve the established
+        // legacy residual path where it is still active; selected native
+        // Analysis and ordinary shared-only reviews use the indexed union of
+        // explicit low owner ratings, supported low estimates, and dirty
+        // originals awaiting recomputation. Exact current eligibility and
+        // source binding below remain authoritative.
+        val projected=!kept&&exact==null&&useIndexedSuggestions&&(!legacyAutomatic||samples==0)&&
+            db.rawQuery("SELECT last_id FROM core_preference_candidate_cursor WHERE singleton=1",null).use{it.moveToFirst()&&it.getLong(0)<0}
+        val indexed=if(projected)"""AND i.image_id IN (
+            SELECT image_id FROM fusion_image_profiles WHERE rating BETWEEN 0 AND ${threshold-1}
+                AND replace(replace(metadata_json,' ',''),char(9),'') LIKE '%"precision_overall_set":true%'
+            UNION SELECT image_id FROM core_preference_candidates WHERE score BETWEEN 0 AND ${threshold-1}
+            UNION SELECT image_id FROM core_preference_recompute)""" else ""
         db.rawQuery("""SELECT i.image_id,i.uri,i.filename,p.metadata_json,p.rating,k.rating_source,k.score,k.source_key,
                 i.size_bytes,COALESCE(i.modified_at_ms,i.last_modified_ms),f.sha256,b.account,b.path,b.remote_id,b.checksum,
                 ${FusionArtworkOrder.reviewedOriginal}
@@ -105,7 +119,7 @@ internal class FusionPreferenceReview(
             LEFT JOIN fusion_automation_state s ON s.image_id=i.image_id
             LEFT JOIN fusion_image_fingerprints f ON f.image_id=i.image_id
             LEFT JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
-            WHERE i.active=1 AND $selection $retained
+            WHERE i.active=1 AND $selection $retained $indexed
                 AND (f.image_id IS NULL OR (${FusionArtworkOrder.currentFingerprint}))
                 AND ${NexusArtworkCatalogStore.VISUAL_BINDING}
                 AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}

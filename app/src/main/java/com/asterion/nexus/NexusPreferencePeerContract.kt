@@ -34,6 +34,7 @@ internal object NexusPreferencePeerContract {
         return keys(o).associateWith{key->require(key.isNotBlank()&&key.length<=80&&key.none{it.code<32});text(o,key,512)}
     }
     data class Scope(val domain:String,val context:Map<String,String>,val offset:Int,val limit:Int)
+    data class EvidenceRequest(val scope:Scope,val ids:List<String>?)
     data class Statement(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val score:Int,val observedAt:Long,val expected:Long)
     data class Retraction(val eventId:String,val expected:Long)
     data class Receipt(val candidateId:String,val scope:Scope,val disposition:String,val revision:Long)
@@ -46,6 +47,16 @@ internal object NexusPreferencePeerContract {
         if(paged&&row.has("limit"))integer(row,"limit",1,50).toInt() else 20)
     fun read(row:JSONObject):Scope{
         expect(row,setOf("schema","domain"),setOf("context","offset","limit"));return scope(row,true)
+    }
+    fun evidence(row:JSONObject):EvidenceRequest{
+        if(!row.has("evidenceIds"))return EvidenceRequest(read(row),null)
+        expect(row,setOf("schema","domain","evidenceIds"),setOf("context"))
+        val ids=row.getJSONArray("evidenceIds");require(ids.length() in 1..50)
+        val exact=(0 until ids.length()).map{i->
+            val id=ids.get(i);require(id is String&&id.isNotBlank()&&id.length<=256&&id.none{it.code<32});id
+        }
+        require(exact.distinct().size==exact.size)
+        return EvidenceRequest(scope(row,false),exact)
     }
     private fun id(row:JSONObject):String=text(row,"eventId",36).also{require(UUID.fromString(it).toString()==it)}
     private fun owner(row:JSONObject){require(row.get("ownerConfirmed")==true)}

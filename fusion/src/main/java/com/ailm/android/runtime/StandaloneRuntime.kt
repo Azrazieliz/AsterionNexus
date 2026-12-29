@@ -243,6 +243,7 @@ object StandaloneRuntime {
         val desired=runCatching{nexusArtworkCategoryEvidence?.invoke(pin)}.getOrElse{return false}
         val changed=database.writableDatabase.transaction(exclusive=false){
             if(readNexusRatingSource(this,imageId)!=pin||nexusArtworkCatalogStore().hasSourceConflict(imageId))return@transaction false
+            CorePreferenceEvidence.dirty(this,imageId)
             val pending=rawQuery("SELECT 1 FROM fusion_native_category_refile WHERE image_id=? AND source_sha=? AND account=? AND bytes=?",
                 arrayOf(imageId.toString(),pin.sha256,pin.account,pin.bytes.toString())).use{it.moveToFirst()}
             if(pending){
@@ -497,6 +498,10 @@ object StandaloneRuntime {
         if (!::database.isInitialized) database = LocalDatabase(context.applicationContext)
         database
     }
+
+    fun personalNativeSlice(context:Context,stop:()->Boolean,
+        consume:(CoreNativePersonalEvidence.Source)->Boolean):Boolean =
+        CoreNativePersonalEvidence.advance(libraryDatabase(context).writableDatabase,stop,consume)
 
     fun nexusSmartCollections(context: Context): FusionSmartCollections =
         FusionSmartCollections(libraryDatabase(context))
@@ -8000,7 +8005,105 @@ object StandaloneRuntime {
                 r.getString(1)?.takeIf{it.isNotBlank()}?.let{facets+=CorePreferenceEvidence.Facet("subject","series",it)}
             }
         }
-        return if(readNexusRatingSource(db,image)==pin)CorePreferenceEvidence.Work(checkNotNull(pin.sha256),facets.distinct()) else null
+        val category=runCatching{nexusArtworkCategoryEvidence?.invoke(pin)}.getOrNull()?.takeIf{it in setOf("artwork","cosplay")}
+        return if(readNexusRatingSource(db,image)==pin)CorePreferenceEvidence.Work(checkNotNull(pin.sha256),facets.distinct(),category,reviewed) else null
+    }
+
+    /** Exact digest lookup for generic Library evidence. Multiple retained
+     * Core aliases contribute only agreed factual facets, not extra votes. */
+    fun retainedPreferenceWork(context:Context,sha:String):CorePreferenceEvidence.Work? {
+        if(!sha.matches(Regex("[0-9a-f]{64}")))return null
+        val db=libraryDatabase(context).readableDatabase
+        var result:CorePreferenceEvidence.Work?=null
+        db.rawQuery("""SELECT i.image_id,i.uri FROM fusion_image_fingerprints f JOIN images i ON i.image_id=f.image_id
+            WHERE f.sha256=? AND i.active=1 AND ${FusionArtworkOrder.currentFingerprint} AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
+            ORDER BY i.image_id""",arrayOf(sha)).use{r->
+            while(r.moveToNext()){
+                val work=preferenceWork(db,r.getInt(0),r.getString(1))?:continue
+                val old=result
+                result=if(old==null)work else old.copy(
+                    facets=old.facets.intersect(work.facets.toSet()).toList(),
+                    category=old.category?.takeIf{it==work.category},
+                    identitiesReviewed=old.identitiesReviewed&&work.identitiesReviewed)
+            }
+        }
+        return result
+    }
+
+    /** The candidate index is a projection, never a label. A dependency
+     * invalidation touches only matching candidates; first coverage uses a
+     * persisted keyset, with no original downloads or classification. */
+    private fun advanceCorePreferenceCandidates(context:Context,db:SQLiteDatabase,port:CorePreferenceEvidence.Port,
+                                                stop:()->Boolean):Boolean {
+        var progress=false
+        val current=port.revision()
+        val domains=db.rawQuery("SELECT DISTINCT domain FROM core_preference_candidates ORDER BY domain",null).use{r->
+            buildList{while(r.moveToNext())add(r.getString(0))}
+        }
+        for(domain in domains){
+            if(stop())return progress
+            data class Cursor(val complete:Long,val target:Long,val after:String)
+            val state=db.rawQuery("SELECT completed,target,after_term FROM core_preference_dependency_cursor WHERE domain=?",arrayOf(domain)).use{r->
+                if(r.moveToFirst())Cursor(r.getLong(0),r.getLong(1),r.getString(2)) else Cursor(0,0,"")}
+            if(state.complete>=current)continue
+            val target=if(state.target>state.complete)state.target else current
+            val terms=port.changed(domain,state.complete,state.after,128)
+            db.beginTransactionNonExclusive()
+            try {
+                for(term in terms)db.execSQL("""INSERT OR IGNORE INTO core_preference_recompute(image_id)
+                    SELECT image_id FROM core_preference_candidate_terms WHERE domain=? AND term=?""",arrayOf(domain,term))
+                db.execSQL("INSERT OR REPLACE INTO core_preference_dependency_cursor(domain,completed,target,after_term) VALUES(?,?,?,?)",
+                    if(terms.size<128)arrayOf(domain,target,target,"") else arrayOf(domain,state.complete,target,terms.last()))
+                db.setTransactionSuccessful()
+                progress=true
+            }finally{db.endTransaction()}
+        }
+        if(stop())return progress
+        val cursor=db.rawQuery("SELECT last_id FROM core_preference_candidate_cursor WHERE singleton=1",null).use{if(it.moveToFirst())it.getLong(0) else 0L}
+        if(cursor>=0){
+            val rows=db.rawQuery("SELECT image_id FROM images WHERE image_id>? AND active=1 ORDER BY image_id LIMIT 24",arrayOf(cursor.toString())).use{r->
+                buildList{while(r.moveToNext())add(r.getInt(0))}
+            }
+            db.beginTransactionNonExclusive()
+            try {
+                for(image in rows)db.execSQL("INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES(?)",arrayOf(image))
+                db.execSQL("INSERT OR REPLACE INTO core_preference_candidate_cursor(singleton,last_id) VALUES(1,?)",arrayOf(rows.lastOrNull()?.toLong()?:-1L))
+                db.setTransactionSuccessful();progress=true
+            }finally{db.endTransaction()}
+        }
+        val pending=db.rawQuery("SELECT image_id FROM core_preference_recompute WHERE retry_after<=? ORDER BY image_id LIMIT 24",arrayOf(System.currentTimeMillis().toString())).use{r->
+            buildList{while(r.moveToNext())add(r.getInt(0))}
+        }
+        for(image in pending){
+            if(stop())return progress
+            val uri=db.rawQuery("SELECT uri FROM images WHERE image_id=? AND active=1",arrayOf(image.toString())).use{if(it.moveToFirst())it.getString(0) else null}
+            val work=uri?.let{preferenceWork(db,image,it)}
+            val projection=try{work?.let(port::projection)}catch(error:Exception){
+                Log.w("CorePreferenceEvidence","Candidate projection retained for retry",error)
+                db.execSQL("UPDATE core_preference_recompute SET retry_after=? WHERE image_id=?",arrayOf(System.currentTimeMillis()+60000,image))
+                continue
+            }
+            // Preserve the established absolute personal learner while the
+            // common richer model is being migrated/qualified. Its output is
+            // personal evidence, not the technical Analysis aesthetic value.
+            val legacy=if(projection?.prediction?.confidence?.let{it>=0.5}==true||uri==null)null else runCatching{personalEstimate(context,db,image,uri)}.getOrNull()
+            db.beginTransactionNonExclusive()
+            try {
+                val again=uri?.let{preferenceWork(db,image,it)}
+                if(again!=work){db.setTransactionSuccessful();continue}
+                db.delete("core_preference_candidate_terms","image_id=?",arrayOf(image.toString()))
+                if(work!=null&&projection!=null){
+                    val p=projection.prediction?.takeIf{it.confidence>=0.5}
+                    db.execSQL("INSERT OR REPLACE INTO core_preference_candidates(image_id,sha,domain,score,confidence,evidence_revision) VALUES(?,?,?,?,?,?)",
+                        arrayOf(image,work.sha,projection.domain,p?.score?:legacy?.score,p?.confidence?:legacy?.visualConfidence?:0.0,p?.revision?:current))
+                    for(term in projection.terms)db.execSQL("INSERT OR IGNORE INTO core_preference_candidate_terms(image_id,domain,term) VALUES(?,?,?)",
+                        arrayOf(image,projection.domain,term))
+                }else db.delete("core_preference_candidates","image_id=?",arrayOf(image.toString()))
+                db.delete("core_preference_recompute","image_id=?",arrayOf(image.toString()))
+                db.setTransactionSuccessful();progress=true
+            }finally{db.endTransaction()}
+        }
+        return progress
     }
 
     /** Durable bounded preference ingress; no classifier, original download
@@ -8009,7 +8112,7 @@ object StandaloneRuntime {
         val port=CorePreferenceEvidence.port?:return false
         val db=libraryDatabase(context).writableDatabase
         if(stop())return false
-        val events=db.rawQuery("SELECT id,sha,score,observed_at,dimension FROM core_preference_events ORDER BY id LIMIT 32",null).use{r->
+        val events=db.rawQuery("SELECT id,sha,score,observed_at,dimension FROM core_preference_events WHERE retry_after<=? ORDER BY id LIMIT 32",arrayOf(System.currentTimeMillis().toString())).use{r->
             buildList{while(r.moveToNext())add(r.getLong(0) to CorePreferenceEvidence.OwnerEvent(
                 CorePreferenceEvidence.Work(r.getString(1),emptyList()),r.getInt(2).takeIf{it>=0},r.getLong(3),
                 r.getString(4).takeIf{it.isNotBlank()}))}
@@ -8017,11 +8120,16 @@ object StandaloneRuntime {
         var progress=false
         for((id,event) in events){
             if(stop())return progress
-            port.record(event)
-            db.delete("core_preference_events","id=?",arrayOf(id.toString()))
-            progress=true
+            try {
+                port.record(event)
+                db.delete("core_preference_events","id=?",arrayOf(id.toString()))
+                progress=true
+            }catch(error:Exception){
+                Log.w("CorePreferenceEvidence","Owner event retained for retry",error)
+                db.execSQL("UPDATE core_preference_events SET retry_after=? WHERE id=?",arrayOf(System.currentTimeMillis()+60000,id))
+            }
         }
-        val pending=db.rawQuery("SELECT image_id,revision,observed_at FROM core_preference_dirty ORDER BY revision LIMIT 48",null).use{r->
+        val pending=db.rawQuery("SELECT image_id,revision,observed_at FROM core_preference_dirty WHERE retry_after<=? ORDER BY revision LIMIT 48",arrayOf(System.currentTimeMillis().toString())).use{r->
             buildList{while(r.moveToNext())add(Triple(r.getInt(0),r.getLong(1),r.getLong(2)))}
         }
         for((image,revision,observedAt) in pending){
@@ -8035,33 +8143,51 @@ object StandaloneRuntime {
                 if(row!=null){
                     val work=preferenceWork(db,image,row.first)
                     val json=runCatching{JSONObject(row.third.orEmpty())}.getOrNull()
-                    if(work!=null&&json!=null&&!json.optBoolean(ArtworkAutomaticEvidence.REAPPROVAL,false)){
-                        val stamp=json.optLong("precision_overall_updated_at_ms",0)
+                    if(work!=null&&json!=null){
+                        val stamp=json.optLong("precision_overall_updated_at_ms",0).coerceAtLeast(0)
                         val score=ArtworkAutomaticEvidence.currentOwnerScore(json,row.second)
-                        if(stamp>0&&score!=null)
+                        if(score!=null)
                             port.record(CorePreferenceEvidence.OwnerEvent(work,score,stamp))
+                        val source=readNexusRatingSource(db,image)
+                        val dimensions=json.optJSONObject("preference_dimension_observations_v1")
+                        if(source!=null&&dimensions!=null)for(key in dimensions.keys()){
+                            val observation=dimensions.optJSONObject(key)?:continue
+                            val exact=if(!observation.isNull("sha"))observation.optString("sha")==work.sha else
+                                observation.optString("uri")==source.uri&&source.bytes!=null&&source.modified!=null&&
+                                    observation.optLong("bytes",-1)==source.bytes&&observation.optLong("modified",-1)==source.modified
+                            val value=observation.optInt("score",-2);val time=observation.optLong("observedAt",0)
+                            if(exact&&value in -1..100&&time>0)
+                                port.record(CorePreferenceEvidence.OwnerEvent(work,value.takeIf{it>=0},time,key))
+                        }
                         port.correct(work,revision,observedAt)
                     }
                 }
                 db.delete("core_preference_dirty","image_id=? AND revision=?",arrayOf(image.toString(),revision.toString()))
                 db.setTransactionSuccessful()
                 progress=true
-            }finally{db.endTransaction()}
+            }catch(error:Exception){
+                Log.w("CorePreferenceEvidence","Descriptor correction retained for retry",error)
+                // Roll back before writing retry metadata in an independent transaction.
+                db.endTransaction()
+                db.execSQL("UPDATE core_preference_dirty SET retry_after=? WHERE image_id=? AND revision=?",arrayOf(System.currentTimeMillis()+60000,image,revision))
+                continue
+            }finally{if(db.inTransaction())db.endTransaction()}
         }
         if(stop())return progress
         // Keyset bootstrap visits existing profile rows once. New owner
         // events/corrections use the queue; no repeated full-library sweep.
         val cursor=db.rawQuery("SELECT last_id FROM core_preference_cursor WHERE singleton=1",null).use{if(it.moveToFirst())it.getLong(0) else 0L}
-        if(cursor<0)return progress
+        if(cursor<0)return advanceCorePreferenceCandidates(context,db,port,stop)||progress
         val rows=db.rawQuery("SELECT image_id,metadata_json FROM fusion_image_profiles WHERE image_id>? ORDER BY image_id LIMIT 128",
             arrayOf(cursor.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0) to r.getString(1))}}
         db.beginTransactionNonExclusive()
         try {
-            for((image,raw) in rows)if(raw?.contains("precision_overall_updated_at_ms")==true||raw?.contains("rating_dimensions_updated_at_ms")==true)
+            for((image,raw) in rows)if(raw?.contains("precision_overall_updated_at_ms")==true||raw?.contains("rating_dimensions_updated_at_ms")==true||runCatching{JSONObject(raw.orEmpty()).optBoolean("precision_overall_set",false)}.getOrDefault(false))
                 CorePreferenceEvidence.dirty(db,image)
             db.execSQL("INSERT OR REPLACE INTO core_preference_cursor(singleton,last_id) VALUES(1,?)",arrayOf(rows.lastOrNull()?.first?.toLong()?:-1L))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
+        if(!stop())advanceCorePreferenceCandidates(context,db,port,stop)
         return true
     }
 
@@ -8230,7 +8356,7 @@ object StandaloneRuntime {
             suggestionRevision={
                 val selected=selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected
                 "${CorePreferenceEvidence.port?.revision()}:${personalLearner(appContext).revision()}:${legacy.revision()}:${selected?.let{nativeRatingLearner(appContext,it).revision()}}"
-            },selectedEdition=::selectedArtworkRatingEdition)
+            },selectedEdition=::selectedArtworkRatingEdition,useIndexedSuggestions=CorePreferenceEvidence.port!=null)
     }
 
     /** Reuse the same verified cloud deletion as Junk Review without marking
@@ -8475,6 +8601,12 @@ object StandaloneRuntime {
             if (score < 0) dimensions.remove(key) else dimensions.put(key, score)
             json.put("rating_dimensions_v2", dimensions)
             json.put("rating_dimensions_updated_at_ms", System.currentTimeMillis())
+            val observations=json.optJSONObject("preference_dimension_observations_v1")?:JSONObject()
+            observations.put(key,JSONObject().put("score",score)
+                .put("observedAt",json.getLong("rating_dimensions_updated_at_ms"))
+                .put("uri",expected.uri).put("bytes",expected.bytes?:JSONObject.NULL)
+                .put("modified",expected.modified?:JSONObject.NULL).put("sha",expected.sha256?:JSONObject.NULL))
+            json.put("preference_dimension_observations_v1",observations)
             updateRatingMetadata(imageId,expected,previous,json,true,key,score).also{if(it)runCatching{CorePreferenceEvidence.port?.nudge()}}
         }
     }

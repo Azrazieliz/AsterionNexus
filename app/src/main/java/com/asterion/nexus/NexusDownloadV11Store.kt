@@ -1103,6 +1103,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         // Only a live native creative objective can assert a specific
         // necessity. Status and owned exact originals are independently
         // checked here; the creative authority checks useful alternatives.
+        val required=NexusOriginalInitiative.isExactReferenceNeed(app,project,revision,w.id)
+        if(!required)return false
         val account=currentBrowser()
         check(account.isNotBlank()){"Current Library account is temporarily unavailable"}
         val owned=w.members.all{m->
@@ -1112,7 +1114,6 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             b.member_id=m.id AND b.version=m.version JOIN objects o ON o.id=b.object_id
             WHERE m.work_id=? AND m.active=1 AND m.removed=0 AND o.account=? AND o.valid=1 AND o.verified_at>0 AND b.verified_at>0""",
             listOf(w.id,account)){it.s("id")}.toSet()==w.members.map{it.id}.toSet()
-        val required=NexusOriginalInitiative.isExactReferenceNeed(app,project,revision,w.id)
         return NexusDownloadPreferenceChoice.projectNeedsOriginal(NexusDownloadPreferenceChoice.ReferenceNeed(project,revision,detail,w.id,
             required,required,owned))
     }

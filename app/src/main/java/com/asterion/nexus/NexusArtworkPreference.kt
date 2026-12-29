@@ -190,13 +190,15 @@ internal object NexusArtworkPreference {
                                     val embedding:JSONObject,val event:String?=null,val observed:Long=0)
     private fun sharedCohort(source:JSONObject?,raw:String,sha:String):String{
         val exact=source?.optJSONObject("provenance")?.optString("sourceWork")?.takeIf{it.isNotBlank()}
-        if(exact!=null)return "publisher-work:"+NexusCorpusProtocol.digest(exact)
         val groups=runCatching{JSONArray(raw)}.getOrDefault(JSONArray())
-        val stable=(0 until groups.length()).mapNotNull{groups.optString(it).takeIf{key->key.isNotBlank()&&key!=sha}}
-            .distinct().sorted()
-        // Source observations lacking a defensible independent group
-        // cannot become singleton holdouts merely because hashes differ.
-        return if(stable.isEmpty())"visual:unlocalized" else "visual-group:"+NexusCorpusProtocol.digest(stable.first())
+        val stable=((0 until groups.length()).mapNotNull{groups.optString(it).takeIf{key->key.isNotBlank()&&key!=sha}}+
+            listOfNotNull(exact)).distinct()
+        // The shared predictor accepts one independently supported cohort.
+        // Overlapping groups cannot safely be reduced to the first sorted
+        // key (A+B and B+C might be split across training/evaluation).
+        val only=stable.singleOrNull()?:return "visual:unlocalized"
+        return if(exact==only)"publisher-work:"+NexusCorpusProtocol.digest(only)
+            else "visual-group:"+NexusCorpusProtocol.digest(only)
     }
     private fun visualSpace(row:JSONObject)=
         "E01.artwork.latent/"+NexusCorpusProtocol.digest(latentBinding(row).apply{remove("revision")})

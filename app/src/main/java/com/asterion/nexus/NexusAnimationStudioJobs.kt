@@ -142,6 +142,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
         val c=applicationContext;val id=inputData.getString("id")?:return Result.failure();val generation=inputData.getLong("generation",-1)
         val admitted=NexusAnimationStudioJobs.current(c,id,generation)?:return Result.success()
         val background=if(admitted.getJSONObject("request").has("originalInitiative"))NexusBackgroundLearningDemand.observe(c,signal)else null
+        val power=if(background!=null)NexusOriginalInitiative.powerWatch(c,signal)else null
         return try{setForegroundAsync(foreground(id)).get();NexusAnimationStudioJobs.locked(c,id){
             val row=NexusAnimationStudioJobs.current(c,id,generation)?:return@locked Result.success();val q=row.getJSONObject("request")
             fun progress(message:String){signal.throwIfCanceled();if(!NexusAnimationStudioJobs.update(c,id,generation,"running",message))throw android.os.OperationCanceledException()}
@@ -244,6 +245,6 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 Result.retry()
             }else{NexusAnimationStudioJobs.update(c,id,generation,"blocked",e.message?:"Animation production unavailable");Result.failure()}
         }catch(e:LinkageError){NexusAnimationStudioJobs.update(c,id,generation,"blocked","The matching Animation runtime is unavailable");Result.failure()}
-        finally{background?.close()}
+        finally{power?.close();background?.close()}
     }
 }

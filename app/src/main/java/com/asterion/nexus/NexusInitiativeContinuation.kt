@@ -78,6 +78,10 @@ internal class NexusInitiativeContinuation(private val directory:File, private v
                         row.put("phase",if(stop())"yielded" else "retry").put("finished",now())
                         write(lane,row)
                         throw e
+                    }catch(e:LinkageError){
+                        row.put("phase","unavailable").put("finished",now())
+                        write(lane,row)
+                        throw e
                     }
                 }
             }

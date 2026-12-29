@@ -57,7 +57,11 @@ internal object NexusPreferencePeer {
         val request=p.parse(raw)
         return when(method){
             p.SNAPSHOT->p.read(request).let{model.snapshot(c,it.domain,it.context,it.offset,it.limit)}
-            p.EVIDENCE->p.read(request).let{model.evidence(c,it.domain,it.context,it.offset,it.limit)}
+            p.EVIDENCE->p.evidence(request).let{query->
+                val scope=query.scope
+                query.ids?.let{ids->model.evidenceByIds(c,scope.domain,scope.context,ids)}
+                    ?:model.evidence(c,scope.domain,scope.context,scope.offset,scope.limit)
+            }
             p.STATEMENT->{
                 val command=p.statement(request,System.currentTimeMillis())
                 val revision=model.recordStatement(c,command.scope.domain,NexusPersonalUnderstanding.Facet(command.role,command.key,command.value),command.score,

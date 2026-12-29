@@ -384,7 +384,10 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                         slice.rows.forEach{work->
                             val meta=runCatching{JSONObject(work.metadata)}.getOrDefault(JSONObject())
                             if(work.id !in seen&&matchesView(work,actualSources)&&
-                                (!suggestions||work.score!=null||meta.optBoolean("preferenceEligible")||work.module=="Games"))
+                                (!suggestions||meta.optBoolean("preferenceExploration")||
+                                    meta.optString("preferenceProjection")==NexusDownloadV11Preference.SCHEMA&&
+                                        (meta.optBoolean("preferenceEligible")||meta.optInt("suggestedRating",-1) in 0..100)||
+                                    work.module=="Games"))
                                 rows.add(statusCard(store,work))
                         }
                         next=slice.next
@@ -914,6 +917,11 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
         items(if(artistMode)emptyList()else workRows,key={"work:"+it.work.id}){row->
             val work=row.work
             val meta=remember(work.metadata){runCatching{JSONObject(work.metadata)}.getOrDefault(JSONObject())}
+            if(meta.optString("preferenceProjection")==NexusDownloadV11Preference.SCHEMA&&meta.has("suggestedRating")){
+                LaunchedEffect(work.id,meta.optString("preferenceFingerprint")){
+                    withContext(Dispatchers.IO){runCatching{NexusDownloadV11Preference.recordDisplayed(app,work)}}
+                }
+            }
             Card(Modifier.fillMaxWidth().clickable{openWork(work.id)}){
                 Column(Modifier.padding(12.dp)){
                     val cover=meta.optString("cover").ifBlank{meta.optString("preview")}
@@ -1109,11 +1117,22 @@ private fun downloadWorkFacts(work:NexusDownloadV11Contract.Work,meta:JSONObject
         "Cosplays"->{fact("creator");if(total>1)facts.add("$total originals in set");if(!work.completeInventory)facts.add("Set inventory incomplete")}
         "Books"->{fact("bookKind");fact("bookFormat");fact("language");if(total>0)facts.add("$total required components");if(!work.completeInventory)facts.add("Edition inventory incomplete")}
         "Games"->{fact("platform");fact("gameType");fact("language");if(!work.explicit)facts.add("Choose game before acquisition")}
-        "Audio"->{fact("artist");fact("audioFormat");fact("releaseTitle");if(meta.optBoolean("preferenceEligible"))facts.add("Matches your preferences")}
+        "Audio"->{fact("artist");fact("audioFormat");fact("releaseTitle")}
         "3D Assets"->{fact("assetKind");fact("format");if(!work.completeInventory)facts.add("Dependency inventory incomplete")}
         "Torrents"->{if(total>0)facts.add("$total files in descriptor");if(!work.completeInventory)facts.add("File list not yet established")}
         else->{fact("creator");fact("language");if(!work.completeInventory)facts.add("Source inventory incomplete")}
     }
+    if(meta.optString("preferenceProjection")==NexusDownloadV11Preference.SCHEMA){
+        val actual=meta.optInt("personalRating",-1)
+        val estimate=meta.optInt("suggestedRating",-1)
+        val confidence=meta.optDouble("suggestedRatingConfidence",Double.NaN)
+        when{
+            actual in 0..100->facts.add("Your rating: $actual/100")
+            estimate in 0..100&&confidence.isFinite()&&confidence in 0.0..1.0->
+                facts.add("Suggested: $estimate/100 · "+(confidence*100).toInt()+"% confidence")
+            meta.optBoolean("preferenceExploration")->facts.add("Exploration · rating unknown")
+        }
+    }else if(meta.optBoolean("preferenceExploration"))facts.add("Exploration · rating unknown")
     return facts.distinct().joinToString(" · ")
 }
 

@@ -20,11 +20,21 @@ class NexusPersonalUnderstandingTest {
         assertTrue(prediction.support>=2)
         assertEquals(99L,prediction.revision)
     }
+    @Test fun newUnratedEmbeddingInvalidatesOnlyExactWork() {
+        val work=measured(1,true)
+        assertEquals(setOf("work:"+work.identity),u.affectedTerms(work,false))
+        val affected=u.affectedTerms(work,true)
+        assertTrue(affected.any{it.startsWith("representation:")})
+        assertTrue(affected.any{it.contains("character")})
+        assertTrue(affected.contains("cohort:"+work.cohort))
+    }
     @Test fun verifiedCohortSurvivesRatingCallback() {
         val sha="sha:"+"0".repeat(64)
         assertEquals("verified-set",u.preserveCohort(sha,sha,"verified-set"))
         assertEquals("verified-set",u.preserveCohort(sha,"verified-set",sha))
-        assertEquals("shared-unknown",u.preserveCohort(sha,"shared-unknown",sha))
+        assertEquals("visual:unlocalized",u.preserveCohort(sha,"visual:unlocalized",sha))
+        assertEquals("publisher-work:verified",u.preserveCohort(sha,"visual:unlocalized","publisher-work:verified"))
+        assertEquals("publisher-work:verified",u.preserveCohort(sha,"publisher-work:verified","visual:unlocalized"))
     }
     @Test fun copiedCohortAndUnknownEvidenceDoNotQualify() {
         val copies=(1..20).map{i->NexusPersonalUnderstanding.Example(measured(i,true,"same-set"),98,"copy-$i")}

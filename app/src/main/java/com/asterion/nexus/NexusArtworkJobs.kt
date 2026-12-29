@@ -55,6 +55,13 @@ internal object NexusArtworkJobs {
         .filter{it.name.endsWith(".json")}.mapNotNull{runCatching{read(c,it.name.removeSuffix(".json"))}.getOrNull()}
         .filter{it.getJSONObject("request").let{q->q.optString("project")==project.orEmpty()&&q.optString("profile","E01")==profile}}
         .maxByOrNull{it.optLong("updated")}
+    fun forOriginal(c:Context,project:String?,profile:String,initiative:String):JSONObject?{
+        require(p.uuid.matches(initiative))
+        return root(c).listFiles().orEmpty().filter{it.name.endsWith(".json")}.asSequence()
+            .mapNotNull{runCatching{read(c,it.name.removeSuffix(".json"))}.getOrNull()}
+            .filter{it.getJSONObject("request").let{q->q.optString("project")==project.orEmpty()&&q.optString("profile","E01")==profile&&
+                q.optString("originalInitiative")==initiative}}.singleOrNull()
+    }
     data class Variation(val producer:NexusPrivateReviewSource.Binding,val knowledge:List<JSONObject>,val plan:NexusArtworkPlan,
                          val grid:NexusCanvasCapacity.Grid,val width:Int,val height:Int,val seed:String,val localizerDigest:String?=null)
     /** Recover the exact authored run rather than guess which selections or
@@ -104,7 +111,8 @@ internal object NexusArtworkJobs {
         // Request identity excludes mutable progress and must survive restart.
         // A controlled variation pins its original ranking hypothesis too.
         val studiedPlan=if(variation==null)plan.copy(textureCodecAlternative=plan.textureCodecAlternative&&hasTextureCodec,sharedFoundationLattice=plan.sharedFoundationLattice&&hasSharedLattice,analyticFoundation=plan.analyticFoundation&&hasAnalyticFoundation,preference=if(plan.observeLatentPreference)NexusArtworkPreference.snapshot(c,pin.revision,grid.artworkHead)else NexusArtworkPreference.snapshot(c))else plan.copy(preference=variation.plan.preference)
-        val requestedPlan=if(privateReview==null)studiedPlan else studiedPlan.copy(outputFormat=NexusArtworkPlan.Format.PNG)
+        val requestedPlan=if(originalInitiative!=null)studiedPlan.copy(preference=null,observeLatentPreference=false)
+            else if(privateReview==null)studiedPlan else studiedPlan.copy(outputFormat=NexusArtworkPlan.Format.PNG)
         val request=JSONObject().put("producer",NexusPrivateReviewSource.uri(c,pin).toString()).also{if(pin.profile!="E01")it.put("profile",pin.profile)}
             .put("knowledge",knowledge).put("width",w).put("height",h).put("seed",seed).put("project",project.orEmpty())
             .put("plan",requestedPlan.wire()).put("head",checkNotNull(grid.artworkHead)).put("gridWidth",grid.w).put("gridHeight",grid.h)
@@ -249,7 +257,8 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             var last=0L
             val production=if(q.has("originalInitiative"))NexusBackgroundLearningDemand.observe(c,signal)
                 else if(privateReview==null)NexusBackgroundLearningDemand.production(c)else null
-            production.use{NexusIntegratedExecutables.learningLease(c,pin.profile){
+            val power=if(q.has("originalInitiative"))NexusOriginalInitiative.powerWatch(c,signal)else null
+            power.use{production.use{NexusIntegratedExecutables.learningLease(c,pin.profile){
                 NexusProgressiveCanvas.run(c,pin,q.optString("originalBrief").takeIf{it.isNotBlank()} ?: if(pin.profile=="E02")"Original realistic photograph" else "Original anime illustration",width,height,q.getString("seed"),knowledge,null,null,signal,
                     approved=frame,project=if(privateReview==null)project else null,artwork=plan,
                     subjectLocalizerDigest=q.optString("subjectLocalizerDigest").takeIf(p.sha::matches),
@@ -262,7 +271,7 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
                         last=now
                     }
                 }
-            }}
+            }}}
             signal.throwIfCanceled()
             if(privateReview!=null){
                 val complete=checkNotNull(privateSaved)

@@ -19,7 +19,7 @@ db=sqlite3.connect(":memory:")
 db.executescript("""
 CREATE TABLE images(image_id INTEGER PRIMARY KEY, active INTEGER, uri TEXT, size_bytes INTEGER, modified_at_ms INTEGER,last_modified_ms INTEGER,mime_type TEXT,folder_uri TEXT,scanned_at_ms INTEGER);
 CREATE TABLE fusion_native_series_membership(image_id INTEGER,series_code TEXT,character_id TEXT,series_name TEXT,character_name TEXT,source_sha TEXT,proof TEXT,subject_index INTEGER,owner_confirmed INTEGER);
-CREATE TABLE fusion_image_fingerprints(image_id INTEGER,sha256 TEXT,source_size_bytes INTEGER,source_modified_ms INTEGER,updated_at_ms INTEGER);
+CREATE TABLE fusion_image_fingerprints(image_id INTEGER,sha256 TEXT,source_size_bytes INTEGER,source_modified_ms INTEGER,updated_at_ms INTEGER,perceptual_hash TEXT,pixel_width INTEGER,pixel_height INTEGER);
 CREATE TABLE nexus_artwork_catalog_bindings(image_id INTEGER,account TEXT,path TEXT,remote_id INTEGER,checksum TEXT,authorized INTEGER,conflicted INTEGER);
 CREATE TABLE nexus_artwork_catalog_accounts(account TEXT,authorized INTEGER);
 CREATE TABLE nexus_artwork_catalog_exclusions(image_id INTEGER);
@@ -29,7 +29,7 @@ CREATE TABLE fusion_image_subjects(image_id INTEGER,subject_index INTEGER,status
 """)
 sha = "a"*64
 db.execute("INSERT INTO images VALUES(1,1,'file:///original.png',100,20,20,'image/png','file:///root',20)")
-db.execute("INSERT INTO fusion_image_fingerprints VALUES(1,?,100,20,20)",(sha,))
+db.execute("INSERT INTO fusion_image_fingerprints VALUES(1,?,100,20,20,'aaaaaaaaaaaaaaaa',100,100)",(sha,))
 db.execute("INSERT INTO fusion_native_series_membership VALUES(1,'SE1','CH1','Series','Character',?,'proof',0,1)",(sha,))
 db.execute("INSERT INTO fusion_image_subjects VALUES(1,0,'corrected')")
 def rows():

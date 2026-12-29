@@ -111,8 +111,6 @@ class AsterionApplication:Application() {
                 runCatching{com.asterion.nexus.NexusReviewWorker.recover(applicationContext)}
                     .onSuccess{profiles->if(profiles.isNotEmpty())Log.w("NexusReview","Some sealed continuation checks were deferred")}
                     .onFailure{Log.w("NexusReview","Sealed continuation recovery deferred")}
-                runCatching{com.asterion.nexus.NexusInitiativeWorker.ensure(applicationContext)}
-                    .onFailure{Log.w("NexusInitiative","Autonomous continuation scheduling deferred")}
                 runCatching{com.asterion.nexus.NexusImprovementWorker.recover(applicationContext)}
                     .onSuccess{profiles->if(profiles.isNotEmpty())Log.w("NexusImprovement","Some signed continuation checks were deferred")}
                     .onFailure{Log.w("NexusImprovement","Signed campaign recovery deferred",it)}

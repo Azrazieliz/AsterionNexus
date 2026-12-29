@@ -16,7 +16,10 @@ JSON request. Methods have prefix `asterion.control.preference.v1.`.
   `context` string map, `offset` (0), `limit` (20, max 50). Retains the model's
   own result schema/keys and authoritative `revision`; follow nullable
   `nextOffset`. A filtered page can be empty before the end. Use a smaller page
-  after `PAGE_TOO_LARGE`; do not fetch all domains/history by default.
+  after `PAGE_TOO_LARGE`; do not fetch all domains/history by default. For
+  `evidence` prefer `evidenceIds` (1–50 exact references from a conclusion or
+  calibration candidate) instead of `offset`/`limit` when consulting particular
+  observations. Domain and context still constrain every reference.
 - `statement`: `domain`, optional `context`, `eventId` (canonical UUID allocated
   once by the owner-event origin), `ownerConfirmed: true`,
   `facet: {role,key,value}`, `score` (integer, 0–100), original `observedAt`

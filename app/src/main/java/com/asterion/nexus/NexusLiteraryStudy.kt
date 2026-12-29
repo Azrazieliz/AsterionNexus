@@ -83,9 +83,9 @@ internal object NexusLiteraryStudy {
                         0x201c,0x00ab,0x300c,0x300e->insideQuote=true
                         0x201d,0x00bb,0x300d,0x300f->insideQuote=false
                     }
-                    val end=cp in setOf(46,33,63,0x2026,0x3002,0xff01,0xff1f)
+                    val end=when(cp){46,33,63,0x2026,0x3002,0xff01,0xff1f->true;else->false}
                     if(end&&!terminalRun){terminals++;terminalRun=true}
-                    else if(!end&&!Character.isWhitespace(cp)&&cp !in setOf(34,0x201d,0x00bb))terminalRun=false
+                    else if(!end&&!Character.isWhitespace(cp)&&cp!=34&&cp!=0x201d&&cp!=0x00bb)terminalRun=false
                 }
             }
         }
@@ -130,9 +130,9 @@ internal object NexusLiteraryStudy {
         val measure=Measure(body.optJSONObject("measure")?:JSONObject())
         try{
             val db=index.readableDatabase
-            val book=db.rawQuery("SELECT state,chapter_count,declared_languages,source_location FROM books WHERE sha=? AND mime='application/epub+zip'",arrayOf(sha)).use{
+            val book=db.rawQuery("SELECT state,chapter_count,declared_languages,source_location,updated FROM books WHERE sha=? AND mime='application/epub+zip'",arrayOf(sha)).use{
                 if(!it.moveToFirst())null else JSONObject().put("state",it.getString(0)).put("count",it.getInt(1))
-                    .put("languages",it.getString(2)?:"[]").put("sourceLocation",it.getLong(3))
+                    .put("languages",it.getString(2)?:"[]").put("sourceLocation",it.getLong(3)).put("indexStamp",it.getLong(4))
             }
             if(book==null||book.getString("state")!="complete"||book.getInt("count")<=0){
                 save(app,sha,"waiting",body,System.currentTimeMillis()+TimeUnit.MINUTES.toMillis(15));return false
@@ -143,6 +143,20 @@ internal object NexusLiteraryStudy {
             val location=book.getLong("sourceLocation")
             if(location<=0||NexusRegistry(app).findLocation(location,sha)==null){
                 save(app,sha,"waiting",body,System.currentTimeMillis()+TimeUnit.HOURS.toMillis(6));return false
+            }
+            val stamp=book.getLong("indexStamp")
+            if(body.has("indexStamp")&&body.getLong("indexStamp")!=stamp){
+                // Content projection revision changed while it was being
+                // studied. Never combine unverified old/new measurements.
+                save(app,sha,"pending",JSONObject().put("chapter",0).put("offset",1));return true
+            }
+            if(!body.has("indexStamp")){
+                val observed=db.rawQuery("SELECT count(*) FROM chapters WHERE sha=? AND chapter>=0 AND chapter<? AND source_method='native_text' AND coverage IN ('native_text','empty')",
+                    arrayOf(sha,count.toString())).use{it.moveToFirst();it.getInt(0)}
+                if(observed!=count){
+                    save(app,sha,"waiting",body,System.currentTimeMillis()+TimeUnit.HOURS.toMillis(6));return false
+                }
+                body.put("indexStamp",stamp)
             }
             if(cursor>=count){
                 require(cursor==count)
@@ -156,16 +170,17 @@ internal object NexusLiteraryStudy {
                         System.currentTimeMillis()+TimeUnit.HOURS.toMillis(12));return false
                 }
                 val facets=measure.facets(english)
-                val receipt=JSONObject().put("authority",AUTHORITY).put("source",sha).put("sourceLocation",location)
+                val receipt=JSONObject().put("authority",AUTHORITY).put("source",sha).put("sourceLocation",location).put("indexStamp",stamp)
                     .put("coverage",coverage).put("expected",count).put("declaredEnglish",english).put("measure",measure.json())
                 if(facets.isNotEmpty()){
                     val digest=p.digest(receipt)
                     // stamp persists before event submission so interrupted
                     // deliveries retain the same event identity and payload.
-                    val stamp=body.optLong("receiptStamp").takeIf{it>0}?:System.currentTimeMillis()
-                    body.put("receiptStamp",stamp);save(app,sha,"submitting",body)
+                    val receiptStamp=body.optLong("receiptStamp").takeIf{it>0}?:System.currentTimeMillis()
+                    body.put("receiptStamp",receiptStamp);save(app,sha,"submitting",body)
+                    signal.throwIfCanceled()
                     NexusPersonalUnderstanding.recordObservedFacets(app,"sha:"+sha,"Books",facets,AUTHORITY,
-                        p.canonical(receipt),"literary:"+digest,stamp)
+                        p.canonical(receipt),"literary:"+digest,receiptStamp)
                 }
                 body.put("receipt",receipt);save(app,sha,"done",body);return true
             }

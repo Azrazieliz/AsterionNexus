@@ -128,6 +128,13 @@ internal object NexusCreatorAutoStudy {
             }
             s.throwIfCanceled()
             val parent=NexusIntegratedExecutables.acquisition(c,"E09")?.optString("requestSha256")?.takeIf(p.sha::matches)?:return false
+            if(NexusIntegratedExecutables.focus(c,"E09")!=null||NexusIntegratedExecutables.expansion(c,"E09")!=null)return false
+            // Missing independent constructor incidence is a property of the
+            // exact retained request, not of each queued lesson. Wait for a
+            // genuinely different parent instead of cycling the entire queue.
+            if(status.optJSONObject("creatorDeferredEvidence")?.let{
+                it.optString("condition")=="constructor-incidence"&&it.optString("parentRequest")==parent
+            }==true)return false
             val row=queue.next(parent)?:return false
             if(NexusSelfTraining.creatorAlreadyStudied(c,row.sha)){queue.resolved(row.sha,"accepted");return true}
             if(row.profile=="K07"){
@@ -140,7 +147,12 @@ internal object NexusCreatorAutoStudy {
                 if(current.optString("sourceSha256")!=row.sha){queue.resolved(row.sha,"superseded");return true}
                 if(!NexusSelfTraining.creatorFutureAllowed(c))return false
                 if(NexusSelfTraining.startCreatorFromEvidence(c,pin,row.sha,family,term,s))return true
-                if(NexusSelfTraining.creatorFutureAllowed(c)){queue.defer(row.sha,"not-admitted");return true}
+                if(NexusSelfTraining.creatorFutureAllowed(c)){
+                    if(NexusSelfTraining.status(c,"E09")?.optJSONObject("creatorDeferredEvidence")?.let{
+                        it.optString("condition")=="constructor-incidence"&&it.optString("parentRequest")==parent
+                    }==true)return false
+                    queue.defer(row.sha,"not-admitted");return true
+                }
                 return false
             }
             val current=NexusKnowledgeFiles.current(c,row.namespace)
@@ -149,7 +161,12 @@ internal object NexusCreatorAutoStudy {
             if(pin.sha!=row.sha||pin.revision!=row.revision||pin.profile!=row.profile){queue.resolved(row.sha,"superseded");return true}
             if(!NexusSelfTraining.creatorFutureAllowed(c))return false
             if(NexusSelfTraining.startCreatorFromEvidence(c,pin,signal=s))return true
-            if(NexusSelfTraining.creatorFutureAllowed(c)){queue.defer(row.sha,"not-admitted");return true}
+            if(NexusSelfTraining.creatorFutureAllowed(c)){
+                if(NexusSelfTraining.status(c,"E09")?.optJSONObject("creatorDeferredEvidence")?.let{
+                        it.optString("condition")=="constructor-incidence"&&it.optString("parentRequest")==parent
+                    }==true)return false
+                queue.defer(row.sha,"not-admitted");return true
+            }
             return false
         }
     }

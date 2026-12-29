@@ -25,33 +25,34 @@ internal object NexusPreferenceEvidence {
         // domain from their MIME alone. Preserve the judgement, not a guess.
         else->null
     }
-    private fun descriptor(c:Context,sha:String,core:CorePreferenceEvidence.Work?=null):NexusPersonalUnderstanding.Work{
+    private fun descriptor(c:Context,sha:String,source:CorePreferenceEvidence.Work?=null):NexusPersonalUnderstanding.Work{
+        val core=source?:StandaloneRuntime.retainedPreferenceWork(c,sha)
         val identity="sha:$sha"
         val contexts=NexusDownloadV11Store(c).use{it.workContextsForDigest(sha)}
         val selected=contexts.groupBy{it.module}.entries.singleOrNull()
         val facts=selected?.value.orEmpty().flatMap{NexusDownloadV11Preference.facets(it.metadata)+it.title.takeIf(String::isNotBlank)?.let{title->facet("observed","title",title)}.let{listOfNotNull(it)}}
-        val domain=selected?.key ?: if(core!=null)"Artworks" else NexusRegistry(c).retainedResultIndex().use{h->
+        val domain=when(core?.category){"artwork"->"Artworks";"cosplay"->"Cosplays";else->null} ?: selected?.key ?: if(core!=null)"Artworks" else NexusRegistry(c).retainedResultIndex().use{h->
             h.readableDatabase.rawQuery("SELECT mime FROM originals WHERE sha256=? UNION SELECT mime FROM device_content_proofs WHERE sha256=?",
                 arrayOf(sha,sha)).use{r->buildSet{while(r.moveToNext())mimeDomain(r.getString(0))?.let(::add)}.singleOrNull()}
         } ?: "Library"
         val cohort=selected?.value.orEmpty().mapNotNull{it.cohort}.distinct().singleOrNull()?:identity
         // Canonical Core observations take priority over an obsolete publisher
         // identity, but source-provided creator/genre facts remain separate.
-        val inherited=if(core!=null&&core.facets.any{it.key=="character"||it.key=="series"})
+        val inherited=if(core?.identitiesReviewed==true)
             facts.filterNot{it.key=="character"||it.key=="series"} else facts
         return NexusPersonalUnderstanding.Work(domain,identity,cohort,
             (inherited+core?.facets.orEmpty().map{facet(it.role,it.key,it.value)}).distinct())
     }
     private fun authorityWork(sha:String)=NexusPersonalUnderstanding.Work("Library","sha:$sha")
     private fun record(c:Context,sha:String,score:Int?,time:Long,dimension:String?=null,actual:NexusPersonalUnderstanding.Work?=null){
-        require(digest.matches(sha)&&time>0)
+        require(digest.matches(sha)&&time>=0)
         // The immutable owner event must replay identically even if a newer
         // recognition correction changed its descriptors while the process
         // was offline. Facts are revised separately.
         val work=authorityWork(sha)
-        val id="owner-rating:$sha:$time:${dimension.orEmpty()}:${score?:-1}"
+        val id="${if(time==0L)"legacy-owner-rating" else "owner-rating"}:$sha:$time:${dimension.orEmpty()}:${score?:-1}"
         if(dimension==null){
-            NexusPreferencePredictionJournal.feedback(c,actual?:descriptor(c,sha),score,id,time)
+            if(time>0)NexusPreferencePredictionJournal.feedback(c,actual?:descriptor(c,sha),score,id,time)
             NexusPersonalUnderstanding.recordRating(c,work,score,id,time)
         }else NexusPersonalUnderstanding.recordFeatureRating(c,work,facet("owner-quality-dimension",dimension,dimension),score,id,time)
     }
@@ -75,12 +76,22 @@ internal object NexusPreferenceEvidence {
                 NexusPreferencePredictionJournal.remember(c,actual,estimate)
                 return CorePreferenceEvidence.Prediction(estimate.rating,estimate.confidence,estimate.support,estimate.revision)
             }
+            override fun projection(work:CorePreferenceEvidence.Work):CorePreferenceEvidence.Projection{
+                val actual=descriptor(c,work.sha,work)
+                val prediction=NexusPersonalUnderstanding.predict(c,actual)?.let{
+                    CorePreferenceEvidence.Prediction(it.rating,it.confidence,it.support,it.revision)
+                }
+                return CorePreferenceEvidence.Projection(actual.domain.lowercase(java.util.Locale.ROOT),
+                    NexusPersonalUnderstanding.dependencyTerms(c,actual),prediction)
+            }
+            override fun changed(domain:String,since:Long,after:String,limit:Int)=
+                NexusPersonalUnderstanding.changedDependencies(c,domain,since,after,limit)
             override fun revision()=NexusPersonalUnderstanding.revision(c)
             override fun nudge()=NexusPreferenceEvidence.nudge(c)
-            override fun record(event:CorePreferenceEvidence.OwnerEvent)=NexusPreferenceEvidence.record(c,event.work.sha,event.score,event.time,event.dimension,descriptor(c,event.work.sha,event.work))
+            override fun record(event:CorePreferenceEvidence.OwnerEvent)=NexusPreferenceEvidence.record(c,event.work.sha,event.score,event.time,event.dimension,descriptor(c,event.work.sha))
             override fun correct(work:CorePreferenceEvidence.Work,revision:Long,observedAt:Long){
                 val actual=descriptor(c,work.sha,work)
-                correction(c,actual,"core-descriptor:${work.sha}:$revision:${hash(actual.toString())}",observedAt)
+                correction(c,actual,"core-descriptor:${work.sha}:$revision:$observedAt:${hash(actual.toString())}",observedAt)
             }
         }
     }
@@ -90,11 +101,12 @@ internal object NexusPreferenceEvidence {
         NexusRegistry(c).retainedResultIndex().use{helper->
             val db=helper.writableDatabase
             data class Event(val id:Long,val sha:String,val score:Int,val time:Long)
-            val events=db.rawQuery("SELECT id,sha256,score,observed_at FROM preference_owner_events ORDER BY id LIMIT 48",null).use{r->
+            val events=db.rawQuery("SELECT id,sha256,score,observed_at FROM preference_owner_events WHERE retry_after<=? ORDER BY id LIMIT 48",arrayOf(System.currentTimeMillis().toString())).use{r->
                 buildList{while(r.moveToNext())add(Event(r.getLong(0),r.getString(1),r.getInt(2),r.getLong(3)))}
             }
             for(e in events){
                 if(stop())return progress
+                try {
                 val work=descriptor(c,e.sha)
                 record(c,e.sha,e.score.takeIf{it>=0},e.time,actual=work)
                 if(work.domain!="Library")correction(c,work,"registry-descriptor:${e.sha}:${e.time}:${hash(work.toString())}",e.time)
@@ -107,6 +119,10 @@ internal object NexusPreferenceEvidence {
                 }else db.delete("preference_unresolved_ratings","sha256=? AND observed_at<=?",arrayOf(e.sha,e.time.toString()))
                 db.delete("preference_owner_events","id=?",arrayOf(e.id.toString()))
                 progress=true
+                }catch(error:Exception){
+                    Log.w("NexusPreferenceEvidence","Owner event retained for retry",error)
+                    db.execSQL("UPDATE preference_owner_events SET retry_after=? WHERE id=?",arrayOf(System.currentTimeMillis()+60000,e.id))
+                }
             }
             if(stop())return progress
             data class Deferred(val sha:String,val time:Long,val retry:Long)
@@ -153,6 +169,7 @@ internal object NexusPreferenceEvidence {
         if(CorePreferenceEvidence.port==null)install(c)
         progressed=runCatching{registrySlice(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Library evidence recovery deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{StandaloneRuntime.runCorePreferenceEvidence(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Core evidence recovery deferred",it)}.getOrDefault(false)||progressed
+        if(!stop())progressed=runCatching{NexusE08PersonalBridge.advance(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","E08 representation recovery deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusArtworkPreference.syncPersonal(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Artwork representation recovery deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusLiteraryStudy.advance(c,CancellationSignal())}.onFailure{Log.w("NexusPreferenceEvidence","Literary study deferred",it)}.getOrDefault(false)||progressed
         progressed

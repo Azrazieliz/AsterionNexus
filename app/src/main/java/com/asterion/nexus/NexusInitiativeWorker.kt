@@ -48,6 +48,7 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 if(!AppPower.current(c,powerTicket)){signal.cancel();break}
                 Thread.sleep(250L)
             }}catch(_:InterruptedException){ }
+            catch(_:Exception){signal.cancel()}
         },"nexus-initiative-power-$lane").apply{isDaemon=true;start()}
         var watch:NexusBackgroundLearningDemand.Watch?=null
         try{
@@ -74,6 +75,10 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
             // Periodic recovery and the next idle event resume after a
             // transient failure; unrelated lane schedules are untouched.
             return if(stop()||e is NexusPhoneBudget.NotReady)Result.success()else Result.retry()
+        }catch(_:LinkageError){
+            // A missing native specialist must not take down unrelated
+            // continuations. Revisit after runtime availability changes.
+            return Result.success()
         }finally{powerWatch.interrupt();watch?.close()}
     }
     companion object{
@@ -84,11 +89,16 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
             .setRequiresStorageNotLow(true).build()
         fun ensure(c:Context){
             val manager=WorkManager.getInstance(c.applicationContext)
+            val failures=mutableListOf<String>()
             for(lane in NexusInitiativeContinuation.lanes){
-                val work=PeriodicWorkRequestBuilder<NexusInitiativeWorker>(15L,TimeUnit.MINUTES)
-                    .setInputData(workDataOf("lane" to lane)).setConstraints(conditions()).build()
-                manager.enqueueUniquePeriodicWork("nexus-initiative-periodic-$lane",ExistingPeriodicWorkPolicy.KEEP,work)
+                try{
+                    val work=PeriodicWorkRequestBuilder<NexusInitiativeWorker>(15L,TimeUnit.MINUTES)
+                        .setInputData(workDataOf("lane" to lane)).setConstraints(conditions()).build()
+                    manager.enqueueUniquePeriodicWork("nexus-initiative-periodic-$lane",ExistingPeriodicWorkPolicy.KEEP,work)
+                        .result.get(30,TimeUnit.SECONDS)
+                }catch(_:Exception){failures+=lane}
             }
+            check(failures.isEmpty()){ "Initiative scheduling deferred for "+failures.joinToString(",") }
         }
         fun wakeAll(c:Context){for(lane in NexusInitiativeContinuation.lanes)runCatching{nudge(c,lane)}}
         fun nudge(c:Context,lane:String){
@@ -105,6 +115,11 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }}
             runCatching{if(Build.VERSION.SDK_INT>=33)app.registerReceiver(wake,IntentFilter(Intent.ACTION_SCREEN_OFF),Context.RECEIVER_NOT_EXPORTED)
                 else @Suppress("DEPRECATION") app.registerReceiver(wake,IntentFilter(Intent.ACTION_SCREEN_OFF))}
+            // WorkManager enrollment may wait for its own database. Do not
+            // hold the application's existing native recovery or UI launch.
+            kotlin.concurrent.thread(name="nexus-initiative-enrollment",isDaemon=true){
+                runCatching{ensure(app)}.onFailure{android.util.Log.w("NexusInitiative","Autonomous continuation scheduling deferred")}
+            }
         }
     }
 }

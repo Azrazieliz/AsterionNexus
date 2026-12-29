@@ -23,6 +23,13 @@ class NexusPreferencePeerContractTest{
         assertTrue(runCatching{p.read(JSONObject().put("schema",p.SCHEMA).put("domain","music").put("limit",1000))}.isFailure)
         assertTrue(runCatching{p.read(JSONObject().put("schema",p.SCHEMA).put("domain","music").put("path","/private"))}.isFailure)
     }
+    @Test fun exactEvidenceIsStillScopedAndUnambiguous(){
+        val row=JSONObject().put("schema",p.SCHEMA).put("domain","literary").put("evidenceIds",org.json.JSONArray(listOf("observation-1","observation-2")))
+        assertEquals(listOf("observation-1","observation-2"),p.evidence(row).ids)
+        assertTrue(runCatching{p.evidence(row.put("offset",1))}.isFailure)
+        row.remove("offset")
+        assertTrue(runCatching{p.evidence(row.put("evidenceIds",org.json.JSONArray(listOf("duplicate","duplicate"))))}.isFailure)
+    }
     @Test fun skippedCalibrationHasNoJudgement(){
         val row=JSONObject().put("schema",p.SCHEMA).put("domain","artistic").put("candidateId","test").put("disposition","skipped").put("revision",4L)
         assertEquals("skipped",p.receipt(row).disposition)
