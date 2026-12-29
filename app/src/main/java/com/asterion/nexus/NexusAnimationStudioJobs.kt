@@ -40,16 +40,24 @@ internal object NexusAnimationStudioJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
     }
     @Synchronized fun enqueue(c:Context,project:String?,mode:NexusAnimationStudioPlan.Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null,authoredRigSource:String?=null):String{
+                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null,authoredRigSource:String?=null,authoredScreenSource:JSONObject?=null):String{
         require((originalInitiative==null)==(originalProducer==null))
         if(authoredReferenceSource!=null)require(p.sha.matches(authoredReferenceSource)&&originalInitiative!=null&&references.size==1)
         if(authoredRigSource!=null)require(p.sha.matches(authoredRigSource)&&originalInitiative!=null&&
             mode==NexusAnimationStudioPlan.Mode.RIG&&rigModel!=null&&originalModel==null&&motionSource==null&&references.isEmpty()&&authoredReferenceSource==null)
+        authoredScreenSource?.let{proof->
+            NexusProjectScreenMotion.validate(proof)
+            require(originalInitiative!=null&&mode==NexusAnimationStudioPlan.Mode.REFERENCE&&authoredReferenceSource==proof.getString("authoredReferenceSource")&&
+                project==proof.getString("project")&&references.size==1&&p.same(references.single().json(),proof.getJSONObject("original"))&&
+                knowledge.size==1&&p.same(NexusResponsiveMotion.pin(knowledge.single()),proof.getJSONObject("motion"))&&
+                Math.multiplyExact(seconds,fps)==proof.getInt("frames")&&fps==proof.getInt("fps")&&!loop&&authoredRigSource==null)
+        }
         originalInitiative?.let{id->
-            require(p.uuid.matches(id)&&(mode==NexusAnimationStudioPlan.Mode.PLANNED||authoredRigSource!=null)&&plan.isNotBlank())
+            require(p.uuid.matches(id)&&(mode==NexusAnimationStudioPlan.Mode.PLANNED||authoredRigSource!=null||authoredScreenSource!=null)&&plan.isNotBlank())
             read(c,id)?.let{row->val q=row.getJSONObject("request")
                 require(q.optString("originalInitiative")==id&&q.optString("originalBrief")==plan&&q.getString("project")==project.orEmpty()&&
                     q.optString("authoredReferenceSource")==authoredReferenceSource.orEmpty()&&q.optString("authoredRigSource")==authoredRigSource.orEmpty()&&q.getString("producer")==NexusPrivateReviewSource.uri(c,checkNotNull(originalProducer)).toString())
+                require(q.optJSONObject("authoredScreenSource")?.let(p::digest)==authoredScreenSource?.let(p::digest))
                 if(authoredRigSource!=null){val pending=q.getJSONObject("pendingRig");require(pending.getString("modelSha256")==checkNotNull(rigModel).sha&&pending.getString("model")==NexusIntegratedResults.uri(c,rigModel).toString())}
                 return id
             }
@@ -81,6 +89,7 @@ internal object NexusAnimationStudioJobs {
         originalInitiative?.let{q.put("originalInitiative",it).put("originalBrief",plan)}
         authoredReferenceSource?.let{q.put("authoredReferenceSource",it)}
         authoredRigSource?.let{q.put("authoredRigSource",it)}
+        authoredScreenSource?.let{q.put("authoredScreenSource",it)}
         if(mode==NexusAnimationStudioPlan.Mode.RIG){
             // Do not generate any motion synchronously in Create. Bind the
             // exact selected rig and authored request before durable worker
@@ -94,7 +103,7 @@ internal object NexusAnimationStudioJobs {
             motionSource?.let{pending.put("motionSource",it.json()).put("motionClip",motionClip)}
             q.put("pendingRig",pending)
         }else{
-            val take=NexusAnimationStudioPlan.build(project,mode,plan,knowledge,references,seconds,fps,loop,sounds,null,layout.getInt("contextCapacity"),steps,detail,
+            val take=NexusAnimationStudioPlan.build(project,mode,if(authoredScreenSource!=null)"" else plan,knowledge,references,seconds,fps,loop,sounds,null,layout.getInt("contextCapacity"),steps,detail,
                 automaticTransport=layout.optBoolean("automaticDrawingTransport"))
             q.put("take",NexusAnimationTakes.save(NexusAnimationTakes.base(c,producer),take))
         }

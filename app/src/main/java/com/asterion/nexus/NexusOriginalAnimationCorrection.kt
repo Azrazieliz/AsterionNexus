@@ -9,8 +9,9 @@ import org.json.JSONObject
 /** Reuse the ordinary targeted Director revision for an autonomous camera
  * that actually projected outside its generated scene. No authored owner
  * camera / explicit original references are altered. Exact protected shots,
- * timing and dependencies must remain unchanged; only measured projection
- * coverage improvement may replace the working result. */
+ * timing, sound and causal source-plane dependencies must remain unchanged;
+ * only a measured camera coverage or exact incoming causal-edge repair may
+ * replace the working result. */
 internal object NexusOriginalAnimationCorrection {
     private val p=NexusCorpusProtocol
     internal fun alternative(shot:E04Shot):E04Shot?{
@@ -39,10 +40,17 @@ internal object NexusOriginalAnimationCorrection {
         return a.indices.all{i->if(i==index)b[i].getLong("coverageGaps")<a[i].getLong("coverageGaps") else
             a[i].getString("rgbaSha256")==b[i].getString("rgbaSha256")&&a[i].getLong("coverageGaps")==b[i].getLong("coverageGaps")}
     }
+    private fun compare(before:NexusAnimationResult,after:NexusAnimationResult,index:Int,reason:String):JSONObject{
+        evidence(before);evidence(after)
+        after.take.checkTarget(before.take)
+        require(after.take.reviseOnly==before.take.shots[index].id)
+        return NexusAnimationCausalRepair.compare(before.record,after.record,index,before.take.studioPlateContinuations.toSet(),
+            before.take.cues.isNotEmpty(),reason)
+    }
     fun correct(c:Context,pin:NexusPrivateReviewSource.Binding,primary:NexusAnimationResult,request:JSONObject,initiative:String,
                 history:JSONArray,signal:CancellationSignal,checkpoint:()->Unit):NexusAnimationResult {
         var best=primary
-        val tried=mutableSetOf<String>()
+        val tried=mutableSetOf<Pair<String,String>>()
         val base=NexusAnimationTakes.base(c,pin)
         fun exact(){
             NexusOriginalInitiative.checkInitiative(c,initiative,signal)
@@ -60,54 +68,81 @@ internal object NexusOriginalAnimationCorrection {
             val prior=history.getJSONObject(i)
             require(prior.getString("parent")==best.saved.sha)
             val shot=prior.getString("shot");val index=best.take.shots.indexOfFirst{it.id==shot};require(index>=0)
-            tried.add(shot)
+            val reason=prior.optString("reason","coverage")
+            tried.add(shot to reason)
             if(prior.getBoolean("improved")){
                 val restored=NexusIntegratedResults.sequence(c,pin,prior.getString("candidatePlan"))
-                require(restored.saved.sha==prior.getString("candidateSha")&&improves(best,restored,index))
+                require(restored.saved.sha==prior.getString("candidateSha"))
                 NexusIntegratedResults.verify(restored.file,restored.saved,signal)
+                if(prior.optString("protocol")==NexusAnimationCausalRepair.SCHEMA){
+                    val comparison=compare(best,restored,index,reason)
+                    require(comparison.getBoolean("selected")&&p.same(comparison,prior.getJSONObject("comparison")))
+                    if(restored.take.cues.isNotEmpty()){
+                        NexusAnimationMovie.verified(base,best,signal)
+                        NexusAnimationMovie.verified(base,restored,signal)
+                    }
+                }else require(improves(best,restored,index)) // reopen the historical exact contract
                 best=restored
             }
         }
-        if(best.take.studioLoop||best.take.studioAuthoredMotion)return best
-        // Breaks in a causal source-plane/appearance handoff need a broader
-        // independently observable correction path; don't edit them here.
+        // A targeted Director revision cannot currently re-render a
+        // high-resolution temporal lattice, an authored-screen motion or a
+        // closed loop; these remain exact working originals.
+        if(best.take.studioLoop||best.take.studioAuthoredMotion||best.record.has("nativeLayout")||best.take.studioRigTimeline)return best
+        if(best.take.cues.isNotEmpty())NexusAnimationMovie.verified(base,best,signal)
         val continuation=best.take.studioPlateContinuations.toSet()
         for(i in best.take.shots.indices){
             signal.throwIfCanceled()
-            val oldShot=best.take.shots[i]
-            if(oldShot.id in tried||oldShot.id in continuation||best.take.shots.getOrNull(i+1)?.id in continuation)continue
-            val before=evidence(best)[i];val missing=before.getLong("coverageGaps")
-            if(missing==0L)continue
-            val nextShot=alternative(oldShot)?:continue
-            exact()
-            val priorPlan=p.digest(best.take.json())
-            val revised=best.take.copy(parent=priorPlan,reviseOnly=oldShot.id,repair=null,
-                shots=best.take.shots.map{if(it.id==oldShot.id)nextShot else it})
-            revised.checkTarget(best.take)
-            val key=NexusAnimationTakes.save(base,revised)
-            require(key==p.digest(revised.json()))
-            val entry=JSONObject().put("parent",best.saved.sha).put("shot",oldShot.id).put("candidatePlan",key)
-                .put("coverageGapsBefore",missing).put("improved",false).put("independentQualityAccepted",false)
-            var replacement:NexusAnimationResult?=null
-            try{
-                if(!NexusAnimationTakes.published(base,key)){
-                    val observed=NexusAnimationSequence.run(c,pin,revised,signal,consent=NexusDirectorReview.gate(pin,revised),
-                        ordinaryCurrent=::exact,report={})
-                    require(observed==key)
+            // Repair an observed broken incoming causal edge even when every
+            // projected pixel was previously covered. Replay the exact
+            // shot with the actual retained predecessor, not a new prompt.
+            // If that replay would invalidate a protected outgoing edge,
+            // leave the usable predecessor untouched.
+            for(reason in listOf("causal-edge","coverage")){
+                val oldShot=best.take.shots[i]
+                if(oldShot.id to reason in tried)continue
+                val rows=evidence(best);val before=rows[i];val missing=before.getLong("coverageGaps")
+                val edge=if(i>0&&oldShot.id in continuation&&oldShot.surface==null&&best.take.shots[i-1].surface==null&&
+                    oldShot.originalKeys.isEmpty()&&oldShot.keyIn==null)NexusAnimationCausalRepair.edge(rows[i-1],before)
+                    else NexusAnimationCausalRepair.Edge.UNMEASURED
+                val nextShot=when(reason){
+                    "causal-edge"->if(edge.defect)oldShot else continue
+                    else->if(missing>0)alternative(oldShot)?:continue else continue
                 }
-                val candidate=NexusIntegratedResults.sequence(c,pin,key)
-                require(candidate.take==revised)
-                NexusIntegratedResults.verify(candidate.file,candidate.saved,signal)
-                val gain=improves(best,candidate,i)
-                entry.put("candidateSha",candidate.saved.sha).put("coverageGapsAfter",evidence(candidate)[i].getLong("coverageGaps")).put("improved",gain)
-                if(gain)replacement=candidate
-            }catch(e:android.os.OperationCanceledException){throw e}
-            catch(e:Exception){
-                if(signal.isCanceled||NexusResidentBudget.retryablePressure(e))throw e
-                entry.put("failureType",e.javaClass.simpleName).put("improved",false)
+                exact()
+                val priorPlan=p.digest(best.take.json())
+                val revised=best.take.copy(parent=priorPlan,reviseOnly=oldShot.id,repair=null,
+                    shots=best.take.shots.map{if(it.id==oldShot.id)nextShot else it})
+                revised.checkTarget(best.take)
+                val key=NexusAnimationTakes.save(base,revised)
+                require(key==p.digest(revised.json()))
+                val entry=JSONObject().put("protocol",NexusAnimationCausalRepair.SCHEMA).put("reason",reason)
+                    .put("parent",best.saved.sha).put("shot",oldShot.id).put("candidatePlan",key)
+                    .put("incomingEdgeBefore",edge.name).put("coverageGapsBefore",missing).put("improved",false).put("independentQualityAccepted",false)
+                var replacement:NexusAnimationResult?=null
+                try{
+                    if(!NexusAnimationTakes.published(base,key)){
+                        val observed=NexusAnimationSequence.run(c,pin,revised,signal,consent=NexusDirectorReview.gate(pin,revised),
+                            ordinaryCurrent=::exact,report={})
+                        require(observed==key)
+                    }
+                    val candidate=NexusIntegratedResults.sequence(c,pin,key)
+                    require(candidate.take==revised)
+                    NexusIntegratedResults.verify(candidate.file,candidate.saved,signal)
+                    if(candidate.take.cues.isNotEmpty())NexusAnimationMovie.verified(base,candidate,signal)
+                    val comparison=compare(best,candidate,i,reason)
+                    val gain=comparison.getBoolean("selected")
+                    entry.put("candidateSha",candidate.saved.sha).put("coverageGapsAfter",evidence(candidate)[i].getLong("coverageGaps"))
+                        .put("comparison",comparison).put("improved",gain)
+                    if(gain)replacement=candidate
+                }catch(e:android.os.OperationCanceledException){throw e}
+                catch(e:Exception){
+                    if(signal.isCanceled||NexusResidentBudget.retryablePressure(e))throw e
+                    entry.put("failureType",e.javaClass.simpleName).put("improved",false)
+                }
+                history.put(entry);checkpoint();tried.add(oldShot.id to reason)
+                replacement?.let{best=it}
             }
-            history.put(entry);checkpoint()
-            replacement?.let{best=it}
         }
         return best
     }

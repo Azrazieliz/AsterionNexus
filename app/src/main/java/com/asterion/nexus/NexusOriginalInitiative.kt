@@ -429,6 +429,11 @@ internal object NexusOriginalInitiative {
         work.optJSONObject("projectRigSource")?.let{proof->
             val job=checkNotNull(NexusAnimationStudioJobs.read(c,jobId));requireRigJob(c,job,proof)
         }
+        work.optJSONObject("projectScreenMotion")?.let{proof->
+            val job=checkNotNull(NexusAnimationStudioJobs.read(c,jobId))
+            require(p.same(job.getJSONObject("request").getJSONObject("authoredScreenSource"),proof))
+            retainedScreenMotion(c,proof,signal)
+        }
         if(work.has("projectVisualSource")){
             val source=checkNotNull(work.optJSONObject("referenceOriginal"))
             val exact=E04Original.read(source);val proof=work.getJSONObject("projectVisualSource")
@@ -1532,15 +1537,24 @@ internal object NexusOriginalInitiative {
             phase(c,w,"unfinished","Selected acquired native edition changed before dispatch; original objective preserved")
             return true
         }
+        if(profile=="E04"&&authoredSource!=null&&existingJob==null&&!w.optBoolean("screenMotionConsidered")){
+            require(reference.size==1)
+            val law=try{projectScreenMotion(c,w,reference.single(),signal)}catch(e:OperationCanceledException){throw e}
+                catch(e:Exception){signal.throwIfCanceled();w.put("screenMotionUnavailable",e.message.orEmpty().take(400));null}
+            law?.let{w.put("projectScreenMotion",it)}
+            w.put("screenMotionConsidered",true);put(c,w)
+        }
+        val screen=w.optJSONObject("projectScreenMotion")
+        val screenRow=screen?.let{retainedScreenMotion(c,it,signal)}
         val job=when(profile){
             "E01","E02"->NexusArtworkJobs.forOriginal(c,project,profile,id)?.getString("id")
                 ?:NexusArtworkJobs.enqueue(c,binding(c,w,"producer"),knowledge,1536,2048,id,project,NexusArtworkPlan(themeVersion=composition?.getString("version")),signal,
                     originalInitiative=id,originalBrief=brief)
             "E03"->NexusGeometryJobs.enqueue(c,project,knowledge,signal,instruction=brief,originals=reference,originalInitiative=id,originalProducer=selected,authoredReferenceSource=authoredSource)
-            "E04"->NexusAnimationStudioJobs.enqueue(c,project,if(rig!=null)NexusAnimationStudioPlan.Mode.RIG else NexusAnimationStudioPlan.Mode.PLANNED,brief,
-                    knowledge.filterNot(NexusResponsiveMotion::accepts),reference,8,24,false,NexusAnimationStudioPlan.Format.VIDEO,emptyList(),signal,
+            "E04"->NexusAnimationStudioJobs.enqueue(c,project,if(rig!=null)NexusAnimationStudioPlan.Mode.RIG else if(screen!=null)NexusAnimationStudioPlan.Mode.REFERENCE else NexusAnimationStudioPlan.Mode.PLANNED,brief,
+                    screenRow?.let{listOf(it)}?:knowledge.filterNot(NexusResponsiveMotion::accepts),reference,8,24,false,NexusAnimationStudioPlan.Format.VIDEO,emptyList(),signal,
                     rigModel=rig,originalInitiative=id,originalProducer=selected,authoredReferenceSource=authoredSource,
-                    authoredRigSource=w.optJSONObject("projectRigSource")?.let(p::digest))
+                    authoredRigSource=w.optJSONObject("projectRigSource")?.let(p::digest),authoredScreenSource=screen)
             else->error("Unknown original profile")
         }
         // Reattach a previously admitted exact job after interruption; never
@@ -1552,6 +1566,7 @@ internal object NexusOriginalInitiative {
         if(reference.isNotEmpty()&&composition==null)requireReferenceJob(c,profile,selected,admitted,reference.single())
         if(authoredSource!=null)require(request.getString("authoredReferenceSource")==authoredSource)
         w.optJSONObject("projectRigSource")?.let{requireRigJob(c,admitted,it)}
+        screen?.let{require(p.same(request.getJSONObject("authoredScreenSource"),it))}
         if(composition!=null){
             require(request.getJSONObject("plan").getString("themeVersion")==composition.getString("version"))
             val refs=request.getJSONArray("knowledge")
@@ -1576,6 +1591,11 @@ internal object NexusOriginalInitiative {
         val exact=w.optJSONObject("requiredOriginal")?:authored?.getJSONObject("output")?:return true
         val source=E04Original.read(w.getJSONObject("referenceOriginal"))
         if(source.sha!=exact.getString(if(authored==null)"sha256" else "sha")||source.bytes!=exact.getLong("bytes"))return false
+        w.optJSONObject("projectScreenMotion")?.let{proof->
+            return sequence.take.studioAuthoredMotion&&sequence.take.shots.flatMap{it.originalKeys}.map{it.original}.distinct()==listOf(source)&&
+                p.same(proof.getJSONObject("original"),source.json())&&
+                NexusProjectScreenMotion.consumed(proof,p.digest(checkNotNull(authored)),sequence.record)
+        }
         return NexusExactAnimationReference.consumed(source,sequence.take,sequence.record)
     }
 
@@ -1782,7 +1802,7 @@ internal object NexusOriginalInitiative {
                     return true
                 }
                 val history=w.optJSONArray("animationCorrections")?:JSONArray()
-                val selected=if(w.has("explicitBrief"))sequence else NexusOriginalAnimationCorrection.correct(c,target.pin,sequence,
+                val selected=if(w.has("explicitBrief")||w.has("projectScreenMotion"))sequence else NexusOriginalAnimationCorrection.correct(c,target.pin,sequence,
                     job.getJSONObject("request"),w.getString("id"),history,signal){
                     w.put("animationCorrections",history);put(c,w)
                 }
@@ -2100,6 +2120,29 @@ internal object NexusOriginalInitiative {
         if(state==NexusRasterSurvey.OriginalStatus.EXACT)return E04Original.reopenExact(c,sha,bytes,signal)
         require(state!=NexusRasterSurvey.OriginalStatus.UNCERTAIN){"Existing authored source custody is temporarily uncertain"}
         return E04Original.captureExact(c,Uri.fromFile(file),sha,bytes,signal)
+    }
+    /** Select only an unambiguous exact project-scoped authored screen law,
+     * and execute the law's native timeline on this retained original's
+     * dimensions before deciding that a screen motion adaptation is useful. */
+    private fun projectScreenMotion(c:Context,w:JSONObject,original:E04Original,signal:CancellationSignal):JSONObject?{
+        val project=w.getString("project")
+        val rows=NexusVisualKnowledge.list(c,"E04",signal,responsiveRig=true)
+            .filter{it.optString("project")==project&&NexusResponsiveMotion.accepts(it)&&NexusMotionAvailability.current(it)}
+        val row=rows.singleOrNull()?:return null
+        val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
+        val frames=8*24;val fps=24
+        val field=NexusResponsiveMotion.openScreen(c,row,original.width,original.height,frames,fps,false,signal)
+        val digest=NexusProjectScreenMotion.fieldDigest(field.positions,signal::throwIfCanceled)?:return null
+        return NexusProjectScreenMotion.proof(project,p.digest(w.getJSONObject("projectVisualSource")),original.json(),NexusResponsiveMotion.pin(row),
+            NexusPrivateReviewSource.uri(c,pin).toString(),digest,frames,fps)
+    }
+    private fun retainedScreenMotion(c:Context,proof:JSONObject,signal:CancellationSignal):JSONObject{
+        signal.throwIfCanceled();NexusProjectScreenMotion.validate(proof)
+        val selected=NexusPrivateReviewSource.parse(c,Uri.parse(proof.getString("uri")))
+        val row=NexusKnowledgeFiles.metadata(c,selected)
+        require(NexusKnowledgeFiles.requireStudySelection(c,row)==selected&&row.optString("project")==proof.getString("project")&&
+            NexusResponsiveMotion.accepts(row)&&NexusMotionAvailability.current(row)&&p.same(NexusResponsiveMotion.pin(row),proof.getJSONObject("motion")))
+        return row
     }
     /** Bind two independent source jobs to their exact original project passage. */
     private fun compositionScene(c:Context,w:JSONObject,signal:CancellationSignal):JSONObject{
