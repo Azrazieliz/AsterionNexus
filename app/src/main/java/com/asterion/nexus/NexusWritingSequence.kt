@@ -574,7 +574,7 @@ internal object NexusWritingSequence {
             // context because current memory availability changed.
             fun futureOutline(index:Int):JSONArray{
                 if(signed!=null||plan.creative==null||plan.outline.isEmpty()||
-                    plan.outline.any{it.planningPolicy !in setOf("acquired-outline-context/2","acquired-outline-context/3")}||index>=plan.outline.lastIndex)return JSONArray()
+                    plan.outline.any{it.planningPolicy !in setOf("acquired-outline-context/2","acquired-outline-context/3","acquired-outline-context/4")}||index>=plan.outline.lastIndex)return JSONArray()
                 val journal=AtomicFile(File(base,"$id.$index.future-outline"))
                 fun source(number:Int):NexusWritingSemanticRecall.Source{
                     val row=plan.outline[number-1]

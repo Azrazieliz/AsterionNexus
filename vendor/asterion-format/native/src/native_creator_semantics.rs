@@ -628,6 +628,13 @@ fn text_policy(native:&Value,row:&Value,root:&str,cross_original:bool,b:&mut Bud
 /// Augment the exact source rows once. Each fragment sees its own graph
 /// alongside the original evidence; no global duplicate source catalog,
 /// canonical field, answer key or source mutation is introduced.
+#[path="native_creator_role_analogies.rs"]pub(crate) mod role_analogies;
+/// Explicit operation wrapper for future signed Creator derivatives. The
+/// incumbent profile-specific semantics are constructed first; actual
+/// independent structural analogies are an additional optional context.
+pub(crate) fn structure_analogical(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    role_analogies::augment(context,b,c)
+}
 pub(crate) fn structure(context:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     structure_policy(context,false,b,c)
 }

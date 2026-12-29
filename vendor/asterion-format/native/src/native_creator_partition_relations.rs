@@ -18,6 +18,19 @@ fn projected(task:&Value,roots:&BTreeSet<&str>,b:&mut Budget,c:&AtomicBool)->Res
         let mut graph=bridge.clone();graph["bridgeGroups"]=json!(rows);
         patch["crossOriginalRelationHypotheses"]=graph;
     }
+    let analogy=&task["crossOriginalAnalogicalHypotheses"];
+    if analogy["schema"]=="asterion.creator-cross-original-role-analogies/1"{
+        let mut rows=Vec::new();
+        for row in analogy["analogyGroups"].as_array().into_iter().flatten(){
+            b.charge(1,c)?;
+            let local=row["examples"].as_array().into_iter().flatten().filter(|v|v["sourceRoot"].as_str().is_some_and(|r|roots.contains(r)))
+                .cloned().collect::<Vec<_>>();
+            if local.len()<2{continue}
+            let mut copy=row.clone();copy["examples"]=json!(local);rows.push(copy);
+        }
+        let mut graph=analogy.clone();graph["analogyGroups"]=json!(rows);
+        patch["crossOriginalAnalogicalHypotheses"]=graph;
+    }
     let spatial=&task["multimodalSpatialHypotheses"];
     if spatial["schema"]=="asterion.creator-multimodal-spatial-synthesis/1"{
         let mut rows=Vec::new();
@@ -44,6 +57,13 @@ fn affinity(task:&Value,index:&BTreeMap<&str,usize>,b:&mut Budget,c:&AtomicBool)
             b.charge(1,c)?;
             let Some(originals)=bridge["originals"].as_object()else{continue};
             let members=originals.keys().filter_map(|k|index.get(k.as_str()).copied()).collect::<BTreeSet<_>>();
+            if members.len()>1{b.reserve(members.len()as u64*16+128)?;links.insert(members.into_iter().collect::<Vec<_>>());}
+        }
+    }
+    if task["crossOriginalAnalogicalHypotheses"]["schema"]=="asterion.creator-cross-original-role-analogies/1"{
+        for analogy in task["crossOriginalAnalogicalHypotheses"]["analogyGroups"].as_array().into_iter().flatten(){
+            b.charge(1,c)?;
+            let members=analogy["examples"].as_array().into_iter().flatten().filter_map(|row|row["sourceRoot"].as_str().and_then(|r|index.get(r)).copied()).collect::<BTreeSet<_>>();
             if members.len()>1{b.reserve(members.len()as u64*16+128)?;links.insert(members.into_iter().collect::<Vec<_>>());}
         }
     }
@@ -148,6 +168,20 @@ pub(super) fn partition_relations(context:&Value,tokenizer:&Value,trained:usize,
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn analogical_affinity_retains_only_actual_local_original_pairs()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
+        let analogy=json!({"shapeDigest":"actual-shape","examples":[{"sourceRoot":"one"},{"sourceRoot":"three"},{"sourceRoot":"four"}]});
+        let task=json!({"crossOriginalAnalogicalHypotheses":{"schema":"asterion.creator-cross-original-role-analogies/1","analogyGroups":[analogy]}});
+        let index=BTreeMap::from([("one",0usize),("unrelated",1),("three",2),("four",3)]);
+        assert_eq!(affinity(&task,&index,&mut b,&cancel)?,vec![vec![0,2,3]]);
+        let local=projected(&task,&BTreeSet::from(["one","three"]),&mut b,&cancel)?;
+        assert_eq!(local["crossOriginalAnalogicalHypotheses"]["analogyGroups"][0]["examples"],
+            json!([{"sourceRoot":"one"},{"sourceRoot":"three"}]));
+        let alone=projected(&task,&BTreeSet::from(["one","unrelated"]),&mut b,&cancel)?;
+        assert_eq!(alone["crossOriginalAnalogicalHypotheses"]["analogyGroups"],json!([]));
+        Ok(())
+    }
+
     #[test]fn related_nonadjacent_originals_share_actual_learned_context_without_fabrication()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,10_000_000);
         let pieces=(0..=255u16).map(|byte|((8+byte).to_string(),json!([byte]))).collect::<serde_json::Map<_,_>>();

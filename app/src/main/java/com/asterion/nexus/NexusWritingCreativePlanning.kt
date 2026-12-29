@@ -35,12 +35,33 @@ internal object NexusWritingCreativePlanning {
         val priorOwner=p.copy(legacyOwner).put("schema","nexus.writing-outline/2").put("planningPolicy","acquired-outline-context/2")
         val priorJournal=AtomicFile(File(base,p.digest(priorOwner)+".json"))
         val retainedPrior=if(semantic)NexusPhoneReview.load(priorJournal)else null
-        val policy=if(!semantic)null else if(retainedPrior!=null)"acquired-outline-context/2" else "acquired-outline-context/3"
-        val perspective=policy=="acquired-outline-context/3"
-        val owner=if(!semantic)legacyOwner else if(perspective)p.copy(legacyOwner).put("schema","nexus.writing-outline/3").put("planningPolicy",policy) else priorOwner
+        val perspectiveOwner=p.copy(legacyOwner).put("schema","nexus.writing-outline/3").put("planningPolicy","acquired-outline-context/3")
+        val perspectiveJournal=AtomicFile(File(base,p.digest(perspectiveOwner)+".json"))
+        val retainedPerspective=if(semantic&&retainedPrior==null)NexusPhoneReview.load(perspectiveJournal)else null
+        val policy=when{
+            !semantic->null
+            retainedPrior!=null->"acquired-outline-context/2"
+            retainedPerspective!=null->"acquired-outline-context/3"
+            else->"acquired-outline-context/4"
+        }
+        val relational=policy=="acquired-outline-context/4"
+        val perspective=policy in setOf("acquired-outline-context/3","acquired-outline-context/4")
+        // A new plan gets claim-level relational planning. An already
+        // started outline retains its exact old journal and native policy.
+        val owner=when{
+            !semantic->legacyOwner
+            relational->p.copy(legacyOwner).put("schema","nexus.writing-outline/4").put("planningPolicy",policy)
+            perspective->perspectiveOwner
+            else->priorOwner
+        }
         val id=p.digest(owner)
         val journal=if(semantic)AtomicFile(File(base,"$id.json"))else legacyJournal
-        val retained=if(!semantic)old else if(!perspective)retainedPrior else NexusPhoneReview.load(journal)
+        val retained=when{
+            !semantic->old
+            relational->NexusPhoneReview.load(journal)
+            perspective->retainedPerspective
+            else->retainedPrior
+        }
         val outline=mutableListOf<NexusWritingCreative.Outline>()
         retained?.let{row->
             require(p.same(row.getJSONObject("owner"),owner))
@@ -64,7 +85,7 @@ internal object NexusWritingCreativePlanning {
                 if((0 until knowledge.length()).any{knowledge.getJSONObject(it).has("writtenPolicy")})
                     input.put("writingContext",NexusWritingMethodologyCooperation.context(request,"outline",number,request.sections))
                 if(semantic)input.put("retainNarrativeSemantic",true).put("manuscriptTrajectoryPolicy","source-state-trajectories/1")
-                    .put("manuscriptAgendaPolicy",if(perspective)"character-information-access/6"else "character-objective-recall/5")
+                    .put("manuscriptAgendaPolicy",if(relational)"open-relational-recall/7"else if(perspective)"character-information-access/6"else "character-objective-recall/5")
                 var requested=emptyList<Int>()
                 if(number>1){
                     val direction=request.outlineDirection(number)
@@ -84,7 +105,7 @@ internal object NexusWritingCreativePlanning {
                         }
                         val eligible=candidates.mapTo(hashSetOf()){it.section}
                         val typed=if(semantic)NexusWritingSemanticRecall.evidence(query,source(number-1),source(1),
-                            (2 until number-1).map(::source),free()/16,trajectoryAware=true,perspectiveAware=perspective).filterKeys{it in eligible}else emptyMap()
+                            (2 until number-1).map(::source),free()/16,trajectoryAware=true,perspectiveAware=perspective,relationalAware=relational).filterKeys{it in eligible}else emptyMap()
                         requested=NexusWritingMemory.select(query,candidates,allowance,typed).map{it.section}
                         if(requested.isNotEmpty()){
                             input.put("earlierContinuity",JSONArray(requested.map{section->val earlier=outline[section-1]
