@@ -488,8 +488,10 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         }
 
     fun analyze(ref:CoreOwnerArtworkAnalysis.Ref,original:CoreOwnerArtworkAnalysis.Original,
-                signal:CancellationSignal,current:()->Unit):CoreOwnerArtworkAnalysis.Result =
-        open(ref,signal,current){native,pin,card,roster,rows->
+                signal:CancellationSignal,current:()->Unit):CoreOwnerArtworkAnalysis.Result {
+        var localTaxonomy:NexusPrivateReviewSource.Binding?=null
+        val base=open(ref,signal,current){native,pin,card,roster,rows->
+            localTaxonomy=rows.single{it.profile=="K07"}
             fun invoke(q:JSONObject):JSONObject {signal.throwIfCanceled();current();return JSONObject(native.request(q.toString()))}
             // The new signed E08 task consumes the exact learned numerical
             // concept state before K07 shortlist traversal. Older editions
@@ -678,8 +680,23 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 CoreOwnerArtworkAnalysis.Tag(row.getString("term"),row.getDouble("confidence"))}.distinct()
             CoreOwnerArtworkAnalysis.Result(ref.edition,original.sha,p.digest(evidence),tags,null,
                 state!="grounded-interpretation",evidence.toString(),route)
-
         }
+        // The signed E08 session is closed before the separate acquired
+        // raw encoder evaluates its already-qualified local contrasts.
+        // This releases the ordinary model's native memory and avoids a
+        // second original acquisition. Failure does not block ordinary E08.
+        val evidence=base.nativeRecognition?.let(::JSONObject)?:return base
+        val families=NexusRawAttributeEvidence.unresolved(evidence)
+        val taxonomy=localTaxonomy?:return base
+        if(families.isEmpty())return base
+        val provisional=try{NexusE08RawApertures.provisional(c,original.file,original.sha,original.bytes,taxonomy,families,signal,current)}
+            catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();current();null}
+        if(provisional==null)return base
+        current()
+        evidence.put("provisionalLocalAttributes",provisional)
+        return base.copy(receiptSha=p.digest(evidence),nativeRecognition=evidence.toString())
+    }
 
     /** Validate learned term IDs against the *current signed K07*, not
      * an obsolete Fusion label list. Unknown/retired terms remain retained

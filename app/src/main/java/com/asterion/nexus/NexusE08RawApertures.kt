@@ -33,18 +33,19 @@ internal object NexusE08RawApertures{
     }
     private fun signedRows(c:Context,signal:CancellationSignal)=NexusCoreRecognitionNative(c).rawReviewTerms(StandaloneRuntime.e08RawReviewedApertures(),signal)
     private fun sameRows(rows:List<JSONObject>)=p.digest(JSONArray(rows).toString())
-    private fun current(c:Context,row:JSONObject,signal:CancellationSignal):Boolean{
-        val head=parent(c)?:return false
-        if(row.optString("checkpoint")!=head.optString("checkpointSha256"))return false
-        val pins=row.optJSONArray("sourcePins")?:return false
+    private fun currentRows(c:Context,row:JSONObject,signal:CancellationSignal):List<JSONObject>?{
+        val head=parent(c)?:return null
+        if(row.optString("checkpoint")!=head.optString("checkpointSha256"))return null
+        val pins=row.optJSONArray("sourcePins")?:return null
         for(i in 0 until pins.length()){
             val pin=pins.getJSONObject(i)
             if(!StandaloneRuntime.e08SemanticOriginalCurrent(StandaloneRuntime.E08SemanticOriginal(pin.getInt("imageId"),
-                    pin.getString("sha"),pin.getLong("bytes"))))return false
+                    pin.getString("sha"),pin.getLong("bytes"))))return null
         }
         val (taxonomy,rows)=signedRows(c,signal)
-        return p.same(row.getJSONObject("taxonomy"),stamp(taxonomy))&&row.getString("reviewDigest")==sameRows(rows)
+        return rows.takeIf{p.same(row.getJSONObject("taxonomy"),stamp(taxonomy))&&row.getString("reviewDigest")==sameRows(rows)}
     }
+    private fun current(c:Context,row:JSONObject,signal:CancellationSignal)=currentRows(c,row,signal)!=null
     /** Exact native fields are immutable with respect to Review corrections.
      * Each independently emitted page is device-signed, and belongs to the
      * raw request/checkpoint and original SHA, not to an old label, group
@@ -201,6 +202,68 @@ internal object NexusE08RawApertures{
         require(current(c,record,signal)){"Reviewed labels, taxonomy or raw checkpoint changed during extraction"}
         NexusPhoneReview.save(store(c),record,maximumBytes=NexusJournalWire.request)
         return message
+    }
+    /** Ordinary Core consumes a current, already acquired spatial contrast
+     * only for actual visible/applicable unresolved signed families. There is
+     * no fitting, raw training invocation, second cloud read, segmentation
+     * claim or new semantic label in this route. */
+    fun provisional(c:Context,file:File,sha:String,bytes:Long,taxonomy:NexusPrivateReviewSource.Binding,
+                    families:Set<String>,signal:CancellationSignal,currentOriginal:()->Unit):JSONObject?{
+        if(families.isEmpty()||!p.sha.matches(sha)||file.canonicalFile!=file||file.length()!=bytes)return null
+        val modelRecord=NexusPhoneReview.load(store(c),maximumBytes=NexusJournalWire.request.toLong()+1024)?:return null
+        if(!p.same(modelRecord.getJSONObject("taxonomy"),stamp(taxonomy)))return null
+        val result=modelRecord.getJSONObject("result")
+        val spatial=result.optJSONObject("model")?.optJSONObject("spatialContrast")?:return null
+        val eligible=NexusRawAttributeEvidence.eligible(spatial,families)
+        if(eligible.isEmpty())return null // no raw model work for ordinary resolved/unsupported families
+        val head=parent(c)?:return null
+        val actualRows=currentRows(c,modelRecord,signal)?:return null
+        val terms=NexusRawAttributeEvidence.currentTerms(eligible,actualRows,taxonomy.namespace,result.getJSONArray("evaluated"))
+        if(terms.isEmpty())return null
+        val selected=JSONArray(terms.keys.sorted().map{eligible.getValue(it)})
+        val localModel=p.copy(spatial).put("terms",selected)
+        val maximum=(NexusJournalWire.request-p.utf8(localModel.toString()).size-8192L)/2
+        if(maximum<=0)return null
+        currentOriginal()
+        val (w,h)=NexusE08VisualSamples.extent(file,signal)
+        val extent=JSONArray(listOf(h,w))
+        // Same raw reviewed field cache, if independently signed and current.
+        // Otherwise measure the already staged exact Core original once.
+        val sourcePin=StandaloneRuntime.e08SemanticOriginal(sha,Long.MAX_VALUE)
+        val cached=sourcePin?.takeIf{it.bytes==bytes}?.let{cachedField(c,head,it,extent,signal)}
+        val original=JSONObject().put("source",sha).put("qualificationGroup",StandaloneRuntime.e08ReviewSourceFamily(sha))
+            .put("partition","query").put("extent",extent)
+        if(cached!=null)original.put("cachedField",cached)
+        else{
+            if(bytes>maximum)return null
+            val raw=file.readBytes()
+            require(raw.size.toLong()==bytes&&p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))==sha)
+            original.put("codec",codec(raw)).put("recognition",p.hex(raw))
+        }
+        val output=NexusCreatorTraining.rawRecognitionApertures(c,head,JSONObject()
+            .put("schema","asterion.e08-raw-aperture-local-review/1").put("canonicalWrite",false)
+            .put("selectedTerms",JSONArray(terms.keys.sorted())).put("spatialModel",localModel)
+            .put("heldGroupWitnesses",JSONObject().also{w->terms.forEach{(term,pin)->w.put(term,pin.getJSONObject("heldGroupWitness"))}})
+            .put("originals",JSONArray().put(original)),signal)
+        currentOriginal()
+        require(output.getString("edition")==spatial.getString("edition")&&current(c,modelRecord,signal)&&
+            StandaloneRuntime.e08ReviewSourceFamily(sha)==original.getString("qualificationGroup")){
+            "Raw checkpoint, actual Review or source qualification group changed"}
+        val rawSeen=result.optJSONArray("heldEncoderPreviouslyStudied")?:JSONArray()
+        return NexusRawAttributeEvidence.provisional(output,sha,bytes,extent,terms,eligible,
+            stamp(taxonomy),modelRecord.getString("reviewDigest"))?.put("qualificationGroup",original.getString("qualificationGroup"))
+            ?.put("heldEncoderPreviouslyStudiedCount",rawSeen.length())?.put("heldEncoderPreviouslyStudiedDigest",p.digest(p.canonical(rawSeen)))
+    }
+    /** Recheck a retained provisional study before it participates in a
+     * new taxonomy proposal. This does not re-encode or train an original. */
+    fun currentProvisional(c:Context,study:JSONObject,signal:CancellationSignal):Boolean{
+        if(study.optString("schema")!="nexus.core-provisional-local-attribute-evidence/1"||
+            !study.optBoolean("provisionalOnly")||study.optBoolean("canonicalWrite",true))return false
+        val model=NexusPhoneReview.load(store(c),maximumBytes=NexusJournalWire.request.toLong()+1024)?:return false
+        if(study.optString("rawCheckpointSha256")!=model.optString("checkpoint")||
+            study.optString("reviewDigest")!=model.optString("reviewDigest")||!p.same(study.getJSONObject("taxonomy"),model.getJSONObject("taxonomy")))return false
+        val sha=study.optString("sourceSha256")
+        return p.sha.matches(sha)&&StandaloneRuntime.e08ReviewSourceFamily(sha)==study.optString("qualificationGroup")&&current(c,model,signal)
     }
     fun analyze(c:Context,uri:Uri,signal:CancellationSignal):JSONObject{
         val record=NexusPhoneReview.load(store(c),maximumBytes=NexusJournalWire.request.toLong()+1024)?:error("No partial semantic model. Train from existing reviewed Library apertures first.")

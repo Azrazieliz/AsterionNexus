@@ -65,6 +65,8 @@ internal object CoreOwnerArtworkEvidence {
             edition TEXT NOT NULL,authority INTEGER NOT NULL,source_sha TEXT NOT NULL,location_key TEXT NOT NULL,
             PRIMARY KEY(edition,authority,source_sha,location_key)
         )""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS fusion_e08_review_source_sha ON fusion_e08_review_source_links(source_sha,location_key)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS fusion_e08_review_location ON fusion_e08_review_source_links(location_key,source_sha)")
         db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_e08_feature_projection_state (
             image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
             source_revision TEXT NOT NULL,edition TEXT NOT NULL,authority INTEGER NOT NULL,
@@ -526,6 +528,16 @@ internal object CoreOwnerArtworkEvidence {
             // Numerical retrieval proposals are explicitly distinct from the
             // calibrated taxonomy observations above.
             result.add(label+" · learned suggestion: "+row.getString("term"))
+        }
+        val local=evidence.optJSONObject("provisionalLocalAttributes")?.takeIf{
+            it.optString("schema")=="nexus.core-provisional-local-attribute-evidence/1"&&it.optBoolean("provisionalOnly")&&
+                it.opt("canonicalWrite")==false&&it.opt("subjectIdentityEstablished")==false
+        }?.optJSONArray("regions")
+        for(i in 0 until (local?.length()?:0)){
+            val row=local!!.getJSONObject(i)
+            val bounds=row.getJSONArray("sourceBounds")
+            result.add("Review-only local contrast · "+row.getString("term")+" · original "+bounds.getLong(0)+", "+bounds.getLong(1)+
+                " · "+bounds.getLong(2)+" × "+bounds.getLong(3))
         }
         return result
     }

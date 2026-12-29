@@ -93,6 +93,20 @@ internal object NexusObservedTaxonomyDiscovery {
                 }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();continue}
                 val raster=witness.getString("raster");if(!rasters.add(raster))continue
                 locations.add(place)
+                // Retain genuine current local contrast evidence for
+                // this exact original and same signed family only. It is
+                // supporting context for E09's proposal, never a native
+                // label of the local term or an independent acceptance.
+                evidence.optJSONObject("provisionalLocalAttributes")?.takeIf{study->
+                    study.optString("sourceSha256")==sha&&study.optLong("sourceBytes")==source.bytes&&
+                    study.opt("learningEvidence")==false&&
+                    try{NexusE08RawApertures.currentProvisional(c,study,signal)}
+                    catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();false}
+                }?.let{study->
+                    val regions=study.getJSONArray("regions")
+                    val same=(0 until regions.length()).map(regions::getJSONObject).filter{it.optString("family")==family.code}
+                    if(same.isNotEmpty())witness.put("provisionalSameFamilyLocalContrasts",p.copy(study).put("regions",JSONArray(same)))
+                }
                 witness.put("label",t.name).put("legacyTerm",t.id).put("family",family.code).put("scope",family.scope)
                     .put("ownerCorrected",true).put("independentlyAccepted",false)
                     .put("localDefinitionDigest",p.digest(JSONObject().put("id",t.id).put("name",t.name).put("metadata",t.metadata).put("updated",t.updated)))

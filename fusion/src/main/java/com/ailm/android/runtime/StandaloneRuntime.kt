@@ -1969,6 +1969,20 @@ object StandaloneRuntime {
     }
     /** Explicit owner decisions with their retained original aperture
      * support; no previously computed producer embedding is transferred. */
+    /** The same transitive source-location grouping used by the raw
+     * reviewed aperture partition. A query without a Review label may still
+     * share a previously observed source group; never let it act as held-out
+     * merely because its compressed bytes or locator changed. */
+    fun e08ReviewSourceFamily(sha:String):String{
+        ensureInitialized();require(sha.matches(Regex("[a-f0-9]{64}")))
+        val db=database.readableDatabase
+        if(!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fusion_e08_review_source_links'",null).use{it.moveToFirst()})return sha
+        return db.rawQuery("""WITH RECURSIVE linked(sha) AS(
+            SELECT ? UNION SELECT second.source_sha FROM linked
+            JOIN fusion_e08_review_source_links first ON first.source_sha=linked.sha
+            JOIN fusion_e08_review_source_links second ON second.location_key=first.location_key
+            ) SELECT MIN(sha) FROM linked""",arrayOf(sha)).use{r->require(r.moveToFirst());r.getString(0)}
+    }
     fun e08RawReviewedApertures():List<JSONObject>{
         ensureInitialized()
         val db=database.readableDatabase

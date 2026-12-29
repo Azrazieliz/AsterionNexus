@@ -392,6 +392,34 @@ fn rect(cell_rect:[usize;4],extent:[u64;2],gh:usize,gw:usize)->Result<[u64;4]>{
 /// becomes a negative observation. Mapping reports exact source cell
 /// extents rather than claiming precise subject boundaries.
 pub(super) fn suggest(model:&Value,edition:&str,sha:&str,group:&str,field:&Tensor,extent:[u64;2],b:&mut Budget<'_>)->Result<Value>{
+    suggest_for_terms(model,edition,sha,group,field,extent,None,b)
+}
+/// Read-only already acquired local contrasts; ordinary use requires
+/// both actual held polarities, positive improvement and no canonical
+/// effect. These observations cannot establish a semantic mask or identity.
+pub(super) fn held_contrast_qualified(term:&Value)->bool{
+    let Some(rows)=term["heldLabels"].as_array().filter(|v|v.len()==2) else{return false};
+    let mut polarities=BTreeSet::new();let mut improved=false;
+    for row in rows{
+        let Some(polarity)=row["positive"].as_bool()else{return false};
+        if !polarities.insert(polarity)||row["groups"].as_u64().unwrap_or(0)==0||row["observedPixels"].as_u64().unwrap_or(0)==0{return false;}
+        let (Some(local),Some(whole))=(row["localAgreement"].as_f64(),row["wholeAgreement"].as_f64())else{return false};
+        if !(0. ..=1.).contains(&local)||!(0. ..=1.).contains(&whole)||local<whole{return false;}
+        improved|=local>whole;
+    }
+    let Some(sources)=term["observedSourceGroups"].as_object()else{return false};
+    let mut groups=BTreeSet::new();
+    let digest=|s:&str|s.len()==64&&s.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'));
+    for (sha,group) in sources{
+        let Some(group)=group.as_str()else{return false};
+        if !digest(sha)||!digest(group)||group>sha.as_str(){return false;}
+        groups.insert(group);
+    }
+    improved&&groups.len()>=2&&term["eligibleForTentativeRegions"]==true&&term["calibrated"]==false&&term["canonicalWrite"]==false&&
+        term["fitOnlyModeComparison"]["heldLabelsUsed"]==false
+}
+pub(super) fn suggest_for_terms(model:&Value,edition:&str,sha:&str,group:&str,field:&Tensor,extent:[u64;2],
+                              selected:Option<&BTreeSet<String>>,b:&mut Budget<'_>)->Result<Value>{
     if model["schema"]!=SCHEMA||model["edition"]!=edition||model["heldLabelsConsumedByFit"]!=false||
         model["canonicalWrite"]!=false||model["calibrated"]!=false||model["segmentationQualified"]!=false{
         return Err("E_STALE: exact acquired spatial review model".into());
@@ -400,6 +428,9 @@ pub(super) fn suggest(model:&Value,edition:&str,sha:&str,group:&str,field:&Tenso
     for term in model["terms"].as_array().ok_or("E_TYPE: actual spatial review terms")?{
         b.check()?;
         if term["eligibleForTentativeRegions"]!=true{continue;}
+        if let Some(selected)=selected{
+            if !term["term"].as_str().is_some_and(|id|selected.contains(id))||!held_contrast_qualified(term){continue;}
+        }
         let sources=term["observedSourceGroups"].as_object().ok_or("E_TYPE: spatial source groups")?;
         if sources.contains_key(sha)||sources.values().any(|v|v.as_str()==Some(group)){continue;}
         let valid=|row:&Vec<f64>|row.len()==c.channels&&row.iter().all(|x|x.is_finite());
@@ -433,7 +464,7 @@ pub(super) fn suggest(model:&Value,edition:&str,sha:&str,group:&str,field:&Tenso
                 for next in neighbors.into_iter().flatten(){if !seen[next]&&scores[next].is_some(){seen[next]=true;queue.push_back(next);}}
             }
             let bounds=rect([left,top,right,bottom],extent,c.height,c.width)?;
-            if bounds[2]==0||bounds[3]==0{continue;}
+            if bounds[2]==0||bounds[3]==0||selected.is_some()&&bounds==[0,0,extent[1],extent[0]]{continue;}
             let row=json!({"term":term["term"],"sourceBounds":bounds,"encodedCellBounds":[left,top,right-left,bottom-top],
                 "positiveContrastCells":count,"strongestObservedContrast":strongest,"heldLabels":term["heldLabels"],
                 "kind":"tentative-reviewed-local-contrast","subjectIdentityEstablished":false,"calibrated":false});
@@ -470,6 +501,25 @@ mod tests{
         assert!(suggest(&model,&edition,&rows[0].sha,&rows[0].group,&q.field,[1,7],&mut b)?["regions"].as_array().unwrap().is_empty());
         let overlap=vec![source('a',false,true,false)?,source('a',true,false,false)?];
         assert!(acquire(&overlap,&edition,&mut b).is_err());
+        Ok(())
+    }
+    #[test]fn ordinary_local_query_only_retains_selected_qualified_unseen_terms()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&stop);
+        let rows=vec![source('a',false,true,false)?,source('b',false,false,false)?,
+            source('c',true,true,true)?,source('d',true,false,true)?];
+        let edition="e".repeat(64);
+        let mut model=acquire(&rows,&edition,&mut b)?;
+        model["terms"][0]["term"]=json!("HC1");
+        assert!(held_contrast_qualified(&model["terms"][0]));
+        let q=source('f',false,true,true)?;
+        let selected=BTreeSet::from(["HC1".to_string()]);
+        let found=suggest_for_terms(&model,&edition,&q.sha,&q.group,&q.field,[1,7],Some(&selected),&mut b)?;
+        assert_eq!(found["regions"][0]["term"],"HC1");
+        assert_eq!(found["regions"][0]["subjectIdentityEstablished"],false);
+        assert!(suggest_for_terms(&model,&edition,&q.sha,&rows[0].group,&q.field,[1,7],Some(&selected),&mut b)?["regions"].as_array().unwrap().is_empty());
+        model["terms"][0]["heldLabels"][1]["groups"]=json!(0);
+        assert!(!held_contrast_qualified(&model["terms"][0]));
+        assert!(suggest_for_terms(&model,&edition,&q.sha,&q.group,&q.field,[1,7],Some(&selected),&mut b)?["regions"].as_array().unwrap().is_empty());
         Ok(())
     }
     #[test]fn streamed_pages_keep_exact_inline_group_statistics_and_freeze_before_held_labels()->Result<()>{

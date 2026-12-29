@@ -41,6 +41,7 @@ internal object NexusKnowledgeObservationQueue {
         for(key in listOf("knowledge","artworkKnowledgeEvidence","rules","knowledgeEvidence","knowledgePins","knowledgeSelections")){
             walk(production.opt(key),0)
         }
+        NexusMethodologyObservationAuthority.exact(source.optString("profile"),production).forEach{walk(it,0)}
         // Some direct native products retain their actual Knowledge closure
         // within the verified studio receipt instead of the top-level record.
         for(key in listOf("geometryStudio","animationStudio","soundStudio","voiceStudio","writingStudio","signedTask")){

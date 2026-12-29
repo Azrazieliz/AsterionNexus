@@ -127,6 +127,45 @@ fn completion(raw:&str,binding:&Value,contract:&Contract,result:&Value,b:&mut Bu
     Ok(verdict==Truth::True)
 }
 
+/// Extract only actual source-authorized result projections. An alternative
+/// that satisfies the completion predicate but cannot transfer all declared
+/// typed observations is not a completed procedure step.
+fn consequences(raw:&str,binding:&Value,contract:&Contract,result:&Value,facts:&Value,roles:&Value,b:&mut Budget<'_>)->Result<Option<(Value,Value)>>{
+    if !completion(raw,binding,contract,result,b)?{return Ok(None);}
+    let mut next=serde_json::Map::new();let mut next_roles=serde_json::Map::new();
+    for row in binding["observations"].as_array().into_iter().flatten(){
+        let (Some(field),Some(pointer))=(procedure::witnessed(raw,row,"field"),procedure::witnessed(raw,row,"resultPointer"))else{return Ok(None)};
+        let Some(output_role)=pointer_port(pointer,contract)else{return Ok(None)};
+        let Some(value)=result.pointer(pointer)else{return Ok(None)};
+        if !output_shape(pointer,contract,result,b)?||!observed(value,b)?||facts.get(field).is_some()&&roles.get(field).is_none(){return Ok(None);}
+        let prior_role=next_roles.get(field).or_else(||roles.get(field));
+        let whole=pointer.strip_prefix('/').is_some_and(|s|!s.contains('/'));
+        if whole{
+            if !shaped(value,output_role,b)?{return Ok(None);}
+            if let Some(prior)=prior_role{if prior.is_null()||serde_json::from_value::<Role>(prior.clone())?!=*output_role{return Ok(None);}}
+            next_roles.insert(field.to_owned(),serde_json::to_value(output_role)?);
+        }else{
+            if prior_role.is_some_and(|r|!r.is_null()){return Ok(None);}
+            next_roles.insert(field.to_owned(),Value::Null);
+        }
+        next.insert(field.to_owned(),value.clone());
+    }
+    Ok(Some((Value::Object(next),Value::Object(next_roles))))
+}
+/// Keep only one successful projected fact state. Exact equivalent signed
+/// operations can complete an authored semantic binding, but incompatible
+/// successful consequences must never be merged or ranked aesthetically.
+#[derive(Default)]struct Alternatives{chosen:Option<(usize,Value,Value)>,conflict:bool,successes:usize}
+impl Alternatives{
+    fn add(&mut self,ordinal:usize,actual:Option<(Value,Value)>){
+        let Some((facts,roles))=actual else{return};self.successes+=1;
+        if let Some((_,prior,prior_roles))=&self.chosen{
+            if *prior!=facts||*prior_roles!=roles{self.conflict=true;}
+        }else{self.chosen=Some((ordinal,facts,roles));}
+    }
+    fn take(self)->Option<(usize,Value,Value)>{if self.conflict{None}else{self.chosen}}
+}
+
 impl NativeSession{
     pub(super) fn methodology_bound_execution(&self,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let raw=q["source"].as_str().ok_or("E_TYPE: exact Methodology source")?;
@@ -139,7 +178,7 @@ impl NativeSession{
         // or request canonical writes from this procedural evaluator.
         let manifest=&self.source.reader.manifest().manifest;
         let mut steps=Vec::new();
-        let mut attempted=BTreeSet::new();
+        let mut attempted=BTreeSet::new();let mut exhausted_exact=BTreeSet::new();
         let final_plan=loop{
             b.check()?;
             let plan=procedure::plan(raw,intent,&facts,&json!(completed),b)?;
@@ -159,14 +198,16 @@ impl NativeSession{
                 }
             }
             let Some((key,anchor,step,binding))=selected else{break plan};
-            attempted.insert(key);
+            attempted.insert(key.clone());
             let authored_operation=binding["operation"].as_str().unwrap();
             // The authored semantic operation may be an exact export, a
             // signed contract identity, or a signed applicability identity.
-            // No fuzzy name inference: compatible actual input and output
-            // roles must select exactly one current owned implementation.
+            // Exact named export is never substituted. An explicitly named
+            // semantic identity may have several *fully equivalent* pure
+            // implementations. Different signed contracts or actual inputs
+            // remain ambiguity; no fuzzy mapping or new authored alternative.
             let exact=manifest.exports.contains_key(authored_operation);
-            let mut candidates=Vec::new();
+            let mut candidates=Vec::new();let mut distinct=BTreeSet::new();let mut shared:Option<(Contract,Value,String)>=None;let mut ambiguous=false;
             for (name,export) in &manifest.exports{
                 b.branch()?;
                 if exact&&name!=authored_operation{continue}
@@ -174,75 +215,128 @@ impl NativeSession{
                 let contract:Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
                 if !exact&&contract.id!=authored_operation&&contract.applicability!=authored_operation{continue}
                 if !contract.effects.is_empty()||!matches!(contract.owner_revision.as_str(),"self")&&contract.owner_revision!=self.source.revision(){continue}
-                // invoke_metered constructs no retained derivative authority;
-                // it may return native objects, but only authored output
-                // projections enter this task. Ordinary publication remains
-                // the consumer's independently verified delivery path.
                 if binding["completion"]["resultPointer"].as_str().and_then(|p|pointer_port(p,&contract)).is_none()||
                     binding["observations"].as_array().into_iter().flatten().any(|r|r["resultPointer"].as_str().and_then(|p|pointer_port(p,&contract)).is_none()){continue}
                 let Some(inputs)=make_inputs(raw,&binding,&contract,&facts,&roles,b)?else{continue};
-                // Missing/contradicted preconditions defer the step rather
-                // than invoking an irrelevant operation or inventing inputs.
                 let mut applicable=true;
                 for pre in &contract.preconditions{if contracts::predicate(pre,&inputs,b)?!=Truth::True{applicable=false;break}}
-                if applicable{candidates.push((name.as_str(),export,contract,inputs));}
-                if candidates.len()>1{break}
+                if !applicable{continue;}
+                let fingerprint=contract.fingerprint()?;
+                if let Some((_,prior,prior_fingerprint))=&shared{
+                    if prior_fingerprint!=&fingerprint||prior!=&inputs{ambiguous=true;break;}
+                }else{shared=Some((contract,inputs,fingerprint));}
+                // Several names may export the exact same immutable
+                // mechanism/contract/closure. They are aliases, not separate
+                // trials or independent evidence.
+                if distinct.insert((export.object,export.contract,export.closure)){candidates.push((name.as_str(),export));}
             }
-            if candidates.len()!=1{continue}
-            let (operation,export,contract,inputs)=candidates.pop().unwrap();
+            if ambiguous{
+                steps.push(json!({"procedureSourceSpan":anchor,"step":step,"authoredOperation":authored_operation,"state":"ambiguous-incompatible-signed-implementations","observedCompletion":false,"independentlyAccepted":false}));
+                continue;
+            }
+            let Some((contract,inputs,fingerprint))=shared else{continue};
             let before=operative::digest("methodology-bound-plan/1",&plan)?;
-            let call=json!({"operation":operation,"inputs":inputs,"revision":self.source.revision(),"seed":vec![0u8;32]});
+            let input_digest=operative::digest("methodology-bound-input/1",&inputs)?;
+            // Irrelevant new task facts should not cause the same pure
+            // failed or contradictory binding to run endlessly. Include
+            // every destination fact's current value and type, because
+            // these can change whether a result is safe to propagate.
+            let destinations=binding["observations"].as_array().into_iter().flatten().map(|row|{
+                let field=row["field"].as_str().unwrap_or("");json!([field,facts.get(field).is_some(),facts.get(field),roles.get(field).is_some(),roles.get(field)])
+            }).collect::<Vec<_>>();
+            let roster=candidates.iter().map(|(name,export)|json!([name,export.object.to_string(),export.contract.to_string(),export.closure.to_string()])).collect::<Vec<_>>();
+            let attempt_digest=operative::digest("methodology-bound-exact-attempt/1",&json!([key,input_digest,fingerprint,roster,destinations]))?;
+            if exhausted_exact.contains(&attempt_digest){continue;}
             let current_work=b.limits.work;
-            let reserved=b.work.saturating_add(current_work.saturating_sub(b.work)/2);
-            b.limits.work=reserved;
-            let outcome=self.invoke_metered(&call,b,cancel.clone());
-            b.limits.work=current_work;
-            let output=match outcome{
-                Ok(output)=>output,
-                Err(error)if ["E_RESOURCE","E_BUDGET","E_UNAVAILABLE","E_TYPE","E_SHAPE","E_CONSTRAINT","E_INDETERMINATE","E_LIMIT","E_CAPACITY","E_INCOMPATIBLE"].iter().any(|prefix|error.to_string().starts_with(prefix))=>{
-                    b.check()?;
-                    steps.push(json!({"procedureSourceSpan":anchor,"step":step,"authoredOperation":authored_operation,"operation":operation,"state":"actual-operation-unavailable","observedCompletion":false,"independentlyAccepted":false}));
-                    continue
-                },Err(error)=>return Err(error)
-            };
-            if output["namespace"]!=self.source.namespace()||output["revision"]!=self.source.revision()||output["mechanism"]!=export.object.to_string()||
-                output["validatedPure"]!=true||output["acquisitionGranted"]!=false{return Err("E_INTEGRITY: owned procedure operation receipt".into())}
-            self.check_output_retention(&output["dependencies"],"local",cancel)?;
-            let result=&output["result"];
-            let mut next=facts.clone();
-            let mut next_roles=roles.clone();
-            let mut success=completion(raw,&binding,&contract,result,b)?;
-            for row in binding["observations"].as_array().into_iter().flatten(){
-                let (Some(field),Some(pointer))=(procedure::witnessed(raw,row,"field"),procedure::witnessed(raw,row,"resultPointer"))else{success=false;break};
-                // Only an exact output role can be propagated as the typed
-                // whole port. Nested members remain plain observed facts.
-                let Some(output_role)=pointer_port(pointer,&contract)else{success=false;break};
-                let Some(value)=result.pointer(pointer)else{success=false;break};
-                if !output_shape(pointer,&contract,result,b)?||!observed(value,b)?||next.get(field).is_some()&&!next_roles.get(field).is_some(){success=false;break}
-                let whole=pointer.strip_prefix('/').is_some_and(|s|!s.contains('/'));
-                if whole{
-                    if !shaped(value,output_role,b)?{success=false;break}
-                    if let Some(prior)=next_roles.get(field){if prior.is_null()||serde_json::from_value::<Role>(prior.clone())?!=*output_role{success=false;break}}
-                    next_roles[field]=serde_json::to_value(output_role)?;
-                }else{
-                    if next_roles.get(field).is_some_and(|r|!r.is_null()){success=false;break}
-                    next_roles[field]=Value::Null;
+            // Keep the existing half-work reservation for subsequent real
+            // production and conditional reevaluation. Share the actual
+            // granted trial budget across applicable equivalents; no fixed
+            // alternative count ceiling or full task restart.
+            let trial_end=b.work.saturating_add(current_work.saturating_sub(b.work)/2);
+            let total=candidates.len();let mut records=Vec::new();let mut alternatives=Alternatives::default();let mut unavailable=0usize;
+            let _retained_inputs=if total>1{let facts_bytes=crate::native_program::value_bytes(&facts,b.limits.memory_bytes,0)?;let roles_bytes=crate::native_program::value_bytes(&roles,b.limits.memory_bytes,0)?;
+                let extent=crate::native_program::value_bytes(&inputs,b.limits.memory_bytes,0)?.checked_add(facts_bytes).and_then(|v|v.checked_add(roles_bytes))
+                .ok_or("E_LIMIT: retained equivalent-operation context")?;
+                match self.reserve_external(extent){Ok(held)=>Some(held),Err(error) if ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>{
+                    steps.push(json!({"procedureSourceSpan":anchor,"step":step,"authoredOperation":authored_operation,"state":"equivalent-implementation-admission-unavailable","observedCompletion":false,"independentlyAccepted":false}));continue;
+                },Err(error)=>return Err(error)}
+            }else{None};
+            let mut retained_choice=None;let mut witnessed_consequence:Option<String>=None;
+            for (ordinal,(operation,export)) in candidates.into_iter().enumerate(){
+                let call=json!({"operation":operation,"inputs":inputs,"revision":self.source.revision(),"seed":vec![0u8;32]});
+                let remaining=trial_end.saturating_sub(b.work);let share=remaining/(total-ordinal)as u64;
+                if share==0{
+                    unavailable+=1;records.push((ordinal,json!({"procedureSourceSpan":anchor,"step":step,"authoredOperation":authored_operation,"operation":operation,
+                        "state":"actual-operation-unavailable","candidateCompletionObserved":false,"observedCompletion":false,"independentlyAccepted":false})));continue;
                 }
-                next[field]=value.clone();
+                b.limits.work=b.work.saturating_add(share);
+                let outcome=self.invoke_metered(&call,b,cancel.clone());
+                b.limits.work=current_work;
+                let output=match outcome{
+                    Ok(output)=>output,
+                    Err(error)if ["E_RESOURCE","E_BUDGET","E_UNAVAILABLE","E_TYPE","E_SHAPE","E_CONSTRAINT","E_INDETERMINATE","E_LIMIT","E_CAPACITY","E_INCOMPATIBLE"].iter().any(|prefix|error.to_string().starts_with(prefix))=>{
+                        b.check()?;unavailable+=1;records.push((ordinal,json!({"procedureSourceSpan":anchor,"step":step,"authoredOperation":authored_operation,"operation":operation,
+                            "state":"actual-operation-unavailable","candidateCompletionObserved":false,"observedCompletion":false,"independentlyAccepted":false})));continue;
+                    },Err(error)=>return Err(error)
+                };
+                if output["namespace"]!=self.source.namespace()||output["revision"]!=self.source.revision()||output["mechanism"]!=export.object.to_string()||
+                    output["validatedPure"]!=true||output["acquisitionGranted"]!=false{return Err("E_INTEGRITY: owned procedure operation receipt".into())}
+                self.check_output_retention(&output["dependencies"],"local",cancel)?;
+                let result=&output["result"];
+                let actual=consequences(raw,&binding,&contract,result,&facts,&roles,b)?;
+                let success=actual.is_some();
+                // Only exact typed facts needed by the source survive the
+                // choice; do not retain all alternative results or outputs.
+                let projection_digest=actual.as_ref().map(|(f,r)|operative::digest("methodology-bound-consequences/1",&json!([f,r]))).transpose()?;
+                let result_digest=operative::digest("methodology-bound-result/1",result)?;
+                let actual_receipt_digest=operative::digest("methodology-bound-invocation/1",&output["receipt"])?;
+                if let Some(digest)=&projection_digest{
+                    if let Some(prior)=&witnessed_consequence{if prior!=digest{alternatives.conflict=true;}}
+                    else{witnessed_consequence=Some(digest.clone());}
+                }
+                if total>1&&alternatives.chosen.is_none(){if let Some((f,r))=&actual{
+                    let extent=crate::native_program::value_bytes(f,b.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(r,b.limits.memory_bytes,0)?)
+                        .ok_or("E_LIMIT: retained source-bound operation consequences")?;
+                    match self.reserve_external(extent){Ok(held)=>retained_choice=Some(held),Err(error) if ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>{
+                        unavailable+=1;records.push((ordinal,json!({"procedureSourceSpan":anchor,"step":step,"authoredOperation":authored_operation,"operation":operation,
+                            "state":"actual-consequence-retention-unavailable","candidateCompletionObserved":true,"observedCompletion":false,"independentlyAccepted":false,
+                            "contractFingerprint":fingerprint,"inputDigest":input_digest,"consequenceDigest":projection_digest,"resultDigest":result_digest,"actualReceiptDigest":actual_receipt_digest})));if alternatives.conflict{break;}continue;
+                    },Err(error)=>return Err(error)};
+                }}
+                alternatives.add(ordinal,actual);
+                let receipt=json!({"procedureSourceSpan":anchor,"step":step,"authoredOperation":authored_operation,"operation":operation,"mechanism":output["mechanism"],
+                    "namespace":output["namespace"],"revision":output["revision"],"contractChunk":export.contract.to_string(),"contractFingerprint":fingerprint,
+                    "planBefore":before,"inputDigest":input_digest,"resultDigest":result_digest,
+                    "actualReceiptDigest":actual_receipt_digest,"consequenceDigest":projection_digest,
+                    "candidateCompletionObserved":success,"observedCompletion":false,"independentlyAccepted":false});
+                records.push((ordinal,receipt));
+                if alternatives.conflict{break;}
             }
-            let receipt=json!({"procedureSourceSpan":anchor,"step":step,"authoredOperation":authored_operation,"operation":operation,"mechanism":output["mechanism"],
-                "namespace":output["namespace"],"revision":output["revision"],"contractChunk":export.contract.to_string(),"contractFingerprint":contract.fingerprint()?,
-                "planBefore":before,"inputDigest":operative::digest("methodology-bound-input/1",&inputs)?,
-                "resultDigest":operative::digest("methodology-bound-result/1",result)?,"actualReceiptDigest":operative::digest("methodology-bound-invocation/1",&output["receipt"])?,
-                "observedCompletion":success,"independentlyAccepted":false});
-            if success{
-                facts=next;roles=next_roles;
+            let all_tried=records.len()==total;
+            let conflict=alternatives.conflict;let successes=alternatives.successes;
+            let picked=alternatives.take();let selected=picked.as_ref().map(|(n,_,_)|*n);
+            if selected.is_none()&&(conflict||all_tried&&unavailable==0){exhausted_exact.insert(attempt_digest);}
+
+            let reason=if conflict{"conflicting-observed-consequences"}else if selected.is_none(){"no-observed-completion"}else if total==1{"exact-single-implementation"}
+                else if unavailable>0{"available-completion-not-comparative-superiority"}else if successes==1{"unique-observed-completion"}else{"identical-authored-consequences"};
+            if let Some((_,next,next_roles))=picked{
+                // Only the chosen delta is installed. No alternative can
+                // rewrite a host observation or retain a conflicting fact.
+                let Value::Object(next)=next else{unreachable!()};let Value::Object(next_roles)=next_roles else{unreachable!()};
+                facts.as_object_mut().unwrap().extend(next);
+                roles.as_object_mut().unwrap().extend(next_roles);
                 completed.push(json!({"procedureSourceSpan":anchor,"step":step}));
                 // A new observed fact can make an earlier unavailable
                 // binding applicable. The completed graph node is never rerun.
                 attempted.clear();
             }
-            steps.push(receipt);
+            drop(retained_choice);
+            for (index,mut receipt) in records{
+                receipt["observedCompletion"]=json!(selected==Some(index));
+                receipt["selection"]=json!(reason);receipt["equivalentImplementationCount"]=json!(total);
+                receipt["completeComparison"]=json!(unavailable==0&&all_tried);receipt["comparativeQualityEstablished"]=json!(false);
+                steps.push(receipt);
+            }
         };
         Ok(json!({"schema":"asterion.methodology-bound-execution/1","sourceSha256":final_plan["sourceSha256"],"facts":facts,"completed":completed,
             "factRoles":roles,"steps":steps,"plan":final_plan,"canonicalTruth":false,"independentlyAccepted":false}))
@@ -252,6 +346,16 @@ impl NativeSession{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn equivalent_implementations_select_real_unique_or_exact_same_consequences_not_conflicts(){
+        let mut alternatives=Alternatives::default();alternatives.add(0,None);alternatives.add(1,Some((json!({"observed":8}),json!({"observed":null}))));
+        assert_eq!(alternatives.take().unwrap().0,1);
+        let mut equivalent=Alternatives::default();for n in 0..3{equivalent.add(n,Some((json!({"observed":8}),json!({"observed":null}))));}
+        assert_eq!(equivalent.successes,3);assert_eq!(equivalent.take().unwrap().0,0);
+        let mut conflict=Alternatives::default();conflict.add(0,Some((json!({"observed":8}),json!({"observed":null}))));
+        conflict.add(1,Some((json!({"observed":9}),json!({"observed":null}))));assert!(conflict.conflict);assert!(conflict.take().is_none());
+        let mut role_conflict=Alternatives::default();role_conflict.add(0,Some((json!({"observed":8}),json!({"observed":null}))));
+        role_conflict.add(1,Some((json!({"observed":8}),json!({"observed":{"unit":"turn"}}))));assert!(role_conflict.take().is_none());
+    }
     #[test]fn exact_source_argument_and_actual_typed_result_required()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Default::default(),&cancel);
         let raw="Method transform native.normalize amplitude literal 2 verified /result/ok eq true";

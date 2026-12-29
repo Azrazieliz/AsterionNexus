@@ -250,6 +250,62 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
             "fieldPage":page,"reviewOnly":true,"calibrated":false,"canonicalWrite":false,"automaticFilingAuthority":false});
         b.output(&reply)?;return Ok(serde_json::to_vec(&reply)?)
     }
+    if payload["schema"]=="asterion.e08-raw-aperture-local-review/1"{
+        if originals.len()!=1{return Err("E_SCOPE: one observed original for local attribute review".into())}
+        let original=&originals[0];let sha=digest(&original["source"])?;let group=digest(&original["qualificationGroup"])?;
+        if group>sha||original["partition"]!="query"{return Err("E_EVIDENCE: current source qualification group".into())}
+        let selected=payload["selectedTerms"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual signed subject terms")?;
+        let mut terms=BTreeSet::new();
+        for row in selected{
+            b.charge(1,0)?;
+            let id=row.as_str().ok_or("E_TYPE: actual selected spatial term")?;
+            let family=id.bytes().take_while(u8::is_ascii_alphabetic).count();
+            if family==0||family==id.len()||matches!(&id[..family],"CH"|"SE")||
+                !id.bytes().all(|n|n.is_ascii_alphanumeric()||matches!(n,b'.'|b'_'|b':'|b'-'))||!terms.insert(id.to_owned()){
+                return Err("E_SCOPE: distinct nonidentity subject terms only".into())
+            }
+        }
+        let model=&payload["spatialModel"];
+        let model_rows=model["terms"].as_array().ok_or("E_TYPE: previously acquired local spatial model")?;
+        let witnesses=payload["heldGroupWitnesses"].as_object().filter(|rows|rows.len()==terms.len())
+            .ok_or("E_EVIDENCE: actual reviewed fit and held group witnesses")?;
+        for term in &terms{
+            let mut matching=model_rows.iter().filter(|row|row["term"]==term.as_str()&&spatial::held_contrast_qualified(row));
+            let row=matching.next().ok_or("E_EVIDENCE: selected term lacks an independently evaluated local contrast")?;
+            if matching.next().is_some(){return Err("E_CONFLICT: more than one selected local contrast".into());}
+            let witness=witnesses.get(term).ok_or("E_EVIDENCE: selected held source groups")?;
+            let group_set=|name:&str|->Result<BTreeSet<String>>{
+                let values=witness[name].as_array().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: exact nonempty source groups")?;
+                let set=values.iter().map(|value|digest(value).map(str::to_owned)).collect::<Result<BTreeSet<_>>>()?;
+                if set.len()!=values.len(){return Err("E_EVIDENCE: repeated source qualification group".into())}
+                Ok(set)
+            };
+            let positive=group_set("positiveHeld")?;let negative=group_set("negativeHeld")?;let fit=group_set("fit")?;
+            let both=positive.union(&negative).cloned().collect::<BTreeSet<_>>();
+            let observed=row["observedSourceGroups"].as_object().ok_or("E_EVIDENCE: local source roster")?
+                .values().map(|value|digest(value).map(str::to_owned)).collect::<Result<BTreeSet<_>>>()?;
+            if positive.is_subset(&negative)||negative.is_subset(&positive)||!fit.is_disjoint(&both)||
+                fit.union(&both).cloned().collect::<BTreeSet<_>>()!=observed||
+                row["heldLabels"].as_array().ok_or("E_EVIDENCE: held controls")?.iter().any(|label|
+                    label["groups"].as_u64()!=Some(if label["positive"]==true{positive.len() as u64}else{negative.len() as u64})){
+                return Err("E_EVIDENCE: actual separate held polarities and fit groups required".into())
+            }
+        }
+        let extent:[u64;2]=serde_json::from_value(original["extent"].clone())?;
+        let field=if let Some(page)=original.get("cachedField"){
+            // Same device-signed exact retained field page admitted by the
+            // existing acquired model; never mix a cache and replacement bytes.
+            if original.get("recognition").is_some()||extent.contains(&0){return Err("E_SCOPE: exact retained field only".into())}
+            decode_field(page,extent,sha,&edition,shape,b)?
+        }else{original_field(original,&graph,&source,b,c)?.0};
+        if field.shape.as_slice()!=shape.as_slice(){return Err("E_SHAPE: acquired local field changed".into())}
+        let region=spatial::suggest_for_terms(model,&edition,sha,group,&field,extent,Some(&terms),b)?;
+        let reply=json!({"schema":"asterion.e08-raw-aperture-concepts/1","basis":BASIS,"edition":edition,
+            "rawRequestSha256":hash(raw_request),"rawCheckpointSha256":hash(previous),"sourcePayloadSha256":hash(payload_raw),
+            "tentativeSpatialReview":[region],"localOnly":true,"reviewOnly":true,"calibrated":false,"canonicalWrite":false,
+            "automaticFilingAuthority":false,"heldLabelsConsumedByFit":false,"subjectSegmentationQualified":false});
+        b.output(&reply)?;return Ok(serde_json::to_vec(&reply)?)
+    }
     let query=payload["schema"]=="asterion.e08-raw-aperture-query/1";
     let paged=payload["schema"]=="asterion.e08-raw-aperture-paged-fit/1";
     let mut seen=BTreeSet::new();let mut groups=BTreeMap::<String,String>::new();

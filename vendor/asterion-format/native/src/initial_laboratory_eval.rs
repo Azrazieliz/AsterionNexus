@@ -185,7 +185,7 @@ fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std
     // native storage-derived grant, not the historical exercise default.
     b.limits.work=private_work(&request,&grant)?;
     let holdout=parse(holdout_raw,&mut b)?;
-    if matches!(holdout["schema"].as_str(),Some("asterion.e08-raw-aperture-fit/1"|"asterion.e08-raw-aperture-query/1"|"asterion.e08-raw-aperture-extract/1"|"asterion.e08-raw-aperture-paged-fit/1")){
+    if matches!(holdout["schema"].as_str(),Some("asterion.e08-raw-aperture-fit/1"|"asterion.e08-raw-aperture-query/1"|"asterion.e08-raw-aperture-local-review/1"|"asterion.e08-raw-aperture-extract/1"|"asterion.e08-raw-aperture-paged-fit/1")){
         return raw_apertures::run(&request,request_raw,previous,&holdout,holdout_raw,signer,&grant,&mut b,c);
     }
     let full_creator=request["profile"]=="E09"&&request["proposal"]["architecture"]["source"]["purpose"]=="initial-owned-acquisition";
