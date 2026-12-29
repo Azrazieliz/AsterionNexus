@@ -35,22 +35,42 @@ internal object NexusOrdinaryMotionDiscovery {
     const val SCHEMA="nexus.ordinary-library-motion-study/1"
     private const val WINDOW_US=1_000_000L
     private const val BACKOFF=30L*60*1000
-    private data class Task(val sha:String,val location:Long,val start:Long,val bytes:Long)
+    private data class Task(val sha:String,val location:Long,val start:Long,val bytes:Long,val attempt:String)
     private data class Frame(val uri:Uri,val sha:String,val time:Long)
     private data class Observation(val frames:List<Frame>,val fps:Int,val next:Long,val duration:Long,
                                    val track:Int,val cadenceError:Long,val decode:JSONObject)
     internal class Inconclusive(message:String):IllegalStateException(message)
     private class Exhausted(message:String):IllegalStateException(message)
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-ordinary-motion-discovery.db",null,1){
+    private class Equivalent(val namespace:String,val signature:String):IllegalStateException("Measured native Motion already retained")
+    private class Unsupported(message:String):IllegalStateException(message)
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-ordinary-motion-discovery.db",null,2){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE frontier(slot INTEGER PRIMARY KEY,last_location INTEGER NOT NULL)")
             db.execSQL("INSERT INTO frontier VALUES(1,0)")
             db.execSQL("""CREATE TABLE candidates(sha TEXT PRIMARY KEY,location INTEGER NOT NULL,bytes INTEGER NOT NULL,
                 after_us INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'candidate',
-                namespace TEXT NOT NULL DEFAULT '')""")
+                namespace TEXT NOT NULL DEFAULT '',source_stamp TEXT NOT NULL DEFAULT '')""")
             db.execSQL("CREATE INDEX motion_due ON candidates(state,due)")
+            signatures(db)
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("No ordinary Motion migration")
+        private fun signatures(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE motion_signatures(sha TEXT NOT NULL,namespace TEXT NOT NULL,start_us INTEGER NOT NULL,
+                mask TEXT NOT NULL,cycle INTEGER NOT NULL,duration_us INTEGER NOT NULL,signature TEXT NOT NULL,
+                PRIMARY KEY(sha,namespace))""")
+            db.execSQL("CREATE INDEX motion_similarity ON motion_signatures(sha,mask,cycle,duration_us)")
+            db.execSQL("""CREATE TABLE motion_intervals(sha TEXT NOT NULL,start_us INTEGER NOT NULL,end_us INTEGER NOT NULL,
+                outcome TEXT NOT NULL,related_namespace TEXT NOT NULL,signature_sha TEXT NOT NULL,PRIMARY KEY(sha,start_us))""")
+            db.execSQL("""CREATE TABLE exact_motion_captures(sha TEXT NOT NULL,capture TEXT NOT NULL,namespace TEXT NOT NULL,
+                signature_sha TEXT NOT NULL,PRIMARY KEY(sha,capture))""")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+            require(oldVersion==1&&newVersion==2)
+            db.execSQL("ALTER TABLE candidates ADD COLUMN source_stamp TEXT NOT NULL DEFAULT ''")
+            signatures(db)
+            // Recover the existing signed first interval and continue, not
+            // discard its Knowledge or replay the entire video.
+            db.execSQL("UPDATE candidates SET state='candidate',due=0 WHERE state='retained'")
+        }
         fun seed(c:Context):Boolean{
             val db=writableDatabase
             val after=db.rawQuery("SELECT last_location FROM frontier WHERE slot=1",null).use{check(it.moveToFirst());it.getLong(0)}
@@ -70,13 +90,69 @@ internal object NexusOrdinaryMotionDiscovery {
             }finally{db.endTransaction()}
             return roster.items.isNotEmpty()
         }
-        fun next():Task?=readableDatabase.rawQuery("""SELECT sha,location,after_us,bytes FROM candidates
+        fun next():Task?=readableDatabase.rawQuery("""SELECT sha,location,after_us,bytes,namespace FROM candidates
             WHERE state='candidate' AND due<=? ORDER BY due,location LIMIT 1""",arrayOf(System.currentTimeMillis().toString())).use{r->
-            if(r.moveToFirst())Task(r.getString(0),r.getLong(1),r.getLong(2),r.getLong(3))else null
+            if(r.moveToFirst())Task(r.getString(0),r.getLong(1),r.getLong(2),r.getLong(3),r.getString(4))else null
         }
         fun result(task:Task,state:String,after:Long=task.start,due:Long=0,namespace:String=""){
             writableDatabase.execSQL("UPDATE candidates SET state=?,after_us=?,due=?,namespace=? WHERE sha=? AND location=? AND after_us=?",
                 arrayOf(state,after,due,namespace,task.sha,task.location,task.start))
+        }
+        fun defer(task:Task){
+            writableDatabase.execSQL("UPDATE candidates SET due=? WHERE sha=? AND location=? AND after_us=?",
+                arrayOf(System.currentTimeMillis()+BACKOFF,task.sha,task.location,task.start))
+        }
+        fun stamp(task:Task):String=readableDatabase.rawQuery("SELECT source_stamp FROM candidates WHERE sha=? AND location=?",
+            arrayOf(task.sha,task.location.toString())).use{it.moveToFirst();it.getString(0)}
+        fun stamp(task:Task,value:String){
+            writableDatabase.execSQL("UPDATE candidates SET source_stamp=? WHERE sha=? AND location=? AND bytes=?",
+                arrayOf(value,task.sha,task.location,task.bytes))
+        }
+        fun equivalentTo(task:Task,signature:JSONObject,s:CancellationSignal):String?{
+            val duration=signature.getLong("durationUs")
+            val wanted=signature.getString("mask")
+            return readableDatabase.rawQuery("""SELECT namespace,signature FROM motion_signatures WHERE sha=? AND mask=? AND cycle=?
+                AND duration_us BETWEEN ? AND ?""",arrayOf(task.sha,wanted,if(signature.getBoolean("cyclic"))"1"else "0",
+                (duration*85/100).toString(),(duration*118/100).toString()),s).use{rows->
+                while(rows.moveToNext()){
+                    s.throwIfCanceled()
+                    if(equivalent(signature,JSONObject(rows.getString(1))))return@use rows.getString(0)
+                }
+                null
+            }
+        }
+        fun exact(task:Task,capture:String):Pair<String,String>?=readableDatabase.rawQuery(
+            "SELECT namespace,signature_sha FROM exact_motion_captures WHERE sha=? AND capture=?",arrayOf(task.sha,capture)).use{r->
+            if(r.moveToFirst())r.getString(0) to r.getString(1)else null
+        }
+        fun progress(task:Task,next:Long,state:String,outcome:String,namespace:String="",signature:String="",capture:String=""){
+            val db=writableDatabase
+            db.beginTransactionNonExclusive()
+            try{
+                db.execSQL("INSERT OR REPLACE INTO motion_intervals VALUES(?,?,?,?,?,?)",
+                    arrayOf(task.sha,task.start,next,outcome,namespace,signature))
+                if(capture.isNotBlank()&&namespace.isNotBlank()&&signature.isNotBlank())
+                    db.execSQL("INSERT OR IGNORE INTO exact_motion_captures VALUES(?,?,?,?)",arrayOf(task.sha,capture,namespace,signature))
+                result(task,state,next,System.currentTimeMillis())
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        fun retained(task:Task,namespace:String,proof:JSONObject,signature:JSONObject){
+            val db=writableDatabase
+            val timestamps=proof.getJSONArray("timestampsUs")
+            val next=maxOf(task.start+1L,timestamps.getLong(timestamps.length()-1))
+            val duration=proof.getLong("sourceDurationUs")
+            db.beginTransactionNonExclusive()
+            try{
+                db.execSQL("INSERT OR REPLACE INTO motion_signatures VALUES(?,?,?,?,?,?,?)",arrayOf(task.sha,namespace,timestamps.getLong(0),
+                    signature.getString("mask"),if(signature.getBoolean("cyclic"))1 else 0,signature.getLong("durationUs"),signature.toString()))
+                db.execSQL("INSERT OR REPLACE INTO motion_intervals VALUES(?,?,?,?,?,?)",
+                    arrayOf(task.sha,task.start,next,"retained",namespace,p.digest(signature)))
+                db.execSQL("INSERT OR REPLACE INTO exact_motion_captures VALUES(?,?,?,?)",
+                    arrayOf(task.sha,captureKey(proof),namespace,p.digest(signature)))
+                result(task,if(next>=duration)"exhausted"else "candidate",next,System.currentTimeMillis())
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
         }
     }
     private fun selected(c:Context,task:Task):NexusRegistry.Item{
@@ -85,7 +161,7 @@ internal object NexusOrdinaryMotionDiscovery {
             !NexusRegistry(c).isPublicationStaging(task.sha)){"Ordinary Motion source changed"}
         return item
     }
-    private fun source(c:Context,item:NexusRegistry.Item,s:CancellationSignal):ParcelFileDescriptor{
+    private fun source(c:Context,item:NexusRegistry.Item,task:Task,store:Store,s:CancellationSignal):ParcelFileDescriptor{
         s.throwIfCanceled()
         if(item.sourceKind=="cloud-verified")return NexusCloudRetention.openExactRemote(c,item)
         val registry=NexusRegistry(c)
@@ -94,6 +170,9 @@ internal object NexusOrdinaryMotionDiscovery {
         val fd=ParcelFileDescriptor.open(original,ParcelFileDescriptor.MODE_READ_ONLY)
         try{
             val before=android.system.Os.fstat(fd.fileDescriptor)
+            val stamp=listOf(before.st_dev,before.st_ino,before.st_size,before.st_mtime,before.st_mtim.tv_nsec,
+                before.st_ctime,before.st_ctim.tv_nsec).joinToString(":")
+            if(before.st_size==item.length&&store.stamp(task)==stamp)return fd
             val hash=MessageDigest.getInstance("SHA-256")
             var seen=0L
             ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(fd.fileDescriptor)).use{input->
@@ -107,6 +186,7 @@ internal object NexusOrdinaryMotionDiscovery {
                 "Selected Motion source verification failed"
             }
             android.system.Os.lseek(fd.fileDescriptor,0L,android.system.OsConstants.SEEK_SET)
+            store.stamp(task,stamp)
             return fd
         }catch(failure:Throwable){fd.close();throw failure}
     }
@@ -177,8 +257,8 @@ internal object NexusOrdinaryMotionDiscovery {
         return p.hex(sha.digest())
     }
     private fun observe(c:Context,item:NexusRegistry.Item,task:Task,stage:File,
-                        admission:NexusNativeTaskOptions.Admission,s:CancellationSignal):Observation{
-        source(c,item,s).use{fd->
+                        admission:NexusNativeTaskOptions.Admission,store:Store,s:CancellationSignal):Observation{
+        source(c,item,task,store,s).use{fd->
             val localStat=if(item.sourceKind=="cloud-verified")null else android.system.Os.fstat(fd.fileDescriptor)
             val ex=MediaExtractor()
             var codec:MediaCodec?=null
@@ -186,9 +266,10 @@ internal object NexusOrdinaryMotionDiscovery {
             try{
                 ex.setDataSource(fd.fileDescriptor)
                 val tracks=(0 until ex.trackCount).filter{ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/")==true}
-                if(tracks.size!=1)throw Exhausted("Video track ambiguous")
+                if(tracks.size!=1)throw Unsupported("Video track ambiguous")
                 val track=tracks.single();val format=ex.getTrackFormat(track)
                 val duration=if(format.containsKey(MediaFormat.KEY_DURATION))format.getLong(MediaFormat.KEY_DURATION)else 0
+                if(duration<=0)throw Unsupported("Original duration unknown")
                 if(duration<=task.start)throw Exhausted("Motion source has no further clock interval")
                 val mime=format.getString(MediaFormat.KEY_MIME)?:error("Video format unavailable")
                 ex.selectTrack(track);ex.seekTo(task.start,MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
@@ -248,8 +329,13 @@ internal object NexusOrdinaryMotionDiscovery {
                         require(decode==null||p.same(decode!!,observed)){"Source raster configuration changed"}
                         decode=observed
                         frames.add(Frame(Uri.fromFile(output),digest(output,s),pts))
-                        nextUs=pts+if(fps>0)maxOf(1L,1_000_000L/fps)else 1L
-                        if(fps>0&&frames.size>=4&&(pts-frames.first().time>=WINDOW_US||frames.size>=desiredFrames))break
+                        nextUs=pts+1L
+                        if(fps>0&&frames.size>=4&&(pts-frames.first().time>=WINDOW_US||frames.size>=desiredFrames)){
+                            // Preserve one real boundary observation for
+                            // the next finite interval; never lose a clock
+                            // edge by rounding to an invented frame time.
+                            nextUs=pts;break
+                        }
                     }finally{decoder.releaseOutputBuffer(i,false)}
                 }
                 if(localStat!=null){
@@ -285,9 +371,104 @@ internal object NexusOrdinaryMotionDiscovery {
         require(actual.getJSONObject("correspondence").getString("schema")==NexusOriginalMotionRasters.TRANSPORT&&
             !actual.getJSONObject("correspondence").getBoolean("previewUsedAsEvidence"))
     }
+    /** Exact reuse of a previously measured, bound input. Absolute clip
+     * start is not part of a motion law; relative observed PTS, decoder
+     * configuration and all decoded frame roots are. No approximation
+     * can avoid actual native correspondence on unfamiliar observations. */
+    private fun captureKey(proof:JSONObject):String{
+        val times=proof.getJSONArray("timestampsUs")
+        val start=times.getLong(0)
+        return p.digest(JSONObject().put("frames",proof.getJSONArray("decodedFrameSha256"))
+            .put("relativeClock",JSONArray((0 until times.length()).map{times.getLong(it)-start}))
+            .put("clockHz",proof.getInt("clockHz")).put("decode",proof.getJSONObject("decode")))
+    }
+    /** Compare actual signed native screen trajectories, not clip titles,
+     * durations alone, or high-level labels. Preserve full control paths to
+     * evaluate shape at both sources' observed phases; no sparse preview
+     * sample can erase an intermediate excursion. Only same-source,
+     * same-region, same-loop, close-duration movement is suppressible. */
+    internal fun trajectorySignature(actual:JSONObject,proof:JSONObject):JSONObject{
+        requireNative(actual,proof)
+        val extent=actual.getJSONObject("correspondence").getJSONArray("sourceExtent")
+        val w=extent.getInt(0);val h=extent.getInt(1)
+        val drivers=actual.getJSONObject("drivers")
+        val paths=JSONObject()
+        for(name in drivers.keys().asSequence().sorted()){
+            val driver=drivers.getJSONObject(name)
+            if(driver.optString("basis") !in setOf("observed-finite-hermite","observed-periodic-hermite"))continue
+            val raw=driver.getJSONArray("controls");val first=raw.getJSONArray(0)
+            val xy=List(raw.length()){i->
+                val point=raw.getJSONArray(i)
+                listOf((point.getDouble(0)-first.getDouble(0))*w,(point.getDouble(1)-first.getDouble(1))*h)
+            }
+            val peak=xy.maxOf{point->kotlin.math.hypot(point[0],point[1])}
+            if(peak<1.0)continue
+            val length=xy.zipWithNext().sumOf{(a,b)->kotlin.math.hypot(b[0]-a[0],b[1]-a[1])}
+            paths.put(name,JSONObject().put("basis",driver.getString("basis")).put("controls",JSONArray(xy.map{JSONArray(it)}))
+                .put("peak",peak).put("length",length))
+        }
+        require(paths.length()>0)
+        val times=proof.getJSONArray("timestampsUs")
+        return JSONObject().put("schema","nexus.measured-motion-similarity/1")
+            .put("mask",paths.keys().asSequence().sorted().joinToString("|"))
+            .put("cyclic",actual.getJSONObject("cycle").optBoolean("allDriversPeriodic"))
+            .put("durationUs",times.getLong(times.length()-1)-times.getLong(0))
+            .put("width",w).put("height",h).put("paths",paths)
+    }
+    internal fun equivalent(a:JSONObject,b:JSONObject):Boolean{
+        if(a.optString("schema")!="nexus.measured-motion-similarity/1"||b.optString("schema")!=a.optString("schema")||
+            a.getString("mask")!=b.getString("mask")||a.getBoolean("cyclic")!=b.getBoolean("cyclic")||
+            a.getInt("width")!=b.getInt("width")||a.getInt("height")!=b.getInt("height"))return false
+        val durationA=a.getLong("durationUs").toDouble();val durationB=b.getLong("durationUs").toDouble()
+        if(minOf(durationA,durationB)<=0||abs(durationA-durationB)>maxOf(durationA,durationB)*0.15)return false
+        val pathsA=a.getJSONObject("paths");val pathsB=b.getJSONObject("paths")
+        fun point(raw:JSONArray,t:Double):DoubleArray{
+            val x=t*(raw.length()-1);val i=x.toInt().coerceIn(0,raw.length()-1)
+            val j=(i+1).coerceAtMost(raw.length()-1);val f=x-i
+            val lo=raw.getJSONArray(i);val hi=raw.getJSONArray(j)
+            return DoubleArray(2){axis->lo.getDouble(axis)*(1-f)+hi.getDouble(axis)*f}
+        }
+        for(name in pathsA.keys().asSequence()){
+            val x=pathsA.getJSONObject(name);val y=pathsB.optJSONObject(name)?:return false
+            if(x.getString("basis")!=y.getString("basis"))return false
+            val peak=maxOf(x.getDouble("peak"),y.getDouble("peak"))
+            val tolerance=maxOf(1.5,peak*0.08)
+            if(abs(x.getDouble("peak")-y.getDouble("peak"))>tolerance||
+                abs(x.getDouble("length")-y.getDouble("length"))>maxOf(x.getDouble("length"),y.getDouble("length"))*0.15+1.5)return false
+            val px=x.getJSONArray("controls");val py=y.getJSONArray("controls")
+            if(px.length()<4||py.length()<4)return false
+            // Union of both exact phase grids covers every original
+            // control, including a narrow excursion between sparse bins.
+            for(n in listOf(px.length(),py.length()))for(i in 0 until n){
+                val t=i.toDouble()/(n-1)
+                val u=point(px,t);val v=point(py,t)
+                if(kotlin.math.hypot(u[0]-v[0],u[1]-v[1])>tolerance)return false
+            }
+        }
+        return true
+    }
     @Synchronized fun runSlice(c:Context,s:CancellationSignal):Boolean=Store(c).use{store->
         val seeded=store.seed(c)
         val task=store.next()?:return@use seeded
+        if(task.attempt.isNotBlank()){
+            try{
+                val existing=NexusKnowledgeFiles.current(c,task.attempt)
+                if(existing!=null){
+                    val proof=existing.getJSONObject("autonomousStudy").getJSONObject("libraryMotion")
+                    require(proof.getString("sourceSha256")==task.sha&&proof.getLong("sourceLocation")==task.location&&
+                        proof.getLong("sourceBytes")==task.bytes)
+                    val observed=NexusVisualKnowledge.evaluation(c,existing,s).getJSONObject("motion")
+                    require(p.same(observed.getJSONObject("ordinaryLibraryCapture"),proof))
+                    store.retained(task,task.attempt,proof,trajectorySignature(observed,proof));return@use true
+                }
+                // Failed/interrupted signing has no authority. The exact
+                // same interval may be resumed without suppressing a work.
+                store.result(task,"candidate")
+            }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){
+                s.throwIfCanceled();store.result(task,"candidate",due=System.currentTimeMillis()+BACKOFF,namespace=task.attempt)
+                return@use seeded
+            }
+        }
         val item=try{selected(c,task)}catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){
             store.result(task,"candidate",due=System.currentTimeMillis()+BACKOFF);return@use seeded
         }
@@ -299,14 +480,14 @@ internal object NexusOrdinaryMotionDiscovery {
             NexusIntegratedExecutables.learningLease(c,"E09"){
                 NexusPhoneBudget.exclusive(c,s){
                     NexusPortableStage.open(c.cacheDir.canonicalFile,s::throwIfCanceled).use{stage->
-                        val obs=observe(c,item,task,stage.directory,admission,s)
-                        fun advance(){
+                        val obs=observe(c,item,task,stage.directory,admission,store,s)
+                        fun advance(outcome:String,related:String="",signature:String="",capture:String=""){
                             val next=maxOf(obs.next,task.start+(if(obs.frames.isEmpty())WINDOW_US else 1L))
-                            store.result(task,if(next>=obs.duration)"exhausted"else "candidate",next)
+                            store.progress(task,next,if(next>=obs.duration)"exhausted"else "candidate",outcome,related,signature,capture)
                         }
-                        if(obs.frames.size<4||obs.fps<=0){advance();return@use true}
+                        if(obs.frames.size<4||obs.fps<=0){advance("insufficient-clock-coverage");return@use true}
                         val roots=obs.frames.map{it.sha}
-                        if(roots.distinct().size<3){advance();return@use true}
+                        if(roots.distinct().size<3){advance("stationary-or-repeated-raster");return@use true}
                         val proof=JSONObject().put("schema",SCHEMA).put("sourceSha256",task.sha)
                             .put("sourceLocation",task.location).put("sourceBytes",task.bytes).put("videoTrack",obs.track)
                             .put("timestampsUs",JSONArray(obs.frames.map{it.time})).put("clockHz",obs.fps)
@@ -314,11 +495,17 @@ internal object NexusOrdinaryMotionDiscovery {
                             .put("decode",obs.decode).put("sourceDurationUs",obs.duration)
                             .put("wholeSource",false).put("loopEstablished",false).put("rigIdentityEstablished",false)
                             .put("independentlyAccepted",false)
+                        val capture=captureKey(proof)
+                        store.exact(task,capture)?.let{(related,signature)->
+                            advance("exact-capture-reuse",related,signature,capture);return@use true
+                        }
                         val namespace=UUID.nameUUIDFromBytes(p.utf8("ordinary-motion/"+task.sha+"/"+obs.frames.first().time)).toString()
                         val existing=NexusKnowledgeFiles.current(c,namespace)
                         if(existing!=null){
                             require(existing.optJSONObject("autonomousStudy")?.optJSONObject("libraryMotion")?.let{p.same(it,proof)}==true)
-                            store.result(task,"retained",namespace=namespace);return@use true
+                            val observed=NexusVisualKnowledge.evaluation(c,existing,s).getJSONObject("motion")
+                            require(p.same(observed.getJSONObject("ordinaryLibraryCapture"),proof))
+                            store.retained(task,namespace,proof,trajectorySignature(observed,proof));return@use true
                         }
                         val proposed=JSONObject().put("schema","nexus.observed-knowledge-study/1").put("profile","K06")
                             .put("namespace",namespace).put("group",p.digest(proof)).put("qualityAccepted",false)
@@ -328,13 +515,28 @@ internal object NexusOrdinaryMotionDiscovery {
                             require(selected(c,task).registeredSelectionKey()==item.registeredSelectionKey()){"Motion source revision changed"}
                             require(NexusKnowledgeFiles.current(c,namespace)==null){"Motion successor already exists"}
                         }
+                        var signature:JSONObject?=null
                         try{
+                            store.result(task,"candidate",namespace=namespace)
                             val result=NexusVisualKnowledge.create(c,"K06","Measured finite Library motion "+task.sha.take(10),
                                 obs.frames.map{it.uri},null,emptyList(),s,obs.fps,"",emptyList(),emptyList(),creator,
-                                autonomousStudy=proposed,exactOriginals=roots,beforeCommit=::current){}
+                                autonomousStudy=proposed,exactOriginals=roots,beforeCommit=::current,motionNovelty={actual->
+                                    val measured=trajectorySignature(actual,proof)
+                                    store.equivalentTo(task,measured,s)?.let{throw Equivalent(it,p.digest(measured))}
+                                    signature=measured
+                                }){}
                             require(result.optString("namespace")==namespace&&result.optBoolean("visual"))
-                            store.result(task,"retained",namespace=namespace)
-                        }catch(inconclusive:Inconclusive){advance()}
+                            store.retained(task,namespace,proof,checkNotNull(signature))
+                        }catch(inconclusive:Inconclusive){advance("native-inconclusive")}
+                        catch(equivalent:Equivalent){advance("trajectory-equivalent",equivalent.namespace,equivalent.signature,capture)}
+                        catch(failure:Exception){
+                            s.throwIfCanceled()
+                            val message=failure.message.orEmpty()
+                            if(message.contains("E_INCONCLUSIVE: not enough reversible original-pixel Motion")||
+                                message.contains("E_INCONCLUSIVE: no measurable movement in original frames"))
+                                advance("native-inconclusive")
+                            else throw failure
+                        }
                         true
                     }
                 }
@@ -343,8 +545,9 @@ internal object NexusOrdinaryMotionDiscovery {
         catch(failure:Exception){
             s.throwIfCanceled()
             if(failure is Exhausted)store.result(task,"exhausted")
-            else if(failure is Inconclusive)store.result(task,"candidate",task.start+WINDOW_US,System.currentTimeMillis()+BACKOFF)
-            else store.result(task,"candidate",due=System.currentTimeMillis()+BACKOFF)
+            else if(failure is Unsupported)store.result(task,"source-unrepresented")
+            else if(failure is Inconclusive)store.progress(task,task.start+WINDOW_US,"candidate","clock-unrepresentable")
+            else store.defer(task)
             seeded
         }
     }

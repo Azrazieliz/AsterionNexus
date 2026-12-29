@@ -841,7 +841,8 @@ internal object NexusVisualKnowledge {
                                launch:NexusPrivateReviewSource.Binding,project:String?,brief:String,uris:List<Uri>,
                                prior:JSONObject?,studyBase:NexusPrivateReviewSource.Binding?,previous:JSONObject?,model:JSONObject?,
                                fps:Int,motion:NexusMotionAreas?,signal:CancellationSignal,signedCreator:NexusSignedCreatorTask.Authority?,
-                               intakeBatch:String?,measurementOnly:Boolean,autonomousStudy:JSONObject?,exactOriginals:List<String>?,beforeCommit:()->Unit,progress:(String)->Unit):JSONObject {
+                               intakeBatch:String?,measurementOnly:Boolean,autonomousStudy:JSONObject?,exactOriginals:List<String>?,beforeCommit:()->Unit,
+                               motionNovelty:((JSONObject)->Unit)?,progress:(String)->Unit):JSONObject {
         val history=previous?.getJSONArray("originals")
         val oldEvaluation=previous?.getJSONObject("evaluation")?.getJSONObject("motion")
         if(history!=null){
@@ -920,6 +921,7 @@ internal object NexusVisualKnowledge {
             val observed=JSONObject(candidate.getValue("comparison").jsonObject.getValue("motion").toString())
             require(NexusCorpusProtocol.same(observed.getJSONObject("ordinaryLibraryCapture"),proof))
             NexusOrdinaryMotionDiscovery.requireNative(observed,proof)
+            motionNovelty?.invoke(observed)
         }
         if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))
         progress("Signing and reopening the native Motion study")
@@ -984,7 +986,8 @@ internal object NexusVisualKnowledge {
     fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,
                producer:NexusPrivateReviewSource.Binding,project:String?=null,reviewed:NexusMeasuredProduction.Route?=null,
                motion:NexusMotionAreas?=null,signedCreator:NexusSignedCreatorTask.Authority?=null,
-               intakeBatch:String?=null,beforeCommit:()->Unit={},autonomousStudy:JSONObject?=null,exactOriginals:List<String>?=null,characterStudyEvidence:JSONArray?=null,progress:(String)->Unit):JSONObject{
+               intakeBatch:String?=null,beforeCommit:()->Unit={},autonomousStudy:JSONObject?=null,exactOriginals:List<String>?=null,characterStudyEvidence:JSONArray?=null,
+               motionNovelty:((JSONObject)->Unit)?=null,progress:(String)->Unit):JSONObject{
         if(exactOriginals!=null)require(exactOriginals.size==uris.size&&exactOriginals.all(p.sha::matches))
         val independentCharacter=characterStudyEvidence?.let{proof->
             require(type=="K01"&&prior!=null&&producer.kind=="knowledge"&&NexusCharacterVariationStudy.eligible(prior)&&proof.length()==uris.size)
@@ -1049,7 +1052,7 @@ internal object NexusVisualKnowledge {
         if(type=="K06"&&(previous==null||previous.optString("schema")==NexusOriginalMotionRasters.TRANSPORT)){
             require(reuse.isEmpty()&&documents.isEmpty()&&shapes.isEmpty())
             return originalMotion(c,creator.binding,creator.admission,producer,project,purpose,uris,prior,studyBase,
-                previous,predecessor?.rule,fps,motion,signal,signedCreator,intakeBatch,measurementOnly,autonomousStudy,exactOriginals,beforeCommit,progress)
+                previous,predecessor?.rule,fps,motion,signal,signedCreator,intakeBatch,measurementOnly,autonomousStudy,exactOriginals,beforeCommit,motionNovelty,progress)
         }
         val rebind=previous!=null&&reuse.isNotEmpty()
         if(rebind){

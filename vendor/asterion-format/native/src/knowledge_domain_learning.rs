@@ -337,8 +337,8 @@ fn observed_artist_changes(profile:&str,knowledge:&Value,input:&Value,evidence:&
     let proposed=changes(profile,knowledge,&converted,evidence,budget)?;
     let mut retained=Vec::new();
     for mut change in proposed.as_array().cloned().unwrap_or_default(){
-        let field=operative::field(&change,"field")?;
-        let Some((i,old))=selected.get(field).copied()else{continue};
+        let field=operative::field(&change,"field")?.to_owned();
+        let Some((i,old))=selected.get(field.as_str()).copied()else{continue};
         let Some(new)=change["replacement"]["estimate"].as_f64()else{continue};
         let value=observed[i];
         if (new-value).abs()+1e-10>=(old-value).abs(){continue}
@@ -357,7 +357,7 @@ fn observed_artist_changes(profile:&str,knowledge:&Value,input:&Value,evidence:&
         change["replacement"]["independentOriginalComparisons"]=json!(controls);
         // An older edition whose declared schema cannot retain the
         // independent controls must keep its existing operative estimate.
-        if !crate::owned_decode::valid(&change["replacement"],&fields[field]["schema"]){continue}
+        if !crate::owned_decode::valid(&change["replacement"],&fields.get(&field).ok_or("E_SCOPE: signed artist field changed")?["schema"]){continue}
         retained.push(change);
     }
     Ok(json!(retained))
