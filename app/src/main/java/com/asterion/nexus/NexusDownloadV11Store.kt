@@ -1071,7 +1071,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val mind=NexusPersonalUnderstanding.authorityState(app)
         val authority=mind.getString("knowledgeAuthority");val evidenceRevision=mind.getLong("revision")
         data class Candidate(val work:Work,val utility:Double)
-        val candidates=discovered.mapNotNull{id->
+        val eligible=discovered.mapNotNull{id->
             val work=work(id)?:return@mapNotNull null
             val db=readableDatabase
             if(work.module!=module||!discretionaryExploration(db,work)||
@@ -1082,6 +1082,14 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val utility=meta.optDouble("preferenceExplorationPotential",Double.NaN)
             Candidate(work,utility).takeIf{utility.isFinite()&&utility>0}
         }.sortedWith(compareByDescending<Candidate>{it.utility}.thenBy{it.work.id})
+        // Comparison-only learning may prioritize among already affordable,
+        // eligible choices, but does not estimate an absolute score or add
+        // a work to the eligible set. Unrankable candidates keep their
+        // ordinary opportunity ordering and all existing receipt checks.
+        val byId=eligible.associateBy{it.work.id}
+        val order=runCatching{NexusPersonalUnderstanding.ordinalOrdering(app,
+            eligible.associate{it.work.id to NexusDownloadV11Preference.descriptor(it.work)})}.getOrElse{eligible.map{it.work.id}}
+        val candidates=order.mapNotNull(byId::get)
         val after=NexusPersonalUnderstanding.authorityState(app)
         if(after.getString("knowledgeAuthority")!=authority||after.getLong("revision")!=evidenceRevision||currentBrowser()!=account)return false
         for(candidate in candidates){

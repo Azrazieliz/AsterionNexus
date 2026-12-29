@@ -1504,7 +1504,14 @@ internal object NexusOriginalInitiative {
                 }
             }
             if(inherited!=null)require(p.same(checkNotNull(authored.musicalContext),inherited))
-            val native=NexusOriginalEnsemble.run(c,pin,project,authored,signal,verifyOriginalMaster=true){}
+            val native=try{NexusOriginalEnsemble.run(c,pin,project,authored,signal,verifyOriginalMaster=true){}}
+            catch(e:NexusOriginalSongClock.UnresolvedDelivery){
+                checkInitiative(c,w.getString("id"),signal)
+                w.put("result",output(e.retained)).put("originalSingingDelivery",e.evidence)
+                failure(c,w,"native-original-singing-delivery-unresolved",e.evidence)
+                phase(c,w,"unfinished","Actual authored vocal note remains silent after same-score native correction; best private take retained")
+                return
+            }
             native.authoredSingerUse?.let{observed->
                 require(authored.authoredSinger!=null&&observed.getString("knowledge")==authored.authoredSinger.getString("sha256"))
                 if(observed.getBoolean("selected"))require(native.stems.single{it.profile=="E06"}.sha==observed.getString("candidate"))

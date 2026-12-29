@@ -30,6 +30,7 @@ internal object NexusUnknownSubjectReconsideration {
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_unknown_reconsider_pending(
             image INTEGER PRIMARY KEY,proof TEXT NOT NULL,group_id TEXT,scope TEXT NOT NULL,due INTEGER NOT NULL)""")
         db.execSQL("CREATE INDEX IF NOT EXISTS nx_unknown_reconsider_due ON nx_unknown_reconsider_pending(scope,due,image)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_unknown_reconsider_view_sha ON nx_unknown_view(sha)")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_unknown_reconsider_attempt(
             image INTEGER NOT NULL,scope TEXT NOT NULL,prior_proof TEXT NOT NULL,result_proof TEXT,state TEXT NOT NULL,
             PRIMARY KEY(image,scope,prior_proof)) WITHOUT ROWID""")
@@ -40,18 +41,75 @@ internal object NexusUnknownSubjectReconsideration {
         return roster.characterCount>0&&p.sha.matches(old)&&old!=roster.full&&
             (!p.sha.matches(character)||character!=roster.characters)
     }
-    private fun scoped(c:Context,pin:CoreOwnerArtworkAnalysis.KnowledgePin,sha:String,signal:CancellationSignal):Boolean{
-        // A newly retained working K01's own original is not an unfamiliar
-        // comparison. Only its exact signed actual edition/source roots are
-        // relevant, and this result remains inferred, never independent K01
-        // acceptance. Previously reviewed sources use existing Review routes.
-        val row=NexusKnowledgeFiles.current(c,pin.namespace)?:return false
+    /** A current working K01's fit sources are excluded from independent
+     * reobservation even when they happen to be the native winner. Known
+     * exact decoded rasters also exclude byte-different identical originals. */
+    private data class Basis(val originals:Set<String>,val rasters:Set<String>){
+        fun overlaps(sha:String,raster:String?)=sha in originals||raster!=null&&raster in rasters
+    }
+    private fun basis(c:Context,db:SQLiteDatabase,pin:CoreOwnerArtworkAnalysis.KnowledgePin,signal:CancellationSignal):Basis?{
+        val row=NexusKnowledgeFiles.current(c,pin.namespace)?:return null
         if(row.optString("profile")!="K01"||row.optString("revision")!=pin.revision||row.optString("sha256")!=pin.sha||
             !(row.optBoolean("autonomousPublicRosterSource")||row.optBoolean("autonomousLibrarySource"))||
-            NexusKnowledgeAutonomy.contradicted(c,row,signal))return false
-        val roots=row.optJSONArray("sourceOriginals")?:return false
+            NexusKnowledgeAutonomy.contradicted(c,row,signal))return null
+        val roots=row.optJSONArray("sourceOriginals")?:return null
         val originals=(0 until roots.length()).map(roots::getString)
-        return originals.size>=2&&originals.distinct().size==originals.size&&originals.all(p.sha::matches)&&sha !in originals
+        if(originals.size<2||originals.distinct().size!=originals.size||!originals.all(p.sha::matches))return null
+        val rasters=linkedSetOf<String>()
+        val public=row.optJSONObject("publicRosterProof")?.optJSONArray("sources")
+        for(i in 0 until (public?.length()?:0)){
+            val source=public!!.getJSONObject(i)
+            val raster=source.optString("raster")
+            if(source.optString("sha256") in originals&&raster.startsWith("decoded-rgba16/1:")&&p.sha.matches(raster.substringAfter(':')))
+                rasters.add(raster)
+        }
+        // Reuse already measured exact decoded witnesses, never decode a
+        // working K01's own originals merely to seek a holdout.
+        for(original in originals){
+            signal.throwIfCanceled()
+            db.rawQuery("SELECT DISTINCT raster FROM nx_unknown_view WHERE sha=?",arrayOf(original)).use{r->
+                while(r.moveToNext()){
+                    val raster=r.getString(0)
+                    if(raster.startsWith("decoded-rgba16/1:")&&p.sha.matches(raster.substringAfter(':')))rasters.add(raster)
+                }
+            }
+        }
+        return Basis(originals.toSet(),rasters)
+    }
+    private fun memberCurrent(db:SQLiteDatabase,work:Work):Boolean{
+        val group=work.group?:return true
+        return db.rawQuery("""SELECT 1 FROM nx_unknown_group g JOIN nx_unknown_group_member m ON m.group_id=g.id
+            JOIN nx_unknown_view v ON v.image=m.image AND v.proof=m.proof AND v.scope=g.scope AND v.sha=m.sha AND v.raster=m.raster
+            WHERE g.id=? AND m.image=? AND m.proof=? AND g.member_count>=3""",
+            arrayOf(group,work.image.toString(),work.proof)).use{it.moveToFirst()}
+    }
+    /** A native winner on a fit original is not an independent result. Use
+     * its exact retained construction authority to choose a different,
+     * previously unseen original from the same recurrent hypothesis. No
+     * winner/identity is assigned to that original: it must run E08 itself. */
+    private fun alternate(db:SQLiteDatabase,work:Work,scope:String,ref:CoreOwnerArtworkAnalysis.Ref,
+                          roster:NexusCoreRecognitionNative.RecognitionRoster,basis:Basis):Work?{
+        val group=work.group?:return null
+        if(!memberCurrent(db,work))return null
+        return db.rawQuery("""SELECT m.image,m.proof,m.sha,m.raster,n.evidence
+            FROM nx_unknown_group g JOIN nx_unknown_group_member m ON m.group_id=g.id
+            JOIN nx_unknown_view v ON v.image=m.image AND v.proof=m.proof AND v.scope=g.scope AND v.sha=m.sha AND v.raster=m.raster
+            JOIN fusion_native_recognition_evidence n ON n.image_id=m.image AND n.proof=m.proof AND n.edition=? AND n.authority=?
+            JOIN fusion_automation_state a ON a.image_id=m.image AND a.state='complete' AND a.organization_complete=1
+            WHERE g.id=? AND g.member_count>=3 AND m.image<>?
+            AND NOT EXISTS(SELECT 1 FROM nx_unknown_reconsider_attempt r WHERE r.image=m.image AND r.scope=? AND r.prior_proof=m.proof)
+            AND NOT EXISTS(SELECT 1 FROM nx_unknown_reconsider_pending r WHERE r.image=m.image)
+            ORDER BY m.anchor_cosine DESC,m.image""",
+            arrayOf(ref.edition,ref.authority.toString(),group,work.image.toString(),scope)).use{r->
+            while(r.moveToNext()){
+                if(basis.overlaps(r.getString(2),r.getString(3)))continue
+                val proof=r.getString(1)
+                val evidence=runCatching{JSONObject(r.getString(4))}.getOrNull()?:continue
+                if(!p.sha.matches(proof)||p.digest(evidence)!=proof||!changed(evidence,roster)||!NexusUnknownSubjectDiscovery.unknown(evidence))continue
+                return@use Work(r.getInt(0),proof,group)
+            }
+            null
+        }
     }
     /** Threshold events may arrive behind the keyset (or after it finishes).
      * Drain only a bounded page, with the same prior-proof/current-roster
@@ -160,18 +218,18 @@ internal object NexusUnknownSubjectReconsideration {
         }
         // A withdrawn cohort cannot justify its representative. Do not stamp
         // an obsolete attempt: the same exact proof may qualify again later.
-        if(work.group!=null&&!db.rawQuery("SELECT 1 FROM nx_unknown_group WHERE id=? AND anchor=? AND anchor_proof=? AND member_count>=3",
-                arrayOf(work.group,work.image.toString(),work.proof)).use{it.moveToFirst()}){
+        if(!memberCurrent(db,work)){
             db.delete("nx_unknown_reconsider_pending","image=? AND scope=? AND proof=?",arrayOf(work.image.toString(),scope,work.proof));return true
         }
         val e=db.rawQuery("""SELECT evidence,source_revision FROM fusion_native_recognition_evidence WHERE image_id=? AND proof=? AND edition=? AND authority=?""",
             arrayOf(work.image.toString(),work.proof,ref.edition,ref.authority.toString())).use{r->
             if(r.moveToFirst())JSONObject(r.getString(0)) to r.getString(1)else null
         }
-        fun complete(state:String,proof:String?=null){
+        fun complete(state:String,proof:String?=null,overlap:Basis?=null){
             db.beginTransactionNonExclusive();try{
                 db.execSQL("INSERT OR REPLACE INTO nx_unknown_reconsider_attempt VALUES(?,?,?,?,?)",arrayOf(work.image,scope,work.proof,proof.orEmpty(),state))
                 db.delete("nx_unknown_reconsider_pending","image=? AND scope=? AND proof=?",arrayOf(work.image.toString(),scope,work.proof))
+                if(overlap!=null)alternate(db,work,scope,ref,roster,overlap)?.let{enqueue(db,it,scope)}
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
@@ -184,20 +242,23 @@ internal object NexusUnknownSubjectReconsideration {
             complete("obsolete");return true
         }
         try{
+            val raster=com.ailm.android.runtime.CoreE08RasterWitness.key(e.first.optJSONObject("decodedRasterWitness"),sha)
+            var overlap:Basis?=null
             val result=StandaloneRuntime.reconsiderArchivedUnknown(original,work.proof,e.second,ref,roster.full,roster.characters,s,
-                independent={pin->scoped(c,pin,sha,s)},beforeAccepted={writer,resultProof->
+                independent={pin->val b=basis(c,db,pin,s)
+                    if(b!=null&&b.overlaps(sha,raster)){overlap=b;false}else b!=null},beforeAccepted={writer,resultProof->
                     // The anchor won an actual calibrated native comparison;
                     // retain other exact member *tasks*, never its identity.
                     // Ordinary projection invalidates the historical cohort.
-                    if(work.group!=null)require(writer.rawQuery("SELECT 1 FROM nx_unknown_group WHERE id=? AND anchor=? AND anchor_proof=? AND member_count>=3",
-                        arrayOf(work.group,work.image.toString(),work.proof)).use{it.moveToFirst()})
+                    require(memberCurrent(writer,work))
                     writer.execSQL("INSERT OR REPLACE INTO nx_unknown_reconsider_attempt VALUES(?,?,?,?,?)",
                         arrayOf(work.image,scope,work.proof,resultProof,"accepted"))
                     writer.delete("nx_unknown_reconsider_pending","image=? AND scope=? AND proof=?",arrayOf(work.image.toString(),scope,work.proof))
                     work.group?.let{group->
                         writer.execSQL("""INSERT OR IGNORE INTO nx_unknown_reconsider_pending(image,proof,group_id,scope,due)
                             SELECT m.image,m.proof,NULL,?,0 FROM nx_unknown_group_member m
-                            JOIN nx_unknown_group g ON g.id=m.group_id AND g.anchor=? AND g.anchor_proof=?
+                            JOIN nx_unknown_group g ON g.id=m.group_id
+                            JOIN nx_unknown_group_member selected ON selected.group_id=g.id AND selected.image=? AND selected.proof=?
                             JOIN nx_unknown_view v ON v.image=m.image AND v.proof=m.proof AND v.scope=g.scope
                             WHERE g.id=? AND m.image<>? AND NOT EXISTS(SELECT 1 FROM nx_unknown_reconsider_attempt a
                                 WHERE a.image=m.image AND a.scope=? AND a.prior_proof=m.proof)""",
@@ -205,7 +266,10 @@ internal object NexusUnknownSubjectReconsideration {
                     }
                 })
             if(result.state=="deferred")return defer(db,work,scope)
-            complete(result.state,result.proof);return true
+            // Only a genuinely observed, source-overlapping native winner
+            // justifies prioritizing a held-out peer, not an ordinary failure.
+            val held=overlap?.takeIf{result.state=="attempted"}
+            complete(if(held==null)result.state else "source-overlap",result.proof,held);return true
         }catch(cancel:OperationCanceledException){throw cancel}
         catch(_:Exception){s.throwIfCanceled();return defer(db,work,scope)}
     }

@@ -95,7 +95,7 @@ internal object NexusOriginalEnsemble{
             val singer=if(plan.vocalArtist)requireNotNull(NexusKnowledgeFiles.entries(c,signal).singleOrNull{
                 it.optString("sha256")==plan.artistSha&&NexusVoiceArtists.accepts(it,project)
             }){"The selected Artist has no compatible authorized vocal package."}else null
-            NexusOriginalSongClock.produce(c,voice,lyrics,singer,plan.vocalArtist,p.digest(plan.seed+"/voice"),project,layout.rate,plan.measuredHarmony,signal,authoredSinger=plan.authoredSinger,progress=progress)
+            NexusOriginalSongClock.produce(c,voice,lyrics,singer,plan.vocalArtist,p.digest(plan.seed+"/voice"),project,layout.rate,plan.measuredHarmony,signal,authoredSinger=plan.authoredSinger,correctOriginalPerformance=verifyOriginalMaster,progress=progress)
         }
         val songClock=vocal?.clock
         val clock=if(songClock!=null)NexusSoundEstimate.partitionedSpace(layout,songClock.frames,songClock.ends.size,snapshot.oneCopy)

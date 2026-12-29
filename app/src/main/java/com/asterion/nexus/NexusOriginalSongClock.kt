@@ -44,10 +44,12 @@ internal object NexusOriginalSongClock {
         fun wire()=JSONObject().put("policy",POLICY).put("sampleRate",rate).put("ends",JSONArray(ends.toList())).put("vocal",evidence)
             .apply{harmony?.let{put("measuredHarmonyPolicy",HARMONY).put("measuredHarmonySourceDigest",it.sourceDigest)}}
     }
+    class UnresolvedDelivery(val retained:NexusIntegratedResults.Saved,val evidence:JSONObject):IllegalStateException(
+        "E_EVIDENCE: exact original singing retains silent authored notes after same-score corrective performance")
     data class Performance(val saved:NexusIntegratedResults.Saved,val sound:E04Sound,val clock:Clock,
                            val sections:JSONArray,val trajectory:JSONObject,val authoredSingerUse:JSONObject?=null)
     fun produce(c:Context,voice:NexusPrivateReviewSource.Binding,lyrics:String,artist:JSONObject?,owned:Boolean,
-                seed:String,project:String,targetRate:Int,harmonic:Boolean,signal:CancellationSignal,authoredSinger:JSONObject?=null,progress:(String)->Unit):Performance{
+                seed:String,project:String,targetRate:Int,harmonic:Boolean,signal:CancellationSignal,authoredSinger:JSONObject?=null,correctOriginalPerformance:Boolean=false,progress:(String)->Unit):Performance{
         require(voice.profile=="E06"&&voice.kind=="integrated"&&lyrics.isNotBlank())
         fun current(){signal.throwIfCanceled();require(NexusControlAssetWork.general(c,"E06")==voice){"The selected Voice edition changed."}}
         current()
@@ -58,6 +60,7 @@ internal object NexusOriginalSongClock {
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-original-song/$work");require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()))
         val file=AtomicFile(File(dir,"singing.signed"))
         val retained=NexusPhoneReview.load(file,Int.MAX_VALUE.toLong(),true)
+        val correctionEnabled=retained?.optString("deliveryCorrectionPolicy")==NexusSingingDeliverySelection.SCHEMA||retained==null&&correctOriginalPerformance
         val composition=if(retained!=null){
             require(p.same(retained.getJSONObject("selection"),selection));p.canonical(retained.getJSONObject("composition"))
         }else{
@@ -65,6 +68,7 @@ internal object NexusOriginalSongClock {
             NexusOriginalSingingPlan.read(proposed,lyrics,voice.sha,voice.revision)
             current()
             val wire=JSONObject().put("selection",selection).put("composition",JSONObject(proposed))
+            if(correctionEnabled)wire.put("deliveryCorrectionPolicy",NexusSingingDeliverySelection.SCHEMA)
             val extent=p.utf8(wire.toString()).size
             require(NexusJournalWire.admitLocal(extent.toLong(),3))
             NexusPhoneReview.save(file,wire,Math.addExact(Math.multiplyExact(extent,2),4096))
@@ -72,8 +76,55 @@ internal object NexusOriginalSongClock {
         }
         val plan=NexusOriginalSingingPlan.read(composition,lyrics,voice.sha,voice.revision)
         require(authoredSinger==null||artist==null&&!owned)
-        val baseline=NexusVoicePhrases.produce(c,voice,lyrics,seed,0,artist,false,signal,project=project,
+        var baselineSeed=seed
+        val primary=NexusVoicePhrases.produce(c,voice,lyrics,baselineSeed,0,artist,false,signal,project=project,
             literalText=true,singingPlan=composition,ownedArtist=owned,progress=progress)
+        var baseline=primary
+        val lyricsSha=p.digest(lyrics)
+        var baselineDelivery:NexusSingingDeliverySelection.Evidence?=null
+        var deliveryRepair:JSONObject?=null
+        if(correctionEnabled){
+            val before=NexusSingingDeliveryReadback.observe(c,primary,plan,lyricsSha,signal)
+            baselineDelivery=before
+            if(before.needsRepair){
+                val proof=AtomicFile(File(dir,"delivery-correction.signed"))
+                val prior=NexusPhoneReview.load(proof,Int.MAX_VALUE.toLong(),true)
+                val attempt=JSONObject().put("schema",NexusSingingDeliverySelection.SCHEMA).put("baseline",primary.sha)
+                    .put("score",plan.digest).put("lyrics",lyricsSha).put("before",before.summary()).put("selected",false)
+                val alternativeSeed=p.digest(seed+"/actual-original-song-retake/"+primary.sha+"/"+plan.digest)
+                if(prior!=null){
+                    require(prior.getString("schema")==NexusSingingDeliverySelection.SCHEMA&&prior.getString("baseline")==primary.sha&&
+                        prior.getString("score")==plan.digest&&prior.getString("lyrics")==lyricsSha&&p.same(prior.getJSONObject("before"),before.summary()))
+                }
+                if(prior==null||prior.optBoolean("selected")){
+                    try{
+                        current()
+                        // Reuse the exact already-authored score and words; only
+                        // the ordinary native performance draw changes.
+                        val candidate=NexusVoicePhrases.produce(c,voice,lyrics,alternativeSeed,0,artist,false,signal,project=project,
+                            literalText=true,singingPlan=composition,ownedArtist=owned,progress=progress)
+                        val after=NexusSingingDeliveryReadback.observe(c,candidate,plan,lyricsSha,signal)
+                        val comparison=NexusSingingDeliverySelection.compare(before,after)
+                        val selected=comparison.getBoolean("selected")
+                        attempt.put("candidate",candidate.sha).put("comparison",comparison).put("selected",selected)
+                        if(selected){baseline=candidate;baselineSeed=alternativeSeed;baselineDelivery=after}
+                    }catch(e:android.os.OperationCanceledException){throw e}
+                    catch(e:Exception){
+                        signal.throwIfCanceled()
+                        if(prior?.optBoolean("selected")==true||NexusResidentBudget.retryablePressure(e))throw e
+                        attempt.put("failureType",e.javaClass.simpleName)
+                    }
+                    if(prior!=null)require(p.same(prior,attempt)){"Exact retained original vocal retake changed"}
+                    else{
+                        current()
+                        val size=p.utf8(attempt.toString()).size
+                        require(NexusJournalWire.admitLocal(size.toLong(),3))
+                        NexusPhoneReview.save(proof,attempt,Math.addExact(Math.multiplyExact(size,2),4096))
+                    }
+                    deliveryRepair=attempt
+                }else deliveryRepair=prior
+            }
+        }
         var saved=baseline;var singerUse:JSONObject?=null
         if(authoredSinger!=null){
             // Exactly the same independently authored lyrics and newly
@@ -81,11 +132,19 @@ internal object NexusOriginalSongClock {
             // vocal mechanism; the original ensemble never reads its audio.
             try{
                 val row=NexusOriginalArtistVoice.reopenSinger(c,project,authoredSinger,signal)
-                val candidate=NexusVoicePhrases.produce(c,voice,lyrics,seed,0,row,false,signal,project=project,
+                val candidate=NexusVoicePhrases.produce(c,voice,lyrics,baselineSeed,0,row,false,signal,project=project,
                     literalText=true,singingPlan=composition,progress=progress)
                 val observed=NexusOriginalArtistVoice.compareSinging(c,row,baseline,candidate,p.digest(lyrics),plan.digest,signal)
                 singerUse=observed
-                if(observed.getBoolean("selected")){
+                if(observed.getBoolean("selected")&&correctionEnabled){
+                    val candidateDelivery=NexusSingingDeliveryReadback.observe(c,candidate,plan,lyricsSha,signal)
+                    val comparison=NexusSingingDeliverySelection.compare(checkNotNull(baselineDelivery),candidateDelivery,requireGain=false)
+                    observed.put("originalNotePreservation",comparison).put("selected",comparison.getBoolean("selected"))
+                    if(comparison.getBoolean("selected")){
+                        NexusOriginalArtistVoice.reopenSinger(c,project,authoredSinger,signal)
+                        saved=candidate;baselineDelivery=candidateDelivery
+                    }
+                }else if(observed.getBoolean("selected")){
                     NexusOriginalArtistVoice.reopenSinger(c,project,authoredSinger,signal)
                     saved=candidate
                 }
@@ -156,6 +215,17 @@ internal object NexusOriginalSongClock {
         val evidence=JSONObject().put("source",sound.json()).put("sourcePlanDigest",plan.digest)
             .put("timeline",native.getJSONObject("phraseTimeline")).put("sourcePhraseEnds",JSONArray(originalEnds))
             .put("sourceFrames",cursor).put("claimsMusicalQuality",false)
+        if(correctionEnabled){
+            val measured=checkNotNull(baselineDelivery)
+            val delivery=JSONObject().put("schema",NexusSingingDeliverySelection.SCHEMA).put("selectedSha256",saved.sha)
+                .put("score",plan.digest).put("lyrics",lyricsSha).put("actualDelivery",measured.summary())
+                .put("independentQualityAccepted",false)
+            deliveryRepair?.let{delivery.put("sameScoreRetake",it)}
+            evidence.put("originalDeliveryCorrection",delivery)
+            // Backing music must not hide an entirely absent authored vocal note.
+            // Keep the genuine best private take, never label it a complete song.
+            if(measured.silent>0)throw UnresolvedDelivery(saved,delivery)
+        }
         // Merge contiguous measured same-class phone segments belonging to a
         // sustained pitch. The central observed anchor stays an actual witness.
         val sustained=ArrayList<HarmonicNote>()

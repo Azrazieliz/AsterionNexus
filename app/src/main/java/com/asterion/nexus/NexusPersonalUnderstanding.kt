@@ -1780,6 +1780,65 @@ internal object NexusPersonalUnderstanding {
             else OrdinalExample(a,b,id,scope)
         }.sortedBy{it.event}
     }
+    /** A common query population for genuine ordinal-only inference. Unlike
+     * absolute-rating residual fitting, this never needs numeric owner
+     * ratings. The comparison index is traversed round-robin across stage
+     * descriptors, so one popular work or feature cannot fill the sample. */
+    fun ordinalOrdering(c:Context,works:Map<String,Work>):List<String> {
+        if(works.size<2)return works.keys.toList()
+        data class Population(val prior:List<String>,val points:List<NexusOrdinalPreferenceRanker.Point>,val choices:List<NexusOrdinalPreferenceRanker.Choice>)
+        val populations=read(c){db->
+        if(!db.rawQuery("SELECT 1 FROM events WHERE kind='comparison' AND active=1 LIMIT 1",null).use{it.moveToFirst()})
+            return@read emptyList<Population>()
+        val actual=works.mapValues{(_,w)->currentWork(db,canonical(w))}
+        fun point(id:String,w:Work)=NexusOrdinalPreferenceRanker.Point(id,w.cohort,
+            w.facets.filter{it.key!="title"&&it.role!="owner-quality-dimension"}.map(::term).toSet(),
+            w.representations.associate{vectorTerm(it) to it.values})
+        actual.entries.groupBy{it.value.domain to it.value.context}.values.mapNotNull{group->
+            if(group.size<2)return@mapNotNull null
+            val context=group.first().value.context;val domain=group.first().value.domain
+            val terms=group.flatMap{(_,w)->keys(w.copy(facets=w.facets.filter{it.key!="title"&&it.role!="owner-quality-dimension"}))}.distinct()
+            val buckets=terms.map{k->db.rawQuery("""SELECT DISTINCT e.id,e.payload FROM facts f JOIN comparison_works cw ON cw.work=f.work
+                JOIN events e ON e.id=cw.event AND e.kind='comparison' AND e.active=1
+                WHERE f.domain=? AND f.term=? ORDER BY e.stamp DESC LIMIT 32""",arrayOf(domain,k)).use{q->
+                buildList{while(q.moveToNext())add(q.getString(0) to q.getString(1))}
+            }}
+            val eventIds=hashSetOf<String>();val choices=mutableListOf<NexusOrdinalPreferenceRanker.Choice>()
+            val sourceCohorts=mutableSetOf<String>()
+            val candidateCohorts=group.map{it.value.cohort}.toSet()
+            val candidateIdentities=group.map{it.value.identity}.toSet()
+            // Cohort-first admission BEFORE the budget, not after. Use the
+            // existing exact correction-aware work descriptors and genuine
+            // comparison scope for both endpoints. No one-sided route.
+            for(i in 0 until (buckets.maxOfOrNull{it.size}?:0)){
+                for(bucket in buckets){
+                    if(choices.size>=64)break
+                    val (id,raw)=bucket.getOrNull(i)?:continue
+                    if(!eventIds.add(id))continue
+                    val p=JSONObject(raw)
+                    val a=last(db,workKey(work(p.getJSONObject("preferred"))))?:continue
+                    val b=last(db,workKey(work(p.getJSONObject("other"))))?:continue
+                    val scope=p.getJSONObject("context").let{j->canonicalContext(j.keys().asSequence().associateWith{j.getString(it)})}
+                    if(a.domain!=domain||b.domain!=domain||!contextApplies(scope,context)||!contextApplies(a.context,context)||!contextApplies(b.context,context)||
+                        a.cohort==b.cohort||a.cohort in sourceCohorts||b.cohort in sourceCohorts||a.cohort in candidateCohorts||b.cohort in candidateCohorts||
+                        a.identity in candidateIdentities||b.identity in candidateIdentities)continue
+                    choices+=NexusOrdinalPreferenceRanker.Choice(id,point(a.identity,a),point(b.identity,b));sourceCohorts+=a.cohort;sourceCohorts+=b.cohort
+                }
+                if(choices.size>=64)break
+            }
+            Population(group.map{it.key},group.map{(id,w)->point(id,w)},choices)
+        }}
+        // Fit and sealed evaluation outside SQLite transactions. The caller
+        // rechecks the exact owner authority/revision before using this order.
+        val order=works.keys.toMutableList()
+        for(group in populations){
+            val fitted=NexusOrdinalPreferenceRanker.rank(group.points,group.choices)
+            val next=NexusOrdinalPreferenceRanker.order(group.prior,fitted).iterator()
+            val ids=group.prior.toSet()
+            for(i in order.indices)if(order[i] in ids)order[i]=next.next()
+        }
+        return order
+    }
     private fun featureEventScope(p:JSONObject,source:Work):Map<String,String>?{
         if(!p.optBoolean("directExactLibraryFeature"))return source.context
         val original=work(p.getJSONObject("work"))

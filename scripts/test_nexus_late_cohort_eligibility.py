@@ -74,6 +74,29 @@ def main():
     db.execute('DELETE FROM nx_unknown_view WHERE image=4')
     assert events()==[] and db.execute(witness,('native-edition',1,'bb',4,late)).fetchone() is None
     assert db.execute("SELECT after_group,complete FROM nx_unknown_reconsider_cursor").fetchone()==('zz',1)
-    print('late cohort production SQL: PASS (migration, late threshold, exact edition/authority, dedup, withdrawal, cursor preserved)')
+    # A non-anchor exact member becomes a legitimate independent candidate,
+    # but a withdrawn/different member proof cannot substitute for it.
+    def observed(group, id):
+        proof=f'proof-{id}'
+        member(group,id,proof)
+        db.execute('INSERT INTO nx_unknown_view VALUES(?,?,?,?,?,?,?)',(id,f'sha{id}',proof,'old',f'raster{id}','[]','{}'))
+        db.execute('INSERT INTO fusion_native_recognition_evidence VALUES(?,?,?,?,?)',(id,proof,'native-edition',1,'{}'))
+        db.execute('INSERT INTO fusion_automation_state VALUES(?,?,?)',(id,'complete',1))
+        return proof
+    held=group('cc',10)
+    p12=observed('cc',12);p13=observed('cc',13)
+    current=query(reconsideration,'SELECT 1 FROM nx_unknown_group g JOIN nx_unknown_group_member m')
+    assert db.execute(current,('cc',12,p12)).fetchone()==(1,)
+    assert db.execute(current,('cc',12,p13)).fetchone() is None
+    alternates=query(reconsideration,'SELECT m.image,m.proof,m.sha,m.raster,n.evidence')
+    rows=db.execute(alternates,('native-edition','1','cc','10','B')).fetchall()
+    assert [r[:2] for r in rows]==[(12,p12),(13,p13)]
+    # The actual Kotlin basis excludes fit roots/raster before selection; an
+    # already attempted exact peer also cannot be scheduled a second time.
+    db.execute("INSERT INTO nx_unknown_reconsider_attempt VALUES(12,'B',?,'','source-overlap')",(p12,))
+    assert [r[:2] for r in db.execute(alternates,('native-edition','1','cc','10','B')).fetchall()]==[(13,p13)]
+    db.execute("DELETE FROM nx_unknown_view WHERE image=13")
+    assert db.execute(current,('cc',13,p13)).fetchone() is None
+    print('late cohort production SQL: PASS (migration, late threshold, exact edition/authority, dedup, withdrawal, cursor preserved, independent non-anchor current proof)')
 
 if __name__ == '__main__': main()
