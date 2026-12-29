@@ -33,4 +33,17 @@ class NexusObjectiveRecoveryTest {
             assertNull(NexusPersistentIntent.recoveryWitness(1,failed,2,invalid,"d".repeat(64)))
         }
     }
+    @Test fun oldCompletedRecurrenceUsesRealReceiptForRejectedPairFence(){
+        val row=JSONObject().put("kind","creative").put("mode","recurring")
+        assertFalse(NexusPersistentIntent.avoidsRecurringRejected(row))
+        row.put("receipt",candidate().put("verifiedCloud",false))
+        assertFalse(NexusPersistentIntent.avoidsRecurringRejected(row))
+        row.put("receipt",candidate())
+        assertTrue(NexusPersistentIntent.avoidsRecurringRejected(row))
+        row.remove("receipt")
+        row.put("avoidRejected",true)
+        assertTrue(NexusPersistentIntent.avoidsRecurringRejected(row))
+        row.put("mode","once")
+        assertFalse(NexusPersistentIntent.avoidsRecurringRejected(row))
+    }
 }

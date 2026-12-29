@@ -22,6 +22,21 @@ object CorePreferenceEvidence {
         val displayedConfidence:Double=confidence,val calibrationCohorts:Int?=null)
     data class Projection(val domain:String,val terms:Set<String>,val prediction:Prediction?)
     data class OwnerJudgement(val score:Int?,val observedAt:Long)
+    /** The new typed-axis dependency includes predecessor indexes that
+     * only retained exact facet terms. Range is the canonical JSON prefix,
+     * not LIKE (values may contain SQL wildcard characters). */
+    fun dependencyRange(term:String):Pair<String,String>? {
+        val raw=when{
+            term.startsWith("transfer:family:")->term.removePrefix("transfer:family:")
+            term.startsWith("contrast:family:")->term.removePrefix("contrast:family:")
+            else->return null
+        }
+        return runCatching{
+            val a=org.json.JSONArray(raw);require(a.length()==2)
+            val prefix=org.json.JSONArray(listOf(a.getString(0),a.getString(1))).toString().dropLast(1)
+            (prefix+",") to (prefix+"-")
+        }.getOrNull()
+    }
     @Volatile var port:Port?=null
     internal fun install(db:SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_dirty(revision INTEGER PRIMARY KEY AUTOINCREMENT,image_id INTEGER UNIQUE NOT NULL,observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0)")

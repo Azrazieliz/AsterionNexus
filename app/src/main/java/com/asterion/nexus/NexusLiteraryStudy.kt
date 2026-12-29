@@ -244,7 +244,7 @@ internal object NexusLiteraryStudy {
                 }
                 val facets=measure.facets(english)
                 val receipt=JSONObject().put("authority",AUTHORITY).put("source",sha).put("sourceLocation",location).put("indexStamp",stamp)
-                    .apply{if(pin.mime==NexusLiteraryIndex.TXT)put("sourceMime",pin.mime).put("coverageUnit","native-text-section")}
+                    .apply{if(NexusLiteraryIndex.sectioned(pin.mime))put("sourceMime",pin.mime).put("coverageUnit",NexusLiteraryIndex.coverageUnit(pin.mime))}
                     .put("coverage",coverage).put("expected",count).put("declaredEnglish",english).put("measure",measure.json())
                 if(currentIndex(app,sha)!=current){return true}
                 if(facets.isNotEmpty()){
@@ -273,6 +273,7 @@ internal object NexusLiteraryStudy {
                 val length=chunk.third.codePointCount(0,chunk.third.length)
                 if(length<CHUNK){
                     if(pin.mime==NexusLiteraryIndex.EPUB||cursor+1==count)measure.chapterEnd()
+                    else if(pin.mime!=NexusLiteraryIndex.TXT)measure.consume(" ") // independently extracted page/block boundary; not a chapter
                     body.put("chapter",cursor+1).put("offset",1).put("covered",body.optInt("covered")+1)
                 }else body.put("offset",Math.addExact(offset,length))
             }

@@ -8066,8 +8066,12 @@ object StandaloneRuntime {
         if(fanout!=null){
             db.beginTransactionNonExclusive()
             try {
-                val affected=db.rawQuery("SELECT image_id FROM core_preference_candidate_terms WHERE domain=? AND term=? AND image_id>? ORDER BY image_id LIMIT 256",
+                val range=CorePreferenceEvidence.dependencyRange(fanout.term)
+                val affected=if(range==null)db.rawQuery("SELECT image_id FROM core_preference_candidate_terms WHERE domain=? AND term=? AND image_id>? ORDER BY image_id LIMIT 256",
                     arrayOf(fanout.domain,fanout.term,fanout.after.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
+                else db.rawQuery("""SELECT DISTINCT image_id FROM core_preference_candidate_terms
+                    WHERE domain=? AND (term=? OR (term>=? AND term<?)) AND image_id>? ORDER BY image_id LIMIT 256""",
+                    arrayOf(fanout.domain,fanout.term,range.first,range.second,fanout.after.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
                 for(image in affected)db.execSQL("INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES(?)",arrayOf(image))
                 if(affected.size<256)db.delete("core_preference_fanout","domain=? AND term=? AND revision=?",
                     arrayOf(fanout.domain,fanout.term,fanout.revision.toString()))

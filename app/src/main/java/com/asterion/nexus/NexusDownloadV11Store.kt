@@ -1103,9 +1103,16 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(dependency==null)return query(db,base+" ORDER BY w.id LIMIT ?",listOf(module,after,limit.toString())){it.s("id")}
         // The compound primary key supports selective dependency+id range
         // reads even with a very large catalogue. No broad metadata scan.
-        val exactMatches=query(db,"""SELECT p.work_id AS id FROM preference_dependencies p JOIN works w ON w.id=p.work_id
+        val range=com.ailm.android.runtime.CorePreferenceEvidence.dependencyRange(dependency)
+        val exactMatches=if(range==null)query(db,"""SELECT p.work_id AS id FROM preference_dependencies p JOIN works w ON w.id=p.work_id
             WHERE p.domain=? AND p.term=? AND p.work_id>? AND w.module=? AND w.inventory=1 AND w.removed=0
             ORDER BY p.work_id LIMIT ?""",listOf(domain.lowercase(java.util.Locale.ROOT),dependency,after,module,limit.toString())){it.s("id")}
+        else query(db,"""SELECT DISTINCT p.work_id AS id FROM preference_dependencies p JOIN works w ON w.id=p.work_id
+            WHERE p.domain=? AND (p.term=? OR (p.term>=? AND p.term<?)) AND p.work_id>? AND w.module=? AND w.inventory=1 AND w.removed=0
+            ORDER BY p.work_id LIMIT ?""",listOf(domain.lowercase(java.util.Locale.ROOT),dependency,range.first,range.second,after,module,limit.toString())){it.s("id")}
+        // The rolling fallback already projects unindexed catalogue roots;
+        // never FTS-match an axis key as if it were the owner's taste.
+        if(range!=null)return exactMatches
         // Before all historical entries have been lazily projected, FTS
         // narrows old metadata. Fetch at most the same page width and merge
         // exact and historical keysets without hiding either predecessor.

@@ -18,6 +18,16 @@ class NexusLiteraryRevisionTest {
         assertFalse(NexusLiteraryStudy.revisionChanged(prior,4L,12L,NexusLiteraryIndex.TXT))
         assertTrue(NexusLiteraryStudy.revisionChanged(prior,4L,12L,NexusLiteraryIndex.EPUB))
     }
+    @Test fun documentSectionsRetainFormatWithoutInventingChapterBoundaries(){
+        val prior=JSONObject().put("sourceLocation",4L).put("indexStamp",12L).put("sourceMime",NexusLiteraryIndex.PDF)
+        assertFalse(NexusLiteraryStudy.revisionChanged(prior,4L,12L,NexusLiteraryIndex.PDF))
+        assertTrue(NexusLiteraryStudy.revisionChanged(prior,4L,12L,NexusLiteraryIndex.DOCX))
+        assertTrue(NexusLiteraryIndex.sectioned(NexusLiteraryIndex.PDF))
+        assertTrue(NexusLiteraryIndex.sectioned(NexusLiteraryIndex.DOCX))
+        assertFalse(NexusLiteraryIndex.sectioned(NexusLiteraryIndex.EPUB))
+        assertEquals("native-text-page",NexusLiteraryIndex.coverageUnit(NexusLiteraryIndex.PDF))
+        assertEquals("native-text-block-section",NexusLiteraryIndex.coverageUnit(NexusLiteraryIndex.DOCX))
+    }
     @Test fun pendingRequeueIsNotRepeatedAndUnboundNewRequestIsNotStale(){
         val request=JSONObject().put("chapter",0).put("requestedLocation",5L).put("requestedStamp",13L)
         assertFalse(NexusLiteraryStudy.revisionChanged(request,5L,13L))

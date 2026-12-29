@@ -231,8 +231,8 @@ internal object NexusLiterarySemantics {
             .put("expectedChapters",book.getInt("count")).put("coveredChapters",0).put("observedWindows",0).put("unresolvedWindows",0)
             .put("claimCount",0).put("profile",JSONArray()).put("wholeBookObservationAvailable",false)
             .put("observationState","stale-authority-cleared").put("ownerAccepted",false)
-            .put("supersedes",p.digest(old)).apply{if(book.optString("sourceMime")==NexusLiteraryIndex.TXT){
-                put("sourceMime",NexusLiteraryIndex.TXT).put("expectedSections",remove("expectedChapters")).put("coveredSections",remove("coveredChapters"))
+            .put("supersedes",p.digest(old)).apply{if(NexusLiteraryIndex.sectioned(book.optString("sourceMime"))){
+                put("sourceMime",book.getString("sourceMime")).put("expectedSections",remove("expectedChapters")).put("coveredSections",remove("coveredChapters"))
             }}
         if(!current)savePublication(c,sha,stamp,receipt,false)
         signal.throwIfCanceled()
@@ -263,10 +263,12 @@ internal object NexusLiterarySemantics {
             .put("crossWindowSemanticContinuityUnverified",body.optBoolean("crossWindow")||observed+unresolved>1L)
             .put("ownerAccepted",false).put("observationState",if(complete)"whole-book"else if(total>0L)"partial-observed-presence"else "unresolved-empty")
             .put("coverageClaim","Resolved native windows only; no absence or causal inference").put("terminalUnavailableWindow",body.optJSONObject("terminalUnavailableWindow")?:JSONObject.NULL)
-        val plain=body.optString("sourceMime",NexusLiteraryIndex.EPUB)==NexusLiteraryIndex.TXT
+        val plain=NexusLiteraryIndex.sectioned(body.optString("sourceMime",NexusLiteraryIndex.EPUB))
         if(plain){
-            receipt.put("sourceMime",NexusLiteraryIndex.TXT).put("coveredSections",receipt.remove("coveredChapters"))
+            receipt.put("sourceMime",body.getString("sourceMime")).put("coveredSections",receipt.remove("coveredChapters"))
                 .put("expectedSections",receipt.remove("expectedChapters"))
+            if(body.getString("sourceMime")!=NexusLiteraryIndex.TXT)receipt.put("coverageUnit",NexusLiteraryIndex.coverageUnit(body.getString("sourceMime")))
+                .put("sourceTextScope","complete native-text index, not image or graphical content")
         }
         val relationsComplete=complete&&body.optLong("relationshipWindows")==observed
         val relationshipSummary=if(relationsComplete)read(c){db->
@@ -359,11 +361,12 @@ internal object NexusLiterarySemantics {
         catch(e:Exception){defer(c,sha,prior,"Acquired E07 observation unavailable: "+e.message.orEmpty().take(400),120);return false}
         val study=p.digest(JSONObject().put("source",sha).put("indexStamp",book.getLong("stamp")).put("location",book.getLong("location"))
             .put("producer",pin.sha).put("revision",pin.revision).put("observationProtocol",2)
-            .apply{if(source.mime==NexusLiteraryIndex.TXT)put("sourceMime",source.mime)})
+            .apply{if(NexusLiteraryIndex.sectioned(source.mime))put("sourceMime",source.mime)})
         val body=if(prior.optString("study")==study)prior else fresh().put("observationProtocol",2).put("study",study).put("indexStamp",book.getLong("stamp"))
             .put("location",book.getLong("location")).put("chapterCount",book.getInt("count"))
-            .put("producerSha",pin.sha).put("producerRevision",pin.revision).apply{if(source.mime==NexusLiteraryIndex.TXT)put("sourceMime",source.mime)}
+            .put("producerSha",pin.sha).put("producerRevision",pin.revision).apply{if(NexusLiteraryIndex.sectioned(source.mime))put("sourceMime",source.mime)}
         if(prior.optString("study")!=study){
+            if(!NexusLiteraryIndex.hasCompleteNativeText(c,sha,source)){defer(c,sha,prior,"Complete native book index coverage unavailable",60);return false}
             val retained=read(c){db->db.rawQuery("SELECT phase,body FROM studies WHERE study=?",arrayOf(study)).use{
                 if(it.moveToFirst())it.getString(0) to JSONObject(it.getString(1))else null
             }}
@@ -399,7 +402,7 @@ internal object NexusLiterarySemantics {
         if(chunk.literal.isBlank()){
             write(c){db->
                 if(chunk.scalars>0){
-                    val blank=JSONObject().put("source",sha).put("study",study).put(if(source.mime==NexusLiteraryIndex.TXT)"section"else "chapter",chapter+1).put("scalarStart",start-1)
+                    val blank=JSONObject().put("source",sha).put("study",study).put(if(NexusLiteraryIndex.sectioned(source.mime))"section"else "chapter",chapter+1).put("scalarStart",start-1)
                         .put("scalars",chunk.scalars).put("literalSha256",p.digest(chunk.literal)).put("state","blank")
                     db.execSQL("INSERT INTO windows(study,chapter,start,body) VALUES(?,?,?,?)",arrayOf<Any>(study,chapter,start,p.canonical(blank)))
                     body.put("blankWindows",Math.addExact(body.optLong("blankWindows"),1L))
@@ -416,7 +419,7 @@ internal object NexusLiterarySemantics {
             // Retain the exact source cursor for a genuine retry.
             val message=e.message.orEmpty()
             if(message.contains("E_UNSUPPORTED")||message.contains("E_INCOMPLETE")||message.contains("unknown method",true)){
-                body.put("unavailableEdition",pin.sha).put("terminalUnavailableWindow",JSONObject().put(if(source.mime==NexusLiteraryIndex.TXT)"section"else "chapter",chapter+1).put("scalarStart",start-1).put("literalSha256",digest))
+                body.put("unavailableEdition",pin.sha).put("terminalUnavailableWindow",JSONObject().put(if(NexusLiteraryIndex.sectioned(source.mime))"section"else "chapter",chapter+1).put("scalarStart",start-1).put("literalSha256",digest))
                 return finish(c,sha,body,signal)
             }
             defer(c,sha,body,"Native literary observation deferred: "+message.take(300),60);return false
@@ -427,7 +430,7 @@ internal object NexusLiterarySemantics {
         if(!current){write(c){put(it,sha,"pending",fresh())};return true}
         if(body.has("parser"))require(body.getString("parser")==observed.parser)else body.put("parser",observed.parser)
         val witness=JSONObject().put("schema","nexus.native-literary-window/1").put("source",sha).put("study",study)
-            .put(if(source.mime==NexusLiteraryIndex.TXT)"section"else "chapter",chapter+1).put("scalarStart",start-1).put("scalars",chunk.scalars).put("literalSha256",digest)
+            .put(if(NexusLiteraryIndex.sectioned(source.mime))"section"else "chapter",chapter+1).put("scalarStart",start-1).put("scalars",chunk.scalars).put("literalSha256",digest)
             .put("parser",observed.parser).put("state",observed.state).put("claimCount",observed.count)
             .put("crossWindowSemanticContinuityUnverified",observed.crossWindow)
             .put("profile",JSONArray(observed.patterns.map{(k,n)->p.copy(k).put("count",n)}))

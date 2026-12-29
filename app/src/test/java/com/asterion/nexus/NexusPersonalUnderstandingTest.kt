@@ -97,6 +97,31 @@ class NexusPersonalUnderstandingTest {
         assertEquals(base.family,contrary.family)
         assertNull(NexusPersonalUnderstanding.Transfer.predict(query,emptyList(),1L,pairs))
     }
+    @Test fun crossMediumContrastRequiresImprovementOnIndependentTargetJudgments() {
+        fun item(i:Int,preferred:Boolean,domain:String="artworks")=NexusPersonalUnderstanding.Work(
+            domain,"$domain-work-$i","$domain-group-$i",listOf(
+                NexusPersonalUnderstanding.Facet("treatment","lighting","same-lighting"),
+                NexusPersonalUnderstanding.Facet("treatment","expression",if(preferred)"legible"else "obscured")))
+        val target=(1..48).map{i->NexusPersonalUnderstanding.Example(item(i,i%2==0,"cosplays"),if(i%2==0)96 else 4,"target-$i")}
+        val other=(1..20).map{i->NexusPersonalUnderstanding.Example(item(i,i%2==0),if(i%2==0)96 else 4,"source-$i")}
+        val query=item(400,true,"cosplays")
+        val base=NexusPersonalUnderstanding.Transfer.predict(query,target,1)
+        val transfer=NexusPersonalUnderstanding.Transfer.predict(query,target,1,crossMedia=other)
+        val contrary=NexusPersonalUnderstanding.Transfer.predict(query,target,1,crossMedia=other.map{it.copy(score=100-it.score)})
+        val irrelevant=NexusPersonalUnderstanding.Transfer.predict(query,target,1,crossMedia=other.map{it.copy(work=it.work.copy(domain="books"))})
+        assertNotNull(base);assertNotNull(transfer)
+        assertTrue(transfer!!.rating>base!!.rating)
+        assertTrue(transfer.family!!.contains("cross-medium-calibrated"))
+        assertTrue(transfer.evidenceReferences.any{it.startsWith("source-")})
+        assertEquals(base.rating,contrary!!.rating)
+        assertEquals(base.rating,irrelevant!!.rating)
+        assertNull(NexusPersonalUnderstanding.Transfer.predict(query,emptyList(),1,crossMedia=other))
+        val deps=u.dependencyTerms(query)
+        assertTrue(deps.any{it.startsWith("contrast:family:")&&it.contains("expression")})
+        assertTrue(deps.any{it.startsWith("transfer:")&&it.contains("expression")})
+        assertFalse(u.dependencyTerms(query.copy(facets=listOf(NexusPersonalUnderstanding.Facet("subject","character","name"))))
+            .any{it.startsWith("transfer:")})
+    }
     @Test fun temporalChangeRequiresDatedIndependentEvidenceAndNeverPredictionLabels() {
         fun point(i:Int,value:Double,first:Long,last:Long=first,cohort:String="group-$i")=
             NexusPersonalUnderstanding.DatedEffect(value,first,last,listOf("owner-$i"),setOf(cohort))

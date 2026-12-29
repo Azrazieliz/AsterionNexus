@@ -106,8 +106,12 @@ internal object NexusLibraryPreferenceProjection {
         }?:return false
         db.beginTransactionNonExclusive()
         try {
-            val rows=db.rawQuery("SELECT sha FROM preference_library_terms WHERE domain=? AND term=? AND sha>? ORDER BY sha LIMIT 256",
+            val range=com.ailm.android.runtime.CorePreferenceEvidence.dependencyRange(task.term)
+            val rows=if(range==null)db.rawQuery("SELECT sha FROM preference_library_terms WHERE domain=? AND term=? AND sha>? ORDER BY sha LIMIT 256",
                 arrayOf(task.domain,task.term,task.after)).use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
+            else db.rawQuery("""SELECT DISTINCT sha FROM preference_library_terms
+                WHERE domain=? AND (term=? OR (term>=? AND term<?)) AND sha>? ORDER BY sha LIMIT 256""",
+                arrayOf(task.domain,task.term,range.first,range.second,task.after)).use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
             for(sha in rows)db.execSQL("INSERT OR REPLACE INTO preference_library_dirty(sha) VALUES(?)",arrayOf(sha))
             if(rows.size<256)db.delete("preference_library_fanout","domain=? AND term=? AND revision=?",
                 arrayOf(task.domain,task.term,task.revision.toString()))
@@ -198,6 +202,26 @@ internal object NexusLibraryPreferenceProjection {
         return true
     }
 
+    /** Re-admit older projected Books with fully qualified PDF/DOCX indexes.
+     * Actual owner rating or independently supported uncertainty is still
+     * required at requestStudy; no blanket document ingestion. */
+    private fun seedNativeDocumentBooks(db:SQLiteDatabase):Boolean{
+        val name="books-native-document-v1"
+        val cursor=db.rawQuery("SELECT cursor FROM preference_library_study_cursor WHERE domain=?",arrayOf(name)).use{r->if(r.moveToFirst())r.getString(0)else ""}
+        if(cursor=="DONE")return false
+        val rows=db.rawQuery("""SELECT p.sha FROM preference_library_candidates p WHERE p.domain='books' AND p.sha>?
+            AND (EXISTS(SELECT 1 FROM originals o WHERE o.sha256=p.sha AND lower(o.mime) IN ('application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document'))
+            OR EXISTS(SELECT 1 FROM device_content_proofs d WHERE d.sha256=p.sha AND lower(d.mime) IN ('application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document')))
+            ORDER BY p.sha LIMIT 24""",arrayOf(cursor)).use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
+        db.beginTransactionNonExclusive()
+        try{
+            for(sha in rows)db.execSQL("INSERT OR IGNORE INTO preference_library_dirty(sha) VALUES(?)",arrayOf(sha))
+            db.execSQL("INSERT OR REPLACE INTO preference_library_study_cursor(domain,cursor) VALUES(?,?)",arrayOf(name,rows.lastOrNull()?:"DONE"))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return true
+    }
+
     fun advance(c:Context,stop:()->Boolean):Boolean {
         if(stop())return false
         NexusRegistry(c).retainedResultIndex().use{h->
@@ -208,6 +232,7 @@ internal object NexusLibraryPreferenceProjection {
             if(!stop())progress=backfillStudy(c,db,study,stop)||progress
             if(!stop())progress=bootstrap(db)||progress
             if(!stop())progress=seedPlainBooks(db)||progress
+            if(!stop())progress=seedNativeDocumentBooks(db)||progress
             if(!stop())progress=seedLocalMedia(db)||progress
             val rows=db.rawQuery("SELECT sha,revision FROM preference_library_dirty WHERE retry_after<=? ORDER BY revision LIMIT 24",
                 arrayOf(System.currentTimeMillis().toString())).use{r->buildList{while(r.moveToNext())add(r.getString(0) to r.getLong(1))}}

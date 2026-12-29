@@ -69,6 +69,27 @@ internal object NexusPersonalUnderstanding {
     private fun parseTerm(s:String)=JSONArray(s).let{Facet(it.getString(0),it.getString(1),it.getString(2))}
     private fun vectorTerm(r:Representation)="representation:"+sha(r.space+"\u001f"+r.revision)
     private fun family(f:Facet)="family:"+JSONArray(listOf(f.role,f.key)).toString()
+    /** These axes describe a specific observed treatment rather than all
+     * unrelated tags in one multi-valued bag. A family becomes a sampling
+     * dependency, not an implicit preference vote. */
+    private fun contrastAxis(f:Facet):Boolean =
+        f.role in setOf("treatment","composition","narrative","material","motion","acoustic") ||
+        f.role=="observed"&&f.key in setOf("style","composition","material","form","narrativeperspective")
+    private fun contrastFacets(w:Work)=w.facets.filter(::contrastAxis).groupBy{family(it)}
+        .values.mapNotNull{it.singleOrNull()}
+    private val visualDomains=setOf("artworks","cosplays","3d assets")
+    private fun transferable(f:Facet)=contrastAxis(f)&&(
+        f.role in setOf("treatment","composition","material")||
+        f.role=="observed"&&f.key in setOf("style","composition","material","form"))
+    private fun contrastTerm(f:Facet)="contrast:"+family(f)
+    private fun transferTerm(f:Facet)="transfer:"+family(f)
+    private fun modelTerms(w:Work):Set<String> = buildSet {
+        for(f in contrastFacets(w)) {
+            add(contrastTerm(f))
+            if(w.domain in visualDomains&&transferable(f))add(transferTerm(f))
+        }
+    }
+
     private const val PROPOSITION_PREFIX="qualitative-proposition:"
     private fun propositionFacet(f:Facet):Facet {
         require(f.role.isNotBlank()&&f.key.isNotBlank()&&f.value.isNotBlank()&&!norm(f.role).startsWith(PROPOSITION_PREFIX))
@@ -88,7 +109,7 @@ internal object NexusPersonalUnderstanding {
         val path=app.getDatabasePath(DATABASE_NAME).absolutePath
         return databases.computeIfAbsent(path){Db(app)}
     }
-    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,4) {
+    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,5) {
         init {setWriteAheadLoggingEnabled(true)}
         override fun onCreate(db:SQLiteDatabase) {
             db.execSQL("CREATE TABLE state(revision INTEGER NOT NULL)")
@@ -117,15 +138,33 @@ internal object NexusPersonalUnderstanding {
             // the concluded Knowledge authority is a different file.
             db.execSQL("CREATE TABLE knowledge_terms(domain TEXT NOT NULL,term TEXT NOT NULL,family TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(domain,term))")
             db.execSQL("CREATE INDEX knowledge_term_revision ON knowledge_terms(revision,domain,term)")
+            ensureContrastIndex(db)
 
         }
         private fun ensureWithdrawalIndex(db:SQLiteDatabase){
             db.execSQL("CREATE INDEX IF NOT EXISTS exact_rating_withdrawals ON events(revision) WHERE kind='rating' AND score IS NULL AND substr(work,1,4)='sha:'")
         }
+        private fun ensureContrastIndex(db:SQLiteDatabase){
+            db.execSQL("CREATE INDEX IF NOT EXISTS knowledge_term_family ON knowledge_terms(domain,family,revision DESC,term)")
+        }
+        private fun refreshContrastDependencies(db:SQLiteDatabase){
+            val related=linkedSetOf<Pair<String,String>>()
+            db.rawQuery("SELECT domain,term FROM knowledge_terms",null).use{q->
+                while(q.moveToNext()){
+                    val d=q.getString(0);val f=parseTerm(q.getString(1))
+                    if(contrastAxis(f))related.add(d to contrastTerm(f))
+                    if(d in visualDomains&&transferable(f))for(other in visualDomains-d)related.add(other to transferTerm(f))
+                }
+            }
+            if(related.isEmpty())return
+            val rev=Math.addExact(db.rawQuery("SELECT revision FROM state",null).use{q->q.moveToFirst();q.getLong(0)},1L)
+            for((d,k)in related)db.execSQL("INSERT OR REPLACE INTO changed(domain,term,revision) VALUES(?,?,?)",arrayOf<Any>(d,k,rev))
+            db.execSQL("UPDATE state SET revision=?",arrayOf(rev))
+        }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-            require(oldVersion in 1..3&&newVersion==4){"Unsupported preference evidence migration"}
+            require(oldVersion in 1..4&&newVersion==5){"Unsupported preference evidence migration"}
             ensureWithdrawalIndex(db)
-            if(oldVersion==3)return
+            if(oldVersion>=3){ensureContrastIndex(db);refreshContrastDependencies(db);return}
             // Published v1 editions evolved before the schema version
             // advanced. Add only missing structures; never erase events,
             // source descriptors, learned observations or owner ratings.
@@ -137,6 +176,7 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("CREATE INDEX IF NOT EXISTS comparison_event ON comparison_works(event)")
             db.execSQL("CREATE TABLE IF NOT EXISTS knowledge_terms(domain TEXT NOT NULL,term TEXT NOT NULL,family TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(domain,term))")
             db.execSQL("CREATE INDEX IF NOT EXISTS knowledge_term_revision ON knowledge_terms(revision,domain,term)")
+            ensureContrastIndex(db)
             db.execSQL("CREATE INDEX IF NOT EXISTS active_owner_ratings ON events(work,score,stamp) WHERE kind='rating' AND active=1 AND score IS NOT NULL")
             db.execSQL("CREATE INDEX IF NOT EXISTS active_owner_comparisons ON events(id) WHERE kind='comparison' AND active=1")
             db.execSQL("CREATE INDEX IF NOT EXISTS active_owner_features ON events(id) WHERE kind IN ('statement','feature') AND active=1 AND score IS NOT NULL")
@@ -181,6 +221,7 @@ internal object NexusPersonalUnderstanding {
                 db.execSQL("INSERT OR IGNORE INTO changed(domain,term,revision) VALUES(?,?,?)",arrayOf<Any>(domain,related,rev))
                 db.execSQL("UPDATE changed SET revision=? WHERE domain=? AND term=? AND revision<?",arrayOf<Any>(rev,domain,related,rev))
             }
+            refreshContrastDependencies(db)
             // The old concluded projection, if present, migrates separately
             // in prepareKnowledge only after the new file commits.
         }
@@ -361,7 +402,14 @@ internal object NexusPersonalUnderstanding {
     private fun readTermChanged(db:SQLiteDatabase,domain:String,k:String,r:Long) {
         db.execSQL("INSERT OR REPLACE INTO changed(domain,term,revision) VALUES(?,?,?)",arrayOf<Any>(domain,k,r))
         if(k.startsWith("[")){
-            val related=family(parseTerm(k))
+            val observed=parseTerm(k)
+            val related=family(observed)
+            if(contrastAxis(observed))db.execSQL("INSERT OR REPLACE INTO changed(domain,term,revision) VALUES(?,?,?)",
+                arrayOf<Any>(domain,contrastTerm(observed),r))
+            if(domain in visualDomains&&transferable(observed))for(other in visualDomains-domain){
+                db.execSQL("INSERT OR REPLACE INTO changed(domain,term,revision) VALUES(?,?,?)",
+                    arrayOf<Any>(other,transferTerm(observed),r))
+            }
             db.execSQL("INSERT OR REPLACE INTO knowledge_terms(domain,term,family,revision) VALUES(?,?,?,?)",arrayOf<Any>(domain,k,related,r))
             // A new rated alternative on the same axis changes contrast
             // evidence for sibling values, including those absent from it.
@@ -792,14 +840,14 @@ internal object NexusPersonalUnderstanding {
             .put("nextOffset",if(rows.size>n)offset+n else JSONObject.NULL).put("predictionErrorsAreSeparate",true)
     }
     fun dependencyTerms(work:Work):Set<String>{
-        val w=canonical(work);return (keys(w)+listOf("work:"+workKey(w),"cohort:"+w.cohort)).toSet()
+        val w=canonical(work);return (keys(w)+modelTerms(w)+listOf("work:"+workKey(w),"cohort:"+w.cohort)).toSet()
     }
     fun dependencyTerms(c:Context,work:Work):Set<String> =read(c){db->
         val w=canonical(work);dependencyTerms(w)+last(db,workKey(w))?.let(::dependencyTerms).orEmpty()
     }
     fun dependencyRevision(c:Context,work:Work):Long=read(c){db->
         val w=canonical(work);val stored=last(db,workKey(w));var r=0L
-        val all=(keys(w)+stored?.let(::keys).orEmpty()+listOf("work:"+workKey(w),"cohort:"+w.cohort,
+        val all=(keys(w)+stored?.let(::keys).orEmpty()+modelTerms(w)+stored?.let(::modelTerms).orEmpty()+listOf("work:"+workKey(w),"cohort:"+w.cohort,
             "cohort:"+(stored?.cohort?:w.cohort))).distinct()
         val domain=stored?.domain?:w.domain
         all.forEach{k->
@@ -1109,8 +1157,46 @@ internal object NexusPersonalUnderstanding {
             synchronized(ordinalFits){ordinalFits[key]=accepted}
             return accepted
         }
+        /** Cross-medium treatment evidence is only a centered contrast
+         * from independently rated works within its own source medium.
+         * Exact observed axes only; character, artist and generic tags never
+         * cross domain. Target held-out ratings decide whether it transfers. */
+        private fun crossMediaSignal(query:Work,source:List<Example>,excluded:Set<String>):OrdinalSignal? {
+            if(query.domain !in visualDomains)return null
+            val axes=contrastFacets(query).filter(::transferable)
+            val available=source.filter{it.work.domain in visualDomains&&it.work.domain!=query.domain&&
+                it.work.identity!=query.identity&&it.work.cohort!=query.cohort&&it.work.cohort !in excluded&&
+                contextApplies(it.work.context,query.context)}
+            val effects=mutableListOf<Double>();val refs=mutableListOf<String>()
+            for((_,medium) in available.groupBy{it.work.domain})for(axis in axes){
+                val positive=mutableMapOf<String,MutableList<Example>>()
+                val alternate=mutableMapOf<String,MutableList<Example>>()
+                for(e in medium){
+                    val f=contrastFacets(e.work).singleOrNull{family(it)==family(axis)}?:continue
+                    (if(f==axis)positive else alternate).getOrPut(e.work.cohort){mutableListOf()}.add(e)
+                }
+                // A related set in both cells is ambiguous, not two
+                // independent examples. Separate each domain's score scale.
+                val common=positive.keys.intersect(alternate.keys)
+                common.forEach{positive.remove(it);alternate.remove(it)}
+                if(positive.size<2||alternate.size<2)continue
+                fun mean(cell:Map<String,List<Example>>)=cell.values.map{items->items.map{it.score}.average()}.average()
+                effects+=(mean(positive)-mean(alternate))/100.0
+                refs+=(positive.values+alternate.values).map{it.maxBy{row->row.observedAt}.event}
+            }
+            return if(effects.isEmpty())null else OrdinalSignal(effects.average(),effects.size,refs.distinct().take(12))
+        }
+        private fun fitCrossMedia(rows:List<Example>,source:List<Example>,q:Qualification):OrdinalFit? {
+            if(source.isEmpty())return null
+            val key=sha("cross-medium:"+q.mode+rows.joinToString("\u001e"){it.event+":"+sha(workJson(it.work).toString())+":"+it.score}
+                +source.joinToString("\u001e"){it.event+":"+sha(workJson(it.work).toString())+":"+it.score})
+            // Never use a source cohort that appears anywhere in target
+            // qualification, including a different edition in a sealed fold.
+            val safe=source.filter{candidate->rows.none{it.work.cohort==candidate.work.cohort||it.work.identity==candidate.work.identity}}
+            return fitResidual(rows,q,key){work,_,excluded->crossMediaSignal(work,safe,excluded)}
+        }
         fun predict(query:Work,rows:List<Example>,revision:Long,pairs:List<OrdinalExample> = emptyList(),
-            features:List<FeatureConstraint> = emptyList()):Estimate? {
+            features:List<FeatureConstraint> = emptyList(),crossMedia:List<Example> = emptyList()):Estimate? {
             val eligible=rows.filter{it.work.identity!=query.identity&&it.work.cohort!=query.cohort&&compatible(query,it.work)}.sortedBy{it.event}
             val q=qualify(eligible)?:return null
             val metric=if(q.mode>=5)metrics(eligible)else emptyMap()
@@ -1133,39 +1219,67 @@ internal object NexusPersonalUnderstanding {
             val useOrdinal=ordinal!=null&&ordSignal!=null&&abs(ordSignal.direction)>1e-8
             val useFeature=feature!=null&&featSignal!=null&&abs(featSignal.direction)>1e-8
             val selectedFeature=useFeature&&(featSignal!!.explicit||!useOrdinal)
-            val adjustment=if(selectedFeature)feature else if(useOrdinal)ordinal else null
-            val signal=if(selectedFeature)featSignal else if(useOrdinal)ordSignal else null
+            val cross=if(!selectedFeature&&!useOrdinal)fitCrossMedia(eligible,crossMedia,q)else null
+            val crossSignal=cross?.let{crossMediaSignal(query,crossMedia.filter{candidate->eligible.none{it.work.identity==candidate.work.identity}},eligible.map{it.work.cohort}.toSet()+query.cohort)}
+            val useCross=cross!=null&&crossSignal!=null&&abs(crossSignal.direction)>1e-8
+            val adjustment=if(selectedFeature)feature else if(useOrdinal)ordinal else if(useCross)cross else null
+            val signal=if(selectedFeature)featSignal else if(useOrdinal)ordSignal else if(useCross)crossSignal else null
             val score=if(adjustment!=null&&signal!=null)fit.rating+adjustment.coefficient*signal.direction else fit.rating
-            val kind=if(selectedFeature)"scoped feature/statement judgments"else "owner comparisons"
+            val kind=if(selectedFeature)"scoped feature/statement judgments"else if(useOrdinal)"owner comparisons"else "cross-medium treatment contrasts"
             val reason="Independent held-out cohort validation: mean error %.1f (baseline %.1f); %s".format(Locale.ROOT,q.error,q.baseline,names[q.mode])+
                 if(adjustment!=null)"; calibrated %s improve paired sealed error %.1f → %.1f".format(Locale.ROOT,kind,adjustment.baseError,adjustment.adjustedError)else ""
             val refs=(fit.refs+signal?.refs.orEmpty()).distinct().take(24)
             return Estimate(score.roundToInt().coerceIn(0,100),confidence,revision,fit.support,reason,refs,
-                family=families[q.mode]+if(selectedFeature)"+feature-calibrated"else if(useOrdinal)"+ordinal-calibrated"else "")
+                family=families[q.mode]+if(selectedFeature)"+feature-calibrated"else if(useOrdinal)"+ordinal-calibrated"else if(useCross)"+cross-medium-calibrated"else "")
         }
     }
 
-    private fun examples(db:SQLiteDatabase,w:Work):List<Example> {
+    private fun ratedBucket(db:SQLiteDatabase,domain:String,key:String,w:Work,limit:Int):List<Pair<String,Triple<Int,String,Long>>> =
+        db.rawQuery("""SELECT w.id,e.score,e.id,MAX(e.stamp) FROM facts f JOIN works w ON w.id=f.work
+            JOIN events e ON e.work=w.id AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL
+            WHERE f.domain=? AND f.term=? AND w.cohort<>? AND w.id<>?
+            GROUP BY w.cohort ORDER BY MAX(e.stamp) DESC,w.cohort LIMIT ?""",
+            arrayOf(domain,key,w.cohort,workKey(w),limit.toString())).use{q->
+            buildList{while(q.moveToNext())add(q.getString(0) to Triple(q.getInt(1),q.getString(2),q.getLong(3)))}
+        }
+    private fun alternateTerms(db:SQLiteDatabase,domain:String,f:Facet):List<String> =
+        db.rawQuery("""SELECT term FROM knowledge_terms WHERE domain=? AND family=? AND term<>?
+            ORDER BY revision DESC,term LIMIT 4""",arrayOf(domain,family(f),term(f))).use{q->
+            buildList{while(q.moveToNext())add(q.getString(0))}
+        }
+    private fun samples(db:SQLiteDatabase,w:Work,buckets:List<List<Pair<String,Triple<Int,String,Long>>>>,
+        contrast:List<List<Pair<String,Triple<Int,String,Long>>>>,budget:Int):List<Example> {
         val found=linkedMapOf<String,Triple<Int,String,Long>>()
-        // A bounded reusable neighbourhood, not a population or training cap.
-        // Pull IDs only first. Dense native vectors are read just once per
-        // selected independent representative, rather than once per tag.
-        val terms=keys(w).distinct()
-        val byTerm=terms.map{k->
-            db.rawQuery("""SELECT w.id,e.score,e.id,MAX(e.stamp) FROM facts f JOIN works w ON w.id=f.work
-                JOIN events e ON e.work=w.id AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL
-                WHERE f.domain=? AND f.term=? AND w.cohort<>? AND w.id<>?
-                GROUP BY w.cohort ORDER BY MAX(e.stamp) DESC,w.cohort LIMIT 64""",arrayOf(w.domain,k,w.cohort,workKey(w))).use{q->
-                buildList{while(q.moveToNext())add(q.getString(0) to Triple(q.getInt(1),q.getString(2),q.getLong(3)))}
+        fun collect(source:List<List<Pair<String,Triple<Int,String,Long>>>>,limit:Int){
+            val ceiling=min(budget,found.size+limit)
+            for(i in 0 until (source.maxOfOrNull{it.size}?:0)){
+                for(bucket in source)bucket.getOrNull(i)?.let{(id,row)->if(found.size<ceiling)found.putIfAbsent(id,row)}
+                if(found.size>=ceiling)break
             }
         }
-        for(i in 0 until (byTerm.maxOfOrNull{it.size}?:0)){
-            for(bucket in byTerm){
-                bucket.getOrNull(i)?.let{(id,row)->if(found.size<96)found.putIfAbsent(id,row)}
-            }
-            if(found.size>=96)break
-        }
-        return found.mapNotNull{(id,row)->last(db,id)?.let{Example(it,row.first,row.second,row.third)}}
+        // Reserve a working portion for differing observed values. No
+        // repeated example or unrated observation becomes a contrast vote.
+        collect(contrast,budget/3)
+        collect(buckets,budget-found.size)
+        collect(contrast,budget-found.size)
+        return found.mapNotNull{(id,row)->last(db,id)?.takeIf{it.identity!=w.identity&&it.cohort!=w.cohort}
+            ?.let{Example(it,row.first,row.second,row.third)}}
+    }
+    private fun examples(db:SQLiteDatabase,w:Work):List<Example> {
+        val bucket=keys(w).distinct().map{ratedBucket(db,w.domain,it,w,64)}
+        val contrast=contrastFacets(w).flatMap{alternateTerms(db,w.domain,it)}.distinct()
+            .map{ratedBucket(db,w.domain,it,w,24)}
+        return samples(db,w,bucket,contrast,96)
+    }
+    private fun crossMediaExamples(db:SQLiteDatabase,w:Work):List<Example> {
+        if(w.domain !in visualDomains)return emptyList()
+        val axes=contrastFacets(w).filter(::transferable)
+        if(axes.isEmpty())return emptyList()
+        return (visualDomains-w.domain).sorted().flatMap{domain->
+            val same=axes.map{ratedBucket(db,domain,term(it),w,16)}
+            val alternatives=axes.flatMap{alternateTerms(db,domain,it)}.distinct().map{ratedBucket(db,domain,it,w,16)}
+            samples(db,w,same,alternatives,32)
+        }.distinctBy{it.event}
     }
     private fun ordinalExamples(db:SQLiteDatabase,w:Work):List<OrdinalExample> {
         if(!db.rawQuery("SELECT 1 FROM events WHERE kind='comparison' AND active=1 LIMIT 1",null).use{it.moveToFirst()})return emptyList()
@@ -1242,7 +1356,7 @@ internal object NexusPersonalUnderstanding {
         return Familiarity(familiar(db,w,subjects),familiar(db,w,creators),familiar(db,w,series))
     }
     fun familiarity(c:Context,work:Work):Familiarity=read(c){db->familiarity(db,currentWork(db,canonical(work)))}
-    private data class PredictionInput(val work:Work,val rows:List<Example>,val rev:Long,val familiarity:Familiarity,val comparisons:List<OrdinalExample>,val features:List<FeatureConstraint>)
+    private data class PredictionInput(val work:Work,val rows:List<Example>,val rev:Long,val familiarity:Familiarity,val comparisons:List<OrdinalExample>,val features:List<FeatureConstraint>,val crossMedia:List<Example>)
     fun predict(c:Context,work:Work):Estimate? {
         val w=canonical(work)
         val data=read(c){db->
@@ -1250,9 +1364,10 @@ internal object NexusPersonalUnderstanding {
             val rows=examples(db,query)
             val useful=rows.map{it.work.cohort}.distinct().size>=8
             PredictionInput(query,rows,revision(db),familiarity(db,query),
-                if(useful)ordinalExamples(db,query)else emptyList(),if(useful)featureConstraints(db,query)else emptyList())
+                if(useful)ordinalExamples(db,query)else emptyList(),if(useful)featureConstraints(db,query)else emptyList(),
+                if(useful)crossMediaExamples(db,query)else emptyList())
         }
-        return Transfer.predict(data.work,data.rows,data.rev,data.comparisons,data.features)?.copy(
+        return Transfer.predict(data.work,data.rows,data.rev,data.comparisons,data.features,data.crossMedia)?.copy(
             familiarSubject=data.familiarity.subject,familiarCreator=data.familiarity.creator,familiarSeries=data.familiarity.series)
     }
 

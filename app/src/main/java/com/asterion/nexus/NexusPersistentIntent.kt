@@ -98,8 +98,8 @@ internal object NexusPersistentIntent {
                     "correct"->{
                         require(desired!="cancelled")
                         val next=checkNotNull(request.definition)
-                        if(r.getString("origin")!="explicit"||!NexusCorpusProtocol.same(r.getJSONObject("definition"),next.wire())||r.optString("phase")=="producer-incomplete"){
-                            retire(db,r);r.remove("workId");r.remove("receipt");r.remove("evidence");r.remove("observed");r.remove("ownerAdoptedInference");r.remove("expectedReplacement");r.remove("automaticRetry");r.remove("blockedReason")
+                        if(r.getString("origin")!="explicit"||!NexusCorpusProtocol.same(r.getJSONObject("definition"),next.wire())||r.optString("phase") in setOf("producer-incomplete","awaiting-replacement")){
+                            retire(db,r);r.remove("workId");r.remove("receipt");r.remove("evidence");r.remove("observed");r.remove("ownerAdoptedInference");r.remove("expectedReplacement");r.remove("automaticRetry");r.remove("avoidRejected");r.remove("blockedReason")
                             r.put("origin","explicit").put("generation",Math.addExact(r.getLong("generation"),1L))
                                 .put("desired",if(desired=="paused")"paused" else "active").put("phase","pending").put("due",0L)
                             definition(r,next)
@@ -199,15 +199,85 @@ internal object NexusPersistentIntent {
         require(NexusCorpusProtocol.sha.matches(producerSha)&&(ideationSha.isEmpty()||NexusCorpusProtocol.sha.matches(ideationSha)))
         val row=read(c){db->load(db,id)}?:return false
         if(!executionBound(row,revision))return false
-        if(!row.optBoolean("automaticRetry"))return true
-        val rejected=read(c){db->db.rawQuery("SELECT 1 FROM rejected_attempt WHERE objective=? AND definition=? AND producer=? AND ideation=?",
-            arrayOf(id,NexusCorpusProtocol.digest(row.getJSONObject("definition")),producerSha,ideationSha)).use{it.moveToFirst()}}
-        if(!rejected)return true
+        if(!row.optBoolean("automaticRetry")&&!avoidsRecurringRejected(row))return true
+        if(!rejectedPair(c,row,producerSha,ideationSha))return true
+        if(avoidsRecurringRejected(row)&&!row.optBoolean("automaticRetry")){
+            // This recurring occurrence has not actually failed. Keep its
+            // goal active and withdraw only this now-ineligible enrollment.
+            // A later acquired pair can resume without the owner supervising it.
+            waitForRecurringProducer(c,row,row.getString("workId"),producerSha,ideationSha)
+            return false
+        }
         update(c,row){it.put("desired","paused").put("phase","pause-pending").put("due",0L)
             .put("blockedReason","previously tested producer selected again")
             .put("observed",JSONObject().put("producerSha",producerSha).put("ideationProducerSha",ideationSha).put("outcome","automatic-retry-refused"))}
         runCatching{NexusObjectiveControlWorker.wake(c)}
         return false
+    }
+    /** Existing recurring rows may already have completed a generation
+     * before this implementation. A real verified prior output is sufficient
+     * to recognize such a continuation without manufacturing a new event. */
+    internal fun avoidsRecurringRejected(row:JSONObject):Boolean=row.optString("kind")=="creative"&&row.optString("mode")=="recurring"&&
+        (row.optBoolean("avoidRejected")||row.optJSONObject("receipt")?.let{
+            it.optString("phase")=="finished"&&it.optBoolean("verifiedRetained")&&it.optBoolean("verifiedCloud")
+        }==true)
+    private fun rejectedPair(db:SQLiteDatabase,row:JSONObject,producer:String,ideation:String):Boolean=
+        db.rawQuery("SELECT 1 FROM rejected_attempt WHERE objective=? AND definition=? AND producer=? AND ideation=?",
+            arrayOf(row.getString("id"),NexusCorpusProtocol.digest(row.getJSONObject("definition")),producer,ideation)).use{it.moveToFirst()}
+    private fun rejectedPair(c:Context,row:JSONObject,producer:String,ideation:String):Boolean=
+        read(c){rejectedPair(it,row,producer,ideation)}
+
+    /** Probe the same actual acquired edition selected by ordinary enqueue.
+     * This is only an admission check and never substitutes another producer.
+     * The exact enrolled pair is rechecked separately after a selection race. */
+    private fun recurringPair(c:Context,row:JSONObject,signal:CancellationSignal):Pair<String,String>{
+        val profile=row.getJSONObject("definition").getJSONObject("scope").getString("profile")
+        fun actual(profile:String):String{
+            signal.throwIfCanceled()
+            val pin=if(profile in setOf("E01","E02","E03","E04"))NexusOrdinaryVisualEdition.open(c,profile,signal)
+                else NexusControlAssetWork.general(c,profile)
+            require(pin.kind=="integrated"&&pin.profile==profile)
+            NexusIntegratedExecutables.retained(c,pin);return pin.sha
+        }
+        val informed=row.has("evidence")&&(row.optString("origin")=="inferred"||row.optBoolean("ownerAdoptedInference"))
+        return actual(profile) to if(informed)actual("E07")else ""
+    }
+    private fun deferRecurringProducer(c:Context,row:JSONObject,producer:String,ideation:String):Boolean=
+        update(c,row){it.put("phase","awaiting-replacement").put("due",System.currentTimeMillis()+900_000L)
+            .put("observed",JSONObject().put("outcome","known-pair-not-repeated").put("producerSha",producer)
+                .put("ideationProducerSha",ideation).put("actualAttempt",false))}
+    /** A selector rollback between the cheap admission check and the ordinary
+     * producer's binding cannot run a previously failed pair. Retire that
+     * unexecuted deterministic work, never count it as another failure.
+     * The next occurrence retains the same definition and existing verified
+     * history. Wait before probing again to avoid spinning on the same pair. */
+    private fun waitForRecurringProducer(c:Context,row:JSONObject,work:String,producer:String,ideation:String):Boolean{
+        val changed=write(c){db->
+            val live=current(db,row)
+            fun retireUnexecuted(){
+                db.insertWithOnConflict("retired",null,ContentValues().apply{
+                    put("work",work);put("objective",row.getString("id"));put("generation",row.getLong("generation"));put("updated",System.currentTimeMillis())
+                },SQLiteDatabase.CONFLICT_IGNORE)
+            }
+            if(live==null){
+                val newer=load(db,row.getString("id"))
+                // Preserve an owner pause of this same generation. A
+                // correction/cancellation that displaced the old enrollment
+                // cannot leave behind an unbound producer row.
+                if(deterministicWork(row)==work&&(newer==null||newer.getLong("generation")!=row.getLong("generation")||
+                        newer.optString("desired")=="cancelled")){retireUnexecuted();return@write true}
+                return@write false
+            }
+            if(!avoidsRecurringRejected(live)||live.optBoolean("automaticRetry")||
+                deterministicWork(live)!=work||!rejectedPair(db,live,producer,ideation))return@write false
+            retireUnexecuted()
+            live.put("generation",Math.addExact(live.getLong("generation"),1L)).put("phase","awaiting-replacement")
+                .put("due",System.currentTimeMillis()+900_000L).put("observed",JSONObject().put("outcome","known-pair-not-repeated")
+                    .put("producerSha",producer).put("ideationProducerSha",ideation).put("actualAttempt",false))
+            live.remove("workId");save(db,live);true
+        }
+        if(changed)runCatching{NexusObjectiveControlWorker.wake(c)}
+        return changed
     }
     private fun current(db:SQLiteDatabase,row:JSONObject):JSONObject?=load(db,row.getString("id"))?.takeIf{
         it.getLong("generation")==row.getLong("generation")&&it.getLong("revision")==row.getLong("revision")&&it.getString("desired")==row.getString("desired")
@@ -256,7 +326,7 @@ internal object NexusPersistentIntent {
             "recurring"->{
                 val interval=live.getJSONObject("definition").getLong("intervalMs")
                 live.put("generation",Math.addExact(generation,1L)).put("phase","pending")
-                    .put("due",Math.addExact(System.currentTimeMillis(),interval)).remove("workId")
+                    .put("due",Math.addExact(System.currentTimeMillis(),interval)).put("avoidRejected",true).remove("workId")
             }
             else->live.put("generation",Math.addExact(generation,1L)).put("due",System.currentTimeMillis()+900_000L)
         }
@@ -389,10 +459,24 @@ internal object NexusPersistentIntent {
             Support.CURRENT->Unit
         }
         if(work==null){
+            if(avoidsRecurringRejected(row)&&!row.optBoolean("automaticRetry")){
+                val pair=try{recurringPair(c,row,signal)}
+                catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){deferred(c,row,"producer-unavailable",15);return false}
+                if(rejectedPair(c,row,pair.first,pair.second)){
+                    deferRecurringProducer(c,row,pair.first,pair.second);return false
+                }
+            }
             val started=try{if(row.has("evidence")&&(row.optString("origin")=="inferred"||row.optBoolean("ownerAdoptedInference")))NexusOriginalInitiative.enqueueInferredObjective(c,id,generation,scope.getString("profile"),scope.getString("brief"),signal,row.getJSONObject("evidence").toString())
                 else NexusOriginalInitiative.enqueueObjective(c,id,generation,scope.getString("profile"),scope.getString("brief"),scope.optString("project").takeIf{it.isNotEmpty()},signal,scope.optString("writingKind").takeIf{it.isNotEmpty()},scope.optJSONObject("requiredOriginal"))
             }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){deferred(c,row,"producer-unavailable",15);return false}
             require(started==deterministicWork(row))
+            if(avoidsRecurringRejected(row)&&!row.optBoolean("automaticRetry")){
+                val actual=NexusOriginalInitiative.objectiveStatus(c,started)
+                if(actual==null){deferred(c,row,"producer-unavailable",15);return false}
+                val producer=actual.optString("producerSha");val idea=actual.optString("ideationProducerSha")
+                require(NexusCorpusProtocol.sha.matches(producer)&&(idea.isEmpty()||NexusCorpusProtocol.sha.matches(idea)))
+                if(rejectedPair(c,row,producer,idea))return waitForRecurringProducer(c,row,started,producer,idea)
+            }
             val replacement=row.optJSONObject("expectedReplacement")
             if(replacement!=null){
                 val actual=NexusOriginalInitiative.objectiveStatus(c,started)
