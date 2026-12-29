@@ -211,7 +211,13 @@ internal object NexusKnowledgeAutonomy {
             val turns=c.getSharedPreferences("nexus-knowledge-autonomy-turn",Context.MODE_PRIVATE)
             val domainTurn=turns.getInt("domain",0)
             check(turns.edit().putInt("domain",(domainTurn+1)%6).commit())
-            if(domainTurn==1&&NexusObservedKnowledgeDiscovery.runSlice(c,signal))return true
+            if(domainTurn==1){
+                val styleTurn=turns.getBoolean("styleDetailTurn",false)
+                check(turns.edit().putBoolean("styleDetailTurn",!styleTurn).commit())
+                val advanced=if(styleTurn)NexusProjectStyleDetail.runSlice(c,signal)||NexusObservedKnowledgeDiscovery.runSlice(c,signal)
+                    else NexusObservedKnowledgeDiscovery.runSlice(c,signal)||NexusProjectStyleDetail.runSlice(c,signal)
+                if(advanced)return true
+            }
             if(domainTurn==2){
                 val found=try{NexusObservedArtistDiscovery.discover(c,signal)}
                     catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){false}

@@ -282,7 +282,7 @@ internal object NexusKnowledgeFiles {
                 catch(stop:java.io.InterruptedIOException){throw stop}
                 catch(_:Exception){signal.throwIfCanceled();unavailable();p.copy(retained).apply{
                     remove("artistVocalAvailability");put("artistVoiceAvailable",false)}}
-            } }
+            }?.takeUnless{it.optBoolean("subordinateStyleStudy")} }
             catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(stop:java.io.InterruptedIOException){throw stop}
             catch(_:Exception){unavailable();null}
@@ -1479,6 +1479,7 @@ internal object NexusKnowledgeFiles {
                     autonomousStudy?.let{
                         require(it.getString("namespace")==namespace&&it.getString("profile")==profile)
                         row.put("autonomousStudy",p.copy(it)).put("personalApproval",false)
+                        if(it.has("subordinateStyle"))row.put("subordinateStyleStudy",true)
                     }
                     if(!independent&&candidate.optBoolean("portableClosure"))
                         row.put("creationResultSha256",p.digest(receipt))

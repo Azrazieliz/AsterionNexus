@@ -301,6 +301,8 @@ internal object NexusCreatorDownstreamFeedback {
      * Each final effective section is independently re-read by exact byte
      * offset and digest, not by opening the producer or replaying generation. */
     fun collect(c:Context,ref:NexusKnowledgeObservationQueue.Ref,receipt:JSONObject,receiptSha:String,s:CancellationSignal){
+        if(ref.profile=="K04"&&receipt.optJSONObject("nativeResult")?.has("artworkSubordinateStyleApplied")==true)
+            NexusProjectStyleDetail.measureUse(c,ref,receipt,receiptSha,s)
         if(ref.profile=="K04"&&hasRegionalStyleUse(receipt)){collectRegionalStyle(c,ref,receipt,receiptSha,s);return}
         if(ref.profile=="K05"&&hasArtistVoiceUse(receipt)){
             val row=NexusKnowledgeFiles.resolve(c,ref.namespace,ref.sha)

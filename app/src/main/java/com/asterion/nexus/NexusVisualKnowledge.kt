@@ -1141,6 +1141,12 @@ internal object NexusVisualKnowledge {
         if(scalable)NexusSurveyCapacity.beforeParse(raw,signal)
         val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
         require(candidate.getValue("namespace").jsonPrimitive.content==namespace&&candidate.getValue("derivative").jsonPrimitive.content==type)
+        autonomousStudy?.optJSONObject("subordinateStyle")?.let{proof->
+            require(type=="K04"&&prior==null)
+            val actual=JSONObject(candidate.getValue("comparison").toString())
+            val fitted=NexusSubordinateStyleLaw.fit(actual,proof)?:error("Native original K04 study established no independently held-supported detail residual")
+            autonomousStudy.put("subordinateStyleFit",fitted)
+        }
         if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))
         if(reviewed!=null){
             require(parents.length()==0&&bank.length()==uris.size)

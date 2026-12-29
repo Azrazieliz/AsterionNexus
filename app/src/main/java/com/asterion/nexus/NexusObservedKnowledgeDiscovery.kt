@@ -50,12 +50,9 @@ internal object NexusObservedKnowledgeDiscovery {
             val base=edit.optString("sourceSha256")
             if(p.sha.matches(base)&&base!=sha)return Candidate(group("K02",producer,brief),"K02",brief,base,id,receiptSha,sha,base)
         }
-        // Three genuinely different known Character identities are needed
-        // before proposing a common treatment; do not treat variants of
-        // one Character as evidence of transferable style.
-        val subject=refs.filter{it.profile=="K01"}.singleOrNull()
-        if(subject!=null&&refs.none{it.profile=="K04"}&&n.isNull("source")&&n.optJSONObject("artworkPlan")!=null)
-            return Candidate(group("K04",producer,brief),"K04",brief,subject.namespace,id,receiptSha,sha)
+        // A shared free brief is not signed intended-Style attribution.
+        // Actual independently sourced detail studies attach through the
+        // existing authoritative K04 reference roster.
         return null
     }
     /** New autonomy source only after the actual original initiative selected
@@ -114,7 +111,7 @@ internal object NexusObservedKnowledgeDiscovery {
         fun task():Task?{
             val db=readableDatabase
             val row=db.rawQuery("""SELECT g.id,g.profile,g.purpose,g.namespace FROM study_groups g
-                WHERE g.not_before<=? AND g.state IN ('candidate','retrying') AND
+                WHERE g.not_before<=? AND g.state IN ('candidate','retrying') AND g.profile<>'K04' AND
                 (SELECT count(DISTINCT distinct_key) FROM observations WHERE group_id=g.id AND used=0)>=
                     CASE WHEN g.profile='K06' THEN 1 ELSE 3 END
                 ORDER BY g.not_before,g.id LIMIT 1""",arrayOf(System.currentTimeMillis().toString())).use{r->

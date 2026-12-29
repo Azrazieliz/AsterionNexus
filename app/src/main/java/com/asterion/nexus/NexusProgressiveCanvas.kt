@@ -499,6 +499,7 @@ internal object NexusProgressiveCanvas {
             // Identity and absolute theme position belong to the whole frame.
             if(r.getString("profile") in setOf("K02","K04"))regional.put(r)
         }
+        val subordinateStyle=nativeArtwork?.subordinateStyle
         val globalStyleRule=if(artwork?.renderingProtocol=="coverage-native/2")
             (0 until regional.length()).map(regional::getJSONObject).singleOrNull{it.optString("profile")=="K04"&&it.optJSONObject("model")?.optString("kind")=="Tone"&&it.optDouble("strength",0.0)>0.0}
             else null
@@ -513,9 +514,10 @@ internal object NexusProgressiveCanvas {
             globalStyleRule?.let{record.put("artworkStyleTransportProtocol",NexusArtworkStyleRank.SCHEMA).put("artworkStyleTransportSource",NexusArtworkStyleRank.pin(it))}
             record.put("artworkPlan",artwork.wire())
             if(artwork.coarseMatchedStyleDetail&&artwork.renderingProtocol=="coverage-native/2"&&
-                (0 until regional.length()).any{val rule=regional.getJSONObject(it);val field=rule.optJSONObject("structure")?.optJSONObject("field")
-                    rule.optString("profile")=="K04"&&(field?.optJSONObject("lift")!=null||field?.optJSONObject("chroma_lift")!=null)})
+                (subordinateStyle!=null||(0 until regional.length()).any{val rule=regional.getJSONObject(it);val field=rule.optJSONObject("structure")?.optJSONObject("field")
+                    rule.optString("profile")=="K04"&&(field?.optJSONObject("lift")!=null||field?.optJSONObject("chroma_lift")!=null)}))
                 record.put("artworkMatchedStyleDetailProtocol","asterion.k04-coarse-matched-detail/1")
+            subordinateStyle?.let{record.put("artworkSubordinateStyleDetail",it.attachment)}
             if(artwork.globalContextFusion&&artwork.candidates>2&&artwork.renderingProtocol=="coverage-native/2")record.put("artworkGlobalFieldProtocol",NexusArtworkGlobalField.SCHEMA)
             if(artwork.relationalContext)record.put("artworkRelationalContextProtocol",NexusArtworkGlobalField.RELATIONAL_CONTEXT)
             if(artwork.relationalContext&&artwork.scopedAppearanceContext)record.put("artworkScopedContextProtocol",NexusArtworkGlobalField.SCOPED_CONTEXT)
@@ -1274,7 +1276,10 @@ internal object NexusProgressiveCanvas {
                             val phase=if(enhancement)"enhancement" else if(mode=="layout")"foundation"
                                 else (currentPhase?.takeUnless{it==NexusArtworkPlan.Phase.FOUNDATION}?:NexusArtworkPlan.Phase.IDENTITY_GEOMETRY).wire
                             q.put("artworkPhase",phase)
-                            if(record.has("artworkMatchedStyleDetailProtocol"))q.put("artworkStyleDetail","asterion.k04-coarse-matched-detail/1")
+                            if(record.has("artworkMatchedStyleDetailProtocol")){
+                                q.put("artworkStyleDetail","asterion.k04-coarse-matched-detail/1")
+                                subordinateStyle?.let{q.put("artworkSubordinateStyleLaw",it.rule)}
+                            }
                             if(artwork.renderingProtocol=="coverage-native/2")q.put("artworkCompositor","coverage-native/2")
                             nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
                             if(!textureCodec)relationalContext(q)
@@ -1372,9 +1377,11 @@ internal object NexusProgressiveCanvas {
                                     "actual-coarse-residual"->{
                                         require(q.getString("artworkPhase") in setOf("fine-construction","enhancement")&&detail.getString("coarseStencil")=="alpha-binomial-3x3"&&
                                             detail.getBoolean("proposalResidualSubtracted")&&detail.getBoolean("chromaPreservedBeforeFineCompositing")&&!detail.getBoolean("rawSourcePixelsPasted"))
-                                        val rule=(0 until regional.length()).map(regional::getJSONObject).single{it.optString("profile")=="K04"&&it.optJSONObject("structure")?.optJSONObject("field")?.optJSONObject("lift")!=null}
+                                        val rule=subordinateStyle?.rule?.takeIf{it.getJSONObject("structure").getJSONObject("field").has("lift")}
+                                            ?:(0 until regional.length()).map(regional::getJSONObject).single{it.optString("profile")=="K04"&&it.optJSONObject("structure")?.optJSONObject("field")?.optJSONObject("lift")!=null}
                                         val source=detail.getJSONObject("sourceStyle")
                                         require(listOf("namespace","revision","sha256","manifestChunk").all{source.get(it)==rule.get(it)}&&detail.getDouble("strength")==rule.getDouble("strength"))
+                                        subordinateStyle?.let{require(p.same(detail.getJSONObject("sourceAuthority"),it.attachment.getJSONObject("authority")))}
                                         styleDetailObserved=Math.addExact(styleDetailObserved,observed);styleDetailChanged=Math.addExact(styleDetailChanged,changed);styleDetailWindows++
                                     }
                                     "resource-deferred"->{require(observed==0L&&changed==0L);styleDetailDeferred++}
@@ -1383,12 +1390,14 @@ internal object NexusProgressiveCanvas {
                                 }
                             }
                             if(q.has("artworkStyleDetail")&&q.getString("artworkPhase") in setOf("fine-construction","enhancement")){
-                                val colorRule=(0 until regional.length()).map(regional::getJSONObject).singleOrNull{it.optString("profile")=="K04"&&it.optJSONObject("structure")?.optJSONObject("field")?.optJSONObject("chroma_lift")!=null}
+                                val colorRule=subordinateStyle?.rule?.takeIf{it.getJSONObject("structure").getJSONObject("field").has("chroma_lift")}
+                                    ?:(0 until regional.length()).map(regional::getJSONObject).singleOrNull{it.optString("profile")=="K04"&&it.optJSONObject("structure")?.optJSONObject("field")?.optJSONObject("chroma_lift")!=null}
                                 if(colorRule!=null){
                                     val detail=r.getJSONObject("artworkChromaticDetail");val observed=detail.getLong("actualObservedSamples");val changed=detail.getLong("actualChangedSamples");val source=detail.getJSONObject("sourceStyle")
                                     require(detail.getString("schema")=="asterion.k04-opponent-detail/1"&&observed in 0L..tw.toLong()*th&&changed in 0L..observed&&
                                         listOf("namespace","revision","sha256","manifestChunk").all{source.get(it)==colorRule.get(it)}&&detail.getDouble("strength")==colorRule.getDouble("strength")&&
                                         detail.getBoolean("luminanceNullBeforeCompositing")&&detail.getBoolean("proposalResidualSubtracted")&&!detail.getBoolean("rawSourcePixelsPasted"))
+                                    subordinateStyle?.let{require(p.same(detail.getJSONObject("sourceAuthority"),it.attachment.getJSONObject("authority")))}
                                     when(detail.getString("state")){
                                         "actual-opponent-residual"->{chromaticWindows++;chromaticObserved=Math.addExact(chromaticObserved,observed);chromaticChanged=Math.addExact(chromaticChanged,changed)}
                                         "resource-deferred"->{require(observed==0L&&changed==0L);chromaticDeferred++}
@@ -2594,6 +2603,11 @@ internal object NexusProgressiveCanvas {
                             retainedIdentityFeedback?.takeIf{rows->(0 until rows.length()).all{rows.getJSONObject(it).getString("rasterSha256")==selectedAudit.getString("rgbaSha256")}}
                                 ?.let{record.put("artworkFinalK01ObservedAppearance",it)}
                             record.put("artworkPhases",artworkPhases).put("artisticAcceptance","unreviewed")
+                            subordinateStyle?.let{detail->
+                                NexusSubordinateStyleLaw.applied(record,detail.proof,detail.attachment.getJSONObject("subordinate"))?.let{
+                                    record.put("artworkSubordinateStyleApplied",it.put("finalRgbaSha256",selectedAudit.getString("rgbaSha256")))
+                                }
+                            }
                             procedure?.let{record.put("methodologyExecution",it.receipt())}
                             val defects=artwork.defects(observation)
                             if(defects.isNotEmpty()){

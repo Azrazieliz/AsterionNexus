@@ -1,0 +1,186 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.util.AtomicFile
+import java.io.File
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** The existing signed K04 remains the style identity and grammar authority.
+ * This only attaches an independently fitted, measured detail representation
+ * to its exact revision. No prior style file is overwritten. */
+internal object NexusProjectStyleDetail {
+    private val p=NexusCorpusProtocol
+    private fun prefs(c:Context)=c.getSharedPreferences("nexus-subordinate-style-detail-v1",Context.MODE_PRIVATE)
+    private fun pin(row:JSONObject)=JSONObject().also{value->
+        for(k in listOf("profile","namespace","revision","sha256","manifestChunk"))value.put(k,row.get(k))
+    }
+    private fun instruction(proof:JSONObject)="Source-bound measured style detail "+p.digest(proof)
+    private fun signedFit(c:Context,row:JSONObject,proof:JSONObject,signal:CancellationSignal):JSONObject?{
+        val exact=NexusKnowledgeFiles.requireStudySelection(c,row)
+        return NexusVisualKnowledge.read(c,exact,signal){native->
+            fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
+                .put("namespace",exact.namespace).put("revision",exact.revision)
+            val manifest=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",row.getString("manifestChunk")).toString()))
+            require(manifest.getBoolean("complete")&&manifest.getString("profile")=="K04")
+            val id=manifest.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+            fun value(pointer:String):Any?{
+                val reply=JSONObject(native.request(query("get").put("kind","objects").put("id",id).put("pointer","/payload/data/visualStudy/"+pointer).put("limit",1).toString()))
+                val records=reply.getJSONArray("records");require(reply.getBoolean("complete")&&records.length()==1&&records.getJSONObject(0).getString("id")==id)
+                val entry=records.getJSONObject(0);return if(entry.getBoolean("present"))entry.get("value")else null
+            }
+            if(value("instruction")!=instruction(proof))return@read null
+            val roots=NexusSubordinateStyleLaw.roots(proof)
+            if(roots.indices.any{value("surveys/$it/sha256")!=roots[it].getString("originalSha256")}||value("surveys/${roots.size}/sha256")!=null)return@read null
+            val survey=value("evaluation/survey") as? JSONObject?:return@read null
+            NexusSubordinateStyleLaw.fit(JSONObject().put("survey",survey),proof)
+        }
+    }
+    fun runSlice(c:Context,signal:CancellationSignal):Boolean{
+        val state=prefs(c);val now=System.currentTimeMillis()
+        if(state.getLong("next",0)>now)return false
+        val rows=NexusKnowledgeFiles.entries(c,signal).filter{it.optString("profile")=="K04"&&!it.optBoolean("visual")&&NexusArtworkKnowledge.typedConstruction(it)}
+            .sortedBy{it.getString("sha256")}
+        val cursor=state.getString("cursor","").orEmpty()
+        val row=(rows.filter{it.getString("sha256")>cursor}+rows.filter{it.getString("sha256")<=cursor}).firstOrNull{
+            state.getLong("due/"+it.getString("sha256"),0)<=now&&NexusKnowledgeFiles.current(c,NexusSubordinateStyleLaw.namespace(pin(it)))==null
+        }
+        if(row==null){state.edit().putLong("next",now+15*60*1000L).apply();return false}
+        val key=row.getString("sha256")
+        state.edit().putString("cursor",key).putLong("due/"+key,now+30*60*1000L).apply()
+        try{
+            val authority=NexusArtworkKnowledge.styleStudyAuthority(c,row,signal)?:return false
+            val exact=authority.getJSONObject("authority")
+            val fit=authority.getJSONArray("fitOriginals")
+            val held=NexusResultIndex.exactRaster(c,authority.getString("withheldOriginal"))?:return false
+            val heldProof=NexusOriginalInitiative.finishedStyleSource(c,held,signal)?:return false
+            val knownIds=mutableSetOf(heldProof.getString("subjectIdentity"))
+            val knownNamespaces=mutableSetOf(heldProof.getString("subjectNamespace"))
+            val inputs=ArrayList<Pair<NexusIntegratedResults.Saved,JSONObject>>()
+            for(i in 0 until fit.length()){
+                signal.throwIfCanceled()
+                val saved=NexusResultIndex.exactRaster(c,fit.getString(i))?:continue
+                val source=try{NexusOriginalInitiative.finishedStyleSource(c,saved,signal)}
+                    catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();null}
+                    ?:continue
+                val identity=source.getString("subjectIdentity");val ns=source.getString("subjectNamespace")
+                if(identity in knownIds||ns in knownNamespaces)continue
+                knownIds.add(identity);knownNamespaces.add(ns);inputs.add(saved to source)
+            }
+            if(inputs.size<2)return false
+            inputs.add(held to heldProof)
+            val saved=inputs.map{it.first};val sources=inputs.map{it.second};val roots=sources.map{it.getString("originalSha256")}
+            val proof=NexusSubordinateStyleLaw.proof(exact,sources.dropLast(1),heldProof)
+            val namespace=NexusSubordinateStyleLaw.namespace(exact)
+            val provenance=JSONObject().put("schema","nexus.observed-knowledge-study/1").put("profile","K04")
+                .put("namespace",namespace).put("group",p.digest(proof)).put("qualityAccepted",false)
+                .put("observations",JSONArray(sources)).put("subordinateStyle",proof)
+            val producer=NexusApprovedCreateEdition.open(c,"E09",null,signal)
+            fun current(){
+                signal.throwIfCanceled()
+                require(NexusKnowledgeFiles.current(c,row.getString("namespace"))?.let(::pin)?.let{p.same(it,exact)}==true)
+                for(i in saved.indices){
+                    val item=saved[i]
+                    require(NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,item)).first==item)
+                    val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,item.id))
+                    require(p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))==sources[i].getString("receiptSha256"))
+                }
+            }
+            current()
+            val retained=NexusIntegratedExecutables.learningLease(c,"E09"){
+                NexusPhoneBudget.exclusive(c,signal){
+                    NexusVisualKnowledge.create(c,"K04",instruction(proof),
+                        saved.map{NexusIntegratedResults.uri(c,it)},null,emptyList(),signal,0,"",emptyList(),emptyList(),producer,
+                        row.optString("project").takeIf{it.isNotBlank()},beforeCommit=::current,autonomousStudy=provenance,exactOriginals=roots){}
+                }
+            }
+            require(retained.getString("namespace")==namespace&&retained.optBoolean("subordinateStyleStudy")&&retained.optBoolean("visual")&&
+                retained.getJSONObject("autonomousStudy").has("subordinateStyleFit")&&
+                signedFit(c,retained,proof,signal)?.let{p.same(it,retained.getJSONObject("autonomousStudy").getJSONObject("subordinateStyleFit"))}==true)
+            return true
+        }catch(cancel:OperationCanceledException){throw cancel}
+        catch(_:Exception){signal.throwIfCanceled();return false}
+    }
+    /** Asynchronous ordinary Knowledge observation performs independent
+     * full-original native readback, not a producer score or a new training
+     * example. Keep the final treatment evidence separately from grammar. */
+    fun measureUse(c:Context,ref:NexusKnowledgeObservationQueue.Ref,receipt:JSONObject,receiptSha:String,signal:CancellationSignal){
+        val native=receipt.optJSONObject("nativeResult")?:return
+        val used=native.optJSONObject("artworkSubordinateStyleApplied")?:return
+        val authority=used.getJSONObject("authority")
+        if(ref.profile!="K04"||authority.optString("namespace")!=ref.namespace||authority.optString("revision")!=ref.revision||authority.optString("sha256")!=ref.sha)return
+        val subordinate=used.getJSONObject("subordinate")
+        val row=NexusKnowledgeFiles.resolve(c,subordinate.getString("namespace"),subordinate.getString("sha256"))
+        if(!row.optBoolean("subordinateStyleStudy")||!p.same(pin(row),subordinate))return
+        val study=row.getJSONObject("autonomousStudy");val proof=study.getJSONObject("subordinateStyle")
+        if(!p.same(authority,proof.getJSONObject("authority")))return
+        val measured=NexusSubordinateStyleLaw.applied(native,proof,subordinate)?:return
+        val final=native.getJSONObject("artworkFullRaster").getString("rgbaSha256")
+        if(!p.same(measured.put("finalRgbaSha256",final),used))return
+        val files=receipt.getJSONArray("files");val meta=(0 until files.length()).map(files::getJSONObject).singleOrNull{it.optString("mime")=="image/png"}?:return
+        val output=meta.getString("sha256");if(NexusSubordinateStyleLaw.roots(proof).any{it.getString("originalSha256")==output})return
+        val home=File(c.noBackupFilesDir.canonicalFile,"nexus-subordinate-style-use").also{require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))}
+        val file=File(home,"${ref.sha}-$output.signed").also{require(it.canonicalFile==it)}
+        val target=AtomicFile(file)
+        NexusPhoneReview.load(target)?.let{if(it.optString("receiptSha256")==receiptSha)return}
+        val uri=android.net.Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
+            .appendPath(receipt.getString("profile")).appendPath(receipt.getString("id")).appendPath(meta.getString("file")).build()
+        val (saved,actual)=NexusIntegratedResults.resolve(c,uri)
+        require(saved.sha==output&&saved.bytes==meta.getLong("bytes"))
+        NexusIntegratedResults.verify(actual,saved,signal)
+        val evaluation=NexusPhoneBudget.exclusive(c,signal){
+            val fit=signedFit(c,row,proof,signal)?:return@exclusive null
+            val rule=detailRule(c,row,authority,fit,receipt.getString("profile"),signal)?:return@exclusive null
+            if(p.digest(rule)!=native.getJSONObject("artworkSubordinateStyleDetail").getString("lawSha256"))return@exclusive null
+            NexusVisualKnowledge.read(c,NexusKnowledgeFiles.binding(row),signal){session->
+                val original=try{NexusRasterSurvey.original(c,output,signal,review=true)}
+                catch(cancel:OperationCanceledException){throw cancel}
+                catch(_:Exception){
+                    signal.throwIfCanceled()
+                    (if(saved.project!=null)NexusRasterSurvey.reuseResult(c,saved,signal,review=true){}else null)
+                        ?:NexusRasterSurvey.capture(c,uri,signal,limit=saved.bytes,review=true,expectedOriginalSha=output)
+                }
+                val survey=NexusRasterSurvey.collect(c,original,session,row.getString("revision"),signal,landmarks=false,review=true,chromatic=fit.optBoolean("chromaticDetail")){}
+                require(survey.getString("sha256")==output)
+                NexusSubordinateStyleLaw.residualAgreement(rule,survey)?.put("nativeSurveySha256",p.digest(survey))
+            }
+        }?:return
+        signal.throwIfCanceled()
+        NexusPhoneReview.save(target,JSONObject().put("schema","nexus.subordinate-style-independent-readback/1")
+            .put("receiptSha256",receiptSha).put("outputSha256",output).put("actualUse",used).put("measurement",evaluation)
+            .put("qualityAccepted",false).put("causalUtilityEstablished",false))
+    }
+    private fun detailRule(c:Context,row:JSONObject,authority:JSONObject,fit:JSONObject,profile:String,signal:CancellationSignal):JSONObject?{
+        val rules=NexusVisualKnowledge.production(c,profile,listOf(row),signal)
+        if(rules.length()!=1)return null
+        val actual=rules.getJSONObject(0);val field=actual.optJSONObject("structure")?.optJSONObject("field")?:return null
+        val detail=JSONObject()
+        if(fit.optBoolean("luminanceDetail"))detail.put("lift",field.getJSONObject("lift"))
+        if(fit.optBoolean("chromaticDetail"))detail.put("chroma_lift",field.getJSONObject("chroma_lift"))
+        if(detail.length()==0)return null
+        return pin(row).put("strength",actual.getDouble("strength")).put("structure",JSONObject().put("field",detail))
+            .put("sourceAuthority",authority).put("scope","native-coarse-residual-detail-only")
+    }
+    data class Detail(val rule:JSONObject,val attachment:JSONObject,val proof:JSONObject)
+    fun selected(c:Context,style:JSONObject,characters:List<JSONObject>,profile:String,signal:CancellationSignal):Detail?{
+        if(profile !in setOf("E01","E02")||style.optBoolean("visual")||characters.size!=1)return null
+        val authority=pin(style);val subject=characters.single()
+        val row=NexusKnowledgeFiles.current(c,NexusSubordinateStyleLaw.namespace(authority))?:return null
+        if(!row.optBoolean("subordinateStyleStudy")||!row.optBoolean("visual"))return null
+        val study=row.getJSONObject("autonomousStudy");val proof=study.getJSONObject("subordinateStyle")
+        if(!p.same(authority,proof.getJSONObject("authority")))return null
+        val identity=NexusCharacterReceipt.identity(subject)?:return null
+        if(!NexusSubordinateStyleLaw.distinctSubject(proof,subject.getString("namespace"),identity))return null
+        NexusKnowledgeFiles.requireStudySelection(c,style);NexusKnowledgeFiles.requireStudySelection(c,row)
+        val fit=signedFit(c,row,proof,signal)?:return null
+        require(p.same(fit,study.getJSONObject("subordinateStyleFit")))
+        val rule=detailRule(c,row,authority,fit,profile,signal)?:return null
+        val subordinate=pin(row)
+        val attachment=JSONObject().put("authority",authority).put("subordinate",subordinate)
+            .put("scope","native-coarse-residual-detail-only").put("subjectNamespace",subject.getString("namespace")).put("subjectIdentity",identity)
+            .put("lawSha256",p.digest(rule)).put("fit",fit).put("independentQualityAccepted",false)
+        return Detail(rule,attachment,proof)
+    }
+}

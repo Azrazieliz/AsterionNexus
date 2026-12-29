@@ -11,7 +11,7 @@ import org.json.JSONObject
 internal object NexusArtworkKnowledge {
     private val p=NexusCorpusProtocol
     data class Source(val row:JSONObject,val data:JSONObject,val exports:Set<String>,val pin:JSONObject)
-    data class Prepared(val rules:JSONArray,val construction:JSONObject,val evidence:JSONArray,val visualReferences:JSONArray=JSONArray(),val physicalReference:JSONObject?=null,val methodologySource:JSONObject?=null)
+    data class Prepared(val rules:JSONArray,val construction:JSONObject,val evidence:JSONArray,val visualReferences:JSONArray=JSONArray(),val physicalReference:JSONObject?=null,val methodologySource:JSONObject?=null,val subordinateStyle:NexusProjectStyleDetail.Detail?=null)
     /** A construction export is distinct from an independently learned
      * raster operator. This factual index gates selection only; production
      * still reopens and invokes the exact signed native source. */
@@ -92,6 +92,21 @@ internal object NexusArtworkKnowledge {
         val source=source(c,row,signal)
         require(source.pin.getString("profile")=="K04")
         return NexusStyleReferenceEvidence.context(source.data.optJSONObject("styleReferenceEvidence"),source.pin)
+    }
+    /** Exact signed same-style source roster of the existing authority.
+     * Its independent fit/held groups are not a generic style tag. */
+    fun styleStudyAuthority(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject?{
+        if(!typedConstruction(row)||row.optString("profile")!="K04"||row.optBoolean("visual"))return null
+        require(NexusKnowledgeFiles.requireStudySelection(c,row)==NexusKnowledgeFiles.binding(row))
+        val keep=source(c,row,signal)
+        if("style.apply" !in keep.exports)return null
+        val context=NexusStyleReferenceEvidence.context(keep.data.optJSONObject("styleReferenceEvidence"),keep.pin)?:return null
+        val roots=context.getJSONArray("fitOriginals")
+        val expected=(0 until roots.length()).map(roots::getString)+context.getString("withheldOriginal")
+        val custody=keep.data.optJSONArray("referenceCustody")?:return null
+        val actual=(0 until custody.length()).map{custody.getJSONObject(it).getString("source")}
+        require(expected.distinct().size==expected.size&&expected.size>=3&&expected.all{it in actual})
+        return JSONObject().put("authority",keep.pin).put("fitOriginals",roots).put("withheldOriginal",context.getString("withheldOriginal"))
     }
     private fun invoke(c:Context,source:Source,operation:String,input:JSONObject,signal:CancellationSignal,realizeTheme:Boolean=false):JSONObject =
         NexusVisualKnowledge.read(c,NexusKnowledgeFiles.binding(source.row),signal){native->
@@ -525,6 +540,16 @@ internal object NexusArtworkKnowledge {
                 reference?.let{visualReferences.put(it)}
             }
         }
-        return Prepared(rules,context,evidence,visualReferences,physicalReference,methodologySource)
+        val subordinateStyle=if(plan.coarseMatchedStyleDetail&&plan.renderingProtocol=="coverage-native/2"&&style!=null&&profile in setOf("E01","E02")&&
+            context.optJSONObject("styleAuthority")?.let{p.same(it,style.pin)}==true)
+            try{NexusProjectStyleDetail.selected(c,style.row,sources.filter{it.pin.getString("profile")=="K01"}.map{it.row},profile,signal)}
+            catch(cancel:android.os.OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();null}
+            else null
+        subordinateStyle?.let{detail->
+            // The authored style still controls its normal scene grammar.
+            // This measured subset only supplies local coarse residuals.
+            context.put("subordinateStyleAuthority",detail.attachment)
+        }
+        return Prepared(rules,context,evidence,visualReferences,physicalReference,methodologySource,subordinateStyle)
     }
 }

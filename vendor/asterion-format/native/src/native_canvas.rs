@@ -530,6 +530,23 @@ impl NativeSession{
         let artwork=ArtworkPhase::parse(q)?;
         let matched_style=q["artworkStyleDetail"]==crate::visual_lift::MATCHED;
         if q.get("artworkStyleDetail").is_some()&&(!matched_style||!studio||artwork.is_none()){return Err("E_SCOPE: actual K04 coarse-matched detail protocol".into());}
+        // An auxiliary signed K04 study supplies only source-derived
+        // coarse residuals. It must not enter the ordinary palette/geometry
+        // transfer chain or replace the selected authored Style grammar.
+        let subordinate_style=q.get("artworkSubordinateStyleLaw");
+        if let Some(law)=subordinate_style{
+            let attachment=&q["artworkConstruction"]["subordinateStyleAuthority"];
+            let authority=&q["artworkConstruction"]["styleAuthority"];
+            let field=law.pointer("/structure/field").and_then(Value::as_object).ok_or("E_TYPE: subordinate style detail field")?;
+            if !matched_style||law["scope"]!="native-coarse-residual-detail-only"||attachment["scope"]!=law["scope"]||
+                law["profile"]!="K04"||authority["profile"]!="K04"||law["sourceAuthority"]!=*authority||
+                attachment["authority"]!=*authority||law["namespace"]==authority["namespace"]||
+                law.get("model").is_some()||field.is_empty()||field.keys().any(|k|k!="lift"&&k!="chroma_lift")||
+                ["profile","namespace","revision","sha256","manifestChunk"].iter().any(|k|law[*k]!=attachment["subordinate"][*k]){
+                return Err("E_SCOPE: exact selected style authority and subordinate detail law required".into());
+            }
+        }
+
         let correction=q["artworkCorrection"]==true;
         if correction&&(!studio||artwork.is_some()||q["mode"]!="refine"){return Err("E_SCOPE: Artwork correction requires an exact source-conditioned refinement".into());}
         let creative_coverage=match q.get("artworkCompositor"){
@@ -1934,7 +1951,9 @@ impl NativeSession{
             style_detail_receipt=Some(json!({"schema":crate::visual_lift::MATCHED,"state":"phase-not-detail","actualObservedSamples":0,"actualChangedSamples":0}));
             if matches!(artwork,Some(ArtworkPhase::FineConstruction|ArtworkPhase::Enhancement))&&!overview{
                 let mut state="no-acquired-law";
-                for rule in q["knowledge"].as_array().ok_or("E_TYPE: canvas rules")?{
+                let ordinary=q["knowledge"].as_array().ok_or("E_TYPE: canvas rules")?;
+                let style_rules:Vec<&Value>=if let Some(law)=subordinate_style{vec![law]}else{ordinary.iter().collect()};
+                for rule in style_rules.iter().copied(){
                     if rule["profile"]=="K04"{
                         if let Some(raw)=rule.pointer("/structure/field/lift"){
                             let filters:crate::visual_lift::Predictor=serde_json::from_value(raw.clone())?;
@@ -1953,6 +1972,7 @@ impl NativeSession{
                                 "sourceStyle":{"namespace":rule["namespace"],"revision":rule["revision"],"sha256":rule["sha256"],"manifestChunk":rule["manifestChunk"]},
                                 "actualObservedSamples":detail.observed,"actualChangedSamples":detail.changed,"strength":strength,
                                 "coarseStencil":"alpha-binomial-3x3","proposalResidualSubtracted":true,"chromaPreservedBeforeFineCompositing":true,"rawSourcePixelsPasted":false}));
+                            if let Some(law)=subordinate_style{if let Some(receipt)=style_detail_receipt.as_mut(){receipt["sourceAuthority"]=law["sourceAuthority"].clone();}}
                             matched_detail=Some(detail.high);
                         }
                     }
@@ -1960,7 +1980,7 @@ impl NativeSession{
                 if matched_detail.is_none(){style_detail_receipt=Some(json!({"schema":crate::visual_lift::MATCHED,"state":state,"actualObservedSamples":0,"actualChangedSamples":0}));}
                 // Independently acquired opponent-color residual laws can
                 // provide fine chroma even when luminance has no viable fit.
-                for rule in q["knowledge"].as_array().ok_or("E_TYPE: canvas rules")?{
+                for rule in style_rules.iter().copied(){
                     if rule["profile"]!="K04"{continue}
                     let Some(raw)=rule.pointer("/structure/field/chroma_lift")else{continue};
                     let filters:crate::visual_lift::ChromaticPredictor=serde_json::from_value(raw.clone())?;
@@ -1983,6 +2003,7 @@ impl NativeSession{
                     chroma_receipt=Some(json!({"schema":crate::visual_lift::CHROMATIC,"state":state,"sourceStyle":{"namespace":rule["namespace"],"revision":rule["revision"],"sha256":rule["sha256"],"manifestChunk":rule["manifestChunk"]},
                         "actualObservedSamples":observed,"actualChangedSamples":changed,"strength":strength,"coarseStencil":"alpha-binomial-3x3",
                         "proposalResidualSubtracted":true,"luminanceNullBeforeCompositing":true,"rawSourcePixelsPasted":false}));
+                    if let Some(law)=subordinate_style{if let Some(receipt)=chroma_receipt.as_mut(){receipt["sourceAuthority"]=law["sourceAuthority"].clone();}}
                 }
             }
         }else if !overview{
