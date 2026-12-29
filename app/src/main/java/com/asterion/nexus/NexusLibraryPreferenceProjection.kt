@@ -29,7 +29,9 @@ internal object NexusLibraryPreferenceProjection {
         NexusPersonalUnderstanding.Estimate(o.getInt("rating"),o.getDouble("confidence"),o.getLong("revision"),
             o.getInt("support"),o.getString("reason"),List(r.length()){r.getString(it)},bool("subject"),bool("creator"),bool("series"))
     }
-    private fun visual(w:NexusPersonalUnderstanding.Work)=w.domain.lowercase(Locale.ROOT) in setOf("artworks","cosplays")
+    private fun visual(c:Context,w:NexusPersonalUnderstanding.Work):Boolean =
+        w.domain.lowercase(Locale.ROOT) in setOf("artworks","cosplays") &&
+            com.ailm.android.runtime.StandaloneRuntime.retainedPreferenceWork(c,w.identity.removePrefix("sha:"))!=null
     fun mark(c:Context,sha:String,force:Boolean=true) {
         if(!digest.matches(sha))return
         NexusRegistry(c).retainedResultIndex().use{h->
@@ -41,7 +43,7 @@ internal object NexusLibraryPreferenceProjection {
      * presented estimate is sent to calibration by the caller. */
     fun estimate(c:Context,work:NexusPersonalUnderstanding.Work):NexusPersonalUnderstanding.Estimate? {
         val sha=work.identity.removePrefix("sha:")
-        if(!digest.matches(sha)||visual(work))return NexusPersonalUnderstanding.predict(c,work)
+        if(!digest.matches(sha)||visual(c,work))return NexusPersonalUnderstanding.predict(c,work)
         val dep=NexusPersonalUnderstanding.dependencyRevision(c,work)
         val hash=descriptorHash(work)
         val cached=NexusRegistry(c).retainedResultIndex().use{h->
@@ -130,7 +132,7 @@ internal object NexusLibraryPreferenceProjection {
                     // Only existing independently verified Registry/device or
                     // Download publication evidence permits this derivative.
                     val work=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha)
-                    val terms=work?.takeUnless(::visual)?.let{NexusPersonalUnderstanding.dependencyTerms(c,it)}
+                    val terms=work?.takeUnless{visual(c,it)}?.let{NexusPersonalUnderstanding.dependencyTerms(c,it)}
                     val dep=if(terms==null)0 else NexusPersonalUnderstanding.dependencyRevision(c,checkNotNull(work))
                     val estimate=if(terms==null)null else NexusPersonalUnderstanding.predict(c,checkNotNull(work))
                     if(terms!=null&&NexusPersonalUnderstanding.dependencyRevision(c,checkNotNull(work))!=dep)continue

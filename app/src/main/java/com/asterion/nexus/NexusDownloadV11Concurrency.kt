@@ -10,8 +10,10 @@ internal object NexusDownloadV11Concurrency {
     class FirstTurns(modules:Collection<String>){
         private val waiting=ConcurrentHashMap.newKeySet<String>().apply{addAll(modules)}
         fun attempted(module:String){waiting.remove(module)}
-        fun secondaryAllowed():Boolean=waiting.isEmpty()
-        fun awaitSecondary(stop:()->Boolean){while(waiting.isNotEmpty()&&!stop())Thread.sleep(25L)}
+        // Each module can open its own second lane after its own first
+        // attempt. An unrelated stalled first claim is not a global barrier.
+        fun secondaryAllowed(module:String):Boolean=module !in waiting
+        fun awaitSecondary(module:String,stop:()->Boolean){while(!secondaryAllowed(module)&&!stop())Thread.sleep(25L)}
     }
     /** A wake admits each exact dead publication at most once across both
      * module lanes. The durable election and in-flight content fence remain

@@ -106,7 +106,7 @@ public final class NexusRegistry {
         }
         private void createPreferenceEvidence(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_schema_state(version INTEGER PRIMARY KEY)");
-            try(Cursor c=db.rawQuery("SELECT 1 FROM preference_schema_state WHERE version=2",null)){if(c.moveToFirst())return;}
+            try(Cursor c=db.rawQuery("SELECT 1 FROM preference_schema_state WHERE version=4",null)){if(c.moveToFirst())return;}
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_owner_events(id INTEGER PRIMARY KEY AUTOINCREMENT,sha256 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -1 AND 100),observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0,UNIQUE(sha256,observed_at,score))");
             boolean retry=false;
             try(Cursor c=db.rawQuery("PRAGMA table_info(preference_owner_events)",null)){
@@ -137,7 +137,13 @@ public final class NexusRegistry {
                     " BEGIN INSERT OR REPLACE INTO preference_library_dirty(sha) VALUES(OLD.sha256); END");
             }
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_acoustic_pending(sha TEXT PRIMARY KEY,observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0)");
-            db.execSQL("INSERT OR REPLACE INTO preference_schema_state(version) VALUES(2)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_cloud_owner_events(id INTEGER PRIMARY KEY AUTOINCREMENT,source_key TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -1 AND 100),observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0,UNIQUE(source_key,score,observed_at))");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_cloud_aliases(source_key TEXT PRIMARY KEY,event_id TEXT NOT NULL,observed_at INTEGER NOT NULL)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_cloud_resolutions(source_key TEXT PRIMARY KEY,sha TEXT NOT NULL)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_cloud_history_cursor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),account TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT NOT NULL,done INTEGER NOT NULL)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS preference_cloud_resolved_sha ON preference_cloud_resolutions(sha,source_key)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_migrated_exact_events(sha TEXT NOT NULL,score INTEGER NOT NULL,observed_at INTEGER NOT NULL,PRIMARY KEY(sha,score,observed_at))");
+            db.execSQL("INSERT OR REPLACE INTO preference_schema_state(version) VALUES(4)");
         }
         private void createFileRatings(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS file_ratings(sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64),score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100),updated_at INTEGER NOT NULL)");
@@ -3824,19 +3830,31 @@ public final class NexusRegistry {
             return c.moveToFirst()?c.getInt(0):null;
         }finally{helper.close();}
     }
+    /** A provider-selected revision's opaque local identity is not a
+     * verified content digest. Use it only until ordinary original proof
+     * binds the same revision to a SHA; do not fetch bytes for rating. */
+    static String cloudPreferenceKey(String account,long fsId,long bytes,long modified,String md5){
+        return NexusOriginalStore.sourceKey("preference-cloud-revision-v1\n"+account+"\n"+fsId+"\n"+bytes+"\n"+modified+"\n"+md5);
+    }
     void setCloudObjectRating(String account,long fsId,long bytes,long modified,String md5,int score){
         if(account==null||account.isEmpty()||fsId<=0||bytes<=0||modified<=0||md5==null||
             (!md5.isEmpty()&&!md5.matches("[0-9a-f]{32}"))||score< -1||score>100)
             throw new IllegalArgumentException("Invalid selected cloud rating");
-        Database helper=new Database(app);
+        Database helper=new Database(app);SQLiteDatabase db=helper.getWritableDatabase();
+        db.beginTransactionNonExclusive();
         try{
+            long stamp=System.currentTimeMillis();
             ContentValues row=new ContentValues();
             row.put("account",account);row.put("fs_id",fsId);row.put("bytes",bytes);
             row.put("modified",modified);row.put("md5",md5);row.put("score",score);
-            row.put("updated_at",System.currentTimeMillis());
-            if(helper.getWritableDatabase().insertWithOnConflict("cloud_object_ratings",null,row,SQLiteDatabase.CONFLICT_REPLACE)<0)
+            row.put("updated_at",stamp);
+            if(db.insertWithOnConflict("cloud_object_ratings",null,row,SQLiteDatabase.CONFLICT_REPLACE)<0)
                 throw new IllegalStateException("File rating was not stored");
-        }finally{helper.close();}
+            db.execSQL("INSERT OR IGNORE INTO preference_cloud_owner_events(source_key,score,observed_at) VALUES(?,?,?)",
+                new Object[]{cloudPreferenceKey(account,fsId,bytes,modified,md5),score,stamp});
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();helper.close();}
+        NexusPreferenceEvidence.nudge(app);
     }
     /** Only an independently verified digest can join this metadata to the
      * existing content rating. Preserve a newer rating of an identical copy. */
@@ -3850,7 +3868,13 @@ public final class NexusRegistry {
             try(Cursor c=db.rawQuery("SELECT score,updated_at FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?",args)){
                 if(c.moveToFirst()){
                     int score=c.getInt(0);long stamp=c.getLong(1);
-                    enqueuePreferenceRating(db,sha,score,stamp);
+                    String key=cloudPreferenceKey(account,fsId,bytes,modified,md5);
+                    String bound=null;
+                    try(Cursor binding=db.rawQuery("SELECT sha FROM preference_cloud_resolutions WHERE source_key=?",new String[]{key})){if(binding.moveToFirst())bound=binding.getString(0);}
+                    if(bound!=null&&!bound.equals(sha))throw new IllegalStateException("Selected rating revision has conflicting content proof");
+                    db.execSQL("INSERT OR IGNORE INTO preference_cloud_resolutions(source_key,sha) VALUES(?,?)",new Object[]{key,sha});
+                    db.execSQL("INSERT OR IGNORE INTO preference_cloud_owner_events(source_key,score,observed_at) VALUES(?,?,?)",
+                        new Object[]{key,score,stamp});
                     boolean current=!exists(db,"SELECT 1 FROM preference_rating_clock WHERE sha256=? AND observed_at>?",sha,Long.toString(stamp));
                     if(current&&score<0)db.delete("file_ratings","sha256=? AND updated_at<=?",new String[]{sha,Long.toString(stamp)});
                     else if(current){

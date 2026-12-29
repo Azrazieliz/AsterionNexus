@@ -83,7 +83,7 @@ internal object NexusOriginalInitiative {
     private fun chosen(w:JSONObject)=w.getJSONArray("ideas").getJSONObject(w.getInt("selected"))
     private fun authoredBrief(w:JSONObject)=w.optString("explicitBrief").takeIf{it.isNotBlank()}?:chosen(w).getString("text")
     private fun objectiveCurrent(c:Context,w:JSONObject):Boolean=
-        !w.has("objective")||NexusPersistentIntent.mayExecute(c,w.getString("objective"),w.getString("objectiveRevision"))
+        !w.has("objective")||runCatching{NexusPersistentIntent.mayExecute(c,w.getString("objective"),w.getString("objectiveRevision"))}.getOrDefault(false)
     internal fun checkInitiative(c:Context,id:String,signal:CancellationSignal){
         signal.throwIfCanceled()
         val row=load(c,id)?:throw OperationCanceledException()
@@ -139,19 +139,39 @@ internal object NexusOriginalInitiative {
         val work=load(c,workId)?:return null
         val status=JSONObject().put("id",workId).put("phase",work.getString("phase")).put("objective",work.optString("objective"))
             .put("objectiveRevision",work.optString("objectiveRevision")).put("note",work.optString("note")).put("ownerAccepted",false)
+        val selected=binding(c,work,"producer")
+        status.put("producerSha",selected.sha).put("producerRevision",selected.revision)
+        val priorIdea=if(work.has("ideation"))binding(c,work,"ideation")else null
+        priorIdea?.let{status.put("ideationProducerSha",it.sha).put("ideationProducerRevision",it.revision)}
+        if(work.getString("phase")=="unfinished"){
+            val current=runCatching{producer(c,selected.profile,CancellationSignal())}.getOrNull()
+            val replacement=current!=null&&current.kind=="integrated"&&current.profile==selected.profile&&current.sha!=selected.sha
+            status.put("replacementProducerAvailable",replacement)
+            if(replacement)status.put("replacementProducerSha",checkNotNull(current).sha).put("replacementProducerRevision",current.revision)
+            if(work.has("ideation")){
+                val previousIdea=binding(c,work,"ideation")
+                val nextIdea=runCatching{producer(c,"E07",CancellationSignal())}.getOrNull()
+                val alternate=nextIdea!=null&&nextIdea.kind=="integrated"&&nextIdea.profile=="E07"&&nextIdea.sha!=previousIdea.sha
+                status.put("replacementIdeationAvailable",alternate)
+                if(alternate)status.put("replacementIdeationProducerSha",checkNotNull(nextIdea).sha).put("replacementIdeationProducerRevision",nextIdea.revision)
+            }
+        }
         work.optJSONObject("result")?.let{status.put("result",it)}
         work.optJSONObject("delivery")?.let{d->
             status.put("delivery",d)
             val registry=NexusRegistry(c);val item=registry.findLocation(d.getLong("location"),d.getString("sha"))
-            val retained=item!=null&&runCatching{registry.retainedOutput(item)}.getOrDefault(false)
-            val cloud=if(retained)NexusCloudPublication.status(c,checkNotNull(item))else "Unavailable"
+            val cloud=if(item!=null&&item.sha256==d.getString("sha")&&item.length==d.getLong("bytes"))NexusCloudPublication.status(c,item)else "Unavailable"
             // Existing publication status only emits this exact prefix after
             // publicationProven has checked the original SHA and length.
             // Legacy multiple scoped destinations must all be verified.
             val assigned=Regex("^TeraBox: (\\d+) of (\\d+) assigned accounts verified · ").find(cloud)
             val allAssigned=assigned?.let{it.groupValues[1].toIntOrNull()?.let{count->count>0&&count==it.groupValues[2].toIntOrNull()}}==true
-            status.put("verifiedRetained",retained).put("cloud",cloud)
-                .put("verifiedCloud",retained&&(cloud.startsWith("TeraBox verified · ")||allAssigned))
+            val cloudProven=cloud.startsWith("TeraBox verified · ")||allAssigned
+            // The producer verified the retained output at finish. Recheck
+            // full bytes only when cloud is proven and objective can settle.
+            val retained=if(cloudProven&&item!=null)runCatching{registry.retainedOutput(item)}.getOrDefault(false)else false
+            status.put("retainedAtFinish",work.getString("phase")=="finished").put("verifiedRetained",retained).put("cloud",cloud)
+                .put("verifiedCloud",retained&&cloudProven)
         }
         return status
     }
@@ -223,6 +243,7 @@ internal object NexusOriginalInitiative {
     fun manuscriptWork(c:Context,saved:NexusIntegratedResults.Saved,native:JSONObject)=manuscripts(c,saved,native)?.getString("id")
     fun manuscriptWithdrawn(c:Context,workId:String)=load(c,workId)?.optString("phase")=="withdrawn"
     fun manuscriptSelected(c:Context,workId:String,sha:String)=load(c,workId)?.optString("publicationCandidate")==sha
+    fun audioSelected(c:Context,workId:String,sha:String)=load(c,workId)?.optString("audioCandidate")==sha
     fun isExactReferenceNeed(c:Context,project:String,revision:String,workId:String):Boolean=false
     fun completed(c:Context,after:Long,limit:Int):List<JSONObject>{
         require(limit>0)
@@ -474,7 +495,7 @@ internal object NexusOriginalInitiative {
         try{
             NexusOriginalStoryState.capture(c,saved,record,signal)
             val identities=NexusOriginalStoryState.identities(c,project,saved.sha)
-            w.put("workingStoryIdentities",identities.size)
+            w.put("workingStoryIdentityPreviewCount",identities.size).put("workingStoryIdentityCount",NexusOriginalStoryState.identityCount(c,project,saved.sha))
         }catch(e:OperationCanceledException){throw e}
         catch(e:Exception){w.put("workingStoryUnresolved",e.message.orEmpty().take(400))}
         w.put("publicationCandidate",saved.sha);put(c,w)
@@ -484,8 +505,21 @@ internal object NexusOriginalInitiative {
     private fun sound(c:Context,w:JSONObject,signal:CancellationSignal){
         val pin=binding(c,w,"producer");val project=w.getString("project");val idea=authoredBrief(w)
         if(w.getString("profile")=="E06"){
-            val result=NexusVoicePhrases.produce(c,pin,idea,w.getString("id"),180,null,false,signal,project=project,literalText=true,progress={})
-            finish(c,w,output(result),NexusSoundLibrary.publish(c,result,signal).item)
+            val result=NexusVoicePhrases.produce(c,pin,idea,w.getString("id"),180,null,false,signal,project=project,literalText=true,
+                originalInitiative=w.getString("id"),progress={})
+            val history=w.optJSONArray("voiceCorrections")?:JSONArray()
+            val corrected=NexusOriginalVoiceCorrection.correct(c,result,idea,w.getString("id"),history,signal){
+                w.put("voiceCorrections",history);put(c,w)
+            }
+            w.put("unresolvedClipping",corrected.unresolvedClipping).put("unresolvedSilentPhrase",corrected.unresolvedSilent)
+            if(corrected.unresolvedSilent){
+                w.put("result",output(corrected.saved))
+                phase(c,w,"unfinished","Actual silent phrase remains unresolved after native corrective performance; retained privately")
+                return
+            }
+            checkInitiative(c,w.getString("id"),signal)
+            w.put("audioCandidate",corrected.saved.sha);put(c,w)
+            finish(c,w,output(corrected.saved),NexusSoundLibrary.publish(c,corrected.saved,signal).item)
         }else{
             // Original independent composition. No protected source melody,
             // recording or performer reference is used.
@@ -578,12 +612,12 @@ internal object NexusOriginalInitiative {
     internal fun powerWatch(c:Context,signal:CancellationSignal,initiative:String?=null):Closeable {
         val ticket=AppPower.ticket(c)
         val control=initiative?.let{load(c,it)?.optLong("controlRevision")}
-        fun permitted():Boolean {
-            if(!AppPower.current(c,ticket))return false
-            if(initiative==null)return true
-            val row=load(c,initiative)?:return false
-            return row.optLong("controlRevision")==control&&row.optString("phase") !in setOf("paused","withdrawn")&&objectiveCurrent(c,row)
-        }
+        fun permitted():Boolean=runCatching{
+            if(!AppPower.current(c,ticket))return@runCatching false
+            if(initiative==null)return@runCatching true
+            val row=load(c,initiative)?:return@runCatching false
+            row.optLong("controlRevision")==control&&row.optString("phase") !in setOf("paused","withdrawn")&&objectiveCurrent(c,row)
+        }.getOrDefault(false)
         if(!permitted())signal.cancel()
         val thread=Thread{
             try{while(!Thread.currentThread().isInterrupted&&!signal.isCanceled){
@@ -653,12 +687,9 @@ internal object NexusOriginalInitiative {
                 val first=draft.page(index,0,signal);val page=if(profile=="E07"&&first.parts>1)draft.page(index,first.parts-1,signal)else first
                 val context=JSONObject().put("id",item.getString("id")).put("project",project).put("source",source)
                     .put("section",index+1).put("page",page.part).put("excerpt",page.text).put("excerptSha",p.digest(page.text))
-                val identities=NexusOriginalStoryState.identities(c,project,saved.sha).filter{it.optInt("observedSections")>1}
                 // Only a native-observed identity actually named in this
                 // exact working passage may condition the next work.
-                identities.firstOrNull{page.text.contains(it.getString("identity"),ignoreCase=true)}?.let{identity->
-                    context.put("workingIdentity",identity)
-                }
+                NexusOriginalStoryState.matchIdentity(c,project,saved.sha,page.text)?.let{context.put("workingIdentity",it)}
                 return context
             }catch(e:OperationCanceledException){throw e}catch(_:Exception){}
         }

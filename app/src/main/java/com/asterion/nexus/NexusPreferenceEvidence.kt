@@ -33,7 +33,15 @@ internal object NexusPreferenceEvidence {
         val contexts=NexusDownloadV11Store(c).use{it.workContextsForDigest(sha)}
         val selected=contexts.groupBy{it.module}.entries.singleOrNull()
         val facts=selected?.value.orEmpty().flatMap{NexusDownloadV11Preference.facets(it.metadata)+it.title.takeIf(String::isNotBlank)?.let{title->facet("observed","title",title)}.let{listOfNotNull(it)}}
-        val domain=when(core?.category){"artwork"->"Artworks";"cosplay"->"Cosplays";else->null} ?: selected?.key ?: if(core!=null)"Artworks" else NexusRegistry(c).retainedResultIndex().use{h->
+        val folderDomains=if(selected==null)NexusRegistry(c).retainedResultIndex().use{h->
+            val places=h.readableDatabase.rawQuery("SELECT account,path FROM remote_locations WHERE sha256=? AND verified_at>0",arrayOf(sha)).use{r->
+                buildList{while(r.moveToNext())add(r.getString(0) to r.getString(1))}
+            }
+            NexusDownloadV11Store(c).use{store->
+                places.flatMap{(account,path)->store.destinationDomains(account,path)}.distinct()
+            }
+        } else emptyList()
+        val domain=when(core?.category){"artwork"->"Artworks";"cosplay"->"Cosplays";else->null} ?: selected?.key ?: folderDomains.singleOrNull() ?: if(contexts.map{it.module}.distinct().size>1||folderDomains.size>1)"Library" else if(core!=null)"Artworks" else NexusRegistry(c).retainedResultIndex().use{h->
             h.readableDatabase.rawQuery("SELECT mime FROM originals WHERE sha256=? UNION SELECT mime FROM device_content_proofs WHERE sha256=?",
                 arrayOf(sha,sha)).use{r->buildSet{while(r.moveToNext())mimeDomain(r.getString(0))?.let(::add)}.singleOrNull()}
         } ?: "Library"
@@ -109,11 +117,105 @@ internal object NexusPreferenceEvidence {
             }
         }
     }
+    private fun bindRatedDescriptor(c:Context,db:android.database.sqlite.SQLiteDatabase,sha:String,score:Int,time:Long,work:NexusPersonalUnderstanding.Work){
+        if(work.domain!="Library")correction(c,work,"registry-descriptor:$sha:$time:${hash(work.toString())}",time)
+        if(work.domain=="Books"&&score>=0)NexusLiteraryStudy.request(c,sha)
+        if(work.domain=="Audio"){
+            if(score>=0)queueAcoustic(db,sha,time)
+            else db.delete("preference_acoustic_pending","sha=? AND observed_at<=?",arrayOf(sha,time.toString()))
+        }
+        if(work.domain=="Library"&&score>=0){
+            db.execSQL("INSERT OR IGNORE INTO preference_unresolved_ratings(sha256,score,observed_at,retry_after) VALUES(?,?,?,?)",
+                arrayOf(sha,score,time,System.currentTimeMillis()+3600000))
+            db.execSQL("UPDATE preference_unresolved_ratings SET score=?,observed_at=? WHERE sha256=? AND observed_at<=?",
+                arrayOf(score,time,sha,time))
+        }else db.delete("preference_unresolved_ratings","sha256=? AND observed_at<=?",arrayOf(sha,time.toString()))
+    }
+
+    private fun cloudSlice(c:Context,db:android.database.sqlite.SQLiteDatabase,stop:()->Boolean):Boolean {
+        var progress=false
+        // A provider-selected revision is valid explicit feedback even when
+        // original bytes have not been opened. Until exact proof it appears
+        // under one opaque scope, never as a made-up SHA or generalized taste.
+        data class CloudEvent(val id:Long,val key:String,val score:Int,val time:Long)
+        val pending=db.rawQuery("""SELECT e.id,e.source_key,e.score,e.observed_at FROM preference_cloud_owner_events e
+            LEFT JOIN preference_cloud_resolutions b ON b.source_key=e.source_key WHERE e.retry_after<=?
+            ORDER BY CASE WHEN b.source_key IS NULL THEN 1 ELSE 0 END,CASE WHEN b.source_key IS NULL THEN e.id ELSE -e.observed_at END LIMIT 32""",
+            arrayOf(System.currentTimeMillis().toString())).use{r->buildList{while(r.moveToNext())add(CloudEvent(r.getLong(0),r.getString(1),r.getInt(2),r.getLong(3)))}}
+        for(e in pending){
+            if(stop())return progress
+            try {
+                val sha=db.rawQuery("SELECT sha FROM preference_cloud_resolutions WHERE source_key=?",arrayOf(e.key)).use{r->if(r.moveToFirst())r.getString(0) else null}
+                if(sha!=null){
+                    // Once the same exact provider revision has a digest,
+                    // all queued historical choices migrate to that exact
+                    // identity with their original actual timestamps.
+                    val alias=NexusPersonalUnderstanding.Work("Library","cloud:${e.key}","unresolved:cloud-revision")
+                    val exact=authorityWork(sha)
+                    val exactEvent="cloud-alias-migration:${e.key}:$sha:${e.time}:${e.score}"
+                    val value=e.score.takeIf{it>=0}
+                    val bound=NexusPersonalUnderstanding.boundCloudAlias(c,alias)
+                    if(bound==null){
+                        val active=NexusPersonalUnderstanding.activeRatingEvent(c,alias)
+                        if(active!=null&&(active.observedAt<e.time||(active.observedAt==e.time&&active.score!=value))){
+                            // The verified latest owner event may have arrived
+                            // before this outbox projected the prior alias.
+                            NexusPersonalUnderstanding.recordRating(c,alias,value,"cloud-owner-rating:${e.key}:${e.time}:${e.score}",e.time)
+                        }
+                        if(active!=null&&active.observedAt>e.time)throw IllegalStateException("Newer selected cloud opinion awaits migration")
+                    }else require(bound=="sha:$sha"){"Conflicting bound preference revision"}
+                    NexusPersonalUnderstanding.migrateCloudRating(c,alias,exact,value,exactEvent,e.time)
+                    val work=descriptor(c,sha)
+                    NexusPreferencePredictionJournal.feedback(c,work,e.score.takeIf{it>=0},exactEvent,e.time)
+                    bindRatedDescriptor(c,db,sha,e.score,e.time,work)
+                    db.execSQL("INSERT OR IGNORE INTO preference_migrated_exact_events(sha,score,observed_at) VALUES(?,?,?)",
+                        arrayOf(sha,e.score,e.time))
+                    db.delete("preference_cloud_aliases","source_key=?",arrayOf(e.key))
+                }else {
+                    val id="cloud-owner-rating:${e.key}:${e.time}:${e.score}"
+                    val work=NexusPersonalUnderstanding.Work("Library","cloud:${e.key}","unresolved:cloud-revision")
+                    NexusPersonalUnderstanding.recordRating(c,work,e.score.takeIf{it>=0},id,e.time)
+                    db.execSQL("INSERT OR IGNORE INTO preference_cloud_aliases(source_key,event_id,observed_at) VALUES(?,?,?)",arrayOf(e.key,id,e.time))
+                    db.execSQL("UPDATE preference_cloud_aliases SET event_id=?,observed_at=? WHERE source_key=? AND observed_at<=?",
+                        arrayOf(id,e.time,e.key,e.time))
+                }
+                db.delete("preference_cloud_owner_events","id=?",arrayOf(e.id.toString()))
+                progress=true
+            }catch(error:Exception){
+                Log.w("NexusPreferenceEvidence","Selected cloud owner feedback retained for retry",error)
+                db.execSQL("UPDATE preference_cloud_owner_events SET retry_after=? WHERE id=?",arrayOf(System.currentTimeMillis()+60000,e.id))
+            }
+        }
+        if(stop())return progress
+        // Recover existing retained provider-scoped user feedback once.
+        data class Key(val account:String,val fs:Long,val bytes:Long,val modified:Long,val md5:String,val done:Boolean=false)
+        val cursor=db.rawQuery("SELECT account,fs_id,bytes,modified,md5,done FROM preference_cloud_history_cursor WHERE singleton=1",null).use{r->
+            if(r.moveToFirst())Key(r.getString(0),r.getLong(1),r.getLong(2),r.getLong(3),r.getString(4),r.getInt(5)==1)
+            else Key("",0,0,0,"")}
+        if(cursor.done)return progress
+        val rows=db.rawQuery("""SELECT account,fs_id,bytes,modified,md5,score,updated_at FROM cloud_object_ratings
+            WHERE (account,fs_id,bytes,modified,md5)>(?,?,?,?,?) ORDER BY account,fs_id,bytes,modified,md5 LIMIT 64""",
+            arrayOf(cursor.account,cursor.fs.toString(),cursor.bytes.toString(),cursor.modified.toString(),cursor.md5)).use{r->
+            buildList{while(r.moveToNext())add(Triple(Key(r.getString(0),r.getLong(1),r.getLong(2),r.getLong(3),r.getString(4)),r.getInt(5),r.getLong(6)))}
+        }
+        db.beginTransactionNonExclusive()
+        try {
+            for((key,score,time) in rows)if(time>0)db.execSQL("INSERT OR IGNORE INTO preference_cloud_owner_events(source_key,score,observed_at) VALUES(?,?,?)",
+                arrayOf(NexusRegistry.cloudPreferenceKey(key.account,key.fs,key.bytes,key.modified,key.md5),score,time))
+            val last=rows.lastOrNull()?.first?:cursor
+            db.execSQL("INSERT OR REPLACE INTO preference_cloud_history_cursor(singleton,account,fs_id,bytes,modified,md5,done) VALUES(1,?,?,?,?,?,?)",
+                arrayOf(last.account,last.fs,last.bytes,last.modified,last.md5,if(rows.isEmpty())1 else 0))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return true
+    }
+
     /** One bounded transaction-backed Library batch. No originals are opened. */
     private fun registrySlice(c:Context,stop:()->Boolean):Boolean {
         var progress=false
         NexusRegistry(c).retainedResultIndex().use{helper->
             val db=helper.writableDatabase
+            if(!stop())progress=cloudSlice(c,db,stop)||progress
             data class Event(val id:Long,val sha:String,val score:Int,val time:Long)
             val events=db.rawQuery("SELECT id,sha256,score,observed_at FROM preference_owner_events WHERE retry_after<=? ORDER BY id LIMIT 48",arrayOf(System.currentTimeMillis().toString())).use{r->
                 buildList{while(r.moveToNext())add(Event(r.getLong(0),r.getString(1),r.getInt(2),r.getLong(3)))}
@@ -123,18 +225,7 @@ internal object NexusPreferenceEvidence {
                 try {
                 val work=descriptor(c,e.sha)
                 record(c,e.sha,e.score.takeIf{it>=0},e.time,actual=work)
-                if(work.domain!="Library")correction(c,work,"registry-descriptor:${e.sha}:${e.time}:${hash(work.toString())}",e.time)
-                if(work.domain=="Books"&&e.score>=0)NexusLiteraryStudy.request(c,e.sha)
-                if(work.domain=="Audio"){
-                    if(e.score>=0)queueAcoustic(db,e.sha,e.time)
-                    else db.delete("preference_acoustic_pending","sha=? AND observed_at<=?",arrayOf(e.sha,e.time.toString()))
-                }
-                if(work.domain=="Library"&&e.score>=0){
-                    db.execSQL("INSERT OR IGNORE INTO preference_unresolved_ratings(sha256,score,observed_at,retry_after) VALUES(?,?,?,?)",
-                        arrayOf(e.sha,e.score,e.time,System.currentTimeMillis()+3600000))
-                    db.execSQL("UPDATE preference_unresolved_ratings SET score=?,observed_at=? WHERE sha256=? AND observed_at<=?",
-                        arrayOf(e.score,e.time,e.sha,e.time))
-                }else db.delete("preference_unresolved_ratings","sha256=? AND observed_at<=?",arrayOf(e.sha,e.time.toString()))
+                bindRatedDescriptor(c,db,e.sha,e.score,e.time,work)
                 db.delete("preference_owner_events","id=?",arrayOf(e.id.toString()))
                 progress=true
                 }catch(error:Exception){
@@ -165,7 +256,10 @@ internal object NexusPreferenceEvidence {
             if(cursor=="DONE")return progress
             val rows=db.rawQuery("""SELECT r.sha256,r.score,r.updated_at,
                 (EXISTS(SELECT 1 FROM content_relations x WHERE x.output_sha=r.sha256 AND x.kind IN ('book_append_supersedes','media_edition_supersedes')) OR EXISTS(SELECT 1 FROM preference_nonmedia_ratings n WHERE n.sha256=r.sha256))
-                FROM file_ratings r WHERE r.sha256>? ORDER BY r.sha256 LIMIT 128""",arrayOf(cursor)).use{r->
+                FROM file_ratings r WHERE r.sha256>? AND NOT EXISTS(SELECT 1 FROM preference_cloud_resolutions b
+                    JOIN preference_cloud_owner_events e ON e.source_key=b.source_key WHERE b.sha=r.sha256 AND e.observed_at=r.updated_at)
+                AND NOT EXISTS(SELECT 1 FROM preference_migrated_exact_events m WHERE m.sha=r.sha256 AND m.score=r.score AND m.observed_at=r.updated_at)
+                ORDER BY r.sha256 LIMIT 128""",arrayOf(cursor)).use{r->
                 buildList{while(r.moveToNext())add(Historical(r.getString(0),r.getInt(1),r.getLong(2),r.getInt(3)==1))}
             }
             db.beginTransactionNonExclusive()

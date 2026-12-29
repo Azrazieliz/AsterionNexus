@@ -17,7 +17,8 @@ internal object NexusPreferencePeerContract {
     const val CALIBRATION_RECEIPT="asterion.control.preference.v1.calibration_receipt"
     const val OBJECTIVE_QUERY="asterion.control.preference.v1.objective_query"
     const val OBJECTIVE_MUTATE="asterion.control.preference.v1.objective_mutate"
-    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE)
+    const val MAINTENANCE_QUERY="asterion.control.preference.v1.maintenance_query"
+    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY)
     private const val REQUEST_BYTES=32*1024
     const val RESPONSE_BYTES=96*1024
     private fun keys(row:JSONObject)=row.keys().asSequence().toSet()

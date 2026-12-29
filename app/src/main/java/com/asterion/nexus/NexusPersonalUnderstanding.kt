@@ -27,7 +27,7 @@ internal object NexusPersonalUnderstanding {
         val reason:String="",val evidenceReferences:List<String> = emptyList(),
         val familiarSubject:Boolean?=null,val familiarCreator:Boolean?=null,val familiarSeries:Boolean?=null)
     data class Familiarity(val subject:Boolean?,val creator:Boolean?,val series:Boolean?)
-    internal data class Example(val work:Work,val score:Int,val event:String)
+    internal data class Example(val work:Work,val score:Int,val event:String,val observedAt:Long=0L)
     private fun norm(s:String)=s.trim().lowercase(Locale.ROOT)
     private fun sha(s:String)=MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)}
     private val rawSha=Regex("[0-9a-f]{64}")
@@ -90,6 +90,7 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("CREATE TABLE events(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,stamp INTEGER NOT NULL,kind TEXT NOT NULL,slot TEXT NOT NULL,domain TEXT NOT NULL,work TEXT NOT NULL,score INTEGER,payload TEXT NOT NULL,active INTEGER NOT NULL)")
             db.execSQL("CREATE INDEX event_slot ON events(slot,active,stamp)")
             db.execSQL("CREATE TABLE slot_state(slot TEXT PRIMARY KEY,revision INTEGER NOT NULL,stamp INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE rating_aliases(alias TEXT PRIMARY KEY,exact_work TEXT NOT NULL,migration_event TEXT NOT NULL)")
             db.execSQL("CREATE INDEX event_work ON events(work,active,kind)")
             db.execSQL("CREATE INDEX event_domain ON events(domain,kind,active,revision)")
             db.execSQL("CREATE TABLE event_facts(term TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(term,event))")
@@ -222,7 +223,7 @@ internal object NexusPersonalUnderstanding {
     }
     private fun <T,K> List<T>.distinctByLatest(key:(T)->K)=asReversed().distinctBy(key).asReversed()
     private fun submit(c:Context,eventId:String,stamp:Long,kind:String,slot:String,domain:String,key:String,score:Int?,
-        payload:JSONObject,expectedRevision:Long?=null,apply:(SQLiteDatabase,Long,Boolean)->Unit):Long {
+        payload:JSONObject,expectedRevision:Long?=null,preferExistingOnTie:Boolean=false,apply:(SQLiteDatabase,Long,Boolean)->Unit):Long {
         require(eventId.isNotBlank()&&(stamp>0||stamp==0L&&score!=null&&(kind in setOf("rating","feature")||kind=="statement"&&eventId.startsWith("legacy:")))&&(score==null||score in 0..100))
         val encoded=payload.toString()
         return write(c){db->
@@ -233,6 +234,8 @@ internal object NexusPersonalUnderstanding {
                     return@write q.getLong(0)
                 }
             }
+            if(kind=="rating"&&db.rawQuery("SELECT 1 FROM rating_aliases WHERE alias=?",arrayOf(key)).use{it.moveToFirst()})
+                throw IllegalStateException("PREFERENCE_ALIAS_BOUND")
             val latest=revision(db)
             val previous=db.rawQuery("SELECT revision,stamp FROM slot_state WHERE slot=?",arrayOf(slot)).use{
                 if(it.moveToFirst())it.getLong(0) to it.getLong(1) else null
@@ -240,7 +243,7 @@ internal object NexusPersonalUnderstanding {
             if(expectedRevision!=null&&(expectedRevision>latest||(previous?.first?:0)>expectedRevision))
                 throw IllegalStateException("PREFERENCE_REVISION_CONFLICT")
             val r=Math.addExact(latest,1)
-            val effective=previous==null||stamp>=previous.second
+            val effective=previous==null||stamp>previous.second||stamp==previous.second&&!preferExistingOnTie
             if(effective){
                 db.execSQL("UPDATE events SET active=0 WHERE slot=? AND active=1",arrayOf(slot))
                 db.execSQL("INSERT OR REPLACE INTO slot_state(slot,revision,stamp) VALUES(?,?,?)",arrayOf<Any>(slot,r,stamp))
@@ -263,6 +266,46 @@ internal object NexusPersonalUnderstanding {
     fun recordRating(c:Context,work:Work,score:Int?,eventId:String,observedAt:Long):Long {
         val w=canonical(work.copy(representations=emptyList()));val id=workKey(w)
         return submit(c,eventId,observedAt,"rating","rating:"+id,w.domain,id,score,workJson(w)){db,r,effective->
+            if(effective){val next=merge(db,w,r,observedAt,true);changed(db,next,r)}
+        }
+    }
+    /** Rebind an actual owner vote once the existing registry has verified
+     * that a formerly opaque cloud revision is this exact original. The
+     * alias retirement and exact rating transition share one transaction.
+     * An already newer exact judgment remains authoritative. */
+    fun migrateCloudRating(c:Context,alias:Work,exact:Work,score:Int?,eventId:String,observedAt:Long):Long {
+        val a=canonical(alias.copy(representations=emptyList()));val w=canonical(exact.copy(representations=emptyList()))
+        require(a.identity.startsWith("cloud:")&&a.domain=="library"&&w.identity.startsWith("sha:")&&
+            eventId.startsWith("cloud-alias-migration:"))
+        val aliasId=workKey(a);val id=workKey(w);val oldSlot="rating:"+aliasId
+        return submit(c,eventId,observedAt,"rating","rating:"+id,w.domain,id,score,
+            workJson(w).put("migratedFrom",aliasId),preferExistingOnTie=true){db,r,effective->
+            val bound=db.rawQuery("SELECT exact_work FROM rating_aliases WHERE alias=?",arrayOf(aliasId)).use{q->
+                if(q.moveToFirst())q.getString(0)else null
+            }
+            if(bound!=null){
+                require(bound==id){"Verified cloud revision already binds another exact original"}
+                // A later/replayed genuine source event refers to that
+                // same immutable revision. Route it directly to the exact
+                // owner slot; never reactivate the opaque alias.
+                if(effective){val next=merge(db,w,r,observedAt,true);changed(db,next,r)}
+                return@submit
+            }
+            val source=db.rawQuery("SELECT stamp,score FROM events WHERE slot=? AND active=1",arrayOf(oldSlot)).use{q->
+                if(q.moveToFirst())q.getLong(0) to (if(q.isNull(1))null else q.getInt(1))else null
+            }
+            if(source==null){
+                // Registry may verify the source before the outbox had a
+                // chance to project the opaque rating. An untouched alias
+                // has no competing opinion; an inactive former alias may
+                // instead have been explicitly withdrawn and cannot revive.
+                val prior=db.rawQuery("SELECT 1 FROM slot_state WHERE slot=?",arrayOf(oldSlot)).use{it.moveToFirst()}
+                if(prior)throw IllegalStateException("PREFERENCE_ALIAS_INACTIVE")
+            }else if(source.first!=observedAt||source.second!=score)throw IllegalStateException("PREFERENCE_ALIAS_CHANGED")
+            db.execSQL("INSERT INTO rating_aliases(alias,exact_work,migration_event) VALUES(?,?,?)",arrayOf(aliasId,id,eventId))
+            db.execSQL("UPDATE events SET active=0 WHERE slot=? AND active=1",arrayOf(oldSlot))
+            db.execSQL("UPDATE slot_state SET revision=? WHERE slot=?",arrayOf<Any>(r,oldSlot))
+            last(db,aliasId)?.let{changed(db,it,r)}
             if(effective){val next=merge(db,w,r,observedAt,true);changed(db,next,r)}
         }
     }
@@ -311,6 +354,7 @@ internal object NexusPersonalUnderstanding {
         return submit(c,eventId,observedAt,"feature","feature:"+id+":"+term(f),w.domain,id,score,
             JSONObject().put("work",workJson(w)).put("facet",facetJson(f))){db,r,effective->
             if(effective){val next=merge(db,w,r,observedAt,true);changedFacet(db,next.domain,f,r)}
+            else changedFacet(db,last(db,id)?.domain?:w.domain,f,r)
         }
     }
     fun recordComparison(c:Context,preferred:Work,other:Work,eventId:String,observedAt:Long):Long {
@@ -327,7 +371,7 @@ internal object NexusPersonalUnderstanding {
         val d=norm(domain);val f=canonical(facet);val ctx=canonicalContext(context);require(d.isNotBlank())
         return submit(c,eventId,observedAt,"statement","statement:"+sha(d+term(f)+JSONObject(ctx)),d,"",score,
             JSONObject().put("facet",facetJson(f)).put("context",JSONObject(ctx)),expectedRevision){db,r,effective->
-            if(effective)changedFacet(db,d,f,r)
+            changedFacet(db,d,f,r)
         }
     }
     fun retract(c:Context,eventId:String,expectedRevision:Long?=null):Long=write(c){db->
@@ -353,10 +397,35 @@ internal object NexusPersonalUnderstanding {
     fun hasRepresentation(c:Context,work:Work,space:String,revision:String):Boolean=read(c){db->
         last(db,workKey(canonical(work)))?.representations?.any{it.space==space&&it.revision==revision}==true
     }
+    data class ActiveRatingEvent(val eventId:String,val score:Int?,val observedAt:Long)
+    fun activeRatingEvent(c:Context,work:Work):ActiveRatingEvent?=read(c){db->
+        db.rawQuery("SELECT id,score,stamp FROM events WHERE slot=? AND active=1",
+            arrayOf("rating:"+workKey(canonical(work)))).use{q->
+            if(q.moveToFirst())ActiveRatingEvent(q.getString(0),if(q.isNull(1))null else q.getInt(1),q.getLong(2))else null
+        }
+    }
+    fun boundCloudAlias(c:Context,alias:Work):String?=read(c){db->
+        val a=canonical(alias);require(a.domain=="library"&&a.identity.startsWith("cloud:"))
+        db.rawQuery("SELECT exact_work FROM rating_aliases WHERE alias=?",arrayOf(workKey(a))).use{q->
+            if(q.moveToFirst())q.getString(0)else null
+        }
+    }
     fun ownerRating(c:Context,work:Work):Int?=read(c){db->
         db.rawQuery("SELECT score FROM events WHERE slot=? AND active=1",arrayOf("rating:"+workKey(canonical(work)))).use{
             if(it.moveToFirst()&&!it.isNull(0))it.getInt(0)else null
         }
+    }
+    fun ratingHistory(c:Context,work:Work,offset:Int=0,limit:Int=50):JSONObject=read(c){db->
+        val w=canonical(work);val id=workKey(w);val n=limit.coerceIn(1,100)
+        val rows=db.rawQuery("""SELECT id,revision,stamp,score,active FROM events WHERE slot=?
+            AND kind='rating' ORDER BY stamp DESC,revision DESC LIMIT ? OFFSET ?""",
+            arrayOf("rating:"+id,(n+1).toString(),offset.coerceAtLeast(0).toString())).use{q->
+            buildList{while(q.moveToNext())add(JSONObject().put("id",q.getString(0)).put("revision",q.getLong(1))
+                .put("observedAt",if(q.getLong(2)>0)q.getLong(2)else JSONObject.NULL)
+                .put("score",if(q.isNull(3))JSONObject.NULL else q.getInt(3)).put("active",q.getInt(4)!=0))}
+        }
+        JSONObject().put("revision",revision(db)).put("identity",w.identity).put("history",JSONArray(rows.take(n)))
+            .put("nextOffset",if(rows.size>n)offset+n else JSONObject.NULL).put("predictionErrorsAreSeparate",true)
     }
     fun dependencyTerms(work:Work):Set<String>{
         val w=canonical(work);return (keys(w)+listOf("work:"+workKey(w),"cohort:"+w.cohort)).toSet()
@@ -583,7 +652,7 @@ internal object NexusPersonalUnderstanding {
     }
 
     private fun examples(db:SQLiteDatabase,w:Work):List<Example> {
-        val found=linkedMapOf<String,Pair<Int,String>>()
+        val found=linkedMapOf<String,Triple<Int,String,Long>>()
         // A bounded reusable neighbourhood, not a population or training cap.
         // Pull IDs only first. Dense native vectors are read just once per
         // selected independent representative, rather than once per tag.
@@ -593,7 +662,7 @@ internal object NexusPersonalUnderstanding {
                 JOIN events e ON e.work=w.id AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL
                 WHERE f.domain=? AND f.term=? AND w.cohort<>? AND w.id<>?
                 GROUP BY w.cohort ORDER BY MAX(e.stamp) DESC,w.cohort LIMIT 64""",arrayOf(w.domain,k,w.cohort,workKey(w))).use{q->
-                buildList{while(q.moveToNext())add(q.getString(0) to (q.getInt(1) to q.getString(2)))}
+                buildList{while(q.moveToNext())add(q.getString(0) to Triple(q.getInt(1),q.getString(2),q.getLong(3)))}
             }
         }
         for(i in 0 until (byTerm.maxOfOrNull{it.size}?:0)){
@@ -602,7 +671,7 @@ internal object NexusPersonalUnderstanding {
             }
             if(found.size>=96)break
         }
-        return found.mapNotNull{(id,row)->last(db,id)?.let{Example(it,row.first,row.second)}}
+        return found.mapNotNull{(id,row)->last(db,id)?.let{Example(it,row.first,row.second,row.third)}}
     }
     private fun currentWork(db:SQLiteDatabase,w:Work):Work {
         val stored=last(db,workKey(w))
@@ -769,18 +838,111 @@ internal object NexusPersonalUnderstanding {
         publish(c,rows)
         return rows.any{it.fresh}
     }
+    internal data class DatedEffect(val value:Double,val first:Long,val last:Long,val refs:List<String>,val cohorts:Set<String>)
+    /**
+     * Historical change is not automatically preference drift. Compare
+     * only dated, disjoint owner observations; avoid selecting recent
+     * evidence specially for the predictor. Old forecasts do not enter.
+     */
+    internal fun temporalTrend(points:List<DatedEffect>,minimumEffect:Double):JSONObject {
+        val unknown=points.filter{it.first<=0||it.last<=0}
+        val known=points.filter{it.first>0&&it.last>=it.first}.sortedBy{it.last}
+        val base=JSONObject().put("state","insufficient-chronological-evidence")
+            .put("undatedEvidence",unknown.size).put("undatedReferences",JSONArray(unknown.flatMap{it.refs}.distinct().take(12)))
+            .put("datedEvidence",known.size).put("predictionErrorsAreSeparate",true)
+        if(known.isEmpty())return base
+        base.put("firstObservedAt",known.minOf{it.first}).put("lastObservedAt",known.maxOf{it.last})
+        val dates=known.map{it.last}.distinct()
+        if(dates.size<2)return base
+        val cutoff=dates[(dates.size-1)/2]
+        val usedCohorts=mutableSetOf<String>();val usedRefs=mutableSetOf<String>()
+        fun independent(rows:List<DatedEffect>)=rows.filter{p->
+            if(p.cohorts.any{it in usedCohorts}||p.refs.any{it in usedRefs})false else {
+                usedCohorts.addAll(p.cohorts);usedRefs.addAll(p.refs);true
+            }
+        }
+        // A matched pair whose two owner judgements span the boundary
+        // belongs to neither period. This is not a forecast-time ordering.
+        val early=independent(known.filter{it.last<=cutoff})
+        val late=independent(known.filter{it.first>cutoff})
+        if(early.size<3||late.size<3)return base
+        fun mean(rows:List<DatedEffect>)=rows.map{it.value}.average()
+        val before=mean(early);val after=mean(late)
+        val noise=sqrt(early.map{(it.value-before).pow(2)}.average()/early.size+
+            late.map{(it.value-after).pow(2)}.average()/late.size)
+        val state=if(abs(after-before)>max(minimumEffect,2*noise))"observed-temporal-shift"
+            else if(abs(before)>=minimumEffect&&abs(after)>=minimumEffect&&before*after>0&&
+                early.count{it.value*before>0}*3>=early.size*2&&late.count{it.value*after>0}*3>=late.size*2)
+                "recurrent-across-observed-periods" else "no-supported-temporal-shift"
+        fun period(rows:List<DatedEffect>,value:Double)=JSONObject().put("meanEffect",value).put("independentGroups",rows.size)
+            .put("firstObservedAt",rows.minOf{it.first}).put("lastObservedAt",rows.maxOf{it.last})
+            .put("evidenceReferences",JSONArray(rows.flatMap{it.refs}.distinct().take(12)))
+        return base.put("state",state).put("earlier",period(early,before)).put("later",period(late,after))
+            .put("causeEstablished",false).put("permanenceEstablished",false)
+    }
+    private data class Statement(val id:String,val stamp:Long,val score:Int,val scope:Map<String,String>,val active:Boolean)
+    private fun statements(db:SQLiteDatabase,domain:String,term:String,ctx:Map<String,String>):List<Statement> =
+        db.rawQuery("""SELECT e.id,e.stamp,e.score,e.payload,e.active FROM event_facts ef JOIN events e ON e.id=ef.event
+            WHERE ef.term=? AND e.domain=? AND e.kind='statement' AND e.score IS NOT NULL ORDER BY e.stamp DESC,e.revision DESC""",
+            arrayOf(term,domain)).use{q->
+            buildList{while(q.moveToNext()){
+                val raw=JSONObject(q.getString(3)).getJSONObject("context")
+                val s=raw.keys().asSequence().associateWith{raw.getString(it)}
+                if(contextApplies(s,ctx))add(Statement(q.getString(0),q.getLong(1),q.getInt(2),s,q.getInt(4)!=0))
+            }}
+        }
+    private fun statementEvolution(current:Statement,history:List<Statement>):JSONObject {
+        val same=history.filter{it.scope==current.scope}
+        val undated=same.filter{it.stamp<=0}
+        val before=if(current.stamp>0)same.firstOrNull{it.stamp in 1 until current.stamp}else null
+        val out=JSONObject().put("state",when{
+            current.stamp<=0->"undated-confirmation"
+            same.any{it.stamp==current.stamp&&it.score!=current.score}->"same-time-conflicting-owner-statements"
+            before==null->"single-dated-confirmation"
+            before.score!=current.score->"owner-revised-same-scope"
+            else->"owner-reconfirmed-same-scope"
+        }).put("scopeKind",if(current.scope.isEmpty())"general"else if(current.scope.keys.any{it in setOf("session","until","temporary","time","expiresat")})
+            "explicit-temporal-scope"else "context-bound")
+            .put("current",JSONObject().put("id",current.id).put("score",current.score)
+                .put("observedAt",if(current.stamp>0)current.stamp else JSONObject.NULL))
+            .put("undatedEvidence",undated.size).put("undatedReferences",JSONArray(undated.map{it.id}.take(12)))
+            .put("predictionErrorsAreSeparate",true)
+        if(before!=null)out.put("previous",JSONObject().put("id",before.id).put("score",before.score).put("observedAt",before.stamp))
+        val broad=history.filter{it.active&&it.scope.size<current.scope.size&&contextApplies(it.scope,current.scope)&&it.score!=current.score}
+            .maxWithOrNull(compareBy({it.scope.size},{it.stamp}))
+        if(broad!=null)out.put("exceptionTo",JSONObject().put("id",broad.id).put("score",broad.score).put("scope",JSONObject(broad.scope)))
+        return out
+    }
+    private fun featureRevisions(db:SQLiteDatabase,d:String,k:String,ctx:Map<String,String>):JSONArray {
+        data class Judgment(val slot:String,val id:String,val stamp:Long,val score:Int,val active:Boolean)
+        val rows=db.rawQuery("""SELECT e.slot,e.id,e.stamp,e.score,e.active,w.descriptor,e.payload FROM event_facts ef
+            JOIN events e ON e.id=ef.event JOIN works w ON w.id=e.work
+            WHERE ef.term=? AND w.domain=? AND e.kind='feature' AND e.score IS NOT NULL AND e.stamp>0
+            ORDER BY e.stamp DESC,e.revision DESC""",arrayOf(k,d)).use{q->
+            buildList{while(q.moveToNext()){
+                val w=work(JSONObject(q.getString(5)))
+                val original=work(JSONObject(q.getString(6)).getJSONObject("work"));val f=parseTerm(k)
+                if(f in original.facets&&f !in w.facets)continue
+                if(contextApplies(w.context,ctx))add(Judgment(q.getString(0),q.getString(1),q.getLong(2),q.getInt(3),q.getInt(4)!=0))
+            }}
+        }
+        return JSONArray(rows.groupBy{it.slot}.values.mapNotNull{history->
+            val now=history.firstOrNull{it.active}?:return@mapNotNull null
+            val prior=history.firstOrNull{it.stamp<now.stamp&&it.score!=now.score}?:return@mapNotNull null
+            // Same feature on the same work was revised; this is not proof
+            // of a permanent broad preference change.
+            JSONObject().put("current",JSONObject().put("id",now.id).put("observedAt",now.stamp).put("score",now.score))
+                .put("previous",JSONObject().put("id",prior.id).put("observedAt",prior.stamp).put("score",prior.score))
+                .put("state","owner-revised-same-feature-on-work")
+        }.take(12))
+    }
     private fun evaluateConclusion(db:SQLiteDatabase,d:String,ctx:Map<String,String>,k:String):JSONObject? {
             val f=parseTerm(k)
-            val explicit=db.rawQuery("""SELECT e.id,e.stamp,e.score,e.payload FROM event_facts ef JOIN events e ON e.id=ef.event WHERE ef.term=? AND e.domain=? AND e.kind='statement' AND e.active=1 AND e.score IS NOT NULL ORDER BY e.stamp DESC""",arrayOf(k,d)).use{q->
-                buildList{while(q.moveToNext()){
-                    val p=JSONObject(q.getString(3));if(facet(p.getJSONObject("facet"))!=f)continue
-                    val s=p.getJSONObject("context").let{a->a.keys().asSequence().associateWith{a.getString(it)}}
-                    if(contextApplies(s,ctx))add(Triple(q.getString(0),q.getLong(1),q.getInt(2) to s))
-                }}.maxWithOrNull(compareBy({it.third.second.size},{it.second}))
-            }
-            if(explicit!=null)return conclusion(f,(explicit.third.first-50)/50.0,1.0,
-                if(explicit.third.first>=50)1 else 0,if(explicit.third.first<50)1 else 0,listOf(explicit.first),
-                explicit.third.second,explicit.second,"owner-statement")
+            val statementHistory=statements(db,d,k,ctx)
+            val explicit=statementHistory.filter{it.active}.maxWithOrNull(compareBy({it.scope.size},{it.stamp}))
+            if(explicit!=null)return conclusion(f,(explicit.score-50)/50.0,1.0,
+                if(explicit.score>=50)1 else 0,if(explicit.score<50)1 else 0,listOf(explicit.id),
+                explicit.scope,explicit.stamp,"owner-statement").put("temporalEvolution",statementEvolution(explicit,statementHistory))
             // Feature-specific judgements are not whole-work votes. Preserve
             // distinct work contexts and group copies. Never infer that a 94
             // whole-work rating means 94 for every feature.
@@ -804,6 +966,10 @@ internal object NexusPersonalUnderstanding {
                 return conclusion(f,(mean-50)/50.0,min(0.95,groups.size/4.0),positive,negative,
                     groups.map{it.second.first},ctx,groups.maxOf{it.second.second},
                     if(f.role=="owner-quality-dimension")"owner-quality-dimension" else "owner-feature")
+                    .put("temporalEvolution",temporalTrend(direct.groupBy{it.first}.values.map{items->
+                        val point=items.maxBy{it.third.second}
+                        DatedEffect(point.second-50.0,point.third.second,point.third.second,listOf(point.third.first),setOf(point.first))
+                    },10.0).put("revisedJudgments",featureRevisions(db,d,k,ctx)))
             }
             // Owner comparisons are ordinal, never converted into absolute
             // work ratings. A direct preference for one configuration over
@@ -823,7 +989,7 @@ internal object NexusPersonalUnderstanding {
                     val bf=b.facets.filterNot{it.role==f.role&&it.key==f.key}.toSet()
                     if(af.union(bf).isEmpty()||af.intersect(bf).size*4<af.union(bf).size*3)continue
                     val pair=listOf(a.cohort,b.cohort).sorted().joinToString("\u001f")
-                    add(pair to Contrast(if(plus)1.0 else -1.0,listOf(q.getString(0)),q.getLong(1),af.intersect(bf).toList()))
+                    add(pair to Contrast(if(plus)1.0 else -1.0,listOf(q.getString(0)),q.getLong(1),af.intersect(bf).toList(),q.getLong(1),setOf(a.cohort,b.cohort)))
                 }}.distinctBy{it.first}.map{it.second}
             }
             if(comparisons.isNotEmpty()){
@@ -833,6 +999,7 @@ internal object NexusPersonalUnderstanding {
                     min(0.9,comparisons.size/5.0)*agreement,positive,negative,comparisons.flatMap{it.refs},ctx,
                     comparisons.maxOf{it.stamp},"owner-comparison",comparisons.flatMap{it.shared}.groupingBy{it}
                         .eachCount().entries.sortedByDescending{it.value}.take(3).map{it.key})
+                    .put("temporalEvolution",temporalTrend(comparisons.map{DatedEffect(it.effect,it.firstStamp,it.stamp,it.refs,it.cohorts)},0.4))
             }
             // Evidence for inferred effects requires matched alternatives at
             // the same role/key and compatible observed context. Compare within
@@ -845,8 +1012,9 @@ internal object NexusPersonalUnderstanding {
             return conclusion(f,effect/100.0,min(0.9,candidates.size/10.0)*agreement,candidates.count{it.effect>0},
                 candidates.count{it.effect<0},candidates.flatMap{it.refs},ctx,candidates.maxOf{it.stamp},
                 "matched-context-contrast",candidates.flatMap{it.shared}.groupingBy{it}.eachCount().entries.sortedByDescending{it.value}.take(3).map{it.key})
+                .put("temporalEvolution",temporalTrend(candidates.map{DatedEffect(it.effect,it.firstStamp,it.stamp,it.refs,it.cohorts)},10.0))
     }
-    private data class Contrast(val effect:Double,val refs:List<String>,val stamp:Long,val shared:List<Facet>)
+    private data class Contrast(val effect:Double,val refs:List<String>,val stamp:Long,val shared:List<Facet>,val firstStamp:Long,val cohorts:Set<String>)
     private fun contrast(db:SQLiteDatabase,domain:String,f:Facet,ctx:Map<String,String>):List<Contrast>{
         val rows=db.rawQuery("""SELECT e.id,MAX(e.stamp),e.score,w.descriptor FROM facts z JOIN works w ON z.work=w.id
             JOIN events e ON w.id=e.work AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL
@@ -862,7 +1030,8 @@ internal object NexusPersonalUnderstanding {
                 other.work.facets.any{it.role==f.role&&it.key==f.key&&it.value!=f.value}&&contextApplies(other.work.context,ctx)&&
                     related.intersect(other.work.facets.toSet()).size>=max(1,related.size*2/3)
             }.maxByOrNull{other->related.intersect(other.work.facets.toSet()).size}?:continue
-            comparisons+=w.cohort to Contrast((score-matched.score).toDouble(),listOf(receipt.first,matched.event),receipt.second,related.intersect(matched.work.facets.toSet()).toList())
+            comparisons+=w.cohort to Contrast((score-matched.score).toDouble(),listOf(receipt.first,matched.event),max(receipt.second,matched.observedAt),
+                related.intersect(matched.work.facets.toSet()).toList(),min(receipt.second,matched.observedAt),setOf(w.cohort,matched.work.cohort))
         }
         return comparisons.distinctBy{it.first}.map{it.second}.distinctBy{it.refs.sorted()}
     }

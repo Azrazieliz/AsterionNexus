@@ -431,13 +431,8 @@ internal object NexusDownloadV11Runtime {
      * independent discovery seeds; topic association is not a decision. */
     private fun taste(c:Context,module:String)=NexusDownloadV11Preference.current(c,module)
     private fun scoreForReceivingModule(c:Context,w:Work,objective:NexusDownloadV11Store.Objective?=null):Work{
-        val data=json(w.metadata)
-        val artist=data.optString("artist",data.optString("creator"))
-        val followed=objective!=null&&objective.action=="maintain"&&objectiveMatches(w,objective)&&w.module=="Audio"&&artist.isNotBlank()&&
-            (listOf(objective.subject)+objective.aliases).any{it.equals(artist,true)}
         return NexusDownloadV11Store(c).use{store->
-            val observed=w.copy(followed=w.followed||followed)
-            runCatching{store.projectPreference(observed)}.getOrElse{NexusDownloadV11Preference.unknown(observed)}
+            runCatching{store.projectPreference(w)}.getOrElse{NexusDownloadV11Preference.unknown(w)}
         }
     }
     private fun updateCataloguePreference(c:Context,module:String,stop:()->Boolean):Boolean {
@@ -488,17 +483,26 @@ internal object NexusDownloadV11Runtime {
     /** Pick observed unfamiliar catalogue facets first. When knowledge
      * is sparse, explore the ordinary module itself instead of recycling
      * its favourites. This only proposes catalogue observations. */
-    private fun unfamiliarTopic(c:Context,module:String,cycle:Long,known:Set<String>):String {
+    private fun unfamiliarTopic(c:Context,module:String,known:Set<String>):String {
         val p=prefs(c);val key="preference-exploration-frontier:"+module
+        // Drain a retained page's unfamiliar directions one by one. A
+        // page cursor advances only when its directions have had their turn.
+        val prior=runCatching{JSONArray(p.getString(key+":directions","[]"))}.getOrDefault(JSONArray())
+        var offset=p.getInt(key+":direction-offset",0).coerceAtLeast(0)
+        while(offset<prior.length()){
+            val value=prior.optString(offset++)
+            p.edit().putInt(key+":direction-offset",offset).apply()
+            if(value.isNotBlank()&&value.lowercase() !in known)return value
+        }
         val after=p.getString(key,"").orEmpty()
         return NexusDownloadV11Store(c).use{store->
             val candidates=store.explorationSeeds(module,after,24)
-            p.edit().putString(key,if(candidates.size<24)""else candidates.last().id).apply()
-            candidates.flatMap{w->NexusDownloadV11Preference.explorationFacets(c,w,known)}
-                .distinctBy{it.lowercase()}.let{terms->
-                    terms.getOrNull((cycle%maxOf(1,terms.size)).toInt())
-                        ?:store.customModules().firstOrNull{it.name==module}?.description?.takeIf{it.isNotBlank()}
-                        ?:module}
+            val terms=candidates.flatMap{w->NexusDownloadV11Preference.explorationFacets(c,w,known)}
+                .distinctBy{it.lowercase()}
+            p.edit().putString(key,if(candidates.size<24)""else candidates.last().id)
+                .putString(key+":directions",JSONArray(terms).toString())
+                .putInt(key+":direction-offset",if(terms.isEmpty())0 else 1).apply()
+            terms.firstOrNull()?:store.customModules().firstOrNull{it.name==module}?.description?.takeIf{it.isNotBlank()}?:module
         }
     }
     private fun objectiveAuthorizes(w:Work,o:NexusDownloadV11Store.Objective):Boolean{
@@ -785,6 +789,7 @@ internal object NexusDownloadV11Runtime {
         // Each network task below is a single discovery page, not a blocking
         // barrier across every registered website and persistent objective.
         var preferenceTask:NexusDownloadV11Discovery.Task?=null
+        var preferenceFirst=false
         var preferenceProposed=false
         val refreshed=AtomicBoolean(false)
         NexusDownloadV11Discovery.run(stop=stop,tasks={
@@ -836,20 +841,43 @@ internal object NexusDownloadV11Runtime {
             if(!preferenceProposed&&(module in setOf("Books","Audio","3D Assets","Porn","Hentai","Games")||
                     NexusDownloadV11Store(c).use{db->db.customModules().any{it.name==module&&it.policy in setOf("preference","storage-aware")}})){
                 val topics=runCatching{taste(c,module)}.getOrDefault(NexusDownloadV11Preference.Topics(emptyList(),emptyList()))
-                val cycle=prefs(c).getLong("taste-cycle:$module",0L).coerceAtLeast(0L)
+                val state=prefs(c);val cycle=state.getLong("taste-cycle:$module",0L).coerceAtLeast(0L)
                 val explore=topics.prefer.isEmpty()||cycle%3L==2L
-                val subject=if(explore)unfamiliarTopic(c,module,cycle,(topics.prefer+topics.avoid).map{it.lowercase()}.toSet())
-                    else topics.prefer[(cycle%topics.prefer.size).toInt()]
-                val mode=if(explore)"exploration"else "preference"
-                val preference=NexusDownloadV11Store.Objective(mode+":"+digest(module+subject),module,subject,emptyList(),"history",mode)
+                val known=(topics.prefer+topics.avoid).map{it.lowercase()}.toSet()
                 val probe=transient("https://www.bing.com/",module,"Objective discovery")
-                if(due(pollKey(probe,Scope.OBJECTIVE,preference.id)))preferenceTask=NexusDownloadV11Discovery.Task("preference:${preference.id}","public-index"){
-                    externalObjective(c,preference,stop)
+                fun next(value:Long)=if(value==Long.MAX_VALUE)0L else value+1L
+                fun proposal(exploration:Boolean):NexusDownloadV11Store.Objective?{
+                    val mode=if(exploration)"exploration"else "preference"
+                    if(!exploration&&topics.prefer.isEmpty())return null
+                    // Separate persisted rotations mean a third-cycle
+                    // exploration cannot permanently skip every third
+                    // positive topic. Cooldown consumes a turn, not a lane.
+                    val attempts=if(exploration)3 else minOf(16,topics.prefer.size)
+                    repeat(attempts){
+                        val subject=if(exploration)unfamiliarTopic(c,module,known)else{
+                            val cursor=state.getLong("taste-positive:$module",0L).coerceAtLeast(0L)
+                            state.edit().putLong("taste-positive:$module",next(cursor)).apply()
+                            topics.prefer[(cursor%topics.prefer.size).toInt()]
+                        }
+                        val preference=NexusDownloadV11Store.Objective(mode+":"+digest(module+subject),module,subject,emptyList(),"history",mode)
+                        if(due(pollKey(probe,Scope.OBJECTIVE,preference.id)))return preference
+                    }
+                    return null
                 }
-                prefs(c).edit().putLong("taste-cycle:$module",if(cycle==Long.MAX_VALUE)0 else cycle+1).apply()
+                val preference=proposal(explore)?:proposal(!explore)
+                if(preference!=null){
+                    preferenceTask=NexusDownloadV11Discovery.Task("preference:${preference.id}","public-index"){
+                        externalObjective(c,preference,stop)
+                    }
+                    // One turn in three an unfamiliar public-index query
+                    // gets timely access even with a long objective backlog.
+                    // Explicit/current objectives remain first otherwise.
+                    preferenceFirst=cycle%3L==2L&&preference.action=="exploration"
+                }
+                state.edit().putLong("taste-cycle:$module",next(cycle)).apply()
                 preferenceProposed=true
             }
-            preferenceTask?.let(result::add)
+            preferenceTask?.let{if(preferenceFirst)result.add(0,it)else result.add(it)}
             for(s in sources){
                 for(scope in listOf(Scope.RELEASES,Scope.HISTORY)){
                     val key=pollKey(s,scope,null)
@@ -1081,13 +1109,25 @@ internal object NexusDownloadV11Runtime {
         // workspace lock, but an invalidated claim is denied before it can
         // touch private files. Unrelated work never waits on this lock.
         val store=NexusDownloadV11Store(c);val lost=AtomicBoolean(false)
+        val lastAuthority=AtomicLong(Long.MIN_VALUE)
+        fun currentAuthority():Boolean{
+            val revision=runCatching{NexusPersonalUnderstanding.revision(c)}.getOrNull()
+            // Long unchanged books and other packages need only the cheap
+            // claim/objective fence on each pulse. Changed source facts are
+            // independently fenced when the catalogue commits them. Audio
+            // and mixed archives also reconsider live artist-follow scope.
+            val reproject=revision==null||lastAuthority.get()!=revision||claim.work.module in setOf("Audio","Torrents")
+            val valid=store.refreshClaimAuthority(claim,reproject)
+            if(valid&&revision!=null)lastAuthority.set(revision)
+            return valid
+        }
         val renewal=Executors.newSingleThreadScheduledExecutor()
-        val pulse=renewal.scheduleAtFixedRate({try{if(!store.refreshClaimAuthority(claim)||!store.renew(claim,LEASE_MS))lost.set(true)}catch(_:Exception){lost.set(true)}},30,30,TimeUnit.SECONDS)
+        val pulse=renewal.scheduleAtFixedRate({try{if(!currentAuthority()||!store.renew(claim,LEASE_MS))lost.set(true)}catch(_:Exception){lost.set(true)}},30,30,TimeUnit.SECONDS)
         try{
             NexusPublicationLock.withObjectLock(c.filesDir,"v11-work",digest(claim.work.id),{
                 agentStop()||lost.get()||!runCatching{store.isCurrent(claim)}.getOrDefault(false)
             }){
-                check(store.refreshClaimAuthority(claim)&&!lost.get())
+                check(currentAuthority()&&!lost.get())
                 runClaimLeased(c,claim,agentStop,permits,first,store,lost);Unit
             }
         }catch(e:Exception){runCatching{store.release(claim,System.currentTimeMillis()+30_000L,safeReason(e.message))}}
@@ -1163,7 +1203,7 @@ internal object NexusDownloadV11Runtime {
                 }
                 val published=mutableListOf<NexusDownloadV11Store.Published>()
                 val files=linkedMapOf<String,File>();val hashes=linkedMapOf<File,String>()
-                val acquired=NexusDownloadV11Concurrency.withSpareLane(group,permits,borrow&&first.secondaryAllowed()&&a!==NexusDownloadV11Torrents,stop){m->
+                val acquired=NexusDownloadV11Concurrency.withSpareLane(group,permits,borrow&&first.secondaryAllowed(claim.work.module)&&a!==NexusDownloadV11Torrents,stop){m->
                     checkActive(stop)
                     val output=Output(File(dir,"unmaterialized"),m.name,m.mime,m.destinationModule?:w.module,listOf(m.id),m.relativePath)
                     val resource=NexusDownloadV11SharedResource.proof(w,m)?.let{proof->
@@ -1210,7 +1250,7 @@ internal object NexusDownloadV11Runtime {
                     val outputs=if(retainedPages.isNotEmpty())NexusDownloadV11Specialist.assembleBook(w,files,groupDir,stop,retainedPages)
                         else a.outputs(c,claim.source,processing,files,groupDir,stop)
                     check(outputs.isNotEmpty()&&outputs.flatMap{it.memberIds}.toSet()==files.keys+retainedPages.keys){"Output roster does not account for every acquired member"}
-                    val deliveries=NexusDownloadV11Concurrency.withSpareLane(outputs,permits,borrow&&first.secondaryAllowed(),stop){raw->
+                    val deliveries=NexusDownloadV11Concurrency.withSpareLane(outputs,permits,borrow&&first.secondaryAllowed(claim.work.module),stop){raw->
                         val canonical=raw.copy(file=raw.file.canonicalFile)
                         checkActive(stop);check(store.isCurrent(claim));require(under(canonical.file,dir)&&canonical.file.isFile){"Output is outside the private workspace"}
                         val retainedHash=hashes[canonical.file.canonicalFile]
@@ -1252,7 +1292,7 @@ internal object NexusDownloadV11Runtime {
                 changed(c)
             }
             val outcomes=if(groups.size==1)listOf(runCatching{deliver(groups.single(),true)})
-                else NexusDownloadV11Concurrency.withSpareLane(groups,permits,first.secondaryAllowed(),stop){group->
+                else NexusDownloadV11Concurrency.withSpareLane(groups,permits,first.secondaryAllowed(claim.work.module),stop){group->
                     if(System.currentTimeMillis()<commonDeliveryHold.get())Result.failure(IllegalStateException("The shared Library destination is temporarily unavailable"))
                     else runCatching{deliver(group,false)}
                 }
@@ -1330,7 +1370,7 @@ internal object NexusDownloadV11Runtime {
                     return true
                 }
                 try{
-                    if(number==2)first.awaitSecondary(stop)
+                    if(number==2)first.awaitSecondary(module,stop)
                     while(!stop()){
                         val owner=com.openlocal.office.core.FgPermanentStorage.current(c)
                         // Read-only recovery can reconcile existing files even

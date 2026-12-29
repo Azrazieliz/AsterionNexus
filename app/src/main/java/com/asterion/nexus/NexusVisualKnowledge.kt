@@ -830,7 +830,7 @@ internal object NexusVisualKnowledge {
                                launch:NexusPrivateReviewSource.Binding,project:String?,brief:String,uris:List<Uri>,
                                prior:JSONObject?,studyBase:NexusPrivateReviewSource.Binding?,previous:JSONObject?,model:JSONObject?,
                                fps:Int,motion:NexusMotionAreas?,signal:CancellationSignal,signedCreator:NexusSignedCreatorTask.Authority?,
-                               intakeBatch:String?,measurementOnly:Boolean,autonomousStudy:JSONObject?,beforeCommit:()->Unit,progress:(String)->Unit):JSONObject {
+                               intakeBatch:String?,measurementOnly:Boolean,autonomousStudy:JSONObject?,exactOriginals:List<String>?,beforeCommit:()->Unit,progress:(String)->Unit):JSONObject {
         val history=previous?.getJSONArray("originals")
         val oldEvaluation=previous?.getJSONObject("evaluation")?.getJSONObject("motion")
         if(history!=null){
@@ -852,6 +852,7 @@ internal object NexusVisualKnowledge {
                 // the same already-authorized staged Library original.
                 studyOriginal(c,uri,signal,false){file,hash->
                     signedCreator?.let{require(hash==it.task.originals[i].sha){"An approved Motion frame changed."}}
+                    exactOriginals?.let{require(hash==it[i]){"Observed source frame changed."}}
                     val frame=sample(file,hash,signal,false,false,null,null,c)
                     if(history!=null&&i<history.length())
                         require(history.getJSONObject(i).getString("sha256")==hash){"The earlier original frame order changed."}
@@ -918,7 +919,8 @@ internal object NexusVisualKnowledge {
     fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,
                producer:NexusPrivateReviewSource.Binding,project:String?=null,reviewed:NexusMeasuredProduction.Route?=null,
                motion:NexusMotionAreas?=null,signedCreator:NexusSignedCreatorTask.Authority?=null,
-               intakeBatch:String?=null,beforeCommit:()->Unit={},autonomousStudy:JSONObject?=null,progress:(String)->Unit):JSONObject{
+               intakeBatch:String?=null,beforeCommit:()->Unit={},autonomousStudy:JSONObject?=null,exactOriginals:List<String>?=null,progress:(String)->Unit):JSONObject{
+        if(exactOriginals!=null)require(exactOriginals.size==uris.size&&exactOriginals.all(p.sha::matches))
         if(autonomousStudy!=null){
             require(type in setOf("K02","K04","K06")&&prior==null&&signedCreator==null&&reviewed==null&&
                 p.uuid.matches(autonomousStudy.getString("namespace"))&&autonomousStudy.optString("profile")==type)
@@ -970,7 +972,7 @@ internal object NexusVisualKnowledge {
         if(type=="K06"&&(previous==null||previous.optString("schema")==NexusOriginalMotionRasters.TRANSPORT)){
             require(reuse.isEmpty()&&documents.isEmpty()&&shapes.isEmpty())
             return originalMotion(c,creator.binding,creator.admission,producer,project,purpose,uris,prior,studyBase,
-                previous,predecessor?.rule,fps,motion,signal,signedCreator,intakeBatch,measurementOnly,autonomousStudy,beforeCommit,progress)
+                previous,predecessor?.rule,fps,motion,signal,signedCreator,intakeBatch,measurementOnly,autonomousStudy,exactOriginals,beforeCommit,progress)
         }
         val rebind=previous!=null&&reuse.isNotEmpty()
         if(rebind){
@@ -1048,11 +1050,13 @@ internal object NexusVisualKnowledge {
         val heldCount=if(independent&&previous!=null)when(type){"K02"->2;"K03","K04"->1;else->0}else 0
         if(scalable&&uris.isNotEmpty()){
             surveyInputs(c,creator.binding,type,originals,bank,uris,signal,false,
-                signedCreator?.task?.originals?.map{it.sha},progress)
+                exactOriginals?:signedCreator?.task?.originals?.map{it.sha},progress)
         }else for((i,uri) in uris.withIndex()){
             if(type=="K06"&&i%8==0)NexusPhoneBudget.ready(c,signal)
             progress("Reading original ${i+1} of ${uris.size}")
-            originals.put(projection(c,uri,signal,type!="K06"))
+            val projected=projection(c,uri,signal,type!="K06")
+            exactOriginals?.let{require(projected.getString("sha256")==it[i]){"Observed source original changed."}}
+            originals.put(projected)
         }
         if(heldCount>0&&originals.length()>oldCount){
             // Keep the earlier held originals independent of training.

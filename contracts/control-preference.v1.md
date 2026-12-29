@@ -57,6 +57,10 @@ or external-action permissions:
   UUID, `offset`, `limit`. Returns `nexus.semantic-objectives/1` with owner
   revision, producer generation, origin, mode, desired state, phase and exact
   observed receipts. A specific objective also exposes bounded outcome history.
+- `maintenance_query`: exact canonical `series`, `character`; reads the
+  existing autonomous Knowledge task directly with `origin: maintenance`.
+  This is the ordinary independent maintenance objective, not another queue or
+  an inferred-taste goal. It does not create, prioritize or withdraw anything.
 - `objective_mutate`: `objectiveId`, independent stable `eventId` (UUID),
   `expectedRevision` (0 only for creation), `ownerConfirmed: true`, `action`
   (`create`, `correct`, `pause`, `resume`, `cancel`). Creation and correction

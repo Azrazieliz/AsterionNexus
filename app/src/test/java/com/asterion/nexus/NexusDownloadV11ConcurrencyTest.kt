@@ -18,7 +18,7 @@ class NexusDownloadV11ConcurrencyTest {
             NexusDownloadV11Concurrency.runAgent(module,discover={
                 discovery.countDown();assertTrue(retrieving.await(15,TimeUnit.SECONDS))
             },lane={number->
-                if(number==1)first.attempted(module)else first.awaitSecondary{false}
+                if(number==1)first.attempted(module)else first.awaitSecondary(module){false}
                 retrieving.countDown();assertTrue(retrieving.await(15,TimeUnit.SECONDS))
                 assertTrue(discovery.await(15,TimeUnit.SECONDS))
                 verifying.countDown();assertTrue(verifying.await(15,TimeUnit.SECONDS))
@@ -65,7 +65,7 @@ class NexusDownloadV11ConcurrencyTest {
         try{
             val results=NexusDownloadV11Concurrency.runModules(modules){module,first->
                 NexusDownloadV11Concurrency.runAgent(module,discover={},lane={number->
-                    if(number==1)first.attempted(module)else first.awaitSecondary{false}
+                    if(number==1)first.attempted(module)else first.awaitSecondary(module){false}
                     java.net.Socket(java.net.InetAddress.getLoopbackAddress(),server.localPort).use{socket->
                         socket.soTimeout=15000
                         val payload=ByteArray(extent){i->(i+modules.indexOf(module)*17+number).toByte()}
@@ -83,6 +83,17 @@ class NexusDownloadV11ConcurrencyTest {
             assertTrue(returned.await(5,TimeUnit.SECONDS))
             assertEquals(lanes.toLong()*extent,bytes.get())
         }finally{server.close();workers.shutdownNow();acceptor.join(3000)}
+    }
+    @Test fun stalledFirstClaimInAnotherModuleDoesNotBlockSecondLane(){
+        val first=NexusDownloadV11Concurrency.FirstTurns(listOf("Books","Audio"))
+        val released=CountDownLatch(1)
+        val follower=Thread{first.awaitSecondary("Audio"){released.count==0L};released.countDown()}
+        follower.start()
+        try{
+            first.attempted("Audio")
+            assertTrue("Audio's own first turn must release its second lane",released.await(2,TimeUnit.SECONDS))
+            assertTrue(!first.secondaryAllowed("Books"))
+        }finally{released.countDown();follower.join(3000)}
     }
     @Test fun stalledRestartReadbackDoesNotHoldUnrelatedRecoveryOrOrdinaryWork(){
         data class Pending(val account:String,val original:String,val bytes:Long,val delivery:String)

@@ -23,6 +23,7 @@ internal object NexusPersistentIntent {
             db.execSQL("CREATE TABLE event(id TEXT PRIMARY KEY,objective TEXT NOT NULL,body TEXT NOT NULL,revision INTEGER NOT NULL)")
             db.execSQL("CREATE TABLE retired(work TEXT PRIMARY KEY,objective TEXT NOT NULL,generation INTEGER NOT NULL,updated INTEGER NOT NULL,nextAt INTEGER NOT NULL DEFAULT 0)")
             db.execSQL("CREATE TABLE outcome(objective TEXT NOT NULL,generation INTEGER NOT NULL,receipt TEXT NOT NULL,PRIMARY KEY(objective,generation)) WITHOUT ROWID")
+            db.execSQL("CREATE TABLE rejected_attempt(objective TEXT NOT NULL,definition TEXT NOT NULL,producer TEXT NOT NULL,ideation TEXT NOT NULL,PRIMARY KEY(objective,definition,producer,ideation)) WITHOUT ROWID")
             db.execSQL("CREATE TABLE interest_scan(profile TEXT PRIMARY KEY,revision INTEGER NOT NULL,offset INTEGER NOT NULL,checked INTEGER NOT NULL,complete INTEGER NOT NULL)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported objective migration")
@@ -89,8 +90,8 @@ internal object NexusPersistentIntent {
                     "correct"->{
                         require(desired!="cancelled")
                         val next=checkNotNull(request.definition)
-                        if(r.getString("origin")!="explicit"||!NexusCorpusProtocol.same(r.getJSONObject("definition"),next.wire())){
-                            retire(db,r);r.remove("workId");r.remove("receipt");r.remove("evidence");r.remove("observed");r.remove("ownerAdoptedInference")
+                        if(r.getString("origin")!="explicit"||!NexusCorpusProtocol.same(r.getJSONObject("definition"),next.wire())||r.optString("phase")=="producer-incomplete"){
+                            retire(db,r);r.remove("workId");r.remove("receipt");r.remove("evidence");r.remove("observed");r.remove("ownerAdoptedInference");r.remove("expectedReplacement")
                             r.put("origin","explicit").put("generation",Math.addExact(r.getLong("generation"),1L))
                                 .put("desired",if(desired=="paused")"paused" else "active").put("phase","pending").put("due",0L)
                             definition(r,next)
@@ -115,8 +116,10 @@ internal object NexusPersistentIntent {
         }
         // Producer transitions occur via their own worker, not the Binder
         // response. A correction cannot launch a remote action directly.
-        runCatching{NexusObjectiveControlWorker.wake(c)}
-        runCatching{NexusInitiativeWorker.nudge(c,"creative")};runCatching{NexusInitiativeWorker.nudge(c,"knowledge")}
+        if(!result.optBoolean("duplicate")){
+            runCatching{NexusObjectiveControlWorker.wake(c)}
+            runCatching{NexusInitiativeWorker.nudge(c,"creative")};runCatching{NexusInitiativeWorker.nudge(c,"knowledge")}
+        }
         return result
     }
     fun query(c:Context,q:NexusIntentContract.Query):JSONObject=read(c){db->
@@ -171,7 +174,7 @@ internal object NexusPersistentIntent {
         db.insertWithOnConflict("outcome",null,ContentValues().apply{
             put("objective",live.getString("id"));put("generation",generation);put("receipt",result.toString())
         },SQLiteDatabase.CONFLICT_IGNORE)
-        live.put("receipt",result).put("phase","verified")
+        live.put("receipt",result).put("phase","verified");live.remove("observed");live.remove("expectedReplacement")
         when(live.getString("mode")){
             "once"->live.put("desired","complete").put("due",0L)
             "recurring"->{
@@ -183,6 +186,39 @@ internal object NexusPersistentIntent {
         }
         save(db,live);true
     }
+    /** A terminal failure is a real observation, not a successfully
+     * completed objective. Revisit only when a genuinely different acquired
+     * producer combination becomes available; rollback to a failed pair does
+     * not repeat the same numerical/creative attempt. */
+    private fun rejected(c:Context,row:JSONObject,status:JSONObject):Boolean=write(c){db->
+        val live=current(db,row)?:return@write false
+        val id=live.getString("id");val generation=live.getLong("generation")
+        val digest=NexusCorpusProtocol.digest(live.getJSONObject("definition"))
+        val producer=status.optString("producerSha")
+        val ideation=status.optString("ideationProducerSha")
+        require(NexusCorpusProtocol.sha.matches(producer))
+        db.insertWithOnConflict("rejected_attempt",null,ContentValues().apply{
+            put("objective",id);put("definition",digest);put("producer",producer);put("ideation",ideation)
+        },SQLiteDatabase.CONFLICT_IGNORE)
+        val failed=JSONObject(status.toString()).put("outcome","incomplete")
+        db.insertWithOnConflict("outcome",null,ContentValues().apply{
+            put("objective",id);put("generation",generation);put("receipt",failed.toString())
+        },SQLiteDatabase.CONFLICT_IGNORE)
+        val nextProducer=if(status.optBoolean("replacementProducerAvailable"))status.optString("replacementProducerSha")else producer
+        val nextIdeation=if(status.optBoolean("replacementIdeationAvailable"))status.optString("replacementIdeationProducerSha")else ideation
+        val changed=nextProducer!=producer||nextIdeation!=ideation
+        val eligible=changed&&NexusCorpusProtocol.sha.matches(nextProducer)&&
+            (nextIdeation.isEmpty()||NexusCorpusProtocol.sha.matches(nextIdeation))&&
+            !(status.optBoolean("replacementIdeationAvailable")&&nextIdeation.isEmpty())&&
+            !db.rawQuery("SELECT 1 FROM rejected_attempt WHERE objective=? AND definition=? AND producer=? AND ideation=?",
+                arrayOf(id,digest,nextProducer,nextIdeation)).use{it.moveToFirst()}
+        live.put("observed",failed)
+        if(eligible){
+            live.put("generation",Math.addExact(generation,1L)).put("phase","pending").put("due",0L)
+                .put("expectedReplacement",JSONObject().put("producer",nextProducer).put("ideation",nextIdeation));live.remove("workId")
+        }else live.put("phase","producer-incomplete").put("due",System.currentTimeMillis()+900_000L)
+        save(db,live);eligible
+    }
     private fun retired(c:Context):String?=read(c){db->db.rawQuery("SELECT work FROM retired WHERE nextAt<=? ORDER BY updated LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getString(0)else null}}
     /** Small independent control reconciliation, also allowed when the
      * device is foreground or master power is OFF. This never begins work. */
@@ -190,7 +226,7 @@ internal object NexusPersistentIntent {
         retired(c)?.let{work->
             try{NexusOriginalInitiative.withdrawObjective(c,work)
                 write(c){it.delete("retired","work=?",arrayOf(work))}
-            }catch(_:Exception){write(c){db->db.execSQL("UPDATE retired SET nextAt=? WHERE work=?",arrayOf(System.currentTimeMillis()+30_000L,work))}}
+            }catch(_:Exception){write(c){db->db.execSQL("UPDATE retired SET nextAt=? WHERE work=?",arrayOf<Any>(System.currentTimeMillis()+30_000L,work))}}
             return true
         }
         val paused=read(c){db->db.rawQuery("SELECT body FROM objective WHERE kind='creative' AND desired IN ('paused','inferred-hold') AND phase='pause-pending' AND due<=? ORDER BY updated LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{
@@ -209,7 +245,7 @@ internal object NexusPersistentIntent {
      * enqueueObjective uses the same generation ID, never a new project.
      * A stale generation cannot commit a receipt after correction. */
     fun advanceCreative(c:Context,signal:CancellationSignal):Boolean{
-        val row=next(c,"creative")?:return discoverInferred(c)
+        val row=next(c,"creative")?:return discoverInferred(c,signal)
         signal.throwIfCanceled()
         val id=row.getString("id");val generation=row.getLong("generation").toString()
         val scope=row.getJSONObject("definition").getJSONObject("scope")
@@ -225,12 +261,32 @@ internal object NexusPersistentIntent {
                 else NexusOriginalInitiative.enqueueObjective(c,id,generation,scope.getString("profile"),scope.getString("brief"),scope.optString("project").takeIf{it.isNotEmpty()},signal,scope.optString("writingKind").takeIf{it.isNotEmpty()})
             }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){deferred(c,row,"producer-unavailable",15);return false}
             require(started==deterministicWork(row))
+            val replacement=row.optJSONObject("expectedReplacement")
+            if(replacement!=null){
+                val actual=NexusOriginalInitiative.objectiveStatus(c,started)
+                val pairMatches=actual?.let{it.optString("producerSha")==replacement.optString("producer")&&
+                    it.optString("ideationProducerSha")==replacement.optString("ideation")}==true
+                if(!pairMatches){
+                    // The selectable route changed between observation and
+                    // producer enrollment. Do not repeat a known failed pair
+                    // or substitute an unverified edition silently.
+                    val stopped=write(c){db->
+                        val live=current(db,row)
+                        if(live!=null){live.put("workId",started).put("desired","paused").put("phase","producer-incomplete")
+                            .put("observed",JSONObject().put("reason","Replacement producer changed before enrollment"));save(db,live)}
+                        db.insertWithOnConflict("retired",null,ContentValues().apply{put("work",started);put("objective",id);put("generation",generation.toLong());put("updated",System.currentTimeMillis())},SQLiteDatabase.CONFLICT_IGNORE)
+                        live!=null
+                    }
+                    runCatching{NexusObjectiveControlWorker.wake(c)}
+                    return stopped
+                }
+            }
             write(c){db->
                 val live=load(db,id)
                 if(live!=null&&live.getLong("generation")==generation.toLong()&&live.getString("desired") !in setOf("cancelled","complete")){
                     // A simultaneous pause preserves this exact producer and
                     // resumes its checkpoint; only replaced generations retire.
-                    live.put("workId",started)
+                    live.put("workId",started);live.remove("expectedReplacement")
                     if(live.getString("desired")=="active")live.put("phase","working").put("due",System.currentTimeMillis()+60_000L)
                     else live.put("phase","pause-pending")
                     save(db,live)
@@ -239,7 +295,8 @@ internal object NexusPersistentIntent {
             runCatching{NexusObjectiveControlWorker.wake(c)}
             return true
         }
-        var status=NexusOriginalInitiative.objectiveStatus(c,work)?:run{deferred(c,row,"producer-unavailable",15);return false}
+        var status=try{NexusOriginalInitiative.objectiveStatus(c,work)}catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){null}
+            ?:run{deferred(c,row,"producer-unavailable",15);return false}
         require(status.optString("objective")==id&&status.optString("objectiveRevision")==generation)
         if(status.optString("phase")=="paused"&&row.optString("phase")!="evidence-withdrawn"){
             NexusOriginalInitiative.resumeObjective(c,work)
@@ -252,8 +309,14 @@ internal object NexusPersistentIntent {
             if(status.optBoolean("verifiedRetained")&&status.optBoolean("verifiedCloud"))return receipt(c,row,status)
             return update(c,row){it.put("observed",status).put("phase","awaiting-publication").put("due",System.currentTimeMillis()+900_000L)}
         }
-        if(status.optString("phase") in setOf("unfinished","withdrawn")){
-            deferred(c,row,"producer-incomplete",15);return false
+        if(status.optString("phase")=="unfinished"){
+            if(!NexusCorpusProtocol.sha.matches(status.optString("producerSha"))){deferred(c,row,"producer-incomplete",15);return false}
+            return rejected(c,row,status)
+        }
+        if(status.optString("phase")=="withdrawn"){
+            // Deliberate producer cancellation is not a transient failure.
+            // The owner can create a new generation by correcting the brief.
+            return update(c,row){it.put("desired","paused").put("phase","producer-incomplete").put("observed",status).put("due",0L)}
         }
         deferred(c,row,"working",1);return false
     }
@@ -308,7 +371,8 @@ internal object NexusPersistentIntent {
      * not the number of owned or downloaded works. A semantic interest may
      * propose one exploratory original; it never creates an acquisition
      * commitment or substitutes for an explicit creative brief. */
-    private fun discoverInferred(c:Context):Boolean{
+    private fun discoverInferred(c:Context,signal:CancellationSignal):Boolean{
+        signal.throwIfCanceled()
         val revision=NexusPersonalUnderstanding.revision(c)
         if(revision<=0)return false
         val selected=read(c){db->creativeDomains.entries.map{entry->
@@ -331,6 +395,7 @@ internal object NexusPersistentIntent {
         val rows=snapshot.getJSONArray("conclusions")
         var proposal:JSONObject?=null
         for(i in 0 until rows.length()){
+            signal.throwIfCanceled()
             val conclusion=rows.getJSONObject(i)
             if(!supported(conclusion))continue
             val f=facet(conclusion)
@@ -347,6 +412,7 @@ internal object NexusPersistentIntent {
                 .put("desired","active").put("phase","pending").put("due",0L).put("evidence",exact)
             definition(proposal,d);break
         }
+        signal.throwIfCanceled()
         var created=false
         write(c){db->
             proposal?.let{row->if(load(db,row.getString("id"))==null){save(db,row);created=true}}
@@ -374,7 +440,7 @@ internal object NexusPersistentIntent {
                 catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){deferred(c,row,"source-unavailable",15);return false}
             return update(c,row){it.put("phase","working").put("observed",observed).put("due",System.currentTimeMillis()+60_000L)}
         }
-        val status=NexusKnowledgeAutonomy.characterStatus(c,series,character)
+        val status=try{NexusKnowledgeAutonomy.characterStatus(c,series,character)}catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){deferred(c,row,"awaiting-evidence",15);return false}
         if(status.optBoolean("independentAdmission")&&status.optInt("independentDownstreamWitnesses",0)>0&&
             NexusCorpusProtocol.sha.matches(status.optString("sha256"))&&status.optString("revision").isNotBlank())return receipt(c,row,status)
         return update(c,row){it.put("phase",if(status.optInt("independentDownstreamWitnesses",0)>0)"awaiting-independent-admission" else "awaiting-evidence").put("observed",status).put("due",System.currentTimeMillis()+900_000L)}

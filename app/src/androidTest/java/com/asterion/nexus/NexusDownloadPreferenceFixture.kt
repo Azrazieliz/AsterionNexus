@@ -31,6 +31,12 @@ internal object NexusDownloadPreferenceFixture {
         NexusDownloadV11Store(context).use{db->
             db.putModule(module,"Neutral fixture","preference")
             db.putSource(source)
+            db.putDestination(module,"default",NexusDownloadV11Store.Destination("fixture-account","/owned/books",1))
+            db.putDestination("Nested fixture","default",NexusDownloadV11Store.Destination("fixture-account","/owned/books/nested",2))
+            check(db.destinationDomains("fixture-account","/owned/books/a.epub")==listOf(module))
+            check(db.destinationDomains("fixture-account","/owned/books/nested/a.epub")==listOf("Nested fixture"))
+            check(db.destinationDomains("fixture-account","/owned/bookshelf/a.epub").isEmpty())
+            check(db.destinationDomains("wrong-account","/owned/books/a.epub").isEmpty())
             listOf(wanted,unrelated,unknown).forEach{db.putWork(db.projectPreference(it))}
             val actual=JSONObject(checkNotNull(db.work(wanted.id)).metadata)
             check(actual.getInt("personalRating")==100&&actual.getBoolean("preferenceEligible"))

@@ -18,14 +18,16 @@ import java.util.concurrent.TimeUnit
 internal object NexusLiterarySemantics {
     private const val AUTHORITY="nexus-native-literary-observation/1"
     private val p=NexusCorpusProtocol
-    private class Db(c:Context):SQLiteOpenHelper(c,"nexus-literary-semantic-study.db",null,1){
+    private class Db(c:Context):SQLiteOpenHelper(c,"nexus-literary-semantic-study.db",null,2){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE work(sha TEXT PRIMARY KEY,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
             db.execSQL("CREATE INDEX literary_semantic_due ON work(phase,due,updated)")
             db.execSQL("CREATE TABLE windows(study TEXT NOT NULL,chapter INTEGER NOT NULL,start INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(study,chapter,start))")
             db.execSQL("CREATE TABLE patterns(study TEXT NOT NULL,category TEXT NOT NULL,count INTEGER NOT NULL,PRIMARY KEY(study,category))")
+            snapshots(db)
         }
-        override fun onUpgrade(db:SQLiteDatabase,a:Int,b:Int)=error("No migration defined")
+        private fun snapshots(db:SQLiteDatabase){db.execSQL("CREATE TABLE IF NOT EXISTS studies(study TEXT PRIMARY KEY,phase TEXT NOT NULL,body TEXT NOT NULL)")}
+        override fun onUpgrade(db:SQLiteDatabase,a:Int,b:Int){require(a==1&&b==2);snapshots(db)}
     }
     private fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
         val h=Db(c.applicationContext);return try{block(h.readableDatabase)}finally{h.close()}
@@ -43,6 +45,8 @@ internal object NexusLiterarySemantics {
     }
     private fun put(db:SQLiteDatabase,sha:String,phase:String,body:JSONObject,due:Long=0){
         require(db.insertWithOnConflict("work",null,values(sha,phase,body,due),SQLiteDatabase.CONFLICT_REPLACE)>=0)
+        if(body.has("study"))db.execSQL("INSERT OR REPLACE INTO studies(study,phase,body) VALUES(?,?,?)",
+            arrayOf(body.getString("study"),phase,p.canonical(body)))
     }
     private fun defer(c:Context,sha:String,body:JSONObject,reason:String,minutes:Long){
         body.put("unavailableReason",reason)
@@ -50,7 +54,18 @@ internal object NexusLiterarySemantics {
     }
     fun request(c:Context,sha:String){
         require(p.sha.matches(sha))
-        write(c){it.insertWithOnConflict("work",null,values(sha,"pending",fresh(),0),SQLiteDatabase.CONFLICT_IGNORE)}
+        val retained=read(c){db->db.rawQuery("SELECT phase,body FROM work WHERE sha=?",arrayOf(sha)).use{
+            if(it.moveToFirst())it.getString(0) to JSONObject(it.getString(1))else null
+        }}
+        if(retained==null){
+            write(c){it.insertWithOnConflict("work",null,values(sha,"pending",fresh(),0),SQLiteDatabase.CONFLICT_IGNORE)};return
+        }
+        if(retained.first !in setOf("done","partial"))return
+        val index=NexusBookIndex.DB(c.applicationContext)
+        val stamp=try{index.readableDatabase.rawQuery("SELECT updated FROM books WHERE sha=?",arrayOf(sha)).use{
+            if(it.moveToFirst())it.getLong(0)else null
+        }}finally{index.close()}
+        if(stamp!=null&&stamp!=retained.second.optLong("indexStamp"))write(c){put(it,sha,"pending",retained.second)}
     }
     private fun actualProducer(c:Context,signal:CancellationSignal):NexusPrivateReviewSource.Binding{
         signal.throwIfCanceled()
@@ -71,7 +86,8 @@ internal object NexusLiterarySemantics {
         var scalar=0;var char=0;var lastBoundary=0;var boundaryChar=0
         while(char<raw.length){
             val cp=raw.codePointAt(char);char+=Character.charCount(cp);scalar++
-            if(cp in listOf(46,33,63,0x2026,0x3002,0xff01,0xff1f)&&scalar>=maximum/2){
+            val punctuation=when(cp){46,33,63,0x2026,0x3002,0xff01,0xff1f->true;else->false}
+            if(punctuation&&scalar>=maximum/2){
                 lastBoundary=scalar;boundaryChar=char
             }
         }
@@ -123,7 +139,7 @@ internal object NexusLiterarySemantics {
             .put("producer",body.getString("producerSha")).put("producerRevision",body.getString("producerRevision"))
             .put("parserProgramDigest",body.optString("parser")).put("coveredChapters",body.optInt("covered"))
             .put("expectedChapters",body.getInt("chapterCount")).put("observedWindows",observed).put("unresolvedWindows",unresolved)
-            .put("claimCount",total).put("profile",JSONArray(patterns)).put("wholeBookObservationAvailable",complete)
+            .put("claimCount",total).put("blankWindows",body.optLong("blankWindows")).put("profile",JSONArray(patterns)).put("wholeBookObservationAvailable",complete)
             .put("crossWindowSemanticContinuityUnverified",body.optBoolean("crossWindow")||observed+unresolved>1L)
             .put("ownerAccepted",false)
         body.put("receipt",receipt)
@@ -154,10 +170,6 @@ internal object NexusLiterarySemantics {
         val (sha,prior,phase)=queued
         val pin=try{actualProducer(c,signal)}catch(e:OperationCanceledException){throw e}
         catch(e:Exception){defer(c,sha,prior,"Acquired E07 observation unavailable: "+e.message.orEmpty().take(400),120);return false}
-        // No repeated processing of the same unsuccessful acquired edition.
-        if(phase=="partial"&&prior.optString("producerSha")==pin.sha){
-            defer(c,sha,prior,"Previous acquired parser left unresolved windows; waiting for a different edition",12*60);return false
-        }
         val index=NexusBookIndex.DB(c.applicationContext)
         val book=try{index.readableDatabase.rawQuery("SELECT state,chapter_count,source_location,updated FROM books WHERE sha=? AND mime='application/epub+zip'",arrayOf(sha)).use{
             if(!it.moveToFirst())null else JSONObject().put("state",it.getString(0)).put("count",it.getInt(1)).put("location",it.getLong(2)).put("stamp",it.getLong(3))
@@ -172,9 +184,19 @@ internal object NexusLiterarySemantics {
             .put("location",book.getLong("location")).put("chapterCount",book.getInt("count"))
             .put("producerSha",pin.sha).put("producerRevision",pin.revision)
         if(prior.optString("study")!=study){
-            // Retain prior exact study receipts/profiles. A changed
-            // producer or source starts a new independently bound cursor.
-            write(c){put(it,sha,"pending",body)};return true
+            val retained=read(c){db->db.rawQuery("SELECT phase,body FROM studies WHERE study=?",arrayOf(study)).use{
+                if(it.moveToFirst())it.getString(0) to JSONObject(it.getString(1))else null
+            }}
+            // Previous exact study remains reusable after edition rollback.
+            write(c){put(it,sha,retained?.first?:"pending",retained?.second?:body)};return true
+        }
+        // No repeated processing of the same unsuccessful acquired edition.
+        if((phase=="partial"||body.optJSONObject("receipt")?.optBoolean("wholeBookObservationAvailable")==false)&&body.optString("producerSha")==pin.sha){
+            body.put("unavailableReason","Previous acquired parser left unresolved windows; waiting for a different edition")
+            write(c){put(it,sha,"partial",body,System.currentTimeMillis()+TimeUnit.HOURS.toMillis(12))};return false
+        }
+        if(body.optString("unavailableEdition")==pin.sha){
+            defer(c,sha,body,"This exact acquired E07 edition lacks a complete native literary observer; waiting for a different edition",120);return false
         }
         val chapter=body.getInt("chapter");val start=body.getLong("offset")
         if(chapter>=body.getInt("chapterCount"))return finish(c,sha,body,signal)
@@ -189,16 +211,27 @@ internal object NexusLiterarySemantics {
         }
         val chunk=window(local.third,maxScalars)
         if(chunk.literal.isBlank()){
-            if(chunk.atEnd)body.put("chapter",chapter+1).put("offset",1L).put("covered",body.optInt("covered")+1)
-            else body.put("offset",Math.addExact(start,chunk.scalars.toLong()))
-            write(c){put(it,sha,"pending",body)};return true
+            write(c){db->
+                if(chunk.scalars>0){
+                    val blank=JSONObject().put("source",sha).put("study",study).put("chapter",chapter+1).put("scalarStart",start-1)
+                        .put("scalars",chunk.scalars).put("literalSha256",p.digest(chunk.literal)).put("state","blank")
+                    db.execSQL("INSERT INTO windows(study,chapter,start,body) VALUES(?,?,?,?)",arrayOf(study,chapter,start,p.canonical(blank)))
+                    body.put("blankWindows",Math.addExact(body.optLong("blankWindows"),1L))
+                }
+                if(chunk.atEnd)body.put("chapter",chapter+1).put("offset",1L).put("covered",body.optInt("covered")+1)
+                else body.put("offset",Math.addExact(start,chunk.scalars.toLong()))
+                put(db,sha,"pending",body)
+            };return true
         }
         val digest=p.digest(chunk.literal)
         val observed=try{observe(c,pin,chunk.literal,digest,signal)}catch(e:OperationCanceledException){throw e}
         catch(e:Exception){
             // Do not advance an unavailable or interrupted native call.
             // Retain the exact source cursor for a genuine retry.
-            defer(c,sha,body,"Native literary observation deferred: "+e.message.orEmpty().take(300),60);return false
+            val message=e.message.orEmpty()
+            if(message.contains("E_UNSUPPORTED")||message.contains("E_INCOMPLETE")||message.contains("unknown method",true))
+                body.put("unavailableEdition",pin.sha)
+            defer(c,sha,body,"Native literary observation deferred: "+message.take(300),60);return false
         }
         signal.throwIfCanceled()
         // Check the source projection didn't change while the native call ran.

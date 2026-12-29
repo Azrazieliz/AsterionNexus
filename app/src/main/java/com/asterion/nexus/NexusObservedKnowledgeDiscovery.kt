@@ -18,11 +18,11 @@ import java.util.UUID
  * matching a brief only nominates a common study, never proves a style. */
 internal object NexusObservedKnowledgeDiscovery {
     private val p=NexusCorpusProtocol
-    private data class Candidate(val group:String,val profile:String,val purpose:String,val distinct:String,
+    internal data class Candidate(val group:String,val profile:String,val purpose:String,val distinct:String,
                                  val receiptId:String,val receiptSha:String,val originalSha:String,val priorSha:String="")
     private fun group(profile:String,producer:String,brief:String)=p.digest(JSONObject()
         .put("profile",profile).put("producer",producer).put("brief",brief))
-    private fun candidate(row:JSONObject,receiptSha:String):Candidate?{
+    internal fun candidate(row:JSONObject,receiptSha:String):Candidate?{
         val profile=row.optString("profile")
         val n=row.optJSONObject("nativeResult")?:return null
         val id=row.getString("id")
@@ -133,6 +133,19 @@ internal object NexusObservedKnowledgeDiscovery {
         // descriptor during studyOriginal; no redundant media read here.
         return uri
     }
+    /** A selective transformation may originate in the owner's Library,
+     * not a previous generated picture. Use an exact currently authorized
+     * registered digest and the ordinary read-only original provider. */
+    private fun libraryRaster(c:Context,sha:String):Uri?{
+        val registry=NexusRegistry(c)
+        val account=com.openlocal.office.core.FgPermanentStorage.current(c)?.browser.orEmpty()
+        val item=registry.voiceStudySources(sha,account).firstOrNull{row->
+            row.mime.startsWith("image/")&&if(row.sourceKind=="cloud-verified")
+                account.isNotBlank()&&row.accountKey==account&&registry.exactVerifiedCloudLocation(row)!=null
+            else registry.localPresent(row)
+        }?:return null
+        return NexusLibraryProvider.uriForItem(c,item)
+    }
     private fun proof(task:Task)=JSONObject().put("schema","nexus.observed-knowledge-study/1").put("profile",task.profile)
         .put("namespace",task.namespace).put("group",task.key).put("qualityAccepted",false)
         .put("observations",JSONArray(task.candidates.map{JSONObject().put("receipt",it.receiptId).put("receiptSha256",it.receiptSha)
@@ -169,12 +182,17 @@ internal object NexusObservedKnowledgeDiscovery {
             val creator=existing?.let(NexusKnowledgeFiles::binding)?:NexusApprovedCreateEdition.open(c,"E09",null,signal)
             val provenance=proof(task)
             val batch=existing?.let{p.digest(provenance)}
+            val checkedInputs=linkedMapOf<Uri,String>()
             fun current(){
                 signal.throwIfCanceled()
                 if(existing!=null)require(NexusKnowledgeFiles.current(c,task.namespace)?.getString("sha256")==existing.getString("sha256")){"Study predecessor changed"}
                 for(e in task.candidates){
                     val bytes=checkNotNull(NexusIntegratedResults.observationReceipt(c,e.receiptId))
                     require(p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))==e.receiptSha)
+                }
+                for((uri,sha) in checkedInputs){
+                    if(uri.authority==c.packageName+".generated-content")require(NexusIntegratedResults.resolve(c,uri).first.sha==sha)
+                    else require(NexusLibraryProvider.selectedOriginal(c,uri).sha256==sha&&libraryRaster(c,sha)==uri)
                 }
             }
             fun produce():JSONObject=NexusPhoneBudget.exclusive(c,signal){
@@ -184,6 +202,7 @@ internal object NexusObservedKnowledgeDiscovery {
                         val animation=NexusIntegratedResults.sequence(c,pin(c,row),n.getString("plan"))
                         require(animation.saved.id==source.receiptId&&animation.saved.sha==source.originalSha&&
                             animation.take.studioLoop&&animation.take.shots.size==1)
+                        checkedInputs[NexusIntegratedResults.uri(c,animation.saved)]=source.originalSha
                         val layout=n.getJSONObject("layout");val count=n.getInt("frames");val fps=n.getInt("fps")
                         require(fps in 1..240)
                         NexusMotionCapacity.check(c,NexusIntegratedExecutables.retained(c,creator).admission,count.toLong(),signal,true)
@@ -196,6 +215,7 @@ internal object NexusObservedKnowledgeDiscovery {
                         // temporal interpolation or recoloured preview pixels.
                         NexusPortableStage.open(c.cacheDir.canonicalFile,signal::throwIfCanceled).use{stage->
                             val frames=ArrayList<Uri>()
+                            val frameRoots=ArrayList<String>()
                             codec.open(animation.file,digest).use{reader->
                                 repeat(count){ordinal->
                                     signal.throwIfCanceled()
@@ -204,20 +224,23 @@ internal object NexusObservedKnowledgeDiscovery {
                                         val file=File(stage.directory,"frame-$ordinal.png")
                                         file.outputStream().use{it.write(png);it.fd.sync()}
                                         frames.add(Uri.fromFile(file))
+                                        frameRoots.add(p.hex(MessageDigest.getInstance("SHA-256").digest(png)))
                                     }
                                 }
                                 reader.finish()
                             }
                             current()
                             NexusVisualKnowledge.create(c,"K06",task.purpose,frames,null,emptyList(),signal,fps,"",
-                                emptyList(),emptyList(),creator,animation.take.project,beforeCommit=::current,autonomousStudy=provenance){}
+                                emptyList(),emptyList(),creator,animation.take.project,beforeCommit=::current,autonomousStudy=provenance,exactOriginals=frameRoots){}
                         }
                     }else{
                         val inputs=mutableListOf<Uri>()
                         for((i,source) in task.candidates.withIndex()){
                             if(task.profile=="K02"){
-                                val prior=checkNotNull(NexusResultIndex.exactRaster(c,source.priorSha)){"Exact before original not available"}
-                                inputs.add(raster(c,prior,signal))
+                                val prior=NexusResultIndex.exactRaster(c,source.priorSha)?.let{raster(c,it,signal)}
+                                    ?:checkNotNull(libraryRaster(c,source.priorSha)){"Exact before original not available"}
+                                checkedInputs[prior]=source.priorSha
+                                inputs.add(prior)
                             }
                             val row=rows[i];val files=row.getJSONArray("files")
                             val asset=(0 until files.length()).map(files::getJSONObject).single{it.optString("sha256")==source.originalSha&&it.optString("mime")=="image/png"}
@@ -225,13 +248,15 @@ internal object NexusObservedKnowledgeDiscovery {
                                 .appendPath(row.getString("profile")).appendPath(source.receiptId).appendPath(asset.getString("file")).build()
                             val after=NexusIntegratedResults.resolve(c,uri).first
                             require(after.id==source.receiptId&&after.sha==source.originalSha)
-                            inputs.add(raster(c,after,signal))
+                            val output=raster(c,after,signal)
+                            checkedInputs[output]=source.originalSha
+                            inputs.add(output)
                         }
                         require(inputs.distinct().size==inputs.size)
                         current()
                         NexusVisualKnowledge.create(c,task.profile,task.purpose,inputs,existing,emptyList(),signal,0,"",
                             emptyList(),emptyList(),creator,null,intakeBatch=batch,beforeCommit=::current,
-                            autonomousStudy=provenance.takeIf{existing==null}){}
+                            autonomousStudy=provenance.takeIf{existing==null},exactOriginals=inputs.map{checkedInputs.getValue(it)}){}
                     }
                 }
             val result=if(existing==null)NexusIntegratedExecutables.learningLease(c,"E09",::produce)else produce()

@@ -20,6 +20,20 @@ class NexusPersonalUnderstandingTest {
         assertTrue(prediction.support>=2)
         assertEquals(99L,prediction.revision)
     }
+    @Test fun temporalChangeRequiresDatedIndependentEvidenceAndNeverPredictionLabels() {
+        fun point(i:Int,value:Double,first:Long,last:Long=first,cohort:String="group-$i")=
+            NexusPersonalUnderstanding.DatedEffect(value,first,last,listOf("owner-$i"),setOf(cohort))
+        val old=(1..4).map{i->point(i,-40.0,i.toLong())}
+        val recent=(5..8).map{i->point(i,40.0,i.toLong())}
+        val legacy=point(9,99.0,0L)
+        val evolution=u.temporalTrend(old+recent+legacy,10.0)
+        assertEquals("observed-temporal-shift",evolution.getString("state"))
+        assertEquals(1,evolution.getInt("undatedEvidence"))
+        assertFalse(evolution.getBoolean("causeEstablished"))
+        assertTrue(evolution.getBoolean("predictionErrorsAreSeparate"))
+        val copies=(1..20).map{i->point(i,if(i<10)-40.0 else 40.0,i.toLong(),cohort="same")}
+        assertEquals("insufficient-chronological-evidence",u.temporalTrend(copies,10.0).getString("state"))
+    }
     @Test fun exactCombinationCanWinDespitePoorIndividualTraits() {
         fun combination(i:Int,a:Boolean,b:Boolean):NexusPersonalUnderstanding.Work=
             NexusPersonalUnderstanding.Work("artworks","work-$i","group-$i",listOf(

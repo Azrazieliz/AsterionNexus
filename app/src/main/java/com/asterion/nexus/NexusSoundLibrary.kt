@@ -82,7 +82,13 @@ internal object NexusSoundLibrary{
      * delivery marker BEFORE moving that result into its visible directory;
      * interruption after the rename cannot lose the Library obligation. */
     @Synchronized fun markPending(c:Context,row:JSONObject){
-        pendingAll(row).forEach{remember(c,it)}
+        val initiative=row.optJSONObject("nativeResult")?.optString("originalInitiative").orEmpty()
+        pendingAll(row).forEach{pending->
+            // Native correction donors remain exact editable performances,
+            // not automatically published duplicates. The actual original
+            // coordinator selects its final measured result.
+            if(initiative.isBlank()||NexusOriginalInitiative.audioSelected(c,initiative,pending.sha))remember(c,pending)
+        }
     }
     private fun remember(c:Context,value:Pending){
         val journal=pendingFile(c,value)
@@ -181,7 +187,12 @@ internal object NexusSoundLibrary{
         return Delivered(item,queued)
     }
     @Synchronized fun enqueue(c:Context,saved:NexusIntegratedResults.Saved){
-        original(c,saved)
+        val native=original(c,saved).second
+        val initiative=native.optString("originalInitiative")
+        if(initiative.isNotBlank()&&!NexusOriginalInitiative.audioSelected(c,initiative,saved.sha)){
+            pendingFile(c,Pending(saved.id,saved.sha,saved.file,saved.profile)).delete()
+            return
+        }
         val registry=NexusRegistry(c)
         val existing=registry.findSourceIdentity(KIND,"device",identity(saved))
         if(existing!=null&&existing.sha256==saved.sha&&existing.length==saved.bytes&&existing.mime==audioMime(saved.mime)&&registry.retainedOutput(existing)){

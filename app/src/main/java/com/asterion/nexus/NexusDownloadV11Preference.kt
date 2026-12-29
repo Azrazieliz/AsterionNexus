@@ -64,19 +64,19 @@ internal object NexusDownloadV11Preference {
         return w.copy(metadata=clear(w.metadata),members=if(w.module=="Torrents"||w.kind=="torrent")
             w.members.map{it.copy(metadata=clear(it.metadata))}else w.members)
     }
-    fun projection(c:Context,w:Work,typical:(String)->Long?,verifiedDigest:(Member?)->String?={null}):Work{
+    fun projection(c:Context,w:Work,typical:(String)->Long?,followRelevance:(Member?)->Boolean={false},
+                   verifiedDigest:(Member?)->String?={null}):Work{
         if(w.module=="Torrents"||w.kind=="torrent"){
             return w.copy(members=w.members.map{m->
-                if(m.destinationModule==null)m else m.copy(metadata=project(c,w,m,typical(m.destinationModule),verifiedDigest(m)))
+                if(m.destinationModule==null)m else m.copy(metadata=project(c,w,m,typical(m.destinationModule),verifiedDigest(m),followRelevance(m)))
             })
         }
         if(w.module=="Unassigned")return w
-        return w.copy(metadata=project(c,w,null,typical(w.module),verifiedDigest(null)))
+        return w.copy(metadata=project(c,w,null,typical(w.module),verifiedDigest(null),followRelevance(null)))
     }
-    private fun project(c:Context,w:Work,m:Member?,typical:Long?,verifiedSha:String?):String{
+    private fun project(c:Context,w:Work,m:Member?,typical:Long?,verifiedSha:String?,follow:Boolean):String{
         val d=descriptor(w,m,verifiedSha);val metadata=json(m?.metadata?:w.metadata)
         val size=bytes(if(m!=null)listOf(m)else w.members)
-        val follow=m==null&&w.module=="Audio"&&w.followed
         val revision=Understanding.dependencyRevision(c,d)
         val fingerprint=hash(d.toString()+"\u0000"+revision+"\u0000"+size+"\u0000"+typical+"\u0000"+follow+"\u0000"+w.completeInventory)
         if(metadata.optString("preferenceProjection")==SCHEMA&&metadata.optString("preferenceFingerprint")==fingerprint&&

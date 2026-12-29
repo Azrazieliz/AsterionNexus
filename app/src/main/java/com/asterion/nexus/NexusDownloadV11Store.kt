@@ -501,11 +501,13 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                     .put("observedFollowingFeed",followingFeed(incoming)||followingFeed(priorMetadata)).toString()
             }else w.metadata
         }else w.metadata
-        val effective=w.copy(explicit=false,score=w.score?:old?.score,followed=followed,required=required,metadata=effectiveMetadata)
+        val metadata=if(old?.let{json(it.metadata).optBoolean("preferenceExploration")}==true)
+            json(effectiveMetadata).put("preferenceExploration",true).toString() else effectiveMetadata
+        val effective=w.copy(explicit=false,score=w.score?:old?.score,followed=followed,required=required,metadata=metadata)
         val automatic=autoAllowed||previousAutomatic
         val row=values("auto_allowed" to automatic,"id" to w.id,"source_id" to w.sourceId,"module" to w.module,"title" to w.title,
             "identity" to w.identity,"edition" to w.edition,"inventory" to inventoryComplete,
-            "metadata" to effectiveMetadata,"kind" to w.kind,"score" to (w.score?:old?.score),"explicit" to (w.explicit||old?.explicit==true),
+            "metadata" to metadata,"kind" to w.kind,"score" to (w.score?:old?.score),"explicit" to (w.explicit||old?.explicit==true),
             "followed" to followed,"required" to required,"revision" to revision)
         if(old==null){
             row.put("changed",now);db.insertOrThrow("works",null,row)
@@ -524,9 +526,11 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 mv.put("work_id",w.id);mv.put("id",m.id);db.insertOrThrow("members",null,mv)
             }
         }
-        if(old==null||old.metadata!=effectiveMetadata||old.members.map{it.id to it.metadata}!=next.map{it.id to it.metadata}||
+        val descriptorChanged=old==null||old.metadata!=metadata||old.members.map{it.id to it.metadata}!=next.map{it.id to it.metadata}
+        if(descriptorChanged||
             query(db,"SELECT work_id FROM preference_indexed WHERE work_id=?",listOf(w.id)){it.s("work_id")}.isEmpty())
             indexPreference(db,effective.copy(members=next,completeInventory=inventoryComplete))
+        if(old!=null&&descriptorChanged)fenceObjectiveClaims(db,w.id)
         // A claim's revision is immutable while retrieving; changed discovery
         // cannot commit over a new source revision. Same-version writes remain.
         if(previousRevision!=revision){
@@ -1038,7 +1042,23 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             current.takeIf{w.completeInventory&&it.map(PublishedIdentity::member).toSet()==versions.keys}
                 ?.map{row->row.digest}?.distinct()?.singleOrNull()
         }
-        return NexusDownloadV11Preference.projection(app,w,::typicalOriginalBytes){m->
+        // A live artist-follow objective adds relevance to its actual
+        // credited recording only. The previous projection's following
+        // boolean cannot perpetuate a stopped or edited objective. Torrent
+        // receiving members participate individually, never by album proxy.
+        val followed=if(w.module=="Audio"||w.members.any{it.destinationModule=="Audio"})
+            objectives("Audio").filter{it.enabled&&it.action=="maintain"}else emptyList()
+        fun audioFollow(m:Member?):Boolean{
+            if((m?.destinationModule?:w.module)!="Audio"||followed.isEmpty())return false
+            val facts=NexusDownloadV11Preference.facets(m?.metadata?:w.metadata)
+            val actual=facts.filter{it.key in setOf("artist","creator","performer")}.map{it.value}
+            return followed.any{o->
+                val excluded=json(o.metadata).optJSONArray("exceptions")?.let{a->List(a.length()){a.optString(it)}}.orEmpty()
+                actual.any{name->(listOf(o.subject)+o.aliases).any{it.equals(name,true)}}&&
+                    facts.none{f->excluded.any{it.equals(f.value,true)}}
+            }
+        }
+        return NexusDownloadV11Preference.projection(app,w,::typicalOriginalBytes,::audioFollow){m->
             if(m==null)whole else byMember[m.id]?.map{it.digest}?.distinct()?.singleOrNull()
         }
     }
@@ -1176,14 +1196,22 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     }
     fun recheckCurrentReferences(module:String):Set<String>{
         val allowed=linkedSetOf<String>()
-        for(o in objectives(module).filter{it.enabled&&it.action=="current-reference"}){
-            val facts=json(o.metadata);val id=facts.optString("exactWork")
+        val pending=objectives(module).filter{it.enabled&&it.action=="current-reference"}
+            .groupBy{json(it.metadata).optString("exactWork")}
+        for((id,requirements)in pending){
             val candidate=work(id)
-            val valid=runCatching{candidate!=null&&candidate.completeInventory&&
-                referenceRoster(candidate)==facts.optString("roster")&&referenceNeeded(candidate,facts.optString("project"),
-                    facts.optString("projectRevision"),facts.optString("detail"))}.getOrNull()
-            if(valid==true)allowed.add(id)
-            else if(valid==false)completeObjective(o)
+            var justified=false
+            for(o in requirements){
+                val facts=json(o.metadata)
+                val valid=runCatching{candidate!=null&&candidate.completeInventory&&
+                    referenceRoster(candidate)==facts.optString("roster")&&referenceNeeded(candidate,facts.optString("project"),
+                        facts.optString("projectRevision"),facts.optString("detail"))}.getOrNull()
+                if(valid==true)justified=true
+                else if(valid==false)completeObjective(o)
+                // Transient authority/readback failure remains a pending
+                // need, but cannot independently justify byte acquisition.
+            }
+            if(justified)allowed.add(id)
             else tx{db->fenceObjectiveClaims(db,id,false)}
         }
         return allowed
@@ -1263,7 +1291,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         // Each candidate is then rechecked and claimed by one short CAS.
         val sql="""SELECT w.id FROM works w JOIN sources s ON s.id=w.source_id AND s.module=w.module
             LEFT JOIN claims c ON c.work_id=w.id WHERE w.module=? AND w.removed=0 AND w.retry_at<=? AND c.token IS NULL
-            AND NOT EXISTS(SELECT 1 FROM claims cc WHERE cc.identity=w.identity AND cc.edition=w.edition)
+            AND NOT EXISTS(SELECT 1 FROM claims cc WHERE cc.identity=w.identity AND cc.edition=w.edition AND cc.module=w.module)
             AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0
                 AND (w.explicit=1 OR m.explicit=1 OR (s.enabled=1 AND (
                     (w.auto_allowed=1 AND (m.eligible_auto=1 OR (COALESCE(m.destination,w.module)=w.module AND EXISTS(
@@ -1335,7 +1363,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             }==true}
             val missing=allowed.filter{current.getValue(it.id).verified.not()}
             if(missing.isEmpty())return@tx null
-            val joined=query(db,"SELECT token FROM claims WHERE identity=? AND edition=?",listOf(w.identity,w.edition)){it.s("token")}
+            val joined=query(db,"SELECT token FROM claims WHERE identity=? AND edition=? AND module=?",listOf(w.identity,w.edition,w.module)){it.s("token")}
             if(joined.isNotEmpty())return@tx null
             // Content arbitration occurs only immediately before retrieval,
             // after exact compatible cloud reuse has been attempted. Merely
@@ -1356,8 +1384,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             WHERE c.work_id=? AND c.token=? AND c.expires>? AND c.revision=w.revision AND w.removed=0""",
             listOf(c.work.id,c.token,System.currentTimeMillis().toString())){it.s("token")}.isNotEmpty()
     fun isCurrent(claim:Claim)=isCurrent(readableDatabase,claim)
-    fun refreshClaimAuthority(claim:Claim):Boolean {
-        val projection=runCatching{updatePreference(claim.work.id)}
+    fun refreshClaimAuthority(claim:Claim,recheckPreference:Boolean=true):Boolean {
+        val projection=runCatching{if(recheckPreference)updatePreference(claim.work.id)else false}
         val references=recheckCurrentReferences(claim.work.module)
         tx{db->
             fenceObjectiveClaims(db,claim.work.id,claim.work.id in references)
@@ -2468,4 +2496,22 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     }
     fun destination(module:String,scope:String):Destination?=query(readableDatabase,
         "SELECT * FROM destination_bindings WHERE module=? AND scope=?",listOf(module,scope)){Destination(it.s("account"),it.s("path"),it.n("remote_id"))}.singleOrNull()
+    /** Resolve only verified configured destination roots for an exact
+     * account and path from an existing remote-location receipt. A sibling
+     * prefix cannot match; nested roots outrank parents, equally specific
+     * roots remain ambiguous. Nothing here opens or guesses file contents. */
+    fun destinationDomains(account:String,path:String):List<String>{
+        fun clean(value:String):String?{
+            if(!value.startsWith('/')||value.contains("//")||value.contains('\\')||value.split('/').any{it=="."||it==".."})return null
+            return value.trimEnd('/').ifEmpty{"/"}
+        }
+        if(account.isBlank())return emptyList()
+        val actual=clean(path)?:return emptyList()
+        val roots=query(readableDatabase,"""SELECT module,path FROM destination_bindings WHERE account=? AND
+            scope='default' AND remote_id>0""",listOf(account)){it.s("module") to it.s("path")}
+            .mapNotNull{(module,root)->clean(root)?.let{module to it}}
+            .filter{(_,root)->actual!=root&&(root=="/"||actual.startsWith(root+"/"))}
+        val strongest=roots.maxOfOrNull{it.second.length}?:return emptyList()
+        return roots.filter{it.second.length==strongest}.map{it.first}.distinct().sorted()
+    }
 }

@@ -46,6 +46,7 @@ internal object NexusOriginalStoryState {
                 var remaining=section.bytes
                 override fun read():Int {if(remaining==0L)return -1;val n=source.read();require(n>=0);remaining--;return n}
                 override fun read(buffer:ByteArray,off:Int,len:Int):Int{
+                    if(len==0)return 0
                     if(remaining==0L)return -1
                     val n=source.read(buffer,off,minOf(len.toLong(),remaining).toInt())
                     require(n>0);remaining-=n;return n
@@ -147,6 +148,26 @@ internal object NexusOriginalStoryState {
                     .put("ownerAccepted",false))}
             }
         }finally{helper.close()}
+    }
+    fun identityCount(c:Context,project:String,sourceSha:String):Int{
+        val helper=Db(c.applicationContext)
+        return try{
+            helper.readableDatabase.rawQuery("SELECT count(*) FROM (SELECT s.identity,s.scope,s.parser FROM subjects s JOIN sources r ON r.project=s.project AND r.sha=s.sha WHERE r.ready=1 AND s.project=? AND s.sha=? GROUP BY s.identity,s.scope,s.parser)",
+                arrayOf(project,sourceSha)).use{it.moveToFirst();it.getInt(0)}
+        }finally{helper.close()}
+    }
+    fun matchIdentity(c:Context,project:String,sourceSha:String,passage:String):JSONObject?{
+        var offset=0
+        while(true){
+            val candidates=identities(c,project,sourceSha,offset,30)
+            candidates.firstOrNull{r->
+                if(r.optInt("observedSections")<2)return@firstOrNull false
+                val name=r.getString("identity")
+                Regex("(?<![\\p{L}\\p{N}])"+Regex.escape(name)+"(?![\\p{L}\\p{N}])",RegexOption.IGNORE_CASE).containsMatchIn(passage)
+            }?.let{return it}
+            if(candidates.size<30)return null
+            offset=Math.addExact(offset,candidates.size)
+        }
     }
     fun witnesses(c:Context,project:String,sourceSha:String,identity:String,scope:String,parser:String,offset:Int=0,limit:Int=30):List<JSONObject>{
         require(offset>=0&&limit>0&&p.sha.matches(sourceSha))

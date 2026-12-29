@@ -66,6 +66,14 @@ internal object NexusIntentContract {
         if(def==null)require(!row.has("definition"))
         return Mutation(id(row,"objectiveId"),id(row,"eventId"),number(row,"expectedRevision",0,Long.MAX_VALUE-1),action,def)
     }
+    /** A point consultation of the existing autonomous K07/K01 maintenance
+     * task. No duplicate semantic queue, optional taste or synthetic approval. */
+    fun maintenance(row:JSONObject):Pair<String,String>{
+        expect(row,setOf("schema","series","character"))
+        val series=string(row,"series",100).also{require(it.matches(Regex("SE[0-9]+(?:-[0-9]+)?")))}
+        val character=string(row,"character",100).also{require(it.matches(Regex("CH[0-9]+(?:-[0-9]+)?")))}
+        return series to character
+    }
     data class Query(val kind:String,val id:String?,val offset:Int,val limit:Int)
     fun query(row:JSONObject):Query{
         expect(row,setOf("schema","kind"),setOf("objectiveId","offset","limit"))

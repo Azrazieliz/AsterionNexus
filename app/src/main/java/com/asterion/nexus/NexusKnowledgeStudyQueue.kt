@@ -283,7 +283,8 @@ class NexusKnowledgeStudyWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 NexusKnowledgeStudyQueue.state(c,id,"running","Reopening the current Knowledge")
                 val next=NexusVisualKnowledge.create(c,profile,q.getString("purpose"),originals,head,emptyList(),signal,
                     q.getInt("fps"),q.getString("artist"),documents,shapes,NexusKnowledgeFiles.binding(head),q.optString("project"),
-                    intakeBatch=id,beforeCommit=::current){step->NexusKnowledgeStudyQueue.state(c,id,"running",step)}
+                    intakeBatch=id,beforeCommit=::current,
+                    exactOriginals=proof?.let{a->(0 until a.length()).map{a.getJSONObject(it).getString("sha")}}){step->NexusKnowledgeStudyQueue.state(c,id,"running",step)}
                 NexusKnowledgeStudyQueue.state(c,id,if(next.optBoolean("selected"))"complete" else "comparison-retained",
                     if(next.optBoolean("measurementNoChange"))"No supported new measurement; the current Knowledge is unchanged"
                     else if(next.optBoolean("selected"))"New Knowledge revision selected" else "Comparison retained; previous revision remains selected",
